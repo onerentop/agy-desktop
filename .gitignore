@@ -1,0 +1,22 @@
+# Dependencies & Build
+node_modules/
+dist/
+out/
+target/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Local Runtime Data
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.local
+apps/desktop/resources/bin/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
