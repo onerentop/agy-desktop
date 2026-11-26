@@ -1,0 +1,631 @@
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import crypto from "node:crypto";
+import path from "node:path";
+import { Readable, Writable } from "node:stream";
+import * as acp from "@agentclientprotocol/sdk";
+import type {
+  AcpNormalizedEvent,
+  AttachmentInput,
+  AuthMethod,
+  ModelOption,
+  PendingAskRequest,
+  PendingPermissionRequest,
+  SlashCommand,
+} from "@agy-desktop/shared";
+import { buildPromptContentBlocks } from "./attachments.ts";
+import { killProcessTree } from "./auth.ts";
+import { isCompatibleAntigravityVersion, supportsPromptSteering } from "./binary.ts";
+import {
+  type AgyProfile,
+  buildAgyArgs,
+  buildAgyEnv,
+  cleanupTempDirWithRetry,
+  createProcessTempDir,
+} from "./profile.ts";
+import {
+  extractAskQuestionFromPermission,
+  extractChangedPaths,
+  extractTodoSteps,
+  extractToolOutputText,
+  isInteractionQuestion,
+  isUpdateStepsTool,
+  normalizePermissionOptions,
+  normalizeSlashCommands,
+  parseAcpConfigOptions,
+  selectPermissionOptionId,
+} from "./protocol.ts";
+import { createAntigravityStdoutFilter } from "./stream-filter.ts";
+
+export interface AcpHostCallbacks {
+  onEvent: (event: AcpNormalizedEvent) => void;
+  evaluatePermission: (input: {
+    sessionId: string;
+    toolKind: string;
+    toolTitle: string;
+    rawInput?: Record<string, unknown>;
+  }) => Promise<{ decision: "allow" | "deny" | "ask"; toolKey: string; reason: string }>;
+  awaitUserPermission: (
+    request: PendingPermissionRequest,
+  ) => Promise<{ decision: "allow_once" | "allow_session" | "deny"; optionId?: string }>;
+  awaitUserAsk: (request: PendingAskRequest) => Promise<{ optionIds: string[] }>;
+  readWorkspaceTextFile: (input: {
+    sessionId: string;
+    cwd: string;
+    filePath: string;
+  }) => Promise<string>;
+}
+
+export interface AcpSessionRuntimeOptions {
+  sessionId: string;
+  cwd: string;
+  binaryPath: string;
+  profile: AgyProfile;
+  authMethod: AuthMethod;
+  apiKey?: string | null;
+  resumeAcpSessionId?: string | null;
+  /** Override spawn args (primarily for mock ACP tests). */
+  customArgs?: string[];
+  callbacks: AcpHostCallbacks;
+}
+
+export interface AcpSessionStartResult {
+  acpSessionId: string;
+  agentVersion: string | null;
+  compatibleVersion: boolean;
+  steersWithPrompt: boolean;
+  models: ModelOption[];
+  currentModelId: string | null;
+  currentThoughtLevel: string | null;
+  commands: SlashCommand[];
+}
+
+export class AcpSessionRuntime {
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private connection: acp.ClientConnection | null = null;
+  private tempDir: string | null = null;
+  private acpSessionId: string | null = null;
+  private activeTurnId: string | null = null;
+  private steersWithPrompt = true;
+  private models: ModelOption[] = [];
+  private currentModelId: string | null = null;
+  private currentThoughtLevel: string | null = null;
+  private commands: SlashCommand[] = [];
+  private closed = false;
+  private readonly options: AcpSessionRuntimeOptions;
+
+  constructor(options: AcpSessionRuntimeOptions) {
+    this.options = options;
+  }
+
+  get isRunning(): boolean {
+    return this.child !== null && !this.closed;
+  }
+
+  get isTurnActive(): boolean {
+    return this.activeTurnId !== null;
+  }
+
+  get canSteer(): boolean {
+    return this.steersWithPrompt;
+  }
+
+  get nativeSessionId(): string | null {
+    return this.acpSessionId;
+  }
+
+  async start(): Promise<AcpSessionStartResult> {
+    const { sessionId, cwd, binaryPath, profile, authMethod, apiKey, callbacks } = this.options;
+    callbacks.onEvent({
+      type: "runtime_status",
+      sessionId,
+      status: "starting",
+      message: "正在启动 Antigravity ACP 运行时...",
+    });
+
+    const tempDir = createProcessTempDir();
+    this.tempDir = tempDir;
+
+    const args = this.options.customArgs ?? buildAgyArgs(profile);
+    const env = this.options.customArgs
+      ? { ...process.env }
+      : buildAgyEnv({ profile, tempDir, authMethod, apiKey });
+
+    const child = spawn(binaryPath, args, {
+      cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      env,
+      windowsHide: true,
+    });
+    this.child = child;
+
+    let stderrTail = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4096);
+    });
+
+    child.once("exit", (code, signal) => {
+      this.child = null;
+      if (!this.closed) {
+        callbacks.onEvent({
+          type: "runtime_status",
+          sessionId,
+          status: "error",
+          message: `Antigravity ACP 进程意外退出 (code=${String(code)}, signal=${String(signal)}): ${stderrTail.trim()}`,
+        });
+      }
+    });
+
+    const stdoutFilter = createAntigravityStdoutFilter({
+      onAuthorizationUrl: (parsed) => {
+        callbacks.onEvent({ type: "auth_url", url: parsed.authorizationUrl });
+      },
+    });
+
+    const webStdout = (Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>).pipeThrough(
+      stdoutFilter,
+    );
+    const webStdin = Writable.toWeb(child.stdin) as WritableStream<Uint8Array>;
+    const stream = acp.ndJsonStream(webStdin, webStdout);
+
+    const app = acp
+      .client()
+      .onNotification("session/update", (ctx) => {
+        this.handleSessionUpdate(ctx.params);
+      })
+      .onRequest("session/request_permission", async (ctx) => {
+        return await this.handlePermissionRequest(ctx.params);
+      })
+      .onRequest("fs/read_text_file", async (ctx) => {
+        const content = await callbacks.readWorkspaceTextFile({
+          sessionId,
+          cwd,
+          filePath: ctx.params.path,
+        });
+        return { content };
+      });
+
+    const connection = app.connect(stream);
+    this.connection = connection;
+
+    // Honest clientInfo declaration + read-only fs capability (writeTextFile: false preserves diff edits;
+    // no elicitation capability so questions route cleanly via interaction_* permission requests).
+    const initResult = await connection.agent.request("initialize", {
+      protocolVersion: acp.PROTOCOL_VERSION,
+      clientInfo: {
+        name: "agy-desktop",
+        title: "AGY Desktop",
+        version: "0.1.0",
+      },
+      clientCapabilities: {
+        fs: {
+          readTextFile: true,
+          writeTextFile: false,
+        },
+        terminal: false,
+      },
+    });
+
+    const agentVersion = initResult.agentInfo?.version ?? null;
+    const compatibleVersion = isCompatibleAntigravityVersion(agentVersion);
+    this.steersWithPrompt = supportsPromptSteering(agentVersion);
+
+    // Authenticate eagerly if auth methods are advertised.
+    if (Array.isArray(initResult.authMethods) && initResult.authMethods.length > 0) {
+      const hasMethod = initResult.authMethods.some((m: { id?: string }) => m.id === authMethod);
+      if (hasMethod) {
+        try {
+          await connection.agent.request("authenticate", { methodId: authMethod });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.toLowerCase().includes("auth")) {
+            throw err;
+          }
+        }
+      }
+    }
+
+    // Create or resume session
+    let sessionResp: {
+      sessionId: string;
+      configOptions?: unknown;
+      availableCommands?: unknown;
+    };
+
+    if (this.options.resumeAcpSessionId) {
+      try {
+        const resumed = await connection.agent.request<Record<string, unknown>>("session/resume", {
+          sessionId: this.options.resumeAcpSessionId,
+          cwd,
+          mcpServers: [],
+        });
+        sessionResp = {
+          sessionId: this.options.resumeAcpSessionId,
+          configOptions: resumed?.configOptions,
+        };
+      } catch {
+        sessionResp = await connection.agent.request("session/new", { cwd, mcpServers: [] });
+      }
+    } else {
+      sessionResp = await connection.agent.request("session/new", { cwd, mcpServers: [] });
+    }
+
+    this.acpSessionId = sessionResp.sessionId;
+    const parsedConfig = parseAcpConfigOptions(sessionResp.configOptions);
+    this.models = parsedConfig.models;
+    this.currentModelId = parsedConfig.currentModelId;
+    this.currentThoughtLevel = parsedConfig.currentThoughtLevel;
+
+    if (parsedConfig.models.length > 0) {
+      callbacks.onEvent({
+        type: "config_options_updated",
+        sessionId,
+        models: parsedConfig.models,
+        currentModelId: parsedConfig.currentModelId,
+        currentThoughtLevel: parsedConfig.currentThoughtLevel,
+      });
+    }
+
+    callbacks.onEvent({
+      type: "runtime_status",
+      sessionId,
+      status: "ready",
+    });
+
+    return {
+      acpSessionId: sessionResp.sessionId,
+      agentVersion,
+      compatibleVersion,
+      steersWithPrompt: this.steersWithPrompt,
+      models: this.models,
+      currentModelId: this.currentModelId,
+      currentThoughtLevel: this.currentThoughtLevel,
+      commands: this.commands,
+    };
+  }
+
+  async setModel(modelId: string): Promise<void> {
+    if (!this.connection || !this.acpSessionId) return;
+    const resp = await this.connection.agent.request("session/set_config_option", {
+      sessionId: this.acpSessionId,
+      configId: "model",
+      value: modelId,
+    });
+    const parsed = parseAcpConfigOptions((resp as Record<string, unknown>).configOptions);
+    if (parsed.models.length > 0) {
+      this.models = parsed.models;
+      this.currentModelId = parsed.currentModelId ?? modelId;
+      this.currentThoughtLevel = parsed.currentThoughtLevel;
+      this.options.callbacks.onEvent({
+        type: "config_options_updated",
+        sessionId: this.options.sessionId,
+        models: this.models,
+        currentModelId: this.currentModelId,
+        currentThoughtLevel: this.currentThoughtLevel,
+      });
+    } else {
+      this.currentModelId = modelId;
+    }
+  }
+
+  async setThoughtLevel(thoughtLevel: string): Promise<void> {
+    if (!this.connection || !this.acpSessionId) return;
+    const resp = await this.connection.agent.request("session/set_config_option", {
+      sessionId: this.acpSessionId,
+      configId: "thought_level",
+      value: thoughtLevel,
+    });
+    const parsed = parseAcpConfigOptions((resp as Record<string, unknown>).configOptions);
+    this.currentThoughtLevel = parsed.currentThoughtLevel ?? thoughtLevel;
+    if (parsed.models.length > 0) {
+      this.models = parsed.models;
+      this.options.callbacks.onEvent({
+        type: "config_options_updated",
+        sessionId: this.options.sessionId,
+        models: this.models,
+        currentModelId: this.currentModelId,
+        currentThoughtLevel: this.currentThoughtLevel,
+      });
+    }
+  }
+
+  async sendPrompt(
+    turnId: string,
+    text: string,
+    attachments: AttachmentInput[] = [],
+  ): Promise<{ stopReason: string }> {
+    if (!this.connection || !this.acpSessionId) {
+      throw new Error("ACP session is not started");
+    }
+    const contentBlocks = buildPromptContentBlocks(text, attachments);
+    if (contentBlocks.length === 0) {
+      throw new Error("Prompt requires non-empty text or supported attachments");
+    }
+
+    this.activeTurnId = turnId;
+    try {
+      const result = await this.connection.agent.request("session/prompt", {
+        sessionId: this.acpSessionId,
+        prompt: contentBlocks,
+      });
+      const stopReason = result.stopReason ?? "end_turn";
+      this.options.callbacks.onEvent({
+        type: "turn_completed",
+        sessionId: this.options.sessionId,
+        turnId,
+        stopReason,
+        status: stopReason === "cancelled" ? "cancelled" : "completed",
+      });
+      return { stopReason };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.options.callbacks.onEvent({
+        type: "turn_completed",
+        sessionId: this.options.sessionId,
+        turnId,
+        stopReason: "error",
+        status: "error",
+        error: message,
+      });
+      throw err;
+    } finally {
+      if (this.activeTurnId === turnId) {
+        this.activeTurnId = null;
+      }
+    }
+  }
+
+  async cancel(): Promise<void> {
+    if (!this.connection || !this.acpSessionId) return;
+    try {
+      await this.connection.agent.notify("session/cancel", { sessionId: this.acpSessionId });
+    } catch {
+      // ignore cancellation race
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.closed = true;
+    const child = this.child;
+    const conn = this.connection;
+    const tempDir = this.tempDir;
+    this.child = null;
+    this.connection = null;
+    this.tempDir = null;
+
+    try {
+      conn?.close();
+    } catch {
+      // ignore
+    }
+    if (child) {
+      try {
+        child.stdin.end();
+      } catch {
+        // ignore
+      }
+      await killProcessTree(child.pid);
+    }
+    if (tempDir) {
+      await cleanupTempDirWithRetry(tempDir);
+    }
+  }
+
+  private handleSessionUpdate(notification: acp.SessionNotification): void {
+    const update = notification.update as unknown as Record<string, unknown> | undefined;
+    if (!update || typeof update.sessionUpdate !== "string") return;
+
+    const { sessionId, callbacks } = this.options;
+    const turnId = this.activeTurnId ?? "post-settle";
+
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk": {
+        const content = update.content as Record<string, unknown> | undefined;
+        if (content?.type === "text" && typeof content.text === "string") {
+          callbacks.onEvent({
+            type: "text_delta",
+            sessionId,
+            turnId,
+            delta: content.text,
+          });
+        }
+        break;
+      }
+      case "agent_thought_chunk": {
+        const content = update.content as Record<string, unknown> | undefined;
+        if (content?.type === "text" && typeof content.text === "string") {
+          callbacks.onEvent({
+            type: "thinking_delta",
+            sessionId,
+            turnId,
+            delta: content.text,
+          });
+        }
+        break;
+      }
+      case "tool_call":
+      case "tool_call_update": {
+        const title = typeof update.title === "string" ? update.title : "Tool Call";
+        const toolCallId =
+          typeof update.toolCallId === "string" ? update.toolCallId : crypto.randomUUID();
+        const kind = typeof update.kind === "string" ? update.kind : "other";
+        const rawInput =
+          update.rawInput && typeof update.rawInput === "object"
+            ? (update.rawInput as Record<string, unknown>)
+            : undefined;
+
+        if (isUpdateStepsTool(title)) {
+          const steps = extractTodoSteps(rawInput);
+          if (steps) {
+            callbacks.onEvent({
+              type: "todo_steps_updated",
+              sessionId,
+              steps,
+            });
+            return;
+          }
+        }
+
+        const rawStatus = typeof update.status === "string" ? update.status : "in_progress";
+        const status: "pending" | "in_progress" | "completed" | "failed" =
+          rawStatus === "completed" || rawStatus === "failed" || rawStatus === "pending"
+            ? rawStatus
+            : "in_progress";
+
+        callbacks.onEvent({
+          type: "tool_call",
+          sessionId,
+          turnId,
+          toolCallId,
+          title,
+          kind,
+          status,
+          rawInput,
+          output: extractToolOutputText(update.rawOutput, update.content),
+          changedPaths: extractChangedPaths(rawInput, update.locations),
+        });
+        break;
+      }
+      case "config_option_update": {
+        const parsed = parseAcpConfigOptions(update.configOptions);
+        if (parsed.models.length > 0) {
+          this.models = parsed.models;
+          this.currentModelId = parsed.currentModelId;
+          this.currentThoughtLevel = parsed.currentThoughtLevel;
+          callbacks.onEvent({
+            type: "config_options_updated",
+            sessionId,
+            models: parsed.models,
+            currentModelId: parsed.currentModelId,
+            currentThoughtLevel: parsed.currentThoughtLevel,
+          });
+        }
+        break;
+      }
+      case "available_commands_update": {
+        const cmds = normalizeSlashCommands(update.availableCommands);
+        this.commands = cmds;
+        callbacks.onEvent({
+          type: "available_commands_updated",
+          sessionId,
+          commands: cmds,
+        });
+        break;
+      }
+      case "usage_update": {
+        const used = typeof update.used === "number" ? update.used : 0;
+        const meta = update._meta as Record<string, unknown> | undefined;
+        const inputTokens = typeof meta?.inputTokens === "number" ? meta.inputTokens : used;
+        const outputTokens = typeof meta?.outputTokens === "number" ? meta.outputTokens : 0;
+        const thinkingTokens = typeof meta?.thinkingTokens === "number" ? meta.thinkingTokens : 0;
+        callbacks.onEvent({
+          type: "usage_updated",
+          sessionId,
+          turnId,
+          inputTokens,
+          outputTokens,
+          thinkingTokens,
+        });
+        break;
+      }
+      default:
+        // Forward-compatible: safely ignore unknown ACP notification shapes.
+        break;
+    }
+  }
+
+  private async handlePermissionRequest(
+    params: acp.RequestPermissionRequest,
+  ): Promise<acp.RequestPermissionResponse> {
+    const { sessionId, callbacks } = this.options;
+    const toolCall = (params.toolCall ?? {}) as unknown as Record<string, unknown>;
+    const toolCallId =
+      typeof toolCall.toolCallId === "string" ? toolCall.toolCallId : crypto.randomUUID();
+    const options = normalizePermissionOptions(params.options);
+
+    // 1. Route `interaction_*` requests to AskToolCard instead of PermissionCard.
+    if (isInteractionQuestion(toolCallId)) {
+      const ask = extractAskQuestionFromPermission(toolCall, options);
+      const request: PendingAskRequest = {
+        requestId: crypto.randomUUID(),
+        sessionId,
+        toolCallId,
+        title: ask.title,
+        prompt: ask.prompt,
+        multiSelect: ask.multiSelect,
+        options: ask.askOptions,
+        createdAt: Date.now(),
+      };
+      callbacks.onEvent({ type: "ask_question", request });
+      const answer = await callbacks.awaitUserAsk(request);
+      const selected = answer.optionIds[0];
+      if (!selected) {
+        return { outcome: { outcome: "cancelled" } };
+      }
+      return {
+        outcome: {
+          outcome: "selected",
+          optionId: selected,
+        },
+      };
+    }
+
+    // 2. Normal tool permission request: evaluate via Rust host-core policy first.
+    const toolKind = typeof toolCall.kind === "string" ? toolCall.kind : "other";
+    const toolTitle = typeof toolCall.title === "string" ? toolCall.title : "Tool Action";
+    const rawInput =
+      toolCall.rawInput && typeof toolCall.rawInput === "object"
+        ? (toolCall.rawInput as Record<string, unknown>)
+        : undefined;
+
+    const evaluated = await callbacks.evaluatePermission({
+      sessionId,
+      toolKind,
+      toolTitle,
+      rawInput,
+    });
+
+    if (evaluated.decision === "allow") {
+      const optionId = selectPermissionOptionId(options, "allow_once");
+      if (optionId) {
+        return { outcome: { outcome: "selected", optionId } };
+      }
+    } else if (evaluated.decision === "deny") {
+      const optionId = selectPermissionOptionId(options, "deny");
+      return optionId
+        ? { outcome: { outcome: "selected", optionId } }
+        : { outcome: { outcome: "cancelled" } };
+    }
+
+    // 3. Escalate to inline queued PermissionCard (no automatic timeout).
+    const request: PendingPermissionRequest = {
+      requestId: crypto.randomUUID(),
+      sessionId,
+      toolCallId,
+      toolKind,
+      toolTitle,
+      toolKey: evaluated.toolKey,
+      rawInput,
+      options,
+      createdAt: Date.now(),
+    };
+    callbacks.onEvent({ type: "permission_request", request });
+
+    const userResponse = await callbacks.awaitUserPermission(request);
+    const chosenId =
+      userResponse.optionId ?? selectPermissionOptionId(options, userResponse.decision);
+    if (!chosenId) {
+      return { outcome: { outcome: "cancelled" } };
+    }
+    return {
+      outcome: {
+        outcome: "selected",
+        optionId: chosenId,
+      },
+    };
+  }
+}
+
+export function normalizeRelativeReadPath(cwd: string, requestedPath: string): string {
+  if (!path.isAbsolute(requestedPath)) return requestedPath;
+  return path.relative(cwd, requestedPath);
+}

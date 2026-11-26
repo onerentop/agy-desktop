@@ -1,0 +1,20 @@
+{
+  "name": "@agy-desktop/antigravity-acp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.12.0",
+    "@agy-desktop/shared": "workspace:*",
+    "zod": "^4.0.0"
+  }
+}

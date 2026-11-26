@@ -1,0 +1,141 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { AuthMethod } from "@agy-desktop/shared";
+
+const REMOVED_ENV_KEYS = new Set([
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_CLOUD_QUOTA_PROJECT",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "GCLOUD_PROJECT",
+  "CLOUDSDK_CORE_PROJECT",
+  "AGY_ACP_CCPA_PROJECT",
+  "AGY_ACP_ENABLE_OAUTH",
+  "GEMINI_HOME",
+  "AGY_ACP_FORCE_FILE_STORAGE",
+  "AGY_CLI_DISABLE_AUTO_UPDATE",
+  "BROWSER",
+  "PYTHONUNBUFFERED",
+  "ELECTRON_RUN_AS_NODE",
+  "CHROME_CRASHPAD_PIPE_NAME",
+]);
+
+const TEMP_DIR_PREFIX = "agy-d-";
+
+export interface AgyProfile {
+  geminiHome: string;
+  acpDir: string;
+  tokenPath: string;
+}
+
+export function prepareProfile(baseDataDir: string, profileName = "default"): AgyProfile {
+  const geminiHome = path.join(baseDataDir, "profiles", profileName);
+  const acpDir = path.join(geminiHome, "antigravity-acp");
+  fs.mkdirSync(acpDir, { recursive: true });
+  return {
+    geminiHome,
+    acpDir,
+    tokenPath: path.join(acpDir, "antigravity-oauth-token"),
+  };
+}
+
+export function hasOAuthToken(profile: AgyProfile): boolean {
+  try {
+    const stat = fs.statSync(profile.tokenPath);
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function createProcessTempDir(): string {
+  const shortId = crypto.randomBytes(4).toString("hex");
+  const dir = path.join(os.tmpdir(), `${TEMP_DIR_PREFIX}${shortId}`);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export async function cleanupTempDirWithRetry(dir: string, attempts = 5): Promise<void> {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, 250 * (i + 1)));
+    }
+  }
+}
+
+export function sweepStaleTempDirs(maxAgeMs = 6 * 60 * 60 * 1000): void {
+  try {
+    const base = os.tmpdir();
+    const now = Date.now();
+    for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(TEMP_DIR_PREFIX)) continue;
+      const full = path.join(base, entry.name);
+      try {
+        const stat = fs.statSync(full);
+        if (now - stat.mtimeMs > maxAgeMs) {
+          fs.rmSync(full, { recursive: true, force: true });
+        }
+      } catch {
+        // ignore busy dirs
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function buildAgyArgs(profile: AgyProfile, extraArgs: string[] = []): string[] {
+  return [
+    "acp",
+    "--gemini-dir",
+    profile.geminiHome,
+    "--app-data-dir",
+    "antigravity-acp",
+    ...extraArgs,
+  ];
+}
+
+export function buildAgyEnv(options: {
+  profile: AgyProfile;
+  tempDir: string;
+  authMethod: AuthMethod;
+  apiKey?: string | null;
+  forLogin?: boolean;
+}): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (REMOVED_ENV_KEYS.has(key) || REMOVED_ENV_KEYS.has(key.toUpperCase())) continue;
+    if (options.forLogin && (key === "DISPLAY" || key === "WAYLAND_DISPLAY")) continue;
+    env[key] = value;
+  }
+
+  env.GEMINI_HOME = options.profile.geminiHome;
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
+  env.PYTHONUNBUFFERED = "1";
+
+  if (process.platform === "win32") {
+    env.TEMP = options.tempDir;
+    env.TMP = options.tempDir;
+  } else {
+    env.TMPDIR = options.tempDir;
+  }
+
+  if (options.authMethod === "oauth-personal") {
+    // Force per-profile token storage instead of colliding on the shared OS keyring entry.
+    env.AGY_ACP_FORCE_FILE_STORAGE = "1";
+    env.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
+  } else if (options.authMethod === "gemini-api-key" && options.apiKey) {
+    env.GEMINI_API_KEY = options.apiKey;
+  }
+
+  return env;
+}
