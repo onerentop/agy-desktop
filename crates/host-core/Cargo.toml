@@ -1,0 +1,36 @@
+[package]
+name = "host-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AGY-Desktop Rust host core (SQLite, permissions, workspace files, Git review)"
+
+[[bin]]
+name = "agy-desktop-host-core"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+ignore = "0.4"
+rusqlite = { version = "0.43", features = ["bundled", "functions"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+similar = "3.2"
+thiserror = "2"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "process"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"

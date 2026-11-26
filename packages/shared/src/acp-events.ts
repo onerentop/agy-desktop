@@ -1,0 +1,88 @@
+import type { ModelOption, SlashCommand, TodoStep } from "./domain.ts";
+
+export interface PermissionOptionItem {
+  optionId: string;
+  name: string;
+  kind: "allow_once" | "allow_always" | "reject_once" | "reject_always" | string;
+  description?: string;
+}
+
+export interface PendingPermissionRequest {
+  requestId: string;
+  sessionId: string;
+  toolCallId: string;
+  toolKind: string;
+  toolTitle: string;
+  toolKey: string;
+  rawInput?: Record<string, unknown>;
+  options: PermissionOptionItem[];
+  createdAt: number;
+}
+
+export interface AskQuestionOption {
+  optionId: string;
+  label: string;
+  description?: string;
+}
+
+export interface PendingAskRequest {
+  requestId: string;
+  sessionId: string;
+  toolCallId: string;
+  title: string;
+  prompt: string;
+  multiSelect: boolean;
+  options: AskQuestionOption[];
+  createdAt: number;
+}
+
+export type AcpNormalizedEvent =
+  | {
+      type: "runtime_status";
+      sessionId: string;
+      status: "starting" | "ready" | "idle" | "error";
+      message?: string;
+    }
+  | { type: "auth_url"; url: string }
+  | { type: "text_delta"; sessionId: string; turnId: string; delta: string }
+  | { type: "thinking_delta"; sessionId: string; turnId: string; delta: string }
+  | {
+      type: "tool_call";
+      sessionId: string;
+      turnId: string;
+      toolCallId: string;
+      title: string;
+      kind: string;
+      status: "pending" | "in_progress" | "completed" | "failed";
+      rawInput?: Record<string, unknown>;
+      output?: string;
+      changedPaths?: string[];
+    }
+  | { type: "todo_steps_updated"; sessionId: string; steps: TodoStep[] }
+  | { type: "permission_request"; request: PendingPermissionRequest }
+  | { type: "ask_question"; request: PendingAskRequest }
+  | {
+      type: "config_options_updated";
+      sessionId: string;
+      models: ModelOption[];
+      currentModelId: string | null;
+      currentThoughtLevel: string | null;
+    }
+  | { type: "available_commands_updated"; sessionId: string; commands: SlashCommand[] }
+  | {
+      type: "usage_updated";
+      sessionId: string;
+      turnId: string;
+      inputTokens: number;
+      outputTokens: number;
+      thinkingTokens: number;
+    }
+  | {
+      type: "turn_completed";
+      sessionId: string;
+      turnId: string;
+      stopReason: string;
+      status: "completed" | "cancelled" | "error";
+      error?: string;
+    }
+  | { type: "error"; sessionId: string; message: string; code?: string };
