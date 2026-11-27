@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Session } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { stripProtocolMarkers } from "../src/lib/protocolMarkers.ts";
 
 vi.mock("electron", () => ({
   app: { dock: { setBadge: vi.fn() } },
@@ -475,5 +476,17 @@ describe("Batch 9: LAN WebUI, Voice, SSH Remote Hosts, Computer Use & Taskbar Ba
     }
     expect(png1.equals(png9)).toBe(false);
     expect(png9.equals(png15)).toBe(false);
+  });
+
+  it("strips internal Goal protocol HTML comment markers outside code blocks while preserving code examples", () => {
+    expect(stripProtocolMarkers("你好！有什么我可以帮你的吗？\n<!-- GOAL_COMPLETE -->")).toBe(
+      "你好！有什么我可以帮你的吗？",
+    );
+    expect(
+      stripProtocolMarkers(
+        "Use `<!-- GOAL_COMPLETE -->` inside code.\n```html\n<!-- GOAL_COMPLETE -->\n```\n<!-- GOAL_COMPLETE -->",
+      ),
+    ).toBe("Use `<!-- GOAL_COMPLETE -->` inside code.\n```html\n<!-- GOAL_COMPLETE -->\n```");
+    expect(stripMarkdownForSpeech("任务已完成。\n<!-- GOAL_COMPLETE -->")).toBe("任务已完成。");
   });
 });

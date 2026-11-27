@@ -1,3 +1,5 @@
+import { stripProtocolMarkers } from "./protocolMarkers.ts";
+
 export type DictationStatus = "idle" | "listening" | "transcribing" | "error";
 
 export type LiveVoicePhase = "idle" | "listening" | "thinking" | "speaking" | "muted" | "ended";
@@ -115,7 +117,7 @@ export function insertTextAtCursor(
 }
 
 export function stripMarkdownForSpeech(markdown: string): string {
-  return markdown
+  return stripProtocolMarkers(markdown)
     .replace(/```[\s\S]*?```/g, " [code block] ")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")

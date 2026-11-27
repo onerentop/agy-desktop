@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { stripProtocolMarkers } from "../../lib/protocolMarkers.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import {
   AskToolCard,
@@ -55,7 +56,7 @@ function CopyButton({ text, label }: { text: string; label?: string }) {
     <button
       type="button"
       onClick={() => {
-        void navigator.clipboard.writeText(text);
+        void navigator.clipboard.writeText(stripProtocolMarkers(text));
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1500);
       }}

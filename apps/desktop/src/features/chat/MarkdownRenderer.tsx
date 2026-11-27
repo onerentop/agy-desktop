@@ -8,6 +8,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { codeToHtml } from "shiki";
 import { isGenUiLanguage } from "../../lib/genUiUtils.ts";
+import { stripProtocolMarkers } from "../../lib/protocolMarkers.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import { GenUiCard } from "./GenUiCard.tsx";
 
@@ -288,6 +289,7 @@ export function ShikiCodeView({
 
 export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: { content: string }) {
   const isDark = useAppStore((s) => s.resolvedIsDark);
+  const displayContent = stripProtocolMarkers(content);
 
   return (
     <div className="agy-prose selectable-content">
@@ -317,7 +319,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: { co
           },
         }}
       >
-        {content}
+        {displayContent}
       </ReactMarkdown>
     </div>
   );
