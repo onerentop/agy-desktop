@@ -4,15 +4,18 @@ import path from "node:path";
 import type { AcpNormalizedEvent } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  AcpSessionPool,
   AcpSessionRuntime,
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
   buildAgyArgs,
   buildAgyEnv,
   classifyAntigravityVersion,
+  cleanupManagedAgentFiles,
   createAntigravityStdoutFilter,
   extractPlanTodoSteps,
   formatAcpMcpServers,
   isCompatibleAntigravityVersion,
+  parseAcpRuntimeRetryLine,
   parseAuthorizationUrl,
   prepareProfile,
   syncManagedAgentFile,
@@ -127,7 +130,7 @@ describe("antigravity-acp unit helpers", () => {
 
     const cleansedArgs = buildAgyArgs(profile, [], [], {
       includeDefaultCustomizations: false,
-      agentName: "pi-default",
+      logFilePath: "/tmp/acp-runtime.log",
     });
     expect(cleansedArgs).toEqual([
       "acp",
@@ -136,8 +139,8 @@ describe("antigravity-acp unit helpers", () => {
       "--app-data-dir",
       "antigravity-acp",
       "--include-default-customizations=false",
-      "--agent",
-      "pi-default",
+      "--log-file",
+      "/tmp/acp-runtime.log",
     ]);
 
     const agentFile = syncManagedAgentFile(profile, "pi-default", "You are PI-Desktop.");
@@ -145,6 +148,19 @@ describe("antigravity-acp unit helpers", () => {
     expect(agentContent).toContain("name: pi-default");
     expect(agentContent).toContain("mainAgent: true");
     expect(agentContent).toContain("You are PI-Desktop.");
+
+    cleanupManagedAgentFiles(profile);
+    expect(fs.existsSync(agentFile)).toBe(false);
+
+    const retry429 = parseAcpRuntimeRetryLine(
+      "I1126 23:56:24.339631 368 run.go:308] Run: attempt 2 failed (transport error (ResourceExhausted, HTTP 429): RESOURCE_EXHAUSTED (code 429)), retrying in 6.313024791s",
+    );
+    expect(retry429).not.toBeNull();
+    expect(retry429?.attempt).toBe(2);
+    expect(retry429?.isRateLimit).toBe(true);
+    expect(retry429?.retrySeconds).toBe(6);
+    expect(retry429?.summary).toContain("HTTP 429");
+    expect(parseAcpRuntimeRetryLine("unrelated log line")).toBeNull();
 
     const formatted = formatAcpMcpServers([
       {
@@ -492,5 +508,121 @@ rl.on("line", async (line) => {
           e.type === "text_delta" && e.delta === "Choice=opt_react,Perm=allow_once,MCP=active-mcp",
       ),
     ).toBe(true);
+  });
+
+  it("claims a pre-warmed standby runtime in AcpSessionPool without re-running initialize", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-standby-acp-"));
+    tempDirs.push(dir);
+
+    const mockAgentPath = path.join(dir, "mock-standby.mjs");
+    fs.writeFileSync(
+      mockAgentPath,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let initCount = 0;
+
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    initCount += 1;
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: msg.params.protocolVersion,
+        agentInfo: { name: "mock-standby", version: "1.5.17" },
+        agentCapabilities: {},
+        authMethods: [],
+      },
+    });
+  } else if (msg.method === "session/new") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: "warm-sess-" + initCount + "-" + msg.params.cwd,
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            type: "select",
+            currentValue: "gemini-4-neon",
+            options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+          },
+          {
+            id: "thought_level",
+            name: "Thinking",
+            category: "thought_level",
+            type: "select",
+            currentValue: "high",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ],
+      },
+    });
+  } else if (msg.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: msg.params.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "initCount=" + initCount },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const pool = new AcpSessionPool();
+    const profile = prepareProfile(dir);
+    try {
+      await pool.prewarmStandby({
+        binaryPath: process.execPath,
+        customArgs: [mockAgentPath],
+        profile,
+        authMethod: "oauth-personal",
+      });
+      expect(pool.hasWarmStandby()).toBe(true);
+
+      const events: AcpNormalizedEvent[] = [];
+      const { runtime, started, fromStandby } = await pool.ensureStarted({
+        sessionId: "sess-warm-1",
+        cwd: dir,
+        binaryPath: process.execPath,
+        customArgs: [mockAgentPath],
+        profile,
+        authMethod: "oauth-personal",
+        callbacks: {
+          onEvent: (ev) => events.push(ev),
+          evaluatePermission: async () => ({ decision: "allow", toolKey: "k", reason: "ok" }),
+          awaitUserPermission: async () => ({ decision: "allow_once" }),
+          awaitUserAsk: async () => ({ optionIds: [] }),
+          readWorkspaceTextFile: async () => "",
+        },
+      });
+
+      expect(fromStandby).toBe(true);
+      expect(started?.acpSessionId).toBe(`warm-sess-1-${dir}`);
+      expect(runtime.currentModel).toBe("gemini-4-neon");
+      expect(runtime.currentThought).toBe("high");
+
+      const res = await runtime.sendPrompt("turn-warm", "Hello warm");
+      expect(res.stopReason).toBe("end_turn");
+      expect(events.some((e) => e.type === "text_delta" && e.delta === "initCount=1")).toBe(true);
+    } finally {
+      await pool.stopAll();
+      expect(pool.hasWarmStandby()).toBe(false);
+    }
   });
 });

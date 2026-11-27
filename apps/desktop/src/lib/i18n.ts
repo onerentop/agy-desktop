@@ -629,7 +629,7 @@ const resources = {
       sysPromptPiFilesLabel: "兼容 .pi/SYSTEM.md 文件",
       sysPromptPiFilesDesc: "自动读取项目 .pi/SYSTEM.md 与 APPEND_SYSTEM.md 覆盖或追加",
       sysPromptAcpNote:
-        "说明：通过官方 --include-default-customizations=false 与隔离 --agent 配置文件替换主 Agent 提示词，合规且不污染本机 ~/.gemini；Antigravity 服务端安全与工具协议底座仍由内核托管。",
+        "说明：通过官方 --include-default-customizations=false 剥离 Antigravity 内置定制包，并在会话首轮（或修改提示词后的下一轮）自动注入清洗后的 PI / 自定义系统指令（兼顾提示词缓存命中，同时规避 agy --agent 模式在普通 OAuth 账号下的 HTTP 429 限流问题）；Antigravity 服务端安全与工具协议底座仍由内核托管。",
       binaryStatusRecommended: "推荐版本",
       binaryStatusCompatible: "兼容",
       binaryStatusOutdated: "版本过低",
@@ -1792,7 +1792,7 @@ const resources = {
       sysPromptPiFilesDesc:
         "Automatically loads workspace/global .pi/SYSTEM.md (replace) & APPEND_SYSTEM.md (append)",
       sysPromptAcpNote:
-        "Note: Uses official --include-default-customizations=false and isolated --agent manifests without touching your ~/.gemini directory. Antigravity's core safety and tool protocol remains managed by the server.",
+        "Note: Strips Antigravity built-in customizations via official --include-default-customizations=false and injects your sanitized PI / custom system prompt on the first turn (or whenever edited), preserving KV prompt caching while avoiding agy --agent's HTTP 429 AgentScript quota limit on consumer OAuth accounts.",
       binaryStatusRecommended: "Recommended",
       binaryStatusCompatible: "Compatible",
       binaryStatusOutdated: "Outdated",

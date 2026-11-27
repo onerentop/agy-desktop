@@ -6,12 +6,12 @@ import {
   AcpSessionPool,
   type AgyProfile,
   AntigravityAuthManager,
+  cleanupManagedAgentFiles,
   normalizeRelativeReadPath,
   prepareProfile,
   probeAgyBinaryStatus,
   resolveAgyBinary,
   sweepStaleTempDirs,
-  syncManagedAgentFile,
 } from "@agy-desktop/antigravity-acp";
 import {
   type AcpNormalizedEvent,
@@ -82,6 +82,7 @@ interface TurnAccumulator {
   sessionId: string;
   projectPath: string | null;
   preTreeOid: string | null;
+  preTreeOidPromise: Promise<string | null> | null;
   isPlanTurn: boolean;
   planApprovalId: string | null;
   modeRunId: string | null;
@@ -120,6 +121,7 @@ export class AgentBridge {
   private readonly activePlanApprovalBySession = new Map<string, string>();
   private readonly promptQueues = new Map<string, QueuedPromptItem[]>();
   private readonly staleRuntimeSessions = new Set<string>();
+  private readonly appliedSystemPromptBySession = new Map<string, string>();
   private readonly turnCompletionWaiters = new Map<
     string,
     Array<(res: { status: "completed" | "cancelled" | "error"; error?: string }) => void>
@@ -166,6 +168,7 @@ export class AgentBridge {
     if (this.activeTurns.has(input.sessionId)) {
       throw new Error("Cannot edit or regenerate while a turn is currently running.");
     }
+    this.appliedSystemPromptBySession.delete(input.sessionId);
     await this.pool.closeSession(input.sessionId).catch(() => {});
     return await this.host.call("session.branchAndTruncate", input);
   }
@@ -182,6 +185,39 @@ export class AgentBridge {
     return await this.host.call("profile.getActive", {});
   }
 
+  async prewarm(): Promise<void> {
+    try {
+      const [cfg, authStatus] = await Promise.all([this.getConfig(), this.getAuthStatus()]);
+      if (!authStatus.authenticated) return;
+      const resolved = resolveAgyBinary(cfg.agyBinaryOverride);
+      if (!resolved.found || !resolved.path) return;
+
+      const activeProfile = await this.getActiveProfileRecord();
+      const profileDir = this.resolveProfileDir(activeProfile.slug);
+      cleanupManagedAgentFiles(profileDir);
+
+      const sysPromptSpec = resolveEffectiveSystemPrompt(cfg.systemPrompt, null);
+      await this.pool.prewarmStandby({
+        binaryPath: resolved.path,
+        profile: profileDir,
+        authMethod: activeProfile.authMethod,
+        apiKey: this.secrets.get(this.apiKeySecretName(activeProfile.slug)),
+        vertexProject: activeProfile.vertexProject,
+        vertexLocation: activeProfile.vertexLocation,
+        vertexCredentialsPath: activeProfile.vertexCredentialsPath,
+        networkProxy: cfg.networkProxy,
+        includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
+      });
+      this.logger?.log(
+        "acp",
+        "info",
+        `Pre-warmed standby ACP runtime (profile=${activeProfile.slug})`,
+      );
+    } catch {
+      // Non-fatal background prewarm
+    }
+  }
+
   async invalidateRuntimes(): Promise<void> {
     const idleToClose: string[] = [];
     for (const sessionId of this.pool.listSessionIds()) {
@@ -192,7 +228,12 @@ export class AgentBridge {
         idleToClose.push(sessionId);
       }
     }
-    await Promise.allSettled(idleToClose.map((id) => this.pool.closeSession(id)));
+    await Promise.allSettled([
+      this.pool.invalidateStandby(),
+      ...idleToClose.map((id) => this.pool.closeSession(id)),
+    ]);
+    // Re-warm standby lazily with updated settings so the next new session stays instant
+    void this.prewarm().catch(() => {});
   }
 
   async getConfig(): Promise<AppConfig> {
@@ -485,6 +526,7 @@ export class AgentBridge {
     });
 
     // Reset remote ACP session ID and tear down old runtime so next turn starts fresh with checkpoint summary
+    this.appliedSystemPromptBySession.delete(sessionId);
     await this.host.call("session.update", { id: sessionId, acpSessionId: null });
     await this.pool.closeSession(sessionId);
 
@@ -861,6 +903,7 @@ export class AgentBridge {
       sessionId: input.sessionId,
       projectPath: effectiveWorkspacePath,
       preTreeOid: null,
+      preTreeOidPromise: null,
       isPlanTurn: session.mode === "plan",
       planApprovalId,
       modeRunId,
@@ -897,13 +940,37 @@ export class AgentBridge {
 
     // 3. Run pre-turn Git snapshot, ACP startup, and prompt asynchronously so IPC returns immediately
     void (async () => {
+      const dispatchStartedAt = Date.now();
       try {
+        // Start Git pre-turn snapshot in background; never block session/prompt on Git hashing
         const preTurnPromise = effectiveWorkspacePath
           ? this.host
               .call("review.capturePreTurn", { projectPath: effectiveWorkspacePath })
               .then((snap) => snap.treeOid)
               .catch(() => null)
           : Promise.resolve(null);
+        acc.preTreeOidPromise = preTurnPromise;
+        void preTurnPromise.then((oid) => {
+          acc.preTreeOid = oid;
+        });
+
+        // Kick off ALL context lookups in parallel with ACP runtime attach/startup
+        const skillMatch = parseInvokedSkill(input.text);
+        const subMatch = !opts?.overrideSubagent ? parseInvokedSubagent(input.text) : null;
+
+        const instPromise = this.extensions.getInstructions(session.projectId).catch(() => null);
+        const memoriesPromise = session.projectId
+          ? this.host.call("memory.list", { projectId: session.projectId }).catch(() => [])
+          : Promise.resolve([]);
+        const checkpointsPromise = !session.acpSessionId
+          ? this.host.call("context.listCheckpoints", { sessionId: session.id }).catch(() => [])
+          : Promise.resolve([]);
+        const skillsPromise = skillMatch
+          ? this.extensions.listSkills(effectiveWorkspacePath).catch(() => [])
+          : Promise.resolve([]);
+        const subagentsPromise = subMatch
+          ? this.host.call("subagent.list", {}).catch(() => [])
+          : Promise.resolve([]);
 
         const [mcpServers, activeProfile] = await Promise.all([
           this.extensions.getEffectiveMcpServers(session.projectId).catch(() => []),
@@ -915,11 +982,18 @@ export class AgentBridge {
           cfg.systemPrompt,
           effectiveWorkspacePath,
         );
-        if (sysPromptSpec.agentName && sysPromptSpec.systemPromptBody) {
-          syncManagedAgentFile(profileDir, sysPromptSpec.agentName, sysPromptSpec.systemPromptBody);
-        }
+        // Clean up any legacy managed agent manifests so `agy acp` stays out of AgentScript mode
+        // (which hits HTTP 429 ResourceExhausted on consumer OAuth accounts in agy v1.5.17).
+        cleanupManagedAgentFiles(profileDir);
 
-        const [{ runtime, started }, preTreeOid] = await Promise.all([
+        const [
+          { runtime, started, fromStandby },
+          instSnap,
+          memories,
+          checkpoints,
+          allSkills,
+          allSubs,
+        ] = await Promise.all([
           this.pool.ensureStarted({
             sessionId: input.sessionId,
             cwd,
@@ -934,35 +1008,47 @@ export class AgentBridge {
             vertexCredentialsPath: activeProfile.vertexCredentialsPath,
             networkProxy: cfg.networkProxy,
             includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
-            agentName: sysPromptSpec.agentName,
             resumeAcpSessionId: session.acpSessionId,
             callbacks: this.makeCallbacks([cwd, ...effectiveAdditionalDirs]),
           }),
-          preTurnPromise,
+          instPromise,
+          memoriesPromise,
+          checkpointsPromise,
+          skillsPromise,
+          subagentsPromise,
         ]);
-        acc.preTreeOid = preTreeOid;
 
         if (started) {
           this.logger?.log(
             "acp",
             "info",
-            `ACP runtime started for session=${session.id} acpSessionId=${started.acpSessionId} (version=${started.agentVersion ?? "unknown"})`,
+            `ACP runtime started for session=${session.id} acpSessionId=${started.acpSessionId} (version=${started.agentVersion ?? "unknown"}, standby=${String(Boolean(fromStandby))}, prePromptMs=${Date.now() - dispatchStartedAt})`,
           );
-          await this.host.call("session.update", {
-            id: session.id,
-            acpSessionId: started.acpSessionId,
-          });
+          // Persist ACP session ID & updated model catalog without blocking session/prompt dispatch
+          void this.host
+            .call("session.update", {
+              id: session.id,
+              acpSessionId: started.acpSessionId,
+            })
+            .catch(() => {});
           if (started.models.length > 0) {
-            await this.updateConfig({ cachedModels: started.models });
+            const prevIds = cfg.cachedModels.map((m) => m.id).join(",");
+            const nextIds = started.models.map((m) => m.id).join(",");
+            if (prevIds !== nextIds) {
+              void this.updateConfig({ cachedModels: started.models }).catch(() => {});
+            }
           }
         }
 
-        // Apply model / thought level selection if specified (Fast Mode prefers lowest thought level)
+        // Apply model / thought level ONLY when different from the runtime's active selection
         const desiredModel = session.modelId ?? cfg.defaultModelId;
-        if (desiredModel) {
+        if (desiredModel && desiredModel !== runtime.currentModel) {
           await runtime.setModel(desiredModel).catch(() => {});
         }
-        const activeModelObj = cfg.cachedModels.find((m) => m.id === desiredModel);
+        const modelCatalog = started?.models.length ? started.models : cfg.cachedModels;
+        const activeModelObj = modelCatalog.find(
+          (m) => m.id === (desiredModel ?? runtime.currentModel),
+        );
         const fastThought =
           activeModelObj?.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
             ?.value ??
@@ -971,28 +1057,13 @@ export class AgentBridge {
         const desiredThought = session.fastMode
           ? fastThought
           : (session.thoughtLevel ?? cfg.defaultThoughtLevel);
-        if (desiredThought) {
+        if (desiredThought && desiredThought !== runtime.currentThought) {
           await runtime.setThoughtLevel(desiredThought).catch(() => {});
         }
 
-        // Assemble instructions, memories, compaction checkpoint (on fresh ACP session), skill & subagent
-        const [instSnap, memories, checkpoints] = await Promise.all([
-          this.extensions.getInstructions(session.projectId).catch(() => null),
-          session.projectId
-            ? this.host.call("memory.list", { projectId: session.projectId }).catch(() => [])
-            : Promise.resolve([]),
-          !session.acpSessionId
-            ? this.host.call("context.listCheckpoints", { sessionId: session.id }).catch(() => [])
-            : Promise.resolve([]),
-        ]);
-
         let workingText = input.text;
         let activeSkill = null;
-        const skillMatch = parseInvokedSkill(workingText);
         if (skillMatch) {
-          const allSkills = await this.extensions
-            .listSkills(effectiveWorkspacePath)
-            .catch(() => []);
           activeSkill =
             allSkills.find(
               (s) => s.enabled && s.name.toLowerCase() === skillMatch.skillName.toLowerCase(),
@@ -1003,15 +1074,11 @@ export class AgentBridge {
         }
 
         let activeSubagent: CustomSubagent | null = opts?.overrideSubagent ?? null;
-        if (!activeSubagent) {
-          const subMatch = parseInvokedSubagent(workingText);
-          if (subMatch) {
-            const allSubs = await this.host.call("subagent.list", {}).catch(() => []);
-            activeSubagent =
-              allSubs.find((a) => a.enabled && a.slug.toLowerCase() === subMatch.slug) ?? null;
-            if (activeSubagent && subMatch.cleanedText) {
-              workingText = subMatch.cleanedText;
-            }
+        if (!activeSubagent && subMatch) {
+          activeSubagent =
+            allSubs.find((a) => a.enabled && a.slug.toLowerCase() === subMatch.slug) ?? null;
+          if (activeSubagent && subMatch.cleanedText) {
+            workingText = subMatch.cleanedText;
           }
         }
 
@@ -1023,9 +1090,22 @@ export class AgentBridge {
         const skipProjectInstructions =
           Boolean(cfg.systemPrompt?.dedupeWorkspaceRules) && instSnap?.projectFile === "AGENTS.md";
 
+        const desiredSysPrompt = sysPromptSpec.systemPromptBody ?? "";
+        const shouldInjectSystemPrompt =
+          Boolean(desiredSysPrompt) &&
+          (!isSubsequentTurn ||
+            !cfg.systemPrompt?.injectContextFirstTurnOnly ||
+            this.appliedSystemPromptBySession.get(session.id) !== desiredSysPrompt);
+        if (desiredSysPrompt) {
+          this.appliedSystemPromptBySession.set(session.id, desiredSysPrompt);
+        } else {
+          this.appliedSystemPromptBySession.delete(session.id);
+        }
+
         const effectivePrompt = buildEffectivePrompt({
           userText: workingText,
           sessionMode: session.mode,
+          systemPrompt: shouldInjectSystemPrompt ? desiredSysPrompt : null,
           globalInstructions: instSnap?.globalContent,
           projectInstructions: instSnap?.projectContent,
           instructionsEnabled: projectInstructionsEnabled,
@@ -1052,7 +1132,12 @@ export class AgentBridge {
           "info",
           `Turn ${turn.id} finished for session=${session.id} (stopReason=${res.stopReason})`,
         );
-        await this.finalizeTurn(acc, res.stopReason === "cancelled" ? "cancelled" : "completed");
+        await this.finalizeTurn(
+          acc,
+          res.stopReason === "cancelled" ? "cancelled" : "completed",
+          undefined,
+          res.stopReason,
+        );
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         this.logger?.log(
@@ -1072,7 +1157,7 @@ export class AgentBridge {
           kind: "text",
           payload: { text: `Error: ${message}`, isError: true },
         });
-        await this.finalizeTurn(acc, "error", message);
+        await this.finalizeTurn(acc, "error", message, "error");
       }
     })();
 
@@ -1083,6 +1168,7 @@ export class AgentBridge {
     acc: TurnAccumulator,
     status: "completed" | "cancelled" | "error",
     errorMessage?: string,
+    stopReason = status === "completed" ? "end_turn" : status,
   ): Promise<void> {
     // Wait for all queued streaming writes to settle before finalizing blocks & turn status
     await acc.persistChain.catch(() => {});
@@ -1122,15 +1208,18 @@ export class AgentBridge {
         .catch(() => {});
     }
 
-    // Capture post-turn review snapshots
+    // Capture post-turn review snapshots (resolve background pre-turn snapshot if still settling)
     let postTreeOid: string | null = null;
-    if (acc.projectPath && acc.preTreeOid) {
+    const resolvedPreTreeOid =
+      acc.preTreeOid ??
+      (acc.preTreeOidPromise ? await acc.preTreeOidPromise.catch(() => null) : null);
+    if (acc.projectPath && resolvedPreTreeOid) {
       try {
         const res = await this.host.call("review.capturePostTurn", {
           sessionId: acc.sessionId,
           turnId: acc.turnId,
           projectPath: acc.projectPath,
-          preTreeOid: acc.preTreeOid,
+          preTreeOid: resolvedPreTreeOid,
         });
         postTreeOid = res.postTreeOid;
         if (res.snapshots.length > 0) {
@@ -1173,6 +1262,17 @@ export class AgentBridge {
         thinkingTokens: finalThinkingTokens,
       })
       .catch(() => {});
+
+    // Emit turn_completed STRICTLY AFTER all blocks, review snapshots, and turn.finish are committed
+    // to SQLite so renderer refreshActiveTranscript() never observes a stale status="running" turn.
+    this.emitEvent({
+      type: "turn_completed",
+      sessionId: acc.sessionId,
+      turnId: acc.turnId,
+      stopReason,
+      status,
+      error: errorMessage,
+    });
 
     // Update Plan execution state if this turn executed an approved plan
     if (acc.planApprovalId) {
@@ -1289,6 +1389,7 @@ export class AgentBridge {
 
   async closeSession(sessionId: string): Promise<void> {
     this.staleRuntimeSessions.delete(sessionId);
+    this.appliedSystemPromptBySession.delete(sessionId);
     await this.cancelTurn(sessionId);
     await this.pool.closeSession(sessionId);
   }
@@ -1301,6 +1402,10 @@ export class AgentBridge {
   private makeCallbacks(allowedRoots: string[] = []) {
     return {
       onEvent: (event: AcpNormalizedEvent) => {
+        // Hold `turn_completed` until finalizeTurn() finishes flushing blocks & `turn.finish` to SQLite.
+        if (event.type === "turn_completed") {
+          return;
+        }
         this.emitEvent(event);
         if (
           event.type === "text_delta" ||

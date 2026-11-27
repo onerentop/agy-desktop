@@ -428,6 +428,7 @@ export function formatMemoriesWithBudget(
 export interface BuildEffectivePromptInput {
   userText: string;
   sessionMode: SessionMode;
+  systemPrompt?: string | null;
   globalInstructions?: string;
   projectInstructions?: string;
   instructionsEnabled?: boolean;
@@ -451,6 +452,11 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
     sections.push(
       `[CONVERSATION COMPACTION SUMMARY]\nThe earlier conversation history was compacted to preserve context budget. Continue seamlessly from this checkpoint:\n${compactInst}`,
     );
+  }
+
+  const systemInst = sanitizePromptText(input.systemPrompt ?? "");
+  if (systemInst) {
+    sections.push(`[SYSTEM INSTRUCTIONS]\n${systemInst}`);
   }
 
   if (!input.skipStaticContext) {

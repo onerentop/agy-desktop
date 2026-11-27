@@ -281,6 +281,7 @@ export function TurnProcessDisclosure({
   entries,
   summary,
   isActive,
+  hasAnswerText = false,
   forceReveal = false,
   projectPath,
   autoCollapseThinking,
@@ -291,6 +292,7 @@ export function TurnProcessDisclosure({
   entries: ProcessEntry[];
   summary: ProcessSummaryCounts;
   isActive: boolean;
+  hasAnswerText?: boolean;
   forceReveal?: boolean;
   projectPath: string | null;
   autoCollapseThinking: boolean;
@@ -299,8 +301,9 @@ export function TurnProcessDisclosure({
   onOpenFile: (relPath: string) => void;
 }) {
   const { t } = useTranslation();
-  // Active processes start open with a capped compact height; settled turns start folded into 1 clean line.
-  const [open, setOpen] = useState(isActive || forceReveal);
+  const processStillWorking = isActive && !hasAnswerText;
+  // Active processes start open with a capped compact height; settled turns (or once final answer text starts) fold cleanly.
+  const [open, setOpen] = useState(processStillWorking || forceReveal);
   const userChoiceRef = useRef<boolean | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
 
@@ -312,17 +315,17 @@ export function TurnProcessDisclosure({
 
   useEffect(() => {
     if (userChoiceRef.current !== null) return;
-    setOpen(isActive);
-  }, [isActive]);
+    setOpen(processStillWorking);
+  }, [processStillWorking]);
 
   useEffect(() => {
-    if (!isActive) return;
+    if (!processStillWorking) return;
     const base = startedAt ?? Date.now();
     const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [isActive, startedAt]);
+  }, [processStillWorking, startedAt]);
 
   const summaryParts = useMemo(() => {
     const parts: string[] = [];
@@ -341,7 +344,7 @@ export function TurnProcessDisclosure({
 
   if (entries.length === 0) return null;
 
-  const statusText = isActive
+  const statusText = processStillWorking
     ? summary.totalTools === 0 && summary.thinkingCount > 0
       ? t("thinkingStreaming")
       : t("processRunning")
@@ -349,7 +352,11 @@ export function TurnProcessDisclosure({
       ? t("processFailed")
       : t("processCompleted");
 
-  const timingText = isActive ? (elapsedSec > 0 ? `${elapsedSec}s` : "") : (durationLabel ?? "");
+  const timingText = processStillWorking
+    ? elapsedSec > 0
+      ? `${elapsedSec}s`
+      : ""
+    : (durationLabel ?? (elapsedSec > 0 ? `${elapsedSec}s` : ""));
 
   return (
     <section className="my-0.5">
@@ -363,7 +370,7 @@ export function TurnProcessDisclosure({
         }}
         className="group inline-flex max-w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-primary)]"
       >
-        {isActive ? (
+        {processStillWorking ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
         ) : summary.failedCount > 0 ? (
           <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-error)]" />
@@ -424,7 +431,7 @@ export function TurnProcessDisclosure({
                   <CompactThinkingRow
                     key={entry.id}
                     text={entry.text}
-                    streaming={isActive}
+                    streaming={processStillWorking}
                     autoCollapse={autoCollapseThinking}
                   />
                 );

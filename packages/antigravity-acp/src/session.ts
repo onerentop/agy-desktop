@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
@@ -132,10 +133,53 @@ export interface AcpSessionStartResult {
   commands: SlashCommand[];
 }
 
+export interface AcpRuntimeRetryNotice {
+  attempt: number;
+  isRateLimit: boolean;
+  retrySeconds: number;
+  summary: string;
+}
+
+/**
+ * Parses internal `agy acp` `run.go` retry log lines (e.g. HTTP 429 ResourceExhausted)
+ * so silent backend retries are surfaced live to the desktop UI instead of hanging silently.
+ */
+export function parseAcpRuntimeRetryLine(line: string): AcpRuntimeRetryNotice | null {
+  const match = /Run:\s*attempt\s+(\d+)\s+failed\s+\((.+?)\),\s*retrying in\s+([0-9.]+)s/i.exec(
+    line,
+  );
+  if (!match) return null;
+  const attempt = Number.parseInt(match[1] ?? "1", 10) || 1;
+  const rawReason = (match[2] ?? "").trim();
+  const retrySeconds = Math.max(1, Math.round(Number.parseFloat(match[3] ?? "0") || 1));
+  const isRateLimit = /429|resource_?exhausted|quota/i.test(rawReason);
+  const summary = isRateLimit
+    ? `模型限流 / 配额不足 (HTTP 429)，第 ${attempt} 次重试 (${retrySeconds}s)… 可切换模型或取消`
+    : `上游请求异常，第 ${attempt} 次重试 (${retrySeconds}s)…`;
+  return { attempt, isRateLimit, retrySeconds, summary };
+}
+
+export interface AcpSessionAttachOptions {
+  sessionId: string;
+  cwd: string;
+  mcpServers?: AcpMcpServerInput[];
+  resumeAcpSessionId?: string | null;
+  callbacks: AcpHostCallbacks;
+}
+
 export class AcpSessionRuntime {
   private child: ChildProcessWithoutNullStreams | null = null;
   private connection: acp.ClientConnection | null = null;
   private tempDir: string | null = null;
+  private logFilePath: string | null = null;
+  private logFileOffset = 0;
+  private logPollTimer: ReturnType<typeof setInterval> | null = null;
+  private boundSessionId: string;
+  private boundCwd: string;
+  private boundCallbacks: AcpHostCallbacks;
+  private prewarmed = false;
+  private agentVersion: string | null = null;
+  private compatibleVersion = true;
   private acpSessionId: string | null = null;
   private activeTurnId: string | null = null;
   private steersWithPrompt = true;
@@ -148,10 +192,17 @@ export class AcpSessionRuntime {
 
   constructor(options: AcpSessionRuntimeOptions) {
     this.options = options;
+    this.boundSessionId = options.sessionId;
+    this.boundCwd = options.cwd;
+    this.boundCallbacks = options.callbacks;
   }
 
   get isRunning(): boolean {
     return this.child !== null && !this.closed;
+  }
+
+  get isPrewarmed(): boolean {
+    return this.prewarmed && this.isRunning;
   }
 
   get isTurnActive(): boolean {
@@ -166,23 +217,42 @@ export class AcpSessionRuntime {
     return this.acpSessionId;
   }
 
-  async start(): Promise<AcpSessionStartResult> {
-    const { sessionId, cwd, binaryPath, profile, authMethod, apiKey, callbacks } = this.options;
-    callbacks.onEvent({
-      type: "runtime_status",
-      sessionId,
-      status: "starting",
-      message: "正在启动 Antigravity ACP 运行时...",
-    });
+  get currentModel(): string | null {
+    return this.currentModelId;
+  }
+
+  get currentThought(): string | null {
+    return this.currentThoughtLevel;
+  }
+
+  /**
+   * Phase 1: Spawns `agy acp`, performs `initialize`, and completes `authenticate`.
+   * Safe to run in the background before any session is attached (saves ~3s cold start).
+   */
+  async prewarm(): Promise<void> {
+    if (this.prewarmed && this.isRunning) return;
+    const { binaryPath, profile, authMethod, apiKey } = this.options;
+    if (this.boundSessionId) {
+      this.boundCallbacks.onEvent({
+        type: "runtime_status",
+        sessionId: this.boundSessionId,
+        status: "starting",
+        message: "正在启动 Antigravity ACP 运行时...",
+      });
+    }
 
     const tempDir = createProcessTempDir();
     this.tempDir = tempDir;
+    const logFilePath = this.options.customArgs ? null : path.join(tempDir, "acp-runtime.log");
+    this.logFilePath = logFilePath;
+    this.logFileOffset = 0;
 
     const args =
       this.options.customArgs ??
       buildAgyArgs(profile, [], this.options.additionalDirs ?? [], {
         includeDefaultCustomizations: this.options.includeDefaultCustomizations,
         agentName: this.options.agentName,
+        logFilePath,
       });
     const env = this.options.customArgs
       ? { ...process.env }
@@ -198,7 +268,7 @@ export class AcpSessionRuntime {
         });
 
     const child = spawn(binaryPath, args, {
-      cwd,
+      cwd: this.boundCwd,
       stdio: ["pipe", "pipe", "pipe"],
       env,
       windowsHide: true,
@@ -212,10 +282,11 @@ export class AcpSessionRuntime {
 
     child.once("exit", (code, signal) => {
       this.child = null;
-      if (!this.closed) {
-        callbacks.onEvent({
+      this.prewarmed = false;
+      if (!this.closed && this.boundSessionId) {
+        this.boundCallbacks.onEvent({
           type: "runtime_status",
-          sessionId,
+          sessionId: this.boundSessionId,
           status: "error",
           message: `Antigravity ACP 进程意外退出 (code=${String(code)}, signal=${String(signal)}): ${stderrTail.trim()}`,
         });
@@ -224,7 +295,7 @@ export class AcpSessionRuntime {
 
     const stdoutFilter = createAntigravityStdoutFilter({
       onAuthorizationUrl: (parsed) => {
-        callbacks.onEvent({ type: "auth_url", url: parsed.authorizationUrl });
+        this.boundCallbacks.onEvent({ type: "auth_url", url: parsed.authorizationUrl });
       },
     });
 
@@ -243,9 +314,9 @@ export class AcpSessionRuntime {
         return await this.handlePermissionRequest(ctx.params);
       })
       .onRequest("fs/read_text_file", async (ctx) => {
-        const content = await callbacks.readWorkspaceTextFile({
-          sessionId,
-          cwd,
+        const content = await this.boundCallbacks.readWorkspaceTextFile({
+          sessionId: this.boundSessionId,
+          cwd: this.boundCwd,
           filePath: ctx.params.path,
         });
         return { content };
@@ -272,9 +343,9 @@ export class AcpSessionRuntime {
       },
     });
 
-    const agentVersion = initResult.agentInfo?.version ?? null;
-    const compatibleVersion = isCompatibleAntigravityVersion(agentVersion);
-    this.steersWithPrompt = supportsPromptSteering(agentVersion);
+    this.agentVersion = initResult.agentInfo?.version ?? null;
+    this.compatibleVersion = isCompatibleAntigravityVersion(this.agentVersion);
+    this.steersWithPrompt = supportsPromptSteering(this.agentVersion);
 
     // Authenticate eagerly if auth methods are advertised.
     if (Array.isArray(initResult.authMethods) && initResult.authMethods.length > 0) {
@@ -291,35 +362,54 @@ export class AcpSessionRuntime {
       }
     }
 
-    // Create or resume session
+    this.prewarmed = true;
+  }
+
+  /**
+   * Phase 2: Binds a concrete desktop session (`sessionId`, `cwd`, `mcpServers`, `callbacks`)
+   * to an already pre-warmed process via `session/new` or `session/resume` (~35-70ms).
+   */
+  async attachSession(binding: AcpSessionAttachOptions): Promise<AcpSessionStartResult> {
+    this.boundSessionId = binding.sessionId;
+    this.boundCwd = binding.cwd;
+    this.boundCallbacks = binding.callbacks;
+
+    if (!this.prewarmed || !this.connection || !this.isRunning) {
+      await this.prewarm();
+    }
+    const connection = this.connection;
+    if (!connection) {
+      throw new Error("ACP connection is not initialized");
+    }
+
     let sessionResp: {
       sessionId: string;
       configOptions?: unknown;
       availableCommands?: unknown;
     };
 
-    const acpMcpServers = formatAcpMcpServers(this.options.mcpServers ?? []);
+    const acpMcpServers = formatAcpMcpServers(binding.mcpServers ?? []);
 
-    if (this.options.resumeAcpSessionId) {
+    if (binding.resumeAcpSessionId) {
       try {
         const resumed = await connection.agent.request<Record<string, unknown>>("session/resume", {
-          sessionId: this.options.resumeAcpSessionId,
-          cwd,
+          sessionId: binding.resumeAcpSessionId,
+          cwd: binding.cwd,
           mcpServers: acpMcpServers,
         });
         sessionResp = {
-          sessionId: this.options.resumeAcpSessionId,
+          sessionId: binding.resumeAcpSessionId,
           configOptions: resumed?.configOptions,
         };
       } catch {
         sessionResp = await connection.agent.request("session/new", {
-          cwd,
+          cwd: binding.cwd,
           mcpServers: acpMcpServers,
         });
       }
     } else {
       sessionResp = await connection.agent.request("session/new", {
-        cwd,
+        cwd: binding.cwd,
         mcpServers: acpMcpServers,
       });
     }
@@ -331,31 +421,42 @@ export class AcpSessionRuntime {
     this.currentThoughtLevel = parsedConfig.currentThoughtLevel;
 
     if (parsedConfig.models.length > 0) {
-      callbacks.onEvent({
+      this.boundCallbacks.onEvent({
         type: "config_options_updated",
-        sessionId,
+        sessionId: this.boundSessionId,
         models: parsedConfig.models,
         currentModelId: parsedConfig.currentModelId,
         currentThoughtLevel: parsedConfig.currentThoughtLevel,
       });
     }
 
-    callbacks.onEvent({
+    this.boundCallbacks.onEvent({
       type: "runtime_status",
-      sessionId,
+      sessionId: this.boundSessionId,
       status: "ready",
     });
 
     return {
       acpSessionId: sessionResp.sessionId,
-      agentVersion,
-      compatibleVersion,
+      agentVersion: this.agentVersion,
+      compatibleVersion: this.compatibleVersion,
       steersWithPrompt: this.steersWithPrompt,
       models: this.models,
       currentModelId: this.currentModelId,
       currentThoughtLevel: this.currentThoughtLevel,
       commands: this.commands,
     };
+  }
+
+  async start(): Promise<AcpSessionStartResult> {
+    await this.prewarm();
+    return await this.attachSession({
+      sessionId: this.options.sessionId,
+      cwd: this.options.cwd,
+      mcpServers: this.options.mcpServers,
+      resumeAcpSessionId: this.options.resumeAcpSessionId,
+      callbacks: this.options.callbacks,
+    });
   }
 
   async setModel(modelId: string): Promise<void> {
@@ -370,9 +471,9 @@ export class AcpSessionRuntime {
       this.models = parsed.models;
       this.currentModelId = parsed.currentModelId ?? modelId;
       this.currentThoughtLevel = parsed.currentThoughtLevel;
-      this.options.callbacks.onEvent({
+      this.boundCallbacks.onEvent({
         type: "config_options_updated",
-        sessionId: this.options.sessionId,
+        sessionId: this.boundSessionId,
         models: this.models,
         currentModelId: this.currentModelId,
         currentThoughtLevel: this.currentThoughtLevel,
@@ -393,9 +494,9 @@ export class AcpSessionRuntime {
     this.currentThoughtLevel = parsed.currentThoughtLevel ?? thoughtLevel;
     if (parsed.models.length > 0) {
       this.models = parsed.models;
-      this.options.callbacks.onEvent({
+      this.boundCallbacks.onEvent({
         type: "config_options_updated",
-        sessionId: this.options.sessionId,
+        sessionId: this.boundSessionId,
         models: this.models,
         currentModelId: this.currentModelId,
         currentThoughtLevel: this.currentThoughtLevel,
@@ -426,6 +527,7 @@ export class AcpSessionRuntime {
     }
 
     this.activeTurnId = turnId;
+    this.startTurnLogWatcher();
     try {
       const result = await this.connection.agent.request("session/prompt", {
         sessionId: this.acpSessionId,
@@ -457,9 +559,9 @@ export class AcpSessionRuntime {
         const totalTokens =
           typeof usageObj.totalTokens === "number" ? usageObj.totalTokens : undefined;
         if (inputTokens > 0 || outputTokens > 0 || thinkingTokens > 0 || (totalTokens ?? 0) > 0) {
-          this.options.callbacks.onEvent({
+          this.boundCallbacks.onEvent({
             type: "usage_updated",
-            sessionId: this.options.sessionId,
+            sessionId: this.boundSessionId,
             turnId,
             inputTokens,
             outputTokens,
@@ -470,9 +572,9 @@ export class AcpSessionRuntime {
           });
         }
       }
-      this.options.callbacks.onEvent({
+      this.boundCallbacks.onEvent({
         type: "turn_completed",
-        sessionId: this.options.sessionId,
+        sessionId: this.boundSessionId,
         turnId,
         stopReason,
         status: stopReason === "cancelled" ? "cancelled" : "completed",
@@ -480,9 +582,9 @@ export class AcpSessionRuntime {
       return { stopReason };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.options.callbacks.onEvent({
+      this.boundCallbacks.onEvent({
         type: "turn_completed",
-        sessionId: this.options.sessionId,
+        sessionId: this.boundSessionId,
         turnId,
         stopReason: "error",
         status: "error",
@@ -490,9 +592,67 @@ export class AcpSessionRuntime {
       });
       throw err;
     } finally {
+      this.stopTurnLogWatcher();
       if (this.activeTurnId === turnId) {
         this.activeTurnId = null;
       }
+    }
+  }
+
+  private startTurnLogWatcher(): void {
+    this.stopTurnLogWatcher();
+    const logPath = this.logFilePath;
+    if (!logPath) return;
+    // Fast-forward offset to current EOF so only retries from this turn are reported
+    try {
+      if (fs.existsSync(logPath)) {
+        this.logFileOffset = fs.statSync(logPath).size;
+      }
+    } catch {
+      // ignore
+    }
+    this.logPollTimer = setInterval(() => {
+      if (!this.activeTurnId || this.closed) {
+        this.stopTurnLogWatcher();
+        return;
+      }
+      try {
+        if (!fs.existsSync(logPath)) return;
+        const size = fs.statSync(logPath).size;
+        if (size <= this.logFileOffset) return;
+        const toRead = Math.min(size - this.logFileOffset, 16384);
+        const buf = Buffer.alloc(toRead);
+        const fd = fs.openSync(logPath, "r");
+        try {
+          fs.readSync(fd, buf, 0, toRead, this.logFileOffset);
+        } finally {
+          fs.closeSync(fd);
+        }
+        this.logFileOffset += toRead;
+        const chunk = buf.toString("utf8");
+        let latestNotice: AcpRuntimeRetryNotice | null = null;
+        for (const line of chunk.split(/\r?\n/)) {
+          const parsed = parseAcpRuntimeRetryLine(line);
+          if (parsed) latestNotice = parsed;
+        }
+        if (latestNotice && this.boundSessionId) {
+          this.boundCallbacks.onEvent({
+            type: "runtime_status",
+            sessionId: this.boundSessionId,
+            status: "waiting_model",
+            message: latestNotice.summary,
+          });
+        }
+      } catch {
+        // best-effort log tailing
+      }
+    }, 1000);
+  }
+
+  private stopTurnLogWatcher(): void {
+    if (this.logPollTimer) {
+      clearInterval(this.logPollTimer);
+      this.logPollTimer = null;
     }
   }
 
@@ -507,6 +667,7 @@ export class AcpSessionRuntime {
 
   async stop(): Promise<void> {
     this.closed = true;
+    this.stopTurnLogWatcher();
     const child = this.child;
     const conn = this.connection;
     const tempDir = this.tempDir;
@@ -536,7 +697,9 @@ export class AcpSessionRuntime {
     const update = notification.update as unknown as Record<string, unknown> | undefined;
     if (!update || typeof update.sessionUpdate !== "string") return;
 
-    const { sessionId, callbacks } = this.options;
+    const sessionId = this.boundSessionId;
+    const callbacks = this.boundCallbacks;
+    if (!sessionId) return;
     const turnId = this.activeTurnId ?? "post-settle";
 
     switch (update.sessionUpdate) {
@@ -696,7 +859,8 @@ export class AcpSessionRuntime {
   private async handlePermissionRequest(
     params: acp.RequestPermissionRequest,
   ): Promise<acp.RequestPermissionResponse> {
-    const { sessionId, callbacks } = this.options;
+    const sessionId = this.boundSessionId;
+    const callbacks = this.boundCallbacks;
     const toolCall = (params.toolCall ?? {}) as unknown as Record<string, unknown>;
     const toolCallId =
       typeof toolCall.toolCallId === "string" ? toolCall.toolCallId : crypto.randomUUID();

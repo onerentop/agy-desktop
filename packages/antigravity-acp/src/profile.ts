@@ -95,6 +95,25 @@ export function sweepStaleTempDirs(maxAgeMs = 6 * 60 * 60 * 1000): void {
 export interface BuildAgyArgsOptions {
   includeDefaultCustomizations?: boolean;
   agentName?: string | null;
+  logFilePath?: string | null;
+}
+
+/**
+ * Removes any previously written managed agent manifests (`pi-default`, `agy-custom`)
+ * from the isolated profile directory so `agy acp` never accidentally activates
+ * server-side AgentScript mode (which currently returns HTTP 429 on consumer OAuth).
+ */
+export function cleanupManagedAgentFiles(profile: AgyProfile): void {
+  for (const name of ["pi-default", "agy-custom"]) {
+    const dir = path.join(profile.geminiHome, "config", "agents", name);
+    try {
+      if (fs.existsSync(dir)) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    } catch {
+      // Best-effort cleanup
+    }
+  }
 }
 
 /**
@@ -151,6 +170,10 @@ export function buildAgyArgs(
   const trimmedAgent = options?.agentName?.trim();
   if (trimmedAgent) {
     promptArgs.push("--agent", trimmedAgent);
+  }
+  const trimmedLog = options?.logFilePath?.trim();
+  if (trimmedLog) {
+    promptArgs.push("--log-file", trimmedLog);
   }
   return [
     "acp",

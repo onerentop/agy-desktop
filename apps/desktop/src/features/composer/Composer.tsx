@@ -117,10 +117,16 @@ export function Composer({
   const wasEmptyBeforeCompRef = useRef(false);
 
   const isRunning = runningSessions[session.id] === true;
-  const activeModel = models.find((m) => m.id === session.modelId) ?? models[0] ?? null;
+  const activeModel =
+    models.find((m) => m.id === (session.modelId ?? config.defaultModelId)) ?? models[0] ?? null;
   const thoughtLevels = activeModel?.thoughtLevels ?? [];
-  const activeThought =
-    thoughtLevels.find((l) => l.value === session.thoughtLevel) ?? thoughtLevels[0] ?? null;
+  const fastThoughtOption =
+    thoughtLevels.find((l) => /low|minimal|none|off/i.test(l.value)) ?? thoughtLevels[0] ?? null;
+  const savedThought =
+    thoughtLevels.find((l) => l.value === (session.thoughtLevel ?? config.defaultThoughtLevel)) ??
+    thoughtLevels[0] ??
+    null;
+  const activeThought = session.fastMode ? (fastThoughtOption ?? savedThought) : savedThought;
   const hasContent = text.trim().length > 0 || attachments.length > 0 || largeTexts.length > 0;
 
   const setText = useCallback(
@@ -1262,7 +1268,13 @@ export function Composer({
                 <Sparkles className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
                 <span className="truncate">{activeModel?.name ?? t("defaultModelLabel")}</span>
                 {activeThought && (
-                  <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
+                  <span
+                    className={`shrink-0 rounded px-1 text-[10px] ${
+                      session.fastMode
+                        ? "bg-[var(--status-warning)]/15 font-medium text-[var(--status-warning)]"
+                        : "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                    }`}
+                  >
                     {activeThought.label}
                   </span>
                 )}
@@ -1325,22 +1337,32 @@ export function Composer({
                         {t("reasoningLevel")}
                       </div>
                       <div className="flex flex-wrap gap-1">
-                        {thoughtLevels.map((lvl) => (
-                          <button
-                            key={lvl.value}
-                            type="button"
-                            onClick={() => {
-                              void updateSession({ id: session.id, thoughtLevel: lvl.value });
-                            }}
-                            className={`rounded-md border px-2 py-0.5 text-[11px] ${
-                              (session.thoughtLevel ?? thoughtLevels[0]?.value) === lvl.value
-                                ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                                : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
-                            }`}
-                          >
-                            {lvl.label}
-                          </button>
-                        ))}
+                        {thoughtLevels.map((lvl) => {
+                          const isSelected = activeThought?.value === lvl.value;
+                          return (
+                            <button
+                              key={lvl.value}
+                              type="button"
+                              onClick={() => {
+                                const isFastTarget = fastThoughtOption?.value === lvl.value;
+                                void updateSession({
+                                  id: session.id,
+                                  thoughtLevel: lvl.value,
+                                  ...(session.fastMode && !isFastTarget ? { fastMode: false } : {}),
+                                });
+                              }}
+                              className={`rounded-md border px-2 py-0.5 text-[11px] ${
+                                isSelected
+                                  ? session.fastMode
+                                    ? "border-[var(--status-warning)]/60 bg-[var(--status-warning)]/15 font-medium text-[var(--status-warning)]"
+                                    : "border-[var(--accent-neutral)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                  : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                              }`}
+                            >
+                              {lvl.label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}

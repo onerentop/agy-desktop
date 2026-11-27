@@ -94,10 +94,14 @@ function LiveWorkingRow({
     runtimeStatus?.status === "starting"
       ? (runtimeStatus.message ?? t("startingRuntime"))
       : runtimeStatus?.status === "preparing"
-        ? t("stagePreparing")
+        ? (runtimeStatus.message ?? t("stagePreparing"))
         : runtimeStatus?.status === "waiting_model"
-          ? t("stageWaitingModel")
+          ? (runtimeStatus.message ?? t("stageWaitingModel"))
           : t("workingElapsed", { seconds: elapsedSec });
+
+  const isRetryingWarning = Boolean(
+    runtimeStatus?.message && /429|限流|重试|retrying|quota/i.test(runtimeStatus.message),
+  );
 
   const showSeparateTimer =
     runtimeStatus?.status === "starting" ||
@@ -105,9 +109,27 @@ function LiveWorkingRow({
     runtimeStatus?.status === "waiting_model";
 
   return (
-    <div className="inline-flex w-fit items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1.5 text-xs text-[var(--text-secondary)]">
-      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
-      <span className="animate-pulse font-medium text-[var(--text-primary)]">{stageLabel}</span>
+    <div
+      className={`inline-flex w-fit items-center gap-2 rounded-xl border px-3 py-1.5 text-xs ${
+        isRetryingWarning
+          ? "border-[var(--status-warning)]/40 bg-[var(--status-warning)]/10 text-[var(--status-warning)]"
+          : "border-[var(--border-subtle)] bg-[var(--ds-tile)] text-[var(--text-secondary)]"
+      }`}
+    >
+      <Loader2
+        className={`h-3.5 w-3.5 shrink-0 animate-spin ${
+          isRetryingWarning ? "text-[var(--status-warning)]" : "text-[var(--status-running)]"
+        }`}
+      />
+      <span
+        className={`font-medium ${
+          isRetryingWarning
+            ? "text-[var(--status-warning)]"
+            : "animate-pulse text-[var(--text-primary)]"
+        }`}
+      >
+        {stageLabel}
+      </span>
       {showSeparateTimer && elapsedSec > 0 && (
         <span className="font-mono text-[11px] text-[var(--text-muted)]">{elapsedSec}s</span>
       )}
@@ -711,7 +733,7 @@ export function ChatPane() {
                         <TurnProcessDisclosure
                           entries={segment.entries}
                           summary={segment.summary}
-                          isActive={turn?.status === "running"}
+                          isActive={Boolean(turn?.status === "running" && isRunning)}
                           forceReveal={hasHighlighted}
                           projectPath={effectiveWorkspacePath}
                           autoCollapseThinking={config.autoCollapseThinking}
@@ -982,6 +1004,7 @@ export function ChatPane() {
                         entries={liveProcess.entries}
                         summary={liveProcess.summary}
                         isActive
+                        hasAnswerText={Boolean(streamText)}
                         projectPath={effectiveWorkspacePath}
                         autoCollapseThinking={config.autoCollapseThinking}
                         startedAt={turnStartedAt}

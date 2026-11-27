@@ -9,27 +9,41 @@ import { useTranslation } from "react-i18next";
 import { estimateTextTokens } from "../../lib/contextUsageMetrics.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 
+const DEFAULT_POLICY: SystemPromptPolicy = {
+  preset: "pi-default",
+  customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
+  stripDefaultCustomizations: true,
+  dedupeWorkspaceRules: true,
+  injectContextFirstTurnOnly: true,
+  respectPiSystemFiles: true,
+};
+
 export function SystemPromptSection() {
   const { t } = useTranslation();
   const config = useAppStore((s) => s.config);
   const updateConfig = useAppStore((s) => s.updateConfig);
   const showToast = useAppStore((s) => s.showToast);
 
-  const policy: SystemPromptPolicy = config.systemPrompt ?? {
-    preset: "pi-default",
-    customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
-    stripDefaultCustomizations: true,
-    dedupeWorkspaceRules: true,
-    injectContextFirstTurnOnly: true,
-    respectPiSystemFiles: true,
+  const policy: SystemPromptPolicy = {
+    ...DEFAULT_POLICY,
+    ...(config.systemPrompt ?? {}),
   };
 
-  const [draft, setDraft] = useState(policy.customPrompt || PI_DEFAULT_SYSTEM_PROMPT);
+  const persistedText =
+    policy.preset === "pi-default"
+      ? PI_DEFAULT_SYSTEM_PROMPT
+      : policy.customPrompt || PI_DEFAULT_SYSTEM_PROMPT;
+
+  const [draft, setDraft] = useState(persistedText);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    setDraft(policy.customPrompt || PI_DEFAULT_SYSTEM_PROMPT);
-  }, [policy.customPrompt]);
+    setDraft(
+      policy.preset === "pi-default"
+        ? PI_DEFAULT_SYSTEM_PROMPT
+        : policy.customPrompt || PI_DEFAULT_SYSTEM_PROMPT,
+    );
+  }, [policy.preset, policy.customPrompt]);
 
   const patchPolicy = async (patch: Partial<SystemPromptPolicy>, toastMsg?: string) => {
     setSaving(true);
@@ -66,14 +80,9 @@ export function SystemPromptSection() {
     },
   ];
 
-  const displayedPrompt =
-    policy.preset === "pi-default"
-      ? PI_DEFAULT_SYSTEM_PROMPT
-      : policy.preset === "custom"
-        ? draft
-        : "";
+  const displayedPrompt = policy.preset === "antigravity-native" ? "" : draft;
   const estTokens = displayedPrompt ? estimateTextTokens(displayedPrompt) : 0;
-  const isDirty = policy.preset === "custom" && draft.trim() !== policy.customPrompt.trim();
+  const isDirty = policy.preset !== "antigravity-native" && draft.trim() !== persistedText.trim();
 
   return (
     <div className="mb-5 flex flex-col gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
@@ -100,16 +109,28 @@ export function SystemPromptSection() {
             <button
               key={p.id}
               type="button"
-              disabled={saving}
-              onClick={() =>
-                void patchPolicy(
-                  {
-                    preset: p.id,
-                    ...(p.id === "pi-default" ? { stripDefaultCustomizations: true } : {}),
-                  },
-                  t("sysPromptSavedToast"),
-                )
-              }
+              onClick={() => {
+                if (p.id === "pi-default") {
+                  setDraft(PI_DEFAULT_SYSTEM_PROMPT);
+                  void patchPolicy(
+                    {
+                      preset: "pi-default",
+                      stripDefaultCustomizations: true,
+                    },
+                    t("sysPromptSavedToast"),
+                  );
+                } else if (p.id === "custom") {
+                  void patchPolicy(
+                    {
+                      preset: "custom",
+                      customPrompt: draft.trim() ? draft : PI_DEFAULT_SYSTEM_PROMPT,
+                    },
+                    t("sysPromptSavedToast"),
+                  );
+                } else {
+                  void patchPolicy({ preset: "antigravity-native" }, t("sysPromptSavedToast"));
+                }
+              }}
               className={`flex flex-col items-start rounded-lg border p-2.5 text-left transition-colors ${
                 active
                   ? "border-[var(--accent-neutral)] bg-[var(--bg-active)]"
@@ -130,72 +151,55 @@ export function SystemPromptSection() {
         })}
       </div>
 
-      {/* Prompt Editor / Preview */}
+      {/* Always-Editable Prompt Editor (editing while on pi-default saves cleanly as custom) */}
       {policy.preset !== "antigravity-native" && (
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-              {policy.preset === "pi-default"
-                ? t("sysPromptPiPreviewLabel")
-                : t("sysPromptCustomEditorLabel")}
+              {t("sysPromptCustomEditorLabel")}
             </span>
             <div className="flex items-center gap-1.5">
-              {policy.preset === "pi-default" ? (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => {
-                    setDraft(PI_DEFAULT_SYSTEM_PROMPT);
-                    void patchPolicy({
-                      preset: "custom",
-                      customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
-                    });
-                  }}
-                  className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                >
-                  {t("sysPromptForkToCustom")}
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => {
-                      setDraft(PI_DEFAULT_SYSTEM_PROMPT);
-                      void patchPolicy(
-                        { customPrompt: PI_DEFAULT_SYSTEM_PROMPT },
-                        t("sysPromptResetToast"),
-                      );
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>{t("sysPromptResetPi")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={saving || !isDirty}
-                    onClick={() =>
-                      void patchPolicy({ customPrompt: draft }, t("sysPromptSavedToast"))
-                    }
-                    className="rounded-md bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
-                  >
-                    {t("sysPromptSaveApply")}
-                  </button>
-                </>
-              )}
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  setDraft(PI_DEFAULT_SYSTEM_PROMPT);
+                  void patchPolicy(
+                    { preset: "pi-default", customPrompt: PI_DEFAULT_SYSTEM_PROMPT },
+                    t("sysPromptResetToast"),
+                  );
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>{t("sysPromptResetPi")}</span>
+              </button>
+              <button
+                type="button"
+                disabled={saving || !isDirty}
+                onClick={() =>
+                  void patchPolicy(
+                    {
+                      preset:
+                        draft.trim() === PI_DEFAULT_SYSTEM_PROMPT.trim() ? "pi-default" : "custom",
+                      customPrompt: draft,
+                    },
+                    t("sysPromptSavedToast"),
+                  )
+                }
+                className="rounded-md bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+              >
+                {t("sysPromptSaveApply")}
+              </button>
             </div>
           </div>
 
           <textarea
-            rows={6}
-            readOnly={policy.preset === "pi-default"}
-            value={displayedPrompt}
+            rows={8}
+            value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder={t("sysPromptPlaceholder")}
-            className={`w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] ${
-              policy.preset === "pi-default" ? "opacity-85" : ""
-            }`}
+            className="w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
           />
         </div>
       )}
@@ -223,9 +227,8 @@ export function SystemPromptSection() {
             <button
               key={field}
               type="button"
-              disabled={saving}
               onClick={() => void patchPolicy({ [field]: !checked }, t("sysPromptSavedToast"))}
-              className="flex items-start justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-left hover:border-[var(--border-strong)]"
+              className="flex items-start justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-left transition-colors hover:border-[var(--border-strong)]"
             >
               <div className="min-w-0">
                 <div className="text-[11.5px] font-medium text-[var(--text-primary)]">

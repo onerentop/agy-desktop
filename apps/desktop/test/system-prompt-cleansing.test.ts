@@ -32,7 +32,9 @@ describe("System prompt cleansing & default PI replacement", () => {
     expect(def.agentName).toBe("pi-default");
     expect(def.includeDefaultCustomizations).toBe(false);
     expect(def.source).toBe("pi-default");
-    expect(def.systemPromptBody).toContain("You are PI-Desktop");
+    expect(def.systemPromptBody).toContain("running inside pi, a coding agent harness");
+    expect(def.systemPromptBody).toContain("<tools>");
+    expect(def.systemPromptBody).toContain("<rules>");
 
     const native = resolveEffectiveSystemPrompt(
       {
@@ -72,22 +74,27 @@ describe("System prompt cleansing & default PI replacement", () => {
     }
   });
 
-  it("skips duplicate workspace AGENTS.md and subsequent-turn static context when cleansing flags are enabled", () => {
+  it("injects sanitized [SYSTEM INSTRUCTIONS] on Turn 1 and skips duplicate workspace AGENTS.md and subsequent-turn static context", () => {
     const firstTurnDeduped = buildEffectivePrompt({
       userText: "Fix bug",
       sessionMode: "agent",
+      systemPrompt: `${PI_DEFAULT_SYSTEM_PROMPT}<!-- strip me -->`,
       globalInstructions: "Always write tests.",
       projectInstructions: "Workspace AGENTS.md rule",
       instructionsEnabled: true,
       skipProjectInstructions: true,
       skipStaticContext: false,
     });
+    expect(firstTurnDeduped).toContain("[SYSTEM INSTRUCTIONS]");
+    expect(firstTurnDeduped).toContain("running inside pi, a coding agent harness");
+    expect(firstTurnDeduped).not.toContain("strip me");
     expect(firstTurnDeduped).toContain("[GLOBAL INSTRUCTIONS]");
     expect(firstTurnDeduped).not.toContain("[PROJECT INSTRUCTIONS]");
 
     const secondTurnSkipped = buildEffectivePrompt({
       userText: "Follow up",
       sessionMode: "agent",
+      systemPrompt: null,
       globalInstructions: "Always write tests.",
       projectInstructions: "Workspace rule",
       instructionsEnabled: true,

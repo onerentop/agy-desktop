@@ -175,7 +175,8 @@ export function registerIpcHandlers(deps: {
       void onRefreshTray();
     }
     if (patch.systemPrompt !== undefined) {
-      await agent.invalidateRuntimes();
+      // Invalidate idle runtimes asynchronously so UI toggles respond instantly
+      void agent.invalidateRuntimes().catch(() => {});
       void host
         .call("audit.record", {
           category: "config",
@@ -711,7 +712,7 @@ export function registerIpcHandlers(deps: {
   );
   ipcMain.handle(
     "sessions:create",
-    (
+    async (
       _ev,
       input: {
         projectId: string | null;
@@ -721,7 +722,11 @@ export function registerIpcHandlers(deps: {
         modelId?: string | null;
         thoughtLevel?: string | null;
       },
-    ) => host.call("session.create", input),
+    ) => {
+      const created = await host.call("session.create", input);
+      void agent.prewarm().catch(() => {});
+      return created;
+    },
   );
   ipcMain.handle(
     "sessions:update",

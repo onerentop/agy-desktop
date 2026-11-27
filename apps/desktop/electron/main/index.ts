@@ -332,6 +332,9 @@ app.whenReady().then(async () => {
 
   mainWindow = attachMainWindow();
 
+  // Silently pre-warm a standby ACP process in the background so the first prompt skips ~3s cold start
+  void agentBridge.prewarm().catch(() => {});
+
   trayService.init(cfg?.locale ?? "zh-CN");
   void refreshTray();
   void syncTaskbarBadge();

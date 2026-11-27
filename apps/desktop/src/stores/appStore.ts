@@ -1324,14 +1324,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   updateConfig: async (patch) => {
     const updated = await window.agyDesktop.config.update(patch);
+    const merged: AppConfig = {
+      ...get().config,
+      ...updated,
+      ...(patch.systemPrompt !== undefined && !updated.systemPrompt
+        ? { systemPrompt: patch.systemPrompt }
+        : {}),
+    };
     let resolvedIsDark = get().resolvedIsDark;
     if (patch.theme) resolvedIsDark = applyDocumentTheme(patch.theme);
-    if (patch.fontScale !== undefined) applyFontScale(updated.fontScale);
+    if (patch.fontScale !== undefined) applyFontScale(merged.fontScale);
     if (patch.locale) void i18n.changeLanguage(patch.locale);
     set({
-      config: updated,
+      config: merged,
       resolvedIsDark,
-      models: updated.cachedModels.length > 0 ? updated.cachedModels : get().models,
+      models: merged.cachedModels.length > 0 ? merged.cachedModels : get().models,
     });
   },
 
