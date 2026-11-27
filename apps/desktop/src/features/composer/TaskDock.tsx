@@ -172,6 +172,38 @@ export function TaskDock({
     }
   };
 
+  if (!hasAnyItems && !open) {
+    return (
+      <div
+        style={{ maxWidth }}
+        className="mx-auto mb-1 flex w-full items-center justify-end gap-2 px-1 text-[11px] text-[var(--text-muted)]"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setTab("todos");
+            setOpen(true);
+          }}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
+        >
+          <ListChecks className="h-3 w-3" />
+          <span>{t("taskDockTodosTab")}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setTab("bg");
+            setOpen(true);
+          }}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
+        >
+          <Terminal className="h-3 w-3" />
+          <span>{t("taskDockBgTab")}</span>
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
       style={{ maxWidth }}

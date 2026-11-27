@@ -1530,14 +1530,23 @@ export const useAppStore = create<AppState>((set, get) => ({
         set((s) => {
           const prev = s.streamingToolsBySession[event.sessionId] ?? [];
           const idx = prev.findIndex((t) => t.toolCallId === event.toolCallId);
+          const existing = idx === -1 ? null : prev[idx];
+          const mergedPaths = new Set<string>([
+            ...(existing?.changedPaths ?? []),
+            ...(event.changedPaths ?? []),
+          ]);
           const item: LiveToolCall = {
             toolCallId: event.toolCallId,
-            title: event.title,
-            kind: event.kind,
+            title:
+              event.title && event.title !== "Tool Call"
+                ? event.title
+                : (existing?.title ?? event.title),
+            kind:
+              event.kind && event.kind !== "other" ? event.kind : (existing?.kind ?? event.kind),
             status: event.status,
-            rawInput: event.rawInput,
-            output: event.output,
-            changedPaths: event.changedPaths,
+            rawInput: event.rawInput ?? existing?.rawInput,
+            output: event.output ?? existing?.output,
+            changedPaths: mergedPaths.size > 0 ? [...mergedPaths] : undefined,
           };
           const next = idx === -1 ? [...prev, item] : prev.map((t, i) => (i === idx ? item : t));
           return {

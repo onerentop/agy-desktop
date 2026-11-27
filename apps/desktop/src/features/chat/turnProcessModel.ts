@@ -1,0 +1,471 @@
+import type { TranscriptBlock, Turn } from "@agy-desktop/shared";
+import type { LiveToolCall } from "../../stores/appStore.ts";
+
+export type ToolCategory = "read" | "search" | "edit" | "execute" | "other";
+
+export interface NormalizedProcessTool {
+  id: string;
+  toolCallId: string;
+  tool: LiveToolCall;
+  category: ToolCategory;
+  relativePaths: string[];
+  displayLabel: string;
+}
+
+export type ProcessEntry =
+  | { kind: "thinking"; id: string; text: string }
+  | { kind: "tool"; id: string; item: NormalizedProcessTool }
+  | { kind: "tool_batch"; id: string; category: "read" | "search"; items: NormalizedProcessTool[] }
+  | { kind: "permission"; id: string; toolTitle: string; decision: string }
+  | { kind: "ask"; id: string; title: string; declined: boolean; customAnswer: string };
+
+export interface ProcessSummaryCounts {
+  readCount: number;
+  searchCount: number;
+  editCount: number;
+  execCount: number;
+  otherToolCount: number;
+  totalTools: number;
+  thinkingCount: number;
+  failedCount: number;
+  runningCount: number;
+}
+
+export interface TurnProcessSegment {
+  type: "process";
+  key: string;
+  turnId: string | null;
+  blockIds: string[];
+  entries: ProcessEntry[];
+  summary: ProcessSummaryCounts;
+  lastBlockId: string;
+}
+
+export interface SingleBlockSegment {
+  type: "block";
+  block: TranscriptBlock;
+}
+
+export type TranscriptSegment = TurnProcessSegment | SingleBlockSegment;
+
+/**
+ * Normalizes Windows/URI paths emitted by ACP tools (e.g., `/E:/workspace/foo.ts` or
+ * `file:///E:/workspace/foo.ts` -> `E:/workspace/foo.ts`).
+ */
+export function normalizeToolPath(rawPath: string): string {
+  let cleaned = rawPath.trim();
+  if (!cleaned) return "";
+  if (/^file:\/\//i.test(cleaned)) {
+    cleaned = cleaned.replace(/^file:\/\//i, "");
+    try {
+      cleaned = decodeURIComponent(cleaned);
+    } catch {
+      // keep raw if malformed percent-encoding
+    }
+  }
+  cleaned = cleaned.replace(/\\/g, "/");
+  // Strip leading slash before Windows drive letters like `/E:/workspace/...`
+  cleaned = cleaned.replace(/^\/([A-Za-z]:\/)/, "$1");
+  return cleaned;
+}
+
+export function toProjectRelativePath(filePath: string, projectPath: string | null): string {
+  const normFile = normalizeToolPath(filePath);
+  if (!projectPath) return normFile;
+  const normProj = normalizeToolPath(projectPath).replace(/\/+$/, "");
+  if (!normProj) return normFile;
+  if (normFile.toLowerCase().startsWith(`${normProj.toLowerCase()}/`)) {
+    return normFile.slice(normProj.length + 1);
+  }
+  if (normFile.toLowerCase() === normProj.toLowerCase()) {
+    return ".";
+  }
+  return normFile;
+}
+
+export function extractUniqueRelativePaths(
+  tool: Pick<LiveToolCall, "changedPaths" | "rawInput">,
+  projectPath: string | null,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const pushPath = (raw: unknown) => {
+    if (typeof raw !== "string" || !raw.trim()) return;
+    const rel = toProjectRelativePath(raw, projectPath).replace(/^\.\//, "");
+    if (!rel) return;
+    const key = rel.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(rel);
+    }
+  };
+
+  for (const p of tool.changedPaths ?? []) {
+    pushPath(p);
+  }
+  if (tool.rawInput) {
+    for (const key of ["path", "Path", "filePath", "file_path", "TargetFile", "relPath"]) {
+      pushPath(tool.rawInput[key]);
+    }
+  }
+
+  return out.slice(0, 6);
+}
+
+export function classifyToolCategory(kind: string, title: string): ToolCategory {
+  const k = kind.toLowerCase();
+  const t = title.toLowerCase();
+  if (k === "read" || /\bread\b|read_file|view_file|cat\b/.test(k) || /^file\s+/i.test(title)) {
+    if (k === "edit" || k === "write" || /write|edit|delete|remove/.test(k)) return "edit";
+    return "read";
+  }
+  if (k === "search" || /search|grep|glob|find|list_dir|ls/.test(k)) {
+    return "search";
+  }
+  if (k === "edit" || k === "write" || k === "delete" || /write|edit|patch|create|delete/.test(k)) {
+    return "edit";
+  }
+  if (
+    k === "execute" ||
+    k === "command" ||
+    k === "shell" ||
+    k === "bash" ||
+    /exec|run_command|shell|terminal/.test(k) ||
+    /^(get-childitem|git |npm |pnpm |cargo |python |pytest |node )/i.test(t)
+  ) {
+    return "execute";
+  }
+  return "other";
+}
+
+export function formatCompactToolLabel(
+  tool: Pick<LiveToolCall, "title" | "kind" | "rawInput" | "changedPaths">,
+  category: ToolCategory,
+  relativePaths: string[],
+  projectPath: string | null,
+): string {
+  // For file read/edit tools with a resolved relative path, show the clean relative path instead of `File /E:/.../foo.ts`
+  if (
+    (category === "read" || category === "edit") &&
+    relativePaths.length > 0 &&
+    relativePaths[0]
+  ) {
+    return relativePaths[0];
+  }
+  let cleaned = tool.title.trim();
+  if (/^File\s+/i.test(cleaned)) {
+    const rest = cleaned.replace(/^File\s+/i, "").trim();
+    const rel = toProjectRelativePath(rest, projectPath);
+    if (rel) cleaned = rel;
+  } else if (projectPath) {
+    const normProj = normalizeToolPath(projectPath).replace(/\/+$/, "");
+    if (normProj) {
+      // Replace embedded `/E:/project/` or `E:/project/` in titles
+      cleaned = cleaned
+        .replace(/\\/g, "/")
+        .replace(/^\/([A-Za-z]:\/)/, "$1")
+        .replace(new RegExp(`/?${normProj.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/`, "gi"), "");
+    }
+  }
+  // Collapse multi-line command titles to a single scannable line
+  return cleaned.replace(/\s+/g, " ").trim() || tool.kind || "Tool";
+}
+
+function summarizeEntries(entries: ProcessEntry[]): ProcessSummaryCounts {
+  const counts: ProcessSummaryCounts = {
+    readCount: 0,
+    searchCount: 0,
+    editCount: 0,
+    execCount: 0,
+    otherToolCount: 0,
+    totalTools: 0,
+    thinkingCount: 0,
+    failedCount: 0,
+    runningCount: 0,
+  };
+
+  const countTool = (item: NormalizedProcessTool) => {
+    counts.totalTools += 1;
+    if (item.category === "read") counts.readCount += 1;
+    else if (item.category === "search") counts.searchCount += 1;
+    else if (item.category === "edit") counts.editCount += 1;
+    else if (item.category === "execute") counts.execCount += 1;
+    else counts.otherToolCount += 1;
+
+    if (item.tool.status === "failed") counts.failedCount += 1;
+    if (item.tool.status === "in_progress" || item.tool.status === "pending") {
+      counts.runningCount += 1;
+    }
+  };
+
+  for (const entry of entries) {
+    if (entry.kind === "thinking") {
+      counts.thinkingCount += 1;
+    } else if (entry.kind === "tool") {
+      countTool(entry.item);
+    } else if (entry.kind === "tool_batch") {
+      for (const item of entry.items) countTool(item);
+    }
+  }
+
+  return counts;
+}
+
+/**
+ * Deduplicates tool calls (both by `toolCallId` and legacy persisted race duplicates where an
+ * `in_progress` read for path X was immediately followed by a `completed` read for the same path X),
+ * then condenses consecutive `read` or `search` items into compact batches.
+ */
+export function buildProcessEntries(
+  rawEntries: Array<
+    | { kind: "thinking"; id: string; text: string }
+    | { kind: "tool"; id: string; tool: LiveToolCall }
+    | { kind: "permission"; id: string; toolTitle: string; decision: string }
+    | { kind: "ask"; id: string; title: string; declined: boolean; customAnswer: string }
+  >,
+  options: {
+    projectPath: string | null;
+    turnSettled: boolean;
+    showThinking: boolean;
+  },
+): { entries: ProcessEntry[]; summary: ProcessSummaryCounts } {
+  // Step 1: Normalize and deduplicate tools by toolCallId (latest wins, preserving order)
+  const dedupedRaw: Array<
+    | { kind: "thinking"; id: string; text: string }
+    | { kind: "tool"; id: string; item: NormalizedProcessTool }
+    | { kind: "permission"; id: string; toolTitle: string; decision: string }
+    | { kind: "ask"; id: string; title: string; declined: boolean; customAnswer: string }
+  > = [];
+
+  const toolIdxByCallId = new Map<string, number>();
+
+  for (const entry of rawEntries) {
+    if (entry.kind === "thinking") {
+      if (!options.showThinking || !entry.text.trim()) continue;
+      dedupedRaw.push(entry);
+      continue;
+    }
+    if (entry.kind !== "tool") {
+      dedupedRaw.push(entry);
+      continue;
+    }
+
+    const effectiveTool: LiveToolCall =
+      options.turnSettled &&
+      (entry.tool.status === "in_progress" || entry.tool.status === "pending")
+        ? { ...entry.tool, status: "completed" }
+        : entry.tool;
+
+    const relativePaths = extractUniqueRelativePaths(effectiveTool, options.projectPath);
+    const category = classifyToolCategory(effectiveTool.kind, effectiveTool.title);
+    const displayLabel = formatCompactToolLabel(
+      effectiveTool,
+      category,
+      relativePaths,
+      options.projectPath,
+    );
+    const normalized: NormalizedProcessTool = {
+      id: entry.id,
+      toolCallId: effectiveTool.toolCallId,
+      tool: effectiveTool,
+      category,
+      relativePaths,
+      displayLabel,
+    };
+
+    const existingIdx = toolIdxByCallId.get(effectiveTool.toolCallId);
+    if (existingIdx !== undefined) {
+      const prev = dedupedRaw[existingIdx];
+      if (prev && prev.kind === "tool") {
+        const mergedPaths = [...new Set([...prev.item.relativePaths, ...normalized.relativePaths])];
+        dedupedRaw[existingIdx] = {
+          kind: "tool",
+          id: normalized.id,
+          item: {
+            ...normalized,
+            relativePaths: mergedPaths,
+            tool: {
+              ...prev.item.tool,
+              ...normalized.tool,
+              rawInput: normalized.tool.rawInput ?? prev.item.tool.rawInput,
+              output: normalized.tool.output ?? prev.item.tool.output,
+              changedPaths: mergedPaths.length > 0 ? mergedPaths : prev.item.tool.changedPaths,
+            },
+          },
+        };
+      }
+      continue;
+    }
+
+    // Legacy duplicate guard: if previous item is the same read/search target from an earlier unserialized race
+    const lastEntry = dedupedRaw[dedupedRaw.length - 1];
+    if (
+      lastEntry &&
+      lastEntry.kind === "tool" &&
+      lastEntry.item.category === normalized.category &&
+      (normalized.category === "read" || normalized.category === "search") &&
+      lastEntry.item.displayLabel.toLowerCase() === normalized.displayLabel.toLowerCase()
+    ) {
+      dedupedRaw[dedupedRaw.length - 1] = {
+        kind: "tool",
+        id: normalized.id,
+        item: {
+          ...normalized,
+          tool: {
+            ...lastEntry.item.tool,
+            ...normalized.tool,
+            rawInput: normalized.tool.rawInput ?? lastEntry.item.tool.rawInput,
+            output: normalized.tool.output ?? lastEntry.item.tool.output,
+          },
+        },
+      };
+      toolIdxByCallId.set(effectiveTool.toolCallId, dedupedRaw.length - 1);
+      continue;
+    }
+
+    toolIdxByCallId.set(effectiveTool.toolCallId, dedupedRaw.length);
+    dedupedRaw.push({ kind: "tool", id: entry.id, item: normalized });
+  }
+
+  // Step 2: Condense consecutive read/search tools (2+) into a single sleek tool_batch
+  const condensed: ProcessEntry[] = [];
+  for (const entry of dedupedRaw) {
+    if (
+      entry.kind === "tool" &&
+      (entry.item.category === "read" || entry.item.category === "search")
+    ) {
+      const prev = condensed[condensed.length - 1];
+      if (prev && prev.kind === "tool_batch" && prev.category === entry.item.category) {
+        prev.items.push(entry.item);
+        continue;
+      }
+      if (prev && prev.kind === "tool" && prev.item.category === entry.item.category) {
+        condensed[condensed.length - 1] = {
+          kind: "tool_batch",
+          id: `batch-${prev.id}`,
+          category: entry.item.category,
+          items: [prev.item, entry.item],
+        };
+        continue;
+      }
+    }
+    condensed.push(entry);
+  }
+
+  return {
+    entries: condensed,
+    summary: summarizeEntries(condensed),
+  };
+}
+
+function isProcessBlock(block: TranscriptBlock): boolean {
+  return (
+    block.kind === "thinking" ||
+    block.kind === "tool_call" ||
+    block.kind === "permission" ||
+    block.kind === "ask"
+  );
+}
+
+/**
+ * Projects flat transcript blocks into render segments where contiguous assistant process blocks
+ * (`thinking`, `tool_call`, `permission`, `ask`) in the same turn are folded into one collapsible
+ * `TurnProcessSegment`, leaving user prompts, assistant answers, errors, and compaction dividers
+ * cleanly visible at top level.
+ */
+export function projectTranscriptSegments(
+  blocks: TranscriptBlock[],
+  options: {
+    projectPath: string | null;
+    turnById: Map<string, Turn>;
+    showThinking: boolean;
+  },
+): TranscriptSegment[] {
+  const segments: TranscriptSegment[] = [];
+  let i = 0;
+
+  while (i < blocks.length) {
+    const block = blocks[i];
+    if (!block) break;
+
+    if (!isProcessBlock(block)) {
+      segments.push({ type: "block", block });
+      i += 1;
+      continue;
+    }
+
+    const turnId = block.turnId;
+    const rawGroup: TranscriptBlock[] = [];
+    while (i < blocks.length) {
+      const next = blocks[i];
+      if (!next || !isProcessBlock(next) || next.turnId !== turnId) break;
+      rawGroup.push(next);
+      i += 1;
+    }
+
+    const turn = turnId ? options.turnById.get(turnId) : undefined;
+    const turnSettled = turn?.status !== "running";
+
+    const rawEntries = rawGroup.map((b) => {
+      const payload = b.payload as Record<string, unknown>;
+      if (b.kind === "thinking") {
+        return {
+          kind: "thinking" as const,
+          id: b.id,
+          text: typeof payload.text === "string" ? payload.text : "",
+        };
+      }
+      if (b.kind === "tool_call") {
+        const tool: LiveToolCall = {
+          toolCallId: String(payload.toolCallId ?? b.id),
+          title: String(payload.title ?? "Tool"),
+          kind: String(payload.kind ?? "other"),
+          status: (payload.status as LiveToolCall["status"]) ?? "completed",
+          rawInput: payload.rawInput as Record<string, unknown> | undefined,
+          output: typeof payload.output === "string" ? payload.output : undefined,
+          changedPaths: Array.isArray(payload.changedPaths)
+            ? (payload.changedPaths as string[])
+            : undefined,
+        };
+        return { kind: "tool" as const, id: b.id, tool };
+      }
+      if (b.kind === "permission") {
+        return {
+          kind: "permission" as const,
+          id: b.id,
+          toolTitle: String(payload.toolTitle ?? ""),
+          decision: String(payload.decision ?? ""),
+        };
+      }
+      return {
+        kind: "ask" as const,
+        id: b.id,
+        title: String(payload.title ?? ""),
+        declined: Boolean(payload.declined),
+        customAnswer: typeof payload.customAnswer === "string" ? payload.customAnswer : "",
+      };
+    });
+
+    const { entries, summary } = buildProcessEntries(rawEntries, {
+      projectPath: options.projectPath,
+      turnSettled,
+      showThinking: options.showThinking,
+    });
+
+    const lastBlock = rawGroup[rawGroup.length - 1];
+    if (entries.length > 0 && lastBlock) {
+      segments.push({
+        type: "process",
+        key: `proc-${rawGroup[0]?.id ?? i}`,
+        turnId,
+        blockIds: rawGroup.map((b) => b.id),
+        entries,
+        summary,
+        lastBlockId: lastBlock.id,
+      });
+    }
+  }
+
+  return segments;
+}

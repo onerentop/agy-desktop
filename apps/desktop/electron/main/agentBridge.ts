@@ -62,6 +62,19 @@ interface PendingAskEntry {
   resolve: (res: { optionIds: string[] }) => void;
 }
 
+interface TurnToolState {
+  blockId: string;
+  payload: {
+    toolCallId: string;
+    title: string;
+    kind: string;
+    status: "pending" | "in_progress" | "completed" | "failed";
+    rawInput?: Record<string, unknown>;
+    output?: string;
+    changedPaths?: string[];
+  };
+}
+
 interface TurnAccumulator {
   turnId: string;
   sessionId: string;
@@ -74,7 +87,8 @@ interface TurnAccumulator {
   textContent: string;
   thinkingBlockId: string | null;
   thinkingContent: string;
-  toolBlockIds: Map<string, string>;
+  toolStates: Map<string, TurnToolState>;
+  persistChain: Promise<void>;
   inputTokens: number;
   outputTokens: number;
   thinkingTokens: number;
@@ -865,7 +879,8 @@ export class AgentBridge {
       textContent: "",
       thinkingBlockId: null,
       thinkingContent: "",
-      toolBlockIds: new Map(),
+      toolStates: new Map(),
+      persistChain: Promise.resolve(),
       inputTokens: 0,
       outputTokens: 0,
       thinkingTokens: 0,
@@ -1032,8 +1047,25 @@ export class AgentBridge {
     status: "completed" | "cancelled" | "error",
     errorMessage?: string,
   ): Promise<void> {
+    // Wait for all queued streaming writes to settle before finalizing blocks & turn status
+    await acc.persistChain.catch(() => {});
+
     this.activeTurns.delete(acc.sessionId);
     this.onRunningChanged?.();
+
+    // Settle any tool_call blocks that never received a terminal status update
+    const terminalToolStatus = status === "completed" ? "completed" : "failed";
+    for (const entry of acc.toolStates.values()) {
+      if (entry.payload.status === "in_progress" || entry.payload.status === "pending") {
+        entry.payload.status = terminalToolStatus;
+        await this.host
+          .call("transcript.updateBlock", {
+            id: entry.blockId,
+            payload: entry.payload,
+          })
+          .catch(() => {});
+      }
+    }
 
     // Flush final text/thinking blocks
     if (acc.textBlockId && acc.textContent) {
@@ -1211,6 +1243,20 @@ export class AgentBridge {
     return {
       onEvent: (event: AcpNormalizedEvent) => {
         this.emitEvent(event);
+        if (
+          event.type === "text_delta" ||
+          event.type === "thinking_delta" ||
+          event.type === "tool_call" ||
+          event.type === "usage_updated"
+        ) {
+          const acc = this.activeTurns.get(event.sessionId);
+          if (acc) {
+            acc.persistChain = acc.persistChain
+              .then(() => this.persistStreamEvent(event, acc))
+              .catch(() => {});
+            return;
+          }
+        }
         void this.persistStreamEvent(event);
       },
       evaluatePermission: async (input: {
@@ -1274,9 +1320,12 @@ export class AgentBridge {
     };
   }
 
-  private async persistStreamEvent(event: AcpNormalizedEvent): Promise<void> {
+  private async persistStreamEvent(
+    event: AcpNormalizedEvent,
+    boundAcc?: TurnAccumulator,
+  ): Promise<void> {
     if (event.type === "text_delta") {
-      const acc = this.activeTurns.get(event.sessionId);
+      const acc = boundAcc ?? this.activeTurns.get(event.sessionId);
       if (!acc) return;
       acc.textContent += event.delta;
       if (!acc.textBlockId) {
@@ -1292,7 +1341,7 @@ export class AgentBridge {
         if (block) acc.textBlockId = block.id;
       }
     } else if (event.type === "thinking_delta") {
-      const acc = this.activeTurns.get(event.sessionId);
+      const acc = boundAcc ?? this.activeTurns.get(event.sessionId);
       if (!acc) return;
       acc.thinkingContent += event.delta;
       if (!acc.thinkingBlockId) {
@@ -1308,20 +1357,33 @@ export class AgentBridge {
         if (block) acc.thinkingBlockId = block.id;
       }
     } else if (event.type === "tool_call") {
-      const acc = this.activeTurns.get(event.sessionId);
+      const acc = boundAcc ?? this.activeTurns.get(event.sessionId);
       if (!acc) return;
-      const payload = {
+      const existing = acc.toolStates.get(event.toolCallId);
+      const mergedPaths = new Set<string>([
+        ...(existing?.payload.changedPaths ?? []),
+        ...(event.changedPaths ?? []),
+      ]);
+      const nextTitle =
+        event.title && event.title !== "Tool Call"
+          ? event.title
+          : (existing?.payload.title ?? event.title);
+      const nextKind =
+        event.kind && event.kind !== "other" ? event.kind : (existing?.payload.kind ?? event.kind);
+      const payload: TurnToolState["payload"] = {
         toolCallId: event.toolCallId,
-        title: event.title,
-        kind: event.kind,
+        title: nextTitle,
+        kind: nextKind,
         status: event.status,
-        rawInput: event.rawInput,
-        output: event.output,
-        changedPaths: event.changedPaths,
+        rawInput: event.rawInput ?? existing?.payload.rawInput,
+        output: event.output ?? existing?.payload.output,
+        changedPaths: mergedPaths.size > 0 ? [...mergedPaths] : undefined,
       };
-      const existingId = acc.toolBlockIds.get(event.toolCallId);
-      if (existingId) {
-        await this.host.call("transcript.updateBlock", { id: existingId, payload }).catch(() => {});
+      if (existing) {
+        existing.payload = payload;
+        await this.host
+          .call("transcript.updateBlock", { id: existing.blockId, payload })
+          .catch(() => {});
       } else {
         const block = await this.host
           .call("transcript.appendBlock", {
@@ -1332,7 +1394,9 @@ export class AgentBridge {
             payload,
           })
           .catch(() => null);
-        if (block) acc.toolBlockIds.set(event.toolCallId, block.id);
+        if (block) {
+          acc.toolStates.set(event.toolCallId, { blockId: block.id, payload });
+        }
       }
       if (event.changedPaths && event.changedPaths.length > 0) {
         const op = /delete|remove/i.test(event.kind)

@@ -1,0 +1,494 @@
+import {
+  AlertCircle,
+  Brain,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  FileCode2,
+  FileText,
+  Loader2,
+  MessageSquare,
+  Pencil,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  Wrench,
+  XCircle,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type {
+  NormalizedProcessTool,
+  ProcessEntry,
+  ProcessSummaryCounts,
+  ToolCategory,
+} from "./turnProcessModel.ts";
+
+function categoryIcon(category: ToolCategory) {
+  switch (category) {
+    case "read":
+      return <FileText className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />;
+    case "search":
+      return <Search className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />;
+    case "edit":
+      return <Pencil className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />;
+    case "execute":
+      return <Terminal className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />;
+    default:
+      return <Wrench className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />;
+  }
+}
+
+function statusDot(status: NormalizedProcessTool["tool"]["status"]) {
+  if (status === "completed") {
+    return <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--status-success)]" />;
+  }
+  if (status === "failed") {
+    return <XCircle className="h-3 w-3 shrink-0 text-[var(--status-error)]" />;
+  }
+  return <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--status-running)]" />;
+}
+
+function CompactThinkingRow({
+  text,
+  streaming,
+  autoCollapse,
+}: {
+  text: string;
+  streaming?: boolean;
+  autoCollapse: boolean;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(Boolean(streaming && !autoCollapse));
+  const userToggledRef = useRef(false);
+
+  useEffect(() => {
+    if (userToggledRef.current) return;
+    if (streaming) {
+      setOpen(!autoCollapse);
+    } else if (autoCollapse) {
+      setOpen(false);
+    }
+  }, [streaming, autoCollapse]);
+
+  return (
+    <div className="py-0.5">
+      <button
+        type="button"
+        onClick={() => {
+          userToggledRef.current = true;
+          setOpen((v) => !v);
+        }}
+        className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      >
+        {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+        <Brain className="h-3 w-3 opacity-75" />
+        <span>{streaming ? t("thinkingStreaming") : t("thinking")}</span>
+        {streaming && <Loader2 className="h-3 w-3 animate-spin text-[var(--status-running)]" />}
+      </button>
+      {open && (
+        <div className="selectable-content mt-1 ml-2.5 max-h-56 overflow-y-auto border-l border-[var(--border-subtle)] pl-2.5 text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+          {text}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CompactToolRow({
+  item,
+  projectPath,
+  onOpenFile,
+}: {
+  item: NormalizedProcessTool;
+  projectPath: string | null;
+  onOpenFile: (relPath: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const { tool, category, relativePaths, displayLabel } = item;
+  const hasDetails = Boolean(tool.rawInput || tool.output);
+
+  const categoryLabel =
+    category === "read"
+      ? t("processToolRead")
+      : category === "search"
+        ? t("processToolSearch")
+        : category === "edit"
+          ? t("processToolEdit")
+          : category === "execute"
+            ? t("processToolRun")
+            : t("processToolOther");
+
+  return (
+    <div className="rounded-lg transition-colors hover:bg-[var(--bg-hover)]/50">
+      <div className="flex items-center gap-2 px-2 py-1 text-[11.5px]">
+        <button
+          type="button"
+          onClick={() => hasDetails && setOpen((v) => !v)}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+        >
+          {statusDot(tool.status)}
+          {categoryIcon(category)}
+          <span className="shrink-0 text-[10.5px] text-[var(--text-muted)]">{categoryLabel}</span>
+          <span className="truncate font-mono text-[11px] text-[var(--text-primary)]">
+            {displayLabel}
+          </span>
+        </button>
+
+        {projectPath && relativePaths.length > 0 && category !== "read" && category !== "edit" && (
+          <button
+            type="button"
+            title={relativePaths[0]}
+            onClick={() => {
+              if (relativePaths[0]) onOpenFile(relativePaths[0]);
+            }}
+            className="hidden max-w-[160px] shrink-0 items-center gap-1 truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:inline-flex"
+          >
+            <FileCode2 className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">{relativePaths[0]}</span>
+          </button>
+        )}
+
+        {projectPath && (category === "read" || category === "edit") && relativePaths[0] && (
+          <button
+            type="button"
+            title={relativePaths[0]}
+            onClick={() => {
+              if (relativePaths[0]) onOpenFile(relativePaths[0]);
+            }}
+            className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <FileCode2 className="h-3 w-3" />
+          </button>
+        )}
+
+        {hasDetails && (
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          </button>
+        )}
+      </div>
+
+      {open && hasDetails && (
+        <div className="mx-2 mb-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2 text-[11px]">
+          {tool.rawInput && (
+            <pre className="selectable-content mb-1.5 max-h-32 overflow-auto font-mono text-[10.5px] text-[var(--text-secondary)]">
+              {JSON.stringify(tool.rawInput, null, 2)}
+            </pre>
+          )}
+          {tool.output && (
+            <pre className="selectable-content max-h-48 overflow-auto font-mono text-[10.5px] text-[var(--text-primary)]">
+              {tool.output}
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CompactToolBatchRow({
+  category,
+  items,
+  projectPath,
+  onOpenFile,
+}: {
+  category: "read" | "search";
+  items: NormalizedProcessTool[];
+  projectPath: string | null;
+  onOpenFile: (relPath: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+
+  const hasRunning = items.some(
+    (it) => it.tool.status === "in_progress" || it.tool.status === "pending",
+  );
+  const hasFailed = items.some((it) => it.tool.status === "failed");
+  const previewNames = useMemo(() => {
+    const unique = new Set<string>();
+    const list: string[] = [];
+    for (const it of items) {
+      const name = it.relativePaths[0] ?? it.displayLabel;
+      const short = name.includes("/") ? (name.split("/").slice(-1)[0] ?? name) : name;
+      if (!unique.has(short.toLowerCase())) {
+        unique.add(short.toLowerCase());
+        list.push(short);
+      }
+    }
+    return list;
+  }, [items]);
+
+  const headerLabel =
+    category === "read"
+      ? t("processReadFiles", { count: items.length })
+      : t("processSearches", { count: items.length });
+
+  return (
+    <div className="rounded-lg transition-colors hover:bg-[var(--bg-hover)]/40">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-1.5 px-2 py-1 text-left text-[11.5px]"
+      >
+        {hasRunning ? (
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--status-running)]" />
+        ) : hasFailed ? (
+          <XCircle className="h-3 w-3 shrink-0 text-[var(--status-error)]" />
+        ) : (
+          <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--status-success)]" />
+        )}
+        {categoryIcon(category)}
+        <span className="shrink-0 font-medium text-[var(--text-primary)]">{headerLabel}</span>
+        {!open && previewNames.length > 0 && (
+          <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+            {previewNames.slice(0, 3).join(", ")}
+            {previewNames.length > 3
+              ? ` ${t("processMoreFiles", { count: previewNames.length - 3 })}`
+              : ""}
+          </span>
+        )}
+        {open ? (
+          <ChevronDown className="ml-auto h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+        ) : (
+          <ChevronRight className="ml-auto h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+        )}
+      </button>
+
+      {open && (
+        <div className="ml-3 border-l border-[var(--border-subtle)] pl-2 pb-1">
+          {items.map((it) => (
+            <CompactToolRow
+              key={it.id}
+              item={it}
+              projectPath={projectPath}
+              onOpenFile={onOpenFile}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TurnProcessDisclosure({
+  entries,
+  summary,
+  isActive,
+  forceReveal = false,
+  projectPath,
+  autoCollapseThinking,
+  startedAt,
+  durationLabel,
+  onOpenFile,
+}: {
+  entries: ProcessEntry[];
+  summary: ProcessSummaryCounts;
+  isActive: boolean;
+  forceReveal?: boolean;
+  projectPath: string | null;
+  autoCollapseThinking: boolean;
+  startedAt?: number;
+  durationLabel?: string;
+  onOpenFile: (relPath: string) => void;
+}) {
+  const { t } = useTranslation();
+  // Active processes start open with a capped compact height; settled turns start folded into 1 clean line.
+  const [open, setOpen] = useState(isActive || forceReveal);
+  const userChoiceRef = useRef<boolean | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (forceReveal) {
+      setOpen(true);
+    }
+  }, [forceReveal]);
+
+  useEffect(() => {
+    if (userChoiceRef.current !== null) return;
+    setOpen(isActive);
+  }, [isActive]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    const base = startedAt ?? Date.now();
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [isActive, startedAt]);
+
+  const summaryParts = useMemo(() => {
+    const parts: string[] = [];
+    if (summary.readCount > 0) parts.push(t("processReadFiles", { count: summary.readCount }));
+    if (summary.searchCount > 0) parts.push(t("processSearches", { count: summary.searchCount }));
+    if (summary.editCount > 0) parts.push(t("processEdits", { count: summary.editCount }));
+    if (summary.execCount > 0) parts.push(t("processCommands", { count: summary.execCount }));
+    if (summary.otherToolCount > 0) {
+      parts.push(t("processOtherTools", { count: summary.otherToolCount }));
+    }
+    if (parts.length === 0 && summary.thinkingCount > 0) {
+      parts.push(t("thinking"));
+    }
+    return parts;
+  }, [summary, t]);
+
+  if (entries.length === 0) return null;
+
+  const statusText = isActive
+    ? summary.totalTools === 0 && summary.thinkingCount > 0
+      ? t("thinkingStreaming")
+      : t("processRunning")
+    : summary.failedCount > 0
+      ? t("processFailed")
+      : t("processCompleted");
+
+  const timingText = isActive ? (elapsedSec > 0 ? `${elapsedSec}s` : "") : (durationLabel ?? "");
+
+  return (
+    <section className="my-0.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          const next = !open;
+          userChoiceRef.current = next;
+          setOpen(next);
+        }}
+        className="group inline-flex max-w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)]/70 hover:text-[var(--text-primary)]"
+      >
+        {isActive ? (
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
+        ) : summary.failedCount > 0 ? (
+          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-error)]" />
+        ) : (
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]" />
+        )}
+
+        <span className="shrink-0 font-medium text-[var(--text-primary)]">{statusText}</span>
+
+        {summaryParts.length > 0 && (
+          <>
+            <span className="text-[var(--text-muted)]">·</span>
+            <span className="truncate text-[var(--text-secondary)]">
+              {summaryParts.slice(0, 3).join(" · ")}
+            </span>
+          </>
+        )}
+
+        {timingText && (
+          <>
+            <span className="text-[var(--text-muted)]">·</span>
+            <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
+              {timingText}
+            </span>
+          </>
+        )}
+
+        {open ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+        )}
+      </button>
+
+      {open && (
+        <div className="relative mt-1 ml-2 flex">
+          <button
+            type="button"
+            title={t("processHideDetails")}
+            aria-label={t("processHideDetails")}
+            onClick={() => {
+              userChoiceRef.current = false;
+              setOpen(false);
+            }}
+            className="group/rail mr-2.5 flex w-2 shrink-0 justify-center py-0.5"
+          >
+            <span className="h-full w-[2px] rounded-full bg-[var(--border-subtle)] transition-colors group-hover/rail:bg-[var(--text-muted)]" />
+          </button>
+
+          <div
+            className={`flex min-w-0 flex-1 flex-col gap-0.5 ${
+              isActive ? "max-h-56 overflow-y-auto pr-1" : ""
+            }`}
+          >
+            {entries.map((entry) => {
+              if (entry.kind === "thinking") {
+                return (
+                  <CompactThinkingRow
+                    key={entry.id}
+                    text={entry.text}
+                    streaming={isActive}
+                    autoCollapse={autoCollapseThinking}
+                  />
+                );
+              }
+              if (entry.kind === "tool_batch") {
+                return (
+                  <CompactToolBatchRow
+                    key={entry.id}
+                    category={entry.category}
+                    items={entry.items}
+                    projectPath={projectPath}
+                    onOpenFile={onOpenFile}
+                  />
+                );
+              }
+              if (entry.kind === "tool") {
+                return (
+                  <CompactToolRow
+                    key={entry.id}
+                    item={entry.item}
+                    projectPath={projectPath}
+                    onOpenFile={onOpenFile}
+                  />
+                );
+              }
+              if (entry.kind === "permission") {
+                return (
+                  <div
+                    key={entry.id}
+                    title={`${entry.toolTitle} → ${entry.decision}`}
+                    className="flex items-center gap-1.5 px-2 py-0.5 text-[11px] text-[var(--text-muted)]"
+                  >
+                    <ShieldCheck className="h-3 w-3 shrink-0 opacity-75" />
+                    <span className="shrink-0">{t("permissionLogged")}</span>
+                    <span className="shrink-0 rounded bg-[var(--bg-sidebar)] px-1 py-0.2 font-mono text-[10px]">
+                      {entry.decision}
+                    </span>
+                    <span className="min-w-0 truncate font-mono text-[10.5px] opacity-85">
+                      {entry.toolTitle.replace(/\s+/g, " ")}
+                    </span>
+                  </div>
+                );
+              }
+              return (
+                <div
+                  key={entry.id}
+                  className="flex items-center gap-1.5 px-2 py-0.5 text-[11px] text-[var(--text-muted)]"
+                >
+                  <MessageSquare className="h-3 w-3 shrink-0 opacity-75" />
+                  <span className="shrink-0">
+                    {entry.declined ? t("askDeclinedLogged") : t("askLogged")}:
+                  </span>
+                  <span className="min-w-0 truncate text-[var(--text-secondary)]">
+                    {entry.title}
+                  </span>
+                  {entry.customAnswer && (
+                    <span className="truncate opacity-80">({entry.customAnswer})</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

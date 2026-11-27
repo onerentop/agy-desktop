@@ -1,17 +1,14 @@
-import type { TranscriptBlock, Turn } from "@agy-desktop/shared";
+import type { Turn } from "@agy-desktop/shared";
 import {
   AlertTriangle,
   ArrowDown,
   ArrowLeft,
   Bot,
-  Brain,
   CalendarClock,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
-  FileCode2,
   FolderGit2,
   FolderPlus,
   Loader2,
@@ -19,13 +16,11 @@ import {
   Pencil,
   Play,
   RotateCcw,
-  Terminal,
   X,
-  XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
+import { useAppStore } from "../../stores/appStore.ts";
 import {
   AskToolCard,
   PermissionCard,
@@ -38,33 +33,8 @@ import { ModeRunStatusBar } from "../modes/ModeRunStatusBar.tsx";
 import { ConversationWidthHandles } from "./ConversationWidthHandles.tsx";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
 import { RadialMenu } from "./RadialMenu.tsx";
-
-function extractToolFilePaths(tool: LiveToolCall): string[] {
-  const set = new Set<string>();
-  for (const p of tool.changedPaths ?? []) {
-    if (p) set.add(p);
-  }
-  const raw = tool.rawInput;
-  if (raw) {
-    for (const key of ["path", "filePath", "file_path", "TargetFile", "relPath"]) {
-      const v = raw[key];
-      if (typeof v === "string" && v.trim()) {
-        set.add(v.trim());
-      }
-    }
-  }
-  return [...set].slice(0, 6);
-}
-
-function toProjectRelativePath(filePath: string, projectPath: string | null): string {
-  if (!projectPath) return filePath;
-  const normFile = filePath.replace(/\\/g, "/");
-  const normProj = projectPath.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (normFile.toLowerCase().startsWith(`${normProj.toLowerCase()}/`)) {
-    return normFile.slice(normProj.length + 1);
-  }
-  return filePath;
-}
+import { TurnProcessDisclosure } from "./TurnProcessDisclosure.tsx";
+import { buildProcessEntries, projectTranscriptSegments } from "./turnProcessModel.ts";
 
 function formatDuration(startedAt: number, endedAt: number | null): string {
   if (!endedAt || endedAt <= startedAt) return "";
@@ -75,157 +45,6 @@ function formatDuration(startedAt: number, endedAt: number | null): string {
   const min = Math.floor(sec / 60);
   const rem = Math.round(sec % 60);
   return `${min}m ${rem}s`;
-}
-
-function ThinkingInline({
-  text,
-  streaming,
-  autoCollapse,
-}: {
-  text: string;
-  streaming?: boolean;
-  autoCollapse: boolean;
-}) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(Boolean(streaming || !autoCollapse));
-  const userToggledRef = useRef(false);
-
-  useEffect(() => {
-    if (userToggledRef.current) return;
-    if (streaming) {
-      setOpen(true);
-    } else if (autoCollapse) {
-      setOpen(false);
-    }
-  }, [streaming, autoCollapse]);
-
-  return (
-    <div className="my-1.5">
-      <button
-        type="button"
-        onClick={() => {
-          userToggledRef.current = true;
-          setOpen((v) => !v);
-        }}
-        className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-      >
-        {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-        <Brain className="h-3.5 w-3.5 opacity-75" />
-        <span>{streaming ? t("thinkingStreaming") : t("thinking")}</span>
-        {streaming && <Loader2 className="h-3 w-3 animate-spin text-[var(--status-running)]" />}
-      </button>
-      {open && (
-        <div className="selectable-content mt-1 ml-2 border-l-2 border-[var(--border-strong)] pl-3 text-xs leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
-          {text}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ToolCallCard({
-  tool,
-  projectPath,
-  onOpenFile,
-}: {
-  tool: LiveToolCall;
-  projectPath: string | null;
-  onOpenFile: (relPath: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const filePaths = useMemo(() => extractToolFilePaths(tool), [tool]);
-
-  const statusIcon =
-    tool.status === "completed" ? (
-      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-success)]" />
-    ) : tool.status === "failed" ? (
-      <XCircle className="h-3.5 w-3.5 text-[var(--status-error)]" />
-    ) : (
-      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--status-running)]" />
-    );
-
-  return (
-    <div className="my-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)]">
-      <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-        <button
-          type="button"
-          onClick={() => setOpen(!open)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-        >
-          {statusIcon}
-          <Terminal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-          <span className="truncate font-medium text-[var(--text-primary)]">{tool.title}</span>
-          <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-            {tool.kind}
-          </span>
-        </button>
-
-        {filePaths.length > 0 && projectPath && (
-          <div className="hidden max-w-[45%] shrink-0 items-center gap-1 overflow-hidden sm:flex">
-            {filePaths.slice(0, 2).map((fp) => {
-              const rel = toProjectRelativePath(fp, projectPath);
-              return (
-                <button
-                  key={fp}
-                  type="button"
-                  title={rel}
-                  onClick={() => onOpenFile(rel)}
-                  className="inline-flex max-w-[160px] items-center gap-1 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                >
-                  <FileCode2 className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{rel}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        <button
-          type="button"
-          onClick={() => setOpen(!open)}
-          className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-        >
-          {open ? (
-            <ChevronDown className="h-3.5 w-3.5" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5" />
-          )}
-        </button>
-      </div>
-      {open && (
-        <div className="border-t border-[var(--border-subtle)] p-3 text-xs">
-          {filePaths.length > 0 && projectPath && (
-            <div className="mb-2 flex flex-wrap gap-1">
-              {filePaths.map((fp) => {
-                const rel = toProjectRelativePath(fp, projectPath);
-                return (
-                  <button
-                    key={fp}
-                    type="button"
-                    onClick={() => onOpenFile(rel)}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-                  >
-                    <FileCode2 className="h-3 w-3" />
-                    <span>{rel}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {tool.rawInput && (
-            <pre className="selectable-content mb-2 max-h-36 overflow-auto rounded-lg bg-[var(--bg-sidebar)] p-2 font-mono text-[11px] text-[var(--text-secondary)]">
-              {JSON.stringify(tool.rawInput, null, 2)}
-            </pre>
-          )}
-          {tool.output && (
-            <pre className="selectable-content max-h-56 overflow-auto rounded-lg bg-[var(--bg-sidebar)] p-2 font-mono text-[11px] text-[var(--text-primary)]">
-              {tool.output}
-            </pre>
-          )}
-        </div>
-      )}
-    </div>
-  );
 }
 
 function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -522,6 +341,36 @@ export function ChatPane() {
     return result;
   }, [blocks, turnById]);
 
+  const transcriptSegments = useMemo(
+    () =>
+      projectTranscriptSegments(blocks, {
+        projectPath: effectiveWorkspacePath,
+        turnById,
+        showThinking: config.showThinking,
+      }),
+    [blocks, effectiveWorkspacePath, turnById, config.showThinking],
+  );
+
+  const liveProcess = useMemo(() => {
+    if (!isRunning) return null;
+    const raw: Array<
+      | { kind: "thinking"; id: string; text: string }
+      | { kind: "tool"; id: string; tool: (typeof streamTools)[number] }
+    > = [];
+    if (config.showThinking && streamThinking) {
+      raw.push({ kind: "thinking", id: "live-thinking", text: streamThinking });
+    }
+    for (const tool of streamTools) {
+      raw.push({ kind: "tool", id: `live-${tool.toolCallId}`, tool });
+    }
+    if (raw.length === 0) return null;
+    return buildProcessEntries(raw, {
+      projectPath: effectiveWorkspacePath,
+      turnSettled: false,
+      showThinking: config.showThinking,
+    });
+  }, [isRunning, config.showThinking, streamThinking, streamTools, effectiveWorkspacePath]);
+
   const scrollToBottom = useCallback((smooth = true) => {
     const el = scrollRef.current;
     if (!el) return;
@@ -809,8 +658,64 @@ export function ChatPane() {
                 )}
               </div>
             ) : (
-              <div className="flex flex-col gap-4">
-                {blocks.map((block: TranscriptBlock) => {
+              <div className="flex flex-col gap-3">
+                {transcriptSegments.map((segment) => {
+                  if (segment.type === "process") {
+                    const turn = segment.turnId ? turnById.get(segment.turnId) : undefined;
+                    const turnFooter = turnFooterByLastBlockId.get(segment.lastBlockId);
+                    const hasHighlighted = Boolean(
+                      highlightBlockId && segment.blockIds.includes(highlightBlockId),
+                    );
+                    const footerRegenerate =
+                      turnFooter && userTextByTurnId.get(turnFooter.turn.id)
+                        ? () => {
+                            const orig = userTextByTurnId.get(turnFooter.turn.id);
+                            if (orig) {
+                              void regenerateTurn(activeSession.id, turnFooter.turn.id, orig);
+                            }
+                          }
+                        : undefined;
+                    return (
+                      <div
+                        key={segment.key}
+                        ref={(el) => {
+                          if (el) {
+                            for (const bid of segment.blockIds) blockRefs.current.set(bid, el);
+                          } else {
+                            for (const bid of segment.blockIds) blockRefs.current.delete(bid);
+                          }
+                        }}
+                        className={
+                          hasHighlighted
+                            ? "rounded-xl ring-2 ring-[var(--status-running)] bg-[var(--status-running)]/10 transition-all"
+                            : ""
+                        }
+                      >
+                        <TurnProcessDisclosure
+                          entries={segment.entries}
+                          summary={segment.summary}
+                          isActive={turn?.status === "running"}
+                          forceReveal={hasHighlighted}
+                          projectPath={effectiveWorkspacePath}
+                          autoCollapseThinking={config.autoCollapseThinking}
+                          durationLabel={
+                            turn ? formatDuration(turn.startedAt, turn.endedAt) : undefined
+                          }
+                          onOpenFile={openFileInWorkPanel}
+                        />
+                        {turnFooter && (
+                          <TurnMetaFooter
+                            turn={turnFooter.turn}
+                            copyText={turnFooter.copyText}
+                            onRegenerate={footerRegenerate}
+                            disabledRegenerate={isRunning}
+                          />
+                        )}
+                      </div>
+                    );
+                  }
+
+                  const block = segment.block;
                   const payload = block.payload as Record<string, unknown>;
                   const turnFooter = turnFooterByLastBlockId.get(block.id);
                   const isHighlighted = highlightBlockId === block.id;
@@ -941,92 +846,6 @@ export function ChatPane() {
                     );
                   }
 
-                  if (block.kind === "thinking") {
-                    if (!config.showThinking) return null;
-                    const text = typeof payload.text === "string" ? payload.text : "";
-                    return text ? (
-                      <div key={block.id} ref={setBlockRef} className={highlightClass}>
-                        <ThinkingInline text={text} autoCollapse={config.autoCollapseThinking} />
-                        {turnFooter && (
-                          <TurnMetaFooter
-                            turn={turnFooter.turn}
-                            copyText={turnFooter.copyText}
-                            onRegenerate={footerRegenerate}
-                            disabledRegenerate={isRunning}
-                          />
-                        )}
-                      </div>
-                    ) : null;
-                  }
-
-                  if (block.kind === "tool_call") {
-                    const tool: LiveToolCall = {
-                      toolCallId: String(payload.toolCallId ?? block.id),
-                      title: String(payload.title ?? "Tool"),
-                      kind: String(payload.kind ?? "other"),
-                      status: (payload.status as LiveToolCall["status"]) ?? "completed",
-                      rawInput: payload.rawInput as Record<string, unknown> | undefined,
-                      output: typeof payload.output === "string" ? payload.output : undefined,
-                      changedPaths: Array.isArray(payload.changedPaths)
-                        ? (payload.changedPaths as string[])
-                        : undefined,
-                    };
-                    return (
-                      <div key={block.id} ref={setBlockRef} className={highlightClass}>
-                        <ToolCallCard
-                          tool={tool}
-                          projectPath={effectiveWorkspacePath}
-                          onOpenFile={openFileInWorkPanel}
-                        />
-                        {turnFooter && (
-                          <TurnMetaFooter
-                            turn={turnFooter.turn}
-                            copyText={turnFooter.copyText}
-                            onRegenerate={footerRegenerate}
-                            disabledRegenerate={isRunning}
-                          />
-                        )}
-                      </div>
-                    );
-                  }
-
-                  if (block.kind === "permission") {
-                    return (
-                      <div
-                        key={block.id}
-                        ref={setBlockRef}
-                        className={`rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 text-xs text-[var(--text-secondary)] ${highlightClass}`}
-                      >
-                        {t("permissionLogged")}:{" "}
-                        <span className="font-medium text-[var(--text-primary)]">
-                          {String(payload.toolTitle ?? "")}
-                        </span>{" "}
-                        → <span className="font-mono">{String(payload.decision ?? "")}</span>
-                      </div>
-                    );
-                  }
-
-                  if (block.kind === "ask") {
-                    const declined = Boolean(payload.declined);
-                    const custom =
-                      typeof payload.customAnswer === "string" ? payload.customAnswer : "";
-                    return (
-                      <div
-                        key={block.id}
-                        ref={setBlockRef}
-                        className={`rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 text-xs text-[var(--text-secondary)] ${highlightClass}`}
-                      >
-                        {declined ? t("askDeclinedLogged") : t("askLogged")}:{" "}
-                        <span className="font-medium text-[var(--text-primary)]">
-                          {String(payload.title ?? "")}
-                        </span>
-                        {custom && (
-                          <span className="ml-1.5 text-[var(--text-muted)]">({custom})</span>
-                        )}
-                      </div>
-                    );
-                  }
-
                   if (block.kind === "compaction") {
                     const summary = typeof payload.summary === "string" ? payload.summary : "";
                     const count = Number(payload.compactedBlockCount ?? 0);
@@ -1141,23 +960,19 @@ export function ChatPane() {
                 {/* Live Streaming Output */}
                 {isRunning && (
                   <div className="flex flex-col gap-2">
-                    {config.showThinking && streamThinking && (
-                      <ThinkingInline
-                        text={streamThinking}
-                        streaming
-                        autoCollapse={config.autoCollapseThinking}
-                      />
-                    )}
-                    {streamTools.map((tool) => (
-                      <ToolCallCard
-                        key={tool.toolCallId}
-                        tool={tool}
+                    {liveProcess && (
+                      <TurnProcessDisclosure
+                        entries={liveProcess.entries}
+                        summary={liveProcess.summary}
+                        isActive
                         projectPath={effectiveWorkspacePath}
+                        autoCollapseThinking={config.autoCollapseThinking}
+                        startedAt={turnStartedAt}
                         onOpenFile={openFileInWorkPanel}
                       />
-                    ))}
+                    )}
                     {streamText && <MarkdownRenderer content={streamText} />}
-                    {!hasBlockingInteraction && (
+                    {!hasBlockingInteraction && !liveProcess && (
                       <LiveWorkingRow startedAt={turnStartedAt} runtimeStatus={runtimeStatus} />
                     )}
                   </div>
