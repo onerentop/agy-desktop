@@ -1,3 +1,4 @@
+use crate::audit::{redact_json_value, redact_sensitive_text};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -7,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use uuid::Uuid;
 
-const CURRENT_SCHEMA_VERSION: i32 = 5;
+const CURRENT_SCHEMA_VERSION: i32 = 9;
 
 pub fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
@@ -17,6 +18,29 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hex::encode(hasher.finalize())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginReviewRow {
+    pub plugin_id: String,
+    pub rating: i64,
+    pub notes: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogRow {
+    pub id: String,
+    pub category: String,
+    pub action: String,
+    pub actor: String,
+    pub session_id: Option<String>,
+    pub summary: String,
+    pub detail: Value,
+    pub severity: String,
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +56,25 @@ pub struct ProjectRootRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RemoteHostRow {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: i64,
+    pub username: String,
+    pub auth_kind: String,
+    pub identity_file: Option<String>,
+    pub remote_base_path: String,
+    pub last_probe_ok: Option<bool>,
+    pub last_probe_os: Option<String>,
+    pub last_probe_agy_version: Option<String>,
+    pub last_probed_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectRow {
     pub id: String,
     pub name: String,
@@ -40,6 +83,8 @@ pub struct ProjectRow {
     pub archived: bool,
     pub sort_order: i64,
     pub instructions_enabled: bool,
+    pub remote_host_id: Option<String>,
+    pub remote_path: Option<String>,
     pub roots: Vec<ProjectRootRow>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -133,6 +178,9 @@ pub struct SessionRow {
     pub worker_summary: Option<String>,
     pub import_source: Option<String>,
     pub import_external_id: Option<String>,
+    pub fast_mode: bool,
+    pub title_source: String,
+    pub custom_mode_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -349,12 +397,85 @@ pub struct PlanApprovalRow {
     pub id: String,
     pub session_id: String,
     pub turn_id: String,
+    pub kind: String,
+    pub version: i64,
     pub title: String,
     pub plan_markdown: String,
     pub status: String,
     pub approved_permission_mode: Option<String>,
+    pub artifact_rel_path: Option<String>,
+    pub artifact_sha256: Option<String>,
+    pub execution_state: Option<String>,
     pub created_at: i64,
     pub resolved_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomModeRow {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub system_prompt: String,
+    pub default_max_turns: i64,
+    pub default_max_tokens: i64,
+    pub permission_mode: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeRunRow {
+    pub id: String,
+    pub session_id: String,
+    pub mode_id: String,
+    pub input: String,
+    pub stage_id: String,
+    pub state: String,
+    pub wait_reason: Option<String>,
+    pub rounds_completed: i64,
+    pub max_turns: i64,
+    pub tokens_used: i64,
+    pub max_tokens: i64,
+    pub elapsed_ms: i64,
+    pub active_since_ms: Option<i64>,
+    pub completion_report: Option<Value>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTodoRow {
+    pub id: String,
+    pub session_id: String,
+    pub content: String,
+    pub status: String,
+    pub priority: String,
+    pub sort_order: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoInput {
+    pub id: Option<String>,
+    pub content: String,
+    pub status: Option<String>,
+    pub priority: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactRow {
+    pub session_id: String,
+    pub path: String,
+    pub op: String,
+    pub turn_id: Option<String>,
+    pub updated_at: i64,
 }
 
 pub struct Database {
@@ -762,6 +883,141 @@ impl Database {
                 }
             }
         }
+        if version < 6 {
+            // Gracefully add new columns to sessions & plan_approvals (minimal test DBs may lack plan_approvals)
+            let _ = tx.execute("ALTER TABLE sessions ADD COLUMN fast_mode INTEGER NOT NULL DEFAULT 0", []);
+            let _ = tx.execute("ALTER TABLE sessions ADD COLUMN title_source TEXT NOT NULL DEFAULT 'auto'", []);
+            let _ = tx.execute("ALTER TABLE sessions ADD COLUMN custom_mode_id TEXT NULL", []);
+
+            let _ = tx.execute("ALTER TABLE plan_approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan'", []);
+            let _ = tx.execute("ALTER TABLE plan_approvals ADD COLUMN version INTEGER NOT NULL DEFAULT 1", []);
+            let _ = tx.execute("ALTER TABLE plan_approvals ADD COLUMN artifact_rel_path TEXT NULL", []);
+            let _ = tx.execute("ALTER TABLE plan_approvals ADD COLUMN artifact_sha256 TEXT NULL", []);
+            let _ = tx.execute("ALTER TABLE plan_approvals ADD COLUMN execution_state TEXT NULL", []);
+
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS custom_modes (
+                    id TEXT PRIMARY KEY,
+                    slug TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    system_prompt TEXT NOT NULL DEFAULT '',
+                    default_max_turns INTEGER NOT NULL DEFAULT 12,
+                    default_max_tokens INTEGER NOT NULL DEFAULT 250000,
+                    permission_mode TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS mode_runs (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    mode_id TEXT NOT NULL,
+                    input TEXT NOT NULL DEFAULT '',
+                    stage_id TEXT NOT NULL DEFAULT 'execute',
+                    state TEXT NOT NULL DEFAULT 'running',
+                    wait_reason TEXT NULL,
+                    rounds_completed INTEGER NOT NULL DEFAULT 0,
+                    max_turns INTEGER NOT NULL DEFAULT 12,
+                    tokens_used INTEGER NOT NULL DEFAULT 0,
+                    max_tokens INTEGER NOT NULL DEFAULT 250000,
+                    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+                    active_since_ms INTEGER NULL,
+                    completion_report_json TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    finished_at INTEGER NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_mode_runs_session ON mode_runs(session_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS session_todos (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    content TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    priority TEXT NOT NULL DEFAULT 'medium',
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_session_todos_session ON session_todos(session_id, sort_order ASC);
+
+                CREATE TABLE IF NOT EXISTS artifacts (
+                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    path TEXT NOT NULL,
+                    op TEXT NOT NULL DEFAULT 'modified',
+                    turn_id TEXT NULL REFERENCES turns(id) ON DELETE SET NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY(session_id, path)
+                );
+                CREATE INDEX IF NOT EXISTS idx_artifacts_updated ON artifacts(updated_at DESC);
+
+                PRAGMA user_version = 6;
+                ",
+            )?;
+        }
+        if version < 7 {
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS plugin_reviews (
+                    plugin_id TEXT PRIMARY KEY,
+                    rating INTEGER NOT NULL DEFAULT 0,
+                    notes TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL
+                );
+
+                PRAGMA user_version = 7;
+                ",
+            )?;
+        }
+        if version < 8 {
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    id TEXT PRIMARY KEY,
+                    category TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    actor TEXT NOT NULL DEFAULT 'user',
+                    session_id TEXT NULL,
+                    summary TEXT NOT NULL,
+                    detail_json TEXT NOT NULL DEFAULT '{}',
+                    severity TEXT NOT NULL DEFAULT 'info',
+                    created_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_audit_log_category ON audit_log(category, created_at DESC);
+
+                PRAGMA user_version = 8;
+                ",
+            )?;
+        }
+        if version < 9 {
+            let _ = tx.execute("ALTER TABLE projects ADD COLUMN remote_host_id TEXT NULL", []);
+            let _ = tx.execute("ALTER TABLE projects ADD COLUMN remote_path TEXT NULL", []);
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS remote_hosts (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    host TEXT NOT NULL,
+                    port INTEGER NOT NULL DEFAULT 22,
+                    username TEXT NOT NULL,
+                    auth_kind TEXT NOT NULL DEFAULT 'key',
+                    identity_file TEXT NULL,
+                    remote_base_path TEXT NOT NULL DEFAULT '~',
+                    last_probe_ok INTEGER NULL,
+                    last_probe_os TEXT NULL,
+                    last_probe_agy_version TEXT NULL,
+                    last_probed_at INTEGER NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_remote_hosts_updated ON remote_hosts(updated_at DESC);
+
+                PRAGMA user_version = 9;
+                ",
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -828,10 +1084,10 @@ impl Database {
 
     pub fn project_list(&self, include_archived: bool) -> Result<Vec<ProjectRow>> {
         let sql = if include_archived {
-            "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at
+            "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path
              FROM projects ORDER BY pinned DESC, sort_order ASC, updated_at DESC"
         } else {
-            "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at
+            "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path
              FROM projects WHERE archived = 0 ORDER BY pinned DESC, sort_order ASC, updated_at DESC"
         };
         let mut stmt = self.conn.prepare(sql)?;
@@ -853,7 +1109,7 @@ impl Database {
         if let Some(existing) = self
             .conn
             .query_row(
-                "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at
+                "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path
                  FROM projects WHERE root_path = ?1",
                 params![normalized],
                 map_project_row,
@@ -894,11 +1150,71 @@ impl Database {
         self.project_get(&id)?.context("failed to load created project")
     }
 
+    pub fn project_bind_remote(
+        &self,
+        remote_host_id: &str,
+        remote_path: &str,
+        name: Option<&str>,
+    ) -> Result<ProjectRow> {
+        let host = self
+            .remote_host_get(remote_host_id)?
+            .context("remote host not found")?;
+        let clean_remote_path = remote_path.trim().to_string();
+        if clean_remote_path.is_empty() {
+            anyhow::bail!("remote path is required");
+        }
+        let synthetic_root = format!("ssh://{}@{}:{}{}", host.username, host.host, host.port, if clean_remote_path.starts_with('/') { clean_remote_path.clone() } else { format!("/{clean_remote_path}") });
+        if let Some(existing) = self
+            .conn
+            .query_row(
+                "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path
+                 FROM projects WHERE root_path = ?1",
+                params![synthetic_root],
+                map_project_row,
+            )
+            .optional()?
+        {
+            let ts = now_ms();
+            self.conn.execute(
+                "UPDATE projects SET archived = 0, remote_host_id = ?1, remote_path = ?2, updated_at = ?3 WHERE id = ?4",
+                params![remote_host_id, clean_remote_path, ts, existing.id],
+            )?;
+            return self.project_get(&existing.id)?.context("project disappeared");
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let derived_name = name
+            .filter(|s| !s.trim().is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| {
+                let leaf = clean_remote_path
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("remote");
+                format!("{} ({})", leaf, host.name)
+            });
+        let ts = now_ms();
+        self.conn.execute(
+            "INSERT INTO projects(id, name, root_path, pinned, archived, sort_order, instructions_enabled, remote_host_id, remote_path, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 0, 0, 0, 1, ?4, ?5, ?6, ?6)",
+            params![id, derived_name, synthetic_root, remote_host_id, clean_remote_path, ts],
+        )?;
+        let root_id = Uuid::new_v4().to_string();
+        self.conn.execute(
+            "INSERT OR IGNORE INTO project_roots(id, project_id, path, is_primary, sort_order, created_at)
+             VALUES (?1, ?2, ?3, 1, 0, ?4)",
+            params![root_id, id, synthetic_root, ts],
+        )?;
+        self.project_get(&id)?.context("failed to load remote project")
+    }
+
     pub fn project_get(&self, id: &str) -> Result<Option<ProjectRow>> {
         let row = self
             .conn
             .query_row(
-                "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at
+                "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path
                  FROM projects WHERE id = ?1",
                 params![id],
                 map_project_row,
@@ -1041,6 +1357,61 @@ impl Database {
         })
     }
 
+    pub fn project_delete(&self, id: &str) -> Result<()> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM projects WHERE id = ?1", params![id])?;
+        if changed == 0 {
+            anyhow::bail!("project not found: {id}");
+        }
+        Ok(())
+    }
+
+    pub fn plugin_review_list(&self) -> Result<Vec<PluginReviewRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT plugin_id, rating, notes, updated_at FROM plugin_reviews ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(PluginReviewRow {
+                plugin_id: row.get(0)?,
+                rating: row.get(1)?,
+                notes: row.get(2)?,
+                updated_at: row.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn plugin_review_upsert(
+        &self,
+        plugin_id: &str,
+        rating: i64,
+        notes: &str,
+    ) -> Result<PluginReviewRow> {
+        let clean_id = plugin_id.trim();
+        if clean_id.is_empty() {
+            anyhow::bail!("pluginId is required");
+        }
+        let clamped_rating = rating.clamp(0, 5);
+        let ts = now_ms();
+        self.conn.execute(
+            "INSERT INTO plugin_reviews(plugin_id, rating, notes, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(plugin_id) DO UPDATE SET rating = excluded.rating, notes = excluded.notes, updated_at = excluded.updated_at",
+            params![clean_id, clamped_rating, notes, ts],
+        )?;
+        Ok(PluginReviewRow {
+            plugin_id: clean_id.to_string(),
+            rating: clamped_rating,
+            notes: notes.to_string(),
+            updated_at: ts,
+        })
+    }
+
     // --- Sessions ---
 
     pub fn session_list(
@@ -1052,7 +1423,7 @@ impl Database {
             "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                     is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                     parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                    import_source, import_external_id, created_at, updated_at
+                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, created_at, updated_at
              FROM sessions WHERE 1=1",
         );
         if !include_archived {
@@ -1173,7 +1544,7 @@ impl Database {
                 "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                         is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                         parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                        import_source, import_external_id, created_at, updated_at
+                        import_source, import_external_id, fast_mode, title_source, custom_mode_id, created_at, updated_at
                  FROM sessions WHERE id = ?1",
                 params![id],
                 map_session_row,
@@ -1194,6 +1565,9 @@ impl Database {
         thought_level: Option<Option<&str>>,
         pinned: Option<bool>,
         archived: Option<bool>,
+        fast_mode: Option<bool>,
+        title_source: Option<&str>,
+        custom_mode_id: Option<Option<&str>>,
     ) -> Result<SessionRow> {
         let current = self.session_get(id)?.context("session not found")?;
         let new_title = title.unwrap_or(&current.title);
@@ -1213,13 +1587,20 @@ impl Database {
         };
         let new_pinned = pinned.unwrap_or(current.pinned);
         let new_archived = archived.unwrap_or(current.archived);
+        let new_fast = fast_mode.unwrap_or(current.fast_mode);
+        let new_title_source = title_source.unwrap_or(&current.title_source);
+        let new_custom_mode = match custom_mode_id {
+            Some(v) => v.map(ToOwned::to_owned),
+            None => current.custom_mode_id,
+        };
         let ts = now_ms();
 
         self.conn.execute(
             "UPDATE sessions
              SET title = ?1, acp_session_id = ?2, mode = ?3, permission_mode = ?4,
-                 model_id = ?5, thought_level = ?6, pinned = ?7, archived = ?8, updated_at = ?9
-             WHERE id = ?10",
+                 model_id = ?5, thought_level = ?6, pinned = ?7, archived = ?8,
+                 fast_mode = ?9, title_source = ?10, custom_mode_id = ?11, updated_at = ?12
+             WHERE id = ?13",
             params![
                 new_title,
                 new_acp,
@@ -1229,6 +1610,9 @@ impl Database {
                 new_thought,
                 i32::from(new_pinned),
                 i32::from(new_archived),
+                i32::from(new_fast),
+                new_title_source,
+                new_custom_mode,
                 ts,
                 id
             ],
@@ -1765,7 +2149,7 @@ impl Database {
         Ok(())
     }
 
-    // --- Plan Approvals ---
+    // --- Plan Approvals (Versioned Artifacts & Execution Tracking, Batch 6) ---
 
     pub fn plan_create_pending(
         &self,
@@ -1773,13 +2157,50 @@ impl Database {
         turn_id: &str,
         title: &str,
         plan_markdown: &str,
+        data_dir: Option<&Path>,
+        kind: Option<&str>,
     ) -> Result<PlanApprovalRow> {
         let id = Uuid::new_v4().to_string();
         let ts = now_ms();
+        let next_version: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM plan_approvals WHERE session_id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )?;
+        let kind_val = kind.unwrap_or("plan");
+        let sha = sha256_hex(plan_markdown.as_bytes());
+        let rel_path = format!("plans/{session_id}/v{next_version}.md");
+        let persisted_rel = if let Some(base) = data_dir {
+            let full = base.join("plans").join(session_id).join(format!("v{next_version}.md"));
+            if let Some(parent) = full.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::write(&full, plan_markdown.as_bytes()).is_ok() {
+                Some(rel_path)
+            } else {
+                None
+            }
+        } else {
+            Some(rel_path)
+        };
+
         self.conn.execute(
-            "INSERT INTO plan_approvals(id, session_id, turn_id, title, plan_markdown, status, approved_permission_mode, created_at, resolved_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', NULL, ?6, NULL)",
-            params![id, session_id, turn_id, title, plan_markdown, ts],
+            "INSERT INTO plan_approvals(
+                id, session_id, turn_id, kind, version, title, plan_markdown, status,
+                approved_permission_mode, artifact_rel_path, artifact_sha256, execution_state, created_at, resolved_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', NULL, ?8, ?9, NULL, ?10, NULL)",
+            params![
+                id,
+                session_id,
+                turn_id,
+                kind_val,
+                next_version,
+                title,
+                plan_markdown,
+                persisted_rel,
+                sha,
+                ts
+            ],
         )?;
         self.plan_get(&id)?.context("plan approval creation failed")
     }
@@ -1795,9 +2216,16 @@ impl Database {
             anyhow::bail!("plan approval {id} is already {}", current.status);
         }
         let ts = now_ms();
+        let exec_state: Option<&str> = if status == "approved" {
+            Some("queued")
+        } else {
+            None
+        };
         self.conn.execute(
-            "UPDATE plan_approvals SET status = ?1, approved_permission_mode = ?2, resolved_at = ?3 WHERE id = ?4",
-            params![status, approved_permission_mode, ts, id],
+            "UPDATE plan_approvals
+             SET status = ?1, approved_permission_mode = ?2, execution_state = ?3, resolved_at = ?4
+             WHERE id = ?5",
+            params![status, approved_permission_mode, exec_state, ts, id],
         )?;
         if status == "approved" {
             if let Some(perm_mode) = approved_permission_mode {
@@ -1815,11 +2243,24 @@ impl Database {
         self.plan_get(id)?.context("plan approval disappeared")
     }
 
+    pub fn plan_update_execution_state(
+        &self,
+        id: &str,
+        execution_state: Option<&str>,
+    ) -> Result<PlanApprovalRow> {
+        self.conn.execute(
+            "UPDATE plan_approvals SET execution_state = ?1 WHERE id = ?2",
+            params![execution_state, id],
+        )?;
+        self.plan_get(id)?.context("plan approval not found")
+    }
+
     pub fn plan_get(&self, id: &str) -> Result<Option<PlanApprovalRow>> {
         let row = self
             .conn
             .query_row(
-                "SELECT id, session_id, turn_id, title, plan_markdown, status, approved_permission_mode, created_at, resolved_at
+                "SELECT id, session_id, turn_id, kind, version, title, plan_markdown, status,
+                        approved_permission_mode, artifact_rel_path, artifact_sha256, execution_state, created_at, resolved_at
                  FROM plan_approvals WHERE id = ?1",
                 params![id],
                 map_plan_row,
@@ -1830,8 +2271,9 @@ impl Database {
 
     pub fn plan_list(&self, session_id: &str) -> Result<Vec<PlanApprovalRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, session_id, turn_id, title, plan_markdown, status, approved_permission_mode, created_at, resolved_at
-             FROM plan_approvals WHERE session_id = ?1 ORDER BY created_at ASC",
+            "SELECT id, session_id, turn_id, kind, version, title, plan_markdown, status,
+                    approved_permission_mode, artifact_rel_path, artifact_sha256, execution_state, created_at, resolved_at
+             FROM plan_approvals WHERE session_id = ?1 ORDER BY version ASC, created_at ASC",
         )?;
         let rows = stmt.query_map(params![session_id], map_plan_row)?;
         let mut out = Vec::new();
@@ -1847,6 +2289,10 @@ impl Database {
             "UPDATE plan_approvals SET status = 'interrupted', resolved_at = ?1 WHERE status = 'pending'",
             params![ts],
         )?;
+        let _ = self.conn.execute(
+            "UPDATE plan_approvals SET execution_state = 'interrupted' WHERE execution_state IN ('queued', 'running')",
+            [],
+        );
         let _ = self.conn.execute(
             "UPDATE turns SET status = 'cancelled', ended_at = ?1 WHERE status = 'running'",
             params![ts],
@@ -2716,7 +3162,7 @@ impl Database {
             "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                     is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                     parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                    import_source, import_external_id, created_at, updated_at
+                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, created_at, updated_at
              FROM sessions
              WHERE parent_session_id = ?1
              ORDER BY created_at ASC",
@@ -3442,6 +3888,785 @@ impl Database {
         let removed = self.conn.execute("DELETE FROM notifications", [])?;
         Ok(removed)
     }
+
+    // --- Custom Modes & Mode Runs (Batch 6: B6-MODE-1) ---
+
+    pub fn modes_list(&self) -> Result<Vec<CustomModeRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, slug, name, description, system_prompt, default_max_turns, default_max_tokens, permission_mode, created_at, updated_at
+             FROM custom_modes ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], map_custom_mode_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn modes_get(&self, id: &str) -> Result<Option<CustomModeRow>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, slug, name, description, system_prompt, default_max_turns, default_max_tokens, permission_mode, created_at, updated_at
+                 FROM custom_modes WHERE id = ?1",
+                params![id],
+                map_custom_mode_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn modes_create(
+        &self,
+        slug: &str,
+        name: &str,
+        description: &str,
+        system_prompt: &str,
+        default_max_turns: i64,
+        default_max_tokens: i64,
+        permission_mode: Option<&str>,
+    ) -> Result<CustomModeRow> {
+        let clean_slug = normalize_slug(slug);
+        if clean_slug.is_empty() {
+            anyhow::bail!("custom mode slug is required");
+        }
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            anyhow::bail!("custom mode name is required");
+        }
+        let id = Uuid::new_v4().to_string();
+        let ts = now_ms();
+        self.conn.execute(
+            "INSERT INTO custom_modes(id, slug, name, description, system_prompt, default_max_turns, default_max_tokens, permission_mode, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+            params![
+                id,
+                clean_slug,
+                clean_name,
+                description.trim(),
+                system_prompt,
+                default_max_turns.clamp(1, 200),
+                default_max_tokens.clamp(1_000, 10_000_000),
+                permission_mode,
+                ts
+            ],
+        )?;
+        self.modes_get(&id)?.context("custom mode creation failed")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn modes_update(
+        &self,
+        id: &str,
+        slug: Option<&str>,
+        name: Option<&str>,
+        description: Option<&str>,
+        system_prompt: Option<&str>,
+        default_max_turns: Option<i64>,
+        default_max_tokens: Option<i64>,
+        permission_mode: Option<Option<&str>>,
+    ) -> Result<CustomModeRow> {
+        let cur = self.modes_get(id)?.context("custom mode not found")?;
+        let new_slug = match slug {
+            Some(s) => {
+                let c = normalize_slug(s);
+                if c.is_empty() {
+                    anyhow::bail!("custom mode slug cannot be empty");
+                }
+                c
+            }
+            None => cur.slug,
+        };
+        let new_name = name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&cur.name);
+        let new_desc = description.map(str::trim).unwrap_or(&cur.description);
+        let new_prompt = system_prompt.unwrap_or(&cur.system_prompt);
+        let new_turns = default_max_turns
+            .unwrap_or(cur.default_max_turns)
+            .clamp(1, 200);
+        let new_tokens = default_max_tokens
+            .unwrap_or(cur.default_max_tokens)
+            .clamp(1_000, 10_000_000);
+        let new_perm = match permission_mode {
+            Some(v) => v.map(ToOwned::to_owned),
+            None => cur.permission_mode,
+        };
+        let ts = now_ms();
+        self.conn.execute(
+            "UPDATE custom_modes
+             SET slug = ?1, name = ?2, description = ?3, system_prompt = ?4,
+                 default_max_turns = ?5, default_max_tokens = ?6, permission_mode = ?7, updated_at = ?8
+             WHERE id = ?9",
+            params![
+                new_slug, new_name, new_desc, new_prompt, new_turns, new_tokens, new_perm, ts, id
+            ],
+        )?;
+        self.modes_get(id)?.context("custom mode disappeared")
+    }
+
+    pub fn modes_delete(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM custom_modes WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    fn mode_run_get_raw_by_id(&self, id: &str) -> Result<Option<ModeRunRow>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, session_id, mode_id, input, stage_id, state, wait_reason,
+                        rounds_completed, max_turns, tokens_used, max_tokens, elapsed_ms, active_since_ms,
+                        completion_report_json, created_at, updated_at, finished_at
+                 FROM mode_runs WHERE id = ?1",
+                params![id],
+                map_mode_run_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn mode_run_get_by_id(&self, id: &str) -> Result<Option<ModeRunRow>> {
+        Ok(self.mode_run_get_raw_by_id(id)?.map(hydrate_mode_run_elapsed))
+    }
+
+    pub fn mode_run_get(&self, session_id: &str) -> Result<Option<ModeRunRow>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, session_id, mode_id, input, stage_id, state, wait_reason,
+                        rounds_completed, max_turns, tokens_used, max_tokens, elapsed_ms, active_since_ms,
+                        completion_report_json, created_at, updated_at, finished_at
+                 FROM mode_runs WHERE session_id = ?1
+                 ORDER BY created_at DESC LIMIT 1",
+                params![session_id],
+                map_mode_run_row,
+            )
+            .optional()?;
+        Ok(row.map(hydrate_mode_run_elapsed))
+    }
+
+    pub fn mode_run_start(
+        &self,
+        session_id: &str,
+        mode_id: &str,
+        input: &str,
+        max_turns: Option<i64>,
+        max_tokens: Option<i64>,
+    ) -> Result<ModeRunRow> {
+        let ts = now_ms();
+        // Stop any previous active run on this session
+        let _ = self.conn.execute(
+            "UPDATE mode_runs SET state = 'stopped', active_since_ms = NULL, finished_at = ?1, updated_at = ?1
+             WHERE session_id = ?2 AND state IN ('running', 'paused', 'waiting_user', 'budget_exhausted')",
+            params![ts, session_id],
+        );
+        let id = Uuid::new_v4().to_string();
+        let eff_turns = max_turns.unwrap_or(12).clamp(1, 200);
+        let eff_tokens = max_tokens.unwrap_or(250_000).clamp(1_000, 10_000_000);
+        self.conn.execute(
+            "INSERT INTO mode_runs(
+                id, session_id, mode_id, input, stage_id, state, wait_reason,
+                rounds_completed, max_turns, tokens_used, max_tokens, elapsed_ms, active_since_ms,
+                completion_report_json, created_at, updated_at, finished_at
+             ) VALUES (?1, ?2, ?3, ?4, 'execute', 'running', NULL, 0, ?5, 0, ?6, 0, ?7, NULL, ?7, ?7, NULL)",
+            params![id, session_id, mode_id, input, eff_turns, eff_tokens, ts],
+        )?;
+        self.mode_run_get_by_id(&id)?
+            .context("mode run creation failed")
+    }
+
+    pub fn mode_run_pause(&self, id: &str, wait_reason: Option<&str>) -> Result<ModeRunRow> {
+        let cur = self.mode_run_get_raw_by_id(id)?.context("mode run not found")?;
+        let ts = now_ms();
+        let next_elapsed = compute_accumulated_elapsed(&cur, ts);
+        self.conn.execute(
+            "UPDATE mode_runs
+             SET state = 'paused', wait_reason = ?1, elapsed_ms = ?2, active_since_ms = NULL, updated_at = ?3
+             WHERE id = ?4",
+            params![wait_reason, next_elapsed, ts, id],
+        )?;
+        self.mode_run_get_by_id(id)?.context("mode run disappeared")
+    }
+
+    pub fn mode_run_resume(&self, id: &str) -> Result<ModeRunRow> {
+        let cur = self.mode_run_get_raw_by_id(id)?.context("mode run not found")?;
+        if cur.rounds_completed >= cur.max_turns || cur.tokens_used >= cur.max_tokens {
+            anyhow::bail!("cannot resume mode run: budget exhausted; increase budget first");
+        }
+        let ts = now_ms();
+        self.conn.execute(
+            "UPDATE mode_runs
+             SET state = 'running', wait_reason = NULL, active_since_ms = ?1, updated_at = ?1, finished_at = NULL
+             WHERE id = ?2",
+            params![ts, id],
+        )?;
+        self.mode_run_get_by_id(id)?.context("mode run disappeared")
+    }
+
+    pub fn mode_run_stop(&self, id: &str) -> Result<ModeRunRow> {
+        let cur = self.mode_run_get_raw_by_id(id)?.context("mode run not found")?;
+        let ts = now_ms();
+        let next_elapsed = compute_accumulated_elapsed(&cur, ts);
+        self.conn.execute(
+            "UPDATE mode_runs
+             SET state = 'stopped', elapsed_ms = ?1, active_since_ms = NULL, finished_at = ?2, updated_at = ?2
+             WHERE id = ?3",
+            params![next_elapsed, ts, id],
+        )?;
+        self.mode_run_get_by_id(id)?.context("mode run disappeared")
+    }
+
+    pub fn mode_run_update_budget(
+        &self,
+        id: &str,
+        max_turns: Option<i64>,
+        max_tokens: Option<i64>,
+    ) -> Result<ModeRunRow> {
+        let cur = self.mode_run_get_raw_by_id(id)?.context("mode run not found")?;
+        let next_turns = max_turns.unwrap_or(cur.max_turns).clamp(1, 200);
+        let next_tokens = max_tokens.unwrap_or(cur.max_tokens).clamp(1_000, 10_000_000);
+        let ts = now_ms();
+        let next_state = if cur.state == "budget_exhausted"
+            && cur.rounds_completed < next_turns
+            && cur.tokens_used < next_tokens
+        {
+            "paused"
+        } else {
+            cur.state.as_str()
+        };
+        let next_wait = if next_state == "paused" && cur.state == "budget_exhausted" {
+            None
+        } else {
+            cur.wait_reason.as_deref()
+        };
+        self.conn.execute(
+            "UPDATE mode_runs
+             SET max_turns = ?1, max_tokens = ?2, state = ?3, wait_reason = ?4, updated_at = ?5
+             WHERE id = ?6",
+            params![next_turns, next_tokens, next_state, next_wait, ts, id],
+        )?;
+        self.mode_run_get_by_id(id)?.context("mode run disappeared")
+    }
+
+    pub fn mode_run_record_round(
+        &self,
+        id: &str,
+        delta_tokens: i64,
+        stage_id: Option<&str>,
+    ) -> Result<ModeRunRow> {
+        let cur = self.mode_run_get_raw_by_id(id)?.context("mode run not found")?;
+        let ts = now_ms();
+        let next_rounds = cur.rounds_completed + 1;
+        let next_tokens = cur.tokens_used + delta_tokens.max(0);
+        let next_elapsed = compute_accumulated_elapsed(&cur, ts);
+        let next_stage = stage_id.unwrap_or(&cur.stage_id);
+        let exhausted = next_rounds >= cur.max_turns || next_tokens >= cur.max_tokens;
+        let (next_state, next_wait, next_active): (&str, Option<&str>, Option<i64>) = if exhausted {
+            ("budget_exhausted", Some("budget_exhausted"), None)
+        } else {
+            (
+                cur.state.as_str(),
+                cur.wait_reason.as_deref(),
+                if cur.state == "running" {
+                    Some(ts)
+                } else {
+                    None
+                },
+            )
+        };
+        self.conn.execute(
+            "UPDATE mode_runs
+             SET rounds_completed = ?1, tokens_used = ?2, elapsed_ms = ?3,
+                 stage_id = ?4, state = ?5, wait_reason = ?6, active_since_ms = ?7, updated_at = ?8
+             WHERE id = ?9",
+            params![
+                next_rounds,
+                next_tokens,
+                next_elapsed,
+                next_stage,
+                next_state,
+                next_wait,
+                next_active,
+                ts,
+                id
+            ],
+        )?;
+        self.mode_run_get_by_id(id)?.context("mode run disappeared")
+    }
+
+    pub fn mode_run_finish(&self, id: &str, completion_report: &Value) -> Result<ModeRunRow> {
+        let cur = self.mode_run_get_raw_by_id(id)?.context("mode run not found")?;
+        let ts = now_ms();
+        let next_elapsed = compute_accumulated_elapsed(&cur, ts);
+        let report_json = serde_json::to_string(completion_report)?;
+        self.conn.execute(
+            "UPDATE mode_runs
+             SET state = 'completed', wait_reason = NULL, elapsed_ms = ?1, active_since_ms = NULL,
+                 completion_report_json = ?2, finished_at = ?3, updated_at = ?3
+             WHERE id = ?4",
+            params![next_elapsed, report_json, ts, id],
+        )?;
+        self.mode_run_get_by_id(id)?.context("mode run disappeared")
+    }
+
+    // --- Session Todos (Batch 6: B6-TODO-1) ---
+
+    pub fn todo_list(&self, session_id: &str) -> Result<Vec<SessionTodoRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, session_id, content, status, priority, sort_order, updated_at
+             FROM session_todos WHERE session_id = ?1
+             ORDER BY sort_order ASC, updated_at ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], map_session_todo_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn todo_replace(&self, session_id: &str, items: &[TodoInput]) -> Result<Vec<SessionTodoRow>> {
+        self.with_savepoint("todo_replace", || {
+            self.conn.execute(
+                "DELETE FROM session_todos WHERE session_id = ?1",
+                params![session_id],
+            )?;
+            let ts = now_ms();
+            let mut has_in_progress = false;
+            let mut sort_order: i64 = 0;
+
+            for item in items.iter().take(50) {
+                let trimmed = item.content.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let content: String = trimmed.chars().take(500).collect();
+                let mut status = normalize_todo_status(item.status.as_deref());
+                if status == "in_progress" {
+                    if has_in_progress {
+                        status = "pending";
+                    } else {
+                        has_in_progress = true;
+                    }
+                }
+                let priority = normalize_todo_priority(item.priority.as_deref());
+                let id = item
+                    .id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
+                self.conn.execute(
+                    "INSERT INTO session_todos(id, session_id, content, status, priority, sort_order, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![id, session_id, content, status, priority, sort_order, ts],
+                )?;
+                sort_order += 1;
+            }
+            self.todo_list(session_id)
+        })
+    }
+
+    pub fn todo_toggle(&self, session_id: &str, todo_id: &str) -> Result<Vec<SessionTodoRow>> {
+        let cur_status: String = self
+            .conn
+            .query_row(
+                "SELECT status FROM session_todos WHERE id = ?1 AND session_id = ?2",
+                params![todo_id, session_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .context("todo item not found")?;
+        let next_status = if cur_status == "completed" {
+            "pending"
+        } else {
+            "completed"
+        };
+        let ts = now_ms();
+        self.conn.execute(
+            "UPDATE session_todos SET status = ?1, updated_at = ?2 WHERE id = ?3 AND session_id = ?4",
+            params![next_status, ts, todo_id, session_id],
+        )?;
+        self.todo_list(session_id)
+    }
+
+    pub fn todo_clear(&self, session_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM session_todos WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        Ok(())
+    }
+
+    // --- Session Artifacts (Batch 6: B6-ART-1) ---
+
+    pub fn artifact_upsert(
+        &self,
+        session_id: &str,
+        path: &str,
+        op: &str,
+        turn_id: Option<&str>,
+    ) -> Result<ArtifactRow> {
+        let clean_path = path.trim().replace('\\', "/");
+        if clean_path.is_empty() {
+            anyhow::bail!("artifact path cannot be empty");
+        }
+        let ts = now_ms();
+        self.conn.execute(
+            "INSERT INTO artifacts(session_id, path, op, turn_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(session_id, path) DO UPDATE
+             SET op = excluded.op, turn_id = COALESCE(excluded.turn_id, artifacts.turn_id), updated_at = excluded.updated_at",
+            params![session_id, clean_path, op, turn_id, ts],
+        )?;
+        Ok(ArtifactRow {
+            session_id: session_id.to_string(),
+            path: clean_path,
+            op: op.to_string(),
+            turn_id: turn_id.map(ToOwned::to_owned),
+            updated_at: ts,
+        })
+    }
+
+    pub fn artifact_list(&self, session_id: Option<&str>, limit: usize) -> Result<Vec<ArtifactRow>> {
+        let max_rows = limit.clamp(1, 200) as i64;
+        let mut out = Vec::new();
+        if let Some(sid) = session_id {
+            let mut stmt = self.conn.prepare(
+                "SELECT session_id, path, op, turn_id, updated_at
+                 FROM artifacts WHERE session_id = ?1
+                 ORDER BY updated_at DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![sid, max_rows], map_artifact_row)?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT session_id, path, op, turn_id, updated_at
+                 FROM artifacts
+                 ORDER BY updated_at DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![max_rows], map_artifact_row)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    // --- Batch 8: Security Audit Log & WAL Checkpoint ---
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn audit_record(
+        &self,
+        category: &str,
+        action: &str,
+        actor: &str,
+        session_id: Option<&str>,
+        summary: &str,
+        detail: &Value,
+        severity: &str,
+    ) -> Result<AuditLogRow> {
+        let id = Uuid::new_v4().to_string();
+        let ts = now_ms();
+        let clean_cat = category.trim().to_ascii_lowercase();
+        let clean_action = action.trim().to_string();
+        let clean_actor = if actor.trim().is_empty() {
+            "user".to_string()
+        } else {
+            actor.trim().to_string()
+        };
+        let clean_severity = match severity.trim().to_ascii_lowercase().as_str() {
+            "warn" | "warning" => "warn",
+            "error" | "critical" => "error",
+            _ => "info",
+        };
+        let safe_summary = redact_sensitive_text(summary.trim());
+        let safe_detail = redact_json_value(detail);
+        let detail_json = serde_json::to_string(&safe_detail)?;
+
+        self.conn.execute(
+            "INSERT INTO audit_log(id, category, action, actor, session_id, summary, detail_json, severity, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                clean_cat,
+                clean_action,
+                clean_actor,
+                session_id,
+                safe_summary,
+                detail_json,
+                clean_severity,
+                ts,
+            ],
+        )?;
+
+        Ok(AuditLogRow {
+            id,
+            category: clean_cat,
+            action: clean_action,
+            actor: clean_actor,
+            session_id: session_id.map(ToOwned::to_owned),
+            summary: safe_summary,
+            detail: safe_detail,
+            severity: clean_severity.to_string(),
+            created_at: ts,
+        })
+    }
+
+    pub fn audit_list(
+        &self,
+        category: Option<&str>,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AuditLogRow>> {
+        let max_rows = limit.clamp(1, 500) as i64;
+        let cat_filter = category
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "all")
+            .map(|s| s.to_ascii_lowercase());
+        let q_filter = query
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{}%", escape_like_pattern(&s.to_lowercase())));
+
+        let mut out = Vec::new();
+        match (cat_filter, q_filter) {
+            (Some(cat), Some(pat)) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, category, action, actor, session_id, summary, detail_json, severity, created_at
+                     FROM audit_log
+                     WHERE category = ?1 AND (LOWER(summary) LIKE ?2 ESCAPE '\\' OR LOWER(action) LIKE ?2 ESCAPE '\\' OR LOWER(detail_json) LIKE ?2 ESCAPE '\\')
+                     ORDER BY created_at DESC LIMIT ?3",
+                )?;
+                for r in stmt.query_map(params![cat, pat, max_rows], map_audit_log_row)? {
+                    out.push(r?);
+                }
+            }
+            (Some(cat), None) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, category, action, actor, session_id, summary, detail_json, severity, created_at
+                     FROM audit_log
+                     WHERE category = ?1
+                     ORDER BY created_at DESC LIMIT ?2",
+                )?;
+                for r in stmt.query_map(params![cat, max_rows], map_audit_log_row)? {
+                    out.push(r?);
+                }
+            }
+            (None, Some(pat)) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, category, action, actor, session_id, summary, detail_json, severity, created_at
+                     FROM audit_log
+                     WHERE LOWER(summary) LIKE ?1 ESCAPE '\\' OR LOWER(action) LIKE ?1 ESCAPE '\\' OR LOWER(detail_json) LIKE ?1 ESCAPE '\\'
+                     ORDER BY created_at DESC LIMIT ?2",
+                )?;
+                for r in stmt.query_map(params![pat, max_rows], map_audit_log_row)? {
+                    out.push(r?);
+                }
+            }
+            (None, None) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, category, action, actor, session_id, summary, detail_json, severity, created_at
+                     FROM audit_log
+                     ORDER BY created_at DESC LIMIT ?1",
+                )?;
+                for r in stmt.query_map(params![max_rows], map_audit_log_row)? {
+                    out.push(r?);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn audit_clear(&self) -> Result<usize> {
+        let count = self.conn.execute("DELETE FROM audit_log", [])?;
+        Ok(count)
+    }
+
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
+    // --- Batch 9: Remote SSH Hosts (B9-SSH-1) ---
+
+    pub fn remote_host_list(&self) -> Result<Vec<RemoteHostRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, host, port, username, auth_kind, identity_file, remote_base_path,
+                    last_probe_ok, last_probe_os, last_probe_agy_version, last_probed_at,
+                    created_at, updated_at
+             FROM remote_hosts ORDER BY updated_at DESC",
+        )?;
+        let mut out = Vec::new();
+        for row in stmt.query_map([], map_remote_host_row)? {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn remote_host_get(&self, id: &str) -> Result<Option<RemoteHostRow>> {
+        self.conn
+            .query_row(
+                "SELECT id, name, host, port, username, auth_kind, identity_file, remote_base_path,
+                        last_probe_ok, last_probe_os, last_probe_agy_version, last_probed_at,
+                        created_at, updated_at
+                 FROM remote_hosts WHERE id = ?1",
+                params![id],
+                map_remote_host_row,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn remote_host_create(
+        &self,
+        name: &str,
+        host: &str,
+        port: i64,
+        username: &str,
+        auth_kind: &str,
+        identity_file: Option<&str>,
+        remote_base_path: Option<&str>,
+    ) -> Result<RemoteHostRow> {
+        let clean_name = name.trim();
+        let clean_host = host.trim();
+        let clean_user = username.trim();
+        if clean_name.is_empty() || clean_host.is_empty() || clean_user.is_empty() {
+            anyhow::bail!("Remote host name, host, and username are required.");
+        }
+        let safe_port = port.clamp(1, 65535);
+        let safe_auth = match auth_kind.trim().to_ascii_lowercase().as_str() {
+            "password" => "password",
+            "agent" => "agent",
+            _ => "key",
+        };
+        let id = Uuid::new_v4().to_string();
+        let ts = now_ms();
+        let clean_id_file = identity_file.map(str::trim).filter(|s| !s.is_empty());
+        let clean_base = remote_base_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("~");
+
+        self.conn.execute(
+            "INSERT INTO remote_hosts(id, name, host, port, username, auth_kind, identity_file, remote_base_path, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+            params![id, clean_name, clean_host, safe_port, clean_user, safe_auth, clean_id_file, clean_base, ts],
+        )?;
+        self.remote_host_get(&id)?.context("created remote host missing")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn remote_host_update(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        host: Option<&str>,
+        port: Option<i64>,
+        username: Option<&str>,
+        auth_kind: Option<&str>,
+        identity_file: Option<Option<&str>>,
+        remote_base_path: Option<&str>,
+    ) -> Result<RemoteHostRow> {
+        let cur = self.remote_host_get(id)?.context("remote host not found")?;
+        let next_name = name.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&cur.name);
+        let next_host = host.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&cur.host);
+        let next_port = port.map(|p| p.clamp(1, 65535)).unwrap_or(cur.port);
+        let next_user = username.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&cur.username);
+        let next_auth = auth_kind
+            .map(|a| match a.trim().to_ascii_lowercase().as_str() {
+                "password" => "password".to_string(),
+                "agent" => "agent".to_string(),
+                _ => "key".to_string(),
+            })
+            .unwrap_or(cur.auth_kind);
+        let next_id_file = match identity_file {
+            Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned),
+            None => cur.identity_file,
+        };
+        let next_base = remote_base_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&cur.remote_base_path);
+        let ts = now_ms();
+
+        self.conn.execute(
+            "UPDATE remote_hosts
+             SET name = ?1, host = ?2, port = ?3, username = ?4, auth_kind = ?5,
+                 identity_file = ?6, remote_base_path = ?7, updated_at = ?8
+             WHERE id = ?9",
+            params![next_name, next_host, next_port, next_user, next_auth, next_id_file, next_base, ts, id],
+        )?;
+        self.remote_host_get(id)?.context("updated remote host missing")
+    }
+
+    pub fn remote_host_update_probe(
+        &self,
+        id: &str,
+        ok: bool,
+        os_info: Option<&str>,
+        agy_version: Option<&str>,
+    ) -> Result<RemoteHostRow> {
+        let ts = now_ms();
+        self.conn.execute(
+            "UPDATE remote_hosts
+             SET last_probe_ok = ?1, last_probe_os = ?2, last_probe_agy_version = ?3,
+                 last_probed_at = ?4, updated_at = ?4
+             WHERE id = ?5",
+            params![if ok { 1 } else { 0 }, os_info, agy_version, ts, id],
+        )?;
+        self.remote_host_get(id)?.context("probed remote host missing")
+    }
+
+    pub fn remote_host_delete(&self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE projects SET remote_host_id = NULL, remote_path = NULL WHERE remote_host_id = ?1",
+            params![id],
+        )?;
+        self.conn.execute("DELETE FROM remote_hosts WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+}
+
+fn compute_accumulated_elapsed(raw_run: &ModeRunRow, now: i64) -> i64 {
+    if let Some(since) = raw_run.active_since_ms {
+        raw_run.elapsed_ms + (now - since).max(0)
+    } else {
+        raw_run.elapsed_ms
+    }
+}
+
+fn hydrate_mode_run_elapsed(mut row: ModeRunRow) -> ModeRunRow {
+    if row.state == "running" {
+        if let Some(since) = row.active_since_ms {
+            row.elapsed_ms += (now_ms() - since).max(0);
+        }
+    }
+    row
+}
+
+fn normalize_todo_status(raw: Option<&str>) -> &'static str {
+    match raw.unwrap_or("pending").trim().to_lowercase().as_str() {
+        "in_progress" | "running" => "in_progress",
+        "completed" | "done" => "completed",
+        "cancelled" | "skipped" | "failed" => "cancelled",
+        _ => "pending",
+    }
+}
+
+fn normalize_todo_priority(raw: Option<&str>) -> &'static str {
+    match raw.unwrap_or("medium").trim().to_lowercase().as_str() {
+        "high" => "high",
+        "low" => "low",
+        _ => "medium",
+    }
 }
 
 fn extract_block_search_text(kind: &str, payload: &Value) -> String {
@@ -3639,9 +4864,31 @@ fn map_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
         archived: row.get::<_, i32>(4)? != 0,
         sort_order: row.get(5)?,
         instructions_enabled: row.get::<_, i32>(6)? != 0,
+        remote_host_id: row.get(9).unwrap_or(None),
+        remote_path: row.get(10).unwrap_or(None),
         roots: Vec::new(),
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
+    })
+}
+
+fn map_remote_host_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RemoteHostRow> {
+    let probe_ok: Option<i32> = row.get(8)?;
+    Ok(RemoteHostRow {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        host: row.get(2)?,
+        port: row.get(3)?,
+        username: row.get(4)?,
+        auth_kind: row.get(5)?,
+        identity_file: row.get(6)?,
+        remote_base_path: row.get(7)?,
+        last_probe_ok: probe_ok.map(|v| v != 0),
+        last_probe_os: row.get(9)?,
+        last_probe_agy_version: row.get(10)?,
+        last_probed_at: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
     })
 }
 
@@ -3722,8 +4969,11 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
         worker_summary: row.get(20)?,
         import_source: row.get(21)?,
         import_external_id: row.get(22)?,
-        created_at: row.get(23)?,
-        updated_at: row.get(24)?,
+        fast_mode: row.get::<_, i32>(23)? != 0,
+        title_source: row.get(24)?,
+        custom_mode_id: row.get(25)?,
+        created_at: row.get(26)?,
+        updated_at: row.get(27)?,
     })
 }
 
@@ -3873,12 +5123,96 @@ fn map_plan_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlanApprovalRow> {
         id: row.get(0)?,
         session_id: row.get(1)?,
         turn_id: row.get(2)?,
-        title: row.get(3)?,
-        plan_markdown: row.get(4)?,
-        status: row.get(5)?,
-        approved_permission_mode: row.get(6)?,
-        created_at: row.get(7)?,
-        resolved_at: row.get(8)?,
+        kind: row.get(3)?,
+        version: row.get(4)?,
+        title: row.get(5)?,
+        plan_markdown: row.get(6)?,
+        status: row.get(7)?,
+        approved_permission_mode: row.get(8)?,
+        artifact_rel_path: row.get(9)?,
+        artifact_sha256: row.get(10)?,
+        execution_state: row.get(11)?,
+        created_at: row.get(12)?,
+        resolved_at: row.get(13)?,
+    })
+}
+
+fn map_custom_mode_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CustomModeRow> {
+    Ok(CustomModeRow {
+        id: row.get(0)?,
+        slug: row.get(1)?,
+        name: row.get(2)?,
+        description: row.get(3)?,
+        system_prompt: row.get(4)?,
+        default_max_turns: row.get(5)?,
+        default_max_tokens: row.get(6)?,
+        permission_mode: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+    })
+}
+
+fn map_mode_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModeRunRow> {
+    let report_raw: Option<String> = row.get(13)?;
+    let completion_report = report_raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    Ok(ModeRunRow {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        mode_id: row.get(2)?,
+        input: row.get(3)?,
+        stage_id: row.get(4)?,
+        state: row.get(5)?,
+        wait_reason: row.get(6)?,
+        rounds_completed: row.get(7)?,
+        max_turns: row.get(8)?,
+        tokens_used: row.get(9)?,
+        max_tokens: row.get(10)?,
+        elapsed_ms: row.get(11)?,
+        active_since_ms: row.get(12)?,
+        completion_report,
+        created_at: row.get(14)?,
+        updated_at: row.get(15)?,
+        finished_at: row.get(16)?,
+    })
+}
+
+fn map_session_todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionTodoRow> {
+    Ok(SessionTodoRow {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        content: row.get(2)?,
+        status: row.get(3)?,
+        priority: row.get(4)?,
+        sort_order: row.get(5)?,
+        updated_at: row.get(6)?,
+    })
+}
+
+fn map_artifact_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArtifactRow> {
+    Ok(ArtifactRow {
+        session_id: row.get(0)?,
+        path: row.get(1)?,
+        op: row.get(2)?,
+        turn_id: row.get(3)?,
+        updated_at: row.get(4)?,
+    })
+}
+
+fn map_audit_log_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditLogRow> {
+    let detail_raw: String = row.get(6)?;
+    let detail: Value = serde_json::from_str(&detail_raw).unwrap_or_else(|_| json!({}));
+    Ok(AuditLogRow {
+        id: row.get(0)?,
+        category: row.get(1)?,
+        action: row.get(2)?,
+        actor: row.get(3)?,
+        session_id: row.get(4)?,
+        summary: row.get(5)?,
+        detail,
+        severity: row.get(7)?,
+        created_at: row.get(8)?,
     })
 }
 
@@ -3910,7 +5244,7 @@ mod tests {
         assert_eq!(block.seq, 1);
 
         let plan = db
-            .plan_create_pending(&sess.id, &turn.id, "Refactor", "## Steps")
+            .plan_create_pending(&sess.id, &turn.id, "Refactor", "## Steps", None, None)
             .expect("create plan");
         assert_eq!(plan.status, "pending");
 
@@ -4589,5 +5923,245 @@ mod tests {
         let cleared = db.notification_clear().expect("clear");
         assert_eq!(cleared, 2);
         assert!(db.notification_list(false, 20).expect("empty").is_empty());
+    }
+
+    #[test]
+    fn v5_to_v6_migration_modes_plans_todos_and_artifacts() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("v5.sqlite");
+        let db = Database::open(&db_path).expect("open v6");
+
+        let sess = db
+            .session_create(None, Some("Mode Test"), Some("goal"), Some("auto"), None, None)
+            .expect("session");
+        assert!(!sess.fast_mode);
+        assert_eq!(sess.title_source, "auto");
+
+        // 1. Custom modes CRUD
+        let mode = db
+            .modes_create(
+                "deep-audit",
+                "Deep Audit",
+                "Thorough security audit",
+                "Audit all boundaries",
+                4,
+                10_000,
+                Some("ask"),
+            )
+            .expect("create mode");
+        assert_eq!(mode.slug, "deep-audit");
+        assert_eq!(db.modes_list().expect("list").len(), 1);
+        let updated_sess = db
+            .session_update(
+                &sess.id,
+                Some("User Named"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                Some("user"),
+                Some(Some(&mode.id)),
+            )
+            .expect("update session");
+        assert!(updated_sess.fast_mode);
+        assert_eq!(updated_sess.title_source, "user");
+        assert_eq!(updated_sess.custom_mode_id.as_deref(), Some(mode.id.as_str()));
+
+        // 2. Mode runs state machine & budget exhaustion
+        let run = db
+            .mode_run_start(&sess.id, &mode.id, "Check auth", Some(2), Some(5_000))
+            .expect("start run");
+        assert_eq!(run.state, "running");
+        let paused = db.mode_run_pause(&run.id, Some("user_pause")).expect("pause");
+        assert_eq!(paused.state, "paused");
+        let resumed = db.mode_run_resume(&run.id).expect("resume");
+        assert_eq!(resumed.state, "running");
+        let r1 = db.mode_run_record_round(&run.id, 1_500, Some("analyze")).expect("r1");
+        assert_eq!(r1.rounds_completed, 1);
+        assert_eq!(r1.state, "running");
+        let r2 = db.mode_run_record_round(&run.id, 1_500, Some("verify")).expect("r2");
+        assert_eq!(r2.rounds_completed, 2);
+        assert_eq!(r2.state, "budget_exhausted");
+        assert!(db.mode_run_resume(&run.id).is_err());
+
+        let expanded = db
+            .mode_run_update_budget(&run.id, Some(5), Some(20_000))
+            .expect("expand budget");
+        assert_eq!(expanded.state, "paused");
+        let finished = db
+            .mode_run_finish(
+                &run.id,
+                &json!({ "summary": "All checks passed", "verified": true }),
+            )
+            .expect("finish");
+        assert_eq!(finished.state, "completed");
+        assert_eq!(
+            finished.completion_report.as_ref().and_then(|v| v.get("verified")).and_then(Value::as_bool),
+            Some(true)
+        );
+
+        // 3. Versioned Plan Artifacts + SHA-256 + execution_state
+        let t1 = db.turn_start(&sess.id, None).expect("t1");
+        let p1 = db
+            .plan_create_pending(&sess.id, &t1.id, "Plan A", "# Step 1\nDo A", Some(dir.path()), None)
+            .expect("p1");
+        assert_eq!(p1.version, 1);
+        assert!(p1.artifact_sha256.as_deref().unwrap_or("").len() == 64);
+        assert!(dir.path().join(p1.artifact_rel_path.as_deref().unwrap()).exists());
+        let p2 = db
+            .plan_create_pending(&sess.id, &t1.id, "Plan B", "# Step 2\nDo B", Some(dir.path()), None)
+            .expect("p2");
+        assert_eq!(p2.version, 2);
+        let approved = db.plan_resolve(&p2.id, "approved", Some("auto")).expect("approve");
+        assert_eq!(approved.execution_state.as_deref(), Some("queued"));
+        let running = db
+            .plan_update_execution_state(&p2.id, Some("running"))
+            .expect("exec running");
+        assert_eq!(running.execution_state.as_deref(), Some("running"));
+
+        // 4. Session Todos normalization (max 1 in_progress, 500 char cap, 50 item cap)
+        let long_text = "x".repeat(600);
+        let todos = db
+            .todo_replace(
+                &sess.id,
+                &[
+                    TodoInput { id: None, content: "First active".into(), status: Some("in_progress".into()), priority: Some("high".into()) },
+                    TodoInput { id: None, content: "Second downgraded".into(), status: Some("in_progress".into()), priority: None },
+                    TodoInput { id: None, content: long_text, status: Some("done".into()), priority: Some("low".into()) },
+                ],
+            )
+            .expect("replace todos");
+        assert_eq!(todos.len(), 3);
+        assert_eq!(todos[0].status, "in_progress");
+        assert_eq!(todos[1].status, "pending");
+        assert_eq!(todos[2].status, "completed");
+        assert_eq!(todos[2].content.chars().count(), 500);
+        let toggled = db.todo_toggle(&sess.id, &todos[1].id).expect("toggle");
+        assert_eq!(toggled[1].status, "completed");
+
+        // 5. Artifacts upsert & list
+        db.artifact_upsert(&sess.id, "src\\app.ts", "modified", Some(&t1.id))
+            .expect("art1");
+        db.artifact_upsert(&sess.id, "src/app.ts", "modified", Some(&t1.id))
+            .expect("art1 dedupe");
+        let arts = db.artifact_list(Some(&sess.id), 20).expect("list arts");
+        assert_eq!(arts.len(), 1);
+        assert_eq!(arts[0].path, "src/app.ts");
+
+        // 6. Batch 7: project_delete and plugin_reviews persistence (v7)
+        let proj = db
+            .project_open_or_create("/tmp/b7-delete-me", Some("DeleteMe"))
+            .expect("create proj");
+        db.project_delete(&proj.id).expect("delete proj");
+        assert!(db.project_get(&proj.id).expect("get deleted").is_none());
+
+        let rev = db
+            .plugin_review_upsert("agy-pomodoro-timer", 5, "Great focus timer!")
+            .expect("upsert review");
+        assert_eq!(rev.rating, 5);
+        assert_eq!(rev.notes, "Great focus timer!");
+        let revs = db.plugin_review_list().expect("list reviews");
+        assert_eq!(revs.len(), 1);
+        assert_eq!(revs[0].plugin_id, "agy-pomodoro-timer");
+    }
+
+    #[test]
+    fn v7_to_v8_migration_and_audit_log_redaction() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("v7.sqlite");
+        {
+            let conn = Connection::open(&db_path).expect("raw v7");
+            conn.execute_batch(
+                "
+                CREATE TABLE plugin_reviews (
+                    plugin_id TEXT PRIMARY KEY,
+                    rating INTEGER NOT NULL DEFAULT 0,
+                    notes TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO plugin_reviews VALUES ('p-demo', 4, 'nice', 100);
+                PRAGMA user_version = 7;
+                ",
+            )
+            .expect("seed v7");
+        }
+
+        let db = Database::open(&db_path).expect("migrate v8");
+        assert_eq!(db.plugin_review_list().expect("reviews").len(), 1);
+
+        let recorded = db
+            .audit_record(
+                "auth",
+                "api_key.save",
+                "user",
+                None,
+                "Saved key AIzaSyA1234567890abcdef123456 via http://u:pass123@127.0.0.1:7897 Bearer eyJhbGciOiJIUzI1NiJ9.aaa.bbb",
+                &json!({ "apiKey": "sk-secret1234567890abcdef", "provider": "gemini" }),
+                "info",
+            )
+            .expect("record audit");
+        assert!(!recorded.summary.contains("AIzaSyA1234567890abcdef123456"));
+        assert!(!recorded.summary.contains("pass123"));
+        assert!(!recorded.summary.contains("eyJhbGci"));
+        assert_eq!(recorded.detail["apiKey"], "[REDACTED]");
+        assert_eq!(recorded.detail["provider"], "gemini");
+
+        db.audit_record("network", "proxy.update", "user", None, "Updated proxy", &json!({}), "warn")
+            .expect("record second");
+
+        assert_eq!(db.audit_list(None, None, 50).expect("all").len(), 2);
+        assert_eq!(db.audit_list(Some("auth"), None, 50).expect("by cat").len(), 1);
+        assert_eq!(db.audit_list(None, Some("proxy"), 50).expect("by query").len(), 1);
+
+        assert_eq!(db.audit_clear().expect("clear"), 2);
+        assert!(db.audit_list(None, None, 50).expect("empty").is_empty());
+        db.checkpoint_wal().expect("checkpoint wal");
+    }
+
+    #[test]
+    fn v8_to_v9_migration_remote_hosts_and_remote_project_binding() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("v8.sqlite");
+        {
+            let db = Database::open(&db_path).expect("seed");
+            let _ = db.project_open_or_create("/tmp/local-v8", Some("LocalV8")).expect("proj");
+        }
+        // Re-open to verify idempotency and exercise remote_hosts + project_bind_remote
+        let db = Database::open(&db_path).expect("reopen v9");
+        let host = db
+            .remote_host_create(
+                "Dev Server",
+                "10.0.0.42",
+                2222,
+                "ubuntu",
+                "key",
+                Some("/home/me/.ssh/id_ed25519"),
+                Some("/srv/work"),
+            )
+            .expect("create remote host");
+        assert_eq!(host.port, 2222);
+        assert_eq!(host.auth_kind, "key");
+
+        let probed = db
+            .remote_host_update_probe(&host.id, true, Some("Linux 6.8 x86_64"), Some("1.9.0"))
+            .expect("probe update");
+        assert_eq!(probed.last_probe_ok, Some(true));
+        assert_eq!(probed.last_probe_agy_version.as_deref(), Some("1.9.0"));
+
+        let remote_proj = db
+            .project_bind_remote(&host.id, "/srv/work/api", Some("Remote API"))
+            .expect("bind remote project");
+        assert_eq!(remote_proj.remote_host_id.as_deref(), Some(host.id.as_str()));
+        assert_eq!(remote_proj.remote_path.as_deref(), Some("/srv/work/api"));
+        assert!(remote_proj.root_path.starts_with("ssh://ubuntu@10.0.0.42:2222/srv/work/api"));
+
+        db.remote_host_delete(&host.id).expect("delete remote host");
+        assert!(db.remote_host_list().expect("list").is_empty());
+        let after_del = db.project_get(&remote_proj.id).expect("get").expect("still exists");
+        assert!(after_del.remote_host_id.is_none());
     }
 }

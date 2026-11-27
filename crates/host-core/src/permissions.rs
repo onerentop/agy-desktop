@@ -208,6 +208,9 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
+            None,
         )
         .expect("update");
         let write_eval = evaluate(&db, &sess.id, "write", "write_file", None).expect("eval");

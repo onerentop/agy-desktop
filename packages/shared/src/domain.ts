@@ -53,6 +53,8 @@ export const ProjectSchema = z.object({
   archived: z.boolean(),
   sortOrder: z.number().int(),
   instructionsEnabled: z.boolean().default(true),
+  remoteHostId: z.string().nullable().default(null),
+  remotePath: z.string().nullable().default(null),
   roots: z.array(ProjectRootSchema).default([]),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
@@ -227,6 +229,30 @@ export interface InstalledPlugin {
   }>;
 }
 
+export interface PluginCatalogEntry {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  category: "productivity" | "focus" | "theme" | "notes";
+  permissions: string[];
+  highlights: string[];
+}
+
+export interface PluginReview {
+  pluginId: string;
+  rating: number;
+  notes: string;
+  updatedAt: number;
+}
+
+export interface LocalAppInfo {
+  id: string;
+  name: string;
+  category: "ide" | "terminal" | "explorer" | "app";
+  supportsWorkspace: boolean;
+}
+
 export interface InstructionsSnapshot {
   globalPath: string;
   globalContent: string;
@@ -267,10 +293,110 @@ export const SessionSchema = z.object({
   workerSummary: z.string().nullable().default(null),
   importSource: z.string().nullable().default(null),
   importExternalId: z.string().nullable().default(null),
+  fastMode: z.boolean().default(false),
+  titleSource: z.enum(["auto", "user"]).default("auto"),
+  customModeId: z.string().nullable().default(null),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 });
 export type Session = z.infer<typeof SessionSchema>;
+
+export const CustomModeSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z.string(),
+  systemPrompt: z.string(),
+  defaultMaxTurns: z.number().int(),
+  defaultMaxTokens: z.number().int(),
+  permissionMode: PermissionModeSchema.nullable(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type CustomMode = z.infer<typeof CustomModeSchema>;
+
+export const ModeRunStateSchema = z.enum([
+  "running",
+  "paused",
+  "waiting_user",
+  "budget_exhausted",
+  "completed",
+  "stopped",
+  "failed",
+]);
+export type ModeRunState = z.infer<typeof ModeRunStateSchema>;
+
+export const ModeRunSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  modeId: z.string(),
+  input: z.string(),
+  stageId: z.string(),
+  state: ModeRunStateSchema,
+  waitReason: z.string().nullable(),
+  roundsCompleted: z.number().int(),
+  maxTurns: z.number().int(),
+  tokensUsed: z.number().int(),
+  maxTokens: z.number().int(),
+  elapsedMs: z.number().int(),
+  activeSinceMs: z.number().int().nullable(),
+  completionReport: z.record(z.string(), z.unknown()).nullable(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+  finishedAt: z.number().int().nullable(),
+});
+export type ModeRun = z.infer<typeof ModeRunSchema>;
+
+export const SessionTodoStatusSchema = z.enum(["pending", "in_progress", "completed", "cancelled"]);
+export type SessionTodoStatus = z.infer<typeof SessionTodoStatusSchema>;
+
+export const SessionTodoPrioritySchema = z.enum(["high", "medium", "low"]);
+export type SessionTodoPriority = z.infer<typeof SessionTodoPrioritySchema>;
+
+export const SessionTodoSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  content: z.string(),
+  status: SessionTodoStatusSchema,
+  priority: SessionTodoPrioritySchema,
+  sortOrder: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type SessionTodo = z.infer<typeof SessionTodoSchema>;
+
+export interface TodoInput {
+  id?: string;
+  content: string;
+  status?: SessionTodoStatus | "done" | "skipped" | "failed";
+  priority?: SessionTodoPriority;
+}
+
+export interface BackgroundTaskSummary {
+  id: string;
+  sessionId: string;
+  command: string;
+  cwd: string;
+  status: "running" | "completed" | "stopped" | "failed";
+  exitCode: number | null;
+  startedAt: number;
+  endedAt: number | null;
+  outputBytes: number;
+  truncated: boolean;
+}
+
+export interface BackgroundTaskOutput {
+  summary: BackgroundTaskSummary;
+  output: string;
+  truncated: boolean;
+}
+
+export interface SessionArtifact {
+  sessionId: string;
+  path: string;
+  op: string;
+  turnId: string | null;
+  updatedAt: number;
+}
 
 export const CloseBehaviorSchema = z.enum(["ask", "tray", "quit"]);
 export type CloseBehavior = z.infer<typeof CloseBehaviorSchema>;
@@ -350,9 +476,11 @@ export type LauncherAction =
   | { kind: "open_settings"; section?: string }
   | { kind: "open_extensions" }
   | { kind: "open_scheduled" }
+  | { kind: "open_projects" }
   | { kind: "open_plugin_view"; viewId: string }
   | { kind: "toggle_work_panel" }
-  | { kind: "open_project_dialog" };
+  | { kind: "open_project_dialog" }
+  | { kind: "launch_local_app"; appId: string };
 
 export interface LauncherStatus {
   accelerator: string;
@@ -622,14 +750,22 @@ export type PermissionGrant = z.infer<typeof PermissionGrantSchema>;
 export const PlanApprovalStatusSchema = z.enum(["pending", "approved", "rejected", "interrupted"]);
 export type PlanApprovalStatus = z.infer<typeof PlanApprovalStatusSchema>;
 
+export const PlanExecutionStateSchema = z.enum(["queued", "running", "completed", "interrupted"]);
+export type PlanExecutionState = z.infer<typeof PlanExecutionStateSchema>;
+
 export const PlanApprovalSchema = z.object({
   id: z.string(),
   sessionId: z.string(),
   turnId: z.string(),
+  kind: z.string().default("plan"),
+  version: z.number().int().default(1),
   title: z.string(),
   planMarkdown: z.string(),
   status: PlanApprovalStatusSchema,
   approvedPermissionMode: PermissionModeSchema.nullable(),
+  artifactRelPath: z.string().nullable().default(null),
+  artifactSha256: z.string().nullable().default(null),
+  executionState: PlanExecutionStateSchema.nullable().default(null),
   createdAt: z.number().int(),
   resolvedAt: z.number().int().nullable(),
 });
@@ -688,6 +824,246 @@ export const AttachmentInputSchema = z.object({
 });
 export type AttachmentInput = z.infer<typeof AttachmentInputSchema>;
 
+export const NetworkProxyModeSchema = z.enum(["system", "direct", "custom"]);
+export type NetworkProxyMode = z.infer<typeof NetworkProxyModeSchema>;
+
+export const NetworkProxyConfigSchema = z.object({
+  mode: NetworkProxyModeSchema.default("system"),
+  url: z.string().default(""),
+  bypass: z.string().default("localhost,127.0.0.1,::1"),
+});
+export type NetworkProxyConfig = z.infer<typeof NetworkProxyConfigSchema>;
+
+export const S3SyncConfigSchema = z.object({
+  endpoint: z.string().default(""),
+  region: z.string().default("us-east-1"),
+  bucket: z.string().default(""),
+  prefix: z.string().default("agy-desktop/"),
+  accessKeyId: z.string().default(""),
+  forcePathStyle: z.boolean().default(true),
+});
+export type S3SyncConfig = z.infer<typeof S3SyncConfigSchema>;
+
+export interface ProxyValidationResult {
+  ok: boolean;
+  normalizedUrl: string;
+  maskedUrl: string;
+  bypass: string;
+  error?: string | null;
+}
+
+export interface ProxyTestResult {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}
+
+export interface VaultKdfParams {
+  memoryKib: number;
+  iterations: number;
+  parallelism: number;
+}
+
+export interface VaultEnvelope {
+  version: number;
+  kdf: string;
+  kdfParams: VaultKdfParams;
+  salt: string;
+  nonce: string;
+  ciphertext: string;
+  createdAt: number;
+  appVersion: string;
+}
+
+export interface VaultPreviewSummary {
+  createdAt: number;
+  appVersion: string;
+  mcpCount: number;
+  subagentCount: number;
+  customModeCount: number;
+  hasGlobalInstructions: boolean;
+  keybindingCount: number;
+  profileCount: number;
+}
+
+export interface StorageInfo {
+  dataDir: string;
+  defaultDataDir: string;
+  isRelocated: boolean;
+  dbSizeBytes: number;
+  pluginsSizeBytes: number;
+  logsSizeBytes: number;
+  totalSizeBytes: number;
+}
+
+export interface StorageRelocateResult {
+  ok: boolean;
+  newDataDir: string;
+  requiresRestart: boolean;
+}
+
+export type AuditSeverity = "info" | "warn" | "error";
+
+export interface AuditLogEntry {
+  id: string;
+  category: string;
+  action: string;
+  actor: string;
+  sessionId: string | null;
+  summary: string;
+  detail: Record<string, unknown>;
+  severity: AuditSeverity;
+  createdAt: number;
+}
+
+export type LogChannel = "main" | "host" | "acp" | "scheduler";
+
+export interface CrashDumpInfo {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  modifiedAt: number;
+}
+
+export interface DiagnosticsSnapshot {
+  appVersion: string;
+  platform: string;
+  arch: string;
+  electronVersion: string;
+  nodeVersion: string;
+  logsDir: string;
+  crashDumps: CrashDumpInfo[];
+}
+
+export const VoiceSttProviderSchema = z.enum(["browser", "custom"]);
+export type VoiceSttProvider = z.infer<typeof VoiceSttProviderSchema>;
+
+export const VoiceConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  language: z.string().default("zh-CN"),
+  sttProvider: VoiceSttProviderSchema.default("browser"),
+  sttEndpoint: z.string().default(""),
+  sttModel: z.string().default("whisper-1"),
+  ttsEnabled: z.boolean().default(true),
+  ttsVoice: z.string().default(""),
+  ttsRate: z.number().min(0.5).max(2.0).default(1.0),
+});
+export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
+
+export const LanWebUiConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  port: z.number().int().min(1024).max(65535).default(39393),
+});
+export type LanWebUiConfig = z.infer<typeof LanWebUiConfigSchema>;
+
+export interface LanPairedDevice {
+  id: string;
+  label: string;
+  userAgent: string;
+  pairedAt: number;
+  lastSeenAt: number;
+}
+
+export interface LanWebUiStatus {
+  running: boolean;
+  port: number;
+  urls: string[];
+  primaryUrl: string | null;
+  pairingCode: string | null;
+  pairingExpiresAt: number | null;
+  qrSvg: string | null;
+  pairedDevices: LanPairedDevice[];
+  error?: string | null;
+}
+
+export const RemoteHostAuthKindSchema = z.enum(["key", "password", "agent"]);
+export type RemoteHostAuthKind = z.infer<typeof RemoteHostAuthKindSchema>;
+
+export interface RemoteHost {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  authKind: RemoteHostAuthKind;
+  identityFile: string | null;
+  remoteBasePath?: string;
+  hasPassword?: boolean;
+  lastProbeOk?: boolean | null;
+  lastProbeOs?: string | null;
+  lastProbeAgyVersion?: string | null;
+  lastProbeStatus: string | null;
+  lastProbeMessage: string | null;
+  lastProbedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RemoteProbeResult {
+  ok: boolean;
+  latencyMs: number;
+  osInfo: string | null;
+  agyVersion: string | null;
+  message: string;
+  host: RemoteHost;
+}
+
+export interface RemoteDirEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+}
+
+export interface ComputerUseGrant {
+  id: string;
+  sessionId: string | null;
+  grantedAt: number;
+  expiresAt: number;
+  maxSteps: number;
+  stepsUsed: number;
+  revoked: boolean;
+}
+
+export interface ComputerUsePolicyState {
+  enabled: boolean;
+  defaultMaxSteps: number;
+  defaultTtlSeconds: number;
+  hardBlockedProcesses: string[];
+  customBlockedProcesses: string[];
+  activeGrant: ComputerUseGrant | null;
+}
+
+export interface ComputerUseCheckResult {
+  allowed: boolean;
+  code: string;
+  reason: string;
+  remainingSteps: number;
+}
+
+export interface ComputerCaptureSource {
+  id: string;
+  name: string;
+  kind: "screen" | "window";
+  thumbnailDataUrl: string;
+}
+
+export interface ComputerActionInput {
+  kind: "screenshot" | "list_sources" | "open_url" | "focus_hint";
+  targetProcess?: string;
+  windowTitle?: string;
+  targetPid?: number | null;
+  url?: string;
+  sessionId?: string | null;
+}
+
+export interface ComputerActionResult {
+  ok: boolean;
+  check: ComputerUseCheckResult;
+  message: string;
+  sources?: ComputerCaptureSource[];
+  capturedDataUrl?: string;
+}
+
 export const AppConfigSchema = z.object({
   theme: ThemeModeSchema.default("dark"),
   locale: z.enum(["zh-CN", "en-US"]).default("zh-CN"),
@@ -710,5 +1086,40 @@ export const AppConfigSchema = z.object({
   keybindings: z.record(z.string(), z.string()).default({}),
   keepAwake: z.boolean().default(false),
   preventScreenSleep: z.boolean().default(false),
+  chatMaxWidth: z.number().int().min(640).max(1080).default(760),
+  enableRadialMenu: z.boolean().default(false),
+  showFollowUpSuggestions: z.boolean().default(true),
+  clipboardHistory: z.array(z.string()).default([]),
+  onboardingCompleted: z.boolean().default(false),
+  networkProxy: NetworkProxyConfigSchema.default({
+    mode: "system",
+    url: "",
+    bypass: "localhost,127.0.0.1,::1",
+  }),
+  allowInsecureEndpoints: z.boolean().default(false),
+  s3Sync: S3SyncConfigSchema.default({
+    endpoint: "",
+    region: "us-east-1",
+    bucket: "",
+    prefix: "agy-desktop/",
+    accessKeyId: "",
+    forcePathStyle: true,
+  }),
+  maxConcurrentWorkers: z.number().int().min(1).max(16).default(4),
+  maxConcurrentBgTasks: z.number().int().min(1).max(16).default(4),
+  voice: VoiceConfigSchema.default({
+    enabled: true,
+    language: "zh-CN",
+    sttProvider: "browser",
+    sttEndpoint: "",
+    sttModel: "whisper-1",
+    ttsEnabled: true,
+    ttsVoice: "",
+    ttsRate: 1.0,
+  }),
+  lanWebUi: LanWebUiConfigSchema.default({
+    enabled: false,
+    port: 39393,
+  }),
 });
 export type AppConfig = z.infer<typeof AppConfigSchema>;

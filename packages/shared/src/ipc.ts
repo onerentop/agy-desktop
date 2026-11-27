@@ -8,44 +8,74 @@ import type {
   AppConfig,
   AppNotification,
   AttachmentInput,
+  AuditLogEntry,
   AuthMethod,
   AuthProfile,
+  BackgroundTaskOutput,
+  BackgroundTaskSummary,
   CloseBehavior,
+  ComputerActionInput,
+  ComputerActionResult,
+  ComputerCaptureSource,
+  ComputerUseGrant,
+  ComputerUsePolicyState,
   ContextCheckpoint,
+  CustomMode,
   CustomSubagent,
+  DiagnosticsSnapshot,
   FileTreeNode,
   ImportSourceKind,
   InstalledPlugin,
   InstructionsSnapshot,
+  LanWebUiStatus,
   LauncherAction,
   LauncherStatus,
+  LocalAppInfo,
+  LogChannel,
   McpScope,
   McpServer,
   McpTestResult,
   McpTransport,
   ModelOption,
+  ModeRun,
+  NetworkProxyConfig,
   PermissionMode,
   PlanApproval,
+  PluginCatalogEntry,
+  PluginReview,
   Project,
   ProjectMemory,
+  ProxyTestResult,
+  ProxyValidationResult,
   QuotaStatus,
+  RemoteDirEntry,
+  RemoteHost,
+  RemoteHostAuthKind,
+  RemoteProbeResult,
   ReviewSnapshot,
+  S3SyncConfig,
   ScannedExternalSession,
   ScheduledRun,
   ScheduledTask,
   ScheduledTriggerResult,
   ScheduleKind,
   Session,
+  SessionArtifact,
   SessionImportSummary,
   SessionMode,
   SessionStrategy,
+  SessionTodo,
   SkillEntry,
   SlashCommand,
+  StorageInfo,
+  StorageRelocateResult,
   ThemeMode,
+  TodoInput,
   TokenUsageStats,
   TranscriptBlock,
   TranscriptSearchHit,
   Turn,
+  VaultPreviewSummary,
   WorktreeCleanupResult,
   WorktreeInfo,
   WorktreeMergeResult,
@@ -95,13 +125,23 @@ export interface PreviewBounds {
   height: number;
 }
 
-export interface PreviewState {
+export interface PreviewTabState {
+  tabId: string;
   url: string;
   title: string;
   canGoBack: boolean;
   canGoForward: boolean;
   isLoading: boolean;
+  isLocalHtml: boolean;
+  localFilePath: string | null;
 }
+
+export interface PreviewTabsState {
+  activeTabId: string | null;
+  tabs: PreviewTabState[];
+}
+
+export type PreviewState = PreviewTabsState;
 
 export interface SendPromptInput {
   sessionId: string;
@@ -203,6 +243,13 @@ export interface AgyDesktopApi {
     addRoot: (projectId: string, rootPath: string) => Promise<Project>;
     removeRoot: (projectId: string, rootId: string) => Promise<Project>;
     setPrimaryRoot: (projectId: string, rootId: string) => Promise<Project>;
+    delete: (id: string) => Promise<void>;
+    pickCloneParentDir: () => Promise<string | null>;
+    cloneFromUrl: (input: {
+      url: string;
+      parentDir: string;
+      folderName?: string;
+    }) => Promise<Project>;
     getInstructions: (
       projectId: string | null,
       preferredFile?: "AGENTS.md" | ".agy/instructions.md",
@@ -311,8 +358,22 @@ export interface AgyDesktopApi {
     list: () => Promise<InstalledPlugin[]>;
     toggle: (pluginId: string, enabled: boolean) => Promise<InstalledPlugin[]>;
     importFolder: () => Promise<InstalledPlugin | null>;
+    importArchive: () => Promise<InstalledPlugin | null>;
     createSample: () => Promise<InstalledPlugin>;
+    listCatalog: () => Promise<PluginCatalogEntry[]>;
+    installCatalog: (templateId: string) => Promise<InstalledPlugin>;
+    listReviews: () => Promise<PluginReview[]>;
+    upsertReview: (input: {
+      pluginId: string;
+      rating: number;
+      notes: string;
+    }) => Promise<PluginReview>;
     uninstall: (pluginId: string) => Promise<InstalledPlugin[]>;
+  };
+  localApps: {
+    list: (forceRefresh?: boolean) => Promise<LocalAppInfo[]>;
+    openWorkspace: (appId: string, workspacePath: string) => Promise<void>;
+    launch: (appId: string) => Promise<void>;
   };
   sessions: {
     list: (projectId?: string | null, includeArchived?: boolean) => Promise<Session[]>;
@@ -333,6 +394,9 @@ export interface AgyDesktopApi {
       thoughtLevel?: string | null;
       pinned?: boolean;
       archived?: boolean;
+      fastMode?: boolean;
+      titleSource?: "auto" | "user";
+      customModeId?: string | null;
     }) => Promise<Session>;
     delete: (id: string) => Promise<void>;
     fork: (id: string, title?: string) => Promise<Session>;
@@ -419,7 +483,79 @@ export interface AgyDesktopApi {
       relPath: string,
     ) => Promise<{ content: string; truncated: boolean; byteLength: number }>;
     searchNames: (projectPath: string, query: string, limit?: number) => Promise<string[]>;
+    searchDirs: (projectPath: string, query: string, limit?: number) => Promise<string[]>;
     getPathForFile: (file: File) => string;
+  };
+  modes: {
+    list: () => Promise<CustomMode[]>;
+    create: (input: {
+      slug: string;
+      name: string;
+      description?: string;
+      systemPrompt?: string;
+      defaultMaxTurns?: number;
+      defaultMaxTokens?: number;
+      permissionMode?: PermissionMode | null;
+    }) => Promise<CustomMode>;
+    update: (input: {
+      id: string;
+      slug?: string;
+      name?: string;
+      description?: string;
+      systemPrompt?: string;
+      defaultMaxTurns?: number;
+      defaultMaxTokens?: number;
+      permissionMode?: PermissionMode | null;
+    }) => Promise<CustomMode>;
+    delete: (id: string) => Promise<void>;
+  };
+  modeRun: {
+    get: (sessionId: string) => Promise<ModeRun | null>;
+    start: (input: {
+      sessionId: string;
+      modeId: string;
+      input?: string;
+      maxTurns?: number | null;
+      maxTokens?: number | null;
+    }) => Promise<ModeRun>;
+    pause: (id: string, waitReason?: string | null) => Promise<ModeRun>;
+    resume: (id: string) => Promise<ModeRun>;
+    stop: (id: string) => Promise<ModeRun>;
+    updateBudget: (input: {
+      id: string;
+      maxTurns?: number | null;
+      maxTokens?: number | null;
+    }) => Promise<ModeRun>;
+    finish: (id: string, completionReport: Record<string, unknown>) => Promise<ModeRun>;
+  };
+  todos: {
+    list: (sessionId: string) => Promise<SessionTodo[]>;
+    replace: (sessionId: string, todos: TodoInput[]) => Promise<SessionTodo[]>;
+    toggle: (sessionId: string, todoId: string) => Promise<SessionTodo[]>;
+    clear: (sessionId: string) => Promise<void>;
+  };
+  bg: {
+    start: (input: {
+      sessionId: string;
+      cwd: string;
+      command: string;
+    }) => Promise<BackgroundTaskSummary>;
+    list: (sessionId?: string) => Promise<BackgroundTaskSummary[]>;
+    getOutput: (id: string) => Promise<BackgroundTaskOutput>;
+    stop: (id: string) => Promise<BackgroundTaskSummary>;
+    remove: (id: string) => Promise<void>;
+  };
+  artifacts: {
+    list: (sessionId?: string, limit?: number) => Promise<SessionArtifact[]>;
+    upsert: (input: {
+      sessionId: string;
+      path: string;
+      op?: string;
+      turnId?: string | null;
+    }) => Promise<SessionArtifact>;
+  };
+  genUi: {
+    openExternal: (html: string, title?: string) => Promise<void>;
   };
   review: {
     status: (projectPath: string) => Promise<ReviewStatusResult>;
@@ -434,15 +570,24 @@ export interface AgyDesktopApi {
     ) => Promise<{ ok: boolean; commitHash?: string; error?: string }>;
   };
   preview: {
-    mount: (bounds: PreviewBounds, initialUrl?: string) => Promise<PreviewState>;
+    getState: () => Promise<PreviewTabsState>;
+    mount: (bounds: PreviewBounds, initialUrl?: string) => Promise<PreviewTabsState>;
     unmount: () => Promise<void>;
     setBounds: (bounds: PreviewBounds) => Promise<void>;
-    navigate: (url: string) => Promise<PreviewState>;
-    goBack: () => Promise<void>;
-    goForward: () => Promise<void>;
-    reload: () => Promise<void>;
+    createTab: (initialUrl?: string) => Promise<PreviewTabsState>;
+    activateTab: (tabId: string) => Promise<PreviewTabsState>;
+    closeTab: (tabId: string) => Promise<PreviewTabsState>;
+    navigate: (url: string, tabId?: string) => Promise<PreviewTabsState>;
+    openLocalHtml: (
+      workspacePath: string,
+      relPath: string,
+      tabId?: string,
+    ) => Promise<PreviewTabsState>;
+    goBack: (tabId?: string) => Promise<void>;
+    goForward: (tabId?: string) => Promise<void>;
+    reload: (tabId?: string) => Promise<void>;
     openExternal: (url: string) => Promise<void>;
-    onStateChange: (listener: (state: PreviewState) => void) => () => void;
+    onStateChange: (listener: (state: PreviewTabsState) => void) => () => void;
   };
   scheduled: {
     list: () => Promise<ScheduledTask[]>;
@@ -530,5 +675,126 @@ export interface AgyDesktopApi {
       force?: boolean;
     }) => Promise<WorktreeCleanupResult>;
     openFolder: (worktreePath: string) => Promise<void>;
+  };
+  network: {
+    validateProxy: (proxy: NetworkProxyConfig) => Promise<ProxyValidationResult>;
+    testProxy: (proxy: NetworkProxyConfig) => Promise<ProxyTestResult>;
+    applyProxy: (proxy: NetworkProxyConfig, allowInsecureEndpoints?: boolean) => Promise<AppConfig>;
+  };
+  vaultSync: {
+    exportLocal: (
+      passphrase: string,
+    ) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean }>;
+    inspectLocal: (passphrase: string) => Promise<{
+      ok: boolean;
+      canceled?: boolean;
+      filePath?: string;
+      preview?: VaultPreviewSummary;
+    }>;
+    restoreLocal: (
+      filePath: string,
+      passphrase: string,
+    ) => Promise<{
+      ok: boolean;
+      preview: VaultPreviewSummary;
+    }>;
+    getS3State: () => Promise<{ config: S3SyncConfig; hasSecretAccessKey: boolean }>;
+    saveS3Config: (input: {
+      config: S3SyncConfig;
+      secretAccessKey?: string;
+      clearSecret?: boolean;
+    }) => Promise<{ config: S3SyncConfig; hasSecretAccessKey: boolean }>;
+    testS3: () => Promise<{ ok: boolean; latencyMs: number; message: string }>;
+    pushS3: (passphrase: string) => Promise<{ ok: boolean; objectKey: string; message: string }>;
+    pullS3: (passphrase: string) => Promise<{ ok: boolean; preview: VaultPreviewSummary }>;
+  };
+  storage: {
+    getInfo: () => Promise<StorageInfo>;
+    pickTargetDir: () => Promise<string | null>;
+    relocate: (targetDir: string) => Promise<StorageRelocateResult>;
+    resetToDefault: () => Promise<StorageRelocateResult>;
+    openDataDir: () => Promise<void>;
+    relaunch: () => Promise<void>;
+  };
+  audit: {
+    list: (input?: {
+      category?: string;
+      query?: string;
+      limit?: number;
+    }) => Promise<AuditLogEntry[]>;
+    clear: () => Promise<{ ok: true; removedCount: number }>;
+    exportJson: () => Promise<{ ok: boolean; filePath?: string; canceled?: boolean }>;
+  };
+  diagnostics: {
+    getSnapshot: () => Promise<DiagnosticsSnapshot>;
+    readLogChannel: (channel: LogChannel, maxLines?: number) => Promise<string>;
+    exportBundle: () => Promise<{ ok: boolean; filePath?: string; canceled?: boolean }>;
+    openLogsDir: () => Promise<void>;
+  };
+  lanWebUi: {
+    getStatus: () => Promise<LanWebUiStatus>;
+    start: (port?: number) => Promise<LanWebUiStatus>;
+    stop: () => Promise<LanWebUiStatus>;
+    refreshPairingCode: () => Promise<LanWebUiStatus>;
+    revokeDevice: (deviceId: string) => Promise<LanWebUiStatus>;
+    revokeAll: () => Promise<LanWebUiStatus>;
+  };
+  voice: {
+    getSecretState: () => Promise<{ hasApiKey: boolean }>;
+    saveApiKey: (apiKey: string) => Promise<{ hasApiKey: boolean }>;
+    clearApiKey: () => Promise<{ hasApiKey: boolean }>;
+    transcribe: (input: {
+      audioBase64: string;
+      mimeType: string;
+      language?: string;
+    }) => Promise<{ text: string; provider: string }>;
+  };
+  remoteHosts: {
+    list: () => Promise<RemoteHost[]>;
+    create: (input: {
+      name: string;
+      host: string;
+      port?: number;
+      username: string;
+      authKind: RemoteHostAuthKind;
+      identityFile?: string | null;
+      password?: string;
+    }) => Promise<RemoteHost>;
+    update: (input: {
+      id: string;
+      name?: string;
+      host?: string;
+      port?: number;
+      username?: string;
+      authKind?: RemoteHostAuthKind;
+      identityFile?: string | null;
+      password?: string;
+      clearPassword?: boolean;
+    }) => Promise<RemoteHost>;
+    delete: (id: string) => Promise<void>;
+    probe: (id: string) => Promise<RemoteProbeResult>;
+    listRemoteDirs: (id: string, remotePath?: string) => Promise<RemoteDirEntry[]>;
+    bindRemoteProject: (input: {
+      remoteHostId: string;
+      remotePath: string;
+      name?: string;
+    }) => Promise<Project>;
+  };
+  computer: {
+    getPolicyState: () => Promise<ComputerUsePolicyState>;
+    updateSettings: (input: {
+      enabled?: boolean;
+      defaultMaxSteps?: number;
+      defaultTtlSeconds?: number;
+      customBlockedProcesses?: string[];
+    }) => Promise<ComputerUsePolicyState>;
+    requestGrant: (input?: {
+      sessionId?: string | null;
+      maxSteps?: number;
+      ttlSeconds?: number;
+    }) => Promise<ComputerUseGrant>;
+    emergencyStop: () => Promise<ComputerUsePolicyState>;
+    listCaptureSources: () => Promise<ComputerCaptureSource[]>;
+    executeAction: (input: ComputerActionInput) => Promise<ComputerActionResult>;
   };
 }

@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { AuthMethod } from "@agy-desktop/shared";
+import type { AuthMethod, NetworkProxyConfig } from "@agy-desktop/shared";
 
 const REMOVED_ENV_KEYS = new Set([
   "GEMINI_API_KEY",
@@ -118,6 +118,17 @@ export function buildAgyArgs(
   ];
 }
 
+const PROXY_ENV_KEYS = new Set([
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+]);
+
 export function buildAgyEnv(options: {
   profile: AgyProfile;
   tempDir: string;
@@ -126,14 +137,33 @@ export function buildAgyEnv(options: {
   vertexProject?: string | null;
   vertexLocation?: string | null;
   vertexCredentialsPath?: string | null;
+  networkProxy?: NetworkProxyConfig | null;
   forLogin?: boolean;
 }): Record<string, string> {
+  const proxyMode = options.networkProxy?.mode ?? "system";
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
     if (REMOVED_ENV_KEYS.has(key) || REMOVED_ENV_KEYS.has(key.toUpperCase())) continue;
+    if (proxyMode === "direct" && PROXY_ENV_KEYS.has(key)) continue;
+    if (proxyMode === "custom" && PROXY_ENV_KEYS.has(key)) continue;
     if (options.forLogin && (key === "DISPLAY" || key === "WAYLAND_DISPLAY")) continue;
     env[key] = value;
+  }
+
+  if (proxyMode === "custom" && options.networkProxy?.url?.trim()) {
+    const proxyUrl = options.networkProxy.url.trim();
+    env.HTTP_PROXY = proxyUrl;
+    env.HTTPS_PROXY = proxyUrl;
+    env.ALL_PROXY = proxyUrl;
+    env.http_proxy = proxyUrl;
+    env.https_proxy = proxyUrl;
+    env.all_proxy = proxyUrl;
+    if (options.networkProxy.bypass?.trim()) {
+      const bypass = options.networkProxy.bypass.trim();
+      env.NO_PROXY = bypass;
+      env.no_proxy = bypass;
+    }
   }
 
   env.GEMINI_HOME = options.profile.geminiHome;

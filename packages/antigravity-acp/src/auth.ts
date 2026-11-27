@@ -1,6 +1,7 @@
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import { promisify } from "node:util";
+import type { NetworkProxyConfig } from "@agy-desktop/shared";
 import {
   type AgyProfile,
   buildAgyArgs,
@@ -67,6 +68,7 @@ export class AntigravityAuthManager {
     binaryPath: string;
     profile: AgyProfile;
     authMethod?: "oauth-personal" | "oauth-business";
+    networkProxy?: NetworkProxyConfig | null;
     startupTimeoutMs?: number;
   }): Promise<{ authUrl: string }> {
     await this.cancelLogin();
@@ -77,6 +79,7 @@ export class AntigravityAuthManager {
       profile: options.profile,
       tempDir,
       authMethod: options.authMethod ?? "oauth-personal",
+      networkProxy: options.networkProxy,
       forLogin: true,
     });
 

@@ -107,4 +107,8 @@ export type AcpNormalizedEvent =
   | { type: "navigate_session"; sessionId: string; blockId?: string }
   | { type: "close_requested" }
   | { type: "launcher_action"; action: LauncherAction }
+  | { type: "mode_run_updated"; sessionId: string }
+  | { type: "todos_updated"; sessionId: string }
+  | { type: "artifacts_updated"; sessionId: string }
+  | { type: "plan_updated"; sessionId: string }
   | { type: "error"; sessionId: string; message: string; code?: string };

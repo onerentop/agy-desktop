@@ -214,6 +214,55 @@ pub fn search_names(project_path: &str, query: &str, limit: usize) -> Result<Vec
     Ok(results)
 }
 
+pub fn search_dirs(project_path: &str, query: &str, limit: usize) -> Result<Vec<String>> {
+    let root = strip_win_verbatim(
+        fs::canonicalize(project_path)
+            .with_context(|| format!("workspace root not found: {project_path}"))?,
+    );
+    let needle = query.trim().to_lowercase();
+    let max_results = limit.clamp(1, 100);
+    let mut results = Vec::new();
+
+    let walker = WalkBuilder::new(&root)
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(false)
+        .max_depth(Some(5))
+        .filter_entry(|entry| {
+            let name = entry.file_name().to_string_lossy();
+            !SKIP_DIRS.contains(&name.as_ref())
+        })
+        .build();
+
+    for entry in walker.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        if entry.path() == root {
+            continue;
+        }
+        let rel = entry
+            .path()
+            .strip_prefix(&root)
+            .unwrap_or(entry.path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.is_empty() {
+            continue;
+        }
+        let with_slash = format!("{rel}/");
+        if needle.is_empty() || with_slash.to_lowercase().contains(&needle) {
+            results.push(with_slash);
+            if results.len() >= max_results {
+                break;
+            }
+        }
+    }
+
+    results.sort();
+    Ok(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

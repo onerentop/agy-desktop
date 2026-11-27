@@ -8,6 +8,7 @@ import type {
   AttachmentInput,
   AuthMethod,
   ModelOption,
+  NetworkProxyConfig,
   PendingAskRequest,
   PendingPermissionRequest,
   SlashCommand,
@@ -110,6 +111,7 @@ export interface AcpSessionRuntimeOptions {
   vertexProject?: string | null;
   vertexLocation?: string | null;
   vertexCredentialsPath?: string | null;
+  networkProxy?: NetworkProxyConfig | null;
   resumeAcpSessionId?: string | null;
   /** Override spawn args (primarily for mock ACP tests). */
   customArgs?: string[];
@@ -185,6 +187,7 @@ export class AcpSessionRuntime {
           vertexProject: this.options.vertexProject,
           vertexLocation: this.options.vertexLocation,
           vertexCredentialsPath: this.options.vertexCredentialsPath,
+          networkProxy: this.options.networkProxy,
         });
 
     const child = spawn(binaryPath, args, {

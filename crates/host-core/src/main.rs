@@ -1,4 +1,9 @@
+mod audit;
+mod background_tasks;
+mod computer;
+mod config_sync;
 mod db;
+mod network_proxy;
 mod permissions;
 mod review;
 mod rpc;
@@ -6,6 +11,7 @@ mod workspace;
 mod worktree;
 
 use anyhow::Result;
+use background_tasks::BackgroundTaskManager;
 use db::Database;
 use rpc::{
     spawn_stdio_threads, RpcRequest, RpcResponse, ERR_INTERNAL, ERR_INVALID_PARAMS,
@@ -21,6 +27,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 struct HostContext {
     db_path: PathBuf,
     db: Mutex<Database>,
+    bg_tasks: Arc<BackgroundTaskManager>,
+    computer: Arc<computer::ComputerUseEngine>,
     shutdown: AtomicBool,
 }
 
@@ -64,6 +72,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             "dbPath": ctx.db_path.to_string_lossy(),
         })),
         "host.shutdown" => {
+            ctx.bg_tasks.stop_all();
             ctx.shutdown.store(true, Ordering::SeqCst);
             Ok(json!({ "ok": true }))
         }
@@ -146,6 +155,12 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 db.project_set_primary_root(project_id, root_id)?,
             )?)
         }
+        "project.delete" => {
+            let id = param_str(params, "id")?;
+            let db = ctx.db.lock().unwrap();
+            db.project_delete(id)?;
+            Ok(json!({ "ok": true }))
+        }
 
         // --- Sessions ---
         "session.list" => {
@@ -207,6 +222,9 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let thought_level = params.get("thoughtLevel").map(|v| v.as_str());
             let pinned = params.get("pinned").and_then(Value::as_bool);
             let archived = params.get("archived").and_then(Value::as_bool);
+            let fast_mode = params.get("fastMode").and_then(Value::as_bool);
+            let title_source = params.get("titleSource").and_then(Value::as_str);
+            let custom_mode_id = params.get("customModeId").map(|v| v.as_str());
             let db = ctx.db.lock().unwrap();
             Ok(serde_json::to_value(db.session_update(
                 id,
@@ -218,6 +236,9 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 thought_level,
                 pinned,
                 archived,
+                fast_mode,
+                title_source,
+                custom_mode_id,
             )?)?)
         }
         "session.delete" => {
@@ -330,13 +351,25 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let turn_id = param_str(params, "turnId")?;
             let title = param_str(params, "title")?;
             let plan_markdown = param_str(params, "planMarkdown")?;
+            let kind = params.get("kind").and_then(Value::as_str);
+            let data_dir = ctx.db_path.parent();
             let db = ctx.db.lock().unwrap();
             Ok(serde_json::to_value(db.plan_create_pending(
                 session_id,
                 turn_id,
                 title,
                 plan_markdown,
+                data_dir,
+                kind,
             )?)?)
+        }
+        "plan.updateExecutionState" => {
+            let id = param_str(params, "id")?;
+            let execution_state = params.get("executionState").and_then(Value::as_str);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(
+                db.plan_update_execution_state(id, execution_state)?,
+            )?)
         }
         "plan.resolve" => {
             let id = param_str(params, "id")?;
@@ -409,6 +442,19 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 limit,
             )?)?)
         }
+        "files.searchDirs" => {
+            let project_path = param_str(params, "projectPath")?;
+            let query = params.get("query").and_then(Value::as_str).unwrap_or("");
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(20) as usize;
+            Ok(serde_json::to_value(workspace::search_dirs(
+                project_path,
+                query,
+                limit,
+            )?)?)
+        }
 
         // --- Review & Git ---
         "review.status" => {
@@ -428,6 +474,9 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let db = ctx.db.lock().unwrap();
             let (post_tree_oid, snapshots) =
                 review::capture_post_turn(&db, session_id, turn_id, project_path, pre_tree_oid)?;
+            for snap in &snapshots {
+                let _ = db.artifact_upsert(session_id, &snap.rel_path, &snap.op, Some(turn_id));
+            }
             Ok(json!({
                 "postTreeOid": post_tree_oid,
                 "snapshots": snapshots,
@@ -1235,6 +1284,452 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             Ok(json!({ "ok": true, "removedCount": count }))
         }
 
+        // --- Batch 6: Custom Modes, Mode Runs, Todos, Background Tasks, Artifacts ---
+        "modes.list" => {
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.modes_list()?)?)
+        }
+        "modes.create" => {
+            let slug = param_str(params, "slug")?;
+            let name = param_str(params, "name")?;
+            let description = params.get("description").and_then(Value::as_str).unwrap_or("");
+            let system_prompt = params.get("systemPrompt").and_then(Value::as_str).unwrap_or("");
+            let default_max_turns = params
+                .get("defaultMaxTurns")
+                .and_then(Value::as_i64)
+                .unwrap_or(12);
+            let default_max_tokens = params
+                .get("defaultMaxTokens")
+                .and_then(Value::as_i64)
+                .unwrap_or(250_000);
+            let permission_mode = params.get("permissionMode").and_then(Value::as_str);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.modes_create(
+                slug,
+                name,
+                description,
+                system_prompt,
+                default_max_turns,
+                default_max_tokens,
+                permission_mode,
+            )?)?)
+        }
+        "modes.update" => {
+            let id = param_str(params, "id")?;
+            let slug = params.get("slug").and_then(Value::as_str);
+            let name = params.get("name").and_then(Value::as_str);
+            let description = params.get("description").and_then(Value::as_str);
+            let system_prompt = params.get("systemPrompt").and_then(Value::as_str);
+            let default_max_turns = params.get("defaultMaxTurns").and_then(Value::as_i64);
+            let default_max_tokens = params.get("defaultMaxTokens").and_then(Value::as_i64);
+            let permission_mode = params.get("permissionMode").map(|v| v.as_str());
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.modes_update(
+                id,
+                slug,
+                name,
+                description,
+                system_prompt,
+                default_max_turns,
+                default_max_tokens,
+                permission_mode,
+            )?)?)
+        }
+        "modes.delete" => {
+            let id = param_str(params, "id")?;
+            let db = ctx.db.lock().unwrap();
+            db.modes_delete(id)?;
+            Ok(json!({ "ok": true }))
+        }
+        "modeRun.get" => {
+            let session_id = param_str(params, "sessionId")?;
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.mode_run_get(session_id)?)?)
+        }
+        "modeRun.start" => {
+            let session_id = param_str(params, "sessionId")?;
+            let mode_id = param_str(params, "modeId")?;
+            let input = params.get("input").and_then(Value::as_str).unwrap_or("");
+            let max_turns = params.get("maxTurns").and_then(Value::as_i64);
+            let max_tokens = params.get("maxTokens").and_then(Value::as_i64);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.mode_run_start(
+                session_id, mode_id, input, max_turns, max_tokens,
+            )?)?)
+        }
+        "modeRun.pause" => {
+            let id = param_str(params, "id")?;
+            let wait_reason = params.get("waitReason").and_then(Value::as_str);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.mode_run_pause(id, wait_reason)?)?)
+        }
+        "modeRun.resume" => {
+            let id = param_str(params, "id")?;
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.mode_run_resume(id)?)?)
+        }
+        "modeRun.stop" => {
+            let id = param_str(params, "id")?;
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.mode_run_stop(id)?)?)
+        }
+        "modeRun.updateBudget" => {
+            let id = param_str(params, "id")?;
+            let max_turns = params.get("maxTurns").and_then(Value::as_i64);
+            let max_tokens = params.get("maxTokens").and_then(Value::as_i64);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(
+                db.mode_run_update_budget(id, max_turns, max_tokens)?,
+            )?)
+        }
+        "modeRun.recordRound" => {
+            let id = param_str(params, "id")?;
+            let delta_tokens = params
+                .get("deltaTokens")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let stage_id = params.get("stageId").and_then(Value::as_str);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(
+                db.mode_run_record_round(id, delta_tokens, stage_id)?,
+            )?)
+        }
+        "modeRun.finish" => {
+            let id = param_str(params, "id")?;
+            let report = params
+                .get("completionReport")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.mode_run_finish(id, &report)?)?)
+        }
+        "todo.list" => {
+            let session_id = param_str(params, "sessionId")?;
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.todo_list(session_id)?)?)
+        }
+        "todo.replace" => {
+            let session_id = param_str(params, "sessionId")?;
+            let todos: Vec<db::TodoInput> = params
+                .get("todos")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?
+                .unwrap_or_default();
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.todo_replace(session_id, &todos)?)?)
+        }
+        "todo.toggle" => {
+            let session_id = param_str(params, "sessionId")?;
+            let todo_id = param_str(params, "todoId")?;
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.todo_toggle(session_id, todo_id)?)?)
+        }
+        "todo.clear" => {
+            let session_id = param_str(params, "sessionId")?;
+            let db = ctx.db.lock().unwrap();
+            db.todo_clear(session_id)?;
+            Ok(json!({ "ok": true }))
+        }
+        "bg.start" => {
+            let session_id = param_str(params, "sessionId")?;
+            let cwd = param_str(params, "cwd")?;
+            let command = param_str(params, "command")?;
+            Ok(serde_json::to_value(
+                ctx.bg_tasks.start(session_id, cwd, command)?,
+            )?)
+        }
+        "bg.list" => {
+            let session_id = params.get("sessionId").and_then(Value::as_str);
+            Ok(serde_json::to_value(ctx.bg_tasks.list(session_id))?)
+        }
+        "bg.getOutput" => {
+            let id = param_str(params, "id")?;
+            Ok(serde_json::to_value(ctx.bg_tasks.get_output(id)?)?)
+        }
+        "bg.stop" => {
+            let id = param_str(params, "id")?;
+            Ok(serde_json::to_value(ctx.bg_tasks.stop(id)?)?)
+        }
+        "bg.remove" => {
+            let id = param_str(params, "id")?;
+            ctx.bg_tasks.remove(id)?;
+            Ok(json!({ "ok": true }))
+        }
+        "artifacts.list" => {
+            let session_id = params.get("sessionId").and_then(Value::as_str);
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(100) as usize;
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.artifact_list(session_id, limit)?)?)
+        }
+        "artifacts.upsert" => {
+            let session_id = param_str(params, "sessionId")?;
+            let path = param_str(params, "path")?;
+            let op = params.get("op").and_then(Value::as_str).unwrap_or("modified");
+            let turn_id = params.get("turnId").and_then(Value::as_str);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(
+                db.artifact_upsert(session_id, path, op, turn_id)?,
+            )?)
+        }
+        "plugin.listReviews" => {
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.plugin_review_list()?)?)
+        }
+        "plugin.upsertReview" => {
+            let plugin_id = param_str(params, "pluginId")?;
+            let rating = params.get("rating").and_then(Value::as_i64).unwrap_or(0);
+            let notes = params.get("notes").and_then(Value::as_str).unwrap_or("");
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(
+                db.plugin_review_upsert(plugin_id, rating, notes)?,
+            )?)
+        }
+
+        // --- Batch 8: Network Proxy, Crypto Vault, Audit Log, WAL Checkpoint ---
+        "network.validateProxy" => {
+            let mode = params
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("system");
+            let url = params.get("url").and_then(Value::as_str).unwrap_or("");
+            let bypass = params.get("bypass").and_then(Value::as_str).unwrap_or("");
+            Ok(serde_json::to_value(network_proxy::validate_proxy_config(
+                mode, url, bypass,
+            ))?)
+        }
+        "vault.encrypt" => {
+            let payload = params
+                .get("payload")
+                .ok_or_else(|| anyhow::Error::new(ParamError("missing 'payload'".into())))?;
+            let passphrase = param_str(params, "passphrase")?;
+            let app_version = params
+                .get("appVersion")
+                .and_then(Value::as_str)
+                .unwrap_or(env!("CARGO_PKG_VERSION"));
+            let envelope = config_sync::encrypt_vault(payload, passphrase, app_version)?;
+            Ok(serde_json::to_value(envelope)?)
+        }
+        "vault.decrypt" => {
+            let env_val = params
+                .get("envelope")
+                .ok_or_else(|| anyhow::Error::new(ParamError("missing 'envelope'".into())))?;
+            let envelope: config_sync::VaultEnvelope = serde_json::from_value(env_val.clone())
+                .map_err(|e| anyhow::Error::new(ParamError(format!("invalid vault envelope: {e}"))))?;
+            let passphrase = param_str(params, "passphrase")?;
+            let payload = config_sync::decrypt_vault(&envelope, passphrase)?;
+            Ok(json!({ "payload": payload }))
+        }
+        "audit.record" => {
+            let category = param_str(params, "category")?;
+            let action = param_str(params, "action")?;
+            let actor = params
+                .get("actor")
+                .and_then(Value::as_str)
+                .unwrap_or("user");
+            let session_id = params.get("sessionId").and_then(Value::as_str);
+            let summary = param_str(params, "summary")?;
+            let detail = params.get("detail").cloned().unwrap_or_else(|| json!({}));
+            let severity = params
+                .get("severity")
+                .and_then(Value::as_str)
+                .unwrap_or("info");
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.audit_record(
+                category, action, actor, session_id, summary, &detail, severity,
+            )?)?)
+        }
+        "audit.list" => {
+            let category = params.get("category").and_then(Value::as_str);
+            let query = params.get("query").and_then(Value::as_str);
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(200) as usize;
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.audit_list(category, query, limit)?)?)
+        }
+        "audit.clear" => {
+            let db = ctx.db.lock().unwrap();
+            let removed = db.audit_clear()?;
+            Ok(json!({ "ok": true, "removedCount": removed }))
+        }
+        "db.checkpoint" => {
+            let db = ctx.db.lock().unwrap();
+            db.checkpoint_wal()?;
+            Ok(json!({ "ok": true }))
+        }
+
+        // --- Batch 9: Remote SSH Hosts & Computer Use Policy Engine ---
+        "remoteHost.list" => {
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.remote_host_list()?)?)
+        }
+        "remoteHost.get" => {
+            let id = param_str(params, "id")?;
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.remote_host_get(id)?)?)
+        }
+        "remoteHost.create" => {
+            let name = param_str(params, "name")?;
+            let host = param_str(params, "host")?;
+            let port = params.get("port").and_then(Value::as_i64).unwrap_or(22);
+            let username = param_str(params, "username")?;
+            let auth_kind = params
+                .get("authKind")
+                .and_then(Value::as_str)
+                .unwrap_or("key");
+            let identity_file = params.get("identityFile").and_then(Value::as_str);
+            let remote_base_path = params.get("remoteBasePath").and_then(Value::as_str);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.remote_host_create(
+                name,
+                host,
+                port,
+                username,
+                auth_kind,
+                identity_file,
+                remote_base_path,
+            )?)?)
+        }
+        "remoteHost.update" => {
+            let id = param_str(params, "id")?;
+            let name = params.get("name").and_then(Value::as_str);
+            let host = params.get("host").and_then(Value::as_str);
+            let port = params.get("port").and_then(Value::as_i64);
+            let username = params.get("username").and_then(Value::as_str);
+            let auth_kind = params.get("authKind").and_then(Value::as_str);
+            let identity_file = params
+                .get("identityFile")
+                .map(|v| v.as_str());
+            let remote_base_path = params.get("remoteBasePath").and_then(Value::as_str);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.remote_host_update(
+                id,
+                name,
+                host,
+                port,
+                username,
+                auth_kind,
+                identity_file,
+                remote_base_path,
+            )?)?)
+        }
+        "remoteHost.updateProbe" => {
+            let id = param_str(params, "id")?;
+            let ok = params.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let os_info = params.get("osInfo").and_then(Value::as_str);
+            let agy_version = params.get("agyVersion").and_then(Value::as_str);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.remote_host_update_probe(
+                id,
+                ok,
+                os_info,
+                agy_version,
+            )?)?)
+        }
+        "remoteHost.delete" => {
+            let id = param_str(params, "id")?;
+            let db = ctx.db.lock().unwrap();
+            db.remote_host_delete(id)?;
+            Ok(json!({ "ok": true }))
+        }
+        "project.bindRemote" => {
+            let remote_host_id = param_str(params, "remoteHostId")?;
+            let remote_path = param_str(params, "remotePath")?;
+            let name = params.get("name").and_then(Value::as_str);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.project_bind_remote(
+                remote_host_id,
+                remote_path,
+                name,
+            )?)?)
+        }
+        "computer.getPolicyState" => {
+            Ok(serde_json::to_value(ctx.computer.get_policy_state())?)
+        }
+        "computer.updateSettings" => {
+            let enabled = params.get("enabled").and_then(Value::as_bool);
+            let default_max_steps = params
+                .get("defaultMaxSteps")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let default_ttl_seconds = params.get("defaultTtlSeconds").and_then(Value::as_u64);
+            let custom_blocked_processes = params
+                .get("customBlockedProcesses")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                        .collect()
+                });
+            Ok(serde_json::to_value(ctx.computer.update_settings(
+                enabled,
+                default_max_steps,
+                default_ttl_seconds,
+                custom_blocked_processes,
+            ))?)
+        }
+        "computer.requestGrant" => {
+            let session_id = params.get("sessionId").and_then(Value::as_str);
+            let max_steps = params
+                .get("maxSteps")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let ttl_seconds = params.get("ttlSeconds").and_then(Value::as_u64);
+            Ok(serde_json::to_value(ctx.computer.request_grant(
+                session_id,
+                max_steps,
+                ttl_seconds,
+            )?)?)
+        }
+        "computer.checkAction" => {
+            let target_process = params
+                .get("targetProcess")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let target_window_title = params
+                .get("targetWindowTitle")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let target_pid = params
+                .get("targetPid")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let self_pid = params
+                .get("selfPid")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let action_kind = params
+                .get("actionKind")
+                .and_then(Value::as_str)
+                .unwrap_or("action");
+            Ok(serde_json::to_value(ctx.computer.check_action(
+                target_process,
+                target_window_title,
+                target_pid,
+                self_pid,
+                action_kind,
+            ))?)
+        }
+        "computer.emergencyStop" => {
+            let revoked = ctx.computer.emergency_stop();
+            let db = ctx.db.lock().unwrap();
+            let _ = db.audit_record(
+                "computer_use",
+                "computer.emergency_stop",
+                "user",
+                None,
+                "Emergency Stop triggered: revoked all active Computer Use leases",
+                &json!({ "hadActiveGrant": revoked }),
+                "warn",
+            );
+            Ok(serde_json::to_value(ctx.computer.get_policy_state())?)
+        }
+
         other => anyhow::bail!(MethodNotFound(other.to_string())),
     }
 }
@@ -1303,6 +1798,8 @@ async fn main() -> Result<()> {
     let ctx = Arc::new(HostContext {
         db_path,
         db: Mutex::new(db),
+        bg_tasks: Arc::new(background_tasks::BackgroundTaskManager::new()),
+        computer: Arc::new(computer::ComputerUseEngine::new()),
         shutdown: AtomicBool::new(false),
     });
 
@@ -1325,6 +1822,7 @@ async fn main() -> Result<()> {
         }
     }
 
+    ctx.bg_tasks.stop_all();
     drop(out_tx);
     let _ = writer_handle.join();
     Ok(())
@@ -1338,6 +1836,8 @@ mod tests {
         HostContext {
             db_path: PathBuf::from(":memory:"),
             db: Mutex::new(Database::open_in_memory().expect("db")),
+            bg_tasks: Arc::new(background_tasks::BackgroundTaskManager::new()),
+            computer: Arc::new(computer::ComputerUseEngine::new()),
             shutdown: AtomicBool::new(false),
         }
     }

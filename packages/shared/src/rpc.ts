@@ -1,30 +1,47 @@
 import { z } from "zod";
 import type {
   AppNotification,
+  AuditLogEntry,
+  AuditSeverity,
   AuthMethod,
   AuthProfile,
+  BackgroundTaskOutput,
+  BackgroundTaskSummary,
+  ComputerUseCheckResult,
+  ComputerUseGrant,
+  ComputerUsePolicyState,
   ContextCheckpoint,
+  CustomMode,
   CustomSubagent,
   FileTreeNode,
   McpScope,
   McpServer,
   McpTransport,
+  ModeRun,
   PermissionDecision,
   PermissionGrant,
   PermissionMode,
   PlanApproval,
+  PlanExecutionState,
+  PluginReview,
   PluginState,
   Project,
   ProjectMemory,
+  ProxyValidationResult,
+  RemoteHost,
+  RemoteHostAuthKind,
   ReviewSnapshot,
   ScheduledRun,
   ScheduledRunStatus,
   ScheduledTask,
   ScheduleKind,
   Session,
+  SessionArtifact,
   SessionMode,
   SessionStrategy,
+  SessionTodo,
   SkillState,
+  TodoInput,
   TokenUsageStats,
   TranscriptBlock,
   TranscriptBlockKind,
@@ -32,6 +49,7 @@ import type {
   TranscriptSearchHit,
   Turn,
   TurnStatus,
+  VaultEnvelope,
   WorkerStatus,
   WorktreeCleanupResult,
   WorktreeInfo,
@@ -115,6 +133,7 @@ export interface HostRpcMethods {
   "project.addRoot": { params: { projectId: string; path: string }; result: Project };
   "project.removeRoot": { params: { projectId: string; rootId: string }; result: Project };
   "project.setPrimaryRoot": { params: { projectId: string; rootId: string }; result: Project };
+  "project.delete": { params: { id: string }; result: { ok: true } };
 
   "session.list": {
     params: { projectId?: string | null; includeArchived?: boolean };
@@ -145,6 +164,9 @@ export interface HostRpcMethods {
       thoughtLevel?: string | null;
       pinned?: boolean;
       archived?: boolean;
+      fastMode?: boolean;
+      titleSource?: "auto" | "user";
+      customModeId?: string | null;
     };
     result: Session;
   };
@@ -203,7 +225,13 @@ export interface HostRpcMethods {
   "permission.clearSessionGrants": { params: { sessionId: string }; result: { ok: true } };
 
   "plan.createPending": {
-    params: { sessionId: string; turnId: string; title: string; planMarkdown: string };
+    params: {
+      sessionId: string;
+      turnId: string;
+      title: string;
+      planMarkdown: string;
+      kind?: string;
+    };
     result: PlanApproval;
   };
   "plan.resolve": {
@@ -211,6 +239,13 @@ export interface HostRpcMethods {
       id: string;
       status: "approved" | "rejected";
       approvedPermissionMode?: PermissionMode | null;
+    };
+    result: PlanApproval;
+  };
+  "plan.updateExecutionState": {
+    params: {
+      id: string;
+      executionState: PlanExecutionState | null;
     };
     result: PlanApproval;
   };
@@ -233,6 +268,10 @@ export interface HostRpcMethods {
     result: { ok: true; byteLength: number };
   };
   "files.searchNames": {
+    params: { projectPath: string; query: string; limit?: number };
+    result: string[];
+  };
+  "files.searchDirs": {
     params: { projectPath: string; query: string; limit?: number };
     result: string[];
   };
@@ -350,6 +389,11 @@ export interface HostRpcMethods {
     result: PluginState;
   };
   "plugin.deleteState": { params: { pluginId: string }; result: { ok: true } };
+  "plugin.listReviews": { params: Record<string, never>; result: PluginReview[] };
+  "plugin.upsertReview": {
+    params: { pluginId: string; rating: number; notes: string };
+    result: PluginReview;
+  };
 
   "schedule.list": { params: Record<string, never>; result: ScheduledTask[] };
   "schedule.get": { params: { id: string }; result: ScheduledTask | null };
@@ -574,6 +618,203 @@ export interface HostRpcMethods {
   "notification.clear": {
     params: Record<string, never>;
     result: { ok: true; removedCount: number };
+  };
+
+  "modes.list": { params: Record<string, never>; result: CustomMode[] };
+  "modes.create": {
+    params: {
+      slug: string;
+      name: string;
+      description?: string;
+      systemPrompt?: string;
+      defaultMaxTurns?: number;
+      defaultMaxTokens?: number;
+      permissionMode?: PermissionMode | null;
+    };
+    result: CustomMode;
+  };
+  "modes.update": {
+    params: {
+      id: string;
+      slug?: string;
+      name?: string;
+      description?: string;
+      systemPrompt?: string;
+      defaultMaxTurns?: number;
+      defaultMaxTokens?: number;
+      permissionMode?: PermissionMode | null;
+    };
+    result: CustomMode;
+  };
+  "modes.delete": { params: { id: string }; result: { ok: true } };
+
+  "modeRun.get": { params: { sessionId: string }; result: ModeRun | null };
+  "modeRun.start": {
+    params: {
+      sessionId: string;
+      modeId: string;
+      input?: string;
+      maxTurns?: number | null;
+      maxTokens?: number | null;
+    };
+    result: ModeRun;
+  };
+  "modeRun.pause": { params: { id: string; waitReason?: string | null }; result: ModeRun };
+  "modeRun.resume": { params: { id: string }; result: ModeRun };
+  "modeRun.stop": { params: { id: string }; result: ModeRun };
+  "modeRun.updateBudget": {
+    params: { id: string; maxTurns?: number | null; maxTokens?: number | null };
+    result: ModeRun;
+  };
+  "modeRun.recordRound": {
+    params: { id: string; deltaTokens?: number; stageId?: string | null };
+    result: ModeRun;
+  };
+  "modeRun.finish": {
+    params: { id: string; completionReport: Record<string, unknown> };
+    result: ModeRun;
+  };
+
+  "todo.list": { params: { sessionId: string }; result: SessionTodo[] };
+  "todo.replace": { params: { sessionId: string; todos: TodoInput[] }; result: SessionTodo[] };
+  "todo.toggle": { params: { sessionId: string; todoId: string }; result: SessionTodo[] };
+  "todo.clear": { params: { sessionId: string }; result: { ok: true } };
+
+  "bg.start": {
+    params: { sessionId: string; cwd: string; command: string };
+    result: BackgroundTaskSummary;
+  };
+  "bg.list": { params: { sessionId?: string }; result: BackgroundTaskSummary[] };
+  "bg.getOutput": { params: { id: string }; result: BackgroundTaskOutput };
+  "bg.stop": { params: { id: string }; result: BackgroundTaskSummary };
+  "bg.remove": { params: { id: string }; result: { ok: true } };
+
+  "artifacts.list": {
+    params: { sessionId?: string; limit?: number };
+    result: SessionArtifact[];
+  };
+  "artifacts.upsert": {
+    params: { sessionId: string; path: string; op?: string; turnId?: string | null };
+    result: SessionArtifact;
+  };
+
+  // Batch 8: Network Proxy, Crypto Vault, Audit Log, WAL Checkpoint
+  "network.validateProxy": {
+    params: { mode: string; url?: string; bypass?: string };
+    result: ProxyValidationResult;
+  };
+  "vault.encrypt": {
+    params: { payload: Record<string, unknown>; passphrase: string; appVersion?: string };
+    result: VaultEnvelope;
+  };
+  "vault.decrypt": {
+    params: { envelope: VaultEnvelope; passphrase: string };
+    result: { payload: Record<string, unknown> };
+  };
+  "audit.record": {
+    params: {
+      category: string;
+      action: string;
+      actor?: string;
+      sessionId?: string | null;
+      summary: string;
+      detail?: Record<string, unknown>;
+      severity?: AuditSeverity;
+    };
+    result: AuditLogEntry;
+  };
+  "audit.list": {
+    params: { category?: string | null; query?: string | null; limit?: number };
+    result: AuditLogEntry[];
+  };
+  "audit.clear": {
+    params: Record<string, never>;
+    result: { ok: true; removedCount: number };
+  };
+  "db.checkpoint": {
+    params: Record<string, never>;
+    result: { ok: true };
+  };
+
+  // Batch 9: Remote SSH Hosts & Computer Use Safety Engine
+  "remoteHost.list": { params: Record<string, never>; result: RemoteHost[] };
+  "remoteHost.get": { params: { id: string }; result: RemoteHost | null };
+  "remoteHost.create": {
+    params: {
+      name: string;
+      host: string;
+      port?: number;
+      username: string;
+      authKind?: RemoteHostAuthKind;
+      identityFile?: string | null;
+    };
+    result: RemoteHost;
+  };
+  "remoteHost.update": {
+    params: {
+      id: string;
+      name?: string;
+      host?: string;
+      port?: number;
+      username?: string;
+      authKind?: RemoteHostAuthKind;
+      identityFile?: string | null;
+    };
+    result: RemoteHost;
+  };
+  "remoteHost.updateProbe": {
+    params: {
+      id: string;
+      ok: boolean;
+      osInfo?: string | null;
+      agyVersion?: string | null;
+    };
+    result: RemoteHost;
+  };
+  "remoteHost.delete": { params: { id: string }; result: { ok: true } };
+  "project.bindRemote": {
+    params: {
+      id?: string;
+      remoteHostId: string;
+      remotePath: string;
+      name?: string;
+    };
+    result: Project;
+  };
+  "computer.getPolicyState": {
+    params: Record<string, never>;
+    result: ComputerUsePolicyState;
+  };
+  "computer.updateSettings": {
+    params: {
+      enabled?: boolean;
+      defaultMaxSteps?: number;
+      defaultTtlSeconds?: number;
+      customBlockedProcesses?: string[];
+    };
+    result: ComputerUsePolicyState;
+  };
+  "computer.requestGrant": {
+    params: {
+      sessionId?: string | null;
+      maxSteps?: number;
+      ttlSeconds?: number;
+    };
+    result: ComputerUseGrant;
+  };
+  "computer.checkAction": {
+    params: {
+      actionKind: string;
+      targetProcess?: string;
+      targetWindowTitle?: string;
+      targetPid?: number | null;
+      selfPid?: number | null;
+    };
+    result: ComputerUseCheckResult;
+  };
+  "computer.emergencyStop": {
+    params: Record<string, never>;
+    result: ComputerUsePolicyState;
   };
 }
 
