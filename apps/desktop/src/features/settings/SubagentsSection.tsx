@@ -100,6 +100,8 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const allProjects = useAppStore((s) => s.allProjects);
+  const autoDelegateSubagents = useAppStore((s) => s.config.autoDelegateSubagents !== false);
+  const updateConfig = useAppStore((s) => s.updateConfig);
   const refreshExtensions = useAppStore((s) => s.refreshExtensions);
   const showToast = useAppStore((s) => s.showToast);
 
@@ -643,7 +645,26 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
   return (
     <div className="flex flex-col gap-4">
       {!compact && (
-        <p className="text-xs text-[var(--text-secondary)]">{t("subagentSectionHint")}</p>
+        <div className="flex flex-col gap-3">
+          <p className="text-xs text-[var(--text-secondary)]">{t("subagentSectionHint")}</p>
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-3">
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                {t("subagentAutoDelegateTitle")}
+              </div>
+              <p className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                {t("subagentAutoDelegateDesc")}
+              </p>
+            </div>
+            <SubagentSwitch
+              checked={autoDelegateSubagents}
+              onChange={(next) => {
+                void updateConfig({ autoDelegateSubagents: next });
+              }}
+              label={t("subagentAutoDelegateTitle")}
+            />
+          </div>
+        </div>
       )}
 
       {/* Search + New Button Toolbar */}

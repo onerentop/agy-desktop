@@ -1298,6 +1298,7 @@ export const AppConfigSchema = z.object({
   chatMaxWidth: z.number().int().min(640).max(1080).default(760),
   enableRadialMenu: z.boolean().default(false),
   showFollowUpSuggestions: z.boolean().default(true),
+  autoDelegateSubagents: z.boolean().default(true),
   disabledSubagentIds: z.array(z.string()).default([]),
   subagentToolsById: z.record(z.string(), z.array(z.string())).default({}),
   subagentModelsById: z.record(z.string(), z.string().nullable()).default({}),

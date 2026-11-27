@@ -419,6 +419,7 @@ const DEFAULT_CONFIG: AppConfig = {
   chatMaxWidth: 760,
   enableRadialMenu: false,
   showFollowUpSuggestions: true,
+  autoDelegateSubagents: true,
   disabledSubagentIds: [],
   subagentToolsById: {},
   subagentModelsById: {},

@@ -535,6 +535,9 @@ export interface BuildEffectivePromptInput {
   activeSkill?: SkillEntry | null;
   activeSubagent?: CustomSubagent | null;
   availableSubagents?: CustomSubagent[];
+  autoDelegateSubagents?: boolean;
+  isWorkerSession?: boolean;
+  forceSubagentRoster?: boolean;
   activeCustomMode?: CustomMode | null;
   referencedSnippets?: string;
   fastMode?: boolean;
@@ -581,36 +584,117 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
     if (memoryBlock) {
       sections.push(`[PROJECT MEMORY]\n${memoryBlock}`);
     }
+  }
 
-    if (!input.activeSubagent && input.availableSubagents && input.availableSubagents.length > 0) {
-      // Deduplicate by slug (project > global > builtin) so each Task(<slug>) maps cleanly
-      const scopeRank = (scope?: CustomSubagent["scope"]) =>
-        scope === "project" ? 3 : scope === "global" ? 2 : 1;
-      const bySlug = new Map<string, CustomSubagent>();
-      for (const sub of input.availableSubagents) {
-        if (!sub.enabled) continue;
-        const key = sub.slug.toLowerCase();
-        const existing = bySlug.get(key);
-        if (!existing || scopeRank(sub.scope) >= scopeRank(existing.scope)) {
-          bySlug.set(key, sub);
-        }
+  if (
+    !input.activeSubagent &&
+    !input.isWorkerSession &&
+    input.availableSubagents &&
+    input.availableSubagents.length > 0
+  ) {
+    // Deduplicate by slug (project > global > builtin) so each delegated slug maps cleanly
+    const scopeRank = (scope?: CustomSubagent["scope"]) =>
+      scope === "project" ? 3 : scope === "global" ? 2 : 1;
+    const bySlug = new Map<string, CustomSubagent>();
+    for (const sub of input.availableSubagents) {
+      if (!sub.enabled) continue;
+      const key = sub.slug.toLowerCase();
+      const existing = bySlug.get(key);
+      if (!existing || scopeRank(sub.scope) >= scopeRank(existing.scope)) {
+        bySlug.set(key, sub);
       }
-      if (bySlug.size > 0) {
-        const rosterLines = [...bySlug.values()].slice(0, 16).map((sub) => {
+    }
+    if (bySlug.size > 0) {
+      const autoDelegate = input.autoDelegateSubagents !== false;
+      const includeFullRoster = !input.skipStaticContext || Boolean(input.forceSubagentRoster);
+      const activeList = [...bySlug.values()].slice(0, 16);
+
+      if (includeFullRoster) {
+        const truncateClean = (text: string, maxLen: number) => {
+          const normalized = text.replace(/\s+/g, " ").trim();
+          if (normalized.length <= maxLen) return normalized;
+          const cut = normalized.slice(0, maxLen);
+          const lastSpace = cut.lastIndexOf(" ");
+          return `${(lastSpace > maxLen * 0.6 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+        };
+        const rosterLines = activeList.map((sub) => {
           const toolsText =
             sub.tools && sub.tools.length > 0 ? ` [Tools: ${sub.tools.join(", ")}]` : "";
-          const desc = sub.description
-            ? ` — ${sub.description.replace(/\s+/g, " ").slice(0, 140)}`
-            : "";
+          const desc = sub.description ? ` — ${truncateClean(sub.description, 220)}` : "";
           return `- \`${sub.slug}\` (${sub.name})${toolsText}${desc}`;
         });
+
+        if (autoDelegate) {
+          const BUILTIN_ROUTING_RULES: ReadonlyArray<[string, string]> = [
+            [
+              "explorer",
+              "broad codebase search, locating implementations across multiple files/modules, or tracing cross-layer architecture & data flow",
+            ],
+            [
+              "code-reviewer",
+              "reviewing code changes, diffs, or newly written logic for bugs, edge cases, security risks, or regressions before finishing/committing",
+            ],
+            [
+              "test-runner",
+              "running test suites, lint, typecheck, or build verification commands (especially with long output or in parallel with other work)",
+            ],
+            [
+              "ui-designer",
+              "designing, styling, or refining UI layouts, components, responsive polish, or browser-verified visual work",
+            ],
+            [
+              "debugger",
+              "investigating tricky bugs, regressions, stack traces, or runtime logs to isolate root causes",
+            ],
+            [
+              "fixer",
+              "implementing well-scoped multi-file changes or bug fixes from a clear spec with build/test verification",
+            ],
+          ];
+          const routingLines = BUILTIN_ROUTING_RULES.filter(([slug]) => bySlug.has(slug)).map(
+            ([slug, rule]) => `- \`${slug}\`: ${rule}`,
+          );
+          const customSlugs = activeList
+            .filter(
+              (sub) => !BUILTIN_ROUTING_RULES.some(([slug]) => slug === sub.slug.toLowerCase()),
+            )
+            .map((sub) => `\`${sub.slug}\``);
+          if (customSlugs.length > 0) {
+            routingLines.push(
+              `- Custom specialists (${customSlugs.join(", ")}): automatically delegate whenever the request matches their description below`,
+            );
+          }
+
+          sections.push(
+            [
+              "[AVAILABLE SUBAGENTS — PROACTIVE AUTO-DELEGATION]",
+              'You are the coordinator with specialized subagents available via MCP tool `delegate_task` (`subagent: "<slug>"`). Each delegated subagent runs in an isolated child session with its own system prompt, configured model, tool allowlist, and live in-chat progress card.',
+              "PROACTIVELY delegate without waiting for the user to ask or specify a subagent name whenever a task matches a specialist's domain or can run in parallel:",
+              ...routingLines,
+              "",
+              "Enabled subagents:",
+              ...rosterLines,
+              "",
+              "Auto-delegation rules:",
+              '1. Automatically call `delegate_task` with `subagent: "<slug>"` and a self-contained brief — do NOT ask the user for permission to delegate or wait for `@agent:<slug>` / `Task(<slug>)`.',
+              "2. Launch 2+ independent specialists in parallel in the same turn when beneficial (e.g. `explorer` + `test-runner`, or `code-reviewer` + `test-runner`, or parallel scoped workers).",
+              "3. Handle trivial 1-file lookups, simple Q&A, or tiny 1–2 line edits directly yourself to avoid unnecessary overhead.",
+            ].join("\n"),
+          );
+        } else {
+          sections.push(
+            [
+              "[AVAILABLE SUBAGENTS — MANUAL MODE]",
+              'Enabled subagents available via `delegate_task` (`subagent: "<slug>"`):',
+              ...rosterLines,
+              "Auto-delegation is disabled. Only invoke a subagent when the user explicitly requests one by name, `@agent:<slug>`, or `Task(<slug>)`.",
+            ].join("\n"),
+          );
+        }
+      } else if (autoDelegate) {
+        const slugsSummary = activeList.map((sub) => `\`${sub.slug}\``).join(", ");
         sections.push(
-          [
-            "[AVAILABLE SUBAGENTS]",
-            'You can delegate focused subtasks to any of these enabled subagents by calling the MCP tool `delegate_task` with `subagent: "<slug>"` (each delegated subagent runs in an isolated child session with its own system prompt, configured model, and live in-chat subagent card):',
-            ...rosterLines,
-            "When the user asks to use a specific subagent (or a task clearly benefits from specialized or parallel delegation such as code review, UI design, test execution, or multi-file fixing), call `delegate_task` with `subagent` set to the matching slug.",
-          ].join("\n"),
+          `[SUBAGENT AUTO-DELEGATION]\nEnabled subagents: ${slugsSummary}. Proactively call \`delegate_task\` with \`subagent: "<slug>"\` (without waiting for the user to specify a subagent) whenever the request fits a specialist or benefits from parallel execution; handle trivial 1-file/quick tasks directly.`,
         );
       }
     }

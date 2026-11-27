@@ -218,16 +218,49 @@ Measure before optimizing and cite exact file/line numbers.`,
     expect(sanitizeSubagentModel("gemini-4-neon", knownModels)).toBe("gemini-4-neon");
     expect(sanitizeSubagentModel("CLAUDE-SONNET-5-5", knownModels)).toBe("claude-sonnet-5-5");
 
-    // Parent turns automatically receive [AVAILABLE SUBAGENTS] roster for enabled subagents
+    // Parent turns automatically receive proactive [AVAILABLE SUBAGENTS] roster for enabled subagents
     const rosterPrompt = buildEffectivePrompt({
       userText: "帮我优化设置页并做代码审查",
       sessionMode: "agent",
       availableSubagents: builtIns,
     });
-    expect(rosterPrompt).toContain("[AVAILABLE SUBAGENTS]");
+    expect(rosterPrompt).toContain("[AVAILABLE SUBAGENTS — PROACTIVE AUTO-DELEGATION]");
+    expect(rosterPrompt).toContain("PROACTIVELY delegate without waiting for the user");
     expect(rosterPrompt).toContain("`fixer` (修复者)");
     expect(rosterPrompt).toContain("`code-reviewer` (代码审查员)");
     expect(rosterPrompt).not.toContain("`ui-designer`");
+
+    // Subsequent turns keep a lightweight auto-delegation reminder so long sessions never forget
+    const subsequentAutoPrompt = buildEffectivePrompt({
+      userText: "再帮我跑一下单测并检查边界 bug",
+      sessionMode: "agent",
+      skipStaticContext: true,
+      availableSubagents: builtIns,
+      autoDelegateSubagents: true,
+    });
+    expect(subsequentAutoPrompt).toContain("[SUBAGENT AUTO-DELEGATION]");
+    expect(subsequentAutoPrompt).toContain("`test-runner`");
+    expect(subsequentAutoPrompt).not.toContain("`ui-designer`");
+
+    // Manual mode switches prompt to manual-only and omits subsequent-turn auto reminder
+    const manualPrompt = buildEffectivePrompt({
+      userText: "检查一下代码",
+      sessionMode: "agent",
+      availableSubagents: builtIns,
+      autoDelegateSubagents: false,
+    });
+    expect(manualPrompt).toContain("[AVAILABLE SUBAGENTS — MANUAL MODE]");
+    expect(manualPrompt).toContain("Auto-delegation is disabled");
+
+    // Child worker sessions never receive parent auto-delegation roster (prevents recursion)
+    const workerPrompt = buildEffectivePrompt({
+      userText: "Run vitest",
+      sessionMode: "agent",
+      availableSubagents: builtIns,
+      isWorkerSession: true,
+    });
+    expect(workerPrompt).not.toContain("AVAILABLE SUBAGENTS");
+    expect(workerPrompt).not.toContain("SUBAGENT AUTO-DELEGATION");
   });
 
   it("enforces subagent tool allowlists accurately across canonical kinds, generic fallback titles, and tricky file paths", () => {

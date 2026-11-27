@@ -373,7 +373,10 @@ const resources = {
       subagentDeleted: "子智能体已删除",
       subagentDuplicated: "已复制子智能体",
       subagentSectionHint:
-        "在输入框通过 @agent:<slug> 或 Task(<slug>) 委派任务，或在后台工作线程中选用。",
+        "已启用的子智能体默认由主智能体按任务场景自动委派，也可在输入框通过 @agent:<slug> 或 Task(<slug>) 手动指定。",
+      subagentAutoDelegateTitle: "自动调用子智能体",
+      subagentAutoDelegateDesc:
+        "开启后，主智能体将根据代码探索、代码审查、测试执行、UI 设计、排障与多文件修复等场景主动委派匹配的子智能体，无需手动指定。",
       subagentSearchPlaceholder: "搜索子智能体",
       subagentGroupBuiltin: "内置",
       subagentGroupGlobal: "全局级",
@@ -1614,7 +1617,10 @@ const resources = {
       subagentDeleted: "Subagent deleted",
       subagentDuplicated: "Subagent duplicated",
       subagentSectionHint:
-        "Invoke enabled subagents in Composer via @agent:<slug> or Task(<slug>), or assign them in Workers.",
+        "Enabled subagents are automatically delegated by the main agent when relevant, or explicitly invoked via @agent:<slug> or Task(<slug>).",
+      subagentAutoDelegateTitle: "Auto-delegate subagents",
+      subagentAutoDelegateDesc:
+        "When enabled, the main agent proactively delegates matching tasks (code search, review, tests, UI design, debugging, multi-file fixes) without waiting for you to specify a subagent.",
       subagentSearchPlaceholder: "Search subagents",
       subagentGroupBuiltin: "Built-in",
       subagentGroupGlobal: "Global",

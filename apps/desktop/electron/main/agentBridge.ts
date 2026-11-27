@@ -149,6 +149,7 @@ export class AgentBridge {
   private readonly promptQueues = new Map<string, QueuedPromptItem[]>();
   private readonly staleRuntimeSessions = new Set<string>();
   private readonly appliedSystemPromptBySession = new Map<string, string>();
+  private readonly appliedSubagentRosterBySession = new Map<string, string>();
   private readonly accountTierByProfile = new Map<string, AcpAccountTier>();
   private readonly officialQuotaByProfile = new Map<string, OfficialQuotaSnapshot>();
   private readonly officialQuotaInFlight = new Map<
@@ -254,6 +255,7 @@ export class AgentBridge {
       throw new Error("Cannot edit or regenerate while a turn is currently running.");
     }
     this.appliedSystemPromptBySession.delete(input.sessionId);
+    this.appliedSubagentRosterBySession.delete(input.sessionId);
     await this.pool.closeSession(input.sessionId).catch(() => {});
     return await this.host.call("session.branchAndTruncate", input);
   }
@@ -1109,6 +1111,7 @@ export class AgentBridge {
 
     // Reset remote ACP session ID and tear down old runtime so next turn starts fresh with checkpoint summary
     this.appliedSystemPromptBySession.delete(sessionId);
+    this.appliedSubagentRosterBySession.delete(sessionId);
     await this.host.call("session.update", { id: sessionId, acpSessionId: null });
     await this.pool.closeSession(sessionId);
 
@@ -1759,6 +1762,25 @@ export class AgentBridge {
             this.appliedSystemPromptBySession.delete(session.id);
           }
 
+          const autoDelegateSubagents = cfg.autoDelegateSubagents !== false;
+          const isWorkerSession = Boolean(session.parentSessionId);
+          const rosterFingerprint =
+            !activeSubagent && !isWorkerSession
+              ? `${autoDelegateSubagents ? "auto" : "manual"}:${allSubs
+                  .filter((s) => s.enabled)
+                  .map((s) => `${s.slug}:${s.scope ?? ""}:${s.name}:${s.description}`)
+                  .sort()
+                  .join("|")}`
+              : "";
+          const forceSubagentRoster =
+            Boolean(rosterFingerprint) &&
+            this.appliedSubagentRosterBySession.get(session.id) !== rosterFingerprint;
+          if (rosterFingerprint) {
+            this.appliedSubagentRosterBySession.set(session.id, rosterFingerprint);
+          } else {
+            this.appliedSubagentRosterBySession.delete(session.id);
+          }
+
           const effectivePrompt = buildEffectivePrompt({
             userText: workingText,
             sessionMode: session.mode,
@@ -1772,6 +1794,9 @@ export class AgentBridge {
             activeSkill,
             activeSubagent,
             availableSubagents: allSubs,
+            autoDelegateSubagents,
+            isWorkerSession,
+            forceSubagentRoster,
             activeCustomMode,
             referencedSnippets,
             fastMode: session.fastMode,
@@ -2105,6 +2130,7 @@ export class AgentBridge {
   async closeSession(sessionId: string): Promise<void> {
     this.staleRuntimeSessions.delete(sessionId);
     this.appliedSystemPromptBySession.delete(sessionId);
+    this.appliedSubagentRosterBySession.delete(sessionId);
     this.onSessionClosed?.(sessionId);
     await this.cancelTurn(sessionId);
     await this.pool.closeSession(sessionId);

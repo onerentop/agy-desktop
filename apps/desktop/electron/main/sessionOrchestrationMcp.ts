@@ -226,7 +226,7 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
   {
     name: "delegate_task",
     description:
-      "Delegate a focused subtask to a new child worker session (visible in the right-side Workers panel). No parent history is copied; pass a self-contained task brief. Defaults to mode='async': returns immediately and automatically wakes this session when delegated tasks settle. Use mode='wait' (<=45s) only when this turn needs the result synchronously. Set isolation='worktree' for an isolated Git branch/checkout.",
+      "Proactively delegate a focused subtask to a specialized child subagent session (visible as a live card in chat and in the Workers panel) without waiting for the user to ask, whenever the task matches an enabled subagent in [AVAILABLE SUBAGENTS] (e.g. 'explorer', 'code-reviewer', 'test-runner', 'ui-designer', 'debugger', 'fixer', or custom subagents) or when 2+ independent subtasks can run in parallel. No parent history is copied; pass a self-contained brief. Defaults to mode='async': returns immediately and automatically wakes this session when delegated tasks settle. Use mode='wait' (<=45s) only when this turn needs the result synchronously. Set isolation='worktree' for an isolated Git branch/checkout.",
     inputSchema: {
       type: "object",
       required: ["task"],
@@ -234,7 +234,7 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
         subagent: {
           type: "string",
           description:
-            "Optional subagent slug from [AVAILABLE SUBAGENTS] (e.g. 'fixer', 'ui-designer', 'code-reviewer', 'explorer', 'test-runner', 'debugger'). Automatically applies that subagent's system prompt, preferred model, and tool scope.",
+            "Recommended: enabled subagent slug from [AVAILABLE SUBAGENTS] (e.g. 'explorer', 'code-reviewer', 'test-runner', 'ui-designer', 'debugger', 'fixer', or custom slug). Always set this to the best-matching specialist so its system prompt, configured model, and tool allowlist apply automatically.",
         },
         task: { type: "string", description: "Self-contained instructions for the child session." },
         title: {
