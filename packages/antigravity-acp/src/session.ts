@@ -26,6 +26,7 @@ import {
 import {
   extractAskQuestionFromPermission,
   extractChangedPaths,
+  extractPlanTodoSteps,
   extractTodoSteps,
   extractToolOutputText,
   isInteractionQuestion,
@@ -425,6 +426,44 @@ export class AcpSessionRuntime {
         prompt: contentBlocks,
       });
       const stopReason = result.stopReason ?? "end_turn";
+      const usageObj = (result as unknown as { usage?: Record<string, unknown> | null }).usage;
+      if (usageObj && typeof usageObj === "object") {
+        const inputTokens = typeof usageObj.inputTokens === "number" ? usageObj.inputTokens : 0;
+        const outputTokens = typeof usageObj.outputTokens === "number" ? usageObj.outputTokens : 0;
+        const thinkingTokens =
+          typeof usageObj.thoughtTokens === "number"
+            ? usageObj.thoughtTokens
+            : typeof usageObj.thinkingTokens === "number"
+              ? usageObj.thinkingTokens
+              : 0;
+        const cachedReadTokens =
+          typeof usageObj.cachedReadTokens === "number"
+            ? usageObj.cachedReadTokens
+            : typeof usageObj.cacheReadTokens === "number"
+              ? usageObj.cacheReadTokens
+              : undefined;
+        const cachedWriteTokens =
+          typeof usageObj.cachedWriteTokens === "number"
+            ? usageObj.cachedWriteTokens
+            : typeof usageObj.cacheWriteTokens === "number"
+              ? usageObj.cacheWriteTokens
+              : undefined;
+        const totalTokens =
+          typeof usageObj.totalTokens === "number" ? usageObj.totalTokens : undefined;
+        if (inputTokens > 0 || outputTokens > 0 || thinkingTokens > 0 || (totalTokens ?? 0) > 0) {
+          this.options.callbacks.onEvent({
+            type: "usage_updated",
+            sessionId: this.options.sessionId,
+            turnId,
+            inputTokens,
+            outputTokens,
+            thinkingTokens,
+            cachedReadTokens,
+            cachedWriteTokens,
+            contextUsed: totalTokens,
+          });
+        }
+      }
       this.options.callbacks.onEvent({
         type: "turn_completed",
         sessionId: this.options.sessionId,
@@ -562,6 +601,17 @@ export class AcpSessionRuntime {
         });
         break;
       }
+      case "plan": {
+        const steps = extractPlanTodoSteps(update.entries);
+        if (steps) {
+          callbacks.onEvent({
+            type: "todo_steps_updated",
+            sessionId,
+            steps,
+          });
+        }
+        break;
+      }
       case "config_option_update": {
         const parsed = parseAcpConfigOptions(update.configOptions);
         if (parsed.models.length > 0) {
@@ -589,11 +639,32 @@ export class AcpSessionRuntime {
         break;
       }
       case "usage_update": {
-        const used = typeof update.used === "number" ? update.used : 0;
+        const used = typeof update.used === "number" ? update.used : undefined;
+        const size = typeof update.size === "number" && update.size > 0 ? update.size : undefined;
+        const cost = update.cost as Record<string, unknown> | undefined;
+        const costAmount = typeof cost?.amount === "number" ? cost.amount : undefined;
+        const costCurrency = typeof cost?.currency === "string" ? cost.currency : undefined;
         const meta = update._meta as Record<string, unknown> | undefined;
-        const inputTokens = typeof meta?.inputTokens === "number" ? meta.inputTokens : used;
+        const inputTokens = typeof meta?.inputTokens === "number" ? meta.inputTokens : (used ?? 0);
         const outputTokens = typeof meta?.outputTokens === "number" ? meta.outputTokens : 0;
-        const thinkingTokens = typeof meta?.thinkingTokens === "number" ? meta.thinkingTokens : 0;
+        const thinkingTokens =
+          typeof meta?.thoughtTokens === "number"
+            ? meta.thoughtTokens
+            : typeof meta?.thinkingTokens === "number"
+              ? meta.thinkingTokens
+              : 0;
+        const cachedReadTokens =
+          typeof meta?.cachedReadTokens === "number"
+            ? meta.cachedReadTokens
+            : typeof meta?.cacheReadTokens === "number"
+              ? meta.cacheReadTokens
+              : undefined;
+        const cachedWriteTokens =
+          typeof meta?.cachedWriteTokens === "number"
+            ? meta.cachedWriteTokens
+            : typeof meta?.cacheWriteTokens === "number"
+              ? meta.cacheWriteTokens
+              : undefined;
         callbacks.onEvent({
           type: "usage_updated",
           sessionId,
@@ -601,6 +672,12 @@ export class AcpSessionRuntime {
           inputTokens,
           outputTokens,
           thinkingTokens,
+          cachedReadTokens,
+          cachedWriteTokens,
+          contextUsed: used,
+          contextWindow: size,
+          costAmount,
+          costCurrency,
         });
         break;
       }

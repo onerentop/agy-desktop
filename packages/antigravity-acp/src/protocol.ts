@@ -44,6 +44,38 @@ export function extractTodoSteps(rawInput: unknown): TodoStep[] | null {
   return normalized;
 }
 
+/**
+ * Normalizes ACP standard `sessionUpdate: "plan"` entries (`PlanEntry[]`) into `TodoStep[]`.
+ */
+export function extractPlanTodoSteps(entries: unknown): TodoStep[] | null {
+  if (!Array.isArray(entries)) return null;
+  const normalized: TodoStep[] = [];
+  for (const item of entries) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const content =
+      typeof obj.content === "string"
+        ? obj.content.trim()
+        : typeof obj.title === "string"
+          ? obj.title.trim()
+          : "";
+    if (!content) continue;
+    const rawStatus = typeof obj.status === "string" ? obj.status.toLowerCase() : "pending";
+    const status: TodoStep["status"] =
+      rawStatus === "completed" || rawStatus === "done"
+        ? "done"
+        : rawStatus === "in_progress"
+          ? "in_progress"
+          : rawStatus === "failed"
+            ? "failed"
+            : rawStatus === "skipped" || rawStatus === "cancelled" || rawStatus === "canceled"
+              ? "skipped"
+              : "pending";
+    normalized.push({ title: content, status });
+  }
+  return normalized;
+}
+
 export function truncateToolText(text: string): string {
   if (text.length <= TOOL_TEXT_LIMIT) return text;
   return `[Earlier output truncated]\n\n${text.slice(text.length - TOOL_TEXT_LIMIT)}`;

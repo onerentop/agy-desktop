@@ -10,6 +10,7 @@ import {
   buildAgyEnv,
   classifyAntigravityVersion,
   createAntigravityStdoutFilter,
+  extractPlanTodoSteps,
   formatAcpMcpServers,
   isCompatibleAntigravityVersion,
   parseAuthorizationUrl,
@@ -88,6 +89,21 @@ describe("antigravity-acp unit helpers", () => {
     );
     expect(validateLoginResponse(parsed, "https://example.com/cb?state=wrong&code=abc")).toBeNull();
     expect(validateLoginResponse(parsed, "line1\nline2")).toBeNull();
+  });
+
+  it("normalizes ACP standard plan entries into TodoStep checklist items", () => {
+    const steps = extractPlanTodoSteps([
+      { content: "Inspect FastAPI routes", priority: "high", status: "completed" },
+      { content: "Run pytest suite", priority: "medium", status: "in_progress" },
+      { content: "Document findings", priority: "low", status: "pending" },
+      { content: "Legacy step", priority: "low", status: "cancelled" },
+    ]);
+    expect(steps).toEqual([
+      { title: "Inspect FastAPI routes", status: "done" },
+      { title: "Run pytest suite", status: "in_progress" },
+      { title: "Document findings", status: "pending" },
+      { title: "Legacy step", status: "skipped" },
+    ]);
   });
 
   it("builds --add-dir flags for multi-root workspaces and filters disabled MCP servers", () => {

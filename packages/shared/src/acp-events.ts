@@ -91,6 +91,12 @@ export type AcpNormalizedEvent =
       inputTokens: number;
       outputTokens: number;
       thinkingTokens: number;
+      cachedReadTokens?: number;
+      cachedWriteTokens?: number;
+      contextUsed?: number;
+      contextWindow?: number;
+      costAmount?: number;
+      costCurrency?: string;
     }
   | {
       type: "turn_completed";
