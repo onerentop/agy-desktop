@@ -48,6 +48,7 @@ export interface PendingAskRequest {
   prompt: string;
   multiSelect: boolean;
   options: AskQuestionOption[];
+  source?: "permission" | "elicitation";
   createdAt: number;
 }
 
@@ -102,6 +103,7 @@ export type AcpNormalizedEvent =
       thinkingTokens: number;
       cachedReadTokens?: number;
       cachedWriteTokens?: number;
+      turnTotalTokens?: number;
       contextUsed?: number;
       contextWindow?: number;
       costAmount?: number;

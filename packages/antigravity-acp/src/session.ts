@@ -35,6 +35,7 @@ import {
   extractAskQuestionFromPermission,
   extractChangedPaths,
   extractPlanTodoSteps,
+  extractQuestionsFromElicitation,
   extractTodoSteps,
   extractToolOutputText,
   isInteractionQuestion,
@@ -57,7 +58,9 @@ export interface AcpHostCallbacks {
   awaitUserPermission: (
     request: PendingPermissionRequest,
   ) => Promise<{ decision: "allow_once" | "allow_session" | "deny"; optionId?: string }>;
-  awaitUserAsk: (request: PendingAskRequest) => Promise<{ optionIds: string[] }>;
+  awaitUserAsk: (
+    request: PendingAskRequest,
+  ) => Promise<{ optionIds: string[]; customAnswer?: string }>;
   readWorkspaceTextFile: (input: {
     sessionId: string;
     cwd: string;
@@ -518,6 +521,9 @@ export class AcpSessionRuntime {
       .onRequest("session/request_permission", async (ctx) => {
         return await this.handlePermissionRequest(ctx.params);
       })
+      .onRequest("elicitation/create", async (ctx) => {
+        return await this.handleElicitationRequest(ctx.params);
+      })
       .onRequest("fs/read_text_file", async (ctx) => {
         const content = await this.boundCallbacks.readWorkspaceTextFile({
           sessionId: this.boundSessionId,
@@ -530,8 +536,9 @@ export class AcpSessionRuntime {
     const connection = app.connect(stream);
     this.connection = connection;
 
-    // Honest clientInfo declaration + read-only fs capability (writeTextFile: false preserves diff edits;
-    // no elicitation capability so questions route cleanly via interaction_* permission requests).
+    // Honest clientInfo declaration + read-only fs capability (writeTextFile: false preserves diff edits)
+    // + form elicitation capability so `ask_question` renders interactive clickable AskToolCards
+    // instead of falling back to plain markdown text.
     const initResult = await Promise.race([
       connection.agent.request("initialize", {
         protocolVersion: acp.PROTOCOL_VERSION,
@@ -546,6 +553,9 @@ export class AcpSessionRuntime {
             writeTextFile: false,
           },
           terminal: false,
+          elicitation: {
+            form: {},
+          },
         },
       }),
       spawnErrPromise,
@@ -788,6 +798,10 @@ export class AcpSessionRuntime {
         const totalTokens =
           typeof usageObj.totalTokens === "number" ? usageObj.totalTokens : undefined;
         if (inputTokens > 0 || outputTokens > 0 || thinkingTokens > 0 || (totalTokens ?? 0) > 0) {
+          // PromptResponse.usage aggregates cumulative tokens across all multi-step tool calls
+          // in the turn (so cachedReadTokens/totalTokens can exceed contextWindow). Never write
+          // it into `contextUsed`, which represents single-request context window occupancy
+          // reported by `session/update` (`usage_update.used`).
           this.boundCallbacks.onEvent({
             type: "usage_updated",
             sessionId: this.boundSessionId,
@@ -797,7 +811,7 @@ export class AcpSessionRuntime {
             thinkingTokens,
             cachedReadTokens,
             cachedWriteTokens,
-            contextUsed: totalTokens,
+            turnTotalTokens: totalTokens,
           });
         }
       }
@@ -1121,6 +1135,7 @@ export class AcpSessionRuntime {
         prompt: ask.prompt,
         multiSelect: ask.multiSelect,
         options: ask.askOptions,
+        source: "permission",
         createdAt: Date.now(),
       };
       callbacks.onEvent({ type: "ask_question", request });
@@ -1190,6 +1205,79 @@ export class AcpSessionRuntime {
         outcome: "selected",
         optionId: chosenId,
       },
+    };
+  }
+
+  private async handleElicitationRequest(
+    params: acp.CreateElicitationRequest,
+  ): Promise<acp.CreateElicitationResponse> {
+    const sessionId = this.boundSessionId;
+    const callbacks = this.boundCallbacks;
+    if (!sessionId) {
+      return { action: "decline" };
+    }
+
+    const rawParams = params as unknown as Record<string, unknown>;
+    const questions = extractQuestionsFromElicitation(rawParams);
+    if (questions.length === 0) {
+      return { action: "decline" };
+    }
+
+    const baseToolCallId =
+      typeof rawParams.toolCallId === "string" && rawParams.toolCallId
+        ? rawParams.toolCallId
+        : `elicitation_${crypto.randomUUID().slice(0, 8)}`;
+
+    const content: Record<string, acp.ElicitationContentValue> = {};
+
+    for (let idx = 0; idx < questions.length; idx++) {
+      const q = questions[idx];
+      if (!q) continue;
+      const prefix = questions.length > 1 ? `(${idx + 1}/${questions.length}) ` : "";
+      const request: PendingAskRequest = {
+        requestId: crypto.randomUUID(),
+        sessionId,
+        toolCallId: questions.length > 1 ? `${baseToolCallId}_${idx + 1}` : baseToolCallId,
+        title: `${prefix}${q.title}`,
+        prompt: q.prompt === q.title ? `${prefix}${q.title}` : q.prompt,
+        multiSelect: q.multiSelect,
+        options: q.askOptions,
+        source: "elicitation",
+        createdAt: Date.now(),
+      };
+      callbacks.onEvent({ type: "ask_question", request });
+      const answer = await callbacks.awaitUserAsk(request);
+      const trimmedCustom = answer.customAnswer?.trim();
+
+      if (trimmedCustom && answer.optionIds.length === 0) {
+        if (q.otherFieldKey) {
+          content[q.otherFieldKey] = trimmedCustom;
+        } else if (q.fieldType === "string") {
+          content[q.fieldKey] = trimmedCustom;
+        } else if (q.fieldType === "array") {
+          content[q.fieldKey] = [trimmedCustom];
+        } else {
+          return { action: "decline" };
+        }
+      } else if (answer.optionIds.length > 0) {
+        if (q.fieldType === "array") {
+          content[q.fieldKey] = answer.optionIds;
+        } else if (q.fieldType === "boolean") {
+          content[q.fieldKey] = answer.optionIds[0] === "true";
+        } else {
+          const first = answer.optionIds[0];
+          if (first !== undefined) {
+            content[q.fieldKey] = first;
+          }
+        }
+      } else {
+        return { action: "decline" };
+      }
+    }
+
+    return {
+      action: "accept",
+      content,
     };
   }
 }

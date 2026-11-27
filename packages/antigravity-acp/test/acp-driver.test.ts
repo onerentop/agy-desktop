@@ -14,6 +14,7 @@ import {
   cleanupManagedAgentFiles,
   createAntigravityStdoutFilter,
   extractPlanTodoSteps,
+  extractQuestionsFromElicitation,
   formatAcpMcpServers,
   isCompatibleAntigravityVersion,
   parseAcpAccountTier,
@@ -523,7 +524,15 @@ rl.on("line", async (line) => {
     send({
       jsonrpc: "2.0",
       id: msg.id,
-      result: { stopReason: "end_turn" },
+      result: {
+        stopReason: "end_turn",
+        usage: {
+          inputTokens: 10900,
+          outputTokens: 1100,
+          cachedReadTokens: 1200000,
+          totalTokens: 1300000,
+        },
+      },
     });
   }
 });
@@ -595,6 +604,15 @@ rl.on("line", async (line) => {
       events.some(
         (e) =>
           e.type === "text_delta" && e.delta === "Choice=opt_react,Perm=allow_once,MCP=active-mcp",
+      ),
+    ).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.type === "usage_updated" &&
+          e.turnTotalTokens === 1_300_000 &&
+          e.cachedReadTokens === 1_200_000 &&
+          e.contextUsed === undefined,
       ),
     ).toBe(true);
   });
@@ -879,6 +897,204 @@ rl.on("line", (line) => {
       expect(pool.warmStandbyCount()).toBeGreaterThanOrEqual(1);
     } finally {
       await pool.stopAll();
+    }
+  });
+
+  it("handles ACP elicitation/create form questions with clickable choices and paired _other custom answers", async () => {
+    const parsed = extractQuestionsFromElicitation({
+      mode: "form",
+      message: "The agent has a question.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          q1: {
+            type: "string",
+            title: "Pick commit scope",
+            oneOf: [
+              { const: "1", title: "All 55 files" },
+              { const: "2", title: "Only 9 ACP files" },
+            ],
+          },
+          q1_other: {
+            type: "string",
+            title: "Other",
+            description: "Optional free-form answer to: Pick commit scope",
+          },
+          q2: {
+            type: "array",
+            title: "Pick checks",
+            items: {
+              oneOf: [
+                { const: "1", title: "Rust tests" },
+                { const: "2", title: "Lint" },
+              ],
+            },
+          },
+          q2_other: {
+            type: "string",
+            title: "Other",
+          },
+        },
+      },
+    });
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({
+      fieldKey: "q1",
+      otherFieldKey: "q1_other",
+      multiSelect: false,
+      title: "Pick commit scope",
+    });
+    expect(parsed[0]?.askOptions).toEqual([
+      { optionId: "1", label: "All 55 files", description: undefined },
+      { optionId: "2", label: "Only 9 ACP files", description: undefined },
+    ]);
+    expect(parsed[1]).toMatchObject({
+      fieldKey: "q2",
+      otherFieldKey: "q2_other",
+      multiSelect: true,
+    });
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-elicit-acp-"));
+    tempDirs.push(dir);
+    const mockPath = path.join(dir, "mock-elicit.mjs");
+    fs.writeFileSync(
+      mockPath,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let nextId = 200;
+const pending = new Map();
+function callClient(method, params) {
+  const id = nextId++;
+  send({ jsonrpc: "2.0", id, method, params });
+  return new Promise((resolve) => pending.set(id, resolve));
+}
+rl.on("line", async (line) => {
+  const msg = JSON.parse(line);
+  if (msg.id && !msg.method && pending.has(msg.id)) {
+    const res = pending.get(msg.id);
+    pending.delete(msg.id);
+    res(msg.result);
+    return;
+  }
+  if (msg.method === "initialize") {
+    globalThis.__hasFormElicitation = Boolean(msg.params?.clientCapabilities?.elicitation?.form);
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: msg.params.protocolVersion,
+        agentInfo: { name: "mock-elicit", version: "1.5.18" },
+        agentCapabilities: {},
+        authMethods: [],
+      },
+    });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "elicit-s1", configOptions: [] } });
+  } else if (msg.method === "session/prompt") {
+    const r1 = await callClient("elicitation/create", {
+      sessionId: "elicit-s1",
+      toolCallId: "call_q_1",
+      mode: "form",
+      message: "The agent has a question.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          q1: {
+            type: "string",
+            title: "Choose action",
+            oneOf: [
+              { const: "1", title: "Commit all" },
+              { const: "2", title: "Commit ACP only" },
+            ],
+          },
+          q1_other: { type: "string", title: "Other" },
+        },
+      },
+    });
+    const r2 = await callClient("elicitation/create", {
+      sessionId: "elicit-s1",
+      toolCallId: "call_q_2",
+      mode: "form",
+      message: "The agent has a question.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          q1: {
+            type: "string",
+            title: "Branch name",
+            oneOf: [{ const: "1", title: "master" }],
+          },
+          q1_other: { type: "string", title: "Other" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "elicit-s1",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text:
+              "cap=" +
+              String(globalThis.__hasFormElicitation) +
+              ";r1=" +
+              JSON.stringify(r1) +
+              ";r2=" +
+              JSON.stringify(r2),
+          },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const events: AcpNormalizedEvent[] = [];
+    let askCount = 0;
+    const runtime = new AcpSessionRuntime({
+      sessionId: "s-elicit",
+      cwd: dir,
+      binaryPath: process.execPath,
+      customArgs: [mockPath],
+      profile: prepareProfile(dir),
+      authMethod: "oauth-personal",
+      callbacks: {
+        onEvent: (ev) => events.push(ev),
+        evaluatePermission: async () => ({ decision: "allow", toolKey: "k", reason: "ok" }),
+        awaitUserPermission: async () => ({ decision: "allow_once" }),
+        awaitUserAsk: async (req) => {
+          askCount += 1;
+          expect(req.source).toBe("elicitation");
+          if (askCount === 1) {
+            return { optionIds: ["1"] };
+          }
+          return { optionIds: [], customAnswer: "feat/custom-branch" };
+        },
+        readWorkspaceTextFile: async () => "",
+      },
+    });
+
+    try {
+      await runtime.start();
+      const res = await runtime.sendPrompt("turn-e1", "Ask me");
+      expect(res.stopReason).toBe("end_turn");
+      const text = events
+        .filter((e) => e.type === "text_delta")
+        .map((e) => e.delta)
+        .join("");
+      expect(text).toContain("cap=true");
+      expect(text).toContain('r1={"action":"accept","content":{"q1":"1"}}');
+      expect(text).toContain('r2={"action":"accept","content":{"q1_other":"feat/custom-branch"}}');
+    } finally {
+      await runtime.stop();
     }
   });
 });

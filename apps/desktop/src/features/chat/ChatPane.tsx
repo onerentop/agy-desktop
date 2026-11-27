@@ -32,6 +32,7 @@ import { Composer } from "../composer/Composer.tsx";
 import { TaskDock } from "../composer/TaskDock.tsx";
 import { ModeRunStatusBar } from "../modes/ModeRunStatusBar.tsx";
 import { ConversationWidthHandles } from "./ConversationWidthHandles.tsx";
+import { ImageAttachmentThumb } from "./ImageAttachmentThumb.tsx";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
 import { RadialMenu } from "./RadialMenu.tsx";
 import { TurnProcessDisclosure } from "./TurnProcessDisclosure.tsx";
@@ -866,25 +867,35 @@ export function ChatPane() {
                               )}
                               {Array.isArray(payload.attachments) &&
                                 payload.attachments.length > 0 && (
-                                  <div className="mb-1.5 flex flex-wrap gap-1.5">
+                                  <div className="mb-2 flex flex-wrap items-start gap-2">
                                     {(
                                       payload.attachments as Array<{
                                         name?: string;
                                         type?: string;
                                         path?: string;
+                                        mimeType?: string;
                                       }>
-                                    ).map((att) => (
-                                      <span
-                                        key={`${att.type ?? "file"}:${att.path ?? att.name ?? ""}`}
-                                        title={att.path || att.name}
-                                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
-                                      >
-                                        <span>{att.type === "image" ? "🖼" : "📎"}</span>
-                                        <span className="max-w-[180px] truncate">
-                                          {att.name || att.path || "attachment"}
+                                    ).map((att) =>
+                                      att.type === "image" ? (
+                                        <ImageAttachmentThumb
+                                          key={`img:${att.path ?? att.name ?? ""}`}
+                                          attachment={att}
+                                          workspacePath={effectiveWorkspacePath}
+                                          variant="bubble"
+                                        />
+                                      ) : (
+                                        <span
+                                          key={`${att.type ?? "file"}:${att.path ?? att.name ?? ""}`}
+                                          title={att.path || att.name}
+                                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                                        >
+                                          <span>📎</span>
+                                          <span className="max-w-[180px] truncate">
+                                            {att.name || att.path || "attachment"}
+                                          </span>
                                         </span>
-                                      </span>
-                                    ))}
+                                      ),
+                                    )}
                                   </div>
                                 )}
                               {text}

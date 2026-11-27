@@ -93,7 +93,11 @@ function isPathInsideAnyRoot(targetPath: string, roots: string[]): boolean {
  */
 export function resolveLocalImageToDataUrl(
   rawSrc: string,
-  options: { workspacePath?: string | null; allowedRoots: string[] },
+  options: {
+    workspacePath?: string | null;
+    allowedRoots: string[];
+    approvedFiles?: ReadonlySet<string>;
+  },
 ): { ok: boolean; dataUrl?: string; resolvedPath?: string; error?: string } {
   const cleaned = rawSrc.trim().replace(/[?#].*$/, "");
   if (!cleaned) return { ok: false, error: "Empty image path." };
@@ -156,7 +160,8 @@ export function resolveLocalImageToDataUrl(
     if (!mime) {
       return { ok: false, error: `Unsupported image extension: ${ext || "(none)"}` };
     }
-    if (!isPathInsideAnyRoot(candidate, allAllowedRoots)) {
+    const isApprovedFile = Boolean(options.approvedFiles?.has(path.resolve(candidate)));
+    if (!isApprovedFile && !isPathInsideAnyRoot(candidate, allAllowedRoots)) {
       return { ok: false, error: "Image path is outside allowed workspace/data directories." };
     }
     if (stat.size > MAX_INLINE_IMAGE_BYTES) {
@@ -1124,6 +1129,8 @@ export function registerIpcHandlers(deps: {
       },
     ) => agent.resolvePlan(input),
   );
+  const approvedImageAttachmentPaths = new Set<string>();
+
   ipcMain.handle("agent:pickAttachments", async (): Promise<AttachmentInput[]> => {
     const win = getWindow();
     const res = win
@@ -1138,6 +1145,9 @@ export function registerIpcHandlers(deps: {
     if (res.canceled) return [];
     return res.filePaths.map((filePath) => {
       const { mimeType, type } = mimeFromExt(filePath);
+      if (type === "image") {
+        approvedImageAttachmentPaths.add(path.resolve(filePath));
+      }
       return {
         name: path.basename(filePath),
         path: filePath,
@@ -1152,7 +1162,8 @@ export function registerIpcHandlers(deps: {
       _ev,
       input: { dataBase64: string; mimeType: string; name?: string },
     ): Promise<AttachmentInput> => {
-      const pasteDir = path.join(os.tmpdir(), "agy-d-paste");
+      // Persist inside activeDataDir (not os.tmpdir()/agy-d-paste which sweepStaleTempDirs deletes after 6h)
+      const pasteDir = path.join(activeDataDir, "pasted-images");
       fs.mkdirSync(pasteDir, { recursive: true });
       const ext =
         input.mimeType === "image/jpeg"
@@ -1168,6 +1179,7 @@ export function registerIpcHandlers(deps: {
       const filePath = path.join(pasteDir, fileName);
       const buf = Buffer.from(input.dataBase64, "base64");
       fs.writeFileSync(filePath, buf);
+      approvedImageAttachmentPaths.add(path.resolve(filePath));
       return {
         name: fileName,
         path: filePath,
@@ -1186,6 +1198,9 @@ export function registerIpcHandlers(deps: {
           const stat = fs.statSync(filePath);
           if (!stat.isFile()) continue;
           const { mimeType, type } = mimeFromExt(filePath);
+          if (type === "image") {
+            approvedImageAttachmentPaths.add(path.resolve(filePath));
+          }
           out.push({
             name: path.basename(filePath),
             path: filePath,
@@ -1216,10 +1231,12 @@ export function registerIpcHandlers(deps: {
         workspacePath: workspacePath ?? null,
         allowedRoots: [
           path.join(activeDataDir, "browser-screenshots"),
+          path.join(activeDataDir, "pasted-images"),
           activeDataDir,
           os.tmpdir(),
           ...projectRoots,
         ],
+        approvedFiles: approvedImageAttachmentPaths,
       });
     },
   );

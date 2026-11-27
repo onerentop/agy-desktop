@@ -281,6 +281,159 @@ export function extractAskQuestionFromPermission(
   return { title, prompt, multiSelect, askOptions };
 }
 
+export interface ElicitationQuestionSpec {
+  fieldKey: string;
+  otherFieldKey?: string;
+  fieldType: "string" | "array" | "boolean";
+  title: string;
+  prompt: string;
+  multiSelect: boolean;
+  askOptions: AskQuestionOption[];
+}
+
+function extractEnumOptionsFromSchema(schema: Record<string, unknown>): AskQuestionOption[] {
+  const oneOf = Array.isArray(schema.oneOf)
+    ? schema.oneOf
+    : Array.isArray(schema.anyOf)
+      ? schema.anyOf
+      : null;
+  if (oneOf) {
+    const out: AskQuestionOption[] = [];
+    for (const item of oneOf) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const rawConst = obj.const ?? obj.value;
+      if (rawConst === undefined || rawConst === null) continue;
+      const optionId = String(rawConst);
+      const label = typeof obj.title === "string" && obj.title.trim() ? obj.title.trim() : optionId;
+      const description =
+        typeof obj.description === "string" && obj.description.trim()
+          ? obj.description.trim()
+          : undefined;
+      out.push({ optionId, label, description });
+    }
+    if (out.length > 0) return out;
+  }
+
+  if (Array.isArray(schema.enum)) {
+    const enumNames = Array.isArray(schema.enumNames) ? schema.enumNames : [];
+    const out: AskQuestionOption[] = [];
+    for (let i = 0; i < schema.enum.length; i++) {
+      const val = schema.enum[i];
+      if (val === undefined || val === null) continue;
+      const optionId = String(val);
+      const nameRaw = enumNames[i];
+      const label = typeof nameRaw === "string" && nameRaw.trim() ? nameRaw.trim() : optionId;
+      out.push({ optionId, label });
+    }
+    return out;
+  }
+
+  return [];
+}
+
+/**
+ * Parses an ACP `elicitation/create` (`mode: "form"`) request payload into structured
+ * interactive questions compatible with `AskToolCard`.
+ *
+ * Pairs Antigravity's `<key>_other` free-text sibling properties with their primary `<key>`
+ * choice field so each question renders as a single card with clickable choices + "Other".
+ */
+export function extractQuestionsFromElicitation(
+  params: Record<string, unknown>,
+): ElicitationQuestionSpec[] {
+  if (params.mode !== "form") return [];
+  const requestedSchema = params.requestedSchema as Record<string, unknown> | undefined;
+  const props = requestedSchema?.properties as Record<string, unknown> | undefined;
+  if (!props || typeof props !== "object") return [];
+
+  const entries = Object.entries(props);
+  const propMap = new Map(entries);
+  const consumedOtherKeys = new Set<string>();
+
+  // First identify `<baseKey>_other` free-text companion fields for primary choice fields
+  for (const [key, rawSchema] of entries) {
+    if (!key.endsWith("_other") || !rawSchema || typeof rawSchema !== "object") continue;
+    const baseKey = key.slice(0, -"_other".length);
+    const otherSchema = rawSchema as Record<string, unknown>;
+    if (
+      baseKey &&
+      propMap.has(baseKey) &&
+      otherSchema.type === "string" &&
+      extractEnumOptionsFromSchema(otherSchema).length === 0
+    ) {
+      consumedOtherKeys.add(key);
+    }
+  }
+
+  const fallbackMessage =
+    typeof params.message === "string" && params.message.trim()
+      ? params.message.trim()
+      : "Question";
+
+  const questions: ElicitationQuestionSpec[] = [];
+  for (const [key, rawSchema] of entries) {
+    if (consumedOtherKeys.has(key)) continue;
+    if (!rawSchema || typeof rawSchema !== "object") continue;
+    const schema = rawSchema as Record<string, unknown>;
+    const rawType = typeof schema.type === "string" ? schema.type : "string";
+
+    const title =
+      typeof schema.title === "string" && schema.title.trim()
+        ? schema.title.trim()
+        : fallbackMessage;
+    const prompt =
+      typeof schema.description === "string" && schema.description.trim()
+        ? schema.description.trim()
+        : title;
+    const otherKey = `${key}_other`;
+    const otherFieldKey = consumedOtherKeys.has(otherKey) ? otherKey : undefined;
+
+    if (rawType === "array") {
+      const itemsSchema =
+        schema.items && typeof schema.items === "object"
+          ? (schema.items as Record<string, unknown>)
+          : {};
+      const askOptions = extractEnumOptionsFromSchema(itemsSchema);
+      questions.push({
+        fieldKey: key,
+        otherFieldKey,
+        fieldType: "array",
+        title,
+        prompt,
+        multiSelect: true,
+        askOptions,
+      });
+    } else if (rawType === "boolean") {
+      questions.push({
+        fieldKey: key,
+        otherFieldKey,
+        fieldType: "boolean",
+        title,
+        prompt,
+        multiSelect: false,
+        askOptions: [
+          { optionId: "true", label: "Yes" },
+          { optionId: "false", label: "No" },
+        ],
+      });
+    } else {
+      const askOptions = extractEnumOptionsFromSchema(schema);
+      questions.push({
+        fieldKey: key,
+        otherFieldKey,
+        fieldType: "string",
+        title,
+        prompt,
+        multiSelect: false,
+        askOptions,
+      });
+    }
+  }
+
+  return questions;
+}
+
 export function normalizeSlashCommands(rawCommands: unknown): SlashCommand[] {
   if (!Array.isArray(rawCommands)) return [];
   const out: SlashCommand[] = [];

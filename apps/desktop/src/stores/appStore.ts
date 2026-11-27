@@ -990,6 +990,25 @@ export const useAppStore = create<AppState>((set, get) => ({
   compactSession: async (sessionId) => {
     try {
       const { checkpoint } = await window.agyDesktop.context.compact(sessionId);
+      set((s) => {
+        const prevTel = s.telemetryBySession[sessionId];
+        if (!prevTel) return s;
+        return {
+          telemetryBySession: {
+            ...s.telemetryBySession,
+            [sessionId]: {
+              ...prevTel,
+              contextUsed: null,
+              lastTurnInputTokens: 0,
+              lastTurnOutputTokens: 0,
+              lastTurnThinkingTokens: 0,
+              lastTurnCachedReadTokens: undefined,
+              lastTurnCachedWriteTokens: undefined,
+              lastTurnTotalTokens: undefined,
+            },
+          },
+        };
+      });
       await get().refreshActiveTranscript();
       await get().refreshContextCheckpoints(sessionId);
       get().showToast(
@@ -1897,6 +1916,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                   event.cachedReadTokens ?? prevTel.lastTurnCachedReadTokens,
                 lastTurnCachedWriteTokens:
                   event.cachedWriteTokens ?? prevTel.lastTurnCachedWriteTokens,
+                lastTurnTotalTokens: event.turnTotalTokens ?? prevTel.lastTurnTotalTokens,
                 lastTurnCostAmount: event.costAmount ?? prevTel.lastTurnCostAmount,
                 sessionCostAmount: nextSessionCost,
                 costCurrency: event.costCurrency ?? prevTel.costCurrency,

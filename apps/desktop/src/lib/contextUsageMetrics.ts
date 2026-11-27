@@ -9,6 +9,7 @@ export interface SessionTelemetry {
   lastTurnThinkingTokens: number;
   lastTurnCachedReadTokens?: number;
   lastTurnCachedWriteTokens?: number;
+  lastTurnTotalTokens?: number;
   lastTurnCostAmount?: number;
   sessionCostAmount?: number;
   costCurrency?: string;
@@ -351,11 +352,34 @@ export function computeContextInspectorView(input: {
   const cachedWriteTokens = telemetry?.lastTurnCachedWriteTokens;
   const cacheHitRate = calculateCacheHitRate(inputTokens, cachedReadTokens);
 
-  const occupancyFromUsage = inputTokens + outputTokens + thinkingTokens + (cachedReadTokens ?? 0);
+  // Count tool calls in the active/latest turn so we know whether PromptResponse.usage
+  // represents a single LLM call or a cumulative sum across multiple tool round-trips.
+  let latestTurnToolCallCount = isRunning ? liveTools.length : 0;
+  if (!isRunning && latestTurn) {
+    for (let i = startIdx; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b?.kind === "tool_call" && b.turnId === latestTurn.id) {
+        latestTurnToolCallCount += 1;
+      }
+    }
+  }
+
+  const cumulativeTurnUsage = inputTokens + outputTokens + thinkingTokens + (cachedReadTokens ?? 0);
+  const turnTotalTokens =
+    telemetry?.lastTurnTotalTokens && telemetry.lastTurnTotalTokens > 0
+      ? telemetry.lastTurnTotalTokens
+      : Math.max(estTotalOccupancy, cumulativeTurnUsage);
+
+  // Context window occupancy MUST NOT treat multi-step cumulative cachedReadTokens/totalTokens
+  // as single-request window usage. Prefer ACP `usage_update.used` (`telemetry.contextUsed`);
+  // when unavailable, only include cachedReadTokens on single-call turns (0 tool calls).
+  const fallbackOccupancy =
+    latestTurnToolCallCount === 0 && cumulativeTurnUsage <= contextWindow
+      ? Math.max(estTotalOccupancy, cumulativeTurnUsage)
+      : Math.max(estTotalOccupancy, inputTokens + outputTokens + thinkingTokens);
+
   const usedTokens =
-    telemetry?.contextUsed && telemetry.contextUsed > 0
-      ? telemetry.contextUsed
-      : Math.max(estTotalOccupancy, occupancyFromUsage);
+    telemetry?.contextUsed && telemetry.contextUsed > 0 ? telemetry.contextUsed : fallbackOccupancy;
   const remainingTokens = Math.max(0, contextWindow - usedTokens);
   const usedRatio = Math.min(1, usedTokens / Math.max(1, contextWindow));
   const usedPct = Math.round(usedRatio * 100);
@@ -476,7 +500,7 @@ export function computeContextInspectorView(input: {
     usedRatio,
     usedPct,
     remainPct,
-    turnTotalTokens: usedTokens,
+    turnTotalTokens,
     tokensPerSec,
     tokensPerSecEstimated,
     turnCostLabel: hasReportedTurnCost

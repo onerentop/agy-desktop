@@ -137,4 +137,102 @@ describe("Context usage inspector & live token throughput metrics", () => {
     expect(view.modelResponseMs).toBe(4_000);
     expect(view.toolCallMs).toBe(4_000);
   });
+
+  it("separates cumulative multi-tool turn totalTokens from single-request context window occupancy", () => {
+    const toolTurnBlocks = [
+      {
+        id: "b1",
+        sessionId: "s1",
+        turnId: "t1",
+        seq: 1,
+        role: "user" as const,
+        kind: "text" as const,
+        payload: { text: "Inspect and refactor the ACP standby pool." },
+        createdAt: 1000,
+      },
+      {
+        id: "b2",
+        sessionId: "s1",
+        turnId: "t1",
+        seq: 2,
+        role: "assistant" as const,
+        kind: "tool_call" as const,
+        payload: {
+          toolCallId: "tc-1",
+          title: "Read pool.ts",
+          kind: "read",
+          status: "completed",
+          output: "export class AcpSessionPool {}".repeat(50),
+        },
+        createdAt: 2000,
+      },
+    ];
+    const turns = [
+      {
+        id: "t1",
+        sessionId: "s1",
+        seq: 1,
+        status: "completed" as const,
+        preTreeOid: null,
+        postTreeOid: null,
+        inputTokens: 10_900,
+        outputTokens: 1_100,
+        thinkingTokens: 510,
+        startedAt: 1000,
+        endedAt: 20_000,
+      },
+    ];
+
+    // Case A: Server reported real window occupancy via usage_update.used (95K),
+    // while PromptResponse.usage reported cumulative 1.3M across multi-step tool round-trips.
+    const viewWithServerUsed = computeContextInspectorView({
+      blocks: toolTurnBlocks,
+      turns,
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: false,
+      telemetry: {
+        ...createEmptySessionTelemetry(),
+        contextWindow: 1_000_000,
+        contextUsed: 95_000,
+        lastTurnInputTokens: 10_900,
+        lastTurnOutputTokens: 1_100,
+        lastTurnThinkingTokens: 510,
+        lastTurnCachedReadTokens: 1_200_000,
+        lastTurnTotalTokens: 1_300_000,
+      },
+      modelId: "gemini-4-neon",
+      nowMs: 25_000,
+    });
+    expect(viewWithServerUsed.usedTokens).toBe(95_000);
+    expect(viewWithServerUsed.remainPct).toBe(90);
+    expect(viewWithServerUsed.turnTotalTokens).toBe(1_300_000);
+
+    // Case B: Server omitted usage_update.used (contextUsed === null) on a multi-tool turn;
+    // cumulative 1.2M cached reads must NOT overflow the 1M context window to 0% remaining.
+    const viewFallback = computeContextInspectorView({
+      blocks: toolTurnBlocks,
+      turns,
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: false,
+      telemetry: {
+        ...createEmptySessionTelemetry(),
+        contextWindow: 1_000_000,
+        contextUsed: null,
+        lastTurnInputTokens: 10_900,
+        lastTurnOutputTokens: 1_100,
+        lastTurnThinkingTokens: 510,
+        lastTurnCachedReadTokens: 1_200_000,
+        lastTurnTotalTokens: 1_300_000,
+      },
+      modelId: "gemini-4-neon",
+      nowMs: 25_000,
+    });
+    expect(viewFallback.usedTokens).toBeLessThan(100_000);
+    expect(viewFallback.remainPct).toBeGreaterThan(90);
+    expect(viewFallback.turnTotalTokens).toBe(1_300_000);
+  });
 });

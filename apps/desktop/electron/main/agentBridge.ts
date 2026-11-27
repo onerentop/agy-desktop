@@ -78,7 +78,7 @@ interface PendingPermissionEntry {
 
 interface PendingAskEntry {
   request: PendingAskRequest;
-  resolve: (res: { optionIds: string[] }) => void;
+  resolve: (res: { optionIds: string[]; customAnswer?: string }) => void;
 }
 
 interface TurnToolState {
@@ -1238,6 +1238,10 @@ export class AgentBridge {
     this.pendingAsks.delete(input.requestId);
 
     const trimmedCustom = input.customAnswer?.trim();
+    const selectedLabels = input.optionIds
+      .map((id) => entry.request.options.find((o) => o.optionId === id)?.label)
+      .filter((label): label is string => Boolean(label));
+
     await this.host.call("transcript.appendBlock", {
       sessionId: entry.request.sessionId,
       turnId: this.activeTurns.get(entry.request.sessionId)?.turnId ?? null,
@@ -1247,17 +1251,18 @@ export class AgentBridge {
         title: entry.request.title,
         prompt: entry.request.prompt,
         selectedOptionIds: input.optionIds,
+        ...(selectedLabels.length > 0 ? { selectedLabels } : {}),
         ...(trimmedCustom ? { customAnswer: trimmedCustom } : {}),
         declined: input.optionIds.length === 0 && !trimmedCustom,
       },
     });
 
-    entry.resolve({ optionIds: input.optionIds });
+    entry.resolve({ optionIds: input.optionIds, customAnswer: trimmedCustom });
 
-    // If the user provided a custom free-text answer without picking a predefined option,
-    // follow up with a steer/queued prompt so the agent receives the custom text even if
-    // cancelling the ask settles the current turn as "cancelled".
-    if (trimmedCustom && input.optionIds.length === 0) {
+    // For legacy permission-based `interaction_*` asks (which cannot carry free-text directly),
+    // follow up with a steer/queued prompt so the agent receives the custom text.
+    // Standard ACP `elicitation/create` delivers `customAnswer` directly inside its JSON-RPC response.
+    if (entry.request.source !== "elicitation" && trimmedCustom && input.optionIds.length === 0) {
       const activeAcc = this.activeTurns.get(entry.request.sessionId);
       if (activeAcc) {
         activeAcc.preserveQueueOnCancel = true;
@@ -2201,7 +2206,7 @@ export class AgentBridge {
           sessionId: request.sessionId,
           alwaysRecord: true,
         });
-        return await new Promise<{ optionIds: string[] }>((resolve) => {
+        return await new Promise<{ optionIds: string[]; customAnswer?: string }>((resolve) => {
           this.pendingAsks.set(request.requestId, { request, resolve });
         });
       },

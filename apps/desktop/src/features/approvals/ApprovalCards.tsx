@@ -173,7 +173,7 @@ export function AskToolCard({
   const setAskDraft = useAppStore((s) => s.setAskDraft);
   const customInputRef = useRef<HTMLInputElement>(null);
 
-  const useCustom = draft?.useCustom ?? false;
+  const useCustom = draft?.useCustom ?? (current ? current.options.length === 0 : false);
   useEffect(() => {
     if (useCustom) {
       customInputRef.current?.focus();
