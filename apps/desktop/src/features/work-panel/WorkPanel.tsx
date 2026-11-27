@@ -2,25 +2,98 @@ import type {
   FileTreeNode,
   PreviewState,
   ReviewSnapshot,
+  Turn,
   WorkingTreeDiffEntry,
 } from "@agy-desktop/shared";
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   ExternalLink,
   File,
   Folder,
+  FolderOpen,
   GitCommit,
   Globe,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   RotateCcw,
+  Search,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
+import { ShikiCodeView } from "../chat/MarkdownRenderer.tsx";
+
+function countDiffStats(diffText: string): { add: number; del: number } {
+  let add = 0;
+  let del = 0;
+  for (const line of diffText.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) add += 1;
+    else if (line.startsWith("-") && !line.startsWith("---")) del += 1;
+  }
+  return { add, del };
+}
+
+function inferLanguageFromPath(relPath: string): string {
+  const lower = relPath.toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  if (dot === -1) return "text";
+  const ext = lower.slice(dot + 1);
+  const map: Record<string, string> = {
+    ts: "typescript",
+    tsx: "tsx",
+    js: "javascript",
+    jsx: "jsx",
+    mjs: "javascript",
+    cjs: "javascript",
+    rs: "rust",
+    py: "python",
+    json: "json",
+    md: "markdown",
+    css: "css",
+    scss: "scss",
+    html: "html",
+    xml: "xml",
+    yaml: "yaml",
+    yml: "yaml",
+    toml: "toml",
+    sh: "bash",
+    bash: "bash",
+    ps1: "powershell",
+    sql: "sql",
+    go: "go",
+    java: "java",
+    kt: "kotlin",
+    c: "c",
+    cpp: "cpp",
+    h: "c",
+    hpp: "cpp",
+  };
+  return map[ext] ?? "text";
+}
+
+function filterTreeNodes(nodes: FileTreeNode[], query: string): FileTreeNode[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return nodes;
+  const out: FileTreeNode[] = [];
+  for (const node of nodes) {
+    if (node.isDir) {
+      const matchedChildren = node.children ? filterTreeNodes(node.children, q) : [];
+      if (node.name.toLowerCase().includes(q) || matchedChildren.length > 0) {
+        out.push({ ...node, children: matchedChildren });
+      }
+    } else if (node.name.toLowerCase().includes(q) || node.relPath.toLowerCase().includes(q)) {
+      out.push(node);
+    }
+  }
+  return out;
+}
 
 function DiffLinesView({ diff }: { diff: string }) {
   let lineNo = 0;
@@ -57,12 +130,16 @@ function ReviewTab({
   sessionId: string | null;
   projectPath: string | null;
 }) {
+  const { t } = useTranslation();
+  const turns = useAppStore((s) => s.turns);
   const showToast = useAppStore((s) => s.showToast);
+
   const [subMode, setSubMode] = useState<"turns" | "working">("turns");
   const [snapshots, setSnapshots] = useState<ReviewSnapshot[]>([]);
   const [workingDiffs, setWorkingDiffs] = useState<WorkingTreeDiffEntry[]>([]);
   const [isGitRepo, setIsGitRepo] = useState<boolean>(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [checkedPaths, setCheckedPaths] = useState<Record<string, boolean>>({});
   const [commitMsg, setCommitMsg] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -87,6 +164,13 @@ function ReviewTab({
     setIsGitRepo(st.isGitRepo);
     setSnapshots(snaps);
     setWorkingDiffs(wt);
+    setCheckedPaths((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const entry of wt) {
+        next[entry.relPath] = prev[entry.relPath] ?? true;
+      }
+      return next;
+    });
     if (snaps.length === 0 && wt.length > 0) {
       setSubMode("working");
     }
@@ -96,21 +180,52 @@ function ReviewTab({
     void load();
   }, [load]);
 
+  const turnById = useMemo(() => {
+    const map = new Map<string, Turn>();
+    for (const tr of turns) map.set(tr.id, tr);
+    return map;
+  }, [turns]);
+
+  const groupedTurns = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        turnId: string;
+        seq: number;
+        createdAt: number;
+        items: ReviewSnapshot[];
+        add: number;
+        del: number;
+      }
+    >();
+    for (const snap of snapshots) {
+      const stats = countDiffStats(snap.diffHunks.join("\n"));
+      const existing = map.get(snap.turnId);
+      if (existing) {
+        existing.items.push(snap);
+        existing.add += stats.add;
+        existing.del += stats.del;
+      } else {
+        const turnInfo = turnById.get(snap.turnId);
+        map.set(snap.turnId, {
+          turnId: snap.turnId,
+          seq: turnInfo?.seq ?? 0,
+          createdAt: snap.createdAt,
+          items: [snap],
+          add: stats.add,
+          del: stats.del,
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => b.createdAt - a.createdAt);
+  }, [snapshots, turnById]);
+
   if (!projectPath) {
-    return (
-      <div className="p-4 text-xs text-[var(--text-secondary)]">
-        Temporary session has no project workspace attached.
-      </div>
-    );
+    return <div className="p-4 text-xs text-[var(--text-secondary)]">{t("noWorkspaceTemp")}</div>;
   }
 
   if (!isGitRepo) {
-    return (
-      <div className="p-4 text-xs text-[var(--text-secondary)]">
-        This folder is not a Git repository. Initialize Git to enable per-turn Diff, guarded
-        Rollback, and Commit.
-      </div>
-    );
+    return <div className="p-4 text-xs text-[var(--text-secondary)]">{t("notGitRepo")}</div>;
   }
 
   const handleRollbackSnapshot = async (snap: ReviewSnapshot) => {
@@ -118,9 +233,9 @@ function ReviewTab({
     try {
       const res = await window.agyDesktop.review.rollbackSnapshot(projectPath, snap.id);
       if (res.conflict) {
-        showToast(res.reason ?? "Conflict detected: file changed externally.", "error");
+        showToast(res.reason ?? t("conflictDetected"), "error");
       } else if (res.ok) {
-        showToast(`Rolled back ${snap.relPath}`, "success");
+        showToast(t("rolledBackPath", { path: snap.relPath }), "success");
         await load();
       }
     } finally {
@@ -128,17 +243,41 @@ function ReviewTab({
     }
   };
 
+  const handleRollbackTurn = async (turnId: string) => {
+    setBusy(true);
+    try {
+      const res = await window.agyDesktop.review.rollbackTurn(projectPath, turnId);
+      if (res.conflict) {
+        showToast(res.reason ?? t("conflictDetected"), "error");
+      } else if (res.ok) {
+        showToast(t("rolledBackTurnMsg", { count: res.rolledBackPaths.length }), "success");
+        await load();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectedWorkingPaths = workingDiffs
+    .filter((w) => checkedPaths[w.relPath])
+    .map((w) => w.relPath);
+  const allChecked = workingDiffs.length > 0 && selectedWorkingPaths.length === workingDiffs.length;
+
   const handleCommit = async () => {
     if (!commitMsg.trim()) return;
     setBusy(true);
     try {
-      const res = await window.agyDesktop.review.commit(projectPath, commitMsg.trim());
+      const relPaths =
+        subMode === "working" && selectedWorkingPaths.length > 0 && !allChecked
+          ? selectedWorkingPaths
+          : undefined;
+      const res = await window.agyDesktop.review.commit(projectPath, commitMsg.trim(), relPaths);
       if (res.ok) {
         setCommitMsg("");
-        showToast(`Committed (${res.commitHash ?? "HEAD"})`, "success");
+        showToast(t("committedHash", { hash: res.commitHash ?? "HEAD" }), "success");
         await load();
       } else {
-        showToast(res.error ?? "Commit failed", "error");
+        showToast(res.error ?? t("commitFailed"), "error");
       }
     } finally {
       setBusy(false);
@@ -162,7 +301,7 @@ function ReviewTab({
                 : "text-[var(--text-secondary)]"
             }`}
           >
-            Turn History ({snapshots.length})
+            {t("turnHistory")} ({snapshots.length})
           </button>
           <button
             type="button"
@@ -173,13 +312,13 @@ function ReviewTab({
                 : "text-[var(--text-secondary)]"
             }`}
           >
-            Working Tree ({workingDiffs.length})
+            {t("workingTree")} ({workingDiffs.length})
           </button>
         </div>
         <button
           type="button"
           onClick={() => void load()}
-          title="Refresh"
+          title={t("refresh")}
           className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <RefreshCw className="h-3.5 w-3.5" />
@@ -189,56 +328,95 @@ function ReviewTab({
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {subMode === "turns" ? (
           snapshots.length === 0 ? (
-            <div className="p-4 text-xs text-[var(--text-muted)]">
-              No turn-level file snapshots recorded for this session yet.
-            </div>
+            <div className="p-4 text-xs text-[var(--text-muted)]">{t("noTurnSnapshots")}</div>
           ) : (
             <>
-              <div className="max-h-44 shrink-0 overflow-y-auto border-b border-[var(--border-subtle)] p-2">
-                {snapshots.map((snap) => (
-                  <div
-                    key={snap.id}
-                    className={`flex items-center justify-between rounded-md px-2 py-1 text-xs ${
-                      selectedSnap?.id === snap.id
-                        ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedId(snap.id)}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left"
-                    >
-                      <span
-                        className={`w-4 shrink-0 font-mono text-[10px] font-semibold ${
-                          snap.op === "added"
-                            ? "text-[var(--status-success)]"
-                            : snap.op === "deleted"
-                              ? "text-[var(--status-error)]"
-                              : "text-[var(--status-warning)]"
-                        }`}
-                      >
-                        {snap.op[0]?.toUpperCase()}
-                      </span>
-                      <span className="truncate font-mono">{snap.relPath}</span>
-                    </button>
-                    {snap.rolledBack ? (
-                      <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
-                        rolled back
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleRollbackSnapshot(snap)}
-                        title="Guarded rollback"
-                        className="shrink-0 rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
-                ))}
+              <div className="max-h-56 shrink-0 overflow-y-auto border-b border-[var(--border-subtle)] p-2">
+                {groupedTurns.map((group, idx) => {
+                  const allRolledBack = group.items.every((item) => item.rolledBack);
+                  const seqLabel = group.seq > 0 ? group.seq : groupedTurns.length - idx;
+                  return (
+                    <div key={group.turnId} className="mb-2.5 last:mb-0">
+                      <div className="mb-1 flex items-center justify-between rounded-md bg-[var(--ds-tile)] px-2 py-1 text-[11px]">
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium text-[var(--text-primary)]">
+                            {t("turnLabel", { seq: seqLabel })}
+                          </span>
+                          <span className="font-mono text-[10px]">
+                            <span className="text-[var(--status-success)]">+{group.add}</span>{" "}
+                            <span className="text-[var(--status-error)]">-{group.del}</span>
+                          </span>
+                        </div>
+                        {!allRolledBack && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleRollbackTurn(group.turnId)}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>{t("rollbackTurn")}</span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-0.5 pl-1">
+                        {group.items.map((snap) => {
+                          const stats = countDiffStats(snap.diffHunks.join("\n"));
+                          return (
+                            <div
+                              key={snap.id}
+                              className={`flex items-center justify-between rounded-md px-2 py-1 text-xs ${
+                                selectedSnap?.id === snap.id
+                                  ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setSelectedId(snap.id)}
+                                className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left"
+                              >
+                                <span
+                                  className={`w-4 shrink-0 font-mono text-[10px] font-semibold ${
+                                    snap.op === "added"
+                                      ? "text-[var(--status-success)]"
+                                      : snap.op === "deleted"
+                                        ? "text-[var(--status-error)]"
+                                        : "text-[var(--status-warning)]"
+                                  }`}
+                                >
+                                  {snap.op[0]?.toUpperCase()}
+                                </span>
+                                <span className="truncate font-mono">{snap.relPath}</span>
+                              </button>
+                              <div className="ml-1 flex shrink-0 items-center gap-1.5">
+                                <span className="font-mono text-[10px]">
+                                  <span className="text-[var(--status-success)]">+{stats.add}</span>{" "}
+                                  <span className="text-[var(--status-error)]">-{stats.del}</span>
+                                </span>
+                                {snap.rolledBack ? (
+                                  <span className="text-[10px] text-[var(--text-muted)]">
+                                    {t("rolledBackTag")}
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleRollbackSnapshot(snap)}
+                                    title={t("rollbackFile")}
+                                    className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                                  >
+                                    <RotateCcw className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
               <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-sidebar)]">
                 {selectedSnap && (
@@ -248,27 +426,79 @@ function ReviewTab({
             </>
           )
         ) : workingDiffs.length === 0 ? (
-          <div className="p-4 text-xs text-[var(--text-muted)]">Working tree is clean.</div>
+          <div className="p-4 text-xs text-[var(--text-muted)]">{t("workingTreeClean")}</div>
         ) : (
           <>
-            <div className="max-h-44 shrink-0 overflow-y-auto border-b border-[var(--border-subtle)] p-2">
-              {workingDiffs.map((entry) => (
-                <button
-                  key={entry.relPath}
-                  type="button"
-                  onClick={() => setSelectedId(entry.relPath)}
-                  className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs ${
-                    selectedWorking?.relPath === entry.relPath
-                      ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                  }`}
-                >
-                  <span className="w-4 shrink-0 font-mono text-[10px] font-semibold uppercase">
-                    {entry.status[0]}
-                  </span>
-                  <span className="truncate font-mono">{entry.relPath}</span>
-                </button>
-              ))}
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1.5 text-[11px] text-[var(--text-secondary)]">
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={allChecked}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    const next: Record<string, boolean> = {};
+                    for (const w of workingDiffs) next[w.relPath] = checked;
+                    setCheckedPaths(next);
+                  }}
+                  className="accent-[var(--accent-neutral)]"
+                />
+                <span>{t("selectAllFiles")}</span>
+              </label>
+              <span>
+                {t("selectedFilesCount", {
+                  selected: selectedWorkingPaths.length,
+                  total: workingDiffs.length,
+                })}
+              </span>
+            </div>
+
+            <div className="max-h-48 shrink-0 overflow-y-auto border-b border-[var(--border-subtle)] p-2">
+              {workingDiffs.map((entry) => {
+                const stats = countDiffStats(entry.diff);
+                return (
+                  <div
+                    key={entry.relPath}
+                    className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs ${
+                      selectedWorking?.relPath === entry.relPath
+                        ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(checkedPaths[entry.relPath])}
+                      onChange={(e) =>
+                        setCheckedPaths((prev) => ({ ...prev, [entry.relPath]: e.target.checked }))
+                      }
+                      className="shrink-0 accent-[var(--accent-neutral)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSelectedId(entry.relPath)}
+                      className="flex min-w-0 flex-1 items-center justify-between gap-2 py-0.5 text-left"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`w-4 shrink-0 font-mono text-[10px] font-semibold uppercase ${
+                            entry.status === "added" || entry.status === "untracked"
+                              ? "text-[var(--status-success)]"
+                              : entry.status === "deleted"
+                                ? "text-[var(--status-error)]"
+                                : "text-[var(--status-warning)]"
+                          }`}
+                        >
+                          {entry.status[0]}
+                        </span>
+                        <span className="truncate font-mono">{entry.relPath}</span>
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px]">
+                        <span className="text-[var(--status-success)]">+{stats.add}</span>{" "}
+                        <span className="text-[var(--status-error)]">-{stats.del}</span>
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
             <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-sidebar)]">
               {selectedWorking && <DiffLinesView diff={selectedWorking.diff || "(no diff)"} />}
@@ -285,19 +515,30 @@ function ReviewTab({
             value={commitMsg}
             onChange={(e) => setCommitMsg(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") void handleCommit();
             }}
-            placeholder="Commit message..."
+            placeholder={t("commitPlaceholder")}
             className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
           />
           <button
             type="button"
-            disabled={busy || !commitMsg.trim()}
+            disabled={
+              busy ||
+              !commitMsg.trim() ||
+              (subMode === "working" &&
+                workingDiffs.length > 0 &&
+                selectedWorkingPaths.length === 0)
+            }
             onClick={() => void handleCommit()}
-            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
           >
             <GitCommit className="h-3.5 w-3.5" />
-            <span>Commit</span>
+            <span>
+              {subMode === "working" && !allChecked && selectedWorkingPaths.length > 0
+                ? t("commitSelectedBtn", { count: selectedWorkingPaths.length })
+                : t("commitBtn")}
+            </span>
           </button>
         </div>
       </div>
@@ -306,48 +547,69 @@ function ReviewTab({
 }
 
 function FilesTab({ projectPath }: { projectPath: string | null }) {
+  const { t } = useTranslation();
   const insertComposerText = useAppStore((s) => s.insertComposerText);
+  const selectedFile = useAppStore((s) => s.workPanelSelectedFile);
+  const setSelectedFile = useAppStore((s) => s.setWorkPanelSelectedFile);
+  const revealProjectInFolder = useAppStore((s) => s.revealProjectInFolder);
+
   const [tree, setTree] = useState<FileTreeNode[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
   const [fileContent, setFileContent] = useState<string>("");
   const [readError, setReadError] = useState<string | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
 
-  useEffect(() => {
+  const loadTree = useCallback(() => {
     if (!projectPath) {
       setTree([]);
       return;
     }
     void window.agyDesktop.files
-      .listTree(projectPath, undefined, 3)
+      .listTree(projectPath, undefined, 4)
       .then(setTree)
       .catch(() => setTree([]));
   }, [projectPath]);
 
-  const openFile = async (relPath: string) => {
-    if (!projectPath) return;
-    setSelectedFile(relPath);
-    setReadError(null);
-    try {
-      const res = await window.agyDesktop.files.readText(projectPath, relPath);
-      setFileContent(res.content + (res.truncated ? "\n\n... [truncated]" : ""));
-    } catch (err) {
-      setReadError(err instanceof Error ? err.message : String(err));
+  useEffect(() => {
+    loadTree();
+  }, [loadTree]);
+
+  useEffect(() => {
+    if (!projectPath || !selectedFile) {
       setFileContent("");
+      setReadError(null);
+      return;
     }
-  };
+    let active = true;
+    setReadError(null);
+    void window.agyDesktop.files
+      .readText(projectPath, selectedFile)
+      .then((res) => {
+        if (!active) return;
+        setFileContent(res.content + (res.truncated ? "\n\n... [truncated]" : ""));
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setReadError(err instanceof Error ? err.message : String(err));
+        setFileContent("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [projectPath, selectedFile]);
+
+  const visibleTree = useMemo(() => filterTreeNodes(tree, searchQuery), [tree, searchQuery]);
 
   if (!projectPath) {
-    return (
-      <div className="p-4 text-xs text-[var(--text-secondary)]">
-        Temporary session has no project folder attached.
-      </div>
-    );
+    return <div className="p-4 text-xs text-[var(--text-secondary)]">{t("noWorkspaceTemp")}</div>;
   }
+
+  const isFiltering = searchQuery.trim().length > 0;
 
   const renderNodes = (nodes: FileTreeNode[], depth = 0) =>
     nodes.map((node) => {
-      const isOpen = Boolean(expanded[node.relPath]);
+      const isOpen = isFiltering || Boolean(expanded[node.relPath]);
       return (
         <div key={node.relPath}>
           <button
@@ -357,7 +619,7 @@ function FilesTab({ projectPath }: { projectPath: string | null }) {
               if (node.isDir) {
                 setExpanded((e) => ({ ...e, [node.relPath]: !e[node.relPath] }));
               } else {
-                void openFile(node.relPath);
+                setSelectedFile(node.relPath);
               }
             }}
             className={`flex w-full items-center gap-1.5 rounded py-1 pr-2 text-left text-xs ${
@@ -390,65 +652,146 @@ function FilesTab({ projectPath }: { projectPath: string | null }) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="max-h-60 shrink-0 overflow-y-auto border-b border-[var(--border-subtle)] p-1.5">
-        {renderNodes(tree)}
+      {/* Search + Refresh + Reveal toolbar */}
+      <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2">
+        <div className="flex flex-1 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-1">
+          <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t("searchFilesPlaceholder")}
+            className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={loadTree}
+          title={t("refresh")}
+          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => void revealProjectInFolder(projectPath)}
+          title={t("openInExplorer")}
+          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <FolderOpen className="h-3.5 w-3.5" />
+        </button>
       </div>
+
+      <div className="max-h-56 shrink-0 overflow-y-auto border-b border-[var(--border-subtle)] p-1.5">
+        {visibleTree.length === 0 ? (
+          <div className="p-3 text-center text-xs text-[var(--text-muted)]">{t("noResults")}</div>
+        ) : (
+          renderNodes(visibleTree)
+        )}
+      </div>
+
       <div className="flex min-h-0 flex-1 flex-col bg-[var(--bg-sidebar)]">
         {selectedFile ? (
           <>
-            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-1.5 text-[11px]">
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[11px]">
               <span className="truncate font-mono text-[var(--text-primary)]">{selectedFile}</span>
-              <button
-                type="button"
-                onClick={() => insertComposerText(`@${selectedFile}`)}
-                className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                Insert @path
-              </button>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(selectedFile);
+                    setCopiedPath(true);
+                    window.setTimeout(() => setCopiedPath(false), 1500);
+                  }}
+                  title={t("copyPath")}
+                  className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  {copiedPath ? (
+                    <Check className="h-3 w-3 text-[var(--status-success)]" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>{copiedPath ? t("copied") : t("copyPath")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => insertComposerText(`@${selectedFile}`)}
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  {t("insertAtPath")}
+                </button>
+              </div>
             </div>
             {readError ? (
               <div className="p-3 text-xs text-[var(--status-error)]">{readError}</div>
             ) : (
-              <pre className="selectable-content m-0 flex-1 overflow-auto p-3 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)]">
-                {fileContent}
-              </pre>
+              <ShikiCodeView
+                code={fileContent}
+                language={inferLanguageFromPath(selectedFile)}
+                showLineNumbers
+              />
             )}
           </>
         ) : (
-          <div className="p-4 text-xs text-[var(--text-muted)]">Select a file to inspect.</div>
+          <div className="p-4 text-xs text-[var(--text-muted)]">{t("selectFileHint")}</div>
         )}
       </div>
     </div>
   );
 }
 
-function PreviewTab({ suspended }: { suspended: boolean }) {
+function PreviewTab({ sessionId, suspended }: { sessionId: string | null; suspended: boolean }) {
+  const { t } = useTranslation();
+  const previewUrl = useAppStore((s) => s.workPanelPreviewUrl);
+  const setPreviewUrl = useAppStore((s) => s.setWorkPanelPreviewUrl);
+
   const containerRef = useRef<HTMLDivElement>(null);
-  const [urlInput, setUrlInput] = useState("http://localhost:5173");
+  const mountedSessionRef = useRef<string | null>(null);
+  const [urlInput, setUrlInput] = useState(previewUrl || "http://localhost:5173");
   const [state, setState] = useState<PreviewState>({
-    url: "about:blank",
+    url: previewUrl || "about:blank",
     title: "Preview",
     canGoBack: false,
     canGoForward: false,
     isLoading: false,
   });
 
+  const hasActiveUrl = previewUrl.trim().length > 0;
+
+  useEffect(() => {
+    setUrlInput(previewUrl || "http://localhost:5173");
+  }, [previewUrl]);
+
   useEffect(() => {
     return window.agyDesktop.preview.onStateChange((next) => {
+      // Only accept navigation state updates when this session owns the mounted WebContentsView
+      if (mountedSessionRef.current !== sessionId) return;
       setState(next);
       if (next.url && next.url !== "about:blank") {
         setUrlInput(next.url);
+        setPreviewUrl(next.url);
       }
     });
-  }, []);
+  }, [sessionId, setPreviewUrl]);
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || suspended) {
+    if (!el || suspended || !hasActiveUrl) {
+      mountedSessionRef.current = null;
       void window.agyDesktop.preview.unmount();
       return;
     }
 
+    let cancelled = false;
     const syncBounds = (initialMount = false) => {
       const rect = el.getBoundingClientRect();
       const bounds = {
@@ -458,25 +801,41 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
         height: Math.round(rect.height),
       };
       if (initialMount) {
-        void window.agyDesktop.preview.mount(bounds);
+        void window.agyDesktop.preview.mount(bounds, previewUrl).then((mountedState) => {
+          if (cancelled) return;
+          mountedSessionRef.current = sessionId;
+          setState(mountedState);
+        });
       } else {
         void window.agyDesktop.preview.setBounds(bounds);
       }
     };
 
+    const onWindowResize = () => syncBounds(false);
+
     syncBounds(true);
-    const observer = new ResizeObserver(() => syncBounds(false));
+    const observer = new ResizeObserver(onWindowResize);
     observer.observe(el);
-    window.addEventListener("resize", () => syncBounds(false));
+    window.addEventListener("resize", onWindowResize);
 
     return () => {
+      cancelled = true;
+      mountedSessionRef.current = null;
       observer.disconnect();
+      window.removeEventListener("resize", onWindowResize);
       void window.agyDesktop.preview.unmount();
     };
-  }, [suspended]);
+  }, [suspended, hasActiveUrl, previewUrl, sessionId]);
 
   const navigate = async () => {
-    const next = await window.agyDesktop.preview.navigate(urlInput);
+    const target = urlInput.trim();
+    if (!target) return;
+    if (target !== previewUrl) {
+      setPreviewUrl(target);
+      return;
+    }
+    const next = await window.agyDesktop.preview.navigate(target);
+    mountedSessionRef.current = sessionId;
     setState(next);
   };
 
@@ -511,6 +870,7 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter") void navigate();
           }}
           placeholder="http://localhost:5173"
@@ -519,7 +879,7 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
         <button
           type="button"
           onClick={() => void window.agyDesktop.preview.openExternal(urlInput)}
-          title="Open in external browser"
+          title={t("openExternal")}
           className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
         >
           <ExternalLink className="h-3.5 w-3.5" />
@@ -530,11 +890,11 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
         className="flex flex-1 items-center justify-center bg-[var(--bg-sidebar)] text-xs text-[var(--text-muted)]"
       >
         {suspended ? (
-          <span>Preview paused while overlay is open</span>
-        ) : state.url === "about:blank" ? (
-          <div className="flex flex-col items-center gap-2">
+          <span>{t("previewPaused")}</span>
+        ) : !hasActiveUrl || state.url === "about:blank" ? (
+          <div className="flex flex-col items-center gap-2 px-4 text-center">
             <Globe className="h-6 w-6 opacity-40" />
-            <span>Enter a local dev server URL and press Enter</span>
+            <span>{t("previewEmptyHint")}</span>
           </div>
         ) : null}
       </div>
@@ -547,26 +907,33 @@ export function WorkPanel() {
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
   const workPanelTab = useAppStore((s) => s.workPanelTab);
   const workPanelWidth = useAppStore((s) => s.workPanelWidth);
+  const workPanelMaximized = useAppStore((s) => s.workPanelMaximized);
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
-  const destination = useAppStore((s) => s.destination);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const sessions = useAppStore((s) => s.sessions);
-  const projects = useAppStore((s) => s.projects);
+  const allProjects = useAppStore((s) => s.allProjects);
+  const reviewStatus = useAppStore((s) => s.reviewStatus);
 
   const setWorkPanelTab = useAppStore((s) => s.setWorkPanelTab);
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen);
   const setWorkPanelWidth = useAppStore((s) => s.setWorkPanelWidth);
+  const resetWorkPanelWidth = useAppStore((s) => s.resetWorkPanelWidth);
+  const setWorkPanelMaximized = useAppStore((s) => s.setWorkPanelMaximized);
 
   const dragging = useRef(false);
 
-  if (!workPanelOpen || destination !== "chat") return null;
+  if (!workPanelOpen) return null;
 
   const activeSession = sessions.find((s) => s.id === activeSessionId);
   const projectPath = activeSession?.projectId
-    ? (projects.find((p) => p.id === activeSession.projectId)?.rootPath ?? null)
+    ? (allProjects.find((p) => p.id === activeSession.projectId)?.rootPath ?? null)
     : null;
 
+  const anyModalOverlayOpen = commandPaletteOpen || settingsOpen;
+
   const onMouseDownResize = () => {
+    if (workPanelMaximized) return;
     dragging.current = true;
     const onMove = (ev: MouseEvent) => {
       if (!dragging.current) return;
@@ -583,15 +950,20 @@ export function WorkPanel() {
 
   return (
     <aside
-      style={{ width: workPanelWidth }}
-      className="relative flex shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+      style={workPanelMaximized ? undefined : { width: workPanelWidth }}
+      className={`relative flex flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] ${
+        workPanelMaximized ? "min-w-0 flex-1" : "shrink-0"
+      }`}
     >
-      {/* Resize handle */}
-      <hr
-        aria-orientation="vertical"
-        onMouseDown={onMouseDownResize}
-        className="absolute top-0 left-0 z-10 m-0 h-full w-1 cursor-col-resize border-0 bg-transparent hover:bg-[var(--border-strong)]"
-      />
+      {/* Resize handle (double-click resets to 360px) */}
+      {!workPanelMaximized && (
+        <hr
+          aria-orientation="vertical"
+          onMouseDown={onMouseDownResize}
+          onDoubleClick={resetWorkPanelWidth}
+          className="absolute top-0 left-0 z-10 m-0 h-full w-1 cursor-col-resize border-0 bg-transparent hover:bg-[var(--border-strong)]"
+        />
+      )}
 
       {/* Tab Bar */}
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-2">
@@ -601,23 +973,43 @@ export function WorkPanel() {
               key={tab}
               type="button"
               onClick={() => setWorkPanelTab(tab)}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                 workPanelTab === tab
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
-              {t(tab)}
+              <span>{t(tab)}</span>
+              {tab === "review" && reviewStatus && reviewStatus.dirtyCount > 0 && (
+                <span className="rounded-full bg-[var(--status-running)]/15 px-1.5 text-[10px] text-[var(--status-running)]">
+                  {reviewStatus.dirtyCount}
+                </span>
+              )}
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          onClick={() => setWorkPanelOpen(false)}
-          className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => setWorkPanelMaximized(!workPanelMaximized)}
+            title={workPanelMaximized ? t("restorePanel") : t("maximizePanel")}
+            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            {workPanelMaximized ? (
+              <Minimize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkPanelOpen(false)}
+            title={t("close")}
+            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Tab Body */}
@@ -626,7 +1018,13 @@ export function WorkPanel() {
           <ReviewTab sessionId={activeSessionId} projectPath={projectPath} />
         )}
         {workPanelTab === "files" && <FilesTab projectPath={projectPath} />}
-        {workPanelTab === "preview" && <PreviewTab suspended={commandPaletteOpen} />}
+        {workPanelTab === "preview" && (
+          <PreviewTab
+            key={activeSessionId ?? "none"}
+            sessionId={activeSessionId}
+            suspended={anyModalOverlayOpen}
+          />
+        )}
       </div>
     </aside>
   );

@@ -1,21 +1,20 @@
 import { useEffect } from "react";
 import { ChatPane } from "./features/chat/ChatPane.tsx";
 import { CommandPalette } from "./features/command-palette/CommandPalette.tsx";
-import { SettingsPage } from "./features/settings/SettingsPage.tsx";
+import { SettingsDialog } from "./features/settings/SettingsDialog.tsx";
 import { Sidebar } from "./features/sidebar/Sidebar.tsx";
 import { Titlebar } from "./features/titlebar/Titlebar.tsx";
+import { ToastHost } from "./features/toast/ToastHost.tsx";
 import { WorkPanel } from "./features/work-panel/WorkPanel.tsx";
+import { i18n } from "./lib/i18n.ts";
 import { useAppStore } from "./stores/appStore.ts";
 
 export function App() {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const handleAgentEvent = useAppStore((s) => s.handleAgentEvent);
-  const destination = useAppStore((s) => s.destination);
-  const toastMessage = useAppStore((s) => s.toastMessage);
-  const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen);
-  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
-  const navigateBack = useAppStore((s) => s.navigateBack);
-  const navigateForward = useAppStore((s) => s.navigateForward);
+  const syncSystemTheme = useAppStore((s) => s.syncSystemTheme);
+  const workPanelOpen = useAppStore((s) => s.workPanelOpen);
+  const workPanelMaximized = useAppStore((s) => s.workPanelMaximized);
 
   useEffect(() => {
     void bootstrap();
@@ -25,55 +24,130 @@ export function App() {
     };
   }, [bootstrap, handleAgentEvent]);
 
-  // Global keyboard shortcuts (PI-Desktop parity)
+  // Listen to OS prefers-color-scheme changes when theme === "system"
+  useEffect(() => {
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return;
+    const onChange = () => syncSystemTheme();
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, [syncSystemTheme]);
+
+  // Global keyboard shortcuts (PI-Desktop parity, IME guarded)
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.defaultPrevented) return;
+
+      const state = useAppStore.getState();
+
+      if (ev.key === "Escape") {
+        if (state.commandPaletteOpen) {
+          ev.preventDefault();
+          state.setCommandPaletteOpen(false);
+          return;
+        }
+        if (state.settingsOpen) {
+          ev.preventDefault();
+          state.closeSettings();
+          return;
+        }
+        return;
+      }
+
       const mod = ev.metaKey || ev.ctrlKey;
       if (!mod) return;
-      if (ev.key.toLowerCase() === "k") {
+
+      const lower = ev.key.toLowerCase();
+
+      // Prevent accidental reload with unmodified Ctrl/Cmd+R
+      if (lower === "r" && !ev.shiftKey && !ev.altKey) {
         ev.preventDefault();
-        setCommandPaletteOpen(!useAppStore.getState().commandPaletteOpen);
-      } else if (ev.key.toLowerCase() === "j") {
+        return;
+      }
+
+      if (lower === "k" || (ev.shiftKey && lower === "p")) {
         ev.preventDefault();
-        setWorkPanelOpen(!useAppStore.getState().workPanelOpen);
-      } else if (ev.key === "[") {
+        state.setCommandPaletteOpen(!state.commandPaletteOpen);
+        return;
+      }
+
+      if (lower === "b" && !ev.shiftKey && !ev.altKey) {
         ev.preventDefault();
-        navigateBack();
-      } else if (ev.key === "]") {
+        state.toggleSidebarCollapsed();
+        return;
+      }
+
+      if (lower === "n" && !ev.shiftKey && !ev.altKey) {
         ev.preventDefault();
-        navigateForward();
+        void state.createSession(null, { reuseEmpty: true });
+        return;
+      }
+
+      if (lower === "o" && !ev.shiftKey && !ev.altKey) {
+        ev.preventDefault();
+        void state.openProjectDialog();
+        return;
+      }
+
+      if (ev.key === "," && !ev.shiftKey && !ev.altKey) {
+        ev.preventDefault();
+        if (state.settingsOpen) {
+          state.closeSettings();
+        } else {
+          state.openSettings();
+        }
+        return;
+      }
+
+      if (ev.key === "." && !ev.shiftKey && !ev.altKey) {
+        const sid = state.activeSessionId;
+        if (sid && state.runningSessions[sid]) {
+          ev.preventDefault();
+          void window.agyDesktop.agent.cancelTurn(sid);
+          state.showToast(i18n.t("cancellationRequested"), "info");
+        }
+        return;
+      }
+
+      if (lower === "j" && !ev.shiftKey && !ev.altKey) {
+        ev.preventDefault();
+        state.setWorkPanelOpen(!state.workPanelOpen);
+        return;
+      }
+
+      if (ev.key === "[" && !ev.shiftKey && !ev.altKey) {
+        ev.preventDefault();
+        if (!ev.repeat) state.navigateBack();
+        return;
+      }
+
+      if (ev.key === "]" && !ev.shiftKey && !ev.altKey) {
+        ev.preventDefault();
+        if (!ev.repeat) state.navigateForward();
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setCommandPaletteOpen, setWorkPanelOpen, navigateBack, navigateForward]);
+  }, []);
+
+  const hideChatForMaximizedPanel = workPanelOpen && workPanelMaximized;
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Titlebar />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
-        <main className="flex min-w-0 flex-1 overflow-hidden">
-          {destination === "settings" ? <SettingsPage /> : <ChatPane />}
+        <main className="relative flex min-w-0 flex-1 overflow-hidden">
+          <ToastHost />
+          {!hideChatForMaximizedPanel && <ChatPane />}
+          <WorkPanel />
         </main>
-        <WorkPanel />
       </div>
 
       <CommandPalette />
-
-      {toastMessage && (
-        <div
-          className={`selectable-content fixed right-5 bottom-5 z-50 max-w-sm rounded-xl border px-4 py-2.5 text-xs shadow-lg ${
-            toastMessage.kind === "error"
-              ? "border-[var(--status-error)]/40 bg-[var(--bg-surface)] text-[var(--status-error)]"
-              : toastMessage.kind === "success"
-                ? "border-[var(--status-success)]/40 bg-[var(--bg-surface)] text-[var(--status-success)]"
-                : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
-          }`}
-        >
-          {toastMessage.text}
-        </div>
-      )}
+      <SettingsDialog />
     </div>
   );
 }

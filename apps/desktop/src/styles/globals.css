@@ -1,7 +1,11 @@
 @import "tailwindcss";
 @import "katex/dist/katex.min.css";
 
-:root {
+:root,
+[data-theme="light"] {
+  --font-scale: 1;
+
+  /* PI-Desktop Semantic Surfaces (Light) */
   --bg-canvas: #ffffff;
   --bg-sidebar: #f7f7f8;
   --bg-surface: #ffffff;
@@ -15,19 +19,36 @@
   --text-muted: #8a8a8a;
   --accent-neutral: #171717;
   --accent-contrast: #ffffff;
-  --status-success: #22c55e;
-  --status-warning: #f59e0b;
-  --status-error: #ef4444;
   --selection-bg: rgba(0, 0, 0, 0.14);
+
+  /* PI-Desktop Tokens */
+  --ds-bg-canvas: #ffffff;
+  --ds-bg-sidebar: #f7f7f8;
+  --ds-bg-surface: #ffffff;
+  --ds-bg-popover: rgba(255, 255, 255, 0.97);
+  --ds-bg-composer: #ffffff;
+  --ds-shadow-composer: 0 4px 20px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05);
+  --ds-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
+  --ds-tile: #f4f4f5;
+  --ds-tile-hover: #eaecef;
+  --ds-tile-deep: #e4e5e9;
+
+  /* Status Semantics (PI-Desktop aligned) */
+  --status-running: #e25507;
+  --status-approval: #7c3aed;
+  --status-success: #00a240;
+  --status-warning: #d97706;
+  --status-error: #e02e2a;
 }
 
-.dark {
+.dark,
+[data-theme="dark"] {
   --bg-canvas: #181818;
   --bg-sidebar: #141414;
   --bg-surface: #212121;
   --bg-elevated: #282828;
-  --bg-hover: rgba(255, 255, 255, 0.05);
-  --bg-active: rgba(255, 255, 255, 0.09);
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(255, 255, 255, 0.1);
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
   --text-primary: #ececec;
@@ -35,10 +56,30 @@
   --text-muted: #707070;
   --accent-neutral: #ececec;
   --accent-contrast: #141414;
-  --status-success: #22c55e;
-  --status-warning: #f59e0b;
-  --status-error: #ef4444;
   --selection-bg: rgba(255, 255, 255, 0.18);
+
+  /* PI-Desktop Tokens (Dark) */
+  --ds-bg-canvas: #181818;
+  --ds-bg-sidebar: #141414;
+  --ds-bg-surface: #212121;
+  --ds-bg-popover: #212121f5;
+  --ds-bg-composer: #212121;
+  --ds-shadow-composer: 0 6px 24px rgba(0, 0, 0, 0.36), 0 1px 4px rgba(0, 0, 0, 0.24);
+  --ds-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+  --ds-tile: #242424;
+  --ds-tile-hover: #2d2d2d;
+  --ds-tile-deep: #1a1a1a;
+
+  /* Status Semantics (PI-Desktop Dark) */
+  --status-running: #ff8549;
+  --status-approval: #c27aff;
+  --status-success: #40c977;
+  --status-warning: #f59e0b;
+  --status-error: #ff6764;
+}
+
+html {
+  font-size: calc(16px * var(--font-scale, 1));
 }
 
 html,
@@ -94,7 +135,7 @@ code {
 
 /* Markdown prose inside chat transcript */
 .agy-prose {
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale, 1));
   line-height: 1.65;
   color: var(--text-primary);
   word-break: break-word;
@@ -127,16 +168,16 @@ code {
   line-height: 1.35;
 }
 .agy-prose h1 {
-  font-size: 1.25rem;
+  font-size: 1.25em;
 }
 .agy-prose h2 {
-  font-size: 1.1rem;
+  font-size: 1.1em;
 }
 .agy-prose h3 {
-  font-size: 0.98rem;
+  font-size: 0.98em;
 }
 .agy-prose code:not(pre code) {
-  background: var(--bg-elevated);
+  background: var(--ds-tile);
   border: 1px solid var(--border-subtle);
   border-radius: 4px;
   padding: 0.1em 0.35em;
@@ -153,7 +194,7 @@ code {
   border-collapse: collapse;
   width: 100%;
   margin: 0.75em 0;
-  font-size: 13px;
+  font-size: 0.92em;
 }
 .agy-prose th,
 .agy-prose td {
@@ -162,6 +203,17 @@ code {
   text-align: left;
 }
 .agy-prose th {
-  background: var(--bg-elevated);
+  background: var(--ds-tile);
   font-weight: 500;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+    scroll-behavior: auto;
+  }
 }

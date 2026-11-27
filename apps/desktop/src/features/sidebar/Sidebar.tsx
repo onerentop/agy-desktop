@@ -1,28 +1,75 @@
+import type { Project, Session } from "@agy-desktop/shared";
 import {
+  Archive,
+  ArchiveRestore,
+  ArrowUpDown,
   ChevronDown,
   ChevronRight,
   FolderGit2,
+  FolderOpen,
   FolderPlus,
+  GitFork,
   MessageSquare,
+  MoreHorizontal,
+  PanelLeftClose,
+  Pencil,
   Pin,
+  PinOff,
   Plus,
   Search,
   Settings,
+  Star,
   Trash2,
 } from "lucide-react";
-import { useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useAppStore } from "../../stores/appStore.ts";
+import { type SessionSortMode, useAppStore } from "../../stores/appStore.ts";
+
+const PAGE_LIMIT = 10;
+
+function formatRelativeTime(ts: number, t: (k: string, opts?: Record<string, unknown>) => string) {
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return t("justNow");
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return t("minutesAgo", { count: diffMin });
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return t("hoursAgo", { count: diffHr });
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return t("daysAgo", { count: diffDay });
+  const date = new Date(ts);
+  return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
+function sortSessions(list: Session[], sortMode: SessionSortMode): Session[] {
+  const copy = [...list];
+  copy.sort((a, b) => {
+    switch (sortMode) {
+      case "created":
+        return b.createdAt - a.createdAt;
+      case "oldest":
+        return a.createdAt - b.createdAt;
+      case "name":
+        return a.title.localeCompare(b.title);
+      default:
+        return b.updatedAt - a.updatedAt;
+    }
+  });
+  return copy;
+}
 
 export function Sidebar() {
   const { t } = useTranslation();
   const sidebarWidth = useAppStore((s) => s.sidebarWidth);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  const config = useAppStore((s) => s.config);
   const projects = useAppStore((s) => s.projects);
+  const allProjects = useAppStore((s) => s.allProjects);
   const sessions = useAppStore((s) => s.sessions);
   const collapsedProjects = useAppStore((s) => s.collapsedProjects);
+  const sessionSort = useAppStore((s) => s.sessionSort);
+  const showArchivedSessions = useAppStore((s) => s.showArchivedSessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
-  const destination = useAppStore((s) => s.destination);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
   const authStatus = useAppStore((s) => s.authStatus);
   const runningSessions = useAppStore((s) => s.runningSessions);
   const pendingPermissionsBySession = useAppStore((s) => s.pendingPermissionsBySession);
@@ -31,14 +78,85 @@ export function Sidebar() {
   const selectSession = useAppStore((s) => s.selectSession);
   const createSession = useAppStore((s) => s.createSession);
   const deleteSession = useAppStore((s) => s.deleteSession);
+  const forkSession = useAppStore((s) => s.forkSession);
   const updateSession = useAppStore((s) => s.updateSession);
   const openProjectDialog = useAppStore((s) => s.openProjectDialog);
+  const updateProject = useAppStore((s) => s.updateProject);
+  const revealProjectInFolder = useAppStore((s) => s.revealProjectInFolder);
   const toggleProjectCollapsed = useAppStore((s) => s.toggleProjectCollapsed);
-  const setDestination = useAppStore((s) => s.setDestination);
+  const setSessionSort = useAppStore((s) => s.setSessionSort);
+  const setShowArchivedSessions = useAppStore((s) => s.setShowArchivedSessions);
+  const openSettings = useAppStore((s) => s.openSettings);
   const setSidebarWidth = useAppStore((s) => s.setSidebarWidth);
+  const resetSidebarWidth = useAppStore((s) => s.resetSidebarWidth);
+  const toggleSidebarCollapsed = useAppStore((s) => s.toggleSidebarCollapsed);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
+  const showToast = useAppStore((s) => s.showToast);
 
   const dragging = useRef(false);
+
+  // Menus & inline rename states
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [openSessionMenuId, setOpenSessionMenuId] = useState<string | null>(null);
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [sessionNameDraft, setSessionNameDraft] = useState("");
+
+  const [openProjectMenuId, setOpenProjectMenuId] = useState<string | null>(null);
+  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
+  const [projectNameDraft, setProjectNameDraft] = useState("");
+  const sessionRenameInputRef = useRef<HTMLInputElement>(null);
+  const projectRenameInputRef = useRef<HTMLInputElement>(null);
+
+  const [expandedLimits, setExpandedLimits] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (renamingSessionId) {
+      sessionRenameInputRef.current?.focus();
+      sessionRenameInputRef.current?.select();
+    }
+  }, [renamingSessionId]);
+
+  useEffect(() => {
+    if (renamingProjectId) {
+      projectRenameInputRef.current?.focus();
+      projectRenameInputRef.current?.select();
+    }
+  }, [renamingProjectId]);
+
+  // Close menus on outside click or Escape
+  useEffect(() => {
+    if (!sortMenuOpen && !openSessionMenuId && !openProjectMenuId) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest("[data-sidebar-menu]")) return;
+      setSortMenuOpen(false);
+      setOpenSessionMenuId(null);
+      setOpenProjectMenuId(null);
+      setConfirmDeleteSessionId(null);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setSortMenuOpen(false);
+        setOpenSessionMenuId(null);
+        setOpenProjectMenuId(null);
+        setConfirmDeleteSessionId(null);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [sortMenuOpen, openSessionMenuId, openProjectMenuId]);
+
+  const projectById = useMemo(() => {
+    const map = new Map<string, Project>();
+    for (const p of allProjects) map.set(p.id, p);
+    return map;
+  }, [allProjects]);
 
   const onMouseDownResize = () => {
     dragging.current = true;
@@ -57,11 +175,11 @@ export function Sidebar() {
 
   if (sidebarCollapsed) {
     return (
-      <aside className="flex w-[52px] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] py-3">
+      <aside className="flex w-[48px] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] py-3">
         <div className="flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={() => void createSession(projects[0]?.id ?? null)}
+            onClick={() => void createSession(null, { reuseEmpty: true })}
             title={t("newSession")}
             className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
@@ -86,10 +204,10 @@ export function Sidebar() {
         </div>
         <button
           type="button"
-          onClick={() => setDestination("settings")}
+          onClick={() => openSettings()}
           title={t("settings")}
           className={`flex h-8 w-8 items-center justify-center rounded-lg ${
-            destination === "settings"
+            settingsOpen
               ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
           }`}
@@ -100,70 +218,240 @@ export function Sidebar() {
     );
   }
 
-  const tempSessions = sessions.filter((s) => s.projectId === null);
+  const pinnedSessions = sortSessions(
+    sessions.filter((s) => s.pinned && !s.archived),
+    sessionSort,
+  );
+  const tempSessions = sortSessions(
+    sessions.filter((s) => s.projectId === null && (!s.pinned || s.archived)),
+    sessionSort,
+  );
 
-  const renderSessionRow = (sess: (typeof sessions)[number]) => {
-    const isActive = destination === "chat" && activeSessionId === sess.id;
+  const commitSessionRename = async (sess: Session) => {
+    const trimmed = sessionNameDraft.trim().slice(0, 80);
+    setRenamingSessionId(null);
+    if (!trimmed || trimmed === sess.title) return;
+    await updateSession({ id: sess.id, title: trimmed });
+    showToast(t("sessionRenamed"), "success");
+  };
+
+  const commitProjectRename = async (proj: Project) => {
+    const trimmed = projectNameDraft.trim().slice(0, 80);
+    setRenamingProjectId(null);
+    if (!trimmed || trimmed === proj.name) return;
+    await updateProject({ id: proj.id, name: trimmed });
+    showToast(t("projectRenamed"), "success");
+  };
+
+  const renderSessionRow = (
+    sess: Session,
+    opts?: { showProjectSub?: boolean; keyPrefix?: string },
+  ) => {
+    const isActive = activeSessionId === sess.id;
     const isRunning = runningSessions[sess.id] === true;
     const pendingCount =
       (pendingPermissionsBySession[sess.id]?.length ?? 0) +
       (pendingAsksBySession[sess.id]?.length ?? 0);
+    const menuKey = `${opts?.keyPrefix ?? "main"}:${sess.id}`;
+    const isMenuOpen = openSessionMenuId === menuKey;
+    const isRenaming = renamingSessionId === menuKey;
+    const projName = sess.projectId
+      ? (projectById.get(sess.projectId)?.name ?? t("temporary"))
+      : t("temporary");
 
     return (
       <div
-        key={sess.id}
-        className={`group flex items-center justify-between rounded-lg px-2 py-1 text-[13px] transition-colors ${
+        key={menuKey}
+        className={`group relative flex items-center justify-between rounded-lg px-2 py-1 text-[13px] transition-colors ${
           isActive
             ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
             : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        }`}
+        } ${sess.archived ? "opacity-65" : ""}`}
       >
-        <button
-          type="button"
-          onClick={() => void selectSession(sess.id)}
-          className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-left"
-        >
-          {pendingCount > 0 ? (
-            <span
-              title="Approval waiting"
-              className="h-2 w-2 shrink-0 rounded-full bg-[var(--status-warning)]"
-            />
-          ) : isRunning ? (
-            <span
-              title="Running"
-              className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--status-success)]"
-            />
-          ) : (
-            <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-60" />
-          )}
-          <span className="truncate">{sess.title}</span>
-        </button>
+        {isRenaming ? (
+          <input
+            ref={sessionRenameInputRef}
+            type="text"
+            maxLength={80}
+            value={sessionNameDraft}
+            onChange={(e) => setSessionNameDraft(e.target.value)}
+            onBlur={() => void commitSessionRename(sess)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void commitSessionRename(sess);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setRenamingSessionId(null);
+              }
+            }}
+            className="w-full rounded bg-[var(--ds-tile)] px-1.5 py-0.5 text-[12.5px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
+          />
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => void selectSession(sess.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setOpenProjectMenuId(null);
+                setSortMenuOpen(false);
+                setConfirmDeleteSessionId(null);
+                setOpenSessionMenuId(menuKey);
+              }}
+              className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-left"
+            >
+              {config.sidebarRunningIndicators && pendingCount > 0 ? (
+                <span
+                  title={t("waitingCount", { count: pendingCount })}
+                  className="h-2 w-2 shrink-0 rounded-full bg-[var(--status-approval)]"
+                />
+              ) : config.sidebarRunningIndicators && isRunning ? (
+                <span
+                  title={t("runningCount", { count: 1 })}
+                  className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--status-running)]"
+                />
+              ) : (
+                <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-55" />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate">{sess.title}</span>
+                  {sess.archived && (
+                    <span className="shrink-0 rounded bg-[var(--ds-tile)] px-1 text-[9.5px] text-[var(--text-muted)]">
+                      {t("archivedTag")}
+                    </span>
+                  )}
+                </div>
+                {opts?.showProjectSub && (
+                  <div className="truncate text-[10.5px] text-[var(--text-muted)]">{projName}</div>
+                )}
+              </div>
+            </button>
 
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-          {pendingCount > 0 && (
-            <span className="mr-1 rounded bg-[var(--status-warning)]/20 px-1 text-[10px] font-medium text-[var(--status-warning)]">
-              {pendingCount}
-            </span>
-          )}
-          <button
-            type="button"
-            title="Pin"
-            onClick={() => void updateSession({ id: sess.id, pinned: !sess.pinned })}
-            className={`rounded p-1 hover:bg-[var(--bg-elevated)] ${
-              sess.pinned ? "text-[var(--text-primary)] opacity-100" : ""
-            }`}
+            <div className="ml-1 flex shrink-0 items-center">
+              {pendingCount > 0 && config.sidebarRunningIndicators && (
+                <span className="mr-1 rounded-full bg-[var(--status-approval)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-approval)]">
+                  {pendingCount}
+                </span>
+              )}
+              <span
+                className={`text-[10.5px] text-[var(--text-muted)] ${
+                  isMenuOpen ? "hidden" : "group-hover:hidden"
+                }`}
+              >
+                {formatRelativeTime(sess.updatedAt, t)}
+              </span>
+              <button
+                type="button"
+                data-sidebar-menu
+                aria-label="Session actions"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenProjectMenuId(null);
+                  setSortMenuOpen(false);
+                  setConfirmDeleteSessionId(null);
+                  setOpenSessionMenuId(isMenuOpen ? null : menuKey);
+                }}
+                className={`rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] ${
+                  isMenuOpen ? "inline-flex" : "hidden group-hover:inline-flex"
+                }`}
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </>
+        )}
+
+        {isMenuOpen && (
+          <div
+            data-sidebar-menu
+            role="menu"
+            className="absolute top-full right-1 z-40 mt-1 w-44 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
           >
-            <Pin className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            title="Delete"
-            onClick={() => void deleteSession(sess.id)}
-            className="rounded p-1 hover:bg-[var(--bg-elevated)] hover:text-[var(--status-error)]"
-          >
-            <Trash2 className="h-3 w-3" />
-          </button>
-        </div>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenSessionMenuId(null);
+                setSessionNameDraft(sess.title);
+                setRenamingSessionId(menuKey);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Pencil className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              <span>{t("rename")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenSessionMenuId(null);
+                void updateSession({ id: sess.id, pinned: !sess.pinned });
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              {sess.pinned ? (
+                <PinOff className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              ) : (
+                <Pin className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              )}
+              <span>{sess.pinned ? t("unpin") : t("pin")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={isRunning}
+              onClick={() => {
+                setOpenSessionMenuId(null);
+                void forkSession(sess.id);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            >
+              <GitFork className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              <span>{t("createBranch")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenSessionMenuId(null);
+                void updateSession({ id: sess.id, archived: !sess.archived });
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              {sess.archived ? (
+                <ArchiveRestore className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              ) : (
+                <Archive className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              )}
+              <span>{sess.archived ? t("restore") : t("archive")}</span>
+            </button>
+            <div className="my-1 h-px bg-[var(--border-subtle)]" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                if (confirmDeleteSessionId === sess.id) {
+                  setOpenSessionMenuId(null);
+                  setConfirmDeleteSessionId(null);
+                  void deleteSession(sess.id);
+                } else {
+                  setConfirmDeleteSessionId(sess.id);
+                }
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                confirmDeleteSessionId === sess.id
+                  ? "bg-[var(--status-error)]/15 font-medium text-[var(--status-error)]"
+                  : "text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+              }`}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{confirmDeleteSessionId === sess.id ? t("confirmDelete") : t("delete")}</span>
+            </button>
+          </div>
+        )}
       </div>
     );
   };
@@ -173,21 +461,113 @@ export function Sidebar() {
       style={{ width: sidebarWidth }}
       className="relative flex shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]"
     >
-      {/* Top Actions */}
-      <div className="flex flex-col gap-1 p-2.5">
+      {/* Top Actions + Sidebar Collapse */}
+      <div className="flex items-center gap-1.5 p-2.5 pb-1.5">
         <button
           type="button"
-          onClick={() => void createSession(projects[0]?.id ?? null)}
-          className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[13px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+          onClick={() => void createSession(null, { reuseEmpty: true })}
+          className="flex flex-1 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[13px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
         >
           <Plus className="h-4 w-4" />
-          <span>{t("newSession")}</span>
+          <span className="truncate">{t("newSession")}</span>
+        </button>
+
+        {/* Sort & Show Archived Menu */}
+        <div className="relative" data-sidebar-menu>
+          <button
+            type="button"
+            title={t("sortRecent")}
+            onClick={() => {
+              setOpenSessionMenuId(null);
+              setOpenProjectMenuId(null);
+              setSortMenuOpen((o) => !o);
+            }}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <ArrowUpDown className="h-3.5 w-3.5" />
+          </button>
+          {sortMenuOpen && (
+            <div
+              role="menu"
+              className="absolute top-full right-0 z-40 mt-1 w-44 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+            >
+              {(
+                [
+                  ["recent", "sortRecent"],
+                  ["created", "sortCreated"],
+                  ["oldest", "sortOldest"],
+                  ["name", "sortName"],
+                ] as const
+              ).map(([val, labelKey]) => (
+                <button
+                  key={val}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setSessionSort(val);
+                    setSortMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] ${
+                    sessionSort === val
+                      ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)]"
+                  }`}
+                >
+                  <span>{t(labelKey)}</span>
+                </button>
+              ))}
+              <div className="my-1 h-px bg-[var(--border-subtle)]" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  void setShowArchivedSessions(!showArchivedSessions);
+                  setSortMenuOpen(false);
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <span>{t("showArchived")}</span>
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    showArchivedSessions
+                      ? "bg-[var(--status-success)]"
+                      : "bg-[var(--border-strong)]"
+                  }`}
+                />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={toggleSidebarCollapsed}
+          title={t("toggleSidebar")}
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <PanelLeftClose className="h-4 w-4" />
         </button>
       </div>
 
-      {/* Scrollable Projects & Temporary Sessions */}
+      {/* Scrollable Pinned, Projects & Temporary Sessions */}
       <div className="flex-1 overflow-y-auto px-2 pb-3">
-        <div className="mt-1 flex items-center justify-between px-2 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+        {/* Global PINNED Section */}
+        {pinnedSessions.length > 0 && (
+          <div className="mb-3">
+            <div className="mt-1 flex items-center justify-between px-2 py-1 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+              <span>{t("pinned")}</span>
+              <span>{pinnedSessions.length}</span>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              {pinnedSessions.map((sess) =>
+                renderSessionRow(sess, { showProjectSub: true, keyPrefix: "pinned" }),
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Projects Section */}
+        <div className="mt-1 flex items-center justify-between px-2 py-1 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
           <span>{t("projects")}</span>
           <button
             type="button"
@@ -212,35 +592,207 @@ export function Sidebar() {
           <div className="flex flex-col gap-1">
             {projects.map((proj) => {
               const isCollapsed = Boolean(collapsedProjects[proj.id]);
-              const projSessions = sessions.filter((s) => s.projectId === proj.id);
+              const allProjSessions = sessions.filter((s) => s.projectId === proj.id);
+              const projSessions = sortSessions(
+                allProjSessions.filter((s) => !s.pinned || s.archived),
+                sessionSort,
+              );
+              const showAll = Boolean(expandedLimits[proj.id]);
+              const visibleSessions = showAll ? projSessions : projSessions.slice(0, PAGE_LIMIT);
+              const hiddenCount = projSessions.length - visibleSessions.length;
+
+              const runningCount = allProjSessions.filter((s) => runningSessions[s.id]).length;
+              const waitingCount = allProjSessions.reduce(
+                (acc, s) =>
+                  acc +
+                  (pendingPermissionsBySession[s.id]?.length ?? 0) +
+                  (pendingAsksBySession[s.id]?.length ?? 0),
+                0,
+              );
+              const isProjMenuOpen = openProjectMenuId === proj.id;
+              const isRenamingProj = renamingProjectId === proj.id;
+
               return (
                 <div key={proj.id} className="mt-0.5">
-                  <div className="group flex items-center justify-between rounded-md px-1.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">
-                    <button
-                      type="button"
-                      onClick={() => toggleProjectCollapsed(proj.id)}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                    >
-                      {isCollapsed ? (
-                        <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                      )}
-                      <FolderGit2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                      <span className="truncate text-[var(--text-primary)]">{proj.name}</span>
-                    </button>
-                    <button
-                      type="button"
-                      title={t("newSession")}
-                      onClick={() => void createSession(proj.id)}
-                      className="rounded p-0.5 opacity-0 hover:bg-[var(--bg-elevated)] group-hover:opacity-100"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
+                  <div className="group relative flex items-center justify-between rounded-md px-1.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">
+                    {isRenamingProj ? (
+                      <input
+                        ref={projectRenameInputRef}
+                        type="text"
+                        maxLength={80}
+                        value={projectNameDraft}
+                        onChange={(e) => setProjectNameDraft(e.target.value)}
+                        onBlur={() => void commitProjectRename(proj)}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void commitProjectRename(proj);
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            setRenamingProjectId(null);
+                          }
+                        }}
+                        className="w-full rounded bg-[var(--ds-tile)] px-1.5 py-0.5 text-xs text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
+                      />
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => toggleProjectCollapsed(proj.id)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setOpenSessionMenuId(null);
+                            setSortMenuOpen(false);
+                            setOpenProjectMenuId(proj.id);
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        >
+                          {isCollapsed ? (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                          )}
+                          {proj.pinned ? (
+                            <Star className="h-3.5 w-3.5 shrink-0 fill-current text-[var(--status-warning)]" />
+                          ) : (
+                            <FolderGit2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                          )}
+                          <span className="truncate text-[var(--text-primary)]">{proj.name}</span>
+                        </button>
+
+                        {/* Project-level Running / Waiting Pills (visible even when collapsed) */}
+                        {config.sidebarRunningIndicators &&
+                          (runningCount > 0 || waitingCount > 0) && (
+                            <div className="mx-1 flex shrink-0 items-center gap-1">
+                              {runningCount > 0 && (
+                                <span
+                                  title={t("runningCount", { count: runningCount })}
+                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-running)]"
+                                >
+                                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--status-running)]" />
+                                  {runningCount}
+                                </span>
+                              )}
+                              {waitingCount > 0 && (
+                                <span
+                                  title={t("waitingCount", { count: waitingCount })}
+                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--status-approval)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-approval)]"
+                                >
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-approval)]" />
+                                  {waitingCount}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            title={t("newSession")}
+                            onClick={() => void createSession(proj.id, { reuseEmpty: true })}
+                            className="rounded p-0.5 opacity-0 hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] group-hover:opacity-100"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            data-sidebar-menu
+                            aria-label="Project actions"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenSessionMenuId(null);
+                              setSortMenuOpen(false);
+                              setOpenProjectMenuId(isProjMenuOpen ? null : proj.id);
+                            }}
+                            className={`rounded p-0.5 hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] ${
+                              isProjMenuOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                            }`}
+                          >
+                            <MoreHorizontal className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+
+                    {isProjMenuOpen && (
+                      <div
+                        data-sidebar-menu
+                        role="menu"
+                        className="absolute top-full right-1 z-40 mt-1 w-48 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenProjectMenuId(null);
+                            void revealProjectInFolder(proj.rootPath);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                          <span>{t("openInExplorer")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenProjectMenuId(null);
+                            setProjectNameDraft(proj.name);
+                            setRenamingProjectId(proj.id);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          <Pencil className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                          <span>{t("rename")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenProjectMenuId(null);
+                            void updateProject({ id: proj.id, pinned: !proj.pinned });
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          {proj.pinned ? (
+                            <PinOff className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                          ) : (
+                            <Pin className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                          )}
+                          <span>{proj.pinned ? t("unpin") : t("pin")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={async () => {
+                            setOpenProjectMenuId(null);
+                            await updateProject({ id: proj.id, archived: true });
+                            showToast(t("projectArchived"), "info");
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          <Archive className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                          <span>{t("archive")}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
+
                   {!isCollapsed && (
                     <div className="ml-2 mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-subtle)] pl-2">
-                      {projSessions.map(renderSessionRow)}
+                      {visibleSessions.map((sess) => renderSessionRow(sess))}
+                      {hiddenCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedLimits((prev) => ({ ...prev, [proj.id]: true }))
+                          }
+                          className="rounded-md px-2 py-1 text-left text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          {t("loadMore", { count: hiddenCount })}
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -250,27 +802,40 @@ export function Sidebar() {
         )}
 
         {/* Temporary Sessions */}
-        <div className="mt-4 flex items-center justify-between px-2 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+        <div className="mt-4 flex items-center justify-between px-2 py-1 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
           <span>{t("temporary")}</span>
           <button
             type="button"
-            onClick={() => void createSession(null)}
-            title={t("newSession")}
+            onClick={() => void createSession(null, { reuseEmpty: true })}
+            title={t("newTemporarySession")}
             className="rounded p-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
         </div>
-        <div className="flex flex-col gap-0.5">{tempSessions.map(renderSessionRow)}</div>
+        <div className="flex flex-col gap-0.5">
+          {(expandedLimits.__temp__ ? tempSessions : tempSessions.slice(0, PAGE_LIMIT)).map(
+            (sess) => renderSessionRow(sess),
+          )}
+          {!expandedLimits.__temp__ && tempSessions.length > PAGE_LIMIT && (
+            <button
+              type="button"
+              onClick={() => setExpandedLimits((prev) => ({ ...prev, __temp__: true }))}
+              className="rounded-md px-2 py-1 text-left text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              {t("loadMore", { count: tempSessions.length - PAGE_LIMIT })}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Footer: Antigravity status + Settings */}
       <div className="border-t border-[var(--border-subtle)] p-2">
         <button
           type="button"
-          onClick={() => setDestination("settings")}
+          onClick={() => openSettings()}
           className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] transition-colors ${
-            destination === "settings"
+            settingsOpen
               ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
@@ -288,16 +853,17 @@ export function Sidebar() {
               }`}
             />
             <span className="text-[var(--text-muted)]">
-              {authStatus?.authenticated ? "AGY" : "Login"}
+              {authStatus?.authenticated ? t("authShortReady") : t("authShortLogin")}
             </span>
           </span>
         </button>
       </div>
 
-      {/* Resize handle */}
+      {/* Resize handle (double-click resets to 275px) */}
       <hr
         aria-orientation="vertical"
         onMouseDown={onMouseDownResize}
+        onDoubleClick={resetSidebarWidth}
         className="absolute top-0 right-0 m-0 h-full w-1 cursor-col-resize border-0 bg-transparent hover:bg-[var(--border-strong)]"
       />
     </aside>

@@ -1,66 +1,203 @@
 import type { AttachmentInput, PermissionMode, Session, SessionMode } from "@agy-desktop/shared";
-import { ArrowUp, Paperclip, Square, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  ArrowUp,
+  ChevronDown,
+  Paperclip,
+  Search,
+  Settings,
+  Shield,
+  Sparkles,
+  Square,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
+
+const BUILTIN_SLASH_COMMANDS: Array<{ name: string; description: string }> = [
+  { name: "new", description: "Start a new session" },
+  { name: "plan", description: "Switch to Plan mode (/plan [prompt])" },
+  { name: "goal", description: "Switch to Goal mode (/goal [prompt])" },
+  { name: "agent", description: "Switch to Agent mode (/agent [prompt])" },
+  { name: "clear", description: "Start a fresh session context" },
+];
+
+type OpenPopover = null | "mode" | "perm" | "model";
 
 export function Composer({
   session,
   projectPath,
+  lockedByPendingPlan = false,
 }: {
   session: Session;
   projectPath: string | null;
+  lockedByPendingPlan?: boolean;
 }) {
   const { t } = useTranslation();
+  const config = useAppStore((s) => s.config);
   const models = useAppStore((s) => s.models);
   const availableCommands = useAppStore((s) => s.availableCommands);
   const runningSessions = useAppStore((s) => s.runningSessions);
+  const queuedPromptsBySession = useAppStore((s) => s.queuedPromptsBySession);
+  const draftsBySession = useAppStore((s) => s.draftsBySession);
+  const inputHistoryBySession = useAppStore((s) => s.inputHistoryBySession);
   const composerInsertText = useAppStore((s) => s.composerInsertText);
+
   const consumeComposerInsertText = useAppStore((s) => s.consumeComposerInsertText);
+  const setSessionDraft = useAppStore((s) => s.setSessionDraft);
+  const clearSessionDraft = useAppStore((s) => s.clearSessionDraft);
+  const pushInputHistory = useAppStore((s) => s.pushInputHistory);
+  const removeQueuedPrompt = useAppStore((s) => s.removeQueuedPrompt);
   const updateSession = useAppStore((s) => s.updateSession);
+  const createSession = useAppStore((s) => s.createSession);
+  const openSettings = useAppStore((s) => s.openSettings);
   const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
   const showToast = useAppStore((s) => s.showToast);
 
-  const [text, setText] = useState("");
-  const [attachments, setAttachments] = useState<AttachmentInput[]>([]);
+  const draft = draftsBySession[session.id] ?? { text: "", attachments: [] };
+  const text = draft.text;
+  const attachments = draft.attachments;
+  const queuedPrompts = queuedPromptsBySession[session.id] ?? [];
+  const inputHistory = inputHistoryBySession[session.id] ?? [];
+
   const [slashMatches, setSlashMatches] = useState<Array<{ name: string; description?: string }>>(
     [],
   );
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+
   const [fileMatches, setFileMatches] = useState<string[]>([]);
+  const [fileIndex, setFileIndex] = useState(0);
+  const [fileDismissed, setFileDismissed] = useState(false);
+
+  const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
+  const [modelSearch, setModelSearch] = useState("");
+  const [historyCursor, setHistoryCursor] = useState<number | null>(null);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const modelSearchInputRef = useRef<HTMLInputElement>(null);
+  const wasEmptyBeforeCompRef = useRef(false);
 
   const isRunning = runningSessions[session.id] === true;
   const activeModel = models.find((m) => m.id === session.modelId) ?? models[0] ?? null;
   const thoughtLevels = activeModel?.thoughtLevels ?? [];
+  const activeThought =
+    thoughtLevels.find((l) => l.value === session.thoughtLevel) ?? thoughtLevels[0] ?? null;
+  const hasContent = text.trim().length > 0 || attachments.length > 0;
 
+  const setText = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      const current = useAppStore.getState().draftsBySession[session.id]?.text ?? "";
+      const resolved = typeof next === "function" ? next(current) : next;
+      setSessionDraft(session.id, { text: resolved });
+    },
+    [session.id, setSessionDraft],
+  );
+
+  const setAttachments = useCallback(
+    (next: AttachmentInput[] | ((prev: AttachmentInput[]) => AttachmentInput[])) => {
+      const current = useAppStore.getState().draftsBySession[session.id]?.attachments ?? [];
+      const resolved = typeof next === "function" ? next(current) : next;
+      setSessionDraft(session.id, { attachments: resolved });
+    },
+    [session.id, setSessionDraft],
+  );
+
+  // Merge builtin commands with ACP discovered commands
+  const mergedCommands = useMemo(() => {
+    const map = new Map<string, { name: string; description?: string }>();
+    for (const c of BUILTIN_SLASH_COMMANDS) map.set(c.name, c);
+    for (const c of availableCommands) map.set(c.name, c);
+    return [...map.values()];
+  }, [availableCommands]);
+
+  // Auto-resize textarea 1-7 lines
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || text.length < 0) return;
+    el.style.height = "auto";
+    const lineHeight = 22 * (config.fontScale || 1);
+    const maxHeight = Math.round(lineHeight * 7 + 8);
+    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
+  }, [text, config.fontScale]);
+
+  // Reset transient states when switching sessions
+  useEffect(() => {
+    if (session.id) {
+      setOpenPopover(null);
+      setHistoryCursor(null);
+      setSlashDismissed(false);
+      setFileDismissed(false);
+    }
+  }, [session.id]);
+
+  useEffect(() => {
+    if (openPopover === "model") {
+      modelSearchInputRef.current?.focus();
+    }
+  }, [openPopover]);
+
+  // Consume external text insertions (e.g., Insert @path from Work Panel)
   useEffect(() => {
     if (composerInsertText) {
       setText((prev) => (prev ? `${prev} ${composerInsertText}` : composerInsertText));
       consumeComposerInsertText();
       textareaRef.current?.focus();
     }
-  }, [composerInsertText, consumeComposerInsertText]);
+  }, [composerInsertText, consumeComposerInsertText, setText]);
+
+  // Close custom popovers on outside click / Escape
+  useEffect(() => {
+    if (!openPopover) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest("[data-composer-popover]")) return;
+      setOpenPopover(null);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setOpenPopover(null);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [openPopover]);
 
   // Detect `/` slash commands or `@` workspace file mentions
   useEffect(() => {
-    if (text.startsWith("/") && !text.includes(" ")) {
+    if (lockedByPendingPlan) {
+      setSlashMatches([]);
+      setFileMatches([]);
+      return;
+    }
+
+    if (text.startsWith("/") && !text.includes(" ") && !slashDismissed) {
       const q = text.slice(1).toLowerCase();
-      setSlashMatches(
-        availableCommands.filter((c) => c.name.toLowerCase().includes(q)).slice(0, 8),
-      );
+      const hits = mergedCommands.filter((c) => c.name.toLowerCase().includes(q)).slice(0, 8);
+      setSlashMatches(hits);
+      setSlashIndex(0);
       setFileMatches([]);
       return;
     }
     setSlashMatches([]);
 
     const atMatch = /@([^\s@]*)$/.exec(text);
-    if (atMatch && projectPath) {
+    if (atMatch && projectPath && !fileDismissed) {
       const query = atMatch[1] ?? "";
       let active = true;
       void window.agyDesktop.files
         .searchNames(projectPath, query, 12)
         .then((hits) => {
-          if (active) setFileMatches(hits);
+          if (active) {
+            setFileMatches(hits);
+            setFileIndex(0);
+          }
         })
         .catch(() => {
           if (active) setFileMatches([]);
@@ -70,29 +207,77 @@ export function Composer({
       };
     }
     setFileMatches([]);
-  }, [text, availableCommands, projectPath]);
+  }, [text, mergedCommands, projectPath, slashDismissed, fileDismissed, lockedByPendingPlan]);
 
-  const handleSend = async () => {
+  const handleSend = async (opts?: { steer?: boolean }) => {
+    if (lockedByPendingPlan) return;
     const trimmed = text.trim();
     if (!trimmed && attachments.length === 0) return;
 
-    if (trimmed === "/plan") {
-      await updateSession({ id: session.id, mode: "plan" });
-      setText("");
-      showToast("Switched session to Plan mode", "info");
-      return;
-    }
-    if (trimmed === "/goal") {
-      await updateSession({ id: session.id, mode: "goal" });
-      setText("");
-      showToast("Switched session to Goal mode", "info");
-      return;
+    // Built-in slash command handling (supporting aliases & inline prompt arguments)
+    if (trimmed.startsWith("/")) {
+      const match = /^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+      if (match) {
+        const cmd = (match[1] ?? "").toLowerCase();
+        const rest = (match[2] ?? "").trim();
+
+        if (cmd === "new" || cmd === "clear") {
+          clearSessionDraft(session.id);
+          await createSession(session.projectId, { reuseEmpty: false });
+          showToast(t("clearedContext"), "info");
+          return;
+        }
+
+        const modeMap: Record<string, SessionMode> = {
+          plan: "plan",
+          "plan-mode": "plan",
+          goal: "goal",
+          "goal-mode": "goal",
+          agent: "agent",
+          "agent-mode": "agent",
+        };
+        const targetMode = modeMap[cmd];
+        if (targetMode) {
+          await updateSession({ id: session.id, mode: targetMode });
+          const modeLabel =
+            targetMode === "plan"
+              ? t("modePlan")
+              : targetMode === "goal"
+                ? t("modeGoal")
+                : t("modeAgent");
+          if (!rest) {
+            clearSessionDraft(session.id);
+            showToast(t("switchedMode", { mode: modeLabel }), "info");
+            return;
+          }
+          // Fall through to send `rest` immediately in the new mode
+          pushInputHistory(session.id, trimmed);
+          const payloadAttachments = [...attachments];
+          clearSessionDraft(session.id);
+          setSlashMatches([]);
+          setFileMatches([]);
+          try {
+            const res = await window.agyDesktop.agent.sendPrompt({
+              sessionId: session.id,
+              text: rest,
+              attachments: payloadAttachments,
+              steer: opts?.steer,
+            });
+            if (res.queued) showToast(t("promptQueued"), "info");
+            await refreshActiveTranscript();
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : String(err), "error");
+          }
+          return;
+        }
+      }
     }
 
     const payloadText = trimmed;
-    const payloadAttachments = attachments;
-    setText("");
-    setAttachments([]);
+    const payloadAttachments = [...attachments];
+    if (payloadText) pushInputHistory(session.id, payloadText);
+    clearSessionDraft(session.id);
+    setHistoryCursor(null);
     setSlashMatches([]);
     setFileMatches([]);
 
@@ -101,9 +286,10 @@ export function Composer({
         sessionId: session.id,
         text: payloadText,
         attachments: payloadAttachments,
+        steer: opts?.steer,
       });
       if (res.queued) {
-        showToast("Prompt queued behind active turn", "info");
+        showToast(t("promptQueued"), "info");
       }
       await refreshActiveTranscript();
     } catch (err) {
@@ -113,31 +299,276 @@ export function Composer({
 
   const handleStop = async () => {
     await window.agyDesktop.agent.cancelTurn(session.id);
-    showToast("Cancellation requested", "info");
+    showToast(t("cancellationRequested"), "info");
   };
 
   const handlePickAttachments = async () => {
+    if (lockedByPendingPlan) return;
     const picked = await window.agyDesktop.agent.pickAttachments();
     if (picked.length > 0) {
-      setAttachments((prev) => [...prev, ...picked]);
+      setAttachments((prev) => {
+        const seen = new Set(prev.map((a) => a.path));
+        return [...prev, ...picked.filter((a) => !seen.has(a.path))];
+      });
     }
   };
 
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (lockedByPendingPlan) return;
+    const items = Array.from(e.clipboardData.items);
+    const imageItems = items.filter((item) => item.type.startsWith("image/"));
+    if (imageItems.length === 0) return;
+
+    e.preventDefault();
+    for (const item of imageItems) {
+      const file = item.getAsFile();
+      if (!file) continue;
+      const base64 = await new Promise<string | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === "string" ? reader.result : "";
+          const idx = result.indexOf(",");
+          resolve(idx >= 0 ? result.slice(idx + 1) : null);
+        };
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(file);
+      });
+      if (!base64) continue;
+      try {
+        const saved = await window.agyDesktop.agent.savePastedImage({
+          dataBase64: base64,
+          mimeType: file.type || "image/png",
+          name: file.name || undefined,
+        });
+        setAttachments((prev) => [...prev, saved]);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingOver(false);
+    if (lockedByPendingPlan) return;
+
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length === 0) return;
+
+    const paths: string[] = [];
+    for (const f of files) {
+      try {
+        const p = window.agyDesktop.files.getPathForFile(f);
+        if (p) paths.push(p);
+      } catch {
+        // ignore
+      }
+    }
+    if (paths.length === 0) return;
+
+    try {
+      const inspected = await window.agyDesktop.agent.inspectDroppedFiles(paths);
+      if (inspected.length > 0) {
+        setAttachments((prev) => {
+          const seen = new Set(prev.map((a) => a.path));
+          return [...prev, ...inspected.filter((a) => !seen.has(a.path))];
+        });
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Critical IME guard: never intercept Enter/Escape/Arrows during CJK composition
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+
+    // 1. Slash command popover keyboard navigation
+    if (slashMatches.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSlashIndex((i) => (i + 1) % slashMatches.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSlashIndex((i) => (i - 1 + slashMatches.length) % slashMatches.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        const picked = slashMatches[slashIndex];
+        if (picked) {
+          setText(`/${picked.name} `);
+          setSlashMatches([]);
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setSlashDismissed(true);
+        setSlashMatches([]);
+        return;
+      }
+    }
+
+    // 2. @ file mention popover keyboard navigation
+    if (fileMatches.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setFileIndex((i) => (i + 1) % fileMatches.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setFileIndex((i) => (i - 1 + fileMatches.length) % fileMatches.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        const picked = fileMatches[fileIndex];
+        if (picked) {
+          setText((prev) => prev.replace(/@([^\s@]*)$/, `@${picked} `));
+          setFileMatches([]);
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setFileDismissed(true);
+        setFileMatches([]);
+        return;
+      }
+    }
+
+    // 3. History recall when draft is empty (or already browsing history)
+    if (inputHistory.length > 0 && (text === "" || historyCursor !== null)) {
+      if (e.key === "ArrowUp" && textareaRef.current?.selectionStart === 0) {
+        e.preventDefault();
+        const nextIdx =
+          historyCursor === null ? inputHistory.length - 1 : Math.max(0, historyCursor - 1);
+        setHistoryCursor(nextIdx);
+        setText(inputHistory[nextIdx] ?? "");
+        return;
+      }
+      if (e.key === "ArrowDown" && historyCursor !== null) {
+        e.preventDefault();
+        if (historyCursor >= inputHistory.length - 1) {
+          setHistoryCursor(null);
+          setText("");
+        } else {
+          const nextIdx = historyCursor + 1;
+          setHistoryCursor(nextIdx);
+          setText(inputHistory[nextIdx] ?? "");
+        }
+        return;
+      }
+    }
+
+    // 4. Alt+Enter (Option+Enter on macOS) steers active turn
+    if (e.key === "Enter" && e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      void handleSend({ steer: true });
+      return;
+    }
+
+    // 5. Enter-to-send preference
+    if (e.key === "Enter") {
+      if (config.enterToSend) {
+        if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          void handleSend();
+        }
+      } else if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        void handleSend();
+      }
+    }
+  };
+
+  const modeLabel =
+    session.mode === "plan"
+      ? t("modePlan")
+      : session.mode === "goal"
+        ? t("modeGoal")
+        : t("modeAgent");
+
+  const permLabel =
+    session.permissionMode === "accept-edits"
+      ? t("permAcceptEdits")
+      : session.permissionMode === "auto"
+        ? t("permAuto")
+        : session.permissionMode === "full-access"
+          ? t("permFullAccess")
+          : t("permAsk");
+
+  const filteredModels = models.filter((m) => {
+    const q = modelSearch.trim().toLowerCase();
+    if (!q) return true;
+    return m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q);
+  });
+
   return (
-    <div className="relative mx-auto w-full max-w-[760px]">
+    // biome-ignore lint/a11y/noStaticElementInteractions: Drag-and-drop file zone wrapping composer
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!lockedByPendingPlan) setIsDraggingOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDraggingOver(false);
+      }}
+      onDrop={(e) => void handleDrop(e)}
+      className="relative mx-auto w-full max-w-[760px]"
+    >
+      {/* Queued Prompts Bar */}
+      {queuedPrompts.length > 0 && (
+        <div className="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-2 text-xs">
+          <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)]">
+            <span>{t("queuedPromptsTitle", { count: queuedPrompts.length })}</span>
+            <span className="text-[10.5px] text-[var(--text-muted)]">{t("steerHint")}</span>
+          </div>
+          <div className="flex flex-col gap-1">
+            {queuedPrompts.map((item) => (
+              <div
+                key={item.id}
+                className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5"
+              >
+                <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
+                  {item.text || `[${item.attachments.length} attachment(s)]`}
+                </span>
+                <button
+                  type="button"
+                  title={t("removeFromQueue")}
+                  onClick={() => void removeQueuedPrompt(session.id, item.id)}
+                  className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Slash Command Popover */}
       {slashMatches.length > 0 && (
-        <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-lg">
-          {slashMatches.map((cmd) => (
+        <div className="absolute bottom-full left-0 z-30 mb-2 w-80 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
+          {slashMatches.map((cmd, idx) => (
             <button
               key={cmd.name}
               type="button"
+              onMouseEnter={() => setSlashIndex(idx)}
               onClick={() => {
                 setText(`/${cmd.name} `);
                 setSlashMatches([]);
                 textareaRef.current?.focus();
               }}
-              className="flex w-full flex-col items-start px-3 py-2 text-left text-xs hover:bg-[var(--bg-hover)]"
+              className={`flex w-full flex-col items-start rounded-lg px-3 py-1.5 text-left text-xs ${
+                idx === slashIndex ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]"
+              }`}
             >
               <span className="font-mono font-medium text-[var(--text-primary)]">/{cmd.name}</span>
               {cmd.description && (
@@ -150,44 +581,61 @@ export function Composer({
 
       {/* @ File Mention Popover */}
       {fileMatches.length > 0 && (
-        <div className="absolute bottom-full left-0 z-20 mb-2 max-h-56 w-96 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-lg">
-          {fileMatches.map((relPath) => (
+        <div className="absolute bottom-full left-0 z-30 mb-2 max-h-56 w-96 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
+          {fileMatches.map((relPath, idx) => (
             <button
               key={relPath}
               type="button"
+              onMouseEnter={() => setFileIndex(idx)}
               onClick={() => {
                 setText((prev) => prev.replace(/@([^\s@]*)$/, `@${relPath} `));
                 setFileMatches([]);
                 textareaRef.current?.focus();
               }}
-              className="flex w-full items-center px-3 py-1.5 text-left font-mono text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              className={`flex w-full items-center rounded-lg px-3 py-1.5 text-left font-mono text-xs text-[var(--text-primary)] ${
+                idx === fileIndex ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]"
+              }`}
             >
-              {relPath}
+              <span className="truncate">{relPath}</span>
             </button>
           ))}
         </div>
       )}
 
       {/* Floating Capsule */}
-      <div className="rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 pt-3 pb-2.5 shadow-sm">
+      <div
+        className={`relative rounded-2xl border bg-[var(--ds-bg-composer)] px-3.5 pt-3 pb-2.5 shadow-[var(--ds-shadow-composer)] transition-colors ${
+          isDraggingOver
+            ? "border-[var(--accent-neutral)] ring-2 ring-[var(--accent-neutral)]/20"
+            : "border-[var(--border-strong)]"
+        } ${lockedByPendingPlan ? "opacity-60" : ""}`}
+      >
+        {isDraggingOver && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-[var(--ds-bg-popover)]/90 text-xs font-medium text-[var(--text-primary)]">
+            {t("dropFilesHint")}
+          </div>
+        )}
+
         {/* Attachments Chips */}
         {attachments.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-1.5">
             {attachments.map((att) => (
               <span
                 key={att.path}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
               >
                 <span className="max-w-[160px] truncate">{att.name}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAttachments((prev) => prev.filter((item) => item.path !== att.path))
-                  }
-                  className="hover:text-[var(--text-primary)]"
-                >
-                  <X className="h-3 w-3" />
-                </button>
+                {!lockedByPendingPlan && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachments((prev) => prev.filter((item) => item.path !== att.path))
+                    }
+                    className="hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
               </span>
             ))}
           </div>
@@ -195,119 +643,292 @@ export function Composer({
 
         <textarea
           ref={textareaRef}
-          rows={2}
+          rows={1}
+          disabled={lockedByPendingPlan}
           value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              void handleSend();
+          onChange={(e) => {
+            setText(e.target.value);
+            setHistoryCursor(null);
+            setSlashDismissed(false);
+            setFileDismissed(false);
+          }}
+          onCompositionStart={() => {
+            wasEmptyBeforeCompRef.current = text.length === 0;
+          }}
+          onCompositionEnd={(e) => {
+            if (wasEmptyBeforeCompRef.current && e.currentTarget.value === "、") {
+              setText("/");
+              setSlashDismissed(false);
             }
           }}
-          placeholder={t("askPlaceholder")}
-          className="max-h-48 w-full resize-none bg-transparent text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+          onPaste={(e) => void handlePaste(e)}
+          onKeyDown={handleKeyDown}
+          placeholder={lockedByPendingPlan ? t("askPlaceholderLocked") : t("askPlaceholder")}
+          className="w-full resize-none overflow-y-auto bg-transparent text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:cursor-not-allowed"
         />
 
-        {/* Control Bar */}
+        {/* Control Bar (Custom Anchored Menus, zero native <select>) */}
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
+              disabled={lockedByPendingPlan}
               onClick={() => void handlePickAttachments()}
-              title="Attach files or images"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              title={t("attachFiles")}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <Paperclip className="h-3.5 w-3.5" />
             </button>
 
-            {/* Model Picker */}
-            <select
-              value={session.modelId ?? activeModel?.id ?? ""}
-              onChange={(e) =>
-                void updateSession({ id: session.id, modelId: e.target.value || null })
-              }
-              className="h-7 max-w-[180px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 text-xs text-[var(--text-primary)] outline-none"
-            >
-              {models.length === 0 ? (
-                <option value="">Default Model (AGY)</option>
-              ) : (
-                models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))
-              )}
-            </select>
-
-            {/* Thinking Level Picker */}
-            {thoughtLevels.length > 0 && (
-              <select
-                value={session.thoughtLevel ?? thoughtLevels[0]?.value ?? ""}
-                onChange={(e) =>
-                  void updateSession({ id: session.id, thoughtLevel: e.target.value || null })
-                }
-                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 text-xs text-[var(--text-secondary)] outline-none"
+            {/* Mode Chip */}
+            <div className="relative" data-composer-popover>
+              <button
+                type="button"
+                disabled={lockedByPendingPlan}
+                onClick={() => setOpenPopover(openPopover === "mode" ? null : "mode")}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-40"
               >
-                {thoughtLevels.map((lvl) => (
-                  <option key={lvl.value} value={lvl.value}>
-                    {lvl.label}
-                  </option>
-                ))}
-              </select>
-            )}
+                <span>{modeLabel}</span>
+                <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
+              </button>
+              {openPopover === "mode" && (
+                <div
+                  role="menu"
+                  className="absolute bottom-full left-0 z-40 mb-2 w-60 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                >
+                  {(
+                    [
+                      ["agent", "modeAgent", "modeAgentDesc"],
+                      ["plan", "modePlan", "modePlanDesc"],
+                      ["goal", "modeGoal", "modeGoalDesc"],
+                    ] as Array<[SessionMode, string, string]>
+                  ).map(([mode, titleKey, descKey]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenPopover(null);
+                        void updateSession({ id: session.id, mode });
+                      }}
+                      className={`flex w-full flex-col items-start rounded-lg px-2.5 py-2 text-left transition-colors ${
+                        session.mode === mode
+                          ? "bg-[var(--bg-active)]"
+                          : "hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <span className="text-xs font-medium text-[var(--text-primary)]">
+                        {t(titleKey)}
+                      </span>
+                      <span className="text-[11px] text-[var(--text-secondary)]">{t(descKey)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
 
-            {/* Mode Picker */}
-            <select
-              value={session.mode}
-              onChange={(e) =>
-                void updateSession({ id: session.id, mode: e.target.value as SessionMode })
-              }
-              className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 text-xs text-[var(--text-primary)] outline-none"
-            >
-              <option value="agent">Agent</option>
-              <option value="plan">Plan</option>
-              <option value="goal">Goal</option>
-            </select>
-
-            {/* Permission Mode Picker */}
-            <select
-              value={session.permissionMode}
-              onChange={(e) =>
-                void updateSession({
-                  id: session.id,
-                  permissionMode: e.target.value as PermissionMode,
-                })
-              }
-              className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 text-xs text-[var(--text-secondary)] outline-none"
-            >
-              <option value="ask">Ask</option>
-              <option value="accept-edits">Accept Edits</option>
-              <option value="auto">Auto</option>
-              <option value="full-access">Full Access</option>
-            </select>
+            {/* Permission Chip */}
+            <div className="relative" data-composer-popover>
+              <button
+                type="button"
+                disabled={lockedByPendingPlan}
+                title={session.mode === "goal" ? t("permGoalHint") : undefined}
+                onClick={() => setOpenPopover(openPopover === "perm" ? null : "perm")}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                <Shield className="h-3 w-3 opacity-75" />
+                <span>{permLabel}</span>
+                <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
+              </button>
+              {openPopover === "perm" && (
+                <div
+                  role="menu"
+                  className="absolute bottom-full left-0 z-40 mb-2 w-52 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                >
+                  {session.mode === "goal" && (
+                    <div className="mb-1 rounded-lg bg-[var(--status-warning)]/10 px-2.5 py-1.5 text-[10.5px] text-[var(--status-warning)]">
+                      {t("permGoalHint")}
+                    </div>
+                  )}
+                  {(
+                    [
+                      ["ask", "permAsk"],
+                      ["accept-edits", "permAcceptEdits"],
+                      ["auto", "permAuto"],
+                      ["full-access", "permFullAccess"],
+                    ] as Array<[PermissionMode, string]>
+                  ).map(([perm, labelKey]) => (
+                    <button
+                      key={perm}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenPopover(null);
+                        void updateSession({ id: session.id, permissionMode: perm });
+                      }}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                        session.permissionMode === perm
+                          ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span>{t(labelKey)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5">
-            {isRunning && (
+            {/* Combined Model × Reasoning Chip */}
+            <div className="relative" data-composer-popover>
+              <button
+                type="button"
+                disabled={lockedByPendingPlan}
+                onClick={() => {
+                  setModelSearch("");
+                  setOpenPopover(openPopover === "model" ? null : "model");
+                }}
+                className="inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-40"
+              >
+                <Sparkles className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+                <span className="truncate">{activeModel?.name ?? t("defaultModelLabel")}</span>
+                {activeThought && (
+                  <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
+                    {activeThought.label}
+                  </span>
+                )}
+                <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+              </button>
+
+              {openPopover === "model" && (
+                <div
+                  role="menu"
+                  className="absolute right-0 bottom-full z-40 mb-2 w-72 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                >
+                  {models.length > 4 && (
+                    <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2">
+                      <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                      <input
+                        ref={modelSearchInputRef}
+                        type="text"
+                        value={modelSearch}
+                        onChange={(e) => setModelSearch(e.target.value)}
+                        placeholder={t("searchModels")}
+                        className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                      />
+                    </div>
+                  )}
+
+                  <div className="max-h-52 overflow-y-auto p-1">
+                    {filteredModels.length === 0 ? (
+                      <div className="px-3 py-2 text-xs text-[var(--text-muted)]">
+                        {models.length === 0 ? t("defaultModelLabel") : t("noResults")}
+                      </div>
+                    ) : (
+                      filteredModels.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            void updateSession({ id: session.id, modelId: m.id });
+                          }}
+                          className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                            (session.modelId ?? activeModel?.id) === m.id
+                              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <span className="truncate">{m.name}</span>
+                          {m.description && (
+                            <span className="truncate text-[10.5px] text-[var(--text-muted)]">
+                              {m.description}
+                            </span>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+
+                  {thoughtLevels.length > 0 && (
+                    <div className="border-t border-[var(--border-subtle)] px-2.5 py-2">
+                      <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                        {t("reasoningLevel")}
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {thoughtLevels.map((lvl) => (
+                          <button
+                            key={lvl.value}
+                            type="button"
+                            onClick={() => {
+                              void updateSession({ id: session.id, thoughtLevel: lvl.value });
+                            }}
+                            className={`rounded-md border px-2 py-0.5 text-[11px] ${
+                              (session.thoughtLevel ?? thoughtLevels[0]?.value) === lvl.value
+                                ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                            }`}
+                          >
+                            {lvl.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="border-t border-[var(--border-subtle)] p-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenPopover(null);
+                        openSettings("models-auth");
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <Settings className="h-3.5 w-3.5" />
+                      <span>{t("manageModelsInSettings")}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Stop / Send primary action logic */}
+            {isRunning && !hasContent ? (
               <button
                 type="button"
                 onClick={() => void handleStop()}
                 title={t("stop")}
-                className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--status-error)]/40 px-2.5 text-xs font-medium text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                className="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--status-error)]/15 px-2.5 text-xs font-medium text-[var(--status-error)] hover:bg-[var(--status-error)]/25"
               >
                 <Square className="h-3 w-3 fill-current" />
                 <span>{t("stop")}</span>
               </button>
+            ) : (
+              <>
+                {isRunning && (
+                  <button
+                    type="button"
+                    onClick={() => void handleStop()}
+                    title={t("stop")}
+                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--status-error)]/40 text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleSend()}
+                  disabled={lockedByPendingPlan || !hasContent}
+                  title={isRunning ? `${t("queueSend")} (${t("steerHint")})` : t("send")}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-neutral)] text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-30"
+                >
+                  <ArrowUp className="h-4 w-4" />
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              onClick={() => void handleSend()}
-              disabled={!text.trim() && attachments.length === 0}
-              title={t("send")}
-              className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-neutral)] text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-30"
-            >
-              <ArrowUp className="h-4 w-4" />
-            </button>
           </div>
         </div>
       </div>

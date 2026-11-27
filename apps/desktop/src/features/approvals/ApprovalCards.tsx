@@ -4,15 +4,35 @@ import type {
   PermissionMode,
   PlanApproval,
 } from "@agy-desktop/shared";
-import { Check, HelpCircle, ShieldAlert, ShieldCheck, X } from "lucide-react";
-import { useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  FolderGit2,
+  HelpCircle,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useAppStore } from "../../stores/appStore.ts";
+import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
+
+function deriveRiskLevel(toolKind: string): "high" | "medium" | "low" {
+  const k = toolKind.toLowerCase();
+  if (k === "execute" || k === "delete") return "high";
+  if (k === "edit" || k === "write" || k === "move") return "medium";
+  return "low";
+}
 
 export function PermissionCard({
   queue,
+  workspaceName,
   onRespond,
 }: {
   queue: PendingPermissionRequest[];
+  workspaceName: string | null;
   onRespond: (
     requestId: string,
     decision: "allow_once" | "allow_session" | "deny",
@@ -21,33 +41,91 @@ export function PermissionCard({
 }) {
   const { t } = useTranslation();
   const current = queue[0];
+  const [paramsExpanded, setParamsExpanded] = useState(false);
+  const currentReqId = current?.requestId;
+
+  useEffect(() => {
+    if (currentReqId !== undefined) {
+      setParamsExpanded(false);
+    }
+  }, [currentReqId]);
+
   if (!current) return null;
 
   const rawPreview = current.rawInput ? JSON.stringify(current.rawInput, null, 2) : null;
+  const isLongPreview = Boolean(
+    rawPreview && (rawPreview.length > 280 || rawPreview.split("\n").length > 6),
+  );
+  const risk = deriveRiskLevel(current.toolKind);
+
+  const riskBadgeClass =
+    risk === "high"
+      ? "bg-[var(--status-error)]/15 text-[var(--status-error)]"
+      : risk === "medium"
+        ? "bg-[var(--status-warning)]/15 text-[var(--status-warning)]"
+        : "bg-[var(--ds-tile)] text-[var(--text-secondary)]";
 
   return (
-    <div className="my-3 rounded-xl border border-[var(--status-warning)]/40 bg-[var(--bg-surface)] p-4">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
-          <ShieldAlert className="h-4 w-4 text-[var(--status-warning)]" />
+    <div className="mx-auto mb-2 w-full max-w-[760px] rounded-2xl border border-[var(--status-approval)]/45 bg-[var(--ds-bg-composer)] p-4 shadow-[var(--ds-shadow-composer)]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
+          <ShieldAlert className="h-4 w-4 text-[var(--status-approval)]" />
           <span>{t("approvalRequired")}</span>
-          <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+          <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${riskBadgeClass}`}>
+            {risk === "high" ? t("riskHigh") : risk === "medium" ? t("riskMedium") : t("riskLow")}
+          </span>
+          <span className="rounded bg-[var(--ds-tile)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
             {current.toolKind}
           </span>
         </div>
         {queue.length > 1 && (
-          <span className="rounded-full bg-[var(--status-warning)]/15 px-2 py-0.5 text-[11px] font-medium text-[var(--status-warning)]">
-            1 / {queue.length} queued
+          <span className="rounded-full bg-[var(--status-approval)]/15 px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-approval)]">
+            {t("queueRemaining", { count: queue.length - 1 })}
           </span>
         )}
       </div>
 
       <p className="mt-2 text-[13px] font-medium text-[var(--text-primary)]">{current.toolTitle}</p>
 
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--text-secondary)]">
+        {workspaceName && (
+          <span className="inline-flex items-center gap-1">
+            <FolderGit2 className="h-3 w-3 opacity-70" />
+            <span>
+              {t("workspaceLabel")}:{" "}
+              <strong className="text-[var(--text-primary)]">{workspaceName}</strong>
+            </span>
+          </span>
+        )}
+        {current.reason && (
+          <span>
+            {t("reasonLabel")}: <span className="text-[var(--text-primary)]">{current.reason}</span>
+          </span>
+        )}
+      </div>
+
       {rawPreview && (
-        <pre className="selectable-content mt-2 max-h-40 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2.5 font-mono text-[11.5px] text-[var(--text-secondary)]">
-          {rawPreview}
-        </pre>
+        <div className="mt-2">
+          {isLongPreview && (
+            <button
+              type="button"
+              onClick={() => setParamsExpanded((e) => !e)}
+              className="mb-1 inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {paramsExpanded ? (
+                <ChevronDown className="h-3 w-3" />
+              ) : (
+                <ChevronRight className="h-3 w-3" />
+              )}
+              <span>{paramsExpanded ? t("hideDetails") : t("showDetails")}</span>
+            </button>
+          )}
+          {(!isLongPreview || paramsExpanded) && (
+            <pre className="selectable-content max-h-40 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2.5 font-mono text-[11.5px] text-[var(--text-secondary)]">
+              {rawPreview}
+            </pre>
+          )}
+        </div>
       )}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -62,7 +140,7 @@ export function PermissionCard({
         <button
           type="button"
           onClick={() => onRespond(current.requestId, "allow_session")}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)]"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--ds-tile)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--ds-tile-hover)]"
         >
           <ShieldCheck className="h-3.5 w-3.5" />
           <span>{t("allowSession")}</span>
@@ -85,52 +163,73 @@ export function AskToolCard({
   onRespond,
 }: {
   queue: PendingAskRequest[];
-  onRespond: (requestId: string, optionIds: string[]) => void;
+  onRespond: (requestId: string, optionIds: string[], customAnswer?: string) => void;
 }) {
+  const { t } = useTranslation();
   const current = queue[0];
-  const [selected, setSelected] = useState<string[]>([]);
+  const draft = useAppStore((s) =>
+    current ? s.askDraftsByRequestId[current.requestId] : undefined,
+  );
+  const setAskDraft = useAppStore((s) => s.setAskDraft);
+  const customInputRef = useRef<HTMLInputElement>(null);
+
+  const useCustom = draft?.useCustom ?? false;
+  useEffect(() => {
+    if (useCustom) {
+      customInputRef.current?.focus();
+    }
+  }, [useCustom]);
+
   if (!current) return null;
 
-  const toggle = (optionId: string) => {
+  const selected = draft?.selected ?? [];
+  const customText = draft?.customText ?? "";
+
+  const toggleOption = (optionId: string) => {
     if (current.multiSelect) {
-      setSelected((prev) =>
-        prev.includes(optionId) ? prev.filter((id) => id !== optionId) : [...prev, optionId],
-      );
+      const next = selected.includes(optionId)
+        ? selected.filter((id) => id !== optionId)
+        : [...selected, optionId];
+      setAskDraft(current.requestId, { selected: next, useCustom: false });
     } else {
       onRespond(current.requestId, [optionId]);
-      setSelected([]);
     }
   };
 
+  const canSubmit = useCustom ? customText.trim().length > 0 : selected.length > 0;
+
   return (
-    <div className="my-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4">
+    <div className="mx-auto mb-2 w-full max-w-[760px] rounded-2xl border border-[var(--status-approval)]/40 bg-[var(--ds-bg-composer)] p-4 shadow-[var(--ds-shadow-composer)]">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
-          <HelpCircle className="h-4 w-4 text-[var(--text-secondary)]" />
+          <HelpCircle className="h-4 w-4 text-[var(--status-approval)]" />
           <span>{current.title}</span>
         </div>
         {queue.length > 1 && (
-          <span className="text-[11px] text-[var(--text-muted)]">1 / {queue.length}</span>
+          <span className="rounded-full bg-[var(--status-approval)]/15 px-2 py-0.5 text-[11px] font-medium text-[var(--status-approval)]">
+            {t("queueRemaining", { count: queue.length - 1 })}
+          </span>
         )}
       </div>
+
       {current.prompt !== current.title && (
         <p className="selectable-content mt-2 text-[13px] text-[var(--text-secondary)]">
           {current.prompt}
         </p>
       )}
 
-      <div className="mt-3 flex flex-col gap-1.5">
+      <div className="mt-3 flex max-h-[min(320px,36dvh)] flex-col gap-1.5 overflow-y-auto pr-0.5">
         {current.options.map((opt) => {
-          const isPicked = selected.includes(opt.optionId);
+          const isPicked = !useCustom && selected.includes(opt.optionId);
           return (
             <button
               key={opt.optionId}
               type="button"
-              onClick={() => toggle(opt.optionId)}
-              className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left text-[13px] transition-colors ${
+              onClick={() => toggleOption(opt.optionId)}
+              className={`flex flex-col items-start rounded-xl border px-3 py-2 text-left text-[13px] transition-colors ${
                 isPicked
                   ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  : "border-[var(--border-subtle)] bg-[var(--ds-tile)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--ds-tile-hover)]"
               }`}
             >
               <span className="font-medium">{opt.label}</span>
@@ -142,32 +241,79 @@ export function AskToolCard({
             </button>
           );
         })}
-      </div>
 
-      {current.multiSelect && (
-        <div className="mt-3 flex justify-end">
+        {/* Custom answer option */}
+        <div
+          className={`rounded-xl border px-3 py-2 transition-colors ${
+            useCustom
+              ? "border-[var(--accent-neutral)] bg-[var(--bg-active)]"
+              : "border-[var(--border-subtle)] bg-[var(--ds-tile)] hover:border-[var(--border-strong)]"
+          }`}
+        >
           <button
             type="button"
-            disabled={selected.length === 0}
-            onClick={() => {
-              onRespond(current.requestId, selected);
-              setSelected([]);
-            }}
-            className="rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
+            onClick={() => setAskDraft(current.requestId, { useCustom: !useCustom, selected: [] })}
+            className="flex w-full items-center justify-between text-left text-[13px] font-medium text-[var(--text-primary)]"
           >
-            Submit Selection
+            <span>{t("askCustomOption")}</span>
           </button>
+          {useCustom && (
+            <input
+              ref={customInputRef}
+              type="text"
+              value={customText}
+              onChange={(e) => setAskDraft(current.requestId, { customText: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter" && customText.trim()) {
+                  e.preventDefault();
+                  onRespond(current.requestId, [], customText.trim());
+                }
+              }}
+              placeholder={t("askCustomPlaceholder")}
+              className="mt-2 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+            />
+          )}
         </div>
-      )}
+      </div>
+
+      <div className="mt-3 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => onRespond(current.requestId, [])}
+          className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+        >
+          {t("askDecline")}
+        </button>
+
+        {(current.multiSelect || useCustom) && (
+          <button
+            type="button"
+            disabled={!canSubmit}
+            onClick={() => {
+              if (useCustom) {
+                onRespond(current.requestId, [], customText.trim());
+              } else {
+                onRespond(current.requestId, selected);
+              }
+            }}
+            className="rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+          >
+            {t("askSubmit")}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
 
 export function PlanApprovalBar({
   approval,
+  defaultPermissionMode,
   onResolve,
 }: {
   approval: PlanApproval;
+  defaultPermissionMode: PermissionMode;
   onResolve: (
     approvalId: string,
     decision: "approved" | "rejected",
@@ -175,16 +321,29 @@ export function PlanApprovalBar({
   ) => void;
 }) {
   const { t } = useTranslation();
-  const [execPerm, setExecPerm] = useState<PermissionMode>("ask");
+  const [execPerm, setExecPerm] = useState<PermissionMode>(defaultPermissionMode);
+  const [showPlan, setShowPlan] = useState(false);
+
+  useEffect(() => {
+    if (approval.id) {
+      setExecPerm(defaultPermissionMode);
+    }
+  }, [defaultPermissionMode, approval.id]);
 
   if (approval.status !== "pending") {
+    const statusLabel =
+      approval.status === "approved"
+        ? t("planApproved")
+        : approval.status === "rejected"
+          ? t("planRejected")
+          : t("planInterrupted");
     return (
-      <div className="my-2 flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs text-[var(--text-secondary)]">
-        <span>
-          Plan: <strong className="text-[var(--text-primary)]">{approval.title}</strong>
+      <div className="my-2 flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3.5 py-2 text-xs text-[var(--text-secondary)]">
+        <span className="truncate">
+          {t("modePlan")}: <strong className="text-[var(--text-primary)]">{approval.title}</strong>
         </span>
         <span
-          className={`rounded px-2 py-0.5 font-medium ${
+          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
             approval.status === "approved"
               ? "bg-[var(--status-success)]/15 text-[var(--status-success)]"
               : approval.status === "rejected"
@@ -192,29 +351,57 @@ export function PlanApprovalBar({
                 : "bg-[var(--status-warning)]/15 text-[var(--status-warning)]"
           }`}
         >
-          {approval.status}
+          {statusLabel}
         </span>
       </div>
     );
   }
 
   return (
-    <div className="my-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4">
+    <div className="mx-auto mb-2 w-full max-w-[760px] rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-composer)] p-4 shadow-[var(--ds-shadow-composer)]">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-sm font-medium text-[var(--text-primary)]">{t("planReady")}</div>
         <div className="flex items-center gap-2">
-          <label className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-            <span>Execution mode:</span>
-            <select
-              value={execPerm}
-              onChange={(e) => setExecPerm(e.target.value as PermissionMode)}
-              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none"
-            >
-              <option value="ask">Ask</option>
-              <option value="accept-edits">Auto-accept edits</option>
-              <option value="auto">Auto</option>
-            </select>
-          </label>
+          <span className="h-2 w-2 rounded-full bg-[var(--status-approval)]" />
+          <span className="text-sm font-medium text-[var(--text-primary)]">{t("planReady")}</span>
+          <button
+            type="button"
+            onClick={() => setShowPlan((s) => !s)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            {showPlan ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            <span>{showPlan ? t("planHideContent") : t("planViewContent")}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-0.5 text-[11px]">
+            {(
+              [
+                ["ask", "permAsk"],
+                ["accept-edits", "permAcceptEdits"],
+                ["auto", "permAuto"],
+                ["full-access", "permFullAccess"],
+              ] as Array<[PermissionMode, string]>
+            ).map(([perm, key]) => (
+              <button
+                key={perm}
+                type="button"
+                onClick={() => setExecPerm(perm)}
+                className={`rounded-md px-2 py-1 transition-colors ${
+                  execPerm === perm
+                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-xs"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {t(key)}
+              </button>
+            ))}
+          </div>
+
           <button
             type="button"
             onClick={() => onResolve(approval.id, "rejected")}
@@ -225,12 +412,18 @@ export function PlanApprovalBar({
           <button
             type="button"
             onClick={() => onResolve(approval.id, "approved", execPerm)}
-            className="rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
+            className="rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
           >
             {t("approvePlan")}
           </button>
         </div>
       </div>
+
+      {showPlan && approval.planMarkdown && (
+        <div className="mt-3 max-h-[min(340px,40dvh)] overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3.5">
+          <MarkdownRenderer content={approval.planMarkdown} />
+        </div>
+      )}
     </div>
   );
 }

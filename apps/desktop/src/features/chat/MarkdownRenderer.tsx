@@ -1,28 +1,28 @@
 import { Check, Copy } from "lucide-react";
 import mermaid from "mermaid";
 import { memo, useEffect, useId, useState } from "react";
+import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { codeToHtml } from "shiki";
+import { useAppStore } from "../../stores/appStore.ts";
 
-let mermaidInitialized = false;
-
-function MermaidBlock({ code }: { code: string }) {
+function MermaidBlock({ code, isDark }: { code: string; isDark: boolean }) {
   const id = useId().replace(/:/g, "");
   const [svg, setSvg] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    const isDark = document.documentElement.classList.contains("dark");
-    if (!mermaidInitialized) {
-      mermaid.initialize({ startOnLoad: false, theme: isDark ? "dark" : "default" });
-      mermaidInitialized = true;
-    }
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: isDark ? "dark" : "default",
+    });
+    const renderId = `mmd_${id}_${isDark ? "d" : "l"}_${Date.now()}`;
     mermaid
-      .render(`mmd_${id}`, code)
+      .render(renderId, code)
       .then((res) => {
         if (active) {
           setSvg(res.svg);
@@ -35,7 +35,7 @@ function MermaidBlock({ code }: { code: string }) {
     return () => {
       active = false;
     };
-  }, [code, id]);
+  }, [code, id, isDark]);
 
   if (error) {
     return (
@@ -54,13 +54,21 @@ function MermaidBlock({ code }: { code: string }) {
   );
 }
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
+function CodeBlock({
+  language,
+  code,
+  isDark,
+}: {
+  language: string;
+  code: string;
+  isDark: boolean;
+}) {
+  const { t } = useTranslation();
   const [html, setHtml] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     let active = true;
-    const isDark = document.documentElement.classList.contains("dark");
     codeToHtml(code, {
       lang: language || "text",
       theme: isDark ? "github-dark-default" : "github-light-default",
@@ -74,12 +82,12 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
     return () => {
       active = false;
     };
-  }, [code, language]);
+  }, [code, language, isDark]);
 
   const onCopy = () => {
     void navigator.clipboard.writeText(code);
     setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    window.setTimeout(() => setCopied(false), 1500);
   };
 
   return (
@@ -96,7 +104,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
           ) : (
             <Copy className="h-3 w-3" />
           )}
-          <span>{copied ? "Copied" : "Copy"}</span>
+          <span>{copied ? t("copied") : t("copy")}</span>
         </button>
       </div>
       {html ? (
@@ -114,7 +122,70 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   );
 }
 
+export function ShikiCodeView({
+  code,
+  language,
+  showLineNumbers = true,
+}: {
+  code: string;
+  language: string;
+  showLineNumbers?: boolean;
+}) {
+  const isDark = useAppStore((s) => s.resolvedIsDark);
+  const [html, setHtml] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    codeToHtml(code, {
+      lang: language || "text",
+      theme: isDark ? "github-dark-default" : "github-light-default",
+    })
+      .then((rendered) => {
+        if (active) setHtml(rendered);
+      })
+      .catch(() => {
+        if (active) setHtml(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [code, language, isDark]);
+
+  const lines = code.split("\n");
+
+  return (
+    <div className="selectable-content flex min-w-0 flex-1 overflow-auto font-mono text-[11.5px] leading-[1.6]">
+      {showLineNumbers && (
+        <div
+          aria-hidden="true"
+          className="shrink-0 select-none border-r border-[var(--border-subtle)] bg-[var(--ds-tile-deep)] px-2.5 py-3 text-right text-[11px] text-[var(--text-muted)]"
+        >
+          {lines.map((_, idx) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: static line numbers
+            <div key={idx}>{idx + 1}</div>
+          ))}
+        </div>
+      )}
+      <div className="min-w-0 flex-1 p-3">
+        {html ? (
+          <div
+            className="[&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!p-0 [&>pre]:!leading-[1.6]"
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: Shiki static syntax HTML
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        ) : (
+          <pre className="m-0 text-[var(--text-primary)]">
+            <code>{code}</code>
+          </pre>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: { content: string }) {
+  const isDark = useAppStore((s) => s.resolvedIsDark);
+
   return (
     <div className="agy-prose selectable-content">
       <ReactMarkdown
@@ -122,7 +193,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: { co
         rehypePlugins={[rehypeKatex]}
         components={{
           code({ className, children, ...props }) {
-            const match = /language-(\w+)/.exec(className ?? "");
+            const match = /language-([\w-]+)/.exec(className ?? "");
             const raw = String(children).replace(/\n$/, "");
             const isBlock = Boolean(match) || raw.includes("\n");
             if (!isBlock) {
@@ -134,9 +205,9 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: { co
             }
             const lang = match?.[1] ?? "text";
             if (lang === "mermaid") {
-              return <MermaidBlock code={raw} />;
+              return <MermaidBlock code={raw} isDark={isDark} />;
             }
-            return <CodeBlock language={lang} code={raw} />;
+            return <CodeBlock language={lang} code={raw} isDark={isDark} />;
           },
         }}
       >

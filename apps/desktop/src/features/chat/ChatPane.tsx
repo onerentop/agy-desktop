@@ -1,42 +1,108 @@
-import type { TodoStep } from "@agy-desktop/shared";
+import type { TodoStep, TranscriptBlock, Turn } from "@agy-desktop/shared";
 import {
+  AlertTriangle,
+  ArrowDown,
   Brain,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Circle,
+  Copy,
   FileCode2,
-  FolderOpen,
+  FolderGit2,
+  FolderPlus,
   ListChecks,
   Loader2,
+  Play,
   Terminal,
+  X,
   XCircle,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
 import { AskToolCard, PermissionCard, PlanApprovalBar } from "../approvals/ApprovalCards.tsx";
 import { Composer } from "../composer/Composer.tsx";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
 
-function ThinkingCollapsible({ text, streaming }: { text: string; streaming?: boolean }) {
+function extractToolFilePaths(tool: LiveToolCall): string[] {
+  const set = new Set<string>();
+  for (const p of tool.changedPaths ?? []) {
+    if (p) set.add(p);
+  }
+  const raw = tool.rawInput;
+  if (raw) {
+    for (const key of ["path", "filePath", "file_path", "TargetFile", "relPath"]) {
+      const v = raw[key];
+      if (typeof v === "string" && v.trim()) {
+        set.add(v.trim());
+      }
+    }
+  }
+  return [...set].slice(0, 6);
+}
+
+function toProjectRelativePath(filePath: string, projectPath: string | null): string {
+  if (!projectPath) return filePath;
+  const normFile = filePath.replace(/\\/g, "/");
+  const normProj = projectPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (normFile.toLowerCase().startsWith(`${normProj.toLowerCase()}/`)) {
+    return normFile.slice(normProj.length + 1);
+  }
+  return filePath;
+}
+
+function formatDuration(startedAt: number, endedAt: number | null): string {
+  if (!endedAt || endedAt <= startedAt) return "";
+  const ms = endedAt - startedAt;
+  if (ms < 1000) return `${ms}ms`;
+  const sec = ms / 1000;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const min = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return `${min}m ${rem}s`;
+}
+
+function ThinkingInline({
+  text,
+  streaming,
+  autoCollapse,
+}: {
+  text: string;
+  streaming?: boolean;
+  autoCollapse: boolean;
+}) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(streaming || !autoCollapse));
+  const userToggledRef = useRef(false);
+
+  useEffect(() => {
+    if (userToggledRef.current) return;
+    if (streaming) {
+      setOpen(true);
+    } else if (autoCollapse) {
+      setOpen(false);
+    }
+  }, [streaming, autoCollapse]);
 
   return (
-    <div className="my-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+    <div className="my-1.5">
       <button
         type="button"
-        onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        onClick={() => {
+          userToggledRef.current = true;
+          setOpen((v) => !v);
+        }}
+        className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
       >
         {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-        <Brain className="h-3.5 w-3.5" />
-        <span>{t("thinking")}</span>
-        {streaming && <Loader2 className="h-3 w-3 animate-spin" />}
+        <Brain className="h-3.5 w-3.5 opacity-75" />
+        <span>{streaming ? t("thinkingStreaming") : t("thinking")}</span>
+        {streaming && <Loader2 className="h-3 w-3 animate-spin text-[var(--status-running)]" />}
       </button>
       {open && (
-        <div className="selectable-content border-t border-[var(--border-subtle)] px-3 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+        <div className="selectable-content mt-1 ml-2 border-l-2 border-[var(--border-strong)] pl-3 text-xs leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
           {text}
         </div>
       )}
@@ -44,8 +110,17 @@ function ThinkingCollapsible({ text, streaming }: { text: string; streaming?: bo
   );
 }
 
-function ToolCallCard({ tool }: { tool: LiveToolCall }) {
+function ToolCallCard({
+  tool,
+  projectPath,
+  onOpenFile,
+}: {
+  tool: LiveToolCall;
+  projectPath: string | null;
+  onOpenFile: (relPath: string) => void;
+}) {
   const [open, setOpen] = useState(false);
+  const filePaths = useMemo(() => extractToolFilePaths(tool), [tool]);
 
   const statusIcon =
     tool.status === "completed" ? (
@@ -53,39 +128,84 @@ function ToolCallCard({ tool }: { tool: LiveToolCall }) {
     ) : tool.status === "failed" ? (
       <XCircle className="h-3.5 w-3.5 text-[var(--status-error)]" />
     ) : (
-      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-secondary)]" />
+      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--status-running)]" />
     );
 
   return (
-    <div className="my-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs"
-      >
-        <span className="flex min-w-0 items-center gap-2">
+    <div className="my-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)]">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
           {statusIcon}
           <Terminal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           <span className="truncate font-medium text-[var(--text-primary)]">{tool.title}</span>
-          <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+          <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
             {tool.kind}
           </span>
-        </span>
-        {open ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+        </button>
+
+        {filePaths.length > 0 && projectPath && (
+          <div className="hidden max-w-[45%] shrink-0 items-center gap-1 overflow-hidden sm:flex">
+            {filePaths.slice(0, 2).map((fp) => {
+              const rel = toProjectRelativePath(fp, projectPath);
+              return (
+                <button
+                  key={fp}
+                  type="button"
+                  title={rel}
+                  onClick={() => onOpenFile(rel)}
+                  className="inline-flex max-w-[160px] items-center gap-1 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                >
+                  <FileCode2 className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{rel}</span>
+                </button>
+              );
+            })}
+          </div>
         )}
-      </button>
+
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+        >
+          {open ? (
+            <ChevronDown className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5" />
+          )}
+        </button>
+      </div>
       {open && (
         <div className="border-t border-[var(--border-subtle)] p-3 text-xs">
+          {filePaths.length > 0 && projectPath && (
+            <div className="mb-2 flex flex-wrap gap-1">
+              {filePaths.map((fp) => {
+                const rel = toProjectRelativePath(fp, projectPath);
+                return (
+                  <button
+                    key={fp}
+                    type="button"
+                    onClick={() => onOpenFile(rel)}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  >
+                    <FileCode2 className="h-3 w-3" />
+                    <span>{rel}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {tool.rawInput && (
-            <pre className="selectable-content mb-2 max-h-36 overflow-auto rounded bg-[var(--bg-sidebar)] p-2 font-mono text-[11px] text-[var(--text-secondary)]">
+            <pre className="selectable-content mb-2 max-h-36 overflow-auto rounded-lg bg-[var(--bg-sidebar)] p-2 font-mono text-[11px] text-[var(--text-secondary)]">
               {JSON.stringify(tool.rawInput, null, 2)}
             </pre>
           )}
           {tool.output && (
-            <pre className="selectable-content max-h-56 overflow-auto rounded bg-[var(--bg-sidebar)] p-2 font-mono text-[11px] text-[var(--text-primary)]">
+            <pre className="selectable-content max-h-56 overflow-auto rounded-lg bg-[var(--bg-sidebar)] p-2 font-mono text-[11px] text-[var(--text-primary)]">
               {tool.output}
             </pre>
           )}
@@ -103,7 +223,7 @@ function TodoDock({ steps }: { steps: TodoStep[] }) {
   const doneCount = steps.filter((s) => s.status === "done").length;
 
   return (
-    <div className="mx-auto mb-2 w-full max-w-[760px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+    <div className="mx-auto mb-2 w-full max-w-[760px] rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-2">
       <button
         type="button"
         onClick={() => setOpen(!open)}
@@ -125,7 +245,7 @@ function TodoDock({ steps }: { steps: TodoStep[] }) {
               {step.status === "done" ? (
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
               ) : step.status === "in_progress" ? (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--text-primary)]" />
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
               ) : step.status === "failed" ? (
                 <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-error)]" />
               ) : (
@@ -148,13 +268,167 @@ function TodoDock({ steps }: { steps: TodoStep[] }) {
   );
 }
 
+function CopyButton({ text, label }: { text: string; label?: string }) {
+  const { t } = useTranslation();
+  const [copied, setCopied] = useState(false);
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        void navigator.clipboard.writeText(text);
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      }}
+      title={copied ? t("copied") : (label ?? t("copy"))}
+      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+    >
+      {copied ? (
+        <Check className="h-3 w-3 text-[var(--status-success)]" />
+      ) : (
+        <Copy className="h-3 w-3" />
+      )}
+      <span>{copied ? t("copied") : t("copy")}</span>
+    </button>
+  );
+}
+
+function LiveWorkingRow({
+  startedAt,
+  runtimeStatus,
+}: {
+  startedAt: number | undefined;
+  runtimeStatus: { status: string; message?: string } | undefined;
+}) {
+  const { t } = useTranslation();
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    const base = startedAt ?? Date.now();
+    const update = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    update();
+    const id = window.setInterval(update, 1000);
+    return () => window.clearInterval(id);
+  }, [startedAt]);
+
+  return (
+    <div className="flex items-center gap-2 py-1.5 text-xs text-[var(--text-secondary)]">
+      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--status-running)]" />
+      <span>
+        {runtimeStatus?.status === "starting"
+          ? (runtimeStatus.message ?? t("startingRuntime"))
+          : t("workingElapsed", { seconds: elapsedSec })}
+      </span>
+    </div>
+  );
+}
+
+function ProjectHeroSwitcher({ activeProjectName }: { activeProjectName: string | null }) {
+  const { t } = useTranslation();
+  const projects = useAppStore((s) => s.projects);
+  const createSession = useAppStore((s) => s.createSession);
+  const openProjectDialog = useAppStore((s) => s.openProjectDialog);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (ev: MouseEvent) => {
+      if ((ev.target as HTMLElement | null)?.closest("[data-hero-switcher]")) return;
+      setOpen(false);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [open]);
+
+  return (
+    <div className="relative inline-block" data-hero-switcher>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="inline-flex items-center gap-1 border-b border-dashed border-[var(--border-strong)] pb-0.5 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--text-primary)]"
+      >
+        <span>{activeProjectName ?? t("temporary")}</span>
+        <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          className="absolute top-full left-1/2 z-30 mt-2 w-64 -translate-x-1/2 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-left text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+        >
+          {projects.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                void createSession(p.id, { reuseEmpty: true });
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-medium">{p.name}</div>
+                <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                  {p.rootPath}
+                </div>
+              </div>
+            </button>
+          ))}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              void createSession(null, { reuseEmpty: true });
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <span>{t("temporary")}</span>
+          </button>
+          <div className="my-1 h-px bg-[var(--border-subtle)]" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              void openProjectDialog();
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <FolderPlus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+            <span>{t("addProject")}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ChatPane() {
+  const { t } = useTranslation();
+  const config = useAppStore((s) => s.config);
+  const authStatus = useAppStore((s) => s.authStatus);
+  const binaryStatus = useAppStore((s) => s.binaryStatus);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const sessions = useAppStore((s) => s.sessions);
-  const projects = useAppStore((s) => s.projects);
+  const allProjects = useAppStore((s) => s.allProjects);
+  const turns = useAppStore((s) => s.turns);
   const blocks = useAppStore((s) => s.blocks);
   const planApprovals = useAppStore((s) => s.planApprovals);
   const runningSessions = useAppStore((s) => s.runningSessions);
+  const turnStartedAtBySession = useAppStore((s) => s.turnStartedAtBySession);
   const runtimeStatusBySession = useAppStore((s) => s.runtimeStatusBySession);
   const streamingTextBySession = useAppStore((s) => s.streamingTextBySession);
   const streamingThinkingBySession = useAppStore((s) => s.streamingThinkingBySession);
@@ -168,17 +442,31 @@ export function ChatPane() {
   const resolvePlan = useAppStore((s) => s.resolvePlan);
   const createSession = useAppStore((s) => s.createSession);
   const openProjectDialog = useAppStore((s) => s.openProjectDialog);
-  const insertComposerText = useAppStore((s) => s.insertComposerText);
+  const openFileInWorkPanel = useAppStore((s) => s.openFileInWorkPanel);
+  const openSettings = useAppStore((s) => s.openSettings);
+  const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
+  const showToast = useAppStore((s) => s.showToast);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const userMessageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const isPinnedRef = useRef(true);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [hasOverflow, setHasOverflow] = useState(false);
+  const [activeMinimapId, setActiveMinimapId] = useState<string | null>(null);
+  const [hoveredMinimap, setHoveredMinimap] = useState<{
+    id: string;
+    idx: number;
+    preview: string;
+  } | null>(null);
+  const [dismissedErrorIds, setDismissedErrorIds] = useState<Record<string, boolean>>({});
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
   const activeProject = activeSession?.projectId
-    ? (projects.find((p) => p.id === activeSession.projectId) ?? null)
+    ? (allProjects.find((p) => p.id === activeSession.projectId) ?? null)
     : null;
 
   const isRunning = activeSessionId ? runningSessions[activeSessionId] === true : false;
+  const turnStartedAt = activeSessionId ? turnStartedAtBySession[activeSessionId] : undefined;
   const runtimeStatus = activeSessionId ? runtimeStatusBySession[activeSessionId] : undefined;
   const streamText = activeSessionId ? (streamingTextBySession[activeSessionId] ?? "") : "";
   const streamThinking = activeSessionId ? (streamingThinkingBySession[activeSessionId] ?? "") : "";
@@ -189,44 +477,168 @@ export function ChatPane() {
     : [];
   const askQueue = activeSessionId ? (pendingAsksBySession[activeSessionId] ?? []) : [];
 
-  const userBlocks = blocks.filter((b) => b.role === "user" && b.kind === "text");
+  const pendingPlans = planApprovals.filter((p) => p.status === "pending");
+  const resolvedPlans = planApprovals.filter((p) => p.status !== "pending");
+  const hasPendingPlan = pendingPlans.length > 0;
+  const hasBlockingInteraction = permissionQueue.length > 0 || askQueue.length > 0;
+
+  const userBlocks = useMemo(
+    () => blocks.filter((b) => b.role === "user" && b.kind === "text"),
+    [blocks],
+  );
+
+  const turnById = useMemo(() => {
+    const map = new Map<string, Turn>();
+    for (const turn of turns) map.set(turn.id, turn);
+    return map;
+  }, [turns]);
+
+  // Precompute last assistant block ID per completed turn and full assistant text per turn
+  const turnFooterByLastBlockId = useMemo(() => {
+    const lastBlockForTurn = new Map<string, string>();
+    const textForTurn = new Map<string, string[]>();
+    for (const b of blocks) {
+      if (!b.turnId || b.role !== "assistant") continue;
+      lastBlockForTurn.set(b.turnId, b.id);
+      if (b.kind === "text" && typeof b.payload.text === "string") {
+        const list = textForTurn.get(b.turnId) ?? [];
+        list.push(b.payload.text);
+        textForTurn.set(b.turnId, list);
+      }
+    }
+    const result = new Map<string, { turn: Turn; copyText: string }>();
+    for (const [turnId, blockId] of lastBlockForTurn.entries()) {
+      const turn = turnById.get(turnId);
+      if (turn && turn.status !== "running") {
+        result.set(blockId, {
+          turn,
+          copyText: (textForTurn.get(turnId) ?? []).join("\n\n"),
+        });
+      }
+    }
+    return result;
+  }, [blocks, turnById]);
+
+  const scrollToBottom = useCallback((smooth = true) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    isPinnedRef.current = true;
+    setShowScrollBottom(false);
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: smooth && !reduced ? "smooth" : "auto",
+    });
+  }, []);
+
+  const updateScrollMetrics = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setHasOverflow(el.scrollHeight > el.clientHeight + 32);
+
+    if (distFromBottom > 48) {
+      isPinnedRef.current = false;
+      setShowScrollBottom(true);
+    } else if (distFromBottom <= 24) {
+      isPinnedRef.current = true;
+      setShowScrollBottom(false);
+    }
+
+    // Track active visible user block for minimap highlight
+    if (userBlocks.length > 1) {
+      const containerTop = el.getBoundingClientRect().top;
+      let closestId: string | null = userBlocks[0]?.id ?? null;
+      let bestDist = Number.POSITIVE_INFINITY;
+      for (const b of userBlocks) {
+        const node = userMessageRefs.current.get(b.id);
+        if (!node) continue;
+        const dist = Math.abs(node.getBoundingClientRect().top - containerTop - 80);
+        if (dist < bestDist) {
+          bestDist = dist;
+          closestId = b.id;
+        }
+      }
+      setActiveMinimapId(closestId);
+    }
+  }, [userBlocks]);
+
+  // Reset pin when switching sessions or when a new user message is appended
+  useEffect(() => {
+    if (activeSessionId !== undefined) {
+      isPinnedRef.current = true;
+      setShowScrollBottom(false);
+      setDismissedErrorIds({});
+    }
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    if (userBlocks.length > 0) {
+      isPinnedRef.current = true;
+      setShowScrollBottom(false);
+    }
+  }, [userBlocks.length]);
 
   const scrollSignal =
-    blocks.length +
-    streamText.length +
-    streamTools.length +
-    permissionQueue.length +
-    askQueue.length;
+    blocks.length + streamText.length + streamThinking.length + streamTools.length;
 
-  // Auto-scroll to bottom when new blocks or stream deltas arrive
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || scrollSignal < 0) return;
-    el.scrollTop = el.scrollHeight;
+    if (isPinnedRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+    setHasOverflow(el.scrollHeight > el.clientHeight + 32);
   }, [scrollSignal]);
+
+  useEffect(() => {
+    if (!activeSessionId) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      setHasOverflow(el.scrollHeight > el.clientHeight + 32);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeSessionId]);
+
+  const handleContinueAfterError = async () => {
+    if (!activeSession) return;
+    try {
+      await window.agyDesktop.agent.sendPrompt({
+        sessionId: activeSession.id,
+        text: t("continuePrompt"),
+      });
+      await refreshActiveTranscript();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const needsSetupBanner =
+    (binaryStatus !== null && !binaryStatus.found) ||
+    (authStatus !== null && !authStatus.authenticated);
 
   if (!activeSession) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-        <h2 className="text-xl font-semibold text-[var(--text-primary)]">AGY Desktop</h2>
-        <p className="mt-2 max-w-md text-sm text-[var(--text-secondary)]">
-          Local-first desktop workspace powered by Google Antigravity ACP &amp; Rust Host Core.
-        </p>
+        <h2 className="text-xl font-semibold text-[var(--text-primary)]">{t("heroTitle")}</h2>
+        <p className="mt-2 max-w-md text-sm text-[var(--text-secondary)]">{t("heroSubtitle")}</p>
         <div className="mt-6 flex items-center gap-3">
           <button
             type="button"
             onClick={() => void openProjectDialog()}
             className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-neutral)] px-4 py-2 text-sm font-medium text-[var(--accent-contrast)] hover:opacity-90"
           >
-            <FolderOpen className="h-4 w-4" />
-            <span>Open Project Folder</span>
+            <FolderPlus className="h-4 w-4" />
+            <span>{t("addProject")}</span>
           </button>
           <button
             type="button"
-            onClick={() => void createSession(null)}
+            onClick={() => void createSession(null, { reuseEmpty: true })}
             className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           >
-            <span>New Temporary Session</span>
+            <span>{t("newTemporarySession")}</span>
           </button>
         </div>
       </div>
@@ -235,58 +647,54 @@ export function ChatPane() {
 
   return (
     <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
-      {/* Sub-header with workspace badge */}
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4 text-xs text-[var(--text-secondary)]">
-        <div className="flex min-w-0 items-center gap-2">
-          <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
-          <span className="truncate font-mono text-[11px]">
-            {activeProject ? activeProject.rootPath : "Temporary Session (no workspace root)"}
-          </span>
-        </div>
-        {runtimeStatus?.status === "starting" && (
-          <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--status-warning)]">
-            <Loader2 className="h-3 w-3 animate-spin" />
-            <span>{runtimeStatus.message ?? "Starting Antigravity..."}</span>
-          </span>
-        )}
-      </div>
-
       {/* Main Transcript + Minimap */}
       <div className="relative flex min-h-0 flex-1">
-        <div ref={scrollRef} className="flex-1 overflow-y-auto px-6 py-6">
+        <div
+          ref={scrollRef}
+          onScroll={updateScrollMetrics}
+          onWheel={(e) => {
+            if (e.deltaY < 0) {
+              isPinnedRef.current = false;
+            }
+          }}
+          className="flex-1 overflow-y-auto px-6 py-6"
+        >
           <div className="mx-auto w-full max-w-[760px]">
             {blocks.length === 0 && !isRunning ? (
-              <div className="py-12">
-                <h2 className="text-lg font-medium text-[var(--text-primary)]">
-                  {activeProject ? `Working in ${activeProject.name}` : "Start a conversation"}
-                </h2>
-                <p className="mt-1 text-sm text-[var(--text-secondary)]">
-                  Use Agent mode to code directly, or Plan mode to review steps before editing.
-                </p>
-                <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {[
-                    "Inspect this repository structure and explain the core architecture",
-                    "Review recent git changes and suggest potential edge-case fixes",
-                    "Create a plan to add unit tests for the main module",
-                    "Find TODOs and technical debt across the codebase",
-                  ].map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      onClick={() => insertComposerText(prompt)}
-                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-left text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                    >
-                      {prompt}
-                    </button>
-                  ))}
+              <div className="flex min-h-[45vh] flex-col items-center justify-center py-12 text-center">
+                <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+                  {t("heroTitle")}
+                </h1>
+                <div className="mt-3 flex items-center justify-center gap-1.5 text-sm text-[var(--text-secondary)]">
+                  <span>{t("heroWorkingIn")}</span>
+                  <ProjectHeroSwitcher activeProjectName={activeProject?.name ?? null} />
                 </div>
+
+                {needsSetupBanner && (
+                  <div className="mt-6 flex max-w-lg items-center justify-between gap-3 rounded-xl border border-[var(--status-warning)]/35 bg-[var(--ds-tile)] px-4 py-2.5 text-left text-xs">
+                    <div className="flex items-center gap-2 text-[var(--text-secondary)]">
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--status-warning)]" />
+                      <span>{t("heroSetupBanner")}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openSettings("models-auth")}
+                      className="shrink-0 rounded-lg bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90"
+                    >
+                      {t("heroOpenAuthSettings")}
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="flex flex-col gap-4">
-                {blocks.map((block) => {
+                {blocks.map((block: TranscriptBlock) => {
                   const payload = block.payload as Record<string, unknown>;
+                  const turnFooter = turnFooterByLastBlockId.get(block.id);
+
                   if (block.role === "user" && block.kind === "text") {
                     const text = typeof payload.text === "string" ? payload.text : "";
+                    const steered = Boolean(payload.steered);
                     return (
                       <div
                         key={block.id}
@@ -294,18 +702,34 @@ export function ChatPane() {
                           if (el) userMessageRefs.current.set(block.id, el);
                           else userMessageRefs.current.delete(block.id);
                         }}
-                        className="flex justify-end"
+                        className="group flex flex-col items-end gap-1"
                       >
-                        <div className="selectable-content max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[14px] whitespace-pre-wrap text-[var(--text-primary)]">
+                        <div className="selectable-content max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-2.5 text-[14px] whitespace-pre-wrap text-[var(--text-primary)]">
+                          {steered && (
+                            <span className="mr-1.5 inline-block rounded bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
+                              {t("steeredBadge")}
+                            </span>
+                          )}
                           {text}
+                        </div>
+                        <div className="opacity-0 transition-opacity group-hover:opacity-100">
+                          <CopyButton text={text} />
                         </div>
                       </div>
                     );
                   }
 
                   if (block.kind === "thinking") {
+                    if (!config.showThinking) return null;
                     const text = typeof payload.text === "string" ? payload.text : "";
-                    return text ? <ThinkingCollapsible key={block.id} text={text} /> : null;
+                    return text ? (
+                      <div key={block.id}>
+                        <ThinkingInline text={text} autoCollapse={config.autoCollapseThinking} />
+                        {turnFooter && (
+                          <TurnMetaFooter turn={turnFooter.turn} copyText={turnFooter.copyText} />
+                        )}
+                      </div>
+                    ) : null;
                   }
 
                   if (block.kind === "tool_call") {
@@ -316,8 +740,22 @@ export function ChatPane() {
                       status: (payload.status as LiveToolCall["status"]) ?? "completed",
                       rawInput: payload.rawInput as Record<string, unknown> | undefined,
                       output: typeof payload.output === "string" ? payload.output : undefined,
+                      changedPaths: Array.isArray(payload.changedPaths)
+                        ? (payload.changedPaths as string[])
+                        : undefined,
                     };
-                    return <ToolCallCard key={block.id} tool={tool} />;
+                    return (
+                      <div key={block.id}>
+                        <ToolCallCard
+                          tool={tool}
+                          projectPath={activeProject?.rootPath ?? null}
+                          onOpenFile={openFileInWorkPanel}
+                        />
+                        {turnFooter && (
+                          <TurnMetaFooter turn={turnFooter.turn} copyText={turnFooter.copyText} />
+                        )}
+                      </div>
+                    );
                   }
 
                   if (block.kind === "permission") {
@@ -326,20 +764,31 @@ export function ChatPane() {
                         key={block.id}
                         className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
                       >
-                        Permission:{" "}
-                        <span className="font-medium">{String(payload.toolTitle ?? "")}</span> →{" "}
-                        <span className="font-mono">{String(payload.decision ?? "")}</span>
+                        {t("permissionLogged")}:{" "}
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {String(payload.toolTitle ?? "")}
+                        </span>{" "}
+                        → <span className="font-mono">{String(payload.decision ?? "")}</span>
                       </div>
                     );
                   }
 
                   if (block.kind === "ask") {
+                    const declined = Boolean(payload.declined);
+                    const custom =
+                      typeof payload.customAnswer === "string" ? payload.customAnswer : "";
                     return (
                       <div
                         key={block.id}
                         className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
                       >
-                        Answered: <span className="font-medium">{String(payload.title ?? "")}</span>
+                        {declined ? t("askDeclinedLogged") : t("askLogged")}:{" "}
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {String(payload.title ?? "")}
+                        </span>
+                        {custom && (
+                          <span className="ml-1.5 text-[var(--text-muted)]">({custom})</span>
+                        )}
                       </div>
                     );
                   }
@@ -348,26 +797,59 @@ export function ChatPane() {
                     const text = typeof payload.text === "string" ? payload.text : "";
                     const isError = Boolean(payload.isError);
                     if (isError) {
+                      if (dismissedErrorIds[block.id]) return null;
                       return (
                         <div
                           key={block.id}
-                          className="selectable-content rounded-lg border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-3.5 py-2.5 text-xs text-[var(--status-error)]"
+                          className="rounded-xl border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-3.5 py-2.5 text-xs text-[var(--status-error)]"
                         >
-                          {text}
+                          <div className="selectable-content whitespace-pre-wrap">{text}</div>
+                          <div className="mt-2 flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleContinueAfterError()}
+                              className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90"
+                            >
+                              <Play className="h-3 w-3" />
+                              <span>{t("continueAction")}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDismissedErrorIds((prev) => ({ ...prev, [block.id]: true }))
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-[var(--status-error)]/30 px-2 py-1 text-[11px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                            >
+                              <X className="h-3 w-3" />
+                              <span>{t("dismiss")}</span>
+                            </button>
+                          </div>
                         </div>
                       );
                     }
-                    return <MarkdownRenderer key={block.id} content={text} />;
+                    return (
+                      <div key={block.id} className="group">
+                        <MarkdownRenderer content={text} />
+                        {turnFooter ? (
+                          <TurnMetaFooter turn={turnFooter.turn} copyText={turnFooter.copyText} />
+                        ) : (
+                          <div className="mt-1 flex items-center opacity-0 transition-opacity group-hover:opacity-100">
+                            <CopyButton text={text} />
+                          </div>
+                        )}
+                      </div>
+                    );
                   }
 
                   return null;
                 })}
 
-                {/* Plan Approvals */}
-                {planApprovals.map((approval) => (
+                {/* Resolved Plan History Pills */}
+                {resolvedPlans.map((approval) => (
                   <PlanApprovalBar
                     key={approval.id}
                     approval={approval}
+                    defaultPermissionMode={activeSession.permissionMode}
                     onResolve={(id, decision, perm) => void resolvePlan(id, decision, perm)}
                   />
                 ))}
@@ -375,58 +857,85 @@ export function ChatPane() {
                 {/* Live Streaming Output */}
                 {isRunning && (
                   <div className="flex flex-col gap-2">
-                    {streamThinking && <ThinkingCollapsible text={streamThinking} streaming />}
+                    {config.showThinking && streamThinking && (
+                      <ThinkingInline
+                        text={streamThinking}
+                        streaming
+                        autoCollapse={config.autoCollapseThinking}
+                      />
+                    )}
                     {streamTools.map((tool) => (
-                      <ToolCallCard key={tool.toolCallId} tool={tool} />
+                      <ToolCallCard
+                        key={tool.toolCallId}
+                        tool={tool}
+                        projectPath={activeProject?.rootPath ?? null}
+                        onOpenFile={openFileInWorkPanel}
+                      />
                     ))}
-                    {streamText ? (
-                      <MarkdownRenderer content={streamText} />
-                    ) : (
-                      <div className="flex items-center gap-2 py-2 text-xs text-[var(--text-secondary)]">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Antigravity is working...</span>
-                      </div>
+                    {streamText && <MarkdownRenderer content={streamText} />}
+                    {!hasBlockingInteraction && (
+                      <LiveWorkingRow startedAt={turnStartedAt} runtimeStatus={runtimeStatus} />
                     )}
                   </div>
                 )}
-
-                {/* Inline Queued Permission & Ask Cards */}
-                <PermissionCard
-                  queue={permissionQueue}
-                  onRespond={(reqId, decision, optId) =>
-                    void respondPermission(activeSession.id, reqId, decision, optId)
-                  }
-                />
-                <AskToolCard
-                  queue={askQueue}
-                  onRespond={(reqId, optionIds) =>
-                    void respondAsk(activeSession.id, reqId, optionIds)
-                  }
-                />
               </div>
             )}
           </div>
         </div>
 
-        {/* Right-edge Conversation Minimap */}
-        {userBlocks.length > 1 && (
-          <div className="hidden w-5 shrink-0 flex-col items-center justify-center gap-1.5 pr-1.5 lg:flex">
+        {/* Floating Scroll-to-Bottom Button */}
+        {showScrollBottom && (
+          <button
+            type="button"
+            onClick={() => scrollToBottom(true)}
+            title={t("scrollToBottom")}
+            aria-label={t("scrollToBottom")}
+            className="absolute right-8 bottom-4 z-20 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] text-[var(--text-primary)] shadow-[var(--ds-shadow-popover)] hover:bg-[var(--ds-tile-hover)]"
+          >
+            <ArrowDown className="h-4 w-4" />
+          </button>
+        )}
+
+        {/* Right-edge Conversation Minimap (only when content overflows) */}
+        {userBlocks.length > 1 && hasOverflow && (
+          <div className="relative hidden w-6 shrink-0 flex-col items-center justify-center gap-1.5 pr-1.5 lg:flex">
+            {hoveredMinimap && (
+              <div className="pointer-events-none absolute right-7 z-30 w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-2.5 text-left text-[11.5px] shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
+                <div className="mb-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                  #{hoveredMinimap.idx + 1}
+                </div>
+                <div className="line-clamp-2 text-[var(--text-primary)]">
+                  {hoveredMinimap.preview}
+                </div>
+              </div>
+            )}
             {userBlocks.map((b, idx) => {
               const preview = String((b.payload as Record<string, unknown>).text ?? "").slice(
                 0,
-                60,
+                120,
               );
+              const isCurrent = activeMinimapId === b.id;
               return (
                 <button
                   key={b.id}
                   type="button"
-                  title={`#${idx + 1}: ${preview}`}
+                  aria-label={`#${idx + 1}`}
+                  onMouseEnter={() => setHoveredMinimap({ id: b.id, idx, preview })}
+                  onMouseLeave={() => setHoveredMinimap(null)}
+                  onFocus={() => setHoveredMinimap({ id: b.id, idx, preview })}
+                  onBlur={() => setHoveredMinimap(null)}
                   onClick={() => {
+                    const reduced =
+                      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
                     userMessageRefs.current
                       .get(b.id)
-                      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                      ?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
                   }}
-                  className="h-1.5 w-2.5 rounded-full bg-[var(--border-strong)] transition-all hover:w-3.5 hover:bg-[var(--text-primary)]"
+                  className={`h-1.5 rounded-full transition-all ${
+                    isCurrent
+                      ? "w-4 bg-[var(--text-primary)]"
+                      : "w-2.5 bg-[var(--border-strong)] hover:w-3.5 hover:bg-[var(--text-secondary)]"
+                  }`}
                 />
               );
             })}
@@ -434,11 +943,57 @@ export function ChatPane() {
         )}
       </div>
 
-      {/* Bottom TodoDock + Floating Composer */}
+      {/* Bottom Dock: Pending Plans, Permission/Ask Cards, TodoDock & Floating Composer */}
       <div className="shrink-0 px-4 pb-4 pt-1">
+        {pendingPlans.map((approval) => (
+          <PlanApprovalBar
+            key={approval.id}
+            approval={approval}
+            defaultPermissionMode={activeSession.permissionMode}
+            onResolve={(id, decision, perm) => void resolvePlan(id, decision, perm)}
+          />
+        ))}
+        <PermissionCard
+          queue={permissionQueue}
+          workspaceName={activeProject?.name ?? null}
+          onRespond={(reqId, decision, optId) =>
+            void respondPermission(activeSession.id, reqId, decision, optId)
+          }
+        />
+        <AskToolCard
+          queue={askQueue}
+          onRespond={(reqId, optionIds, customAnswer) =>
+            void respondAsk(activeSession.id, reqId, optionIds, customAnswer)
+          }
+        />
         <TodoDock steps={todoSteps} />
-        <Composer session={activeSession} projectPath={activeProject?.rootPath ?? null} />
+        <Composer
+          session={activeSession}
+          projectPath={activeProject?.rootPath ?? null}
+          lockedByPendingPlan={hasPendingPlan}
+        />
       </div>
+    </div>
+  );
+}
+
+function TurnMetaFooter({ turn, copyText }: { turn: Turn; copyText: string }) {
+  const { t } = useTranslation();
+  const duration = formatDuration(turn.startedAt, turn.endedAt);
+  const hasTokens = turn.inputTokens > 0 || turn.outputTokens > 0 || turn.thinkingTokens > 0;
+
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--text-muted)]">
+      {copyText && <CopyButton text={copyText} />}
+      {duration && <span>{duration}</span>}
+      {hasTokens && (
+        <span className="font-mono">
+          {t("tokensSummary", { input: turn.inputTokens, output: turn.outputTokens })}
+          {turn.thinkingTokens > 0
+            ? ` · ${t("thinkingTokensSummary", { thinking: turn.thinkingTokens })}`
+            : ""}
+        </span>
+      )}
     </div>
   );
 }

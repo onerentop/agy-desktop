@@ -1,3 +1,6 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type {
   AppConfig,
@@ -95,6 +98,11 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("projects:openPath", (_ev, rootPath: string) =>
     host.call("project.openOrCreate", { rootPath }),
   );
+  ipcMain.handle("projects:revealInFolder", async (_ev, rootPath: string) => {
+    if (rootPath && fs.existsSync(rootPath)) {
+      await shell.openPath(rootPath);
+    }
+  });
   ipcMain.handle(
     "projects:update",
     (_ev, input: { id: string; name?: string; pinned?: boolean; archived?: boolean }) =>
@@ -102,8 +110,11 @@ export function registerIpcHandlers(deps: {
   );
 
   // Sessions
-  ipcMain.handle("sessions:list", (_ev, projectId?: string | null) =>
-    host.call("session.list", projectId === undefined ? {} : { projectId }),
+  ipcMain.handle("sessions:list", (_ev, projectId?: string | null, includeArchived = false) =>
+    host.call(
+      "session.list",
+      projectId === undefined ? { includeArchived } : { projectId, includeArchived },
+    ),
   );
   ipcMain.handle(
     "sessions:create",
@@ -139,6 +150,9 @@ export function registerIpcHandlers(deps: {
     await agent.closeSession(id);
     await host.call("session.delete", { id });
   });
+  ipcMain.handle("sessions:fork", (_ev, id: string, title?: string) =>
+    host.call("session.fork", title ? { id, title } : { id }),
+  );
   ipcMain.handle("sessions:getTranscript", async (_ev, sessionId: string) => {
     const [turns, blocks, planApprovals] = await Promise.all([
       host.call("turn.list", { sessionId }),
@@ -151,11 +165,15 @@ export function registerIpcHandlers(deps: {
       planApprovals,
       pendingPermissions: agent.getPendingPermissionsForSession(sessionId),
       pendingAsks: agent.getPendingAsksForSession(sessionId),
+      queuedPrompts: agent.getQueuedPromptsForSession(sessionId),
     };
   });
 
   // Agent
   ipcMain.handle("agent:sendPrompt", (_ev, input: SendPromptInput) => agent.sendPrompt(input));
+  ipcMain.handle("agent:removeQueuedPrompt", (_ev, sessionId: string, queueItemId: string) => {
+    agent.removeQueuedPrompt(sessionId, queueItemId);
+  });
   ipcMain.handle("agent:cancelTurn", (_ev, sessionId: string) => agent.cancelTurn(sessionId));
   ipcMain.handle(
     "agent:respondPermission",
@@ -168,8 +186,10 @@ export function registerIpcHandlers(deps: {
       },
     ) => agent.respondPermission(input),
   );
-  ipcMain.handle("agent:respondAsk", (_ev, input: { requestId: string; optionIds: string[] }) =>
-    agent.respondAsk(input),
+  ipcMain.handle(
+    "agent:respondAsk",
+    (_ev, input: { requestId: string; optionIds: string[]; customAnswer?: string }) =>
+      agent.respondAsk(input),
   );
   ipcMain.handle(
     "agent:resolvePlan",
@@ -204,6 +224,59 @@ export function registerIpcHandlers(deps: {
       };
     });
   });
+  ipcMain.handle(
+    "agent:savePastedImage",
+    async (
+      _ev,
+      input: { dataBase64: string; mimeType: string; name?: string },
+    ): Promise<AttachmentInput> => {
+      const pasteDir = path.join(os.tmpdir(), "agy-d-paste");
+      fs.mkdirSync(pasteDir, { recursive: true });
+      const ext =
+        input.mimeType === "image/jpeg"
+          ? ".jpg"
+          : input.mimeType === "image/webp"
+            ? ".webp"
+            : input.mimeType === "image/gif"
+              ? ".gif"
+              : ".png";
+      const fileName =
+        input.name?.replace(/[^a-zA-Z0-9._-]/g, "_") ||
+        `paste-${Date.now()}-${crypto.randomBytes(3).toString("hex")}${ext}`;
+      const filePath = path.join(pasteDir, fileName);
+      const buf = Buffer.from(input.dataBase64, "base64");
+      fs.writeFileSync(filePath, buf);
+      return {
+        name: fileName,
+        path: filePath,
+        mimeType: input.mimeType || "image/png",
+        type: "image",
+      };
+    },
+  );
+  ipcMain.handle(
+    "agent:inspectDroppedFiles",
+    async (_ev, filePaths: string[]): Promise<AttachmentInput[]> => {
+      const out: AttachmentInput[] = [];
+      for (const filePath of filePaths) {
+        if (!filePath || typeof filePath !== "string") continue;
+        try {
+          const stat = fs.statSync(filePath);
+          if (!stat.isFile()) continue;
+          const { mimeType, type } = mimeFromExt(filePath);
+          out.push({
+            name: path.basename(filePath),
+            path: filePath,
+            mimeType,
+            type,
+          });
+        } catch {
+          // ignore unreadable dropped paths
+        }
+      }
+      return out;
+    },
+  );
 
   // Workspace Files
   ipcMain.handle("files:listTree", (_ev, projectPath: string, relDir?: string, maxDepth?: number) =>

@@ -1,5 +1,5 @@
 import type { AcpNormalizedEvent, AgyDesktopApi, PreviewState } from "@agy-desktop/shared";
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 const agyDesktop: AgyDesktopApi = {
   platform: process.platform,
@@ -25,22 +25,29 @@ const agyDesktop: AgyDesktopApi = {
     list: (includeArchived) => ipcRenderer.invoke("projects:list", includeArchived),
     pickAndOpen: () => ipcRenderer.invoke("projects:pickAndOpen"),
     openPath: (rootPath) => ipcRenderer.invoke("projects:openPath", rootPath),
+    revealInFolder: (rootPath) => ipcRenderer.invoke("projects:revealInFolder", rootPath),
     update: (input) => ipcRenderer.invoke("projects:update", input),
   },
   sessions: {
-    list: (projectId) => ipcRenderer.invoke("sessions:list", projectId),
+    list: (projectId, includeArchived) =>
+      ipcRenderer.invoke("sessions:list", projectId, includeArchived),
     create: (input) => ipcRenderer.invoke("sessions:create", input),
     update: (input) => ipcRenderer.invoke("sessions:update", input),
     delete: (id) => ipcRenderer.invoke("sessions:delete", id),
+    fork: (id, title) => ipcRenderer.invoke("sessions:fork", id, title),
     getTranscript: (sessionId) => ipcRenderer.invoke("sessions:getTranscript", sessionId),
   },
   agent: {
     sendPrompt: (input) => ipcRenderer.invoke("agent:sendPrompt", input),
+    removeQueuedPrompt: (sessionId, queueItemId) =>
+      ipcRenderer.invoke("agent:removeQueuedPrompt", sessionId, queueItemId),
     cancelTurn: (sessionId) => ipcRenderer.invoke("agent:cancelTurn", sessionId),
     respondPermission: (input) => ipcRenderer.invoke("agent:respondPermission", input),
     respondAsk: (input) => ipcRenderer.invoke("agent:respondAsk", input),
     resolvePlan: (input) => ipcRenderer.invoke("agent:resolvePlan", input),
     pickAttachments: () => ipcRenderer.invoke("agent:pickAttachments"),
+    savePastedImage: (input) => ipcRenderer.invoke("agent:savePastedImage", input),
+    inspectDroppedFiles: (filePaths) => ipcRenderer.invoke("agent:inspectDroppedFiles", filePaths),
     onEvent: (listener) => {
       const handler = (_ev: Electron.IpcRendererEvent, event: AcpNormalizedEvent) => {
         listener(event);
@@ -57,6 +64,7 @@ const agyDesktop: AgyDesktopApi = {
     readText: (projectPath, relPath) => ipcRenderer.invoke("files:readText", projectPath, relPath),
     searchNames: (projectPath, query, limit) =>
       ipcRenderer.invoke("files:searchNames", projectPath, query, limit),
+    getPathForFile: (file) => webUtils.getPathForFile(file),
   },
   review: {
     status: (projectPath) => ipcRenderer.invoke("review:status", projectPath),

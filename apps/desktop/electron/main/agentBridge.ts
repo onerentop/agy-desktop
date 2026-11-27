@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +23,7 @@ import {
   type PendingPermissionRequest,
   type PermissionMode,
   type PlanApproval,
+  type QueuedPromptItem,
   type SendPromptInput,
   type SlashCommand,
 } from "@agy-desktop/shared";
@@ -68,7 +70,7 @@ export class AgentBridge {
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
   private readonly pendingAsks = new Map<string, PendingAskEntry>();
   private readonly activeTurns = new Map<string, TurnAccumulator>();
-  private readonly promptQueues = new Map<string, SendPromptInput[]>();
+  private readonly promptQueues = new Map<string, QueuedPromptItem[]>();
 
   constructor(options: {
     userDataDir: string;
@@ -204,6 +206,22 @@ export class AgentBridge {
       .map((e) => e.request);
   }
 
+  getQueuedPromptsForSession(sessionId: string): QueuedPromptItem[] {
+    return [...(this.promptQueues.get(sessionId) ?? [])];
+  }
+
+  removeQueuedPrompt(sessionId: string, queueItemId: string): void {
+    const prev = this.promptQueues.get(sessionId);
+    if (!prev) return;
+    const next = prev.filter((item) => item.id !== queueItemId);
+    if (next.length === 0) {
+      this.promptQueues.delete(sessionId);
+    } else {
+      this.promptQueues.set(sessionId, next);
+    }
+    this.emitEvent({ type: "queue_updated", sessionId, queue: next });
+  }
+
   async respondPermission(input: {
     requestId: string;
     decision: "allow_once" | "allow_session" | "deny";
@@ -238,11 +256,16 @@ export class AgentBridge {
     entry.resolve({ decision: input.decision, optionId: input.optionId });
   }
 
-  async respondAsk(input: { requestId: string; optionIds: string[] }): Promise<void> {
+  async respondAsk(input: {
+    requestId: string;
+    optionIds: string[];
+    customAnswer?: string;
+  }): Promise<void> {
     const entry = this.pendingAsks.get(input.requestId);
     if (!entry) return;
     this.pendingAsks.delete(input.requestId);
 
+    const trimmedCustom = input.customAnswer?.trim();
     await this.host.call("transcript.appendBlock", {
       sessionId: entry.request.sessionId,
       turnId: this.activeTurns.get(entry.request.sessionId)?.turnId ?? null,
@@ -252,10 +275,22 @@ export class AgentBridge {
         title: entry.request.title,
         prompt: entry.request.prompt,
         selectedOptionIds: input.optionIds,
+        ...(trimmedCustom ? { customAnswer: trimmedCustom } : {}),
+        declined: input.optionIds.length === 0 && !trimmedCustom,
       },
     });
 
     entry.resolve({ optionIds: input.optionIds });
+
+    // If the user provided a custom free-text answer without picking a predefined option,
+    // follow up with a steer/queued prompt so the agent receives the custom text.
+    if (trimmedCustom && input.optionIds.length === 0) {
+      void this.sendPrompt({
+        sessionId: entry.request.sessionId,
+        text: trimmedCustom,
+        steer: true,
+      }).catch(() => {});
+    }
   }
 
   async resolvePlan(input: {
@@ -286,10 +321,11 @@ export class AgentBridge {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
 
-    // If a turn is already active on this session, either steer or enqueue.
+    // If a turn is already active on this session, steer when explicitly requested (Alt+Enter),
+    // otherwise enqueue into the visible prompt queue.
     const existingRuntime = this.pool.get(input.sessionId);
     if (this.activeTurns.has(input.sessionId)) {
-      if (existingRuntime?.isRunning && existingRuntime.canSteer) {
+      if (input.steer && existingRuntime?.isRunning && existingRuntime.canSteer) {
         await this.host.call("transcript.appendBlock", {
           sessionId: input.sessionId,
           turnId: this.activeTurns.get(input.sessionId)?.turnId ?? null,
@@ -297,18 +333,36 @@ export class AgentBridge {
           kind: "text",
           payload: { text: input.text, steered: true },
         });
-        void existingRuntime.sendPrompt(
-          this.activeTurns.get(input.sessionId)?.turnId ?? "steer",
-          input.text,
-          input.attachments,
-        );
+        void existingRuntime
+          .sendPrompt(
+            this.activeTurns.get(input.sessionId)?.turnId ?? "steer",
+            input.text,
+            input.attachments,
+            { isSteer: true },
+          )
+          .catch((err) => {
+            const message = err instanceof Error ? err.message : String(err);
+            this.emitEvent({
+              type: "error",
+              sessionId: input.sessionId,
+              message: `Steer failed: ${message}`,
+              code: "steer_failed",
+            });
+          });
         return { turnId: this.activeTurns.get(input.sessionId)?.turnId ?? "steer" };
       }
 
       const queue = this.promptQueues.get(input.sessionId) ?? [];
-      queue.push(input);
-      this.promptQueues.set(input.sessionId, queue);
-      return { turnId: "queued", queued: true };
+      const item: QueuedPromptItem = {
+        id: crypto.randomUUID(),
+        text: input.text,
+        attachments: input.attachments ?? [],
+        createdAt: Date.now(),
+      };
+      const nextQueue = [...queue, item];
+      this.promptQueues.set(input.sessionId, nextQueue);
+      this.emitEvent({ type: "queue_updated", sessionId: input.sessionId, queue: nextQueue });
+      return { turnId: item.id, queued: true };
     }
 
     return await this.executeTurn(input);
@@ -513,15 +567,28 @@ export class AgentBridge {
     // Drain queued prompts for this session
     const queue = this.promptQueues.get(acc.sessionId);
     if (queue && queue.length > 0 && status !== "cancelled") {
-      const next = queue.shift();
+      const [next, ...rest] = queue;
+      if (rest.length === 0) {
+        this.promptQueues.delete(acc.sessionId);
+      } else {
+        this.promptQueues.set(acc.sessionId, rest);
+      }
+      this.emitEvent({ type: "queue_updated", sessionId: acc.sessionId, queue: rest });
       if (next) {
-        void this.executeTurn(next);
+        void this.executeTurn({
+          sessionId: acc.sessionId,
+          text: next.text,
+          attachments: next.attachments,
+        });
       }
     }
   }
 
   async cancelTurn(sessionId: string): Promise<void> {
-    this.promptQueues.delete(sessionId);
+    if (this.promptQueues.has(sessionId)) {
+      this.promptQueues.delete(sessionId);
+      this.emitEvent({ type: "queue_updated", sessionId, queue: [] });
+    }
     // Reject pending permissions/asks for this session so the runtime unblocks cleanly
     for (const [reqId, entry] of this.pendingPermissions) {
       if (entry.request.sessionId === sessionId) {
