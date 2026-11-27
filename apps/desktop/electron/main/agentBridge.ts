@@ -1104,14 +1104,36 @@ export class AgentBridge {
       }
     }
 
+    const estimateFallbackTokens = (text: string): number => {
+      if (!text) return 0;
+      let cjk = 0;
+      for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (
+          (code >= 0x4e00 && code <= 0x9fff) ||
+          (code >= 0x3400 && code <= 0x4dbf) ||
+          (code >= 0x3000 && code <= 0x303f) ||
+          (code >= 0xff00 && code <= 0xffef)
+        ) {
+          cjk += 1;
+        }
+      }
+      return Math.max(1, Math.ceil(cjk / 1.5 + (text.length - cjk) / 3.8));
+    };
+
+    const finalOutputTokens =
+      acc.outputTokens > 0 ? acc.outputTokens : estimateFallbackTokens(acc.textContent);
+    const finalThinkingTokens =
+      acc.thinkingTokens > 0 ? acc.thinkingTokens : estimateFallbackTokens(acc.thinkingContent);
+
     await this.host
       .call("turn.finish", {
         turnId: acc.turnId,
         status,
         postTreeOid,
         inputTokens: acc.inputTokens,
-        outputTokens: acc.outputTokens,
-        thinkingTokens: acc.thinkingTokens,
+        outputTokens: finalOutputTokens,
+        thinkingTokens: finalThinkingTokens,
       })
       .catch(() => {});
 
@@ -1431,11 +1453,13 @@ export class AgentBridge {
       await this.host.call("todo.replace", { sessionId: event.sessionId, todos }).catch(() => {});
       this.emitEvent({ type: "todos_updated", sessionId: event.sessionId });
     } else if (event.type === "usage_updated") {
-      const acc = this.activeTurns.get(event.sessionId);
+      const acc = boundAcc ?? this.activeTurns.get(event.sessionId);
       if (!acc) return;
-      acc.inputTokens = event.inputTokens;
-      acc.outputTokens = event.outputTokens;
-      acc.thinkingTokens = event.thinkingTokens;
+      if (event.inputTokens > 0) acc.inputTokens = Math.max(acc.inputTokens, event.inputTokens);
+      if (event.outputTokens > 0) acc.outputTokens = Math.max(acc.outputTokens, event.outputTokens);
+      if (event.thinkingTokens > 0) {
+        acc.thinkingTokens = Math.max(acc.thinkingTokens, event.thinkingTokens);
+      }
     }
   }
 }

@@ -6,7 +6,6 @@ import {
   FileText,
   Folder,
   Mic,
-  Minimize2,
   Paperclip,
   Search,
   Settings,
@@ -22,8 +21,7 @@ import { generateFollowUpSuggestions } from "../../lib/followUpSuggestions.ts";
 import { insertTextAtCursor } from "../../lib/voiceState.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import { VoiceOverlay } from "../voice/VoiceOverlay.tsx";
-
-const CONTEXT_WINDOW_TOKENS = 200_000;
+import { ContextUsagePopover } from "./ContextUsagePopover.tsx";
 
 const BUILTIN_SLASH_COMMANDS: Array<{ name: string; description: string }> = [
   { name: "new", description: "Start a new session" },
@@ -79,11 +77,7 @@ export function Composer({
   const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
   const showToast = useAppStore((s) => s.showToast);
   const blocks = useAppStore((s) => s.blocks);
-  const turns = useAppStore((s) => s.turns);
-  const contextCheckpoints = useAppStore((s) => s.contextCheckpoints);
   const compactSession = useAppStore((s) => s.compactSession);
-  const [showRemainingPct, setShowRemainingPct] = useState(false);
-  const [compacting, setCompacting] = useState(false);
   const [largeTexts, setLargeTexts] = useState<LargeTextChip[]>([]);
   const [clipboardQuery, setClipboardQuery] = useState("");
   const [dictating, setDictating] = useState(false);
@@ -336,12 +330,7 @@ export function Composer({
 
         if (cmd === "compact") {
           clearSessionDraft(session.id);
-          setCompacting(true);
-          try {
-            await compactSession(session.id);
-          } finally {
-            setCompacting(false);
-          }
+          await compactSession(session.id);
           return;
         }
 
@@ -676,63 +665,6 @@ export function Composer({
     if (!q) return true;
     return m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q);
   });
-
-  const contextStats = useMemo(() => {
-    let startIdx = 0;
-    for (let i = blocks.length - 1; i >= 0; i -= 1) {
-      if (blocks[i]?.kind === "compaction") {
-        startIdx = i;
-        break;
-      }
-    }
-    let charCount = 0;
-    for (let i = startIdx; i < blocks.length; i += 1) {
-      const b = blocks[i];
-      if (!b) continue;
-      const p = b.payload as Record<string, unknown>;
-      if (typeof p.text === "string") charCount += p.text.length;
-      if (typeof p.summary === "string") charCount += p.summary.length;
-      if (typeof p.output === "string") charCount += Math.min(400, p.output.length);
-    }
-    const estTokens = Math.max(0, Math.ceil(charCount / 3.2));
-    const usedRatio = Math.min(1, estTokens / CONTEXT_WINDOW_TOKENS);
-    const usedPct = Math.round(usedRatio * 100);
-    const remainPct = Math.max(0, 100 - usedPct);
-
-    let totalIn = 0;
-    let totalOut = 0;
-    let totalThink = 0;
-    let totalDurationMs = 0;
-    for (const tr of turns) {
-      totalIn += tr.inputTokens;
-      totalOut += tr.outputTokens;
-      totalThink += tr.thinkingTokens;
-      if (tr.endedAt && tr.endedAt > tr.startedAt) {
-        totalDurationMs += tr.endedAt - tr.startedAt;
-      }
-    }
-    return {
-      estTokens,
-      usedRatio,
-      usedPct,
-      remainPct,
-      totalIn,
-      totalOut,
-      totalThink,
-      totalDurationMs,
-      latestCheckpoint: contextCheckpoints[0] ?? null,
-    };
-  }, [blocks, turns, contextCheckpoints]);
-
-  const ringRadius = 7;
-  const ringCircumference = 2 * Math.PI * ringRadius;
-  const ringDashOffset = ringCircumference * (1 - contextStats.usedRatio);
-  const ringStrokeClass =
-    contextStats.usedPct >= 80
-      ? "stroke-[var(--status-error)]"
-      : contextStats.usedPct >= 55
-        ? "stroke-[var(--status-warning)]"
-        : "stroke-[var(--status-success)]";
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Drag-and-drop file zone wrapping composer
@@ -1290,140 +1222,14 @@ export function Composer({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {/* Context Usage Ring & Inspector Popover */}
-            <div className="relative" data-composer-popover>
-              <button
-                type="button"
-                onClick={() => setOpenPopover(openPopover === "context" ? null : "context")}
-                title={t("contextInspectorTitle")}
-                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              >
-                <svg className="h-4 w-4 -rotate-90" viewBox="0 0 18 18" aria-hidden="true">
-                  <circle
-                    cx="9"
-                    cy="9"
-                    r={ringRadius}
-                    fill="none"
-                    strokeWidth="2"
-                    className="stroke-[var(--border-strong)]"
-                  />
-                  <circle
-                    cx="9"
-                    cy="9"
-                    r={ringRadius}
-                    fill="none"
-                    strokeWidth="2"
-                    strokeDasharray={ringCircumference}
-                    strokeDashoffset={ringDashOffset}
-                    strokeLinecap="round"
-                    className={ringStrokeClass}
-                  />
-                </svg>
-                <span className="font-mono">
-                  {showRemainingPct ? `${contextStats.remainPct}%` : `${contextStats.usedPct}%`}
-                </span>
-              </button>
-
-              {openPopover === "context" && (
-                <div
-                  role="dialog"
-                  className="absolute right-0 bottom-full z-40 mb-2 w-72 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-3 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[var(--text-primary)]">
-                      {t("contextInspectorTitle")}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowRemainingPct((v) => !v)}
-                      className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      {showRemainingPct
-                        ? t("contextRemainPct", { pct: contextStats.remainPct })
-                        : t("contextUsedPct", { pct: contextStats.usedPct })}
-                    </button>
-                  </div>
-
-                  <div className="mt-2">
-                    <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
-                      <span>{t("contextWindowEst")}</span>
-                      <span className="font-mono">
-                        ~{contextStats.estTokens.toLocaleString()} /{" "}
-                        {CONTEXT_WINDOW_TOKENS.toLocaleString()}
-                      </span>
-                    </div>
-                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--border-subtle)]">
-                      <div
-                        style={{ width: `${Math.min(100, contextStats.usedPct)}%` }}
-                        className={`h-full rounded-full transition-all ${
-                          contextStats.usedPct >= 80
-                            ? "bg-[var(--status-error)]"
-                            : contextStats.usedPct >= 55
-                              ? "bg-[var(--status-warning)]"
-                              : "bg-[var(--status-success)]"
-                        }`}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-[11px]">
-                    <div className="mb-1 font-medium text-[var(--text-secondary)]">
-                      {t("contextTurnsSummary")} ({turns.length})
-                    </div>
-                    <div className="grid grid-cols-2 gap-1 font-mono text-[10.5px] text-[var(--text-muted)]">
-                      <span>
-                        {t("contextTokensIn")}: {contextStats.totalIn.toLocaleString()}
-                      </span>
-                      <span>
-                        {t("contextTokensOut")}: {contextStats.totalOut.toLocaleString()}
-                      </span>
-                      <span>
-                        {t("contextTokensThink")}: {contextStats.totalThink.toLocaleString()}
-                      </span>
-                      <span>
-                        {t("contextDuration")}:{" "}
-                        {contextStats.totalDurationMs > 0
-                          ? `${(contextStats.totalDurationMs / 1000).toFixed(1)}s`
-                          : "—"}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="mt-2.5 text-[11px] text-[var(--text-secondary)]">
-                    <div className="font-medium">{t("contextLatestCheckpoint")}</div>
-                    {contextStats.latestCheckpoint ? (
-                      <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
-                        {new Date(contextStats.latestCheckpoint.createdAt).toLocaleTimeString()} ·{" "}
-                        {contextStats.latestCheckpoint.estimatedTokensBefore} →{" "}
-                        {contextStats.latestCheckpoint.estimatedTokensAfter} tok
-                      </div>
-                    ) : (
-                      <div className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">
-                        {t("contextNoCheckpoint")}
-                      </div>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={isRunning || compacting || blocks.length === 0}
-                    onClick={async () => {
-                      setCompacting(true);
-                      try {
-                        await compactSession(session.id);
-                        setOpenPopover(null);
-                      } finally {
-                        setCompacting(false);
-                      }
-                    }}
-                    className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
-                  >
-                    <Minimize2 className="h-3.5 w-3.5" />
-                    <span>{t("compactBtn")}</span>
-                  </button>
-                </div>
-              )}
-            </div>
+            {/* Context Usage Ring, Live Token Speed & Inspector Popover */}
+            <ContextUsagePopover
+              sessionId={session.id}
+              modelId={activeModel?.id ?? session.modelId}
+              open={openPopover === "context"}
+              onToggle={() => setOpenPopover(openPopover === "context" ? null : "context")}
+              onClose={() => setOpenPopover(null)}
+            />
 
             {/* Combined Model × Reasoning Chip */}
             <div className="relative" data-composer-popover>

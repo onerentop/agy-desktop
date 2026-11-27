@@ -43,6 +43,11 @@ import type {
   WorktreeStatus,
 } from "@agy-desktop/shared";
 import { create } from "zustand";
+import {
+  createEmptySessionTelemetry,
+  estimateTextTokens,
+  type SessionTelemetry,
+} from "../lib/contextUsageMetrics.ts";
 import { i18n } from "../lib/i18n.ts";
 
 export type WorkPanelTab = "review" | "files" | "preview" | "workers" | `plugin:${string}`;
@@ -145,6 +150,7 @@ interface AppState {
   // Live streaming state (keyed by sessionId)
   runningSessions: Record<string, boolean>;
   turnStartedAtBySession: Record<string, number>;
+  telemetryBySession: Record<string, SessionTelemetry>;
   runtimeStatusBySession: Record<string, { status: string; message?: string }>;
   streamingTextBySession: Record<string, string>;
   streamingThinkingBySession: Record<string, string>;
@@ -535,6 +541,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   runningSessions: {},
   turnStartedAtBySession: {},
+  telemetryBySession: {},
   runtimeStatusBySession: {},
   streamingTextBySession: {},
   streamingThinkingBySession: {},
@@ -1503,31 +1510,65 @@ export const useAppStore = create<AppState>((set, get) => ({
         }));
         break;
       case "text_delta":
-        set((s) => ({
-          runningSessions: { ...s.runningSessions, [event.sessionId]: true },
-          turnStartedAtBySession: s.turnStartedAtBySession[event.sessionId]
-            ? s.turnStartedAtBySession
-            : { ...s.turnStartedAtBySession, [event.sessionId]: Date.now() },
-          streamingTextBySession: {
-            ...s.streamingTextBySession,
-            [event.sessionId]: (s.streamingTextBySession[event.sessionId] ?? "") + event.delta,
-          },
-        }));
+        set((s) => {
+          const now = Date.now();
+          const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
+          const turnStart =
+            prevTel.activeTurnStartedAt ?? s.turnStartedAtBySession[event.sessionId] ?? now;
+          return {
+            runningSessions: { ...s.runningSessions, [event.sessionId]: true },
+            turnStartedAtBySession: s.turnStartedAtBySession[event.sessionId]
+              ? s.turnStartedAtBySession
+              : { ...s.turnStartedAtBySession, [event.sessionId]: turnStart },
+            streamingTextBySession: {
+              ...s.streamingTextBySession,
+              [event.sessionId]: (s.streamingTextBySession[event.sessionId] ?? "") + event.delta,
+            },
+            telemetryBySession: {
+              ...s.telemetryBySession,
+              [event.sessionId]: {
+                ...prevTel,
+                activeTurnStartedAt: turnStart,
+                activeFirstTokenAt: prevTel.activeFirstTokenAt ?? now,
+                activeLastTokenAt: now,
+                activeLiveOutputChars: prevTel.activeLiveOutputChars + event.delta.length,
+              },
+            },
+          };
+        });
         break;
       case "thinking_delta":
-        set((s) => ({
-          runningSessions: { ...s.runningSessions, [event.sessionId]: true },
-          turnStartedAtBySession: s.turnStartedAtBySession[event.sessionId]
-            ? s.turnStartedAtBySession
-            : { ...s.turnStartedAtBySession, [event.sessionId]: Date.now() },
-          streamingThinkingBySession: {
-            ...s.streamingThinkingBySession,
-            [event.sessionId]: (s.streamingThinkingBySession[event.sessionId] ?? "") + event.delta,
-          },
-        }));
+        set((s) => {
+          const now = Date.now();
+          const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
+          const turnStart =
+            prevTel.activeTurnStartedAt ?? s.turnStartedAtBySession[event.sessionId] ?? now;
+          return {
+            runningSessions: { ...s.runningSessions, [event.sessionId]: true },
+            turnStartedAtBySession: s.turnStartedAtBySession[event.sessionId]
+              ? s.turnStartedAtBySession
+              : { ...s.turnStartedAtBySession, [event.sessionId]: turnStart },
+            streamingThinkingBySession: {
+              ...s.streamingThinkingBySession,
+              [event.sessionId]:
+                (s.streamingThinkingBySession[event.sessionId] ?? "") + event.delta,
+            },
+            telemetryBySession: {
+              ...s.telemetryBySession,
+              [event.sessionId]: {
+                ...prevTel,
+                activeTurnStartedAt: turnStart,
+                activeFirstTokenAt: prevTel.activeFirstTokenAt ?? now,
+                activeLastTokenAt: now,
+                activeLiveThinkingChars: prevTel.activeLiveThinkingChars + event.delta.length,
+              },
+            },
+          };
+        });
         break;
       case "tool_call":
         set((s) => {
+          const now = Date.now();
           const prev = s.streamingToolsBySession[event.sessionId] ?? [];
           const idx = prev.findIndex((t) => t.toolCallId === event.toolCallId);
           const existing = idx === -1 ? null : prev[idx];
@@ -1549,14 +1590,71 @@ export const useAppStore = create<AppState>((set, get) => ({
             changedPaths: mergedPaths.size > 0 ? [...mergedPaths] : undefined,
           };
           const next = idx === -1 ? [...prev, item] : prev.map((t, i) => (i === idx ? item : t));
+
+          const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
+          const turnStart =
+            prevTel.activeTurnStartedAt ?? s.turnStartedAtBySession[event.sessionId] ?? now;
+          const nextToolStarts = { ...prevTel.activeToolStarts };
+          let nextToolElapsed = prevTel.activeToolElapsedMs;
+          if (event.status === "in_progress" || event.status === "pending") {
+            if (nextToolStarts[event.toolCallId] === undefined) {
+              nextToolStarts[event.toolCallId] = now;
+            }
+          } else {
+            const startedAt = nextToolStarts[event.toolCallId];
+            if (startedAt !== undefined) {
+              nextToolElapsed += Math.max(0, now - startedAt);
+              delete nextToolStarts[event.toolCallId];
+            }
+          }
+
           return {
             runningSessions: { ...s.runningSessions, [event.sessionId]: true },
             turnStartedAtBySession: s.turnStartedAtBySession[event.sessionId]
               ? s.turnStartedAtBySession
-              : { ...s.turnStartedAtBySession, [event.sessionId]: Date.now() },
+              : { ...s.turnStartedAtBySession, [event.sessionId]: turnStart },
             streamingToolsBySession: {
               ...s.streamingToolsBySession,
               [event.sessionId]: next,
+            },
+            telemetryBySession: {
+              ...s.telemetryBySession,
+              [event.sessionId]: {
+                ...prevTel,
+                activeTurnStartedAt: turnStart,
+                activeToolStarts: nextToolStarts,
+                activeToolElapsedMs: nextToolElapsed,
+              },
+            },
+          };
+        });
+        break;
+      case "usage_updated":
+        set((s) => {
+          const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
+          const nextSessionCost =
+            event.costAmount !== undefined ? event.costAmount : prevTel.sessionCostAmount;
+          return {
+            telemetryBySession: {
+              ...s.telemetryBySession,
+              [event.sessionId]: {
+                ...prevTel,
+                contextWindow: event.contextWindow ?? prevTel.contextWindow,
+                contextUsed: event.contextUsed ?? prevTel.contextUsed,
+                lastTurnInputTokens:
+                  event.inputTokens > 0 ? event.inputTokens : prevTel.lastTurnInputTokens,
+                lastTurnOutputTokens:
+                  event.outputTokens > 0 ? event.outputTokens : prevTel.lastTurnOutputTokens,
+                lastTurnThinkingTokens:
+                  event.thinkingTokens > 0 ? event.thinkingTokens : prevTel.lastTurnThinkingTokens,
+                lastTurnCachedReadTokens:
+                  event.cachedReadTokens ?? prevTel.lastTurnCachedReadTokens,
+                lastTurnCachedWriteTokens:
+                  event.cachedWriteTokens ?? prevTel.lastTurnCachedWriteTokens,
+                lastTurnCostAmount: event.costAmount ?? prevTel.lastTurnCostAmount,
+                sessionCostAmount: nextSessionCost,
+                costCurrency: event.costCurrency ?? prevTel.costCurrency,
+              },
             },
           };
         });
@@ -1609,14 +1707,71 @@ export const useAppStore = create<AppState>((set, get) => ({
         break;
       case "turn_completed":
         set((s) => {
+          const now = Date.now();
           const nextStarted = { ...s.turnStartedAtBySession };
           delete nextStarted[event.sessionId];
+
+          const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
+          const turnStart =
+            prevTel.activeTurnStartedAt ?? s.turnStartedAtBySession[event.sessionId];
+          let turnToolMs = prevTel.activeToolElapsedMs;
+          for (const started of Object.values(prevTel.activeToolStarts)) {
+            turnToolMs += Math.max(0, now - started);
+          }
+          const turnNetworkMs =
+            turnStart && prevTel.activeFirstTokenAt
+              ? Math.max(0, prevTel.activeFirstTokenAt - turnStart)
+              : turnStart
+                ? Math.max(0, now - turnStart - turnToolMs)
+                : 0;
+          const turnModelMs = prevTel.activeFirstTokenAt
+            ? Math.max(
+                0,
+                (prevTel.activeLastTokenAt ?? now) - prevTel.activeFirstTokenAt - turnToolMs,
+              )
+            : 0;
+
+          const liveText = s.streamingTextBySession[event.sessionId] ?? "";
+          const liveThink = s.streamingThinkingBySession[event.sessionId] ?? "";
+          const reportedGen = prevTel.lastTurnOutputTokens + prevTel.lastTurnThinkingTokens;
+          const estGen = estimateTextTokens(liveText) + estimateTextTokens(liveThink);
+          const measuredGen = reportedGen > 0 ? reportedGen : estGen;
+          const measuredWindowMs =
+            turnModelMs >= 200
+              ? turnModelMs
+              : turnStart
+                ? Math.max(200, now - turnStart - turnToolMs)
+                : 0;
+
           return {
             runningSessions: { ...s.runningSessions, [event.sessionId]: false },
             turnStartedAtBySession: nextStarted,
             streamingTextBySession: { ...s.streamingTextBySession, [event.sessionId]: "" },
             streamingThinkingBySession: { ...s.streamingThinkingBySession, [event.sessionId]: "" },
             streamingToolsBySession: { ...s.streamingToolsBySession, [event.sessionId]: [] },
+            telemetryBySession: {
+              ...s.telemetryBySession,
+              [event.sessionId]: {
+                ...prevTel,
+                activeTurnStartedAt: null,
+                activeFirstTokenAt: null,
+                activeLastTokenAt: null,
+                activeLiveOutputChars: 0,
+                activeLiveThinkingChars: 0,
+                activeToolStarts: {},
+                activeToolElapsedMs: 0,
+                lastTurnOutputTokensMeasured:
+                  measuredGen > 0 ? measuredGen : prevTel.lastTurnOutputTokensMeasured,
+                lastTurnOutputEstimated: reportedGen === 0,
+                lastTurnResponseMs:
+                  measuredGen > 0 && measuredWindowMs > 0
+                    ? measuredWindowMs
+                    : prevTel.lastTurnResponseMs,
+                totalNetworkRequestMs: prevTel.totalNetworkRequestMs + turnNetworkMs,
+                totalModelResponseMs: prevTel.totalModelResponseMs + turnModelMs,
+                totalToolCallMs: prevTel.totalToolCallMs + turnToolMs,
+              },
+            },
           };
         });
         if (get().activeSessionId === event.sessionId) {
