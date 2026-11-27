@@ -677,7 +677,7 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
               "",
               "Auto-delegation rules:",
               '1. Automatically call `delegate_task` with `subagent: "<slug>"` and a self-contained brief — do NOT ask the user for permission to delegate or wait for `@agent:<slug>` / `Task(<slug>)`.',
-              "2. Launch 2+ independent specialists in parallel in the same turn when beneficial (e.g. `explorer` + `test-runner`, or `code-reviewer` + `test-runner`, or parallel scoped workers).",
+              '2. `delegate_task` waits for the child subagent(s) to finish before returning (`mode: "wait"` by default), so the parent session always receives completed results before continuing. Launch 2+ independent specialists in parallel in the same turn so they run concurrently and all finish together.',
               "3. Handle trivial 1-file lookups, simple Q&A, or tiny 1–2 line edits directly yourself to avoid unnecessary overhead.",
             ].join("\n"),
           );

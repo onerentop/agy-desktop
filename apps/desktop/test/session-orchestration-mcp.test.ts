@@ -221,14 +221,14 @@ describe("Cross-session orchestration MCP (T3-Code-inspired)", () => {
     expect(tools.map((t) => t.name)).toContain("session_wait");
     expect(tools).toHaveLength(21);
 
-    // Delegate two parallel async workers
+    // Delegate two parallel async workers (explicit mode: "async")
     const d1 = await callRpc(2, "tools/call", {
       name: "delegate_task",
-      arguments: { role: "frontend", task: "Build login page" },
+      arguments: { role: "frontend", task: "Build login page", mode: "async" },
     });
     const d2 = await callRpc(3, "tools/call", {
       name: "delegate_task",
-      arguments: { role: "backend", task: "Build auth API" },
+      arguments: { role: "backend", task: "Build auth API", mode: "async" },
     });
     const res1 = JSON.parse((d1.result.content as Array<{ text: string }>)[0]?.text ?? "{}") as {
       taskId: string;
@@ -518,5 +518,133 @@ describe("Cross-session orchestration MCP (T3-Code-inspired)", () => {
         modelId: "claude-sonnet-5-5",
       },
     ]);
+  });
+
+  it("blocks parent turn by default until delegated child subagents finish (including parallel calls) and propagates parent cancel", async () => {
+    const parent = makeSession({
+      id: "parent-wait",
+      permissionMode: "full-access",
+      modelId: "gemini-4-neon",
+    });
+    const sessions = new Map<string, Session>([[parent.id, parent]]);
+    const transcripts = new Map<string, TranscriptBlock[]>();
+    const wakeMessages: Array<{ sessionId: string; text: string }> = [];
+    const cancelledChildren: string[] = [];
+    const pendingChildren = new Map<
+      string,
+      (res: { turnId: string; status: "completed" | "cancelled" | "error" }) => void
+    >();
+
+    const service = new SessionOrchestrationMcpService({
+      getConfig: async () => AppConfigSchema.parse({ maxConcurrentWorkers: 4 }),
+      getSession: async (id) => sessions.get(id) ?? null,
+      listSessions: async () => [...sessions.values()],
+      createSession: async (input) => makeSession({ id: "c", projectId: input.projectId }),
+      spawnWorkerSession: async (input) => {
+        const s = makeSession({
+          id: `w-sync-${sessions.size}`,
+          parentSessionId: input.parentSessionId,
+          workerRole: input.role,
+          workerTask: input.task,
+          workerStatus: "idle",
+        });
+        sessions.set(s.id, s);
+        return s;
+      },
+      updateWorkerStatus: async (input) => {
+        const s = sessions.get(input.sessionId);
+        if (s) s.workerStatus = input.status;
+      },
+      listProjects: async () => [],
+      listTranscript: async (sessionId) => transcripts.get(sessionId) ?? [],
+      sendPrompt: async (input) => {
+        wakeMessages.push({ sessionId: input.sessionId, text: input.text });
+        return { turnId: "wake-1" };
+      },
+      runTurnAndWait: async (input) =>
+        await new Promise((resolve) => {
+          pendingChildren.set(input.sessionId, resolve);
+        }),
+      cancelTurn: async (sessionId) => {
+        cancelledChildren.push(sessionId);
+        pendingChildren.get(sessionId)?.({ turnId: "t", status: "cancelled" });
+      },
+      isSessionRunning: (id) => pendingChildren.has(id),
+      waitForSessionIdle: async () => ({ settled: true }),
+      emitEvent: () => {},
+    });
+
+    // Launch two parallel delegate_task calls WITHOUT specifying `mode` — both must wait by default
+    let firstResolved = false;
+    let secondResolved = false;
+    const p1 = service
+      .handleToolCall("delegate_task", { role: "a", task: "Task A" }, parent.id)
+      .then((r) => {
+        firstResolved = true;
+        return r;
+      });
+    const p2 = service
+      .handleToolCall("delegate_task", { role: "b", task: "Task B" }, parent.id)
+      .then((r) => {
+        secondResolved = true;
+        return r;
+      });
+
+    // Wait a tick for both workers to start; neither tool call should have returned yet!
+    await new Promise((r) => setTimeout(r, 30));
+    expect(pendingChildren.size).toBe(2);
+    expect(firstResolved).toBe(false);
+    expect(secondResolved).toBe(false);
+
+    const [childA, childB] = [...pendingChildren.keys()];
+    expect(childA).toBeDefined();
+    expect(childB).toBeDefined();
+    if (!childA || !childB) return;
+
+    transcripts.set(childA, [
+      {
+        id: "ba",
+        sessionId: childA,
+        turnId: "ta",
+        seq: 1,
+        role: "assistant",
+        kind: "text",
+        payload: { text: "Result A done" },
+        createdAt: Date.now(),
+      },
+    ]);
+    transcripts.set(childB, [
+      {
+        id: "bb",
+        sessionId: childB,
+        turnId: "tb",
+        seq: 1,
+        role: "assistant",
+        kind: "text",
+        payload: { text: "Result B done" },
+        createdAt: Date.now(),
+      },
+    ]);
+
+    pendingChildren.get(childA)?.({ turnId: "ta", status: "completed" });
+    pendingChildren.get(childB)?.({ turnId: "tb", status: "completed" });
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    const data1 = JSON.parse(r1.content[0]?.text ?? "{}") as { status: string; summary: string };
+    const data2 = JSON.parse(r2.content[0]?.text ?? "{}") as { status: string; summary: string };
+    expect(data1).toMatchObject({ status: "completed", summary: "Result A done" });
+    expect(data2).toMatchObject({ status: "completed", summary: "Result B done" });
+    // No duplicate async auto-wake prompt since results were returned directly inline
+    expect(wakeMessages).toHaveLength(0);
+
+    // Cancelling the parent cleanly cancels and unblocks any waiting child
+    pendingChildren.clear();
+    const p3 = service.handleToolCall("delegate_task", { role: "c", task: "Task C" }, parent.id);
+    await new Promise((r) => setTimeout(r, 30));
+    await service.cancelWaitingTasksForParent(parent.id);
+    const r3 = await p3;
+    const data3 = JSON.parse(r3.content[0]?.text ?? "{}") as { status: string };
+    expect(data3.status).toBe("cancelled");
+    expect(cancelledChildren.length).toBe(1);
   });
 });

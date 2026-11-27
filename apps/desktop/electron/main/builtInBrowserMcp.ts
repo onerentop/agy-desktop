@@ -587,6 +587,9 @@ export class BuiltInBrowserMcpServer {
     const server = http.createServer((req, res) => {
       void this.handleHttpRequest(req, res);
     });
+    // Allow long-running blocking MCP calls (e.g. delegate_task waiting on child subagents)
+    // without Node's default 5-minute requestTimeout prematurely dropping local connections.
+    server.requestTimeout = 0;
 
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -657,6 +660,7 @@ export class BuiltInBrowserMcpServer {
   }
 
   private sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
+    if (res.writableEnded || res.destroyed) return;
     const payload = JSON.stringify(body);
     res.writeHead(statusCode, {
       "Content-Type": "application/json; charset=utf-8",
@@ -748,8 +752,21 @@ export class BuiltInBrowserMcpServer {
       return;
     }
 
+    const abortController = new AbortController();
+    const onResponseClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.once("close", onResponseClose);
+
     try {
-      const result = await this.dispatchJsonRpc(method, parsed.params ?? {}, boundSessionId);
+      const result = await this.dispatchJsonRpc(
+        method,
+        parsed.params ?? {},
+        boundSessionId,
+        abortController.signal,
+      );
       this.sendJson(res, 200, { jsonrpc: "2.0", id, result });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -762,6 +779,8 @@ export class BuiltInBrowserMcpServer {
         id,
         error: { code, message },
       });
+    } finally {
+      res.off("close", onResponseClose);
     }
   }
 
@@ -769,6 +788,7 @@ export class BuiltInBrowserMcpServer {
     method: string,
     params: Record<string, unknown>,
     callerSessionId: string | null,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     switch (method) {
       case "server/discover":
@@ -779,7 +799,7 @@ export class BuiltInBrowserMcpServer {
         const extraParts: string[] = [];
         if (this.sessionOrchestration) {
           extraParts.push(
-            "Cross-session orchestration is enabled: use delegate_task/task_status/task_cancel to run parallel child worker sessions (with automatic parent wake-up on completion) and session_list/session_read/session_send/session_wait/session_launch/session_interrupt to inspect and coordinate other desktop sessions.",
+            "Cross-session orchestration is enabled: use delegate_task/task_status/task_cancel to run child subagent sessions (delegate_task blocks by default until child subagents complete so the parent session waits for their results before continuing; parallel delegate_task calls in the same turn execute concurrently) and session_list/session_read/session_send/session_wait/session_launch/session_interrupt to inspect and coordinate other desktop sessions.",
           );
         }
         if (this.computerUse) {
@@ -821,7 +841,12 @@ export class BuiltInBrowserMcpServer {
             ? (params.arguments as Record<string, unknown>)
             : {};
         if (this.sessionOrchestration?.isOrchestrationTool(name)) {
-          return await this.sessionOrchestration.handleToolCall(name, args, callerSessionId);
+          return await this.sessionOrchestration.handleToolCall(
+            name,
+            args,
+            callerSessionId,
+            signal,
+          );
         }
         if (this.computerUse && name.startsWith("computer_")) {
           return await this.handleComputerUseToolCall(name, args, callerSessionId);

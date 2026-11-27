@@ -167,6 +167,7 @@ app
       );
     });
 
+    let sessionOrchestrationMcpRef: SessionOrchestrationMcpService | null = null;
     agentBridge = new AgentBridge({
       userDataDir,
       host: hostClient,
@@ -185,6 +186,10 @@ app
       },
       onSessionClosed: (sessionId) => {
         builtInBrowserMcp?.revokeSessionToken(sessionId);
+        void sessionOrchestrationMcpRef?.cancelWaitingTasksForParent(sessionId);
+      },
+      onTurnCancelled: (sessionId) => {
+        void sessionOrchestrationMcpRef?.cancelWaitingTasksForParent(sessionId);
       },
       logger: diagnosticsLogger,
     });
@@ -212,6 +217,7 @@ app
         activeAgentRef.waitForSessionIdle(sessionId, timeoutMs),
       emitEvent,
     });
+    sessionOrchestrationMcpRef = sessionOrchestrationMcp;
     builtInBrowserMcp.setSessionOrchestration(sessionOrchestrationMcp);
 
     schedulerService = new SchedulerService({

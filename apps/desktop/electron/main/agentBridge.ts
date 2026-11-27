@@ -139,6 +139,7 @@ export class AgentBridge {
   private readonly onRunningChanged?: () => void;
   private readonly getBuiltInMcpServers?: (sessionId: string) => AcpMcpServerInput[];
   private readonly onSessionClosed?: (sessionId: string) => void;
+  private readonly onTurnCancelled?: (sessionId: string) => void;
   private readonly logger?: DiagnosticsLogger;
 
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
@@ -187,6 +188,7 @@ export class AgentBridge {
     onRunningChanged?: () => void;
     getBuiltInMcpServers?: (sessionId: string) => AcpMcpServerInput[];
     onSessionClosed?: (sessionId: string) => void;
+    onTurnCancelled?: (sessionId: string) => void;
     logger?: DiagnosticsLogger;
   }) {
     this.userDataDir = options.userDataDir;
@@ -198,6 +200,7 @@ export class AgentBridge {
     this.onRunningChanged = options.onRunningChanged;
     this.getBuiltInMcpServers = options.getBuiltInMcpServers;
     this.onSessionClosed = options.onSessionClosed;
+    this.onTurnCancelled = options.onTurnCancelled;
     this.logger = options.logger;
     prepareProfile(options.userDataDir, "default");
     sweepStaleTempDirs();
@@ -2104,6 +2107,7 @@ export class AgentBridge {
     if (active) {
       active.cancelled = true;
     }
+    this.onTurnCancelled?.(sessionId);
     if (this.promptQueues.has(sessionId)) {
       this.promptQueues.delete(sessionId);
       this.emitEvent({ type: "queue_updated", sessionId, queue: [] });

@@ -12,7 +12,9 @@ import type {
 import { checkConcurrencyBudget } from "./orchestratorService.ts";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
-const MAX_WAIT_TIMEOUT_MS = 45_000;
+const MAX_WAIT_TIMEOUT_MS = 600_000;
+const DEFAULT_DELEGATE_WAIT_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_DELEGATE_WAIT_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_READ_LIMIT = 12;
 const MAX_READ_LIMIT = 50;
 const DEFAULT_MAX_CHARS_PER_MSG = 2_000;
@@ -216,6 +218,11 @@ function clampTimeout(raw?: number): number {
   return Math.max(500, Math.min(MAX_WAIT_TIMEOUT_MS, Math.round(raw)));
 }
 
+function clampDelegateTimeout(raw?: number): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_DELEGATE_WAIT_TIMEOUT_MS;
+  return Math.max(500, Math.min(MAX_DELEGATE_WAIT_TIMEOUT_MS, Math.round(raw)));
+}
+
 export interface McpToolSpec {
   name: string;
   description: string;
@@ -226,7 +233,7 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
   {
     name: "delegate_task",
     description:
-      "Proactively delegate a focused subtask to a specialized child subagent session (visible as a live card in chat and in the Workers panel) without waiting for the user to ask, whenever the task matches an enabled subagent in [AVAILABLE SUBAGENTS] (e.g. 'explorer', 'code-reviewer', 'test-runner', 'ui-designer', 'debugger', 'fixer', or custom subagents) or when 2+ independent subtasks can run in parallel. No parent history is copied; pass a self-contained brief. Defaults to mode='async': returns immediately and automatically wakes this session when delegated tasks settle. Use mode='wait' (<=45s) only when this turn needs the result synchronously. Set isolation='worktree' for an isolated Git branch/checkout.",
+      "Proactively delegate a focused subtask to a specialized child subagent session (visible as a live card in chat and in the Workers panel) without waiting for the user to ask, whenever the task matches an enabled subagent in [AVAILABLE SUBAGENTS] (e.g. 'explorer', 'code-reviewer', 'test-runner', 'ui-designer', 'debugger', 'fixer', or custom subagents) or when 2+ independent subtasks can run in parallel. No parent history is copied; pass a self-contained brief. Defaults to mode='wait': blocks until the child subagent completes and returns its full result before the parent session continues (multiple delegate_task calls in the same turn run concurrently in parallel and all finish before you proceed). Pass mode='async' only when the user explicitly requests background fire-and-forget execution. Set isolation='worktree' for an isolated Git branch/checkout.",
     inputSchema: {
       type: "object",
       required: ["task"],
@@ -265,14 +272,14 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
         },
         mode: {
           type: "string",
-          enum: ["async", "wait"],
+          enum: ["wait", "async"],
           description:
-            "Default 'async' (auto-wakes parent on completion). 'wait' blocks up to timeoutMs (<=45s).",
+            "Default 'wait' (blocks until the child finishes and returns its result before the parent continues). Use 'async' only for explicit background fire-and-forget tasks.",
         },
         timeoutMs: {
           type: "number",
           description:
-            "For mode='wait' only (500..45000 ms, default 30000). Timeout does not cancel the child.",
+            "For mode='wait' only (500..1800000 ms, default 600000 = 10 min). Timeout does not cancel the child.",
         },
       },
       additionalProperties: false,
@@ -593,10 +600,40 @@ export class SessionOrchestrationMcpService {
       });
   }
 
+  async cancelWaitingTasksForParent(parentSessionId: string): Promise<void> {
+    const runningChildren = [...this.tasksById.values()].filter(
+      (t) =>
+        t.parentSessionId === parentSessionId &&
+        t.status === "running" &&
+        this.syncWaitTaskIds.has(t.taskId),
+    );
+    await Promise.all(
+      runningChildren.map(async (record) => {
+        this.cancelledTaskIds.add(record.taskId);
+        record.deliveredToParent = true;
+        record.status = "cancelled";
+        record.summary = "Cancelled because parent session was stopped";
+        record.finishedAt = Date.now();
+        await this.deps.cancelTurn(record.childSessionId).catch(() => {});
+        await this.deps
+          .updateWorkerStatus({
+            sessionId: record.childSessionId,
+            status: "cancelled",
+            summary: record.summary,
+          })
+          .catch(() => {});
+      }),
+    );
+    if (runningChildren.length > 0) {
+      this.deps.emitEvent({ type: "workers_updated", parentSessionId });
+    }
+  }
+
   async handleToolCall(
     name: string,
     args: Record<string, unknown>,
     callerSessionId: string | null,
+    signal?: AbortSignal,
   ): Promise<{
     content: Array<{ type: "text"; text: string }>;
     isError?: boolean;
@@ -604,7 +641,7 @@ export class SessionOrchestrationMcpService {
     try {
       switch (name) {
         case "delegate_task":
-          return this.ok(await this.delegateTask(callerSessionId, args));
+          return this.ok(await this.delegateTask(callerSessionId, args, signal));
         case "task_status":
           return this.ok(await this.taskStatus(callerSessionId, args));
         case "task_cancel":
@@ -645,6 +682,7 @@ export class SessionOrchestrationMcpService {
   private async delegateTask(
     callerSessionId: string | null,
     args: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const caller = await this.requireLiveCaller(callerSessionId);
     const task = asString(args.task)?.trim();
@@ -729,8 +767,8 @@ export class SessionOrchestrationMcpService {
     const modelId =
       asString(args.modelId)?.trim() || matchedSubagent?.model || caller.modelId || null;
     const isolation = args.isolation === "worktree" ? "worktree" : "shared";
-    const waitMode = args.mode === "wait" ? "wait" : "async";
-    const timeoutMs = clampTimeout(asNumber(args.timeoutMs));
+    const waitMode = args.mode === "async" ? "async" : "wait";
+    const timeoutMs = clampDelegateTimeout(asNumber(args.timeoutMs));
 
     let childSession: Session;
     let worktreePath: string | null = null;
@@ -870,21 +908,38 @@ export class SessionOrchestrationMcpService {
     let waitTimedOut = false;
     if (waitMode === "wait") {
       let waitTimer: NodeJS.Timeout | null = null;
-      const winner = await Promise.race([
+      let onAbort: (() => void) | null = null;
+      const races: Array<Promise<"done" | "timeout" | "aborted">> = [
         record.completionPromise.then(() => "done" as const),
         new Promise<"timeout">((resolve) => {
           waitTimer = setTimeout(() => resolve("timeout"), timeoutMs);
         }),
-      ]).finally(() => {
+      ];
+      if (signal) {
+        races.push(
+          new Promise<"aborted">((resolve) => {
+            if (signal.aborted) {
+              resolve("aborted");
+              return;
+            }
+            onAbort = () => resolve("aborted");
+            signal.addEventListener("abort", onAbort, { once: true });
+          }),
+        );
+      }
+      const winner = await Promise.race(races).finally(() => {
         if (waitTimer) clearTimeout(waitTimer);
+        if (signal && onAbort) {
+          signal.removeEventListener("abort", onAbort);
+        }
       });
       this.syncWaitTaskIds.delete(taskId);
       if (winner === "done") {
         record.deliveredToParent = true;
         this.pruneOldCompletedTasks();
       } else {
-        waitTimedOut = true;
-        if (record.status !== "running") {
+        waitTimedOut = winner === "timeout";
+        if (record.status !== "running" && !record.deliveredToParent) {
           this.maybeAutoWakeParent(caller.id);
         }
       }

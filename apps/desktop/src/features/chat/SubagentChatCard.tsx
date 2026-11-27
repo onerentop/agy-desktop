@@ -307,22 +307,44 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
 
   const subagents = useAppStore((s) => s.subagents);
   const parsed = useMemo(() => parseSubagentDelegation(tool, subagents), [tool, subagents]);
-  const childId = parsed.childSessionId;
 
   const models = useAppStore((s) => s.models);
   const cachedModels = useAppStore((s) => s.config.cachedModels);
   const selectSession = useAppStore((s) => s.selectSession);
 
   const childSession: Session | null = useAppStore((s) => {
-    if (!childId) return null;
-    const direct = s.sessions.find((item) => item.id === childId);
-    if (direct) return direct;
-    for (const list of Object.values(s.workersByParent)) {
-      const hit = list.find((w) => w.id === childId);
-      if (hit) return hit;
+    if (parsed.childSessionId) {
+      const direct = s.sessions.find((item) => item.id === parsed.childSessionId);
+      if (direct) return direct;
+      for (const list of Object.values(s.workersByParent)) {
+        const hit = list.find((w) => w.id === parsed.childSessionId);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    // While a blocking `delegate_task` (mode="wait") is in progress, `tool.output` has not
+    // returned `childSessionId` yet — match the live worker session from `workersByParent`
+    // so live step count, timer, expandable steps, Stop button, and "Open child" work immediately.
+    const parentId = s.activeSessionId;
+    const candidates = parentId ? s.workersByParent[parentId] : undefined;
+    if (!candidates || candidates.length === 0) return null;
+    const normTask = parsed.task.trim();
+    const normTitle = parsed.title.trim();
+    if (normTask) {
+      const byTask = candidates.find((w) => (w.workerTask ?? "").trim() === normTask);
+      if (byTask) return byTask;
+    }
+    if (normTitle) {
+      const byTitle = candidates.find(
+        (w) =>
+          (w.workerStatus === "running" || s.runningSessions[w.id] === true) &&
+          w.title.trim() === normTitle,
+      );
+      if (byTitle) return byTitle;
     }
     return null;
   });
+  const childId = parsed.childSessionId ?? childSession?.id ?? null;
 
   const workerMetric: WorkerMetricsSummary | null = useAppStore((s) => {
     if (!childId) return null;
