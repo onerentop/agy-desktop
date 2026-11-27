@@ -332,6 +332,7 @@ export class AcpSessionRuntime {
     turnId: string,
     text: string,
     attachments: AttachmentInput[] = [],
+    options?: { isSteer?: boolean },
   ): Promise<{ stopReason: string }> {
     if (!this.connection || !this.acpSessionId) {
       throw new Error("ACP session is not started");
@@ -339,6 +340,14 @@ export class AcpSessionRuntime {
     const contentBlocks = buildPromptContentBlocks(text, attachments);
     if (contentBlocks.length === 0) {
       throw new Error("Prompt requires non-empty text or supported attachments");
+    }
+
+    if (options?.isSteer) {
+      const result = await this.connection.agent.request("session/prompt", {
+        sessionId: this.acpSessionId,
+        prompt: contentBlocks,
+      });
+      return { stopReason: result.stopReason ?? "end_turn" };
     }
 
     this.activeTurnId = turnId;
@@ -604,6 +613,7 @@ export class AcpSessionRuntime {
       toolKind,
       toolTitle,
       toolKey: evaluated.toolKey,
+      reason: evaluated.reason,
       rawInput,
       options,
       createdAt: Date.now(),
