@@ -13,6 +13,7 @@ interface PendingCall {
 export interface HostClientOptions {
   dbPath: string;
   binaryPath?: string;
+  onStderr?: (text: string) => void;
 }
 
 export class RustHostClient {
@@ -21,11 +22,13 @@ export class RustHostClient {
   private pending = new Map<number, PendingCall>();
   private readonly dbPath: string;
   private readonly binaryPath: string;
+  private readonly onStderr?: (text: string) => void;
   private stopping = false;
 
   constructor(options: HostClientOptions) {
     this.dbPath = options.dbPath;
     this.binaryPath = options.binaryPath ?? RustHostClient.resolveBinaryPath();
+    this.onStderr = options.onStderr;
   }
 
   static resolveBinaryPath(): string {
@@ -90,7 +93,9 @@ export class RustHostClient {
     });
 
     child.stderr.on("data", (chunk: Buffer) => {
-      process.stderr.write(`[host-core] ${chunk.toString("utf8")}`);
+      const text = chunk.toString("utf8");
+      process.stderr.write(`[host-core] ${text}`);
+      this.onStderr?.(text);
     });
 
     child.on("exit", (code, signal) => {

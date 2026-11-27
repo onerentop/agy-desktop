@@ -16,6 +16,25 @@ export interface SpawnWorkerSpec {
   permissionMode?: PermissionMode;
 }
 
+/**
+ * Pure concurrency budget guard shared by Worker Orchestrator & Background Tasks (B8-AUDIT-1).
+ */
+export function checkConcurrencyBudget(input: {
+  activeCount: number;
+  requestedCount: number;
+  maxAllowed: number;
+  resourceLabel: string;
+}): { ok: true } | { ok: false; error: string } {
+  const limit = Math.max(1, Math.min(16, Math.trunc(input.maxAllowed)));
+  if (input.activeCount + input.requestedCount > limit) {
+    return {
+      ok: false,
+      error: `${input.resourceLabel} concurrency budget exceeded (${input.activeCount} running + ${input.requestedCount} requested > max ${limit}). Adjust the limit in Settings → Audit & Budgets or wait for active tasks to finish.`,
+    };
+  }
+  return { ok: true };
+}
+
 export class OrchestratorService {
   private readonly host: RustHostClient;
   private readonly agent: AgentBridge;
@@ -41,13 +60,25 @@ export class OrchestratorService {
     parentSessionId: string;
     workers: SpawnWorkerSpec[];
   }): Promise<Session[]> {
-    if (input.workers.length === 0) return [];
+    const validSpecs = input.workers.filter((w) => w.task.trim().length > 0);
+    if (validSpecs.length === 0) return [];
+
+    const cfg = await this.agent.getConfig();
+    const budget = checkConcurrencyBudget({
+      activeCount: this.runningWorkers.size,
+      requestedCount: validSpecs.length,
+      maxAllowed: cfg.maxConcurrentWorkers,
+      resourceLabel: "Parallel worker",
+    });
+    if (!budget.ok) {
+      throw new Error(budget.error);
+    }
+
     const allSubagents = await this.host.call("subagent.list", {}).catch(() => []);
     const subagentById = new Map(allSubagents.map((s) => [s.id, s]));
 
     const created: Array<{ session: Session; subagent: CustomSubagent | null }> = [];
-    for (const spec of input.workers) {
-      if (!spec.task.trim()) continue;
+    for (const spec of validSpecs) {
       const subagent = spec.subagentId ? (subagentById.get(spec.subagentId) ?? null) : null;
       const role = spec.role.trim() || subagent?.name || "Worker";
       const session = await this.host.call("orchestrator.spawnWorker", {
@@ -156,6 +187,16 @@ export class OrchestratorService {
     }
     if (worker.workerStatus === "running" || this.runningWorkers.has(workerSessionId)) {
       throw new Error(`Worker session is already running: ${workerSessionId}`);
+    }
+    const cfg = await this.agent.getConfig();
+    const budget = checkConcurrencyBudget({
+      activeCount: this.runningWorkers.size,
+      requestedCount: 1,
+      maxAllowed: cfg.maxConcurrentWorkers,
+      resourceLabel: "Parallel worker",
+    });
+    if (!budget.ok) {
+      throw new Error(budget.error);
     }
     const subagent = this.workerSubagentBySession.get(worker.id) ?? null;
     void this.launchWorker(worker, subagent);

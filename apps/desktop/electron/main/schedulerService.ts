@@ -9,6 +9,7 @@ import type {
   SessionStrategy,
 } from "@agy-desktop/shared";
 import type { AgentBridge } from "./agentBridge.ts";
+import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import type { RustHostClient } from "./hostClient.ts";
 import { computeNextRunAt, parseCronExpr, validateScheduledExecutionMode } from "./scheduleCalc.ts";
 
@@ -18,6 +19,7 @@ export class SchedulerService {
   private readonly host: RustHostClient;
   private readonly agent: AgentBridge;
   private readonly emitEvent: (event: AcpNormalizedEvent) => void;
+  private readonly logger?: DiagnosticsLogger;
   private readonly runningTaskIds = new Set<string>();
   private timer: NodeJS.Timeout | null = null;
 
@@ -25,10 +27,12 @@ export class SchedulerService {
     host: RustHostClient;
     agent: AgentBridge;
     emitEvent: (event: AcpNormalizedEvent) => void;
+    logger?: DiagnosticsLogger;
   }) {
     this.host = options.host;
     this.agent = options.agent;
     this.emitEvent = options.emitEvent;
+    this.logger = options.logger;
   }
 
   start(): void {
@@ -52,6 +56,11 @@ export class SchedulerService {
   async reconcileOnStartup(): Promise<void> {
     try {
       const tasks = await this.host.call("schedule.list", {});
+      this.logger?.log(
+        "scheduler",
+        "info",
+        `Reconciling ${tasks.length} scheduled task(s) on startup`,
+      );
       const now = Date.now();
       for (const task of tasks) {
         if (!task.enabled || task.scheduleKind === "manual") {
@@ -211,6 +220,11 @@ export class SchedulerService {
   async tick(): Promise<void> {
     try {
       const tasks = await this.host.call("schedule.list", {});
+      this.logger?.log(
+        "scheduler",
+        "info",
+        `Reconciling ${tasks.length} scheduled task(s) on startup`,
+      );
       const now = Date.now();
       for (const task of tasks) {
         if (!task.enabled || task.scheduleKind === "manual") continue;

@@ -8,10 +8,14 @@ import {
   type InstructionsSnapshot,
   type McpServer,
   type McpTestResult,
+  type PluginCatalogEntry,
   PluginManifestSchema,
+  type PluginReview,
   type SkillEntry,
 } from "@agy-desktop/shared";
 import type { RustHostClient } from "./hostClient.ts";
+import { listPluginCatalog, materializeCatalogPlugin } from "./pluginCatalog.ts";
+import { extractZipSafely } from "./zipInstall.ts";
 
 function parseSkillFrontmatter(
   raw: string,
@@ -726,6 +730,61 @@ export class ExtensionsService {
     const loaded = this.loadPluginFromDir(pluginDir, true, true);
     if (!loaded) throw new Error("Failed to load generated sample plugin");
     return loaded;
+  }
+
+  listCatalog(): PluginCatalogEntry[] {
+    return listPluginCatalog();
+  }
+
+  async installCatalogPlugin(templateId: string): Promise<InstalledPlugin> {
+    const { pluginDir, manifest } = materializeCatalogPlugin(templateId, this.managedPluginsDir);
+    await this.host.call("plugin.upsertState", {
+      pluginId: manifest.id,
+      path: pluginDir,
+      enabled: true,
+    });
+    const loaded = this.loadPluginFromDir(pluginDir, true, true);
+    if (!loaded) throw new Error(`Failed to load installed catalog plugin: ${templateId}`);
+    return loaded;
+  }
+
+  async importPluginArchive(archivePath: string): Promise<InstalledPlugin> {
+    const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-plug-stage-"));
+    try {
+      extractZipSafely(archivePath, stagingDir);
+      const manifestPath = this.resolvePluginManifestPath(stagingDir);
+      if (!manifestPath) {
+        throw new Error("Archive does not contain a manifest.json or plugin.json file.");
+      }
+      const raw = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      const manifest = PluginManifestSchema.parse(raw);
+      const safeFolder = slugifyName(manifest.id);
+      const finalDir = path.join(this.managedPluginsDir, safeFolder);
+      if (fs.existsSync(finalDir)) {
+        fs.rmSync(finalDir, { recursive: true, force: true });
+      }
+      fs.cpSync(stagingDir, finalDir, { recursive: true, force: true });
+      await this.host.call("plugin.upsertState", {
+        pluginId: manifest.id,
+        path: finalDir,
+        enabled: true,
+      });
+      const loaded = this.loadPluginFromDir(finalDir, true, true);
+      if (!loaded) {
+        throw new Error("Failed to load extracted plugin archive.");
+      }
+      return loaded;
+    } finally {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+    }
+  }
+
+  async listPluginReviews(): Promise<PluginReview[]> {
+    return await this.host.call("plugin.listReviews", {});
+  }
+
+  async upsertPluginReview(pluginId: string, rating: number, notes: string): Promise<PluginReview> {
+    return await this.host.call("plugin.upsertReview", { pluginId, rating, notes });
   }
 
   // --- Global & Project Instructions ---

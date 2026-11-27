@@ -20,6 +20,7 @@ import {
   type AuthProfile,
   type AuthStatus,
   type ContextCheckpoint,
+  type CustomMode,
   type CustomSubagent,
   type ModelOption,
   type NotificationKind,
@@ -36,9 +37,17 @@ import {
 } from "@agy-desktop/shared";
 import { shell } from "electron";
 import { buildCompactionSummary } from "./compaction.ts";
+import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
 import type { RustHostClient } from "./hostClient.ts";
-import { buildEffectivePrompt, parseInvokedSkill, parseInvokedSubagent } from "./promptContext.ts";
+import {
+  buildEffectivePrompt,
+  deriveCleanAutoTitle,
+  evaluateModeRunGate,
+  parseInvokedSkill,
+  parseInvokedSubagent,
+  resolveFileLineReferences,
+} from "./promptContext.ts";
 import type { SecretStore } from "./secrets.ts";
 
 const API_KEY_SECRET_NAME = "gemini-api-key";
@@ -59,6 +68,8 @@ interface TurnAccumulator {
   projectPath: string | null;
   preTreeOid: string | null;
   isPlanTurn: boolean;
+  planApprovalId: string | null;
+  modeRunId: string | null;
   textBlockId: string | null;
   textContent: string;
   thinkingBlockId: string | null;
@@ -85,10 +96,12 @@ export class AgentBridge {
     alwaysRecord?: boolean;
   }) => void;
   private readonly onRunningChanged?: () => void;
+  private readonly logger?: DiagnosticsLogger;
 
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
   private readonly pendingAsks = new Map<string, PendingAskEntry>();
   private readonly activeTurns = new Map<string, TurnAccumulator>();
+  private readonly activePlanApprovalBySession = new Map<string, string>();
   private readonly promptQueues = new Map<string, QueuedPromptItem[]>();
   private readonly staleRuntimeSessions = new Set<string>();
   private readonly turnCompletionWaiters = new Map<
@@ -110,6 +123,7 @@ export class AgentBridge {
       alwaysRecord?: boolean;
     }) => void;
     onRunningChanged?: () => void;
+    logger?: DiagnosticsLogger;
   }) {
     this.userDataDir = options.userDataDir;
     this.host = options.host;
@@ -118,6 +132,7 @@ export class AgentBridge {
     this.emitEvent = options.emitEvent;
     this.onNotify = options.onNotify;
     this.onRunningChanged = options.onRunningChanged;
+    this.logger = options.logger;
     prepareProfile(options.userDataDir, "default");
     sweepStaleTempDirs();
   }
@@ -308,7 +323,17 @@ export class AgentBridge {
       binaryPath: resolved.path,
       profile: profileDir,
       authMethod: mode,
+      networkProxy: cfg.networkProxy,
     });
+    this.logger?.log("acp", "info", `Started ${mode} login flow for profile=${active.slug}`);
+    void this.host
+      .call("audit.record", {
+        category: "auth",
+        action: "oauth.start",
+        summary: `Started ${mode} login for profile ${active.name}`,
+        detail: { profileId: active.id, mode },
+      })
+      .catch(() => {});
     void shell.openExternal(res.authUrl);
     return res;
   }
@@ -326,6 +351,14 @@ export class AgentBridge {
     this.secrets.set(this.apiKeySecretName(active.slug), apiKey);
     await this.host.call("profile.update", { id: active.id, authMethod: "gemini-api-key" });
     await this.invalidateRuntimes();
+    void this.host
+      .call("audit.record", {
+        category: "auth",
+        action: "api_key.save",
+        summary: `Saved encrypted Gemini API key for profile ${active.name}`,
+        detail: { profileId: active.id },
+      })
+      .catch(() => {});
     return { ok: true };
   }
 
@@ -346,6 +379,14 @@ export class AgentBridge {
       vertexCredentialsPath: input.vertexCredentialsPath?.trim() || null,
     });
     await this.invalidateRuntimes();
+    void this.host
+      .call("audit.record", {
+        category: "auth",
+        action: "vertex.save",
+        summary: `Updated Vertex AI config (${updated.vertexProject ?? ""}/${updated.vertexLocation ?? ""}) for profile ${active.name}`,
+        detail: { profileId: active.id, vertexProject: updated.vertexProject },
+      })
+      .catch(() => {});
     return updated;
   }
 
@@ -363,6 +404,15 @@ export class AgentBridge {
         vertexCredentialsPath: null,
       });
     }
+    void this.host
+      .call("audit.record", {
+        category: "auth",
+        action: "auth.logout",
+        summary: `Signed out and cleared credentials for profile ${active.name}`,
+        detail: { profileId: active.id },
+        severity: "warn",
+      })
+      .catch(() => {});
     return { ok: true };
   }
 
@@ -446,10 +496,16 @@ export class AgentBridge {
         vertexProject: active.vertexProject,
         vertexLocation: active.vertexLocation,
         vertexCredentialsPath: active.vertexCredentialsPath,
+        networkProxy: cfg.networkProxy,
         callbacks: this.makeCallbacks(),
       });
       const models = started?.models ?? [];
       const commands = started?.commands ?? [];
+      this.logger?.log(
+        "acp",
+        "info",
+        `Refreshed ACP models (${models.length} models, ${commands.length} commands)`,
+      );
       if (models.length > 0) {
         await this.updateConfig({
           cachedModels: models,
@@ -579,11 +635,15 @@ export class AgentBridge {
     });
 
     if (input.decision === "approved") {
+      this.activePlanApprovalBySession.set(resolved.sessionId, resolved.id);
+      this.emitEvent({ type: "plan_updated", sessionId: resolved.sessionId });
       // Automatically trigger execution turn now that the session switched to Agent mode.
       void this.sendPrompt({
         sessionId: resolved.sessionId,
-        text: `The plan "${resolved.title}" has been approved. Please proceed with implementing it now.`,
+        text: `The plan "${resolved.title}" (v${resolved.version}) has been approved. Please proceed with implementing it now.`,
       });
+    } else {
+      this.emitEvent({ type: "plan_updated", sessionId: resolved.sessionId });
     }
 
     return resolved;
@@ -704,7 +764,43 @@ export class AgentBridge {
     const cwd = effectiveWorkspacePath ?? os.tmpdir();
     const effectiveAdditionalDirs = additionalDirs;
 
-    // 1. Capture pre-turn Git tree snapshot (only for Git projects / worktrees)
+    // 1. Check ModeRun budget gate BEFORE starting a turn so budget_exhausted never creates orphan turns or resets counts
+    let activeCustomMode: CustomMode | null = null;
+    if (session.customModeId) {
+      const allModes = await this.host.call("modes.list", {}).catch(() => []);
+      activeCustomMode = allModes.find((m) => m.id === session.customModeId) ?? null;
+    }
+
+    let modeRunId: string | null = null;
+    if (session.mode === "goal" || activeCustomMode) {
+      const existingRun = await this.host
+        .call("modeRun.get", { sessionId: session.id })
+        .catch(() => null);
+      const gate = evaluateModeRunGate(existingRun);
+      if (gate.action === "reject") {
+        this.emitEvent({ type: "mode_run_updated", sessionId: session.id });
+        throw new Error(gate.reason);
+      }
+      if (gate.action === "resume") {
+        const resumed = await this.host.call("modeRun.resume", { id: gate.runId });
+        modeRunId = resumed.id;
+        this.emitEvent({ type: "mode_run_updated", sessionId: session.id });
+      } else if (gate.action === "continue") {
+        modeRunId = gate.runId;
+      } else {
+        const startedRun = await this.host.call("modeRun.start", {
+          sessionId: session.id,
+          modeId: activeCustomMode ? activeCustomMode.slug : "goal",
+          input: input.text.slice(0, 500),
+          maxTurns: activeCustomMode?.defaultMaxTurns ?? 12,
+          maxTokens: activeCustomMode?.defaultMaxTokens ?? 250_000,
+        });
+        modeRunId = startedRun.id;
+        this.emitEvent({ type: "mode_run_updated", sessionId: session.id });
+      }
+    }
+
+    // 2. Capture pre-turn Git tree snapshot (only for Git projects / worktrees)
     let preTreeOid: string | null = null;
     if (effectiveWorkspacePath) {
       try {
@@ -717,7 +813,7 @@ export class AgentBridge {
       }
     }
 
-    // 2. Start turn & persist user message block in Rust SQLite
+    // 3. Start turn & persist user message block in Rust SQLite
     const turn = await this.host.call("turn.start", {
       sessionId: input.sessionId,
       preTreeOid,
@@ -734,10 +830,27 @@ export class AgentBridge {
       },
     });
 
-    // Auto-title first turn
-    if (session.title === "New Session" && input.text.trim()) {
-      const autoTitle = input.text.trim().replace(/\s+/g, " ").slice(0, 48);
-      await this.host.call("session.update", { id: session.id, title: autoTitle });
+    // Auto-title first turn (only if titleSource is still auto)
+    if (session.titleSource !== "user" && session.title === "New Session" && input.text.trim()) {
+      const autoTitle = deriveCleanAutoTitle(input.text);
+      await this.host.call("session.update", {
+        id: session.id,
+        title: autoTitle,
+        titleSource: "auto",
+      });
+    }
+
+    // Track queued plan approval execution transition -> running
+    let planApprovalId: string | null = null;
+    if (this.activePlanApprovalBySession.has(session.id)) {
+      planApprovalId = this.activePlanApprovalBySession.get(session.id) ?? null;
+      this.activePlanApprovalBySession.delete(session.id);
+      if (planApprovalId) {
+        await this.host
+          .call("plan.updateExecutionState", { id: planApprovalId, executionState: "running" })
+          .catch(() => {});
+        this.emitEvent({ type: "plan_updated", sessionId: session.id });
+      }
     }
 
     const acc: TurnAccumulator = {
@@ -746,6 +859,8 @@ export class AgentBridge {
       projectPath: effectiveWorkspacePath,
       preTreeOid,
       isPlanTurn: session.mode === "plan",
+      planApprovalId,
+      modeRunId,
       textBlockId: null,
       textContent: "",
       thinkingBlockId: null,
@@ -784,11 +899,17 @@ export class AgentBridge {
           vertexProject: activeProfile.vertexProject,
           vertexLocation: activeProfile.vertexLocation,
           vertexCredentialsPath: activeProfile.vertexCredentialsPath,
+          networkProxy: cfg.networkProxy,
           resumeAcpSessionId: session.acpSessionId,
           callbacks: this.makeCallbacks([cwd, ...effectiveAdditionalDirs]),
         });
 
         if (started) {
+          this.logger?.log(
+            "acp",
+            "info",
+            `ACP runtime started for session=${session.id} acpSessionId=${started.acpSessionId} (version=${started.agentVersion ?? "unknown"})`,
+          );
           await this.host.call("session.update", {
             id: session.id,
             acpSessionId: started.acpSessionId,
@@ -798,12 +919,20 @@ export class AgentBridge {
           }
         }
 
-        // Apply model / thought level selection if specified
+        // Apply model / thought level selection if specified (Fast Mode prefers lowest thought level)
         const desiredModel = session.modelId ?? cfg.defaultModelId;
         if (desiredModel) {
           await runtime.setModel(desiredModel).catch(() => {});
         }
-        const desiredThought = session.thoughtLevel ?? cfg.defaultThoughtLevel;
+        const activeModelObj = cfg.cachedModels.find((m) => m.id === desiredModel);
+        const fastThought =
+          activeModelObj?.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
+            ?.value ??
+          activeModelObj?.thoughtLevels[0]?.value ??
+          "low";
+        const desiredThought = session.fastMode
+          ? fastThought
+          : (session.thoughtLevel ?? cfg.defaultThoughtLevel);
         if (desiredThought) {
           await runtime.setThoughtLevel(desiredThought).catch(() => {});
         }
@@ -848,6 +977,8 @@ export class AgentBridge {
           }
         }
 
+        const referencedSnippets = resolveFileLineReferences(workingText, effectiveWorkspacePath);
+
         const effectivePrompt = buildEffectivePrompt({
           userText: workingText,
           sessionMode: session.mode,
@@ -857,13 +988,26 @@ export class AgentBridge {
           memories,
           activeSkill,
           activeSubagent,
+          activeCustomMode,
+          referencedSnippets,
+          fastMode: session.fastMode,
           compactionSummary: !session.acpSessionId ? (checkpoints[0]?.summary ?? null) : null,
         });
 
         const res = await runtime.sendPrompt(turn.id, effectivePrompt, input.attachments);
+        this.logger?.log(
+          "acp",
+          "info",
+          `Turn ${turn.id} finished for session=${session.id} (stopReason=${res.stopReason})`,
+        );
         await this.finalizeTurn(acc, res.stopReason === "cancelled" ? "cancelled" : "completed");
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        this.logger?.log(
+          "acp",
+          "error",
+          `Turn ${turn.id} error (session=${session.id}): ${message}`,
+        );
         this.emitEvent({
           type: "error",
           sessionId: input.sessionId,
@@ -920,6 +1064,9 @@ export class AgentBridge {
           preTreeOid: acc.preTreeOid,
         });
         postTreeOid = res.postTreeOid;
+        if (res.snapshots.length > 0) {
+          this.emitEvent({ type: "artifacts_updated", sessionId: acc.sessionId });
+        }
       } catch {
         // non-fatal
       }
@@ -936,6 +1083,24 @@ export class AgentBridge {
       })
       .catch(() => {});
 
+    // Update Plan execution state if this turn executed an approved plan
+    if (acc.planApprovalId) {
+      const nextExec = status === "completed" ? "completed" : "interrupted";
+      await this.host
+        .call("plan.updateExecutionState", { id: acc.planApprovalId, executionState: nextExec })
+        .catch(() => {});
+      this.emitEvent({ type: "plan_updated", sessionId: acc.sessionId });
+    }
+
+    // Record structured ModeRun round & budget accounting
+    if (acc.modeRunId) {
+      const deltaTokens = acc.inputTokens + acc.outputTokens + acc.thinkingTokens;
+      await this.host
+        .call("modeRun.recordRound", { id: acc.modeRunId, deltaTokens })
+        .catch(() => {});
+      this.emitEvent({ type: "mode_run_updated", sessionId: acc.sessionId });
+    }
+
     // If this was a Plan mode turn that produced a plan, create a pending PlanApproval
     if (acc.isPlanTurn && status === "completed" && acc.textContent.trim().length > 0) {
       await this.host
@@ -946,6 +1111,7 @@ export class AgentBridge {
           planMarkdown: acc.textContent,
         })
         .catch(() => {});
+      this.emitEvent({ type: "plan_updated", sessionId: acc.sessionId });
     }
 
     // Notify any background waiters (e.g., SchedulerService) that this turn has finalized
@@ -1168,6 +1334,38 @@ export class AgentBridge {
           .catch(() => null);
         if (block) acc.toolBlockIds.set(event.toolCallId, block.id);
       }
+      if (event.changedPaths && event.changedPaths.length > 0) {
+        const op = /delete|remove/i.test(event.kind)
+          ? "deleted"
+          : /create|write/i.test(event.kind)
+            ? "created"
+            : "modified";
+        for (const p of event.changedPaths) {
+          await this.host
+            .call("artifacts.upsert", {
+              sessionId: acc.sessionId,
+              path: p,
+              op,
+              turnId: acc.turnId,
+            })
+            .catch(() => {});
+        }
+        this.emitEvent({ type: "artifacts_updated", sessionId: acc.sessionId });
+      }
+    } else if (event.type === "todo_steps_updated") {
+      const todos = event.steps.map((s) => ({
+        content: s.title,
+        status:
+          s.status === "done"
+            ? ("completed" as const)
+            : s.status === "skipped" || s.status === "failed"
+              ? ("cancelled" as const)
+              : s.status === "in_progress"
+                ? ("in_progress" as const)
+                : ("pending" as const),
+      }));
+      await this.host.call("todo.replace", { sessionId: event.sessionId, todos }).catch(() => {});
+      this.emitEvent({ type: "todos_updated", sessionId: event.sessionId });
     } else if (event.type === "usage_updated") {
       const acc = this.activeTurns.get(event.sessionId);
       if (!acc) return;

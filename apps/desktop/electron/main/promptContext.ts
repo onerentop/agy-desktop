@@ -1,7 +1,224 @@
-import type { CustomSubagent, ProjectMemory, SessionMode, SkillEntry } from "@agy-desktop/shared";
+import fs from "node:fs";
+import path from "node:path";
+import type {
+  CustomMode,
+  CustomSubagent,
+  ModeRun,
+  ProjectMemory,
+  SessionMode,
+  SkillEntry,
+} from "@agy-desktop/shared";
+
+export type ModeRunGateDecision =
+  | { action: "reject"; reason: string }
+  | { action: "resume"; runId: string }
+  | { action: "continue"; runId: string }
+  | { action: "start_new" };
+
+/**
+ * Evaluates whether a new turn in Goal or Custom Mode should reject (budget exhausted),
+ * explicitly resume a paused run, continue an active run, or start a fresh run.
+ */
+export function evaluateModeRunGate(existingRun: ModeRun | null): ModeRunGateDecision {
+  if (!existingRun) {
+    return { action: "start_new" };
+  }
+  if (existingRun.state === "budget_exhausted") {
+    return {
+      action: "reject",
+      reason: `Mode run budget exhausted (${existingRun.roundsCompleted}/${existingRun.maxTurns} rounds, ${existingRun.tokensUsed.toLocaleString()}/${existingRun.maxTokens.toLocaleString()} tokens). Increase the budget or stop the current run in the status bar before continuing.`,
+    };
+  }
+  if (existingRun.state === "paused") {
+    return { action: "resume", runId: existingRun.id };
+  }
+  if (existingRun.state === "running" || existingRun.state === "waiting_user") {
+    return { action: "continue", runId: existingRun.id };
+  }
+  return { action: "start_new" };
+}
 
 export const DEFAULT_MAX_MEMORY_CHARS = 4000;
 const MAX_SKILL_CONTENT_CHARS = 6000;
+const MAX_REF_SNIPPET_CHARS = 8000;
+const IGNORED_REF_DIRS = new Set([".git", "node_modules", "target", "dist", "out", ".next"]);
+
+/**
+ * Derive a clean, concise session title from the first user prompt.
+ * Strips leading slash commands (`/goal`, `/plan`, `/skill:foo`), markdown noise,
+ * and normalizes whitespace/newlines cleanly up to 56 chars.
+ */
+export function deriveCleanAutoTitle(rawPrompt: string, maxLen = 56): string {
+  let text = rawPrompt.trim();
+  if (!text) return "New Session";
+  // Strip leading slash command prefix if followed by content
+  const strippedCmd = text.replace(/^\/[a-zA-Z0-9_:-]+(?:\s+|$)/, "").trim();
+  if (strippedCmd.length > 0) {
+    text = strippedCmd;
+  }
+  // Take first non-empty line or collapse whitespace
+  const firstLine =
+    text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ?? text;
+  const cleaned = firstLine
+    .replace(/^#+\s*/, "")
+    .replace(/[`*_~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "New Session";
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function isInsideWorkspace(workspaceReal: string, targetReal: string): boolean {
+  const rel = path.relative(workspaceReal, targetReal);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+function listShallowDirTree(
+  dirPath: string,
+  relPrefix: string,
+  depth: number,
+  maxEntries: number,
+  out: string[],
+): void {
+  if (depth > 2 || out.length >= maxEntries) return;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  entries.sort((a, b) => {
+    if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  for (const entry of entries) {
+    if (out.length >= maxEntries) break;
+    if (IGNORED_REF_DIRS.has(entry.name)) continue;
+    const childRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      out.push(`${childRel}/`);
+      listShallowDirTree(path.join(dirPath, entry.name), childRel, depth + 1, maxEntries, out);
+    } else {
+      out.push(childRel);
+    }
+  }
+}
+
+/**
+ * Parses `@rel/path:L10-L25`, `@rel/path:L10`, and `@dir/path/` references in user text,
+ * strictly verifying jailed workspace boundaries (rejecting `..`, absolute paths, and symlink escapes).
+ */
+export function resolveFileLineReferences(
+  text: string,
+  workspaceRoot: string | null,
+  opts?: { maxTotalChars?: number; maxDirEntries?: number },
+): string {
+  if (!workspaceRoot || !text.includes("@")) return "";
+  let rootReal: string;
+  try {
+    rootReal = fs.realpathSync(workspaceRoot);
+  } catch {
+    return "";
+  }
+
+  const maxTotalChars = opts?.maxTotalChars ?? MAX_REF_SNIPPET_CHARS;
+  const maxDirEntries = opts?.maxDirEntries ?? 40;
+  const snippets: string[] = [];
+  const seen = new Set<string>();
+  let usedChars = 0;
+
+  // 1. File line-range references: @path/to/file.ts:L10-L25 or @path/to/file.ts:L10
+  const lineRefRegex = /(?:^|[\s([{"'])@([^\s@:]+?):L(\d+)(?:-L?(\d+))?(?=$|[\s)\]}"',.;!?])/g;
+  for (const match of text.matchAll(lineRefRegex)) {
+    if (usedChars >= maxTotalChars) break;
+    const rawRel = match[1]?.trim();
+    const startLine = Number.parseInt(match[2] ?? "1", 10);
+    const endLine = match[3] ? Number.parseInt(match[3], 10) : startLine;
+    if (!rawRel || rawRel.startsWith("agent:") || Number.isNaN(startLine)) continue;
+    if (path.isAbsolute(rawRel) || rawRel.split(/[/\\]/).includes("..")) continue;
+
+    const lo = Math.max(1, Math.min(startLine, endLine));
+    const hi = Math.max(lo, Math.max(startLine, endLine));
+    const key = `file:${rawRel}:${lo}-${hi}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const candidate = path.resolve(rootReal, rawRel);
+    let targetReal: string;
+    try {
+      targetReal = fs.realpathSync(candidate);
+    } catch {
+      continue;
+    }
+    if (!isInsideWorkspace(rootReal, targetReal)) continue;
+
+    try {
+      const stat = fs.statSync(targetReal);
+      if (!stat.isFile() || stat.size > 2 * 1024 * 1024) continue;
+      const lines = fs.readFileSync(targetReal, "utf8").split(/\r?\n/);
+      const clampedLo = Math.min(lo, Math.max(1, lines.length));
+      const clampedHi = Math.min(hi, lines.length);
+      const slice = lines
+        .slice(clampedLo - 1, clampedHi)
+        .map((line, idx) => `${clampedLo + idx}: ${line}`)
+        .join("\n");
+      const header = `### @${rawRel.replace(/\\/g, "/")}:L${clampedLo}${clampedHi > clampedLo ? `-L${clampedHi}` : ""}`;
+      let block = `${header}\n\`\`\`\n${slice}\n\`\`\``;
+      if (usedChars + block.length > maxTotalChars) {
+        const avail = maxTotalChars - usedChars;
+        if (avail < 80) break;
+        block = `${block.slice(0, avail - 20)}\n... [truncated]\n\`\`\``;
+      }
+      snippets.push(block);
+      usedChars += block.length + 2;
+    } catch {
+      // ignore unreadable file
+    }
+  }
+
+  // 2. Folder references: @dir/sub/
+  const dirRefRegex = /(?:^|[\s([{"'])@([^\s@:]+?\/)(?=$|[\s)\]}"',.;!?])/g;
+  for (const match of text.matchAll(dirRefRegex)) {
+    if (usedChars >= maxTotalChars) break;
+    const rawDir = match[1]?.trim();
+    if (!rawDir || rawDir.startsWith("agent:")) continue;
+    const normalized = rawDir.replace(/\/+$/, "");
+    if (!normalized || path.isAbsolute(normalized) || normalized.split(/[/\\]/).includes("..")) {
+      continue;
+    }
+    const key = `dir:${normalized}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const candidate = path.resolve(rootReal, normalized);
+    let targetReal: string;
+    try {
+      targetReal = fs.realpathSync(candidate);
+    } catch {
+      continue;
+    }
+    if (!isInsideWorkspace(rootReal, targetReal)) continue;
+
+    try {
+      if (!fs.statSync(targetReal).isDirectory()) continue;
+      const entries: string[] = [];
+      listShallowDirTree(targetReal, normalized.replace(/\\/g, "/"), 0, maxDirEntries, entries);
+      if (entries.length === 0) continue;
+      const block = `### @${normalized.replace(/\\/g, "/")}/\n${entries.map((e) => `- ${e}`).join("\n")}`;
+      if (usedChars + block.length > maxTotalChars) continue;
+      snippets.push(block);
+      usedChars += block.length + 2;
+    } catch {
+      // ignore unreadable dir
+    }
+  }
+
+  return snippets.join("\n\n");
+}
 
 export function parseInvokedSkill(text: string): { skillName: string; restText: string } | null {
   const match = /^\/skill:([^\s]+)(?:\s+([\s\S]*))?$/i.exec(text.trim());
@@ -63,6 +280,9 @@ export interface BuildEffectivePromptInput {
   maxMemoryChars?: number;
   activeSkill?: SkillEntry | null;
   activeSubagent?: CustomSubagent | null;
+  activeCustomMode?: CustomMode | null;
+  referencedSnippets?: string;
+  fastMode?: boolean;
   compactionSummary?: string | null;
 }
 
@@ -109,6 +329,25 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
       `[CUSTOM SUBAGENT PERSONA: ${input.activeSubagent.name} (@agent:${input.activeSubagent.slug})]\n${
         input.activeSubagent.description ? `Role: ${input.activeSubagent.description}\n` : ""
       }${input.activeSubagent.systemPrompt}`,
+    );
+  }
+
+  if (input.activeCustomMode) {
+    sections.push(
+      `[CUSTOM EXECUTION MODE: ${input.activeCustomMode.name} (${input.activeCustomMode.slug})]\n${
+        input.activeCustomMode.description ? `${input.activeCustomMode.description}\n` : ""
+      }${input.activeCustomMode.systemPrompt}`,
+    );
+  }
+
+  const snippets = input.referencedSnippets?.trim();
+  if (snippets) {
+    sections.push(`[REFERENCED WORKSPACE SNIPPETS]\n${snippets}`);
+  }
+
+  if (input.fastMode) {
+    sections.push(
+      `[FAST MODE]\nBe concise, direct, and prioritize quick execution over lengthy deliberation.`,
     );
   }
 

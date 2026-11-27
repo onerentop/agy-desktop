@@ -1,4 +1,4 @@
-import type { AcpNormalizedEvent, AgyDesktopApi, PreviewState } from "@agy-desktop/shared";
+import type { AcpNormalizedEvent, AgyDesktopApi, PreviewTabsState } from "@agy-desktop/shared";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 const agyDesktop: AgyDesktopApi = {
@@ -58,6 +58,9 @@ const agyDesktop: AgyDesktopApi = {
     removeRoot: (projectId, rootId) => ipcRenderer.invoke("projects:removeRoot", projectId, rootId),
     setPrimaryRoot: (projectId, rootId) =>
       ipcRenderer.invoke("projects:setPrimaryRoot", projectId, rootId),
+    delete: (id) => ipcRenderer.invoke("projects:delete", id),
+    pickCloneParentDir: () => ipcRenderer.invoke("projects:pickCloneParentDir"),
+    cloneFromUrl: (input) => ipcRenderer.invoke("projects:cloneFromUrl", input),
     getInstructions: (projectId, preferredFile) =>
       ipcRenderer.invoke("projects:getInstructions", projectId, preferredFile),
     saveInstructions: (input) => ipcRenderer.invoke("projects:saveInstructions", input),
@@ -95,8 +98,19 @@ const agyDesktop: AgyDesktopApi = {
     list: () => ipcRenderer.invoke("plugins:list"),
     toggle: (pluginId, enabled) => ipcRenderer.invoke("plugins:toggle", pluginId, enabled),
     importFolder: () => ipcRenderer.invoke("plugins:importFolder"),
+    importArchive: () => ipcRenderer.invoke("plugins:importArchive"),
     createSample: () => ipcRenderer.invoke("plugins:createSample"),
+    listCatalog: () => ipcRenderer.invoke("plugins:listCatalog"),
+    installCatalog: (templateId) => ipcRenderer.invoke("plugins:installCatalog", templateId),
+    listReviews: () => ipcRenderer.invoke("plugins:listReviews"),
+    upsertReview: (input) => ipcRenderer.invoke("plugins:upsertReview", input),
     uninstall: (pluginId) => ipcRenderer.invoke("plugins:uninstall", pluginId),
+  },
+  localApps: {
+    list: (forceRefresh) => ipcRenderer.invoke("localApps:list", forceRefresh),
+    openWorkspace: (appId, workspacePath) =>
+      ipcRenderer.invoke("localApps:openWorkspace", appId, workspacePath),
+    launch: (appId) => ipcRenderer.invoke("localApps:launch", appId),
   },
   sessions: {
     list: (projectId, includeArchived) =>
@@ -157,7 +171,44 @@ const agyDesktop: AgyDesktopApi = {
     readText: (projectPath, relPath) => ipcRenderer.invoke("files:readText", projectPath, relPath),
     searchNames: (projectPath, query, limit) =>
       ipcRenderer.invoke("files:searchNames", projectPath, query, limit),
+    searchDirs: (projectPath, query, limit) =>
+      ipcRenderer.invoke("files:searchDirs", projectPath, query, limit),
     getPathForFile: (file) => webUtils.getPathForFile(file),
+  },
+  modes: {
+    list: () => ipcRenderer.invoke("modes:list"),
+    create: (input) => ipcRenderer.invoke("modes:create", input),
+    update: (input) => ipcRenderer.invoke("modes:update", input),
+    delete: (id) => ipcRenderer.invoke("modes:delete", id),
+  },
+  modeRun: {
+    get: (sessionId) => ipcRenderer.invoke("modeRun:get", sessionId),
+    start: (input) => ipcRenderer.invoke("modeRun:start", input),
+    pause: (id, waitReason) => ipcRenderer.invoke("modeRun:pause", id, waitReason),
+    resume: (id) => ipcRenderer.invoke("modeRun:resume", id),
+    stop: (id) => ipcRenderer.invoke("modeRun:stop", id),
+    updateBudget: (input) => ipcRenderer.invoke("modeRun:updateBudget", input),
+    finish: (id, completionReport) => ipcRenderer.invoke("modeRun:finish", id, completionReport),
+  },
+  todos: {
+    list: (sessionId) => ipcRenderer.invoke("todos:list", sessionId),
+    replace: (sessionId, todos) => ipcRenderer.invoke("todos:replace", sessionId, todos),
+    toggle: (sessionId, todoId) => ipcRenderer.invoke("todos:toggle", sessionId, todoId),
+    clear: (sessionId) => ipcRenderer.invoke("todos:clear", sessionId),
+  },
+  bg: {
+    start: (input) => ipcRenderer.invoke("bg:start", input),
+    list: (sessionId) => ipcRenderer.invoke("bg:list", sessionId),
+    getOutput: (id) => ipcRenderer.invoke("bg:getOutput", id),
+    stop: (id) => ipcRenderer.invoke("bg:stop", id),
+    remove: (id) => ipcRenderer.invoke("bg:remove", id),
+  },
+  artifacts: {
+    list: (sessionId, limit) => ipcRenderer.invoke("artifacts:list", sessionId, limit),
+    upsert: (input) => ipcRenderer.invoke("artifacts:upsert", input),
+  },
+  genUi: {
+    openExternal: (html, title) => ipcRenderer.invoke("genUi:openExternal", html, title),
   },
   review: {
     status: (projectPath) => ipcRenderer.invoke("review:status", projectPath),
@@ -171,16 +222,22 @@ const agyDesktop: AgyDesktopApi = {
       ipcRenderer.invoke("review:commit", projectPath, message, relPaths),
   },
   preview: {
+    getState: () => ipcRenderer.invoke("preview:getState"),
     mount: (bounds, initialUrl) => ipcRenderer.invoke("preview:mount", bounds, initialUrl),
     unmount: () => ipcRenderer.invoke("preview:unmount"),
     setBounds: (bounds) => ipcRenderer.invoke("preview:setBounds", bounds),
-    navigate: (url) => ipcRenderer.invoke("preview:navigate", url),
-    goBack: () => ipcRenderer.invoke("preview:goBack"),
-    goForward: () => ipcRenderer.invoke("preview:goForward"),
-    reload: () => ipcRenderer.invoke("preview:reload"),
+    createTab: (initialUrl) => ipcRenderer.invoke("preview:createTab", initialUrl),
+    activateTab: (tabId) => ipcRenderer.invoke("preview:activateTab", tabId),
+    closeTab: (tabId) => ipcRenderer.invoke("preview:closeTab", tabId),
+    navigate: (url, tabId) => ipcRenderer.invoke("preview:navigate", url, tabId),
+    openLocalHtml: (workspacePath, relPath, tabId) =>
+      ipcRenderer.invoke("preview:openLocalHtml", workspacePath, relPath, tabId),
+    goBack: (tabId) => ipcRenderer.invoke("preview:goBack", tabId),
+    goForward: (tabId) => ipcRenderer.invoke("preview:goForward", tabId),
+    reload: (tabId) => ipcRenderer.invoke("preview:reload", tabId),
     openExternal: (url) => ipcRenderer.invoke("preview:openExternal", url),
     onStateChange: (listener) => {
-      const handler = (_ev: Electron.IpcRendererEvent, state: PreviewState) => {
+      const handler = (_ev: Electron.IpcRendererEvent, state: PreviewTabsState) => {
         listener(state);
       };
       ipcRenderer.on("preview:state", handler);
@@ -209,6 +266,75 @@ const agyDesktop: AgyDesktopApi = {
     merge: (input) => ipcRenderer.invoke("worktree:merge", input),
     cleanup: (input) => ipcRenderer.invoke("worktree:cleanup", input),
     openFolder: (worktreePath) => ipcRenderer.invoke("worktree:openFolder", worktreePath),
+  },
+  network: {
+    validateProxy: (proxy) => ipcRenderer.invoke("network:validateProxy", proxy),
+    testProxy: (proxy) => ipcRenderer.invoke("network:testProxy", proxy),
+    applyProxy: (proxy, allowInsecureEndpoints) =>
+      ipcRenderer.invoke("network:applyProxy", proxy, allowInsecureEndpoints),
+  },
+  vaultSync: {
+    exportLocal: (passphrase) => ipcRenderer.invoke("vaultSync:exportLocal", passphrase),
+    inspectLocal: (passphrase) => ipcRenderer.invoke("vaultSync:inspectLocal", passphrase),
+    restoreLocal: (filePath, passphrase) =>
+      ipcRenderer.invoke("vaultSync:restoreLocal", filePath, passphrase),
+    getS3State: () => ipcRenderer.invoke("vaultSync:getS3State"),
+    saveS3Config: (input) => ipcRenderer.invoke("vaultSync:saveS3Config", input),
+    testS3: () => ipcRenderer.invoke("vaultSync:testS3"),
+    pushS3: (passphrase) => ipcRenderer.invoke("vaultSync:pushS3", passphrase),
+    pullS3: (passphrase) => ipcRenderer.invoke("vaultSync:pullS3", passphrase),
+  },
+  storage: {
+    getInfo: () => ipcRenderer.invoke("storage:getInfo"),
+    pickTargetDir: () => ipcRenderer.invoke("storage:pickTargetDir"),
+    relocate: (targetDir) => ipcRenderer.invoke("storage:relocate", targetDir),
+    resetToDefault: () => ipcRenderer.invoke("storage:resetToDefault"),
+    openDataDir: () => ipcRenderer.invoke("storage:openDataDir"),
+    relaunch: () => ipcRenderer.invoke("storage:relaunch"),
+  },
+  audit: {
+    list: (input) => ipcRenderer.invoke("audit:list", input),
+    clear: () => ipcRenderer.invoke("audit:clear"),
+    exportJson: () => ipcRenderer.invoke("audit:exportJson"),
+  },
+  diagnostics: {
+    getSnapshot: () => ipcRenderer.invoke("diagnostics:getSnapshot"),
+    readLogChannel: (channel, maxLines) =>
+      ipcRenderer.invoke("diagnostics:readLogChannel", channel, maxLines),
+    exportBundle: () => ipcRenderer.invoke("diagnostics:exportBundle"),
+    openLogsDir: () => ipcRenderer.invoke("diagnostics:openLogsDir"),
+  },
+  lanWebUi: {
+    getStatus: () => ipcRenderer.invoke("lanWebUi:getStatus"),
+    start: (port) => ipcRenderer.invoke("lanWebUi:start", port),
+    stop: () => ipcRenderer.invoke("lanWebUi:stop"),
+    refreshPairingCode: () => ipcRenderer.invoke("lanWebUi:refreshPairingCode"),
+    revokeDevice: (deviceId) => ipcRenderer.invoke("lanWebUi:revokeDevice", deviceId),
+    revokeAll: () => ipcRenderer.invoke("lanWebUi:revokeAll"),
+  },
+  voice: {
+    getSecretState: () => ipcRenderer.invoke("voice:getSecretState"),
+    saveApiKey: (apiKey) => ipcRenderer.invoke("voice:saveApiKey", apiKey),
+    clearApiKey: () => ipcRenderer.invoke("voice:clearApiKey"),
+    transcribe: (input) => ipcRenderer.invoke("voice:transcribe", input),
+  },
+  remoteHosts: {
+    list: () => ipcRenderer.invoke("remoteHosts:list"),
+    create: (input) => ipcRenderer.invoke("remoteHosts:create", input),
+    update: (input) => ipcRenderer.invoke("remoteHosts:update", input),
+    delete: (id) => ipcRenderer.invoke("remoteHosts:delete", id),
+    probe: (id) => ipcRenderer.invoke("remoteHosts:probe", id),
+    listRemoteDirs: (id, remotePath) =>
+      ipcRenderer.invoke("remoteHosts:listRemoteDirs", id, remotePath),
+    bindRemoteProject: (input) => ipcRenderer.invoke("remoteHosts:bindRemoteProject", input),
+  },
+  computer: {
+    getPolicyState: () => ipcRenderer.invoke("computer:getPolicyState"),
+    updateSettings: (input) => ipcRenderer.invoke("computer:updateSettings", input),
+    requestGrant: (input) => ipcRenderer.invoke("computer:requestGrant", input),
+    emergencyStop: () => ipcRenderer.invoke("computer:emergencyStop"),
+    listCaptureSources: () => ipcRenderer.invoke("computer:listCaptureSources"),
+    executeAction: (input) => ipcRenderer.invoke("computer:executeAction", input),
   },
 };
 

@@ -1,19 +1,39 @@
 import path from "node:path";
 import type { AcpNormalizedEvent, CloseBehavior, LauncherAction } from "@agy-desktop/shared";
-import { app, type BrowserWindow } from "electron";
+import { app, type BrowserWindow, crashReporter } from "electron";
 import { AgentBridge } from "./agentBridge.ts";
+import { ComputerUseService } from "./computerUseService.ts";
+import { readEffectiveDataDir } from "./dataRelocation.ts";
+import { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import { ExtensionsService } from "./extensionsService.ts";
 import { RustHostClient } from "./hostClient.ts";
 import { registerIpcHandlers } from "./ipc.ts";
+import { LanWebUiServer } from "./lanWebUiServer.ts";
 import { LauncherService } from "./launcherService.ts";
+import { LocalAppsService } from "./localApps.ts";
+import { applyElectronProxy } from "./networkProxy.ts";
 import { NotificationService } from "./notificationService.ts";
 import { OrchestratorService } from "./orchestratorService.ts";
 import { PowerService } from "./powerService.ts";
 import { PreviewViewManager } from "./previewView.ts";
+import { RemoteSshService } from "./remoteSshService.ts";
 import { SchedulerService } from "./schedulerService.ts";
 import { SecretStore } from "./secrets.ts";
+import { applyTaskbarUnreadBadge } from "./taskbarBadge.ts";
 import { TrayService } from "./trayService.ts";
+import { VaultSyncService } from "./vaultSyncService.ts";
+import { VoiceService } from "./voiceService.ts";
 import { createMainWindow } from "./window.ts";
+
+// Enable strictly local crash dump capture (never uploaded externally)
+try {
+  crashReporter.start({
+    submitURL: "http://127.0.0.1:0/disabled",
+    uploadToServer: false,
+  });
+} catch {
+  // Non-fatal in restricted environments
+}
 
 let mainWindow: BrowserWindow | null = null;
 let hostClient: RustHostClient | null = null;
@@ -23,6 +43,7 @@ let previewManager: PreviewViewManager | null = null;
 let trayService: TrayService | null = null;
 let launcherService: LauncherService | null = null;
 let powerService: PowerService | null = null;
+let lanWebUiServer: LanWebUiServer | null = null;
 let isForceQuitting = false;
 
 function showAndFocusMainWindow(): void {
@@ -33,10 +54,26 @@ function showAndFocusMainWindow(): void {
 }
 
 app.whenReady().then(async () => {
-  const userDataDir = app.getPath("userData");
+  const defaultUserDataDir = app.getPath("userData");
+  const { dataDir: userDataDir } = readEffectiveDataDir(defaultUserDataDir);
   const dbPath = path.join(userDataDir, "data", "agy-desktop.sqlite");
+  const diagnosticsLogger = new DiagnosticsLogger(userDataDir);
+  diagnosticsLogger.log("main", "info", `AGY Desktop starting (dataDir=${userDataDir})`);
 
-  hostClient = new RustHostClient({ dbPath });
+  process.on("uncaughtException", (err) => {
+    diagnosticsLogger.log("main", "error", `Uncaught exception: ${err.stack ?? err.message}`);
+  });
+  process.on("unhandledRejection", (reason) => {
+    const msg = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
+    diagnosticsLogger.log("main", "error", `Unhandled rejection: ${msg}`);
+  });
+
+  hostClient = new RustHostClient({
+    dbPath,
+    onStderr: (text) => {
+      diagnosticsLogger.log("host", "warn", text);
+    },
+  });
   hostClient.start();
 
   const secrets = new SecretStore(userDataDir);
@@ -49,6 +86,20 @@ app.whenReady().then(async () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("agent:event", event);
     }
+    lanWebUiServer?.broadcastEvent(event);
+  };
+
+  const syncTaskbarBadge = async () => {
+    if (!hostClient) return;
+    try {
+      const unread = await hostClient.call("notification.list", {
+        unreadOnly: true,
+        limit: 100,
+      });
+      applyTaskbarUnreadBadge(mainWindow, unread.length);
+    } catch {
+      // Non-fatal badge refresh
+    }
   };
 
   const notificationService = new NotificationService({
@@ -56,6 +107,9 @@ app.whenReady().then(async () => {
     getWindow: () => mainWindow,
     onShowWindow: showAndFocusMainWindow,
     emitEvent,
+    onUnreadChanged: () => {
+      void syncTaskbarBadge();
+    },
   });
 
   const refreshTray = async () => {
@@ -94,12 +148,21 @@ app.whenReady().then(async () => {
     onRunningChanged: () => {
       void refreshTray();
     },
+    logger: diagnosticsLogger,
   });
 
   schedulerService = new SchedulerService({
     host: hostClient,
     agent: agentBridge,
     emitEvent,
+    logger: diagnosticsLogger,
+  });
+
+  const vaultSync = new VaultSyncService({
+    host: hostClient,
+    agent: agentBridge,
+    extensions,
+    secrets,
   });
 
   const orchestrator = new OrchestratorService({
@@ -130,8 +193,60 @@ app.whenReady().then(async () => {
     },
   });
 
+  const localApps = new LocalAppsService();
+  const activeHost = hostClient;
+  const activeAgent = agentBridge;
+
+  const voiceService = new VoiceService({
+    secrets,
+    getConfig: () => activeAgent.getConfig(),
+  });
+  const remoteSsh = new RemoteSshService({
+    host: activeHost,
+    secrets,
+  });
+  const computerUse = new ComputerUseService({
+    host: activeHost,
+  });
+  lanWebUiServer = new LanWebUiServer({
+    listSessions: () => activeHost.call("session.list", { includeArchived: false }),
+    getSessionTranscript: async (sessionId) => {
+      const [session, blocks] = await Promise.all([
+        activeHost.call("session.get", { id: sessionId }),
+        activeHost.call("transcript.list", { sessionId }),
+      ]);
+      const activeIds = new Set(activeAgent.listActiveSessionIds());
+      return {
+        session,
+        blocks,
+        pendingPermissions: activeAgent.getPendingPermissionsForSession(sessionId),
+        pendingAsks: activeAgent.getPendingAsksForSession(sessionId),
+        isRunning: activeIds.has(sessionId),
+      };
+    },
+    sendPrompt: (sessionId, text) => activeAgent.sendPrompt({ sessionId, text }),
+    cancelTurn: (sessionId) => activeAgent.cancelTurn(sessionId),
+    respondPermission: (input) => activeAgent.respondPermission(input),
+    respondAsk: (input) => activeAgent.respondAsk(input),
+    onAudit: (action, summary, detail, severity) => {
+      void activeHost
+        .call("audit.record", {
+          category: "lan",
+          action,
+          summary,
+          detail: detail ?? {},
+          severity: severity ?? "info",
+        })
+        .catch(() => {});
+    },
+  });
+
   launcherService = new LauncherService({
     onExecuteAction: (action: LauncherAction) => {
+      if (action.kind === "launch_local_app") {
+        void localApps.launchApp(action.appId).catch(() => {});
+        return;
+      }
       showAndFocusMainWindow();
       emitEvent({ type: "launcher_action", action });
     },
@@ -162,14 +277,33 @@ app.whenReady().then(async () => {
     orchestrator,
     preview: previewManager,
     launcher: launcherService,
+    localApps,
     power: powerService,
+    vaultSync,
+    lanWebUi: lanWebUiServer,
+    voiceService,
+    remoteSsh,
+    computerUse,
+    diagnosticsLogger,
+    defaultDataDir: defaultUserDataDir,
+    activeDataDir: userDataDir,
     onRespondCloseRequest,
     onRefreshTray: refreshTray,
+    onSyncTaskbarBadge: syncTaskbarBadge,
   });
 
   schedulerService.start();
 
   const cfg = await agentBridge.getConfig().catch(() => null);
+  if (cfg?.networkProxy) {
+    await applyElectronProxy(cfg.networkProxy).catch((err) => {
+      diagnosticsLogger.log(
+        "main",
+        "warn",
+        `Failed to apply startup proxy: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  }
   const attachMainWindow = () => {
     const win = createMainWindow(cfg?.theme ?? "dark", {
       savedBounds: cfg?.windowBounds ?? null,
@@ -200,6 +334,17 @@ app.whenReady().then(async () => {
 
   trayService.init(cfg?.locale ?? "zh-CN");
   void refreshTray();
+  void syncTaskbarBadge();
+
+  if (cfg?.lanWebUi?.enabled) {
+    void lanWebUiServer.start(cfg.lanWebUi.port).catch((err) => {
+      diagnosticsLogger.log(
+        "main",
+        "warn",
+        `Failed to auto-start LAN WebUI: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  }
 
   powerService.apply({
     keepAwake: cfg?.keepAwake ?? false,
@@ -225,6 +370,7 @@ app.on("before-quit", (event) => {
   void (async () => {
     try {
       schedulerService?.stop();
+      await lanWebUiServer?.stop();
       previewManager?.destroy();
       launcherService?.destroy();
       trayService?.destroy();

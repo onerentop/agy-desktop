@@ -7,26 +7,39 @@ import type {
   AttachmentInput,
   AuthMethod,
   CloseBehavior,
+  ComputerActionInput,
   ImportSourceKind,
   LauncherAction,
+  LogChannel,
   McpScope,
   McpTransport,
+  NetworkProxyConfig,
   PermissionMode,
   PreviewBounds,
+  RemoteHostAuthKind,
+  S3SyncConfig,
   ScheduleKind,
   SendPromptInput,
   SessionMode,
   SessionStrategy,
   ThemeMode,
 } from "@agy-desktop/shared";
-import { type BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, type BrowserWindow, dialog, ipcMain, shell } from "electron";
 import type { AgentBridge } from "./agentBridge.ts";
+import type { ComputerUseService } from "./computerUseService.ts";
+import { computeStorageInfo, relocateDataDir, resetDataDirToDefault } from "./dataRelocation.ts";
+import { type DiagnosticsLogger, scanCrashDumps } from "./diagnosticsLogger.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
+import { cloneGitRepository } from "./gitClone.ts";
 import type { RustHostClient } from "./hostClient.ts";
+import type { LanWebUiServer } from "./lanWebUiServer.ts";
 import type { LauncherService } from "./launcherService.ts";
-import type { OrchestratorService } from "./orchestratorService.ts";
+import type { LocalAppsService } from "./localApps.ts";
+import { applyElectronProxy, testProxyConnectivity } from "./networkProxy.ts";
+import { checkConcurrencyBudget, type OrchestratorService } from "./orchestratorService.ts";
 import type { PowerService } from "./powerService.ts";
 import type { PreviewViewManager } from "./previewView.ts";
+import type { RemoteSshService } from "./remoteSshService.ts";
 import type { SchedulerService } from "./schedulerService.ts";
 import {
   formatSessionAsJson,
@@ -34,6 +47,8 @@ import {
   sanitizeExportFilename,
 } from "./sessionExport.ts";
 import { importExternalSessionsToHost, scanLocalExternalSessions } from "./sessionImport.ts";
+import type { VaultSyncService } from "./vaultSyncService.ts";
+import type { VoiceService } from "./voiceService.ts";
 import { applyWindowTheme } from "./window.ts";
 
 function mimeFromExt(filePath: string): { mimeType: string; type: "image" | "file" } {
@@ -66,13 +81,23 @@ export function registerIpcHandlers(deps: {
   orchestrator: OrchestratorService;
   preview: PreviewViewManager;
   launcher: LauncherService;
+  localApps: LocalAppsService;
   power: PowerService;
+  vaultSync: VaultSyncService;
+  lanWebUi: LanWebUiServer;
+  voiceService: VoiceService;
+  remoteSsh: RemoteSshService;
+  computerUse: ComputerUseService;
+  diagnosticsLogger: DiagnosticsLogger;
+  defaultDataDir: string;
+  activeDataDir: string;
   onRespondCloseRequest: (input: {
     action: "tray" | "quit" | "cancel";
     remember?: boolean;
     behavior?: CloseBehavior;
   }) => Promise<void>;
   onRefreshTray: () => Promise<void>;
+  onSyncTaskbarBadge: () => Promise<void>;
 }): void {
   const {
     getWindow,
@@ -83,10 +108,40 @@ export function registerIpcHandlers(deps: {
     orchestrator,
     preview,
     launcher,
+    localApps,
     power,
+    vaultSync,
+    lanWebUi,
+    voiceService,
+    remoteSsh,
+    computerUse,
+    diagnosticsLogger,
+    defaultDataDir,
+    activeDataDir,
     onRespondCloseRequest,
     onRefreshTray,
+    onSyncTaskbarBadge,
   } = deps;
+
+  const recordAudit = (
+    category: string,
+    action: string,
+    summary: string,
+    detail: Record<string, unknown> = {},
+    severity: "info" | "warn" | "error" = "info",
+    sessionId?: string | null,
+  ) => {
+    void host
+      .call("audit.record", {
+        category,
+        action,
+        summary,
+        detail,
+        severity,
+        sessionId: sessionId ?? null,
+      })
+      .catch(() => {});
+  };
 
   const pickFolderDialog = async (title: string): Promise<string | null> => {
     const win = getWindow();
@@ -206,6 +261,10 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("profiles:activate", async (_ev, id: string) => {
     const activated = await host.call("profile.activate", { id });
     await agent.invalidateRuntimes();
+    recordAudit("auth", "profile.activate", `Activated auth profile: ${activated.name}`, {
+      profileId: activated.id,
+      authMethod: activated.authMethod,
+    });
     return activated;
   });
   ipcMain.handle("profiles:delete", async (_ev, id: string) => {
@@ -318,6 +377,39 @@ export function registerIpcHandlers(deps: {
     await agent.invalidateRuntimes();
     return updated;
   });
+  ipcMain.handle("projects:delete", async (_ev, id: string) => {
+    const activeIds = new Set(agent.listActiveSessionIds());
+    if (activeIds.size > 0) {
+      const projSessions = await host.call("session.list", {
+        projectId: id,
+        includeArchived: true,
+      });
+      if (projSessions.some((s) => activeIds.has(s.id))) {
+        throw new Error(
+          "Cannot delete project while one or more sessions are actively running. Stop active sessions first.",
+        );
+      }
+    }
+    await host.call("project.delete", { id });
+    void onRefreshTray();
+  });
+  ipcMain.handle("projects:pickCloneParentDir", () =>
+    pickFolderDialog("Select Parent Directory for Cloned Repository"),
+  );
+  ipcMain.handle(
+    "projects:cloneFromUrl",
+    async (_ev, input: { url: string; parentDir: string; folderName?: string }) => {
+      const { targetDir, folderName } = await cloneGitRepository({
+        url: input.url,
+        parentDir: input.parentDir,
+        folderName: input.folderName,
+      });
+      return await host.call("project.openOrCreate", {
+        rootPath: targetDir,
+        name: folderName,
+      });
+    },
+  );
   ipcMain.handle(
     "projects:getInstructions",
     (_ev, projectId: string | null, preferredFile?: "AGENTS.md" | ".agy/instructions.md") =>
@@ -517,6 +609,32 @@ export function registerIpcHandlers(deps: {
     if (!folder) return null;
     const loaded = await extensions.importPluginFolder(folder);
     await agent.invalidateRuntimes();
+    recordAudit("plugin", "plugin.import_folder", `Imported plugin: ${loaded.manifest.name}`, {
+      pluginId: loaded.manifest.id,
+    });
+    return loaded;
+  });
+  ipcMain.handle("plugins:importArchive", async () => {
+    const win = getWindow();
+    const opts = {
+      title: "Import Plugin Archive (.zip / .piplug)",
+      properties: ["openFile" as const],
+      filters: [{ name: "Plugin Archives", extensions: ["zip", "piplug"] }],
+    };
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const archivePath = res.filePaths[0];
+    if (!archivePath) return null;
+    const loaded = await extensions.importPluginArchive(archivePath);
+    await agent.invalidateRuntimes();
+    recordAudit(
+      "plugin",
+      "plugin.import_archive",
+      `Imported plugin archive: ${loaded.manifest.name}`,
+      {
+        pluginId: loaded.manifest.id,
+      },
+    );
     return loaded;
   });
   ipcMain.handle("plugins:createSample", async () => {
@@ -524,11 +642,48 @@ export function registerIpcHandlers(deps: {
     await agent.invalidateRuntimes();
     return loaded;
   });
+  ipcMain.handle("plugins:listCatalog", () => extensions.listCatalog());
+  ipcMain.handle("plugins:installCatalog", async (_ev, templateId: string) => {
+    const loaded = await extensions.installCatalogPlugin(templateId);
+    await agent.invalidateRuntimes();
+    recordAudit(
+      "plugin",
+      "plugin.install_catalog",
+      `Installed catalog plugin: ${loaded.manifest.name}`,
+      {
+        pluginId: loaded.manifest.id,
+        templateId,
+      },
+    );
+    return loaded;
+  });
+  ipcMain.handle("plugins:listReviews", () => extensions.listPluginReviews());
+  ipcMain.handle(
+    "plugins:upsertReview",
+    (_ev, input: { pluginId: string; rating: number; notes: string }) =>
+      extensions.upsertPluginReview(input.pluginId, input.rating, input.notes),
+  );
   ipcMain.handle("plugins:uninstall", async (_ev, pluginId: string) => {
     const next = await extensions.uninstallPlugin(pluginId);
     await agent.invalidateRuntimes();
+    recordAudit(
+      "plugin",
+      "plugin.uninstall",
+      `Uninstalled plugin: ${pluginId}`,
+      { pluginId },
+      "warn",
+    );
     return next;
   });
+
+  // Local Installed Applications (Whitelist appId only)
+  ipcMain.handle("localApps:list", (_ev, forceRefresh?: boolean) =>
+    localApps.listApps(Boolean(forceRefresh)),
+  );
+  ipcMain.handle("localApps:openWorkspace", (_ev, appId: string, workspacePath: string) =>
+    localApps.openWorkspace(appId, workspacePath),
+  );
+  ipcMain.handle("localApps:launch", (_ev, appId: string) => localApps.launchApp(appId));
 
   // Sessions
   ipcMain.handle("sessions:list", (_ev, projectId?: string | null, includeArchived = false) =>
@@ -564,9 +719,16 @@ export function registerIpcHandlers(deps: {
         thoughtLevel?: string | null;
         pinned?: boolean;
         archived?: boolean;
+        fastMode?: boolean;
+        titleSource?: "auto" | "user";
+        customModeId?: string | null;
       },
     ) => {
-      const updated = await host.call("session.update", input);
+      const normalized =
+        input.title !== undefined && input.titleSource === undefined
+          ? { ...input, titleSource: "user" as const }
+          : input;
+      const updated = await host.call("session.update", normalized);
       void onRefreshTray();
       return updated;
     },
@@ -627,6 +789,14 @@ export function registerIpcHandlers(deps: {
       const output =
         format === "markdown" ? formatSessionAsMarkdown(bundle) : formatSessionAsJson(bundle);
       fs.writeFileSync(dialogRes.filePath, output, "utf8");
+      recordAudit(
+        "session",
+        "session.export",
+        `Exported session "${session.title}" as ${format}`,
+        { sessionId, format },
+        "info",
+        sessionId,
+      );
       return { ok: true, filePath: dialogRes.filePath };
     },
   );
@@ -647,6 +817,15 @@ export function registerIpcHandlers(deps: {
       items: Array<{ source: ImportSourceKind; filePath: string; externalId?: string }>,
     ) => {
       const res = await importExternalSessionsToHost(host, items);
+      recordAudit(
+        "session",
+        "session.import",
+        `Imported ${res.importedCount} external session(s)`,
+        {
+          importedCount: res.importedCount,
+          skippedCount: res.skippedCount,
+        },
+      );
       void onRefreshTray();
       return res;
     },
@@ -666,6 +845,10 @@ export function registerIpcHandlers(deps: {
       host,
       picked.filePaths.map((filePath) => ({ source, filePath })),
     );
+    recordAudit("session", "session.import_file", `Imported ${res.importedCount} session file(s)`, {
+      importedCount: res.importedCount,
+      skippedCount: res.skippedCount,
+    });
     void onRefreshTray();
     return res;
   });
@@ -677,11 +860,21 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("notifications:list", (_ev, unreadOnly?: boolean, limit?: number) =>
     host.call("notification.list", { unreadOnly, limit }),
   );
-  ipcMain.handle("notifications:markRead", (_ev, id: string) =>
-    host.call("notification.markRead", { id }),
-  );
-  ipcMain.handle("notifications:markAllRead", () => host.call("notification.markAllRead", {}));
-  ipcMain.handle("notifications:clear", () => host.call("notification.clear", {}));
+  ipcMain.handle("notifications:markRead", async (_ev, id: string) => {
+    const res = await host.call("notification.markRead", { id });
+    void onSyncTaskbarBadge();
+    return res;
+  });
+  ipcMain.handle("notifications:markAllRead", async () => {
+    const res = await host.call("notification.markAllRead", {});
+    void onSyncTaskbarBadge();
+    return res;
+  });
+  ipcMain.handle("notifications:clear", async () => {
+    const res = await host.call("notification.clear", {});
+    void onSyncTaskbarBadge();
+    return res;
+  });
   ipcMain.handle(
     "native:respondCloseRequest",
     (
@@ -721,14 +914,25 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("agent:cancelTurn", (_ev, sessionId: string) => agent.cancelTurn(sessionId));
   ipcMain.handle(
     "agent:respondPermission",
-    (
+    async (
       _ev,
       input: {
         requestId: string;
         decision: "allow_once" | "allow_session" | "deny";
         optionId?: string;
       },
-    ) => agent.respondPermission(input),
+    ) => {
+      recordAudit(
+        "permission",
+        `permission.${input.decision}`,
+        `Permission decision: ${input.decision}`,
+        {
+          requestId: input.requestId,
+          decision: input.decision,
+        },
+      );
+      return await agent.respondPermission(input);
+    },
   );
   ipcMain.handle(
     "agent:respondAsk",
@@ -832,6 +1036,150 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("files:searchNames", (_ev, projectPath: string, query: string, limit?: number) =>
     host.call("files.searchNames", { projectPath, query, limit }),
   );
+  ipcMain.handle("files:searchDirs", (_ev, projectPath: string, query: string, limit?: number) =>
+    host.call("files.searchDirs", { projectPath, query, limit }),
+  );
+
+  // Batch 6: Custom Modes, Mode Runs, Persistent Todos, Background Tasks, Artifacts, Gen-UI
+  ipcMain.handle("modes:list", () => host.call("modes.list", {}));
+  ipcMain.handle(
+    "modes:create",
+    (
+      _ev,
+      input: {
+        slug: string;
+        name: string;
+        description?: string;
+        systemPrompt?: string;
+        defaultMaxTurns?: number;
+        defaultMaxTokens?: number;
+        permissionMode?: PermissionMode | null;
+      },
+    ) => host.call("modes.create", input),
+  );
+  ipcMain.handle(
+    "modes:update",
+    (
+      _ev,
+      input: {
+        id: string;
+        slug?: string;
+        name?: string;
+        description?: string;
+        systemPrompt?: string;
+        defaultMaxTurns?: number;
+        defaultMaxTokens?: number;
+        permissionMode?: PermissionMode | null;
+      },
+    ) => host.call("modes.update", input),
+  );
+  ipcMain.handle("modes:delete", async (_ev, id: string) => {
+    await host.call("modes.delete", { id });
+  });
+
+  ipcMain.handle("modeRun:get", (_ev, sessionId: string) =>
+    host.call("modeRun.get", { sessionId }),
+  );
+  ipcMain.handle(
+    "modeRun:start",
+    (
+      _ev,
+      input: {
+        sessionId: string;
+        modeId: string;
+        input?: string;
+        maxTurns?: number | null;
+        maxTokens?: number | null;
+      },
+    ) => host.call("modeRun.start", input),
+  );
+  ipcMain.handle("modeRun:pause", (_ev, id: string, waitReason?: string | null) =>
+    host.call("modeRun.pause", { id, waitReason: waitReason ?? null }),
+  );
+  ipcMain.handle("modeRun:resume", (_ev, id: string) => host.call("modeRun.resume", { id }));
+  ipcMain.handle("modeRun:stop", (_ev, id: string) => host.call("modeRun.stop", { id }));
+  ipcMain.handle(
+    "modeRun:updateBudget",
+    (_ev, input: { id: string; maxTurns?: number | null; maxTokens?: number | null }) =>
+      host.call("modeRun.updateBudget", input),
+  );
+  ipcMain.handle("modeRun:finish", (_ev, id: string, completionReport: Record<string, unknown>) =>
+    host.call("modeRun.finish", { id, completionReport }),
+  );
+
+  ipcMain.handle("todos:list", (_ev, sessionId: string) => host.call("todo.list", { sessionId }));
+  ipcMain.handle(
+    "todos:replace",
+    (
+      _ev,
+      sessionId: string,
+      todos: Array<{
+        id?: string;
+        content: string;
+        status?: "pending" | "in_progress" | "completed" | "cancelled";
+        priority?: "high" | "medium" | "low";
+      }>,
+    ) => host.call("todo.replace", { sessionId, todos }),
+  );
+  ipcMain.handle("todos:toggle", (_ev, sessionId: string, todoId: string) =>
+    host.call("todo.toggle", { sessionId, todoId }),
+  );
+  ipcMain.handle("todos:clear", async (_ev, sessionId: string) => {
+    await host.call("todo.clear", { sessionId });
+  });
+
+  ipcMain.handle(
+    "bg:start",
+    async (_ev, input: { sessionId: string; cwd: string; command: string }) => {
+      const [cfg, existing] = await Promise.all([agent.getConfig(), host.call("bg.list", {})]);
+      const runningCount = existing.filter((t) => t.status === "running").length;
+      const budget = checkConcurrencyBudget({
+        activeCount: runningCount,
+        requestedCount: 1,
+        maxAllowed: cfg.maxConcurrentBgTasks,
+        resourceLabel: "Background task",
+      });
+      if (!budget.ok) {
+        throw new Error(budget.error);
+      }
+      const started = await host.call("bg.start", input);
+      recordAudit(
+        "background",
+        "bg.start",
+        `Started background command: ${input.command.slice(0, 120)}`,
+        { cwd: input.cwd, taskId: started.id },
+        "info",
+        input.sessionId,
+      );
+      return started;
+    },
+  );
+  ipcMain.handle("bg:list", (_ev, sessionId?: string) =>
+    host.call("bg.list", sessionId ? { sessionId } : {}),
+  );
+  ipcMain.handle("bg:getOutput", (_ev, id: string) => host.call("bg.getOutput", { id }));
+  ipcMain.handle("bg:stop", (_ev, id: string) => host.call("bg.stop", { id }));
+  ipcMain.handle("bg:remove", async (_ev, id: string) => {
+    await host.call("bg.remove", { id });
+  });
+
+  ipcMain.handle("artifacts:list", (_ev, sessionId?: string, limit?: number) =>
+    host.call("artifacts.list", { ...(sessionId ? { sessionId } : {}), limit }),
+  );
+  ipcMain.handle(
+    "artifacts:upsert",
+    (_ev, input: { sessionId: string; path: string; op?: string; turnId?: string | null }) =>
+      host.call("artifacts.upsert", input),
+  );
+
+  ipcMain.handle("genUi:openExternal", async (_ev, html: string, title?: string) => {
+    const dir = path.join(os.tmpdir(), "agy-d-genui");
+    fs.mkdirSync(dir, { recursive: true });
+    const safeTitle = (title ?? "viz").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "viz";
+    const outPath = path.join(dir, `${safeTitle}-${Date.now()}.html`);
+    fs.writeFileSync(outPath, html, "utf8");
+    await shell.openPath(outPath);
+  });
 
   // Review & Git
   ipcMain.handle("review:status", (_ev, projectPath: string) =>
@@ -855,16 +1203,27 @@ export function registerIpcHandlers(deps: {
       host.call("review.commit", { projectPath, message, relPaths }),
   );
 
-  // Preview WebContentsView
+  // Preview Multi-Tab WebContentsView & Workspace Local HTML Hot Reload
+  ipcMain.handle("preview:getState", () => preview.getState());
   ipcMain.handle("preview:mount", (_ev, bounds: PreviewBounds, initialUrl?: string) =>
     preview.mount(bounds, initialUrl),
   );
   ipcMain.handle("preview:unmount", () => preview.unmount());
   ipcMain.handle("preview:setBounds", (_ev, bounds: PreviewBounds) => preview.setBounds(bounds));
-  ipcMain.handle("preview:navigate", (_ev, url: string) => preview.navigate(url));
-  ipcMain.handle("preview:goBack", () => preview.goBack());
-  ipcMain.handle("preview:goForward", () => preview.goForward());
-  ipcMain.handle("preview:reload", () => preview.reload());
+  ipcMain.handle("preview:createTab", (_ev, initialUrl?: string) => preview.createTab(initialUrl));
+  ipcMain.handle("preview:activateTab", (_ev, tabId: string) => preview.activateTab(tabId));
+  ipcMain.handle("preview:closeTab", (_ev, tabId: string) => preview.closeTab(tabId));
+  ipcMain.handle("preview:navigate", (_ev, url: string, tabId?: string) =>
+    preview.navigate(url, tabId),
+  );
+  ipcMain.handle(
+    "preview:openLocalHtml",
+    (_ev, workspacePath: string, relPath: string, tabId?: string) =>
+      preview.openLocalHtml(workspacePath, relPath, tabId),
+  );
+  ipcMain.handle("preview:goBack", (_ev, tabId?: string) => preview.goBack(tabId));
+  ipcMain.handle("preview:goForward", (_ev, tabId?: string) => preview.goForward(tabId));
+  ipcMain.handle("preview:reload", (_ev, tabId?: string) => preview.reload(tabId));
   ipcMain.handle("preview:openExternal", (_ev, url: string) => {
     if (/^https?:\/\//i.test(url)) {
       return shell.openExternal(url);
@@ -976,7 +1335,7 @@ export function registerIpcHandlers(deps: {
   );
   ipcMain.handle(
     "worktree:merge",
-    (
+    async (
       _ev,
       input: {
         projectPath: string;
@@ -986,7 +1345,20 @@ export function registerIpcHandlers(deps: {
         previewOnly?: boolean;
         sessionId?: string | null;
       },
-    ) => host.call("worktree.merge", input),
+    ) => {
+      const res = await host.call("worktree.merge", input);
+      if (!input.previewOnly) {
+        recordAudit(
+          "worktree",
+          "worktree.merge",
+          `Merged worktree branch ${input.branch} into ${input.baseBranch} (${res.ok ? "ok" : "failed"})`,
+          { branch: input.branch, baseBranch: input.baseBranch, ok: res.ok },
+          res.ok ? "info" : "warn",
+          input.sessionId,
+        );
+      }
+      return res;
+    },
   );
   ipcMain.handle(
     "worktree:cleanup",
@@ -1003,10 +1375,482 @@ export function registerIpcHandlers(deps: {
       if (input.sessionId) {
         await agent.closeSession(input.sessionId);
       }
-      return await host.call("worktree.cleanup", input);
+      const res = await host.call("worktree.cleanup", input);
+      recordAudit(
+        "worktree",
+        "worktree.cleanup",
+        `Cleaned up worktree branch ${input.branch}`,
+        { branch: input.branch, worktreePath: input.worktreePath },
+        "warn",
+        input.sessionId,
+      );
+      return res;
     },
   );
   ipcMain.handle("worktree:openFolder", async (_ev, worktreePath: string) => {
     await shell.openPath(worktreePath);
   });
+
+  // --- Batch 8: Network Proxy (B8-NET-1) ---
+  ipcMain.handle("network:validateProxy", (_ev, proxy: NetworkProxyConfig) =>
+    host.call("network.validateProxy", {
+      mode: proxy.mode,
+      url: proxy.url,
+      bypass: proxy.bypass,
+    }),
+  );
+  ipcMain.handle("network:testProxy", async (_ev, proxy: NetworkProxyConfig) => {
+    const validated = await host.call("network.validateProxy", {
+      mode: proxy.mode,
+      url: proxy.url,
+      bypass: proxy.bypass,
+    });
+    if (!validated.ok) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        message: validated.error ?? "Invalid proxy configuration.",
+      };
+    }
+    return await testProxyConnectivity({
+      mode: proxy.mode,
+      url: validated.normalizedUrl,
+      bypass: validated.bypass,
+    });
+  });
+  ipcMain.handle(
+    "network:applyProxy",
+    async (_ev, proxy: NetworkProxyConfig, allowInsecureEndpoints?: boolean) => {
+      const validated = await host.call("network.validateProxy", {
+        mode: proxy.mode,
+        url: proxy.url,
+        bypass: proxy.bypass,
+      });
+      if (!validated.ok) {
+        throw new Error(validated.error ?? "Invalid proxy configuration.");
+      }
+      const cleanProxy: NetworkProxyConfig = {
+        mode: proxy.mode,
+        url: validated.normalizedUrl,
+        bypass: validated.bypass,
+      };
+      await applyElectronProxy(cleanProxy);
+      const updated = await agent.updateConfig({
+        networkProxy: cleanProxy,
+        ...(allowInsecureEndpoints !== undefined ? { allowInsecureEndpoints } : {}),
+      });
+      await agent.invalidateRuntimes();
+      diagnosticsLogger.log(
+        "main",
+        "info",
+        `Updated network proxy (mode=${cleanProxy.mode}, url=${validated.maskedUrl || "none"})`,
+      );
+      recordAudit(
+        "network",
+        "proxy.apply",
+        `Updated network proxy to ${cleanProxy.mode}${validated.maskedUrl ? ` (${validated.maskedUrl})` : ""}`,
+        {
+          mode: cleanProxy.mode,
+          maskedUrl: validated.maskedUrl,
+          allowInsecureEndpoints: updated.allowInsecureEndpoints,
+        },
+      );
+      return updated;
+    },
+  );
+
+  // --- Batch 8: Encrypted Config Vault & S3 Sync (B8-SYNC-1) ---
+  ipcMain.handle("vaultSync:exportLocal", async (_ev, passphrase: string) => {
+    const win = getWindow();
+    const saveOpts = {
+      title: "Export Encrypted Configuration Vault (.agyvault)",
+      defaultPath: path.join(
+        os.homedir(),
+        `agy-desktop-${new Date().toISOString().slice(0, 10)}.agyvault`,
+      ),
+      filters: [{ name: "AGY Vault", extensions: ["agyvault", "json"] }],
+    };
+    const res = win
+      ? await dialog.showSaveDialog(win, saveOpts)
+      : await dialog.showSaveDialog(saveOpts);
+    if (res.canceled || !res.filePath) {
+      return { ok: false, canceled: true };
+    }
+    await vaultSync.exportToFile(res.filePath, passphrase);
+    recordAudit(
+      "sync",
+      "vault.export",
+      `Exported encrypted configuration vault to ${path.basename(res.filePath)}`,
+      {
+        filePath: res.filePath,
+      },
+    );
+    return { ok: true, filePath: res.filePath };
+  });
+
+  ipcMain.handle("vaultSync:inspectLocal", async (_ev, passphrase: string) => {
+    const win = getWindow();
+    const openOpts = {
+      title: "Select Encrypted Configuration Vault (.agyvault)",
+      properties: ["openFile"] as Array<"openFile">,
+      filters: [{ name: "AGY Vault", extensions: ["agyvault", "json"] }],
+    };
+    const picked = win
+      ? await dialog.showOpenDialog(win, openOpts)
+      : await dialog.showOpenDialog(openOpts);
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { ok: false, canceled: true };
+    }
+    const filePath = picked.filePaths[0] ?? "";
+    const envelope = vaultSync.parseEnvelopeFile(filePath);
+    const { preview } = await vaultSync.decryptAndPreview(envelope, passphrase);
+    return { ok: true, filePath, preview };
+  });
+
+  ipcMain.handle("vaultSync:restoreLocal", async (_ev, filePath: string, passphrase: string) => {
+    const envelope = vaultSync.parseEnvelopeFile(filePath);
+    const preview = await vaultSync.restoreFromEnvelope(envelope, passphrase);
+    recordAudit(
+      "sync",
+      "vault.restore",
+      `Restored configuration vault from ${path.basename(filePath)}`,
+      {
+        filePath,
+        mcpCount: preview.mcpCount,
+        subagentCount: preview.subagentCount,
+        customModeCount: preview.customModeCount,
+      },
+    );
+    return { ok: true, preview };
+  });
+
+  ipcMain.handle("vaultSync:getS3State", () => vaultSync.getS3State());
+  ipcMain.handle(
+    "vaultSync:saveS3Config",
+    async (
+      _ev,
+      input: { config: S3SyncConfig; secretAccessKey?: string; clearSecret?: boolean },
+    ) => {
+      const state = await vaultSync.saveS3Config(input);
+      recordAudit(
+        "sync",
+        "s3.config.save",
+        `Updated S3 sync config (${input.config.bucket || "unset"})`,
+        {
+          endpoint: input.config.endpoint,
+          bucket: input.config.bucket,
+          region: input.config.region,
+        },
+      );
+      return state;
+    },
+  );
+  ipcMain.handle("vaultSync:testS3", () => vaultSync.testS3());
+  ipcMain.handle("vaultSync:pushS3", async (_ev, passphrase: string) => {
+    const res = await vaultSync.pushToS3(passphrase);
+    recordAudit("sync", "s3.push", `Pushed encrypted vault to S3 (${res.objectKey})`, {
+      objectKey: res.objectKey,
+    });
+    return res;
+  });
+  ipcMain.handle("vaultSync:pullS3", async (_ev, passphrase: string) => {
+    const preview = await vaultSync.pullFromS3(passphrase);
+    recordAudit("sync", "s3.pull", "Pulled and restored encrypted vault from S3", {
+      mcpCount: preview.mcpCount,
+      subagentCount: preview.subagentCount,
+      customModeCount: preview.customModeCount,
+    });
+    return { ok: true, preview };
+  });
+
+  // --- Batch 8: Storage & Data Directory Relocation (B8-DATA-1) ---
+  ipcMain.handle("storage:getInfo", () => computeStorageInfo(defaultDataDir, activeDataDir));
+  ipcMain.handle("storage:pickTargetDir", () =>
+    pickFolderDialog("Select New Application Data Folder"),
+  );
+  ipcMain.handle("storage:relocate", async (_ev, targetDir: string) => {
+    if (agent.listActiveSessionIds().length > 0) {
+      throw new Error(
+        "Cannot relocate application data while one or more agent sessions are running.",
+      );
+    }
+    await host.call("db.checkpoint", {}).catch(() => {});
+    const res = relocateDataDir({
+      defaultDataDir,
+      currentDataDir: activeDataDir,
+      targetDir,
+    });
+    recordAudit(
+      "storage",
+      "storage.relocate",
+      `Relocated application data directory to ${res.newDataDir}`,
+      { from: activeDataDir, to: res.newDataDir },
+      "warn",
+    );
+    diagnosticsLogger.log("main", "info", `Data directory relocated to ${res.newDataDir}`);
+    return res;
+  });
+  ipcMain.handle("storage:resetToDefault", async () => {
+    if (agent.listActiveSessionIds().length > 0) {
+      throw new Error("Cannot reset data location while one or more agent sessions are running.");
+    }
+    const res = resetDataDirToDefault(defaultDataDir);
+    recordAudit("storage", "storage.reset", "Reset application data directory pointer to default", {
+      defaultDataDir,
+    });
+    return res;
+  });
+  ipcMain.handle("storage:openDataDir", async () => {
+    await shell.openPath(activeDataDir);
+  });
+  ipcMain.handle("storage:relaunch", () => {
+    app.relaunch();
+    app.exit(0);
+  });
+
+  // --- Batch 8: Security Audit Log (B8-AUDIT-1) ---
+  ipcMain.handle(
+    "audit:list",
+    (_ev, input?: { category?: string; query?: string; limit?: number }) =>
+      host.call("audit.list", {
+        category: input?.category ?? null,
+        query: input?.query ?? null,
+        limit: input?.limit ?? 200,
+      }),
+  );
+  ipcMain.handle("audit:clear", () => host.call("audit.clear", {}));
+  ipcMain.handle("audit:exportJson", async () => {
+    const entries = await host.call("audit.list", { limit: 500 });
+    const win = getWindow();
+    const saveOpts = {
+      title: "Export Redacted Audit Log (JSON)",
+      defaultPath: path.join(
+        os.homedir(),
+        `agy-audit-log-${new Date().toISOString().slice(0, 10)}.json`,
+      ),
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    };
+    const res = win
+      ? await dialog.showSaveDialog(win, saveOpts)
+      : await dialog.showSaveDialog(saveOpts);
+    if (res.canceled || !res.filePath) {
+      return { ok: false, canceled: true };
+    }
+    fs.writeFileSync(res.filePath, `${JSON.stringify(entries, null, 2)}\n`, "utf8");
+    return { ok: true, filePath: res.filePath };
+  });
+
+  // --- Batch 8: Diagnostics, Logs & Crash Dumps (B8-DIAG-1) ---
+  const getCrashDirs = (): string[] => {
+    const dirs: string[] = [path.join(activeDataDir, "crash-dumps")];
+    try {
+      dirs.push(app.getPath("crashDumps"));
+    } catch {
+      // ignore
+    }
+    return dirs;
+  };
+
+  ipcMain.handle("diagnostics:getSnapshot", () => ({
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    electronVersion: process.versions.electron ?? "",
+    nodeVersion: process.versions.node ?? "",
+    logsDir: diagnosticsLogger.logsDir,
+    crashDumps: scanCrashDumps(getCrashDirs()),
+  }));
+
+  ipcMain.handle("diagnostics:readLogChannel", (_ev, channel: LogChannel, maxLines?: number) =>
+    diagnosticsLogger.readChannel(channel, maxLines ?? 400),
+  );
+
+  ipcMain.handle("diagnostics:openLogsDir", async () => {
+    await shell.openPath(diagnosticsLogger.logsDir);
+  });
+
+  ipcMain.handle("diagnostics:exportBundle", async () => {
+    const [ping, cfg] = await Promise.all([
+      host.call("host.ping", {}).catch(() => null),
+      agent.getConfig().catch(() => null),
+    ]);
+    const storageInfo = computeStorageInfo(defaultDataDir, activeDataDir);
+    const bundle = diagnosticsLogger.buildRedactedBundle(
+      {
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        electronVersion: process.versions.electron ?? "",
+        nodeVersion: process.versions.node ?? "",
+        hostPing: ping,
+        proxyMode: cfg?.networkProxy?.mode ?? "system",
+        storage: storageInfo,
+      },
+      getCrashDirs(),
+    );
+    const win = getWindow();
+    const saveOpts = {
+      title: "Export Redacted Diagnostics Bundle",
+      defaultPath: path.join(
+        os.homedir(),
+        `agy-diagnostics-${new Date().toISOString().slice(0, 10)}.json`,
+      ),
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    };
+    const res = win
+      ? await dialog.showSaveDialog(win, saveOpts)
+      : await dialog.showSaveDialog(saveOpts);
+    if (res.canceled || !res.filePath) {
+      return { ok: false, canceled: true };
+    }
+    fs.writeFileSync(res.filePath, `${JSON.stringify(bundle, null, 2)}\n`, "utf8");
+    return { ok: true, filePath: res.filePath };
+  });
+
+  // --- Batch 9: LAN WebUI Control Plane (B9-LAN-1) ---
+  ipcMain.handle("lanWebUi:getStatus", () => lanWebUi.getStatus());
+  ipcMain.handle("lanWebUi:start", async (_ev, port?: number) => {
+    const cfg = await agent.getConfig();
+    const targetPort = port ?? cfg.lanWebUi?.port ?? 39393;
+    const status = await lanWebUi.start(targetPort);
+    await agent.updateConfig({
+      lanWebUi: { enabled: true, port: status.port },
+    });
+    return status;
+  });
+  ipcMain.handle("lanWebUi:stop", async () => {
+    const status = await lanWebUi.stop();
+    const cfg = await agent.getConfig();
+    await agent.updateConfig({
+      lanWebUi: { enabled: false, port: cfg.lanWebUi?.port ?? 39393 },
+    });
+    return status;
+  });
+  ipcMain.handle("lanWebUi:refreshPairingCode", () => lanWebUi.refreshPairingCode());
+  ipcMain.handle("lanWebUi:revokeDevice", (_ev, deviceId: string) =>
+    lanWebUi.revokeDevice(deviceId),
+  );
+  ipcMain.handle("lanWebUi:revokeAll", () => lanWebUi.revokeAll());
+
+  // --- Batch 9: Voice Dictation & Custom STT (B9-VOICE-1) ---
+  ipcMain.handle("voice:getSecretState", () => voiceService.getSecretState());
+  ipcMain.handle("voice:saveApiKey", (_ev, apiKey: string) => voiceService.saveApiKey(apiKey));
+  ipcMain.handle("voice:clearApiKey", () => voiceService.clearApiKey());
+  ipcMain.handle(
+    "voice:transcribe",
+    (_ev, input: { audioBase64: string; mimeType: string; language?: string }) =>
+      voiceService.transcribe(input),
+  );
+
+  // --- Batch 9: SSH Remote Hosts & Remote Workspace (B9-SSH-1) ---
+  ipcMain.handle("remoteHosts:list", () => remoteSsh.listHosts());
+  ipcMain.handle(
+    "remoteHosts:create",
+    async (
+      _ev,
+      input: {
+        name: string;
+        host: string;
+        port?: number;
+        username: string;
+        authKind: RemoteHostAuthKind;
+        identityFile?: string | null;
+        password?: string;
+      },
+    ) => {
+      const created = await remoteSsh.createHost(input);
+      recordAudit(
+        "remote",
+        "remote.host_create",
+        `Added SSH remote host "${created.name}" (${created.username}@${created.host}:${created.port})`,
+        { hostId: created.id, host: created.host, port: created.port },
+      );
+      return created;
+    },
+  );
+  ipcMain.handle(
+    "remoteHosts:update",
+    async (
+      _ev,
+      input: {
+        id: string;
+        name?: string;
+        host?: string;
+        port?: number;
+        username?: string;
+        authKind?: RemoteHostAuthKind;
+        identityFile?: string | null;
+        password?: string;
+        clearPassword?: boolean;
+      },
+    ) => {
+      const updated = await remoteSsh.updateHost(input);
+      recordAudit("remote", "remote.host_update", `Updated SSH remote host "${updated.name}"`, {
+        hostId: updated.id,
+      });
+      return updated;
+    },
+  );
+  ipcMain.handle("remoteHosts:delete", async (_ev, id: string) => {
+    await remoteSsh.deleteHost(id);
+    recordAudit(
+      "remote",
+      "remote.host_delete",
+      `Deleted SSH remote host ${id}`,
+      { hostId: id },
+      "warn",
+    );
+  });
+  ipcMain.handle("remoteHosts:probe", async (_ev, id: string) => {
+    const res = await remoteSsh.probeHost(id);
+    recordAudit(
+      "remote",
+      "remote.host_probe",
+      `Probed SSH host "${res.host.name}": ${res.ok ? "ok" : "failed"}`,
+      { hostId: id, ok: res.ok, latencyMs: res.latencyMs },
+      res.ok ? "info" : "warn",
+    );
+    return res;
+  });
+  ipcMain.handle("remoteHosts:listRemoteDirs", (_ev, id: string, remotePath?: string) =>
+    remoteSsh.listRemoteDirs(id, remotePath),
+  );
+  ipcMain.handle(
+    "remoteHosts:bindRemoteProject",
+    async (_ev, input: { remoteHostId: string; remotePath: string; name?: string }) => {
+      const proj = await remoteSsh.bindRemoteProject(input);
+      recordAudit(
+        "remote",
+        "remote.bind_project",
+        `Bound remote workspace "${proj.name}" (${input.remotePath})`,
+        { projectId: proj.id, remoteHostId: input.remoteHostId, remotePath: input.remotePath },
+      );
+      return proj;
+    },
+  );
+
+  // --- Batch 9: Windows-Compatible Computer Use Safety Engine (B9-COMP-1) ---
+  ipcMain.handle("computer:getPolicyState", () => computerUse.getPolicyState());
+  ipcMain.handle(
+    "computer:updateSettings",
+    (
+      _ev,
+      input: {
+        enabled?: boolean;
+        defaultMaxSteps?: number;
+        defaultTtlSeconds?: number;
+        customBlockedProcesses?: string[];
+      },
+    ) => computerUse.updateSettings(input),
+  );
+  ipcMain.handle(
+    "computer:requestGrant",
+    (_ev, input?: { sessionId?: string | null; maxSteps?: number; ttlSeconds?: number }) =>
+      computerUse.requestGrant(input),
+  );
+  ipcMain.handle("computer:emergencyStop", () => computerUse.emergencyStop());
+  ipcMain.handle("computer:listCaptureSources", () => computerUse.listCaptureSources());
+  ipcMain.handle("computer:executeAction", (_ev, input: ComputerActionInput) =>
+    computerUse.executeAction(input),
+  );
 }
