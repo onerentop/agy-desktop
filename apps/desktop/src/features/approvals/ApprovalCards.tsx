@@ -330,6 +330,17 @@ export function PlanApprovalBar({
     }
   }, [defaultPermissionMode, approval.id]);
 
+  const execStateLabel =
+    approval.executionState === "queued"
+      ? t("planExecQueued")
+      : approval.executionState === "running"
+        ? t("planExecRunning")
+        : approval.executionState === "completed"
+          ? t("planExecCompleted")
+          : approval.executionState === "interrupted"
+            ? t("planExecInterrupted")
+            : null;
+
   if (approval.status !== "pending") {
     const statusLabel =
       approval.status === "approved"
@@ -338,21 +349,47 @@ export function PlanApprovalBar({
           ? t("planRejected")
           : t("planInterrupted");
     return (
-      <div className="my-2 flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3.5 py-2 text-xs text-[var(--text-secondary)]">
-        <span className="truncate">
-          {t("modePlan")}: <strong className="text-[var(--text-primary)]">{approval.title}</strong>
-        </span>
-        <span
-          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-            approval.status === "approved"
-              ? "bg-[var(--status-success)]/15 text-[var(--status-success)]"
-              : approval.status === "rejected"
-                ? "bg-[var(--status-error)]/15 text-[var(--status-error)]"
-                : "bg-[var(--status-warning)]/15 text-[var(--status-warning)]"
-          }`}
-        >
-          {statusLabel}
-        </span>
+      <div className="my-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3.5 py-2 text-xs text-[var(--text-secondary)]">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+            {t("planVersionBadge", { version: approval.version ?? 1 })}
+          </span>
+          <span className="truncate">
+            {t("modePlan")}:{" "}
+            <strong className="text-[var(--text-primary)]">{approval.title}</strong>
+          </span>
+          {approval.artifactSha256 && (
+            <span className="font-mono text-[10px] text-[var(--text-muted)]">
+              {t("planArtifactHash", { hash: approval.artifactSha256.slice(0, 8) })}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {execStateLabel && (
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                approval.executionState === "completed"
+                  ? "bg-[var(--status-success)]/15 text-[var(--status-success)]"
+                  : approval.executionState === "running" || approval.executionState === "queued"
+                    ? "bg-[var(--status-running)]/15 text-[var(--status-running)]"
+                    : "bg-[var(--status-warning)]/15 text-[var(--status-warning)]"
+              }`}
+            >
+              {execStateLabel}
+            </span>
+          )}
+          <span
+            className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+              approval.status === "approved"
+                ? "bg-[var(--status-success)]/15 text-[var(--status-success)]"
+                : approval.status === "rejected"
+                  ? "bg-[var(--status-error)]/15 text-[var(--status-error)]"
+                  : "bg-[var(--status-warning)]/15 text-[var(--status-warning)]"
+            }`}
+          >
+            {statusLabel}
+          </span>
+        </div>
       </div>
     );
   }
@@ -360,9 +397,17 @@ export function PlanApprovalBar({
   return (
     <div className="mx-auto mb-2 w-full max-w-[760px] rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-composer)] p-4 shadow-[var(--ds-shadow-composer)]">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="h-2 w-2 rounded-full bg-[var(--status-approval)]" />
           <span className="text-sm font-medium text-[var(--text-primary)]">{t("planReady")}</span>
+          <span className="rounded bg-[var(--ds-tile)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+            {t("planVersionBadge", { version: approval.version ?? 1 })}
+          </span>
+          {approval.artifactSha256 && (
+            <span className="font-mono text-[10px] text-[var(--text-muted)]">
+              {t("planArtifactHash", { hash: approval.artifactSha256.slice(0, 8) })}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setShowPlan((s) => !s)}
@@ -422,6 +467,92 @@ export function PlanApprovalBar({
       {showPlan && approval.planMarkdown && (
         <div className="mt-3 max-h-[min(340px,40dvh)] overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3.5">
           <MarkdownRenderer content={approval.planMarkdown} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function PlanHistoryDrawer({ approvals }: { approvals: PlanApproval[] }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  if (approvals.length <= 1) return null;
+
+  const selected =
+    approvals.find((a) => a.id === selectedId) ?? approvals[approvals.length - 1] ?? null;
+
+  const formatPlanStatus = (status: PlanApproval["status"]) =>
+    status === "approved"
+      ? t("planApproved")
+      : status === "rejected"
+        ? t("planRejected")
+        : status === "interrupted"
+          ? t("planInterrupted")
+          : t("planPending");
+
+  const formatExecState = (state: PlanApproval["executionState"]) =>
+    state === "queued"
+      ? t("planExecQueued")
+      : state === "running"
+        ? t("planExecRunning")
+        : state === "completed"
+          ? t("planExecCompleted")
+          : state === "interrupted"
+            ? t("planExecInterrupted")
+            : null;
+
+  return (
+    <div className="my-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] text-xs">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between px-3.5 py-2 text-left font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+      >
+        <span>{t("planHistoryTitle", { count: approvals.length })}</span>
+        {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+      </button>
+      {open && (
+        <div className="border-t border-[var(--border-subtle)] p-3">
+          <div className="mb-2.5 flex flex-wrap gap-1.5">
+            {approvals.map((item) => {
+              const execLabel = formatExecState(item.executionState);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSelectedId(item.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] ${
+                    selected?.id === item.id
+                      ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  <span className="font-mono">
+                    {t("planVersionBadge", { version: item.version ?? 1 })}
+                  </span>
+                  <span>{formatPlanStatus(item.status)}</span>
+                  {execLabel && <span className="text-[10px] opacity-75">· {execLabel}</span>}
+                </button>
+              );
+            })}
+          </div>
+          {selected && (
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                <span className="font-mono">{selected.artifactRelPath ?? selected.title}</span>
+                {selected.artifactSha256 && (
+                  <span className="font-mono">
+                    {t("planArtifactHash", { hash: selected.artifactSha256.slice(0, 12) })}
+                  </span>
+                )}
+              </div>
+              <div className="max-h-64 overflow-y-auto">
+                <MarkdownRenderer content={selected.planMarkdown} />
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -1,12 +1,14 @@
 import type {
   InstalledPlugin,
   LauncherAction,
+  LocalAppInfo,
   Project,
   Session,
   TranscriptSearchHit,
 } from "@agy-desktop/shared";
 import type { LucideIcon } from "lucide-react";
 import {
+  AppWindow,
   CalendarClock,
   FolderGit2,
   FolderPlus,
@@ -38,17 +40,19 @@ export function LauncherApp() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([]);
+  const [localApps, setLocalApps] = useState<LocalAppInfo[]>([]);
   const [ftsHits, setFtsHits] = useState<TranscriptSearchHit[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let active = true;
     const load = async () => {
-      const [cfg, projs, sess, plugs] = await Promise.all([
+      const [cfg, projs, sess, plugs, apps] = await Promise.all([
         window.agyDesktop.config.get().catch(() => null),
         window.agyDesktop.projects.list(false).catch(() => []),
         window.agyDesktop.sessions.list(undefined, false).catch(() => []),
         window.agyDesktop.plugins.list().catch(() => []),
+        window.agyDesktop.localApps.list().catch(() => []),
       ]);
       if (!active) return;
       if (cfg) {
@@ -63,6 +67,7 @@ export function LauncherApp() {
       setProjects(projs);
       setSessions(sess.filter((s) => !s.isScheduled && !s.parentSessionId));
       setPlugins(plugs.filter((p) => p.enabled));
+      setLocalApps(apps);
     };
     void load();
     const onFocus = () => {
@@ -127,6 +132,13 @@ export function LauncherApp() {
         label: t("cmdOpenProject"),
         icon: FolderPlus,
         action: { kind: "open_project_dialog" },
+      },
+      {
+        id: "cmd-projects-workbench",
+        group: t("paletteCommands"),
+        label: t("projectsWorkbenchTitle"),
+        icon: FolderGit2,
+        action: { kind: "open_projects" },
       },
       {
         id: "cmd-ext",
@@ -209,8 +221,26 @@ export function LauncherApp() {
       action: { kind: "open_session", sessionId: h.sessionId, blockId: h.blockId },
     }));
 
-    return [...commands, ...pluginViews, ...projItems, ...sessItems, ...msgItems];
-  }, [query, projects, sessions, plugins, ftsHits, t]);
+    const localAppItems: LauncherItem[] = localApps
+      .filter(
+        (app) =>
+          !q ||
+          app.name.toLowerCase().includes(q) ||
+          app.category.toLowerCase().includes(q) ||
+          app.id.toLowerCase().includes(q),
+      )
+      .slice(0, 8)
+      .map((app) => ({
+        id: `app-${app.id}`,
+        group: t("launcherLocalAppsGroup"),
+        label: app.name,
+        sublabel: app.category,
+        icon: AppWindow,
+        action: { kind: "launch_local_app", appId: app.id },
+      }));
+
+    return [...commands, ...pluginViews, ...localAppItems, ...projItems, ...sessItems, ...msgItems];
+  }, [query, projects, sessions, plugins, localApps, ftsHits, t]);
 
   const execute = (item: LauncherItem | undefined) => {
     if (!item) return;

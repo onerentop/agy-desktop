@@ -1,0 +1,440 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { Session } from "@agy-desktop/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("electron", () => ({
+  app: { dock: { setBadge: vi.fn() } },
+  desktopCapturer: {
+    getSources: vi.fn(async () => [
+      {
+        id: "screen:0:0",
+        name: "Entire Screen",
+        thumbnail: { toDataURL: () => "data:image/png;base64,iVBORw0KGgo=" },
+      },
+    ]),
+  },
+  nativeImage: { createFromBuffer: vi.fn(() => ({})) },
+  safeStorage: {
+    isEncryptionAvailable: () => false,
+    encryptString: (v: string) => Buffer.from(v, "utf8"),
+    decryptString: (b: Buffer) => b.toString("utf8"),
+  },
+  shell: { openExternal: vi.fn(async () => {}) },
+}));
+
+import { ComputerUseService } from "../electron/main/computerUseService.ts";
+import { RustHostClient } from "../electron/main/hostClient.ts";
+import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
+import { encodeQrMatrix, generateQrSvg } from "../electron/main/qrCodeSvg.ts";
+import {
+  buildSshArgs,
+  escapeRemoteShellPath,
+  parseProbeOutput,
+  RemoteSshService,
+} from "../electron/main/remoteSshService.ts";
+import { SecretStore } from "../electron/main/secrets.ts";
+import { createUnreadBadgePng } from "../electron/main/taskbarBadge.ts";
+import { validateSttEndpoint } from "../electron/main/voiceService.ts";
+import {
+  createInitialLiveVoiceState,
+  insertTextAtCursor,
+  stripMarkdownForSpeech,
+  transitionLiveVoice,
+} from "../src/lib/voiceState.ts";
+
+describe("Batch 9: LAN WebUI, Voice, SSH Remote Hosts, Computer Use & Taskbar Badge", () => {
+  let activeServer: LanWebUiServer | null = null;
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    if (activeServer) {
+      await activeServer.stop();
+      activeServer = null;
+    }
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("B9-LAN-1: generates local scannable SVG QR code without external dependencies", () => {
+    const payload = "http://192.168.1.42:39393/?code=847291";
+    const matrix = encodeQrMatrix(payload);
+    expect(matrix.length).toBeGreaterThanOrEqual(21);
+    expect(matrix.every((row) => row.length === matrix.length)).toBe(true);
+
+    const svg = generateQrSvg(payload);
+    expect(svg.startsWith("<svg ")).toBe(true);
+    expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(svg).toContain('viewBox="0 0 ');
+    expect(svg).toContain("<rect ");
+    expect(svg).not.toContain("<image");
+    expect(svg).not.toContain("qrserver");
+    expect(svg).not.toContain("googleapis");
+  });
+
+  it("B9-LAN-1: enforces 401 auth, 6-digit pairing, revocation, safe SPA HTML & refreshPairingCode audit", async () => {
+    const fakeSession: Session = {
+      id: "sess-lan-1",
+      projectId: null,
+      title: "LAN Remote Test Session",
+      acpSessionId: null,
+      mode: "agent",
+      permissionMode: "ask",
+      modelId: null,
+      thoughtLevel: null,
+      pinned: false,
+      archived: false,
+      isScheduled: false,
+      scheduledTaskId: null,
+      worktreePath: null,
+      worktreeBranch: null,
+      worktreeBaseBranch: null,
+      worktreeStatus: null,
+      parentSessionId: null,
+      workerRole: null,
+      workerStatus: null,
+      workerTask: null,
+      workerSummary: null,
+      importSource: null,
+      importExternalId: null,
+      fastMode: false,
+      titleSource: "auto",
+      customModeId: null,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    const sentPrompts: Array<{ sessionId: string; text: string }> = [];
+    const auditCalls: Array<{ action: string; summary: string }> = [];
+    activeServer = new LanWebUiServer({
+      listSessions: async () => [fakeSession],
+      getSessionTranscript: async () => ({
+        session: fakeSession,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        isRunning: false,
+      }),
+      sendPrompt: async (sessionId, text) => {
+        sentPrompts.push({ sessionId, text });
+        return { turnId: "turn-1" };
+      },
+      cancelTurn: async () => {},
+      respondPermission: async () => {},
+      respondAsk: async () => {},
+      onAudit: (action, summary) => {
+        auditCalls.push({ action, summary });
+      },
+    });
+
+    const started = await activeServer.start(0);
+    expect(started.running).toBe(true);
+    expect(started.port).toBeGreaterThan(0);
+    expect(started.pairingCode).toMatch(/^\d{6}$/);
+    expect(started.qrSvg).toContain("<svg ");
+
+    const base = `http://127.0.0.1:${started.port}`;
+
+    // Verify built-in SPA escapes pairErr and renders PendingAskRequest title & prompt
+    const spaHtml = await (await fetch(`${base}/`)).text();
+    expect(spaHtml).toContain("escapeHtml(errMsg)");
+    expect(spaHtml).toContain("a.title");
+    expect(spaHtml).toContain("a.prompt");
+    expect(spaHtml).toContain("data-ask-custom");
+    expect(spaHtml).not.toContain("a.question");
+
+    // Verify refreshPairingCode logs correct action/summary order
+    const refreshed = activeServer.refreshPairingCode();
+    expect(refreshed.pairingCode).toMatch(/^\d{6}$/);
+    expect(auditCalls.some((e) => e.action === "lan.refresh_code")).toBe(true);
+    expect(auditCalls.some((e) => e.action === "lan")).toBe(false);
+
+    // 1. Unauthenticated /api/sessions must return 401
+    const unauthRes = await fetch(`${base}/api/sessions`);
+    expect(unauthRes.status).toBe(401);
+
+    // 2. Wrong pairing code must return 401
+    const badPair = await fetch(`${base}/api/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: "000000" === refreshed.pairingCode ? "999999" : "000000" }),
+    });
+    expect(badPair.status).toBe(401);
+
+    // 3. Correct 6-digit code swaps for Bearer token and rotates code (one-time)
+    const goodPair = await fetch(`${base}/api/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: refreshed.pairingCode, label: "iPhone Safari" }),
+    });
+    expect(goodPair.status).toBe(200);
+    const pairData = (await goodPair.json()) as {
+      token: string;
+      device: { id: string; label: string };
+    };
+    expect(pairData.token.length).toBeGreaterThanOrEqual(64);
+    expect(pairData.device.label).toBe("iPhone Safari");
+
+    // Reusing old pairing code immediately fails
+    const replayPair = await fetch(`${base}/api/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: refreshed.pairingCode }),
+    });
+    expect(replayPair.status).toBe(401);
+
+    // 4. Authenticated /api/sessions & prompt dispatch succeed
+    const sessionsRes = await fetch(`${base}/api/sessions`, {
+      headers: { Authorization: `Bearer ${pairData.token}` },
+    });
+    expect(sessionsRes.status).toBe(200);
+    const sessionsJson = (await sessionsRes.json()) as Session[];
+    expect(sessionsJson).toHaveLength(1);
+    expect(sessionsJson[0]?.id).toBe("sess-lan-1");
+
+    const promptRes = await fetch(`${base}/api/sessions/sess-lan-1/prompt`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${pairData.token}`,
+      },
+      body: JSON.stringify({ text: "Hello from mobile" }),
+    });
+    expect(promptRes.status).toBe(200);
+    expect(sentPrompts).toEqual([{ sessionId: "sess-lan-1", text: "Hello from mobile" }]);
+
+    // 5. Revoking device immediately rejects Bearer token with 401
+    activeServer.revokeDevice(pairData.device.id);
+    const revokedRes = await fetch(`${base}/api/sessions`, {
+      headers: { Authorization: `Bearer ${pairData.token}` },
+    });
+    expect(revokedRes.status).toBe(401);
+  });
+
+  it("B9-VOICE-1 & B9-VOICE-2: validates STT endpoints, cursor insertion, Live Voice transitions & Markdown stripping", () => {
+    expect(validateSttEndpoint("https://api.openai.com/v1/audio/transcriptions", false).ok).toBe(
+      true,
+    );
+    expect(validateSttEndpoint("http://127.0.0.1:8080/transcribe", false).ok).toBe(true);
+    expect(validateSttEndpoint("http://192.168.1.99:8080/transcribe", false).ok).toBe(false);
+    expect(validateSttEndpoint("http://192.168.1.99:8080/transcribe", true).ok).toBe(true);
+    expect(validateSttEndpoint("ftp://example.com/stt", true).ok).toBe(false);
+
+    const inserted = insertTextAtCursor("hello world", "beautiful", 6, 6);
+    expect(inserted.nextText).toBe("hello beautiful world");
+
+    const replaced = insertTextAtCursor("fix old bug", "new", 4, 7);
+    expect(replaced.nextText).toBe("fix new bug");
+
+    let s = createInitialLiveVoiceState();
+    s = transitionLiveVoice(s, { type: "start" });
+    expect(s.phase).toBe("listening");
+    s = transitionLiveVoice(s, { type: "speech_final", text: "Summarize README" });
+    expect(s.phase).toBe("thinking");
+    s = transitionLiveVoice(s, { type: "assistant_reply", text: "Here is the summary." });
+    expect(s.phase).toBe("speaking");
+    // Barge-in interrupts speaking immediately
+    s = transitionLiveVoice(s, { type: "barge_in" });
+    expect(s.phase).toBe("listening");
+    // Mute & unmute restores phase
+    s = transitionLiveVoice(s, { type: "toggle_mute" });
+    expect(s.phase).toBe("muted");
+    s = transitionLiveVoice(s, { type: "toggle_mute" });
+    expect(s.phase).toBe("listening");
+    s = transitionLiveVoice(s, { type: "hangup" });
+    expect(s.phase).toBe("ended");
+
+    const plain = stripMarkdownForSpeech(
+      "## Summary\nUse `pnpm test` and check [docs](https://example.com).\n```ts\nconst x = 1;\n```",
+    );
+    expect(plain).toContain("Summary");
+    expect(plain).toContain("pnpm test");
+    expect(plain).toContain("docs");
+    expect(plain).not.toContain("```");
+    expect(plain).not.toContain("##");
+  });
+
+  it("B9-SSH-1: builds anti-injection SSH args, safely escapes paths, and parses probe output", () => {
+    const args = buildSshArgs(
+      {
+        host: "10.0.0.15",
+        port: 2222,
+        username: "dev",
+        authKind: "key",
+        identityFile: "~/.ssh/id_ed25519",
+      },
+      "uname -srm",
+    );
+    expect(args).toContain("BatchMode=yes");
+    expect(args).toContain("ConnectTimeout=8");
+    expect(args).toContain("StrictHostKeyChecking=accept-new");
+    expect(args).toContain("-i");
+    expect(args).toContain("--");
+    expect(args[args.length - 2]).toBe("dev@10.0.0.15");
+
+    // Reject option/flag injection and control characters
+    expect(() =>
+      buildSshArgs(
+        {
+          host: "-oProxyCommand=evil",
+          port: 22,
+          username: "dev",
+          authKind: "agent",
+          identityFile: null,
+        },
+        "uname",
+      ),
+    ).toThrow();
+    expect(() =>
+      buildSshArgs(
+        {
+          host: "example.com",
+          port: 22,
+          username: "-root",
+          authKind: "agent",
+          identityFile: null,
+        },
+        "uname",
+      ),
+    ).toThrow();
+    expect(() =>
+      buildSshArgs(
+        {
+          host: "example.com\nwhoami",
+          port: 22,
+          username: "dev",
+          authKind: "agent",
+          identityFile: null,
+        },
+        "uname",
+      ),
+    ).toThrow();
+
+    expect(escapeRemoteShellPath("/home/dev/my'repo")).toBe("'/home/dev/my'\\''repo'");
+    expect(() => escapeRemoteShellPath("/tmp/bad\npath")).toThrow();
+
+    const parsed = parseProbeOutput("AGY_OS=Linux 6.8.0 x86_64\nAGY_VER=1.4.2\n");
+    expect(parsed).toEqual({ osInfo: "Linux 6.8.0 x86_64", agyVersion: "1.4.2" });
+    const noAgy = parseProbeOutput("AGY_OS=Darwin 24.0 arm64\nAGY_VER=not-found\n");
+    expect(noAgy).toEqual({ osInfo: "Darwin 24.0 arm64", agyVersion: null });
+  });
+
+  it("B9-COMP-1 & B9-SSH-1 real Rust RPC roundtrip: ComputerUseService guards & emergencyStop + RemoteSshService probe hydration", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-batch9-rpc-"));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, "batch9.sqlite");
+    const client = new RustHostClient({ dbPath });
+    client.start();
+
+    try {
+      // 1. ComputerUseService real Rust RPC contract verification
+      const computer = new ComputerUseService({ host: client });
+      const enabledState = await computer.updateSettings({
+        enabled: true,
+        defaultMaxSteps: 5,
+        defaultTtlSeconds: 180,
+      });
+      expect(enabledState.enabled).toBe(true);
+      expect(enabledState.hardBlockedProcesses).toContain("1password.exe");
+
+      const grant = await computer.requestGrant({ sessionId: null });
+      expect(grant.maxSteps).toBe(5);
+      expect(grant.stepsUsed).toBe(0);
+
+      // SelfTarget guard via windowTitle must block AGY Desktop
+      const selfBlocked = await computer.executeAction({
+        kind: "focus_hint",
+        targetProcess: "electron.exe",
+        windowTitle: "AGY Desktop",
+      });
+      expect(selfBlocked.ok).toBe(false);
+      expect(selfBlocked.check.code).toBe("SELF_TARGET_BLOCKED");
+
+      // Hard process blacklist must block 1password.exe
+      const hardBlocked = await computer.executeAction({
+        kind: "focus_hint",
+        targetProcess: "1password.exe",
+        windowTitle: "Vault",
+      });
+      expect(hardBlocked.ok).toBe(false);
+      expect(hardBlocked.check.code).toBe("HARD_BLACKLIST_BLOCKED");
+
+      // Benign target consumes 1 step and succeeds
+      const allowed = await computer.executeAction({
+        kind: "focus_hint",
+        targetProcess: "notepad.exe",
+        windowTitle: "Scratchpad",
+      });
+      expect(allowed.ok).toBe(true);
+      expect(allowed.check.remainingSteps).toBe(4);
+
+      // Emergency Stop returns full ComputerUsePolicyState with activeGrant === null & single audit entry
+      const stoppedState = await computer.emergencyStop();
+      expect(stoppedState.enabled).toBe(true);
+      expect(stoppedState.activeGrant).toBeNull();
+      expect(Array.isArray(stoppedState.hardBlockedProcesses)).toBe(true);
+      expect(Array.isArray(stoppedState.customBlockedProcesses)).toBe(true);
+
+      const audits = await client.call("audit.list", {
+        category: "computer_use",
+        limit: 50,
+      });
+      const stopEntries = audits.filter((a) => a.action === "computer.emergency_stop");
+      expect(stopEntries).toHaveLength(1);
+
+      // 2. RemoteSshService real Rust RPC roundtrip & probe hydration
+      const secrets = new SecretStore(dir);
+      const sshService = new RemoteSshService({ host: client, secrets });
+      const created = await sshService.createHost({
+        name: "Prod GPU Box",
+        host: "10.20.30.40",
+        port: 2222,
+        username: "ubuntu",
+        authKind: "key",
+      });
+      expect(created.lastProbeStatus).toBeNull();
+
+      await client.call("remoteHost.updateProbe", {
+        id: created.id,
+        ok: true,
+        osInfo: "Linux 6.8.0-45 x86_64",
+        agyVersion: "1.6.0",
+      });
+      const afterOk = await sshService.listHosts();
+      expect(afterOk).toHaveLength(1);
+      expect(afterOk[0]?.lastProbeStatus).toBe("ok");
+      expect(afterOk[0]?.lastProbeMessage).toContain("Linux 6.8.0-45 x86_64");
+      expect(afterOk[0]?.lastProbeMessage).toContain("agy 1.6.0");
+      expect(afterOk[0]?.lastProbedAt).toBeGreaterThan(0);
+
+      await client.call("remoteHost.updateProbe", {
+        id: created.id,
+        ok: false,
+        osInfo: "Connection timed out",
+        agyVersion: null,
+      });
+      const afterFail = await sshService.listHosts();
+      expect(afterFail[0]?.lastProbeStatus).toBe("error");
+      expect(afterFail[0]?.lastProbeMessage).toContain("Connection timed out");
+    } finally {
+      await client.stop();
+    }
+  });
+
+  it("B9-UX-1: generates valid PNG taskbar unread badge buffers for single and overflow counts", () => {
+    const png1 = createUnreadBadgePng(1);
+    const png9 = createUnreadBadgePng(9);
+    const png15 = createUnreadBadgePng(15);
+
+    const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    for (const buf of [png1, png9, png15]) {
+      expect(buf.length).toBeGreaterThan(64);
+      expect(buf.subarray(0, 8).equals(pngMagic)).toBe(true);
+    }
+    expect(png1.equals(png9)).toBe(false);
+    expect(png9.equals(png15)).toBe(false);
+  });
+});

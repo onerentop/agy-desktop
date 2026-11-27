@@ -5,15 +5,19 @@ import {
   FileCode,
   FileText,
   GitBranch,
+  OctagonAlert,
   PanelLeft,
   PanelRight,
+  Radio,
   Search,
+  Server,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatKeybindingDisplay, resolveKeybinding } from "../../lib/keybindings.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import { NotificationCenter } from "../native/NotificationCenter.tsx";
+import { OpenInAppMenu } from "../projects/OpenInAppMenu.tsx";
 
 export function Titlebar() {
   const { t } = useTranslation();
@@ -49,12 +53,18 @@ export function Titlebar() {
   const navHistory = useAppStore((s) => s.navHistory);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
+  const remoteHosts = useAppStore((s) => s.remoteHosts);
+  const computerPolicy = useAppStore((s) => s.computerPolicy);
+  const liveVoiceOpen = useAppStore((s) => s.liveVoiceOpen);
 
   const toggleSidebarCollapsed = useAppStore((s) => s.toggleSidebarCollapsed);
   const navigateBack = useAppStore((s) => s.navigateBack);
   const navigateForward = useAppStore((s) => s.navigateForward);
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
+  const setLiveVoiceOpen = useAppStore((s) => s.setLiveVoiceOpen);
+  const openSettings = useAppStore((s) => s.openSettings);
+  const refreshComputerPolicy = useAppStore((s) => s.refreshComputerPolicy);
   const updateSession = useAppStore((s) => s.updateSession);
   const exportSession = useAppStore((s) => s.exportSession);
   const showToast = useAppStore((s) => s.showToast);
@@ -63,6 +73,14 @@ export function Titlebar() {
   const activeProject = activeSession?.projectId
     ? (allProjects.find((p) => p.id === activeSession.projectId) ?? null)
     : null;
+  const activeRemoteHost = activeProject?.remoteHostId
+    ? (remoteHosts.find((h) => h.id === activeProject.remoteHostId) ?? null)
+    : null;
+  const activeGrant = computerPolicy?.activeGrant ?? null;
+  const remainingComputerSteps = activeGrant
+    ? Math.max(0, activeGrant.maxSteps - activeGrant.stepsUsed)
+    : 0;
+  const effectiveWorkspacePath = activeSession?.worktreePath ?? activeProject?.rootPath ?? null;
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -166,11 +184,19 @@ export function Titlebar() {
               {activeProject && (
                 <>
                   <span
-                    title={activeProject.rootPath}
+                    title={activeProject.remotePath || activeProject.rootPath}
                     className="max-w-[160px] shrink-0 truncate text-[var(--text-secondary)]"
                   >
                     {activeProject.name}
                   </span>
+                  {activeRemoteHost && (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--status-running)]/40 bg-[var(--status-running)]/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
+                      <Server className="h-2.5 w-2.5" />
+                      <span>
+                        {t("sshBadgePrefix")} · {activeRemoteHost.name}
+                      </span>
+                    </span>
+                  )}
                   <span className="shrink-0 text-[var(--text-muted)]">/</span>
                 </>
               )}
@@ -224,9 +250,53 @@ export function Titlebar() {
             )}
           </button>
         )}
+
+        {effectiveWorkspacePath && <OpenInAppMenu workspacePath={effectiveWorkspacePath} compact />}
       </div>
 
       <div className="titlebar-no-drag flex shrink-0 items-center gap-1.5">
+        {activeGrant && (
+          <div className="inline-flex items-center overflow-hidden rounded-md border border-[var(--status-error)]/50 bg-[var(--status-error)]/12 text-[11px]">
+            <button
+              type="button"
+              onClick={() => openSettings("computer-use")}
+              className="px-2 py-1 font-medium text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+            >
+              {t("computerIndicatorLabel", { remaining: remainingComputerSteps })}
+            </button>
+            <button
+              type="button"
+              title={t("computerEmergencyStopBtn")}
+              onClick={async () => {
+                await window.agyDesktop.computer.emergencyStop();
+                await refreshComputerPolicy();
+                showToast(t("computerEmergencyStoppedToast"), "info");
+              }}
+              className="inline-flex items-center gap-1 bg-[var(--status-error)] px-2 py-1 font-semibold text-white hover:opacity-90"
+            >
+              <OctagonAlert className="h-3 w-3" />
+              <span>{t("computerEmergencyStopBtn")}</span>
+            </button>
+          </div>
+        )}
+
+        {config.voice?.enabled && (
+          <button
+            type="button"
+            onClick={() => setLiveVoiceOpen(!liveVoiceOpen)}
+            title={t("liveVoiceBtnTooltip")}
+            aria-label={t("liveVoiceBtnTooltip")}
+            className={`flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors ${
+              liveVoiceOpen
+                ? "border-[var(--status-running)]/60 bg-[var(--status-running)]/15 text-[var(--status-running)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Radio className={`h-3.5 w-3.5 ${liveVoiceOpen ? "animate-pulse" : ""}`} />
+            <span className="hidden md:inline">{t("liveVoiceTitle")}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}

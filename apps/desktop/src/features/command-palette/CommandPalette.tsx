@@ -83,6 +83,7 @@ export function CommandPalette() {
   const toggleFloatingWidget = useAppStore((s) => s.toggleFloatingWidget);
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen);
   const toggleSidebarCollapsed = useAppStore((s) => s.toggleSidebarCollapsed);
+  const setReleaseNotesOpen = useAppStore((s) => s.setReleaseNotesOpen);
   const showToast = useAppStore((s) => s.showToast);
 
   const [query, setQuery] = useState("");
@@ -163,6 +164,13 @@ export function CommandPalette() {
         label: t("cmdImportSessions"),
         icon: FileUp,
         run: () => openSettings("import-sessions"),
+      },
+      {
+        id: "cmd-release-notes",
+        group: "commands",
+        label: t("releaseNotesCommand"),
+        icon: Sparkles,
+        run: () => setReleaseNotesOpen(true),
       },
       ...(activeSession
         ? [
@@ -379,6 +387,7 @@ export function CommandPalette() {
     openSettings,
     selectSession,
     jumpToSessionBlock,
+    setReleaseNotesOpen,
   ]);
 
   useEffect(() => {

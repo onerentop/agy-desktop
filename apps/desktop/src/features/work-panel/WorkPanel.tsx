@@ -1,6 +1,7 @@
 import type {
   FileTreeNode,
-  PreviewState,
+  PreviewTabState,
+  PreviewTabsState,
   ProjectRoot,
   ReviewSnapshot,
   Session,
@@ -17,6 +18,7 @@ import {
   Copy,
   ExternalLink,
   File,
+  Flame,
   Folder,
   FolderOpen,
   GitBranch,
@@ -25,6 +27,7 @@ import {
   Globe,
   Maximize2,
   Minimize2,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
@@ -33,7 +36,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useAppStore } from "../../stores/appStore.ts";
+import { useAppStore, type WorkPanelTab } from "../../stores/appStore.ts";
 import { ShikiCodeView } from "../chat/MarkdownRenderer.tsx";
 import { WorkersTab } from "./WorkersTab.tsx";
 
@@ -698,10 +701,15 @@ function ReviewTab({
 
 function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: ProjectRoot[] }) {
   const { t } = useTranslation();
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const artifacts = useAppStore((s) =>
+    activeSessionId ? (s.artifactsBySession[activeSessionId] ?? []) : [],
+  );
   const insertComposerText = useAppStore((s) => s.insertComposerText);
   const selectedFile = useAppStore((s) => s.workPanelSelectedFile);
   const setSelectedFile = useAppStore((s) => s.setWorkPanelSelectedFile);
   const revealProjectInFolder = useAppStore((s) => s.revealProjectInFolder);
+  const openLocalHtmlInPreview = useAppStore((s) => s.openLocalHtmlInPreview);
 
   const [activeRootPath, setActiveRootPath] = useState<string | null>(projectPath);
   const [tree, setTree] = useState<FileTreeNode[]>([]);
@@ -710,6 +718,8 @@ function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: P
   const [fileContent, setFileContent] = useState<string>("");
   const [readError, setReadError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
+  const [lineStart, setLineStart] = useState("");
+  const [lineEnd, setLineEnd] = useState("");
 
   useEffect(() => {
     setActiveRootPath(projectPath);
@@ -845,6 +855,32 @@ function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: P
         </div>
       )}
 
+      {/* Session Artifacts Quick Bar (Batch 6: B6-ART-1) */}
+      {artifacts.length > 0 && (
+        <div className="border-b border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2.5 py-1.5">
+          <div className="mb-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+            {t("artifactsTitle", { count: artifacts.length })}
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {artifacts.slice(0, 10).map((art) => (
+              <button
+                key={`${art.sessionId}:${art.path}`}
+                type="button"
+                title={art.path}
+                onClick={() => setSelectedFile(art.path)}
+                className={`max-w-[160px] truncate rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] ${
+                  selectedFile === art.path
+                    ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {art.path.split("/").pop() ?? art.path}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Search + Refresh + Reveal toolbar */}
       <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2">
         <div className="flex flex-1 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-1">
@@ -895,9 +931,42 @@ function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: P
       <div className="flex min-h-0 flex-1 flex-col bg-[var(--bg-sidebar)]">
         {selectedFile ? (
           <>
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[11px]">
               <span className="truncate font-mono text-[var(--text-primary)]">{selectedFile}</span>
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex shrink-0 flex-wrap items-center gap-1">
+                <input
+                  type="number"
+                  min={1}
+                  value={lineStart}
+                  onChange={(e) => setLineStart(e.target.value)}
+                  placeholder={t("lineStartPlaceholder")}
+                  className="w-14 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] outline-none"
+                />
+                <span className="text-[var(--text-muted)]">-</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={lineEnd}
+                  onChange={(e) => setLineEnd(e.target.value)}
+                  placeholder={t("lineEndPlaceholder")}
+                  className="w-14 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const s = Number.parseInt(lineStart, 10);
+                    const e = Number.parseInt(lineEnd, 10);
+                    if (Number.isFinite(s) && s >= 1) {
+                      const suffix = Number.isFinite(e) && e >= s ? `:L${s}-L${e}` : `:L${s}`;
+                      insertComposerText(`@${selectedFile}${suffix}`);
+                    } else {
+                      insertComposerText(`@${selectedFile}`);
+                    }
+                  }}
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  {lineStart.trim() ? t("insertLineRangeBtn") : t("insertAtPath")}
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -915,13 +984,16 @@ function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: P
                   )}
                   <span>{copiedPath ? t("copied") : t("copyPath")}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => insertComposerText(`@${selectedFile}`)}
-                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  {t("insertAtPath")}
-                </button>
+                {/\.html?$/i.test(selectedFile) && (
+                  <button
+                    type="button"
+                    onClick={() => void openLocalHtmlInPreview(effectiveRoot, selectedFile)}
+                    className="inline-flex items-center gap-1 rounded border border-[var(--accent-neutral)]/50 bg-[var(--accent-neutral)]/15 px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-neutral)]/25"
+                  >
+                    <Globe className="h-3 w-3" />
+                    <span>{t("previewOpenHtmlBtn")}</span>
+                  </button>
+                )}
               </div>
             </div>
             {readError ? (
@@ -942,63 +1014,92 @@ function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: P
   );
 }
 
-function PreviewTab({ sessionId, suspended }: { sessionId: string | null; suspended: boolean }) {
+function PreviewTab({ suspended }: { suspended: boolean }) {
   const { t } = useTranslation();
   const previewUrl = useAppStore((s) => s.workPanelPreviewUrl);
   const setPreviewUrl = useAppStore((s) => s.setWorkPanelPreviewUrl);
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const mountedSessionRef = useRef<string | null>(null);
-  const [urlInput, setUrlInput] = useState(previewUrl || "http://localhost:5173");
-  const [state, setState] = useState<PreviewState>({
-    url: previewUrl || "about:blank",
-    title: "Preview",
-    canGoBack: false,
-    canGoForward: false,
-    isLoading: false,
+  const mountedRef = useRef(false);
+  const previewUrlRef = useRef(previewUrl);
+  previewUrlRef.current = previewUrl;
+  const [tabsState, setTabsState] = useState<PreviewTabsState>({
+    activeTabId: null,
+    tabs: [],
   });
+  const [urlInput, setUrlInput] = useState(previewUrl || "http://localhost:5173");
 
+  const activeTab: PreviewTabState | null =
+    tabsState.tabs.find((tab) => tab.tabId === tabsState.activeTabId) ?? tabsState.tabs[0] ?? null;
+
+  const hasTabs = tabsState.tabs.length > 0;
   const hasActiveUrl = previewUrl.trim().length > 0;
+  const shouldMount = !suspended && (hasTabs || hasActiveUrl);
 
   useEffect(() => {
-    setUrlInput(previewUrl || "http://localhost:5173");
-  }, [previewUrl]);
-
-  useEffect(() => {
-    return window.agyDesktop.preview.onStateChange((next) => {
-      // Only accept navigation state updates when this session owns the mounted WebContentsView
-      if (mountedSessionRef.current !== sessionId) return;
-      setState(next);
-      if (next.url && next.url !== "about:blank") {
-        setUrlInput(next.url);
-        setPreviewUrl(next.url);
-      }
+    let active = true;
+    void window.agyDesktop.preview
+      .getState()
+      .then((initial) => {
+        if (active) setTabsState(initial);
+      })
+      .catch(() => {});
+    const unsub = window.agyDesktop.preview.onStateChange((next) => {
+      if (!active) return;
+      setTabsState(next);
     });
-  }, [sessionId, setPreviewUrl]);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  const activeTabId = activeTab?.tabId ?? null;
+  const activeTabUrl = activeTab?.url ?? null;
+  const activeTabIsLocalHtml = activeTab?.isLocalHtml ?? false;
+
+  useEffect(() => {
+    if (activeTabId && activeTabUrl && activeTabUrl !== "about:blank") {
+      setUrlInput(activeTabUrl);
+      if (!activeTabIsLocalHtml) {
+        setPreviewUrl(activeTabUrl);
+      }
+    } else if (!activeTabId && previewUrl) {
+      setUrlInput(previewUrl);
+    }
+  }, [activeTabId, activeTabUrl, activeTabIsLocalHtml, previewUrl, setPreviewUrl]);
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || suspended || !hasActiveUrl) {
-      mountedSessionRef.current = null;
-      void window.agyDesktop.preview.unmount();
+    if (!el || !shouldMount) {
+      if (mountedRef.current) {
+        mountedRef.current = false;
+        void window.agyDesktop.preview.unmount();
+      }
       return;
     }
 
     let cancelled = false;
-    const syncBounds = (initialMount = false) => {
+    const readBounds = () => {
       const rect = el.getBoundingClientRect();
-      const bounds = {
+      return {
         x: Math.round(rect.left),
         y: Math.round(rect.top),
         width: Math.round(rect.width),
         height: Math.round(rect.height),
       };
+    };
+
+    const syncBounds = (initialMount = false) => {
+      const bounds = readBounds();
       if (initialMount) {
-        void window.agyDesktop.preview.mount(bounds, previewUrl).then((mountedState) => {
-          if (cancelled) return;
-          mountedSessionRef.current = sessionId;
-          setState(mountedState);
-        });
+        mountedRef.current = true;
+        void window.agyDesktop.preview
+          .mount(bounds, previewUrlRef.current || undefined)
+          .then((next) => {
+            if (!cancelled) setTabsState(next);
+          })
+          .catch(() => {});
       } else {
         void window.agyDesktop.preview.setBounds(bounds);
       }
@@ -1013,50 +1114,125 @@ function PreviewTab({ sessionId, suspended }: { sessionId: string | null; suspen
 
     return () => {
       cancelled = true;
-      mountedSessionRef.current = null;
+      mountedRef.current = false;
       observer.disconnect();
       window.removeEventListener("resize", onWindowResize);
       void window.agyDesktop.preview.unmount();
     };
-  }, [suspended, hasActiveUrl, previewUrl, sessionId]);
+  }, [shouldMount]);
 
-  const navigate = async () => {
+  const handleNavigate = async () => {
     const target = urlInput.trim();
     if (!target) return;
-    if (target !== previewUrl) {
-      setPreviewUrl(target);
-      return;
+    setPreviewUrl(target);
+    const next = await window.agyDesktop.preview.navigate(target, activeTab?.tabId);
+    setTabsState(next);
+  };
+
+  const handleCreateTab = async () => {
+    const next = await window.agyDesktop.preview.createTab();
+    setTabsState(next);
+    setUrlInput("http://localhost:5173");
+  };
+
+  const handleActivateTab = async (tabId: string) => {
+    const next = await window.agyDesktop.preview.activateTab(tabId);
+    setTabsState(next);
+  };
+
+  const handleCloseTab = async (tabId: string) => {
+    const next = await window.agyDesktop.preview.closeTab(tabId);
+    setTabsState(next);
+    if (next.tabs.length === 0) {
+      setPreviewUrl("");
     }
-    const next = await window.agyDesktop.preview.navigate(target);
-    mountedSessionRef.current = sessionId;
-    setState(next);
   };
 
   return (
     <div className="flex h-full flex-col">
+      {/* Multi-Tab Strip (B7-BRW-1) */}
+      <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-1.5 py-1">
+        {tabsState.tabs.map((tab) => {
+          const isActive = tab.tabId === activeTab?.tabId;
+          const displayTitle =
+            tab.title && tab.title !== "New Tab"
+              ? tab.title
+              : tab.url && tab.url !== "about:blank"
+                ? tab.url.replace(/^https?:\/\//i, "")
+                : t("previewNewTab");
+          return (
+            <div
+              key={tab.tabId}
+              className={`group flex max-w-[170px] shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                isActive
+                  ? "border-[var(--border-strong)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                  : "border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => void handleActivateTab(tab.tabId)}
+                title={tab.localFilePath ?? tab.url}
+                className="flex min-w-0 flex-1 items-center gap-1 text-left"
+              >
+                {tab.isLocalHtml && (
+                  <Flame className="h-3 w-3 shrink-0 text-[var(--status-success)]" />
+                )}
+                <span className="truncate">{displayTitle}</span>
+              </button>
+              {tab.isLocalHtml && (
+                <span className="shrink-0 rounded bg-[var(--status-success)]/15 px-1 text-[9.5px] font-medium text-[var(--status-success)]">
+                  {t("previewLocalHtmlBadge")}
+                </span>
+              )}
+              <button
+                type="button"
+                aria-label={t("previewCloseTab")}
+                title={t("previewCloseTab")}
+                onClick={() => void handleCloseTab(tab.tabId)}
+                className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            </div>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => void handleCreateTab()}
+          title={t("previewNewTab")}
+          aria-label={t("previewNewTab")}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Navigation Bar */}
       <div className="flex items-center gap-1 border-b border-[var(--border-subtle)] px-2 py-1.5">
         <button
           type="button"
-          disabled={!state.canGoBack}
-          onClick={() => void window.agyDesktop.preview.goBack()}
+          disabled={!activeTab?.canGoBack}
+          onClick={() => void window.agyDesktop.preview.goBack(activeTab?.tabId)}
           className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
-          disabled={!state.canGoForward}
-          onClick={() => void window.agyDesktop.preview.goForward()}
+          disabled={!activeTab?.canGoForward}
+          onClick={() => void window.agyDesktop.preview.goForward(activeTab?.tabId)}
           className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
         >
           <ArrowRight className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
-          onClick={() => void window.agyDesktop.preview.reload()}
-          className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+          disabled={!activeTab}
+          onClick={() => void window.agyDesktop.preview.reload(activeTab?.tabId)}
+          className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${state.isLoading ? "animate-spin" : ""}`} />
+          <RefreshCw className={`h-3.5 w-3.5 ${activeTab?.isLoading ? "animate-spin" : ""}`} />
         </button>
         <input
           type="text"
@@ -1064,14 +1240,14 @@ function PreviewTab({ sessionId, suspended }: { sessionId: string | null; suspen
           onChange={(e) => setUrlInput(e.target.value)}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-            if (e.key === "Enter") void navigate();
+            if (e.key === "Enter") void handleNavigate();
           }}
           placeholder="http://localhost:5173"
           className="min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-1 font-mono text-[11.5px] text-[var(--text-primary)] outline-none"
         />
         <button
           type="button"
-          onClick={() => void window.agyDesktop.preview.openExternal(urlInput)}
+          onClick={() => void window.agyDesktop.preview.openExternal(activeTab?.url || urlInput)}
           title={t("openExternal")}
           className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
         >
@@ -1084,7 +1260,7 @@ function PreviewTab({ sessionId, suspended }: { sessionId: string | null; suspen
       >
         {suspended ? (
           <span>{t("previewPaused")}</span>
-        ) : !hasActiveUrl || state.url === "about:blank" ? (
+        ) : !shouldMount || (!activeTab && !hasActiveUrl) || activeTab?.url === "about:blank" ? (
           <div className="flex flex-col items-center gap-2 px-4 text-center">
             <Globe className="h-6 w-6 opacity-40" />
             <span>{t("previewEmptyHint")}</span>
@@ -1110,6 +1286,10 @@ export function WorkPanel() {
   const worktreeDeleteModalSessionId = useAppStore((s) => s.worktreeDeleteModalSessionId);
   const closeModalOpen = useAppStore((s) => s.closeModalOpen);
   const notificationsOpen = useAppStore((s) => s.notificationsOpen);
+  const lightboxOpen = useAppStore((s) => s.lightboxOpen);
+  const cloneModalOpen = useAppStore((s) => s.cloneModalOpen);
+  const onboardingOpen = useAppStore((s) => s.onboardingOpen);
+  const releaseNotesOpen = useAppStore((s) => s.releaseNotesOpen);
   const mainView = useAppStore((s) => s.mainView);
   const plugins = useAppStore((s) => s.plugins);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -1125,6 +1305,25 @@ export function WorkPanel() {
   const setWorkPanelMaximized = useAppStore((s) => s.setWorkPanelMaximized);
 
   const dragging = useRef(false);
+  const [tabMenu, setTabMenu] = useState<{ tab: WorkPanelTab; x: number; y: number } | null>(null);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+
+  useEffect(() => {
+    if (!tabMenu) return;
+    const close = () => setTabMenu(null);
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setTabMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [tabMenu]);
 
   const pluginViews = useMemo(() => {
     const out: Array<{ tabId: `plugin:${string}`; title: string; html: string }> = [];
@@ -1168,6 +1367,10 @@ export function WorkPanel() {
     worktreeDeleteModalSessionId !== null ||
     closeModalOpen ||
     notificationsOpen ||
+    lightboxOpen ||
+    cloneModalOpen ||
+    onboardingOpen ||
+    releaseNotesOpen ||
     mainView !== "chat";
 
   const activePluginView = pluginViews.find((v) => v.tabId === workPanelTab) ?? null;
@@ -1217,6 +1420,10 @@ export function WorkPanel() {
                 key={tab}
                 type="button"
                 onClick={() => setWorkPanelTab(tab)}
+                onContextMenu={(ev) => {
+                  ev.preventDefault();
+                  setTabMenu({ tab, x: ev.clientX, y: ev.clientY });
+                }}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                   workPanelTab === tab
                     ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
@@ -1242,6 +1449,10 @@ export function WorkPanel() {
               key={pv.tabId}
               type="button"
               onClick={() => setWorkPanelTab(pv.tabId)}
+              onContextMenu={(ev) => {
+                ev.preventDefault();
+                setTabMenu({ tab: pv.tabId, x: ev.clientX, y: ev.clientY });
+              }}
               className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                 workPanelTab === pv.tabId
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
@@ -1280,24 +1491,26 @@ export function WorkPanel() {
       <div className="min-h-0 flex-1 overflow-hidden">
         {workPanelTab === "review" && (
           <ReviewTab
+            key={`review-${refreshNonce}`}
             session={activeSession}
             projectPath={effectiveProjectPath}
             mainProjectPath={mainProjectPath}
           />
         )}
         {workPanelTab === "files" && (
-          <FilesTab projectPath={effectiveProjectPath} roots={effectiveRoots} />
-        )}
-        {workPanelTab === "preview" && (
-          <PreviewTab
-            key={activeSessionId ?? "none"}
-            sessionId={activeSessionId}
-            suspended={anyModalOverlayOpen}
+          <FilesTab
+            key={`files-${refreshNonce}`}
+            projectPath={effectiveProjectPath}
+            roots={effectiveRoots}
           />
         )}
-        {workPanelTab === "workers" && <WorkersTab parentSessionId={activeSessionId} />}
+        {workPanelTab === "preview" && <PreviewTab suspended={anyModalOverlayOpen} />}
+        {workPanelTab === "workers" && (
+          <WorkersTab key={`workers-${refreshNonce}`} parentSessionId={activeSessionId} />
+        )}
         {activePluginView && (
           <iframe
+            key={`${activePluginView.tabId}-${refreshNonce}`}
             title={activePluginView.title}
             sandbox="allow-scripts"
             srcDoc={activePluginView.html}
@@ -1305,6 +1518,94 @@ export function WorkPanel() {
           />
         )}
       </div>
+
+      {/* Work Panel Tab Right-Click Context Menu */}
+      {tabMenu && (
+        <div
+          role="menu"
+          onMouseDown={(ev) => ev.stopPropagation()}
+          style={{
+            top: Math.min(tabMenu.y, window.innerHeight - 190),
+            left: Math.min(tabMenu.x, window.innerWidth - 200),
+          }}
+          className="fixed z-50 w-48 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setWorkPanelTab(tabMenu.tab);
+              setTabMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <span>{t("workPanelMenuActivate")}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setWorkPanelTab(tabMenu.tab);
+              if (tabMenu.tab === "preview") {
+                void window.agyDesktop.preview.reload();
+              } else {
+                setRefreshNonce((n) => n + 1);
+              }
+              setTabMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+            <span>{t("workPanelMenuRefresh")}</span>
+          </button>
+          {tabMenu.tab === "preview" && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setWorkPanelTab("preview");
+                void window.agyDesktop.preview.createTab("about:blank");
+                setTabMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Plus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              <span>{t("workPanelMenuNewPreviewTab")}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setWorkPanelMaximized(!workPanelMaximized);
+              setTabMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            {workPanelMaximized ? (
+              <Minimize2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+            )}
+            <span>
+              {workPanelMaximized ? t("workPanelMenuRestore") : t("workPanelMenuMaximize")}
+            </span>
+          </button>
+          <div className="my-1 h-px bg-[var(--border-subtle)]" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setWorkPanelOpen(false);
+              setTabMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+          >
+            <X className="h-3.5 w-3.5" />
+            <span>{t("workPanelMenuClosePanel")}</span>
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

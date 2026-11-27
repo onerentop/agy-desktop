@@ -16,24 +16,43 @@ import {
   FolderGit2,
   FolderOpen,
   FolderPlus,
+  Globe,
+  HardDrive,
   Info,
   Keyboard,
   MessageSquare,
+  Mic,
+  Monitor,
   Palette,
   Pin,
   PinOff,
   RefreshCw,
   Search,
+  Server,
+  Shield,
+  ShieldCheck,
   Sliders,
+  Wifi,
   X,
+  Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type SettingsSectionId, useAppStore } from "../../stores/appStore.ts";
 import { InstructionsEditorPane } from "../projects/ProjectModals.tsx";
+import { AuditBudgetsSection } from "./AuditBudgetsSection.tsx";
 import { AuthModelsSection } from "./AuthModelsSection.tsx";
+import { BackupSyncSection } from "./BackupSyncSection.tsx";
+import { ComputerUseSection } from "./ComputerUseSection.tsx";
+import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
 import { ImportSessionsSection } from "./ImportSessionsSection.tsx";
+import { LanWebUiSection } from "./LanWebUiSection.tsx";
+import { ModesSection } from "./ModesSection.tsx";
+import { NetworkProxySection } from "./NetworkProxySection.tsx";
+import { RemoteHostsSection } from "./RemoteHostsSection.tsx";
 import { ShortcutsSection } from "./ShortcutsSection.tsx";
+import { StorageSection } from "./StorageSection.tsx";
+import { VoiceSection } from "./VoiceSection.tsx";
 
 const FONT_SCALE_PRESETS = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
 
@@ -62,6 +81,13 @@ const NAV_ITEMS: NavItemDef[] = [
     icon: MessageSquare,
   },
   {
+    id: "voice",
+    group: "preferences",
+    labelKey: "tabVoice",
+    keywords: "voice dictation mic speech stt tts whisper live 语音 听写 麦克风 朗读",
+    icon: Mic,
+  },
+  {
     id: "shortcuts",
     group: "preferences",
     labelKey: "tabShortcuts",
@@ -74,6 +100,21 @@ const NAV_ITEMS: NavItemDef[] = [
     labelKey: "tabBehavior",
     keywords: "default mode agent plan goal permission ask auto full-access 默认 模式 权限",
     icon: Sliders,
+  },
+  {
+    id: "modes",
+    group: "agent",
+    labelKey: "tabModes",
+    keywords: "custom modes execution budget turns tokens prompt 自定义 模式 预算 回合",
+    icon: Zap,
+  },
+  {
+    id: "computer-use",
+    group: "agent",
+    labelKey: "tabComputerUse",
+    keywords:
+      "computer use screen capture window safety blacklist grant emergency stop 桌面 控制 截屏 黑名单 紧急停止",
+    icon: Monitor,
   },
   {
     id: "instructions",
@@ -98,6 +139,13 @@ const NAV_ITEMS: NavItemDef[] = [
     icon: FolderGit2,
   },
   {
+    id: "remote-hosts",
+    group: "workspace",
+    labelKey: "tabRemoteHosts",
+    keywords: "ssh remote host server linux workspace probe 远程 主机 服务器 工作区",
+    icon: Server,
+  },
+  {
     id: "import-sessions",
     group: "workspace",
     labelKey: "tabImportSessions",
@@ -105,11 +153,48 @@ const NAV_ITEMS: NavItemDef[] = [
     icon: FileUp,
   },
   {
+    id: "network-proxy",
+    group: "system",
+    labelKey: "tabNetworkProxy",
+    keywords: "network proxy http https socks5 bypass insecure endpoint 网络 代理 绕过 端点",
+    icon: Globe,
+  },
+  {
+    id: "lan-webui",
+    group: "system",
+    labelKey: "tabLanWebUi",
+    keywords: "lan webui remote qr pair mobile token sse 局域网 二维码 配对 手机 远程",
+    icon: Wifi,
+  },
+  {
+    id: "backup-sync",
+    group: "system",
+    labelKey: "tabBackupSync",
+    keywords:
+      "backup sync vault argon2 aes-gcm s3 r2 minio oss restore export 备份 同步 加密 云 恢复",
+    icon: ShieldCheck,
+  },
+  {
+    id: "storage",
+    group: "system",
+    labelKey: "tabStorage",
+    keywords: "storage data directory relocate migrate disk sqlite size 存储 数据 目录 迁移 磁盘",
+    icon: HardDrive,
+  },
+  {
+    id: "audit-budgets",
+    group: "system",
+    labelKey: "tabAuditBudgets",
+    keywords:
+      "audit security log redact budget concurrency worker background 审计 安全 日志 脱敏 预算 并发",
+    icon: Shield,
+  },
+  {
     id: "system-info",
     group: "system",
     labelKey: "tabSystemInfo",
     keywords:
-      "version host core rust pid sqlite db profile diagnostics tray close awake sleep power 版本 宿主 数据库 托盘 休眠 电源",
+      "version host core rust pid sqlite db profile diagnostics logs crash dump tray close awake sleep power 版本 宿主 数据库 托盘 休眠 电源 诊断 日志 崩溃",
     icon: Info,
   },
 ];
@@ -189,6 +274,8 @@ export function SettingsDialog() {
   const updateProject = useAppStore((s) => s.updateProject);
   const revealProjectInFolder = useAppStore((s) => s.revealProjectInFolder);
   const createSession = useAppStore((s) => s.createSession);
+  const setOnboardingOpen = useAppStore((s) => s.setOnboardingOpen);
+  const setReleaseNotesOpen = useAppStore((s) => s.setReleaseNotesOpen);
   const showToast = useAppStore((s) => s.showToast);
 
   const [navQuery, setNavQuery] = useState("");
@@ -497,6 +584,13 @@ export function SettingsDialog() {
                   onChange={(next) => void updateConfig({ sidebarRunningIndicators: next })}
                 />
 
+                <ToggleRow
+                  label={t("enableRadialMenuLabel")}
+                  description={t("enableRadialMenuDesc")}
+                  checked={config.enableRadialMenu}
+                  onChange={(next) => void updateConfig({ enableRadialMenu: next })}
+                />
+
                 {pluginThemes.length > 0 && (
                   <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
                     <div className="mb-2 text-xs font-medium text-[var(--text-primary)]">
@@ -561,8 +655,17 @@ export function SettingsDialog() {
                   checked={config.enterToSend}
                   onChange={(next) => void updateConfig({ enterToSend: next })}
                 />
+                <ToggleRow
+                  label={t("showFollowUpLabel")}
+                  description={t("showFollowUpDesc")}
+                  checked={config.showFollowUpSuggestions}
+                  onChange={(next) => void updateConfig({ showFollowUpSuggestions: next })}
+                />
               </div>
             )}
+
+            {/* CUSTOM MODES */}
+            {activeSection === "modes" && <ModesSection />}
 
             {/* SHORTCUTS (Interactive Recorder + Conflict Detection + Global Launcher) */}
             {activeSection === "shortcuts" && <ShortcutsSection />}
@@ -856,10 +959,34 @@ export function SettingsDialog() {
               </div>
             )}
 
+            {/* VOICE DICTATION & LIVE VOICE (B9-VOICE-1 / B9-VOICE-2) */}
+            {activeSection === "voice" && <VoiceSection />}
+
+            {/* COMPUTER USE SAFETY ENGINE (B9-COMP-1) */}
+            {activeSection === "computer-use" && <ComputerUseSection />}
+
+            {/* SSH REMOTE HOSTS (B9-SSH-1) */}
+            {activeSection === "remote-hosts" && <RemoteHostsSection />}
+
             {/* IMPORT EXTERNAL SESSIONS (B5-SESS-5) */}
             {activeSection === "import-sessions" && <ImportSessionsSection />}
 
-            {/* SYSTEM INFO, CLOSE BEHAVIOR & POWER (B5-NAT-2, B5-NAT-5) */}
+            {/* NETWORK PROXY (B8-NET-1) */}
+            {activeSection === "network-proxy" && <NetworkProxySection />}
+
+            {/* LAN WEBUI CONTROL PLANE (B9-LAN-1) */}
+            {activeSection === "lan-webui" && <LanWebUiSection />}
+
+            {/* ENCRYPTED VAULT & S3 SYNC (B8-SYNC-1) */}
+            {activeSection === "backup-sync" && <BackupSyncSection />}
+
+            {/* STORAGE & DATA RELOCATION (B8-DATA-1) */}
+            {activeSection === "storage" && <StorageSection />}
+
+            {/* AUDIT LOG & CONCURRENCY BUDGETS (B8-AUDIT-1) */}
+            {activeSection === "audit-budgets" && <AuditBudgetsSection />}
+
+            {/* SYSTEM INFO, DIAGNOSTICS, CLOSE BEHAVIOR & POWER (B5-NAT-2, B5-NAT-5, B8-DIAG-1) */}
             {activeSection === "system-info" && (
               <div className="flex flex-col gap-4">
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
@@ -906,6 +1033,48 @@ export function SettingsDialog() {
                   checked={config.preventScreenSleep}
                   onChange={(next) => void updateConfig({ preventScreenSleep: next })}
                 />
+
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      {t("onboardingReopenBtn")}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                      {t("onboardingReopenDesc")}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeSettings();
+                      setOnboardingOpen(true);
+                    }}
+                    className="shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    {t("onboardingReopenBtn")}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      {t("releaseNotesTitle")}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                      {t("releaseNotesSubtitle")}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeSettings();
+                      setReleaseNotesOpen(true);
+                    }}
+                    className="shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    {t("releaseNotesOpenBtn")}
+                  </button>
+                </div>
 
                 <div className="flex items-center justify-between pt-1">
                   <div className="text-xs font-medium text-[var(--text-secondary)]">
@@ -970,6 +1139,9 @@ export function SettingsDialog() {
                     </span>
                   </div>
                 </div>
+
+                {/* Categorized Runtime Logs, Crash Dumps & Diagnostics Bundle (B8-DIAG-1) */}
+                <DiagnosticsSection />
               </div>
             )}
           </div>

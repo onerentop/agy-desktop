@@ -1,0 +1,188 @@
+import { Check, Code2, Copy, ExternalLink, Eye, Maximize2, X } from "lucide-react";
+import { useEffect, useId, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { buildGenUiSrcDoc } from "../../lib/genUiUtils.ts";
+import { useAppStore } from "../../stores/appStore.ts";
+
+export function GenUiCard({
+  code,
+  language,
+  isDark,
+}: {
+  code: string;
+  language: string;
+  isDark: boolean;
+}) {
+  const { t } = useTranslation();
+  const pushLightbox = useAppStore((s) => s.pushLightbox);
+  const popLightbox = useAppStore((s) => s.popLightbox);
+  const frameId = useId();
+  const [viewMode, setViewMode] = useState<"preview" | "source">("preview");
+  const [height, setHeight] = useState(260);
+  const [copied, setCopied] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+
+  const srcDoc = useMemo(
+    () => buildGenUiSrcDoc(code, language, isDark, frameId),
+    [code, language, isDark, frameId],
+  );
+
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      const data = ev.data as { type?: string; frameId?: string; height?: number } | null;
+      if (
+        data &&
+        data.type === "agy-genui-height" &&
+        data.frameId === frameId &&
+        typeof data.height === "number" &&
+        Number.isFinite(data.height)
+      ) {
+        setHeight(Math.min(720, Math.max(96, Math.round(data.height) + 8)));
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [frameId]);
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    pushLightbox();
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setFullscreen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      popLightbox();
+    };
+  }, [fullscreen, pushLightbox, popLightbox]);
+
+  const handleCopy = () => {
+    void navigator.clipboard.writeText(code);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <>
+      <div className="my-2.5 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-sidebar)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1.5 text-[11px]">
+          <div className="flex items-center gap-2">
+            <span className="font-medium text-[var(--text-primary)]">{t("genUiTitle")}</span>
+            <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+              {language}
+            </span>
+          </div>
+          <div className="flex items-center gap-1">
+            <div className="mr-1 flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode("preview")}
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] ${
+                  viewMode === "preview"
+                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Eye className="h-3 w-3" />
+                <span>{t("genUiPreview")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("source")}
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] ${
+                  viewMode === "source"
+                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Code2 className="h-3 w-3" />
+                <span>{t("genUiSource")}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCopy}
+              title={t("copy")}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              {copied ? (
+                <Check className="h-3 w-3 text-[var(--status-success)]" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFullscreen(true)}
+              title={t("genUiFullscreen")}
+              className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Maximize2 className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void window.agyDesktop.genUi.openExternal(srcDoc, language)}
+              title={t("genUiOpenExternal")}
+              className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <ExternalLink className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+
+        {viewMode === "preview" ? (
+          <iframe
+            title={t("genUiTitle")}
+            sandbox="allow-scripts"
+            srcDoc={srcDoc}
+            style={{ height }}
+            className="block w-full border-0 bg-transparent"
+          />
+        ) : (
+          <pre className="selectable-content m-0 max-h-96 overflow-auto p-3 font-mono text-[12px] leading-relaxed text-[var(--text-primary)]">
+            <code>{code}</code>
+          </pre>
+        )}
+      </div>
+
+      {fullscreen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("genUiTitle")}
+          className="fixed inset-0 z-50 flex items-center justify-center p-6"
+        >
+          <button
+            type="button"
+            aria-label={t("close")}
+            onClick={() => setFullscreen(false)}
+            className="fixed inset-0 bg-black/65 backdrop-blur-[2px]"
+          />
+          <div className="relative z-10 flex h-[88vh] w-[min(1180px,92vw)] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs">
+              <span className="font-semibold text-[var(--text-primary)]">{t("genUiTitle")}</span>
+              <button
+                type="button"
+                onClick={() => setFullscreen(false)}
+                className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <iframe
+              title={t("genUiTitle")}
+              sandbox="allow-scripts"
+              srcDoc={srcDoc}
+              className="min-h-0 w-full flex-1 border-0"
+            />
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

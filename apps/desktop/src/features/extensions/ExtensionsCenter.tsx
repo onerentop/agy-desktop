@@ -1,18 +1,23 @@
 import type {
   CustomSubagent,
+  InstalledPlugin,
   McpScope,
   McpServer,
   McpTestResult,
   McpTransport,
   PermissionMode,
+  PluginCatalogEntry,
   SkillEntry,
 } from "@agy-desktop/shared";
 import {
+  Archive,
   ArrowLeft,
   Bot,
   CheckCircle2,
   Copy,
+  Download,
   FolderInput,
+  Info,
   Loader2,
   Pencil,
   Plug,
@@ -22,6 +27,7 @@ import {
   Save,
   Server,
   Sparkles,
+  Star,
   Trash2,
   Wrench,
   X,
@@ -1078,15 +1084,54 @@ function SubagentsTab() {
   );
 }
 
+interface PluginDetailTarget {
+  pluginId: string;
+  name: string;
+  version: string;
+  description: string;
+  permissions: string[];
+  installed?: InstalledPlugin;
+  catalog?: PluginCatalogEntry;
+}
+
 function PluginsTab() {
   const { t } = useTranslation();
   const plugins = useAppStore((s) => s.plugins);
+  const pluginCatalog = useAppStore((s) => s.pluginCatalog);
+  const pluginReviewsById = useAppStore((s) => s.pluginReviewsById);
   const refreshExtensions = useAppStore((s) => s.refreshExtensions);
   const closeExtensions = useAppStore((s) => s.closeExtensions);
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen);
   const toggleFloatingWidget = useAppStore((s) => s.toggleFloatingWidget);
   const showToast = useAppStore((s) => s.showToast);
+
+  const [subTab, setSubTab] = useState<"installed" | "catalog">("installed");
   const [busy, setBusy] = useState(false);
+  const [detailTarget, setDetailTarget] = useState<PluginDetailTarget | null>(null);
+  const [ratingDraft, setRatingDraft] = useState(0);
+  const [notesDraft, setNotesDraft] = useState("");
+  const [savingReview, setSavingReview] = useState(false);
+
+  const installedIds = useMemo(() => new Set(plugins.map((p) => p.manifest.id)), [plugins]);
+
+  const openDetail = (target: PluginDetailTarget) => {
+    const existing = pluginReviewsById[target.pluginId];
+    setDetailTarget(target);
+    setRatingDraft(existing?.rating ?? 0);
+    setNotesDraft(existing?.notes ?? "");
+  };
+
+  useEffect(() => {
+    if (!detailTarget) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setDetailTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [detailTarget]);
 
   const handleCreateSample = async () => {
     setBusy(true);
@@ -1115,18 +1160,94 @@ function PluginsTab() {
     }
   };
 
+  const handleImportArchive = async () => {
+    setBusy(true);
+    try {
+      const loaded = await window.agyDesktop.plugins.importArchive();
+      if (!loaded) return;
+      await refreshExtensions();
+      showToast(t("pluginImported", { name: loaded.manifest.name }), "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleInstallCatalog = async (entry: PluginCatalogEntry) => {
+    setBusy(true);
+    try {
+      const installed = await window.agyDesktop.plugins.installCatalog(entry.id);
+      await refreshExtensions();
+      showToast(t("pluginCatalogInstallSuccess", { name: installed.manifest.name }), "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveReview = async () => {
+    if (!detailTarget) return;
+    setSavingReview(true);
+    try {
+      await window.agyDesktop.plugins.upsertReview({
+        pluginId: detailTarget.pluginId,
+        rating: ratingDraft,
+        notes: notesDraft,
+      });
+      await refreshExtensions();
+      showToast(t("pluginReviewSaved"), "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSavingReview(false);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-[var(--text-secondary)]">
-          {plugins.length} {t("extTabPlugins")}
-        </span>
+        <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-0.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setSubTab("installed")}
+            className={`rounded-md px-2.5 py-1 ${
+              subTab === "installed"
+                ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)]"
+            }`}
+          >
+            {t("pluginSubTabInstalled", { count: plugins.length })}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("catalog")}
+            className={`rounded-md px-2.5 py-1 ${
+              subTab === "catalog"
+                ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)]"
+            }`}
+          >
+            {t("pluginSubTabCatalog", { count: pluginCatalog.length })}
+          </button>
+        </div>
+
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={busy}
+            onClick={() => void handleImportArchive()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+          >
+            <Archive className="h-3.5 w-3.5" />
+            <span>{t("pluginImportArchive")}</span>
+          </button>
+          <button
+            type="button"
+            disabled={busy}
             onClick={() => void handleImport()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
           >
             <FolderInput className="h-3.5 w-3.5" />
             <span>{t("pluginImport")}</span>
@@ -1135,7 +1256,7 @@ function PluginsTab() {
             type="button"
             disabled={busy}
             onClick={() => void handleCreateSample()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-45"
           >
             <Sparkles className="h-3.5 w-3.5" />
             <span>{t("pluginCreateSample")}</span>
@@ -1143,136 +1264,475 @@ function PluginsTab() {
         </div>
       </div>
 
-      {plugins.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-xs text-[var(--text-muted)]">
-          {t("pluginEmpty")}
-        </div>
-      ) : (
-        <div className="flex flex-col gap-3">
-          {plugins.map((plugin) => {
-            const c = plugin.manifest.contributes;
-            return (
-              <div
-                key={plugin.manifest.id}
-                className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Puzzle className="h-4 w-4 text-[var(--text-secondary)]" />
-                      <span className="text-sm font-semibold text-[var(--text-primary)]">
-                        {plugin.manifest.name}
-                      </span>
-                      <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                        v{plugin.manifest.version}
-                      </span>
-                      <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                        {plugin.manifest.id}
-                      </span>
+      {subTab === "installed" ? (
+        plugins.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-xs text-[var(--text-muted)]">
+            {t("pluginEmpty")}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {plugins.map((plugin) => {
+              const c = plugin.manifest.contributes;
+              const review = pluginReviewsById[plugin.manifest.id];
+              return (
+                <div
+                  key={plugin.manifest.id}
+                  className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Puzzle className="h-4 w-4 text-[var(--text-secondary)]" />
+                        <span className="text-sm font-semibold text-[var(--text-primary)]">
+                          {plugin.manifest.name}
+                        </span>
+                        <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                          v{plugin.manifest.version}
+                        </span>
+                        <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                          {plugin.manifest.id}
+                        </span>
+                        {review && review.rating > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-[var(--status-warning)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-warning)]">
+                            <Star className="h-2.5 w-2.5 fill-current" />
+                            <span>{review.rating}/5</span>
+                          </span>
+                        )}
+                      </div>
+                      {plugin.manifest.description && (
+                        <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                          {plugin.manifest.description}
+                        </p>
+                      )}
                     </div>
-                    {plugin.manifest.description && (
-                      <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                        {plugin.manifest.description}
-                      </p>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openDetail({
+                            pluginId: plugin.manifest.id,
+                            name: plugin.manifest.name,
+                            version: plugin.manifest.version,
+                            description: plugin.manifest.description,
+                            permissions: plugin.manifest.permissions,
+                            installed: plugin,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                      >
+                        <Info className="h-3 w-3" />
+                        <span>{t("pluginDetailsBtn")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await window.agyDesktop.plugins.uninstall(plugin.manifest.id);
+                          await refreshExtensions();
+                          showToast(t("pluginUninstalled"), "info");
+                        }}
+                        className="rounded-lg border border-[var(--status-error)]/30 px-2.5 py-1 text-[11px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                      >
+                        {t("uninstall")}
+                      </button>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={plugin.enabled}
+                        onClick={async () => {
+                          await window.agyDesktop.plugins.toggle(
+                            plugin.manifest.id,
+                            !plugin.enabled,
+                          );
+                          await refreshExtensions();
+                        }}
+                        className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+                          plugin.enabled
+                            ? "bg-[var(--accent-neutral)]"
+                            : "bg-[var(--border-strong)]"
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full transition-transform ${
+                            plugin.enabled
+                              ? "translate-x-4 bg-[var(--accent-contrast)]"
+                              : "translate-x-0 bg-[var(--bg-surface)]"
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Contribution badges */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    {c.commands.length > 0 && (
+                      <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
+                        {t("pluginContribCommands")}: {c.commands.length}
+                      </span>
+                    )}
+                    {c.workPanelViews.length > 0 && (
+                      <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
+                        {t("pluginContribViews")}: {c.workPanelViews.length}
+                      </span>
+                    )}
+                    {c.themes.length > 0 && (
+                      <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
+                        {t("pluginContribThemes")}: {c.themes.length}
+                      </span>
+                    )}
+                    {c.mcpServers.length > 0 && (
+                      <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
+                        {t("pluginContribMcp")}: {c.mcpServers.length}
+                      </span>
+                    )}
+                    {c.floatingWidgets.length > 0 && (
+                      <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
+                        {t("pluginContribWidgets")}: {c.floatingWidgets.length}
+                      </span>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await window.agyDesktop.plugins.uninstall(plugin.manifest.id);
-                        await refreshExtensions();
-                        showToast(t("pluginUninstalled"), "info");
-                      }}
-                      className="rounded-lg border border-[var(--status-error)]/30 px-2.5 py-1 text-[11px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
-                    >
-                      {t("uninstall")}
-                    </button>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={plugin.enabled}
-                      onClick={async () => {
-                        await window.agyDesktop.plugins.toggle(plugin.manifest.id, !plugin.enabled);
-                        await refreshExtensions();
-                      }}
-                      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-                        plugin.enabled ? "bg-[var(--accent-neutral)]" : "bg-[var(--border-strong)]"
-                      }`}
-                    >
+                  {/* Quick interactive launch actions when enabled */}
+                  {plugin.enabled &&
+                    (plugin.resolvedViews.length > 0 || plugin.resolvedWidgets.length > 0) && (
+                      <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2">
+                        {plugin.resolvedViews.map((v) => (
+                          <button
+                            key={v.id}
+                            type="button"
+                            onClick={() => {
+                              closeExtensions();
+                              setWorkPanelOpen(true, `plugin:${v.id}`);
+                            }}
+                            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                          >
+                            {t("pluginOpenView")}: {v.title}
+                          </button>
+                        ))}
+                        {plugin.resolvedWidgets.map((w) => (
+                          <button
+                            key={w.id}
+                            type="button"
+                            onClick={() => toggleFloatingWidget(w.id)}
+                            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                          >
+                            {t("pluginToggleWidget")}: {w.title}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : (
+        /* Built-in Offline Plugin Catalog (B7-PLUG-1) */
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {pluginCatalog.map((entry) => {
+            const isInstalled = installedIds.has(entry.id);
+            const review = pluginReviewsById[entry.id];
+            return (
+              <div
+                key={entry.id}
+                className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Puzzle className="h-4 w-4 text-[var(--text-secondary)]" />
+                      <span className="text-sm font-semibold text-[var(--text-primary)]">
+                        {entry.name}
+                      </span>
+                      <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                        v{entry.version}
+                      </span>
+                    </div>
+                    <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--text-muted)]">
+                      {entry.category}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs text-[var(--text-secondary)]">{entry.description}</p>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {entry.highlights.map((hl) => (
                       <span
-                        className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full transition-transform ${
-                          plugin.enabled
-                            ? "translate-x-4 bg-[var(--accent-contrast)]"
-                            : "translate-x-0 bg-[var(--bg-surface)]"
-                        }`}
-                      />
-                    </button>
+                        key={hl}
+                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]"
+                      >
+                        {hl}
+                      </span>
+                    ))}
+                    {review && review.rating > 0 && (
+                      <span className="inline-flex items-center gap-0.5 rounded bg-[var(--status-warning)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-warning)]">
+                        <Star className="h-2.5 w-2.5 fill-current" />
+                        <span>{review.rating}/5</span>
+                      </span>
+                    )}
                   </div>
                 </div>
 
-                {/* Contribution badges */}
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  {c.commands.length > 0 && (
-                    <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
-                      {t("pluginContribCommands")}: {c.commands.length}
+                <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openDetail({
+                        pluginId: entry.id,
+                        name: entry.name,
+                        version: entry.version,
+                        description: entry.description,
+                        permissions: entry.permissions,
+                        catalog: entry,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  >
+                    <Info className="h-3 w-3" />
+                    <span>{t("pluginDetailsBtn")}</span>
+                  </button>
+
+                  {isInstalled ? (
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--status-success)]/15 px-2.5 py-1 text-[11px] font-medium text-[var(--status-success)]">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>{t("pluginCatalogInstalled")}</span>
                     </span>
-                  )}
-                  {c.workPanelViews.length > 0 && (
-                    <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
-                      {t("pluginContribViews")}: {c.workPanelViews.length}
-                    </span>
-                  )}
-                  {c.themes.length > 0 && (
-                    <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
-                      {t("pluginContribThemes")}: {c.themes.length}
-                    </span>
-                  )}
-                  {c.mcpServers.length > 0 && (
-                    <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
-                      {t("pluginContribMcp")}: {c.mcpServers.length}
-                    </span>
-                  )}
-                  {c.floatingWidgets.length > 0 && (
-                    <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
-                      {t("pluginContribWidgets")}: {c.floatingWidgets.length}
-                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleInstallCatalog(entry)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-45"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{t("pluginCatalogInstall")}</span>
+                    </button>
                   )}
                 </div>
-
-                {/* Quick interactive launch actions when enabled */}
-                {plugin.enabled &&
-                  (plugin.resolvedViews.length > 0 || plugin.resolvedWidgets.length > 0) && (
-                    <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2">
-                      {plugin.resolvedViews.map((v) => (
-                        <button
-                          key={v.id}
-                          type="button"
-                          onClick={() => {
-                            closeExtensions();
-                            setWorkPanelOpen(true, `plugin:${v.id}`);
-                          }}
-                          className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                        >
-                          {t("pluginOpenView")}: {v.title}
-                        </button>
-                      ))}
-                      {plugin.resolvedWidgets.map((w) => (
-                        <button
-                          key={w.id}
-                          type="button"
-                          onClick={() => toggleFloatingWidget(w.id)}
-                          className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                        >
-                          {t("pluginToggleWidget")}: {w.title}
-                        </button>
-                      ))}
-                    </div>
-                  )}
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Plugin Detail & Local Rating/Notes Drawer (B7-PLUG-1) */}
+      {detailTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("pluginDetailsTitle")}
+          className="fixed inset-0 z-50 flex justify-end"
+        >
+          <button
+            type="button"
+            aria-label={t("close")}
+            onClick={() => setDetailTarget(null)}
+            className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+          />
+          <div className="relative z-10 flex h-full w-full max-w-[440px] flex-col border-l border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--ds-shadow-popover)]">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <Puzzle className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                  {detailTarget.name}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailTarget(null)}
+                aria-label={t("close")}
+                className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded bg-[var(--ds-tile)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-primary)]">
+                  v{detailTarget.version}
+                </span>
+                <span className="selectable-content font-mono text-[11px] text-[var(--text-muted)]">
+                  {detailTarget.pluginId}
+                </span>
+              </div>
+
+              {detailTarget.description && (
+                <p className="leading-relaxed text-[var(--text-secondary)]">
+                  {detailTarget.description}
+                </p>
+              )}
+
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-3">
+                <div className="mb-1.5 text-[11px] font-medium text-[var(--text-primary)]">
+                  {t("pluginPermissions")}
+                </div>
+                {detailTarget.permissions.length === 0 ? (
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {t("pluginNoPermissions")}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {detailTarget.permissions.map((perm) => (
+                      <span
+                        key={perm}
+                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
+                      >
+                        {perm}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Contributions Breakdown (B7-PLUG-1) */}
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-3">
+                <div className="mb-2 text-[11px] font-medium text-[var(--text-primary)]">
+                  {t("pluginContribsTitle")}
+                </div>
+                {detailTarget.installed ? (
+                  (() => {
+                    const c = detailTarget.installed.manifest.contributes;
+                    const groups: Array<{ label: string; items: string[] }> = [
+                      {
+                        label: t("pluginContribCommands"),
+                        items: c.commands.map((cmd) => cmd.title),
+                      },
+                      {
+                        label: t("pluginContribViews"),
+                        items: c.workPanelViews.map((v) => v.title),
+                      },
+                      {
+                        label: t("pluginContribThemes"),
+                        items: c.themes.map((th) => th.name),
+                      },
+                      {
+                        label: t("pluginContribMcp"),
+                        items: c.mcpServers.map((m) => m.name),
+                      },
+                      {
+                        label: t("pluginContribWidgets"),
+                        items: c.floatingWidgets.map((w) => w.title),
+                      },
+                    ].filter((g) => g.items.length > 0);
+                    if (groups.length === 0) {
+                      return (
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          {t("pluginNoContribs")}
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="flex flex-col gap-2">
+                        {groups.map((group) => (
+                          <div key={group.label}>
+                            <div className="mb-1 text-[10.5px] font-medium text-[var(--text-secondary)]">
+                              {group.label} ({group.items.length})
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {group.items.map((item) => (
+                                <span
+                                  key={`${group.label}:${item}`}
+                                  className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] text-[var(--text-primary)]"
+                                >
+                                  {item}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()
+                ) : detailTarget.catalog ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                      <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--text-muted)]">
+                        {detailTarget.catalog.category}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {detailTarget.catalog.highlights.map((hl) => (
+                        <span
+                          key={hl}
+                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] text-[var(--text-primary)]"
+                        >
+                          {hl}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {t("pluginNoContribs")}
+                  </div>
+                )}
+              </div>
+
+              {/* Local 1-5 Star Rating */}
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-3.5">
+                <div className="mb-2 text-[11px] font-medium text-[var(--text-primary)]">
+                  {t("pluginRatingLabel")}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {[1, 2, 3, 4, 5].map((star) => {
+                    const active = star <= ratingDraft;
+                    return (
+                      <button
+                        key={star}
+                        type="button"
+                        aria-label={`${star} / 5`}
+                        onClick={() => setRatingDraft((prev) => (prev === star ? 0 : star))}
+                        className={`rounded-md p-1 transition-colors ${
+                          active
+                            ? "text-[var(--status-warning)]"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        <Star className={`h-5 w-5 ${active ? "fill-current" : ""}`} />
+                      </button>
+                    );
+                  })}
+                  {ratingDraft > 0 && (
+                    <span className="ml-2 font-mono text-xs text-[var(--text-secondary)]">
+                      {ratingDraft} / 5
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Personal Notes */}
+              <label className="flex flex-col gap-1.5">
+                <span className="text-[11px] font-medium text-[var(--text-primary)]">
+                  {t("pluginNotesLabel")}
+                </span>
+                <textarea
+                  rows={6}
+                  value={notesDraft}
+                  onChange={(e) => setNotesDraft(e.target.value)}
+                  placeholder={t("pluginNotesPlaceholder")}
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-3 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)]"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setDetailTarget(null)}
+                className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                {t("close")}
+              </button>
+              <button
+                type="button"
+                disabled={savingReview}
+                onClick={() => void handleSaveReview()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-45"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>{t("save")}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

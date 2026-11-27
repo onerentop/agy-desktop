@@ -1,15 +1,20 @@
 import { useEffect } from "react";
+import { ReleaseNotesDialog } from "./features/about/ReleaseNotesDialog.tsx";
 import { ChatPane } from "./features/chat/ChatPane.tsx";
 import { CommandPalette } from "./features/command-palette/CommandPalette.tsx";
 import { ExtensionsCenter } from "./features/extensions/ExtensionsCenter.tsx";
 import { PluginFloatingWidgets } from "./features/extensions/PluginFloatingWidgets.tsx";
 import { CloseConfirmModal } from "./features/native/CloseConfirmModal.tsx";
+import { CloneRepoDialog } from "./features/projects/CloneRepoDialog.tsx";
 import { ProjectModalsHost } from "./features/projects/ProjectModals.tsx";
+import { ProjectsPage } from "./features/projects/ProjectsPage.tsx";
 import { ScheduledPage } from "./features/scheduled/ScheduledPage.tsx";
 import { SettingsDialog } from "./features/settings/SettingsDialog.tsx";
 import { Sidebar } from "./features/sidebar/Sidebar.tsx";
+import { StartupGuideDialog } from "./features/startup/StartupGuideDialog.tsx";
 import { Titlebar } from "./features/titlebar/Titlebar.tsx";
 import { ToastHost } from "./features/toast/ToastHost.tsx";
+import { LiveVoicePill } from "./features/voice/LiveVoicePill.tsx";
 import { WorkPanel } from "./features/work-panel/WorkPanel.tsx";
 import { WorktreeModalsHost } from "./features/worktree/WorktreeModals.tsx";
 import { i18n } from "./lib/i18n.ts";
@@ -94,6 +99,24 @@ export function App() {
         if (state.worktreeMergeModalSessionId !== null) {
           ev.preventDefault();
           state.openWorktreeMergeModal(null);
+          return;
+        }
+        if (state.cloneModalOpen) {
+          ev.preventDefault();
+          state.setCloneModalOpen(false);
+          return;
+        }
+        if (state.onboardingOpen) {
+          ev.preventDefault();
+          state.setOnboardingOpen(false);
+          if (!state.config.onboardingCompleted) {
+            void state.updateConfig({ onboardingCompleted: true });
+          }
+          return;
+        }
+        if (state.releaseNotesOpen) {
+          ev.preventDefault();
+          state.setReleaseNotesOpen(false);
           return;
         }
         if (state.settingsOpen) {
@@ -199,6 +222,8 @@ export function App() {
             <ExtensionsCenter />
           ) : mainView === "scheduled" ? (
             <ScheduledPage />
+          ) : mainView === "projects" ? (
+            <ProjectsPage />
           ) : (
             <>
               {!hideChatForMaximizedPanel && <ChatPane />}
@@ -210,9 +235,13 @@ export function App() {
 
       <PluginFloatingWidgets />
       <ProjectModalsHost />
+      <CloneRepoDialog />
       <WorktreeModalsHost />
       <CommandPalette />
       <SettingsDialog />
+      <StartupGuideDialog />
+      <ReleaseNotesDialog />
+      <LiveVoicePill />
       <CloseConfirmModal />
     </div>
   );

@@ -6,24 +6,34 @@ import type {
   AttachmentInput,
   AuthProfile,
   AuthStatus,
+  BackgroundTaskSummary,
+  ComputerUsePolicyState,
   ContextCheckpoint,
+  CustomMode,
   CustomSubagent,
   InstalledPlugin,
   LauncherAction,
+  LocalAppInfo,
   McpServer,
   ModelOption,
+  ModeRun,
   PendingAskRequest,
   PendingPermissionRequest,
   PermissionMode,
   PlanApproval,
+  PluginCatalogEntry,
+  PluginReview,
   Project,
   QueuedPromptItem,
   QuotaStatus,
+  RemoteHost,
   ReviewStatusResult,
   ScheduledRun,
   ScheduledTask,
   Session,
+  SessionArtifact,
   SessionMode,
+  SessionTodo,
   SkillEntry,
   SlashCommand,
   ThemeMode,
@@ -36,18 +46,27 @@ import { create } from "zustand";
 import { i18n } from "../lib/i18n.ts";
 
 export type WorkPanelTab = "review" | "files" | "preview" | "workers" | `plugin:${string}`;
-export type MainView = "chat" | "extensions" | "scheduled";
+export type MainView = "chat" | "projects" | "extensions" | "scheduled";
 export type ExtensionsTab = "mcp" | "skills" | "subagents" | "plugins";
 export type SessionSortMode = "recent" | "created" | "oldest" | "name";
 export type SettingsSectionId =
   | "appearance"
   | "conversation"
+  | "voice"
   | "shortcuts"
   | "behavior"
+  | "modes"
+  | "computer-use"
   | "instructions"
   | "models-auth"
   | "projects"
+  | "remote-hosts"
   | "import-sessions"
+  | "network-proxy"
+  | "lan-webui"
+  | "backup-sync"
+  | "storage"
+  | "audit-budgets"
   | "system-info";
 
 export interface LiveToolCall {
@@ -169,6 +188,28 @@ interface AppState {
   closeModalOpen: boolean;
   highlightBlockId: string | null;
 
+  // Batch 6: Custom Modes, Mode Runs, Persistent Todos, Background Tasks, Artifacts & Lightbox
+  customModes: CustomMode[];
+  modeRunBySession: Record<string, ModeRun | null>;
+  todosBySession: Record<string, SessionTodo[]>;
+  bgTasksBySession: Record<string, BackgroundTaskSummary[]>;
+  artifactsBySession: Record<string, SessionArtifact[]>;
+  lightboxCount: number;
+  lightboxOpen: boolean;
+
+  // Batch 7: Projects Workbench, Git Clone, Local Apps, Onboarding, Plugin Catalog/Reviews
+  cloneModalOpen: boolean;
+  onboardingOpen: boolean;
+  localApps: LocalAppInfo[];
+  pluginCatalog: PluginCatalogEntry[];
+  pluginReviewsById: Record<string, PluginReview>;
+
+  // Batch 9: Remote SSH Hosts, Computer Use Safety, Live Voice, Release Notes
+  remoteHosts: RemoteHost[];
+  computerPolicy: ComputerUsePolicyState | null;
+  liveVoiceOpen: boolean;
+  releaseNotesOpen: boolean;
+
   // UI shell
   mainView: MainView;
   extensionsTab: ExtensionsTab;
@@ -200,6 +241,17 @@ interface AppState {
   openExtensions: (tab?: ExtensionsTab) => void;
   closeExtensions: () => void;
   setExtensionsTab: (tab: ExtensionsTab) => void;
+  openProjectsPage: () => void;
+  closeProjectsPage: () => void;
+  setCloneModalOpen: (open: boolean) => void;
+  setOnboardingOpen: (open: boolean) => void;
+  setLiveVoiceOpen: (open: boolean) => void;
+  setReleaseNotesOpen: (open: boolean) => void;
+  refreshRemoteHosts: () => Promise<void>;
+  refreshComputerPolicy: () => Promise<void>;
+  refreshLocalApps: (forceRefresh?: boolean) => Promise<void>;
+  deleteProject: (projectId: string) => Promise<boolean>;
+  openLocalHtmlInPreview: (workspacePath: string, relPath: string) => Promise<void>;
   openScheduled: (taskId?: string | null) => void;
   closeScheduled: () => void;
   setSelectedScheduledTaskId: (taskId: string | null) => void;
@@ -248,7 +300,18 @@ interface AppState {
     thoughtLevel?: string | null;
     pinned?: boolean;
     archived?: boolean;
+    fastMode?: boolean;
+    titleSource?: "auto" | "user";
+    customModeId?: string | null;
   }) => Promise<void>;
+  refreshCustomModes: () => Promise<void>;
+  refreshModeRun: (sessionId: string) => Promise<void>;
+  refreshTodos: (sessionId: string) => Promise<void>;
+  refreshBgTasks: (sessionId: string) => Promise<void>;
+  refreshArtifacts: (sessionId: string) => Promise<void>;
+  pushLightbox: () => void;
+  popLightbox: () => void;
+  recordClipboardEntry: (text: string) => void;
   openProjectDialog: () => Promise<void>;
   updateProject: (input: {
     id: string;
@@ -334,6 +397,41 @@ const DEFAULT_CONFIG: AppConfig = {
   keybindings: {},
   keepAwake: false,
   preventScreenSleep: false,
+  chatMaxWidth: 760,
+  enableRadialMenu: false,
+  showFollowUpSuggestions: true,
+  clipboardHistory: [],
+  onboardingCompleted: false,
+  networkProxy: {
+    mode: "system",
+    url: "",
+    bypass: "localhost,127.0.0.1,::1",
+  },
+  allowInsecureEndpoints: false,
+  s3Sync: {
+    endpoint: "",
+    region: "us-east-1",
+    bucket: "",
+    prefix: "agy-desktop/",
+    accessKeyId: "",
+    forcePathStyle: true,
+  },
+  maxConcurrentWorkers: 4,
+  maxConcurrentBgTasks: 4,
+  voice: {
+    enabled: true,
+    language: "zh-CN",
+    sttProvider: "browser",
+    sttEndpoint: "",
+    sttModel: "whisper-1",
+    ttsEnabled: true,
+    ttsVoice: "",
+    ttsRate: 1.0,
+  },
+  lanWebUi: {
+    enabled: false,
+    port: 39393,
+  },
 };
 
 let appliedPluginTokenKeys: string[] = [];
@@ -481,6 +579,25 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeModalOpen: false,
   highlightBlockId: null,
 
+  customModes: [],
+  modeRunBySession: {},
+  todosBySession: {},
+  bgTasksBySession: {},
+  artifactsBySession: {},
+  lightboxCount: 0,
+  lightboxOpen: false,
+
+  cloneModalOpen: false,
+  onboardingOpen: false,
+  localApps: [],
+  pluginCatalog: [],
+  pluginReviewsById: {},
+
+  remoteHosts: [],
+  computerPolicy: null,
+  liveVoiceOpen: false,
+  releaseNotesOpen: false,
+
   mainView: "chat",
   extensionsTab: "mcp",
   openFloatingWidgets: {},
@@ -528,6 +645,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeSessionId: firstSession,
       navHistory: [{ sessionId: firstSession }],
       navIndex: 0,
+      onboardingOpen: !config.onboardingCompleted,
     });
 
     if (firstSession) {
@@ -540,6 +658,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     void get().refreshAllWorktreeStatuses();
     void get().refreshAuthProfiles();
     void get().refreshNotifications();
+    void get().refreshCustomModes();
+    void get().refreshLocalApps();
+    void get().refreshRemoteHosts();
+    void get().refreshComputerPolicy();
 
     // Probe binary lazily in background after initial paint
     void window.agyDesktop.auth.getBinaryStatus().then((binaryStatus) => {
@@ -555,12 +677,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       : null;
     const effectivePath = activeSession?.worktreePath ?? activeProject?.rootPath ?? null;
 
-    const [mcpServers, skills, subagents, plugins] = await Promise.all([
-      window.agyDesktop.mcp.list().catch(() => []),
-      window.agyDesktop.skills.list(effectivePath).catch(() => []),
-      window.agyDesktop.subagents.list().catch(() => []),
-      window.agyDesktop.plugins.list().catch(() => []),
-    ]);
+    const [mcpServers, skills, subagents, plugins, pluginCatalog, pluginReviews] =
+      await Promise.all([
+        window.agyDesktop.mcp.list().catch(() => []),
+        window.agyDesktop.skills.list(effectivePath).catch(() => []),
+        window.agyDesktop.subagents.list().catch(() => []),
+        window.agyDesktop.plugins.list().catch(() => []),
+        window.agyDesktop.plugins.listCatalog().catch(() => []),
+        window.agyDesktop.plugins.listReviews().catch(() => []),
+      ]);
+    const pluginReviewsById: Record<string, PluginReview> = {};
+    for (const r of pluginReviews) pluginReviewsById[r.pluginId] = r;
 
     const currentThemeId = get().config.activePluginThemeId;
     const themeStillInstalled =
@@ -598,6 +725,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         skills,
         subagents,
         plugins,
+        pluginCatalog,
+        pluginReviewsById,
         openFloatingWidgets: nextWidgets,
         workPanelTab: nextWorkPanelTab,
       };
@@ -624,6 +753,67 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeExtensions: () => set({ mainView: "chat" }),
 
   setExtensionsTab: (tab) => set({ extensionsTab: tab }),
+
+  openProjectsPage: () => {
+    set({ mainView: "projects" });
+    void get().refreshProjectsAndSessions();
+    void get().refreshLocalApps();
+  },
+
+  closeProjectsPage: () => set({ mainView: "chat" }),
+
+  setCloneModalOpen: (open) => set({ cloneModalOpen: open }),
+
+  setOnboardingOpen: (open) => set({ onboardingOpen: open }),
+
+  setLiveVoiceOpen: (open) => set({ liveVoiceOpen: open }),
+
+  setReleaseNotesOpen: (open) => set({ releaseNotesOpen: open }),
+
+  refreshRemoteHosts: async () => {
+    const remoteHosts = await window.agyDesktop.remoteHosts.list().catch(() => []);
+    set({ remoteHosts });
+  },
+
+  refreshComputerPolicy: async () => {
+    const computerPolicy = await window.agyDesktop.computer.getPolicyState().catch(() => null);
+    set({ computerPolicy });
+  },
+
+  refreshLocalApps: async (forceRefresh = false) => {
+    const localApps = await window.agyDesktop.localApps.list(forceRefresh).catch(() => []);
+    set({ localApps });
+  },
+
+  deleteProject: async (projectId) => {
+    const state = get();
+    const hasRunning = state.sessions.some(
+      (s) => s.projectId === projectId && state.runningSessions[s.id] === true,
+    );
+    if (hasRunning) {
+      state.showToast(i18n.t("projectsDeleteRunningBlocked"), "error");
+      return false;
+    }
+    try {
+      await window.agyDesktop.projects.delete(projectId);
+      await get().refreshProjectsAndSessions();
+      get().showToast(i18n.t("projectsDeletedToast"), "info");
+      return true;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
+      return false;
+    }
+  },
+
+  openLocalHtmlInPreview: async (workspacePath, relPath) => {
+    try {
+      get().setWorkPanelOpen(true, "preview");
+      await window.agyDesktop.preview.openLocalHtml(workspacePath, relPath);
+      get().showToast(i18n.t("previewLocalHtmlOpened"), "success");
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  },
 
   openScheduled: (taskId) => {
     set((s) => ({
@@ -864,6 +1054,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     void get().refreshWorkers(sessionId);
     void get().refreshContextCheckpoints(sessionId);
     void get().refreshSkillsForActiveProject();
+    void get().refreshModeRun(sessionId);
+    void get().refreshTodos(sessionId);
+    void get().refreshBgTasks(sessionId);
+    void get().refreshArtifacts(sessionId);
 
     set((s) => ({
       turns: data.turns,
@@ -1466,9 +1660,77 @@ export const useAppStore = create<AppState>((set, get) => ({
       case "launcher_action":
         void get().executeLauncherAction(event.action);
         break;
+      case "mode_run_updated":
+        void get().refreshModeRun(event.sessionId);
+        break;
+      case "todos_updated":
+        void get().refreshTodos(event.sessionId);
+        break;
+      case "artifacts_updated":
+        void get().refreshArtifacts(event.sessionId);
+        break;
+      case "plan_updated":
+        if (get().activeSessionId === event.sessionId) {
+          void get().refreshActiveTranscript();
+        }
+        break;
       default:
         break;
     }
+  },
+
+  refreshCustomModes: async () => {
+    const customModes = await window.agyDesktop.modes.list().catch(() => []);
+    set({ customModes });
+  },
+
+  refreshModeRun: async (sessionId) => {
+    const run = await window.agyDesktop.modeRun.get(sessionId).catch(() => null);
+    set((s) => ({
+      modeRunBySession: { ...s.modeRunBySession, [sessionId]: run },
+    }));
+  },
+
+  refreshTodos: async (sessionId) => {
+    const todos = await window.agyDesktop.todos.list(sessionId).catch(() => []);
+    set((s) => ({
+      todosBySession: { ...s.todosBySession, [sessionId]: todos },
+    }));
+  },
+
+  refreshBgTasks: async (sessionId) => {
+    const tasks = await window.agyDesktop.bg.list(sessionId).catch(() => []);
+    set((s) => ({
+      bgTasksBySession: { ...s.bgTasksBySession, [sessionId]: tasks },
+    }));
+  },
+
+  refreshArtifacts: async (sessionId) => {
+    const artifacts = await window.agyDesktop.artifacts.list(sessionId, 100).catch(() => []);
+    set((s) => ({
+      artifactsBySession: { ...s.artifactsBySession, [sessionId]: artifacts },
+    }));
+  },
+
+  pushLightbox: () =>
+    set((s) => {
+      const next = s.lightboxCount + 1;
+      return { lightboxCount: next, lightboxOpen: next > 0 };
+    }),
+
+  popLightbox: () =>
+    set((s) => {
+      const next = Math.max(0, s.lightboxCount - 1);
+      return { lightboxCount: next, lightboxOpen: next > 0 };
+    }),
+
+  recordClipboardEntry: (rawText) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+    const capped = trimmed.slice(0, 4000);
+    const prev = get().config.clipboardHistory ?? [];
+    const next = [capped, ...prev.filter((item) => item !== capped)].slice(0, 15);
+    void get().updateConfig({ clipboardHistory: next });
   },
 
   refreshNotifications: async () => {
@@ -1579,6 +1841,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         break;
       case "open_scheduled":
         state.openScheduled();
+        break;
+      case "open_projects":
+        state.openProjectsPage();
         break;
       case "open_plugin_view":
         set({ mainView: "chat" });

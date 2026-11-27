@@ -1,4 +1,4 @@
-import type { Project, Session, WorktreeProbeResult } from "@agy-desktop/shared";
+import type { Project, RemoteHost, Session, WorktreeProbeResult } from "@agy-desktop/shared";
 import {
   Archive,
   ArchiveRestore,
@@ -8,6 +8,8 @@ import {
   CalendarClock,
   ChevronDown,
   ChevronRight,
+  Download,
+  ExternalLink,
   FileCode,
   FileText,
   FileUp,
@@ -28,13 +30,15 @@ import {
   Puzzle,
   RefreshCw,
   Search,
+  Server,
   Settings,
   Star,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type SessionSortMode, useAppStore } from "../../stores/appStore.ts";
+import { SessionHoverCard } from "./SessionHoverCard.tsx";
 
 const PAGE_LIMIT = 10;
 
@@ -99,6 +103,11 @@ export function Sidebar() {
   const openMemoryModal = useAppStore((s) => s.openMemoryModal);
   const openExtensions = useAppStore((s) => s.openExtensions);
   const closeExtensions = useAppStore((s) => s.closeExtensions);
+  const openProjectsPage = useAppStore((s) => s.openProjectsPage);
+  const closeProjectsPage = useAppStore((s) => s.closeProjectsPage);
+  const setCloneModalOpen = useAppStore((s) => s.setCloneModalOpen);
+  const localApps = useAppStore((s) => s.localApps);
+  const remoteHosts = useAppStore((s) => s.remoteHosts);
   const openScheduled = useAppStore((s) => s.openScheduled);
   const closeScheduled = useAppStore((s) => s.closeScheduled);
   const worktreeStatusBySession = useAppStore((s) => s.worktreeStatusBySession);
@@ -135,6 +144,21 @@ export function Sidebar() {
   const projectRenameInputRef = useRef<HTMLInputElement>(null);
 
   const [expandedLimits, setExpandedLimits] = useState<Record<string, boolean>>({});
+  const [hoveredSession, setHoveredSession] = useState<{
+    session: Session;
+    rect: DOMRect;
+  } | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  const clearHoverCard = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredSession(null);
+  }, []);
+
+  useEffect(() => () => clearHoverCard(), [clearHoverCard]);
 
   useEffect(() => {
     if (renamingSessionId) {
@@ -203,6 +227,12 @@ export function Sidebar() {
     return map;
   }, [allProjects]);
 
+  const remoteHostById = useMemo(() => {
+    const map = new Map<string, RemoteHost>();
+    for (const h of remoteHosts) map.set(h.id, h);
+    return map;
+  }, [remoteHosts]);
+
   const onMouseDownResize = () => {
     dragging.current = true;
     const onMove = (ev: MouseEvent) => {
@@ -248,6 +278,18 @@ export function Sidebar() {
           </button>
         </div>
         <div className="flex flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={() => (mainView === "projects" ? closeProjectsPage() : openProjectsPage())}
+            title={t("projectsWorkbenchTitle")}
+            className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+              mainView === "projects"
+                ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <FolderGit2 className="h-4 w-4" />
+          </button>
           {config.showScheduledNav && (
             <button
               type="button"
@@ -392,6 +434,15 @@ export function Sidebar() {
             <button
               type="button"
               onClick={() => void selectSession(sess.id)}
+              onMouseEnter={(ev) => {
+                if (openSessionMenuId || openProjectMenuId || isRenaming) return;
+                const rect = ev.currentTarget.getBoundingClientRect();
+                if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+                hoverTimerRef.current = window.setTimeout(() => {
+                  setHoveredSession({ session: sess, rect });
+                }, 400);
+              }}
+              onMouseLeave={clearHoverCard}
               onContextMenu={(e) => {
                 e.preventDefault();
                 setOpenProjectMenuId(null);
@@ -755,7 +806,7 @@ export function Sidebar() {
       </div>
 
       {/* Scrollable Pinned, Projects & Temporary Sessions */}
-      <div className="flex-1 overflow-y-auto px-2 pb-3">
+      <div className="flex-1 overflow-y-auto px-2 pb-3" onScroll={clearHoverCard}>
         {/* Global PINNED Section */}
         {pinnedSessions.length > 0 && (
           <div className="mb-3">
@@ -773,15 +824,31 @@ export function Sidebar() {
 
         {/* Projects Section */}
         <div className="mt-1 flex items-center justify-between px-2 py-1 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-          <span>{t("projects")}</span>
           <button
             type="button"
-            onClick={() => void openProjectDialog()}
-            title={t("addProject")}
-            className="rounded p-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            onClick={() => (mainView === "projects" ? closeProjectsPage() : openProjectsPage())}
+            className="uppercase tracking-wide hover:text-[var(--text-primary)]"
           >
-            <FolderPlus className="h-3.5 w-3.5" />
+            {t("projects")}
           </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => setCloneModalOpen(true)}
+              title={t("cloneRepoBtn")}
+              className="rounded p-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void openProjectDialog()}
+              title={t("addProject")}
+              className="rounded p-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
 
         {projects.length === 0 ? (
@@ -864,6 +931,18 @@ export function Sidebar() {
                             <FolderGit2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
                           )}
                           <span className="truncate text-[var(--text-primary)]">{proj.name}</span>
+                          {proj.remoteHostId && (
+                            <span
+                              title={proj.remotePath ?? undefined}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--status-running)]/15 px-1 text-[9.5px] font-medium text-[var(--status-running)]"
+                            >
+                              <Server className="h-2.5 w-2.5" />
+                              {t("sshBadgePrefix")}
+                              {remoteHostById.get(proj.remoteHostId)?.name
+                                ? ` · ${remoteHostById.get(proj.remoteHostId)?.name}`
+                                : ""}
+                            </span>
+                          )}
                           {proj.roots.length > 1 && (
                             <span className="shrink-0 rounded bg-[var(--ds-tile)] px-1 text-[9.5px] text-[var(--text-muted)]">
                               +{proj.roots.length - 1}
@@ -1008,6 +1087,34 @@ export function Sidebar() {
                           <FolderOpen className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                           <span>{t("openInExplorer")}</span>
                         </button>
+                        {localApps
+                          .filter((a) => a.supportsWorkspace && a.id !== "file-explorer")
+                          .slice(0, 4)
+                          .map((app) => (
+                            <button
+                              key={app.id}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenProjectMenuId(null);
+                                void window.agyDesktop.localApps
+                                  .openWorkspace(app.id, proj.rootPath)
+                                  .then(() =>
+                                    showToast(t("openInAppOpened", { app: app.name }), "success"),
+                                  )
+                                  .catch((err: unknown) =>
+                                    showToast(
+                                      err instanceof Error ? err.message : String(err),
+                                      "error",
+                                    ),
+                                  );
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                              <span className="truncate">{app.name}</span>
+                            </button>
+                          ))}
                         <button
                           type="button"
                           role="menuitem"
@@ -1104,8 +1211,20 @@ export function Sidebar() {
         </div>
       </div>
 
-      {/* Footer: Scheduled + Extensions + Antigravity status + Settings */}
+      {/* Footer: Projects + Scheduled + Extensions + Antigravity status + Settings */}
       <div className="flex flex-col gap-0.5 border-t border-[var(--border-subtle)] p-2">
+        <button
+          type="button"
+          onClick={() => (mainView === "projects" ? closeProjectsPage() : openProjectsPage())}
+          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] transition-colors ${
+            mainView === "projects"
+              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <FolderGit2 className="h-4 w-4" />
+          <span>{t("projects")}</span>
+        </button>
         {config.showScheduledNav && (
           <button
             type="button"
@@ -1175,6 +1294,24 @@ export function Sidebar() {
         onDoubleClick={resetSidebarWidth}
         className="absolute top-0 right-0 m-0 h-full w-1 cursor-col-resize border-0 bg-transparent hover:bg-[var(--border-strong)]"
       />
+
+      {hoveredSession && !openSessionMenuId && !openProjectMenuId && (
+        <SessionHoverCard
+          session={hoveredSession.session}
+          project={
+            hoveredSession.session.projectId
+              ? (projectById.get(hoveredSession.session.projectId) ?? null)
+              : null
+          }
+          remoteHost={(() => {
+            const p = hoveredSession.session.projectId
+              ? projectById.get(hoveredSession.session.projectId)
+              : null;
+            return p?.remoteHostId ? (remoteHostById.get(p.remoteHostId) ?? null) : null;
+          })()}
+          anchorRect={hoveredSession.rect}
+        />
+      )}
     </aside>
   );
 }

@@ -1,4 +1,4 @@
-import type { TodoStep, TranscriptBlock, Turn } from "@agy-desktop/shared";
+import type { TranscriptBlock, Turn } from "@agy-desktop/shared";
 import {
   AlertTriangle,
   ArrowDown,
@@ -10,12 +10,10 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Circle,
   Copy,
   FileCode2,
   FolderGit2,
   FolderPlus,
-  ListChecks,
   Loader2,
   Minimize2,
   Pencil,
@@ -28,9 +26,18 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
-import { AskToolCard, PermissionCard, PlanApprovalBar } from "../approvals/ApprovalCards.tsx";
+import {
+  AskToolCard,
+  PermissionCard,
+  PlanApprovalBar,
+  PlanHistoryDrawer,
+} from "../approvals/ApprovalCards.tsx";
 import { Composer } from "../composer/Composer.tsx";
+import { TaskDock } from "../composer/TaskDock.tsx";
+import { ModeRunStatusBar } from "../modes/ModeRunStatusBar.tsx";
+import { ConversationWidthHandles } from "./ConversationWidthHandles.tsx";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
+import { RadialMenu } from "./RadialMenu.tsx";
 
 function extractToolFilePaths(tool: LiveToolCall): string[] {
   const set = new Set<string>();
@@ -221,59 +228,6 @@ function ToolCallCard({
   );
 }
 
-function TodoDock({ steps }: { steps: TodoStep[] }) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(true);
-  if (steps.length === 0) return null;
-
-  const doneCount = steps.filter((s) => s.status === "done").length;
-
-  return (
-    <div className="mx-auto mb-2 w-full max-w-[760px] rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-2">
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className="flex w-full items-center justify-between text-xs text-[var(--text-secondary)]"
-      >
-        <span className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-          <ListChecks className="h-3.5 w-3.5" />
-          <span>{t("steps")}</span>
-          <span className="text-[var(--text-muted)]">
-            ({doneCount}/{steps.length})
-          </span>
-        </span>
-        {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-      </button>
-      {open && (
-        <div className="mt-2 flex flex-col gap-1">
-          {steps.map((step) => (
-            <div key={`${step.status}:${step.title}`} className="flex items-center gap-2 text-xs">
-              {step.status === "done" ? (
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
-              ) : step.status === "in_progress" ? (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
-              ) : step.status === "failed" ? (
-                <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-error)]" />
-              ) : (
-                <Circle className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-              )}
-              <span
-                className={
-                  step.status === "done"
-                    ? "text-[var(--text-muted)] line-through"
-                    : "text-[var(--text-primary)]"
-                }
-              >
-                {step.title}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function CopyButton({ text, label }: { text: string; label?: string }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -439,7 +393,6 @@ export function ChatPane() {
   const streamingTextBySession = useAppStore((s) => s.streamingTextBySession);
   const streamingThinkingBySession = useAppStore((s) => s.streamingThinkingBySession);
   const streamingToolsBySession = useAppStore((s) => s.streamingToolsBySession);
-  const todoStepsBySession = useAppStore((s) => s.todoStepsBySession);
   const pendingPermissionsBySession = useAppStore((s) => s.pendingPermissionsBySession);
   const pendingAsksBySession = useAppStore((s) => s.pendingAsksBySession);
 
@@ -456,10 +409,21 @@ export function ChatPane() {
   const openScheduled = useAppStore((s) => s.openScheduled);
   const workersByParent = useAppStore((s) => s.workersByParent);
   const selectSession = useAppStore((s) => s.selectSession);
+  const workPanelOpen = useAppStore((s) => s.workPanelOpen);
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen);
   const highlightBlockId = useAppStore((s) => s.highlightBlockId);
   const branchAndEditPrompt = useAppStore((s) => s.branchAndEditPrompt);
   const regenerateTurn = useAppStore((s) => s.regenerateTurn);
+  const updateConfig = useAppStore((s) => s.updateConfig);
+  const updateSession = useAppStore((s) => s.updateSession);
+  const compactSession = useAppStore((s) => s.compactSession);
+
+  const [liveChatWidth, setLiveChatWidth] = useState(config.chatMaxWidth ?? 760);
+  const [radialPos, setRadialPos] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    setLiveChatWidth(config.chatMaxWidth ?? 760);
+  }, [config.chatMaxWidth]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const userMessageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -495,7 +459,6 @@ export function ChatPane() {
   const streamText = activeSessionId ? (streamingTextBySession[activeSessionId] ?? "") : "";
   const streamThinking = activeSessionId ? (streamingThinkingBySession[activeSessionId] ?? "") : "";
   const streamTools = activeSessionId ? (streamingToolsBySession[activeSessionId] ?? []) : [];
-  const todoSteps = activeSessionId ? (todoStepsBySession[activeSessionId] ?? []) : [];
   const permissionQueue = activeSessionId
     ? (pendingPermissionsBySession[activeSessionId] ?? [])
     : [];
@@ -788,11 +751,24 @@ export function ChatPane() {
         </div>
       )}
 
+      {/* Structured ModeRun Status Bar (Goal / Custom Modes) */}
+      <ModeRunStatusBar sessionId={activeSession.id} />
+
       {/* Main Transcript + Minimap */}
       <div className="relative flex min-h-0 flex-1">
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: Optional settings-gated radial right-click menu on chat empty area */}
         <div
           ref={scrollRef}
           onScroll={updateScrollMetrics}
+          onContextMenu={(e) => {
+            if (!config.enableRadialMenu) return;
+            const target = e.target as HTMLElement | null;
+            if (target?.closest("button, a, input, textarea, pre, code, .selectable-content")) {
+              return;
+            }
+            e.preventDefault();
+            setRadialPos({ x: e.clientX, y: e.clientY });
+          }}
           onWheel={(e) => {
             if (e.deltaY < 0) {
               isPinnedRef.current = false;
@@ -800,7 +776,12 @@ export function ChatPane() {
           }}
           className="flex-1 overflow-y-auto px-6 py-6"
         >
-          <div className="mx-auto w-full max-w-[760px]">
+          <div style={{ maxWidth: liveChatWidth }} className="relative mx-auto w-full">
+            <ConversationWidthHandles
+              width={liveChatWidth}
+              onLiveChange={setLiveChatWidth}
+              onCommit={(w) => void updateConfig({ chatMaxWidth: w })}
+            />
             {blocks.length === 0 && !isRunning ? (
               <div className="flex min-h-[45vh] flex-col items-center justify-center py-12 text-center">
                 <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
@@ -1146,7 +1127,7 @@ export function ChatPane() {
                   return null;
                 })}
 
-                {/* Resolved Plan History Pills */}
+                {/* Resolved Plan History Pills + Versioned Plan History Drawer */}
                 {resolvedPlans.map((approval) => (
                   <PlanApprovalBar
                     key={approval.id}
@@ -1155,6 +1136,7 @@ export function ChatPane() {
                     onResolve={(id, decision, perm) => void resolvePlan(id, decision, perm)}
                   />
                 ))}
+                <PlanHistoryDrawer approvals={planApprovals} />
 
                 {/* Live Streaming Output */}
                 {isRunning && (
@@ -1268,13 +1250,35 @@ export function ChatPane() {
             void respondAsk(activeSession.id, reqId, optionIds, customAnswer)
           }
         />
-        <TodoDock steps={todoSteps} />
+        <TaskDock
+          sessionId={activeSession.id}
+          workspacePath={effectiveWorkspacePath}
+          maxWidth={liveChatWidth}
+        />
         <Composer
           session={activeSession}
           projectPath={effectiveWorkspacePath}
           lockedByPendingPlan={hasPendingPlan}
+          maxWidth={liveChatWidth}
         />
       </div>
+
+      {radialPos && config.enableRadialMenu && (
+        <RadialMenu
+          x={radialPos.x}
+          y={radialPos.y}
+          onClose={() => setRadialPos(null)}
+          onNewSession={() => void createSession(activeSession.projectId, { reuseEmpty: false })}
+          onCompact={() => void compactSession(activeSession.id)}
+          onToggleWorkPanel={() => setWorkPanelOpen(!workPanelOpen)}
+          onCycleMode={() => {
+            const order = ["agent", "plan", "goal"] as const;
+            const next = order[(order.indexOf(activeSession.mode) + 1) % order.length] ?? "agent";
+            void updateSession({ id: activeSession.id, mode: next, customModeId: null });
+          }}
+          onOpenSettings={() => openSettings("appearance")}
+        />
+      )}
     </div>
   );
 }
