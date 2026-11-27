@@ -48,34 +48,57 @@ const BLUEPRINTS: CatalogBlueprint[] = [
 body{margin:0;padding:14px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#16181d;color:#ececec;font-size:12.5px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
 .card{background:#21242c;border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:10px}
-.num{font-size:20px;font-weight:700;margin-top:4px;color:#7cc4ff}
+.num{font-size:18px;font-weight:700;margin-top:4px;color:#7cc4ff;font-variant-numeric:tabular-nums}
 .lbl{font-size:11px;color:#9ca3af}
+.sub{font-size:11px;color:#9ca3af;margin-bottom:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 ul{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:6px}
 li{display:flex;align-items:center;gap:8px;background:#21242c;padding:7px 10px;border-radius:8px;cursor:pointer}
 li.done{opacity:.55;text-decoration:line-through}
 </style></head><body>
+<div class="sub" id="sess">Session: —</div>
 <div class="grid">
+  <div class="card"><div class="lbl">Session Turns</div><div class="num" id="turns">0</div></div>
+  <div class="card"><div class="lbl">Session Tokens</div><div class="num" id="tokens">0</div></div>
+  <div class="card"><div class="lbl">Dirty Git Files</div><div class="num" id="dirty">0</div></div>
   <div class="card"><div class="lbl">Release Gates</div><div class="num" id="score">0 / 4</div></div>
-  <div class="card"><div class="lbl">Readiness</div><div class="num" id="pct">0%</div></div>
 </div>
 <ul id="list"></ul>
 <script>
 const items=["Lint & Typecheck clean","Unit tests green","Diff reviewed","Ready to commit"];
 const done=new Set();
 const ul=document.getElementById("list");
-function render(){
+function applyMetrics(m){
+  if(!m)return;
+  document.getElementById("sess").textContent=(m.sessionTitle||"Session")+(m.branch?" · "+m.branch:"");
+  document.getElementById("turns").textContent=String(m.turnsCount||0);
+  document.getElementById("tokens").textContent=Number(m.totalTokens||0).toLocaleString();
+  document.getElementById("dirty").textContent=String(m.dirtyFilesCount||0);
+}
+function render(save){
   ul.innerHTML="";
   items.forEach((t,i)=>{
     const li=document.createElement("li");
     if(done.has(i)) li.className="done";
     li.textContent=(done.has(i)?"✓ ":"○ ")+t;
-    li.onclick=()=>{done.has(i)?done.delete(i):done.add(i);render();};
+    li.onclick=()=>{done.has(i)?done.delete(i):done.add(i);render(true);};
     ul.appendChild(li);
   });
   document.getElementById("score").textContent=done.size+" / "+items.length;
-  document.getElementById("pct").textContent=Math.round(done.size/items.length*100)+"%";
+  if(save) window.parent.postMessage({type:"agy:plugin:save",data:{done:[...done]}},"*");
 }
-render();
+window.addEventListener("message",(ev)=>{
+  const msg=ev.data;
+  if(!msg||typeof msg!=="object")return;
+  if(msg.type==="agy:plugin:init"){
+    if(msg.storage&&Array.isArray(msg.storage.done)){done.clear();msg.storage.done.forEach((x)=>done.add(x));}
+    applyMetrics(msg.metrics);
+    render(false);
+  }else if(msg.type==="agy:plugin:metrics"){
+    applyMetrics(msg.metrics);
+  }
+});
+render(false);
+window.parent.postMessage({type:"agy:plugin:ready"},"*");
 </script></body></html>`,
     },
   },
@@ -247,9 +270,19 @@ button{background:#2d2d2d;color:#ececec;border:1px solid rgba(255,255,255,.14);b
 <div class="bar"><span id="c">0 chars</span><button id="clr">Clear</button></div>
 <script>
 const ta=document.getElementById("n"),c=document.getElementById("c");
-const sync=()=>{c.textContent=ta.value.length+" chars";};
-ta.oninput=sync;
-document.getElementById("clr").onclick=()=>{ta.value="";sync();};
+const sync=(save)=>{
+  c.textContent=ta.value.length+" chars";
+  if(save) window.parent.postMessage({type:"agy:plugin:save",data:{text:ta.value}},"*");
+};
+window.addEventListener("message",(ev)=>{
+  if(ev.data&&ev.data.type==="agy:plugin:init"&&ev.data.storage&&typeof ev.data.storage.text==="string"){
+    ta.value=ev.data.storage.text;
+    sync(false);
+  }
+});
+ta.oninput=()=>sync(true);
+document.getElementById("clr").onclick=()=>{ta.value="";sync(true);};
+window.parent.postMessage({type:"agy:plugin:ready"},"*");
 </script></body></html>`,
     },
   },

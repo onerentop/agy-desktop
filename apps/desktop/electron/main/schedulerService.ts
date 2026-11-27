@@ -217,14 +217,19 @@ export class SchedulerService {
     this.emitEvent({ type: "scheduled_updated", taskId: id });
   }
 
+  private hasLoggedStartup = false;
+
   async tick(): Promise<void> {
     try {
       const tasks = await this.host.call("schedule.list", {});
-      this.logger?.log(
-        "scheduler",
-        "info",
-        `Reconciling ${tasks.length} scheduled task(s) on startup`,
-      );
+      if (!this.hasLoggedStartup) {
+        this.hasLoggedStartup = true;
+        this.logger?.log(
+          "scheduler",
+          "info",
+          `Reconciling ${tasks.length} scheduled task(s) on startup`,
+        );
+      }
       const now = Date.now();
       for (const task of tasks) {
         if (!task.enabled || task.scheduleKind === "manual") continue;

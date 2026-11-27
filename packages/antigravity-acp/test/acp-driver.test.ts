@@ -53,10 +53,21 @@ describe("antigravity-acp unit helpers", () => {
     });
 
     expect(env.GEMINI_HOME).toBe(profile.geminiHome);
-    expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("1");
+    expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
     expect(env.AGY_ACP_FORCE_FILE_STORAGE).toBe("1");
     expect(env.CHROME_CRASHPAD_PIPE_NAME).toBeUndefined();
     expect(env.GEMINI_API_KEY).toBeUndefined();
+    expect(env.NO_PROXY).toContain("127.0.0.1");
+    expect(env.NO_PROXY).toContain("localhost");
+    expect(env.no_proxy).toBe(env.NO_PROXY);
+
+    const customProxyEnv = buildAgyEnv({
+      profile,
+      tempDir: base,
+      authMethod: "oauth-personal",
+      networkProxy: { mode: "custom", url: "http://127.0.0.1:7897", bypass: "internal.corp" },
+    });
+    expect(customProxyEnv.NO_PROXY).toBe("internal.corp,127.0.0.1,localhost");
   });
 
   it("filters non-JSON auth prefix lines on stdout and validates OAuth login responses", async () => {

@@ -457,13 +457,16 @@ const DEFAULT_CONFIG: AppConfig = {
 
 let appliedPluginTokenKeys: string[] = [];
 
-function applyPluginThemeTokens(plugins: InstalledPlugin[], activePluginThemeId: string | null) {
+function applyPluginThemeTokens(
+  plugins: InstalledPlugin[],
+  activePluginThemeId: string | null,
+): "dark" | "light" | null {
   const rootStyle = document.documentElement.style;
   for (const key of appliedPluginTokenKeys) {
     rootStyle.removeProperty(key);
   }
   appliedPluginTokenKeys = [];
-  if (!activePluginThemeId) return;
+  if (!activePluginThemeId) return null;
 
   for (const plugin of plugins) {
     if (!plugin.enabled) continue;
@@ -478,10 +481,17 @@ function applyPluginThemeTokens(plugins: InstalledPlugin[], activePluginThemeId:
           }
         }
         appliedPluginTokenKeys = applied;
-        return;
+        if (theme.appearance === "dark" || theme.appearance === "light") {
+          const isDark = theme.appearance === "dark";
+          document.documentElement.classList.toggle("dark", isDark);
+          document.documentElement.dataset.theme = theme.appearance;
+          return theme.appearance;
+        }
+        return null;
       }
     }
   }
+  return null;
 }
 
 function resolveDark(theme: ThemeMode): boolean {
@@ -1975,6 +1985,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           void get().refreshActiveTranscript();
         }
         break;
+      case "sessions_updated":
+        void get().refreshProjectsAndSessions();
+        if (event.sessionId && get().activeSessionId === event.sessionId) {
+          void get().refreshActiveTranscript();
+        }
+        break;
       case "notification_created":
         set((s) => ({
           notifications: [
@@ -1985,6 +2001,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         break;
       case "navigate_session":
         void get().jumpToSessionBlock(event.sessionId, event.blockId);
+        break;
+      case "open_work_panel":
+        set({ mainView: "chat" });
+        get().setWorkPanelOpen(true, event.tab);
         break;
       case "close_requested":
         set({ closeModalOpen: true });

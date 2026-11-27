@@ -179,7 +179,7 @@ export function LauncherApp() {
           label: v.title,
           sublabel: p.manifest.name,
           icon: Puzzle,
-          action: { kind: "open_plugin_view" as const, viewId: `${p.manifest.id}:${v.id}` },
+          action: { kind: "open_plugin_view" as const, viewId: v.id },
         })),
       )
       .filter(

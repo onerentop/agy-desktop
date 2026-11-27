@@ -460,8 +460,6 @@ export function TaskDock({
           )}
         </div>
       )}
-
-      {!open && !hasAnyItems && null}
     </div>
   );
 }

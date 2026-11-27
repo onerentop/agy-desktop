@@ -1,4 +1,4 @@
-import { Check, Copy, Download, Maximize2, X } from "lucide-react";
+import { Check, Copy, Download, FolderOpen, ImageOff, Maximize2, X } from "lucide-react";
 import mermaid from "mermaid";
 import { memo, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,9 +8,192 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { codeToHtml } from "shiki";
 import { isGenUiLanguage } from "../../lib/genUiUtils.ts";
-import { stripProtocolMarkers } from "../../lib/protocolMarkers.ts";
+import {
+  markdownUrlTransform,
+  normalizeCjkAutolinks,
+  sanitizeExternalHref,
+  stripProtocolMarkers,
+} from "../../lib/protocolMarkers.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import { GenUiCard } from "./GenUiCard.tsx";
+
+const WINDOWS_DRIVE_PATH_RE = /^[a-zA-Z]:[\\/]/;
+
+function isRemoteOrInlineImageSrc(src: string): boolean {
+  return /^(https?:\/\/|data:image\/|blob:)/i.test(src.trim());
+}
+
+function MarkdownImage({
+  src,
+  alt,
+  workspacePath,
+}: {
+  src?: string;
+  alt?: string;
+  workspacePath: string | null;
+}) {
+  const { t } = useTranslation();
+  const pushLightbox = useAppStore((s) => s.pushLightbox);
+  const popLightbox = useAppStore((s) => s.popLightbox);
+  const rawSrc = src?.trim() ?? "";
+  const isDirect = isRemoteOrInlineImageSrc(rawSrc);
+
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(isDirect ? rawSrc : null);
+  const [resolvedPath, setResolvedPath] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [zoomed, setZoomed] = useState(false);
+
+  useEffect(() => {
+    if (!rawSrc) {
+      setResolvedSrc(null);
+      setLoadError("Empty image source");
+      return;
+    }
+    if (isRemoteOrInlineImageSrc(rawSrc)) {
+      setResolvedSrc(rawSrc);
+      setResolvedPath(null);
+      setLoadError(null);
+      return;
+    }
+    let active = true;
+    setResolvedSrc(null);
+    setLoadError(null);
+    void window.agyDesktop.files
+      .readImageDataUrl(rawSrc, workspacePath)
+      .then((res) => {
+        if (!active) return;
+        if (res.ok && res.dataUrl) {
+          setResolvedSrc(res.dataUrl);
+          setResolvedPath(res.resolvedPath ?? null);
+          setLoadError(null);
+        } else {
+          setLoadError(res.error ?? "Image not found");
+        }
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setLoadError(err instanceof Error ? err.message : String(err));
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [rawSrc, workspacePath]);
+
+  useEffect(() => {
+    if (!zoomed) return;
+    pushLightbox();
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setZoomed(false);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      popLightbox();
+    };
+  }, [zoomed, pushLightbox, popLightbox]);
+
+  if (loadError) {
+    return (
+      <span className="my-2 inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-2 text-xs text-[var(--text-muted)]">
+        <ImageOff className="h-3.5 w-3.5 shrink-0 opacity-70" />
+        <span className="truncate">{alt || rawSrc || "Image"}</span>
+      </span>
+    );
+  }
+
+  if (!resolvedSrc) {
+    return (
+      <span className="my-2 inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-2 text-xs text-[var(--text-muted)]">
+        <span>{alt || rawSrc}</span>
+      </span>
+    );
+  }
+
+  return (
+    <>
+      <span className="group relative my-2 inline-block max-w-full overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+        <button
+          type="button"
+          onClick={() => setZoomed(true)}
+          title={alt || rawSrc}
+          className="block cursor-zoom-in border-0 bg-transparent p-0 text-left"
+        >
+          <img
+            src={resolvedSrc}
+            alt={alt ?? ""}
+            onError={() => setLoadError("Failed to load image")}
+            className="block max-h-[460px] max-w-full object-contain"
+          />
+        </button>
+        {resolvedPath && (
+          <button
+            type="button"
+            onClick={(ev) => {
+              ev.stopPropagation();
+              void window.agyDesktop.projects.revealInFolder(resolvedPath);
+            }}
+            title={resolvedPath}
+            className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-2 py-1 text-[10.5px] text-[var(--text-secondary)] opacity-0 backdrop-blur-sm transition-opacity hover:text-[var(--text-primary)] group-hover:opacity-100"
+          >
+            <FolderOpen className="h-3 w-3" />
+          </button>
+        )}
+      </span>
+
+      {zoomed && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={alt || "Image preview"}
+          className="fixed inset-0 z-50 flex items-center justify-center p-6"
+        >
+          <button
+            type="button"
+            aria-label={t("close")}
+            onClick={() => setZoomed(false)}
+            className="fixed inset-0 bg-black/75 backdrop-blur-[2px]"
+          />
+          <div className="relative z-10 flex max-h-[92vh] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
+            <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-4 py-2 text-xs">
+              <span className="truncate font-medium text-[var(--text-primary)]">
+                {alt || resolvedPath || rawSrc}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {resolvedPath && (
+                  <button
+                    type="button"
+                    onClick={() => void window.agyDesktop.projects.revealInFolder(resolvedPath)}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setZoomed(false)}
+                  className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-1 items-center justify-center overflow-auto bg-[var(--bg-sidebar)] p-4">
+              <img
+                src={resolvedSrc}
+                alt={alt ?? ""}
+                className="max-h-[82vh] max-w-[88vw] object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
 
 function MermaidBlock({ code, isDark }: { code: string; isDark: boolean }) {
   const { t } = useTranslation();
@@ -289,14 +472,63 @@ export function ShikiCodeView({
 
 export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: { content: string }) {
   const isDark = useAppStore((s) => s.resolvedIsDark);
-  const displayContent = stripProtocolMarkers(content);
+  const activeWorkspacePath = useAppStore((s) => {
+    const sess = s.sessions.find((x) => x.id === s.activeSessionId);
+    if (!sess) return null;
+    if (sess.worktreePath) return sess.worktreePath;
+    if (!sess.projectId) return null;
+    return s.allProjects.find((p) => p.id === sess.projectId)?.rootPath ?? null;
+  });
+  const displayContent = normalizeCjkAutolinks(stripProtocolMarkers(content));
 
   return (
     <div className="agy-prose selectable-content">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
+        urlTransform={(url, key) => markdownUrlTransform(url, key)}
         components={{
+          img({ src, alt }) {
+            return <MarkdownImage src={src} alt={alt} workspacePath={activeWorkspacePath} />;
+          },
+          a({ href, children, ...props }) {
+            return (
+              <a
+                {...props}
+                href={href}
+                rel="noopener noreferrer"
+                onClick={(ev) => {
+                  ev.preventDefault();
+                  const rawTarget = href?.trim();
+                  if (!rawTarget) return;
+                  if (/^(https?:\/\/|mailto:)/i.test(rawTarget)) {
+                    const cleanTarget = /^https?:\/\//i.test(rawTarget)
+                      ? sanitizeExternalHref(rawTarget)
+                      : rawTarget;
+                    if (cleanTarget) {
+                      void window.agyDesktop.preview.openExternal(cleanTarget);
+                    }
+                  } else if (/^file:\/\//i.test(rawTarget)) {
+                    try {
+                      const decoded = decodeURIComponent(
+                        rawTarget.replace(/^file:\/\/\/?/i, "").replace(/#.*$/, ""),
+                      );
+                      if (decoded) {
+                        void window.agyDesktop.projects.revealInFolder(decoded);
+                      }
+                    } catch {
+                      // ignore malformed file URI
+                    }
+                  } else if (WINDOWS_DRIVE_PATH_RE.test(rawTarget)) {
+                    void window.agyDesktop.projects.revealInFolder(rawTarget.replace(/#.*$/, ""));
+                  }
+                }}
+                className="cursor-pointer underline decoration-[var(--border-strong)] underline-offset-2 hover:decoration-current"
+              >
+                {children}
+              </a>
+            );
+          },
           code({ className, children, ...props }) {
             const match = /language-([\w:-]+)/.exec(className ?? "");
             const raw = String(children).replace(/\n$/, "");

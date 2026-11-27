@@ -1,4 +1,7 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type {
   Project,
   RemoteDirEntry,
@@ -70,6 +73,7 @@ export function escapeRemoteShellPath(rawPath: string): string {
 export function buildSshArgs(
   host: Pick<RemoteHost, "host" | "port" | "username" | "authKind" | "identityFile">,
   remoteCommand: string,
+  options?: { usePasswordAskpass?: boolean },
 ): string[] {
   validateSshHostParams({
     host: host.host,
@@ -81,9 +85,20 @@ export function buildSshArgs(
     throw new Error("Invalid remote SSH command");
   }
 
+  const useAskpass = Boolean(options?.usePasswordAskpass && host.authKind === "password");
   const args: string[] = [
-    "-o",
-    "BatchMode=yes",
+    ...(useAskpass
+      ? [
+          "-o",
+          "BatchMode=no",
+          "-o",
+          "PreferredAuthentications=password,keyboard-interactive",
+          "-o",
+          "PubkeyAuthentication=no",
+          "-o",
+          "NumberOfPasswordPrompts=1",
+        ]
+      : ["-o", "BatchMode=yes"]),
     "-o",
     "ConnectTimeout=8",
     "-o",
@@ -120,20 +135,58 @@ export function parseProbeOutput(stdout: string): {
   return { osInfo, agyVersion };
 }
 
+function createTempAskpassScript(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ssh-askpass-"));
+  if (process.platform === "win32") {
+    const scriptPath = path.join(dir, "askpass.cmd");
+    // Print password from env var without writing the secret itself to disk
+    fs.writeFileSync(scriptPath, "@echo off\r\necho %AGY_SSH_ASKPASS_SECRET%\r\n", "utf8");
+    return scriptPath;
+  }
+  const scriptPath = path.join(dir, "askpass.sh");
+  fs.writeFileSync(scriptPath, '#!/bin/sh\nprintf "%s\\n" "$AGY_SSH_ASKPASS_SECRET"\n', {
+    encoding: "utf8",
+    mode: 0o700,
+  });
+  return scriptPath;
+}
+
+function cleanupAskpassScript(scriptPath: string | null): void {
+  if (!scriptPath) return;
+  try {
+    fs.rmSync(path.dirname(scriptPath), { recursive: true, force: true });
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
 function runSshCommand(
   args: string[],
   timeoutMs = 12_000,
+  password?: string | null,
 ): Promise<{ stdout: string; stderr: string }> {
+  let askpassPath: string | null = null;
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (password) {
+    askpassPath = createTempAskpassScript();
+    env.SSH_ASKPASS = askpassPath;
+    env.SSH_ASKPASS_REQUIRE = "force";
+    env.DISPLAY = env.DISPLAY || "agy:0";
+    env.AGY_SSH_ASKPASS_SECRET = password;
+  }
+
   return new Promise((resolve, reject) => {
     execFile(
       "ssh",
       args,
       {
         timeout: timeoutMs,
-        maxBuffer: 1024 * 1024,
+        maxBuffer: 2 * 1024 * 1024,
         windowsHide: true,
+        env,
       },
       (err, stdout, stderr) => {
+        cleanupAskpassScript(askpassPath);
         if (err) {
           const detail = stderr.trim() || err.message;
           reject(new Error(detail));
@@ -255,6 +308,17 @@ export class RemoteSshService {
     await this.host.call("remoteHost.delete", { id });
   }
 
+  private resolvePasswordForHost(record: RemoteHost): string | null {
+    if (record.authKind !== "password") return null;
+    const secret = this.secrets.get(`${SSH_PASSWORD_SECRET_PREFIX}${record.id}`);
+    if (!secret?.trim()) {
+      throw new Error(
+        `SSH host "${record.name}" uses password auth, but no password is saved. Save a password in Settings → Remote SSH.`,
+      );
+    }
+    return secret;
+  }
+
   async probeHost(id: string): Promise<RemoteProbeResult> {
     const record = await this.host.call("remoteHost.get", { id });
     if (!record) throw new Error(`Remote host not found: ${id}`);
@@ -262,10 +326,11 @@ export class RemoteSshService {
     const started = Date.now();
     const probeCmd =
       'printf \'AGY_OS=%s\\nAGY_VER=%s\\n\' "$(uname -srm 2>/dev/null || echo unknown)" "$(agy --version 2>/dev/null || echo not-found)"';
-    const args = buildSshArgs(record, probeCmd);
 
     try {
-      const { stdout } = await runSshCommand(args, 12_000);
+      const password = this.resolvePasswordForHost(record);
+      const args = buildSshArgs(record, probeCmd, { usePasswordAskpass: Boolean(password) });
+      const { stdout } = await runSshCommand(args, 12_000, password);
       const latencyMs = Date.now() - started;
       const { osInfo, agyVersion } = parseProbeOutput(stdout);
       const summary = [
@@ -310,11 +375,12 @@ export class RemoteSshService {
   async listRemoteDirs(id: string, remotePath = "~"): Promise<RemoteDirEntry[]> {
     const record = await this.host.call("remoteHost.get", { id });
     if (!record) throw new Error(`Remote host not found: ${id}`);
+    const password = this.resolvePasswordForHost(record);
     const target = remotePath.trim() || "~";
     const remoteCmd =
       target === "~" ? 'ls -1ap -- "$HOME"' : `ls -1ap -- ${escapeRemoteShellPath(target)}`;
-    const args = buildSshArgs(record, remoteCmd);
-    const { stdout } = await runSshCommand(args, 12_000);
+    const args = buildSshArgs(record, remoteCmd, { usePasswordAskpass: Boolean(password) });
+    const { stdout } = await runSshCommand(args, 12_000, password);
     const base = target.endsWith("/") && target.length > 1 ? target.slice(0, -1) : target;
 
     const entries: RemoteDirEntry[] = [];
@@ -333,6 +399,44 @@ export class RemoteSshService {
     return entries.sort(
       (a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name),
     );
+  }
+
+  async execRemoteCommand(input: {
+    hostId: string;
+    command: string;
+    cwd?: string;
+    timeoutMs?: number;
+  }): Promise<{ stdout: string; stderr: string }> {
+    const record = await this.host.call("remoteHost.get", { id: input.hostId });
+    if (!record) throw new Error(`Remote host not found: ${input.hostId}`);
+    const cmd = input.command.trim();
+    if (!cmd || hasControlChars(cmd)) {
+      throw new Error("Remote command must be non-empty without control characters.");
+    }
+    const password = this.resolvePasswordForHost(record);
+    const fullCmd = input.cwd?.trim()
+      ? `cd ${escapeRemoteShellPath(input.cwd.trim())} && ${cmd}`
+      : cmd;
+    const args = buildSshArgs(record, fullCmd, { usePasswordAskpass: Boolean(password) });
+    const clampedTimeout = Math.max(1_000, Math.min(60_000, Math.round(input.timeoutMs ?? 20_000)));
+    return await runSshCommand(args, clampedTimeout, password);
+  }
+
+  async readRemoteFile(input: {
+    hostId: string;
+    filePath: string;
+    maxBytes?: number;
+  }): Promise<{ content: string; truncated: boolean }> {
+    const maxBytes = Math.max(1_024, Math.min(131_072, Math.round(input.maxBytes ?? 65_536)));
+    const escaped = escapeRemoteShellPath(input.filePath);
+    const { stdout } = await this.execRemoteCommand({
+      hostId: input.hostId,
+      command: `head -c ${maxBytes + 1} -- ${escaped}`,
+      timeoutMs: 15_000,
+    });
+    const truncated = Buffer.byteLength(stdout, "utf8") > maxBytes;
+    const content = truncated ? stdout.slice(0, maxBytes) : stdout;
+    return { content, truncated };
   }
 
   async bindRemoteProject(input: {

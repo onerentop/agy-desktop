@@ -3,7 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import type { Session } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { stripProtocolMarkers } from "../src/lib/protocolMarkers.ts";
+import {
+  normalizeCjkAutolinks,
+  sanitizeExternalHref,
+  stripProtocolMarkers,
+} from "../src/lib/protocolMarkers.ts";
 
 vi.mock("electron", () => ({
   app: { dock: { setBadge: vi.fn() } },
@@ -371,7 +375,13 @@ describe("Batch 9: LAN WebUI, Voice, SSH Remote Hosts, Computer Use & Taskbar Ba
 
     try {
       // 1. ComputerUseService real Rust RPC contract verification
-      const computer = new ComputerUseService({ host: client });
+      const computer = new ComputerUseService({
+        host: client,
+        focusWindow: async ({ targetProcess, windowTitle }) => ({
+          ok: true,
+          message: `Focused ${targetProcess ?? windowTitle ?? "window"}`,
+        }),
+      });
       const enabledState = await computer.updateSettings({
         enabled: true,
         defaultMaxSteps: 5,
@@ -488,5 +498,23 @@ describe("Batch 9: LAN WebUI, Voice, SSH Remote Hosts, Computer Use & Taskbar Ba
       ),
     ).toBe("Use `<!-- GOAL_COMPLETE -->` inside code.\n```html\n<!-- GOAL_COMPLETE -->\n```");
     expect(stripMarkdownForSpeech("任务已完成。\n<!-- GOAL_COMPLETE -->")).toBe("任务已完成。");
+  });
+
+  it("normalizes bare URLs adjacent to Chinese punctuation without mangling markdown links or code", () => {
+    expect(normalizeCjkAutolinks("已为您在默认浏览器中打开百度（https://www.baidu.com）。")).toBe(
+      "已为您在默认浏览器中打开百度（<https://www.baidu.com>）。",
+    );
+    expect(
+      normalizeCjkAutolinks(
+        "参考（https://en.wikipedia.org/wiki/Rust_(programming_language)），以及 [百度](https://www.baidu.com)。",
+      ),
+    ).toBe(
+      "参考（<https://en.wikipedia.org/wiki/Rust_(programming_language)>），以及 [百度](https://www.baidu.com)。",
+    );
+    expect(normalizeCjkAutolinks("代码里保留 `https://www.baidu.com）。`")).toBe(
+      "代码里保留 `https://www.baidu.com）。`",
+    );
+    expect(sanitizeExternalHref("https://www.baidu.com）。")).toBe("https://www.baidu.com");
+    expect(sanitizeExternalHref("https://www.baidu.com).")).toBe("https://www.baidu.com");
   });
 });

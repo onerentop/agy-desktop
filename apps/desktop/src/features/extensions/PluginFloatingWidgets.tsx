@@ -2,6 +2,7 @@ import { GripHorizontal, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
+import { SandboxedPluginFrame } from "./SandboxedPluginFrame.tsx";
 
 function FloatingWidgetWindow({
   id,
@@ -75,10 +76,10 @@ function FloatingWidgetWindow({
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
-      <iframe
+      <SandboxedPluginFrame
+        pluginKey={id}
         title={title}
-        sandbox="allow-scripts"
-        srcDoc={html}
+        html={html}
         className="min-h-0 w-full flex-1 border-0 bg-[var(--bg-surface)]"
       />
     </div>

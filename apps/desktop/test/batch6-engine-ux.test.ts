@@ -7,10 +7,15 @@ import {
   deriveCleanAutoTitle,
   evaluateModeRunGate,
   resolveFileLineReferences,
+  resolvePostTurnModeRunAction,
 } from "../electron/main/promptContext.ts";
 import { computeDisplayModeRunElapsedMs } from "../src/features/modes/ModeRunStatusBar.tsx";
-import { generateFollowUpSuggestions } from "../src/lib/followUpSuggestions.ts";
+import {
+  extractFollowUpSuggestions,
+  generateFollowUpSuggestions,
+} from "../src/lib/followUpSuggestions.ts";
 import { buildGenUiSrcDoc, isGenUiLanguage } from "../src/lib/genUiUtils.ts";
+import { stripProtocolMarkers } from "../src/lib/protocolMarkers.ts";
 
 describe("Batch 6 engine & UX utilities", () => {
   it("derives clean auto-titles stripping leading slash commands and markdown noise", () => {
@@ -108,6 +113,20 @@ describe("Batch 6 engine & UX utilities", () => {
     const enPlan = generateFollowUpSuggestions("## Steps\n1. Refactor", "plan", "en-US");
     expect(enPlan.length).toBeGreaterThanOrEqual(1);
     expect(enPlan.length).toBeLessThanOrEqual(3);
+
+    // Model-generated follow-up extraction + invisible protocol marker stripping (including streaming tails)
+    const modelReply =
+      '北京今天晴，气温 4°C~10°C。\n<!-- FOLLOW_UPS: ["查一下明天北京天气", "推荐今天适合穿什么", "查一下上海今天的天气"] -->';
+    expect(extractFollowUpSuggestions(modelReply)).toEqual([
+      "查一下明天北京天气",
+      "推荐今天适合穿什么",
+      "查一下上海今天的天气",
+    ]);
+    expect(stripProtocolMarkers(modelReply)).toBe("北京今天晴，气温 4°C~10°C。");
+    expect(stripProtocolMarkers('正在生成回复。\n<!-- FOLLOW_UPS: ["半截流式')).toBe(
+      "正在生成回复。",
+    );
+    expect(extractFollowUpSuggestions('示例：`<!-- FOLLOW_UPS: ["不应提取"] -->`')).toEqual([]);
   });
 
   it("enforces budget_exhausted gate without silently resetting and explicitly resumes paused runs", () => {
@@ -146,6 +165,36 @@ describe("Batch 6 engine & UX utilities", () => {
       action: "start_new",
     });
     expect(evaluateModeRunGate(null)).toEqual({ action: "start_new" });
+
+    // Post-turn ModeRun transition prevents finished/idle Goal turns from staying stuck as "running"
+    expect(
+      resolvePostTurnModeRunAction({
+        status: "completed",
+        assistantText: "All done!\n<!-- GOAL_COMPLETE -->",
+        currentState: "running",
+      }),
+    ).toBe("finish");
+    expect(
+      resolvePostTurnModeRunAction({
+        status: "completed",
+        assistantText: "Here are the results, let me know if you want more.",
+        currentState: "running",
+      }),
+    ).toBe("pause");
+    expect(
+      resolvePostTurnModeRunAction({
+        status: "cancelled",
+        assistantText: "",
+        currentState: "running",
+      }),
+    ).toBe("stop");
+    expect(
+      resolvePostTurnModeRunAction({
+        status: "completed",
+        assistantText: "<!-- GOAL_COMPLETE -->",
+        currentState: "budget_exhausted",
+      }),
+    ).toBe("none");
   });
 
   it("computes display ModeRun elapsed time without double-counting backend hydrated elapsedMs", () => {

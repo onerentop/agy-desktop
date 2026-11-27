@@ -143,7 +143,11 @@ export function computeStorageInfo(defaultDataDir: string, activeDataDir: string
   const logsSizeBytes = getDirSizeBytes(path.join(activeAbs, "logs"));
   const profilesSizeBytes = getDirSizeBytes(path.join(activeAbs, "profiles"));
   const secretsSizeBytes = getDirSizeBytes(path.join(activeAbs, "secrets"));
-  const plansSizeBytes = getDirSizeBytes(path.join(activeAbs, "plans"));
+  const plansSizeBytes =
+    getDirSizeBytes(path.join(activeAbs, "data", "plans")) +
+    getDirSizeBytes(path.join(activeAbs, "plans"));
+  const voiceModelsBytes = getDirSizeBytes(path.join(activeAbs, "voice-models"));
+  const screenshotsBytes = getDirSizeBytes(path.join(activeAbs, "browser-screenshots"));
   const instructionsBytes = getDirSizeBytes(path.join(activeAbs, "instructions.md"));
 
   return {
@@ -160,6 +164,8 @@ export function computeStorageInfo(defaultDataDir: string, activeDataDir: string
       profilesSizeBytes +
       secretsSizeBytes +
       plansSizeBytes +
+      voiceModelsBytes +
+      screenshotsBytes +
       instructionsBytes,
   };
 }
@@ -188,6 +194,8 @@ const MANAGED_DATA_ITEMS = [
   "secrets",
   "plans",
   "logs",
+  "voice-models",
+  "browser-screenshots",
   "instructions.md",
 ];
 

@@ -141,5 +141,20 @@ describe("Batch 2 prompt context assembly (instructions, memory, skills, subagen
     expect(withExistingPrefix).not.toContain("/goal /goal");
     expect(withExistingPrefix).toContain("[GLOBAL INSTRUCTIONS]");
     expect(withExistingPrefix).toContain("Ship v1 release cleanly");
+
+    const withFollowUps = buildEffectivePrompt({
+      userText: "查一下北京今天天气",
+      sessionMode: "agent",
+      showFollowUpSuggestions: true,
+    });
+    expect(withFollowUps).toContain("[FOLLOW-UP SUGGESTIONS]");
+    expect(withFollowUps).toContain("<!-- FOLLOW_UPS:");
+
+    const withoutFollowUps = buildEffectivePrompt({
+      userText: "查一下北京今天天气",
+      sessionMode: "agent",
+      showFollowUpSuggestions: false,
+    });
+    expect(withoutFollowUps).not.toContain("[FOLLOW-UP SUGGESTIONS]");
   });
 });

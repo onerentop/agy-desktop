@@ -118,8 +118,10 @@ export type AcpNormalizedEvent =
   | { type: "queue_updated"; sessionId: string; queue: QueuedPromptItem[] }
   | { type: "scheduled_updated"; taskId?: string }
   | { type: "workers_updated"; parentSessionId: string }
+  | { type: "sessions_updated"; sessionId?: string }
   | { type: "notification_created"; notification: AppNotification }
   | { type: "navigate_session"; sessionId: string; blockId?: string }
+  | { type: "open_work_panel"; tab: "review" | "files" | "preview" | "workers" }
   | { type: "close_requested" }
   | { type: "launcher_action"; action: LauncherAction }
   | { type: "mode_run_updated"; sessionId: string }

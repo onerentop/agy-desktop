@@ -251,6 +251,28 @@ const PROXY_ENV_KEYS = new Set([
   "no_proxy",
 ]);
 
+const LOOPBACK_NO_PROXY_HOSTS = ["127.0.0.1", "localhost"] as const;
+
+export function ensureLoopbackNoProxy(existing?: string | null): string {
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const raw of (existing ?? "").split(",")) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    parts.push(trimmed);
+  }
+  for (const host of LOOPBACK_NO_PROXY_HOSTS) {
+    if (!seen.has(host)) {
+      seen.add(host);
+      parts.push(host);
+    }
+  }
+  return parts.join(",");
+}
+
 export function buildAgyEnv(options: {
   profile: AgyProfile;
   tempDir: string;
@@ -288,8 +310,18 @@ export function buildAgyEnv(options: {
     }
   }
 
+  // When a system or custom proxy may be active, always bypass loopback hosts so `agy acp`
+  // connects directly to AGY Desktop's local Streamable HTTP MCP server (http://127.0.0.1:<port>/mcp).
+  if (proxyMode !== "direct") {
+    const mergedNoProxy = ensureLoopbackNoProxy(env.NO_PROXY ?? env.no_proxy);
+    env.NO_PROXY = mergedNoProxy;
+    env.no_proxy = mergedNoProxy;
+  }
+
   env.GEMINI_HOME = options.profile.geminiHome;
-  env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
+  // agy's auto_updater.go checks for literal "true" (not "1"); disabling prevents
+  // spawning a detached background updater process that flashes a Windows console window.
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   env.PYTHONUNBUFFERED = "1";
 
   if (process.platform === "win32") {

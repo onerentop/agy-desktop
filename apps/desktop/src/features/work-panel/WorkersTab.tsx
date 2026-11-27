@@ -1,5 +1,6 @@
 import type { Session, TranscriptBlock, Turn } from "@agy-desktop/shared";
 import {
+  ArrowLeft,
   Bot,
   CheckCircle2,
   ExternalLink,
@@ -17,7 +18,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
-import { filterWorkerInspectorBlocks } from "./workerInspectorUtils.ts";
+import { filterWorkerInspectorBlocks, formatWorkerDisplayName } from "./workerInspectorUtils.ts";
 
 interface DraftWorkerRow {
   id: string;
@@ -66,7 +67,13 @@ function WorkerStatusBadge({ status }: { status: Session["workerStatus"] }) {
   );
 }
 
-function WorkerLiveInspector({ worker }: { worker: Session }) {
+function WorkerLiveInspector({
+  worker,
+  onOpenChat,
+}: {
+  worker: Session;
+  onOpenChat: (workerId: string) => void;
+}) {
   const { t } = useTranslation();
   const runningSessions = useAppStore((s) => s.runningSessions);
   const streamingTextBySession = useAppStore((s) => s.streamingTextBySession);
@@ -74,11 +81,13 @@ function WorkerLiveInspector({ worker }: { worker: Session }) {
 
   const [blocks, setBlocks] = useState<TranscriptBlock[]>([]);
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [loadedForId, setLoadedForId] = useState<string | null>(null);
   const isRunning = runningSessions[worker.id] === true || worker.workerStatus === "running";
   const streamText = streamingTextBySession[worker.id] ?? "";
   const streamTools = streamingToolsBySession[worker.id] ?? [];
+  const { label: displayLabel, roleBadge } = formatWorkerDisplayName(worker);
 
-  const refreshTick = `${worker.workerStatus ?? ""}:${worker.updatedAt}`;
+  const refreshTick = `${worker.id}:${worker.workerStatus ?? ""}:${worker.updatedAt}:${isRunning ? "1" : "0"}`;
   useEffect(() => {
     if (!refreshTick) return;
     let active = true;
@@ -88,34 +97,61 @@ function WorkerLiveInspector({ worker }: { worker: Session }) {
         if (active) {
           setBlocks(res.blocks);
           setTurns(res.turns);
+          setLoadedForId(worker.id);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setLoadedForId(worker.id);
+      });
     return () => {
       active = false;
     };
   }, [worker.id, refreshTick]);
 
+  const currentBlocks = loadedForId === worker.id ? blocks : [];
+  const currentTurns = loadedForId === worker.id ? turns : [];
+
   const totalTokens = useMemo(
-    () => turns.reduce((sum, tr) => sum + tr.inputTokens + tr.outputTokens + tr.thinkingTokens, 0),
-    [turns],
+    () =>
+      currentTurns.reduce(
+        (sum, tr) => sum + tr.inputTokens + tr.outputTokens + tr.thinkingTokens,
+        0,
+      ),
+    [currentTurns],
   );
   const visibleBlocks = useMemo(
-    () => filterWorkerInspectorBlocks(blocks, turns, isRunning),
-    [blocks, turns, isRunning],
+    () => filterWorkerInspectorBlocks(currentBlocks, currentTurns, isRunning),
+    [currentBlocks, currentTurns, isRunning],
   );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-      <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3 py-1.5 text-[11px]">
-        <span className="font-medium text-[var(--text-primary)]">
-          {t("workersLiveTrace")}: {worker.workerRole ?? worker.title}
-        </span>
-        {totalTokens > 0 && (
-          <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-            {totalTokens.toLocaleString()} tok
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[11px]">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate font-medium text-[var(--text-primary)]" title={displayLabel}>
+            {t("workersLiveTrace")}: {displayLabel}
           </span>
-        )}
+          {roleBadge && (
+            <span className="shrink-0 rounded bg-[var(--ds-tile)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-muted)]">
+              {roleBadge}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {totalTokens > 0 && (
+            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+              {totalTokens.toLocaleString()} tok
+            </span>
+          )}
+          <button
+            type="button"
+            title={t("workersOpenChat")}
+            onClick={() => onOpenChat(worker.id)}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <ExternalLink className="h-3 w-3" />
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-3">
@@ -180,6 +216,7 @@ function WorkerLiveInspector({ worker }: { worker: Session }) {
 
 export function WorkersTab({ parentSessionId }: { parentSessionId: string | null }) {
   const { t } = useTranslation();
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
   const workersByParent = useAppStore((s) => s.workersByParent);
   const subagents = useAppStore((s) => s.subagents);
   const refreshWorkers = useAppStore((s) => s.refreshWorkers);
@@ -193,6 +230,7 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
   const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const isViewingChildSession = Boolean(parentSessionId && activeSessionId !== parentSessionId);
   const workers = parentSessionId ? (workersByParent[parentSessionId] ?? []) : [];
   const enabledSubagents = useMemo(() => subagents.filter((a) => a.enabled), [subagents]);
 
@@ -203,7 +241,10 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
   }, [parentSessionId, refreshWorkers]);
 
   const selectedWorker =
-    workers.find((w) => w.id === selectedWorkerId) ?? workers[workers.length - 1] ?? null;
+    workers.find((w) => w.id === selectedWorkerId) ??
+    (isViewingChildSession ? workers.find((w) => w.id === activeSessionId) : undefined) ??
+    workers[workers.length - 1] ??
+    null;
   const completedCount = workers.filter((w) => w.workerStatus === "completed").length;
 
   if (!parentSessionId) {
@@ -277,6 +318,16 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
     <div className="flex h-full flex-col overflow-hidden">
       {/* Launcher Section */}
       <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3">
+        {isViewingChildSession && (
+          <button
+            type="button"
+            onClick={() => void selectSession(parentSessionId)}
+            className="mb-2 inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <ArrowLeft className="h-3 w-3" />
+            <span>{t("backToParentSession", { defaultValue: "返回主会话" })}</span>
+          </button>
+        )}
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
             <Bot className="h-3.5 w-3.5 text-[var(--status-running)]" />
@@ -425,61 +476,71 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
             {workers.map((w) => {
               const isSelected = selectedWorker?.id === w.id;
               const isRunning = w.workerStatus === "running";
+              const { label, roleBadge } = formatWorkerDisplayName(w);
               return (
                 <div
                   key={w.id}
-                  className={`rounded-lg border p-2 transition-colors ${
+                  className={`flex items-start gap-1.5 rounded-lg border p-2 transition-colors ${
                     isSelected
                       ? "border-[var(--accent-neutral)] bg-[var(--bg-active)]"
-                      : "border-[var(--border-subtle)] bg-[var(--ds-tile)] hover:border-[var(--border-strong)]"
+                      : "border-[var(--border-subtle)] bg-[var(--ds-tile)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]/50"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedWorkerId(w.id)}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                    >
-                      <span className="truncate text-xs font-medium text-[var(--text-primary)]">
-                        {w.workerRole ?? w.title}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedWorkerId(w.id)}
+                    onDoubleClick={() => void selectSession(w.id)}
+                    className="min-w-0 flex-1 cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className="truncate text-xs font-medium text-[var(--text-primary)]"
+                        title={label}
+                      >
+                        {label}
                       </span>
-                      <WorkerStatusBadge status={w.workerStatus} />
-                    </button>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {isRunning ? (
-                        <button
-                          type="button"
-                          title={t("workersStop")}
-                          onClick={() => void handleStopWorker(w.id)}
-                          className="rounded p-1 text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
-                        >
-                          <Square className="h-3 w-3 fill-current" />
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          title={t("workersRerun")}
-                          onClick={() => void handleRerunWorker(w.id)}
-                          className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        >
-                          <RotateCcw className="h-3 w-3" />
-                        </button>
+                      {roleBadge && (
+                        <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-muted)]">
+                          {roleBadge}
+                        </span>
                       )}
+                      <WorkerStatusBadge status={w.workerStatus} />
+                    </div>
+                    {w.workerTask && (
+                      <p className="mt-1 line-clamp-2 text-[11px] text-[var(--text-muted)]">
+                        {w.workerTask}
+                      </p>
+                    )}
+                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {isRunning ? (
                       <button
                         type="button"
-                        title={t("workersOpenChat")}
-                        onClick={() => void selectSession(w.id)}
+                        title={t("workersStop")}
+                        onClick={() => void handleStopWorker(w.id)}
+                        className="rounded p-1 text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                      >
+                        <Square className="h-3 w-3 fill-current" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        title={t("workersRerun")}
+                        onClick={() => void handleRerunWorker(w.id)}
                         className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
-                        <ExternalLink className="h-3 w-3" />
+                        <RotateCcw className="h-3 w-3" />
                       </button>
-                    </div>
+                    )}
+                    <button
+                      type="button"
+                      title={t("workersOpenChat")}
+                      onClick={() => void selectSession(w.id)}
+                      className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                    </button>
                   </div>
-                  {w.workerTask && (
-                    <p className="mt-1 line-clamp-2 text-[11px] text-[var(--text-muted)]">
-                      {w.workerTask}
-                    </p>
-                  )}
                 </div>
               );
             })}
@@ -488,7 +549,12 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
       </div>
 
       {/* Live Trajectory Inspector */}
-      {selectedWorker && <WorkerLiveInspector worker={selectedWorker} />}
+      {selectedWorker && (
+        <WorkerLiveInspector
+          worker={selectedWorker}
+          onOpenChat={(workerId) => void selectSession(workerId)}
+        />
+      )}
     </div>
   );
 }

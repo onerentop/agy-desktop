@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import type {
   ComputerActionInput,
   ComputerActionResult,
@@ -8,11 +11,171 @@ import type {
 import { desktopCapturer, shell } from "electron";
 import type { RustHostClient } from "./hostClient.ts";
 
+interface PersistedComputerUseSettings {
+  enabled: boolean;
+  defaultMaxSteps: number;
+  defaultTtlSeconds: number;
+  customBlockedProcesses: string[];
+}
+
+function focusWindowBestEffort(input: {
+  windowTitle?: string;
+  targetProcess?: string;
+}): Promise<{ ok: boolean; message: string }> {
+  const targetTitle = (input.windowTitle ?? "").trim();
+  const targetProcess = (input.targetProcess ?? "").trim().replace(/\.exe$/i, "");
+  if (!targetTitle && !targetProcess) {
+    return Promise.resolve({
+      ok: false,
+      message: "Provide windowTitle or targetProcess to focus a window.",
+    });
+  }
+
+  return new Promise((resolve) => {
+    if (process.platform === "win32") {
+      // Safe PowerShell Win32 AppActivate / SetForegroundWindow without shell string interpolation
+      const psScript = `
+$title = $env:AGY_FOCUS_TITLE
+$proc = $env:AGY_FOCUS_PROC
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class AgyWin32 {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+}
+"@
+$matched = Get-Process | Where-Object {
+  $_.MainWindowHandle -ne 0 -and (
+    ($title -and $_.MainWindowTitle -like "*$title*") -or
+    ($proc -and $_.ProcessName -like "*$proc*")
+  )
+} | Select-Object -First 1
+if (-not $matched) {
+  Write-Output "NOT_FOUND"
+  exit 0
+}
+[AgyWin32]::ShowWindowAsync($matched.MainWindowHandle, 9) | Out-Null
+[AgyWin32]::SetForegroundWindow($matched.MainWindowHandle) | Out-Null
+Write-Output ("FOCUSED:" + $matched.ProcessName + "|" + $matched.MainWindowTitle)
+`;
+      execFile(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript],
+        {
+          timeout: 6_000,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            AGY_FOCUS_TITLE: targetTitle,
+            AGY_FOCUS_PROC: targetProcess,
+          },
+        },
+        (err, stdout) => {
+          if (err) {
+            resolve({ ok: false, message: `Focus failed: ${err.message}` });
+            return;
+          }
+          const out = stdout.trim();
+          if (out.startsWith("FOCUSED:")) {
+            resolve({ ok: true, message: `Focused window (${out.slice("FOCUSED:".length)})` });
+          } else {
+            resolve({
+              ok: false,
+              message: `No visible window matched "${targetTitle || targetProcess}"`,
+            });
+          }
+        },
+      );
+      return;
+    }
+
+    if (process.platform === "darwin") {
+      const appName = targetProcess || targetTitle;
+      execFile(
+        "osascript",
+        ["-e", `tell application "${appName.replace(/"/g, '\\"')}" to activate`],
+        { timeout: 5_000 },
+        (err) => {
+          if (err) {
+            resolve({ ok: false, message: `Focus failed: ${err.message}` });
+          } else {
+            resolve({ ok: true, message: `Activated application "${appName}"` });
+          }
+        },
+      );
+      return;
+    }
+
+    resolve({
+      ok: false,
+      message: `OS window focusing is not supported on platform "${process.platform}"`,
+    });
+  });
+}
+
 export class ComputerUseService {
   private readonly host: RustHostClient;
+  private readonly settingsFilePath?: string;
+  private readonly focusWindowImpl: (input: {
+    windowTitle?: string;
+    targetProcess?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
 
-  constructor(deps: { host: RustHostClient }) {
+  constructor(deps: {
+    host: RustHostClient;
+    settingsFilePath?: string;
+    focusWindow?: (input: {
+      windowTitle?: string;
+      targetProcess?: string;
+    }) => Promise<{ ok: boolean; message: string }>;
+  }) {
     this.host = deps.host;
+    this.settingsFilePath = deps.settingsFilePath;
+    this.focusWindowImpl = deps.focusWindow ?? focusWindowBestEffort;
+  }
+
+  /**
+   * Restores persisted Computer Use policy settings from disk into the Rust host-core engine
+   * on application startup so toggles, budgets, and custom process blacklists survive restarts.
+   */
+  async hydratePersistedSettings(): Promise<ComputerUsePolicyState> {
+    if (this.settingsFilePath && fs.existsSync(this.settingsFilePath)) {
+      try {
+        const parsed = JSON.parse(
+          fs.readFileSync(this.settingsFilePath, "utf8"),
+        ) as Partial<PersistedComputerUseSettings>;
+        return await this.host.call("computer.updateSettings", {
+          enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : undefined,
+          defaultMaxSteps:
+            typeof parsed.defaultMaxSteps === "number" ? parsed.defaultMaxSteps : undefined,
+          defaultTtlSeconds:
+            typeof parsed.defaultTtlSeconds === "number" ? parsed.defaultTtlSeconds : undefined,
+          customBlockedProcesses: Array.isArray(parsed.customBlockedProcesses)
+            ? parsed.customBlockedProcesses.filter((x): x is string => typeof x === "string")
+            : undefined,
+        });
+      } catch {
+        // Non-fatal if settings file is corrupt
+      }
+    }
+    return await this.getPolicyState();
+  }
+
+  private persistSettings(state: ComputerUsePolicyState): void {
+    if (!this.settingsFilePath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.settingsFilePath), { recursive: true });
+      const payload: PersistedComputerUseSettings = {
+        enabled: state.enabled,
+        defaultMaxSteps: state.defaultMaxSteps,
+        defaultTtlSeconds: state.defaultTtlSeconds,
+        customBlockedProcesses: state.customBlockedProcesses,
+      };
+      fs.writeFileSync(this.settingsFilePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    } catch {
+      // Non-fatal
+    }
   }
 
   getPolicyState(): Promise<ComputerUsePolicyState> {
@@ -26,6 +189,7 @@ export class ComputerUseService {
     customBlockedProcesses?: string[];
   }): Promise<ComputerUsePolicyState> {
     const state = await this.host.call("computer.updateSettings", input);
+    this.persistSettings(state);
     await this.host
       .call("audit.record", {
         category: "computer_use",
@@ -188,6 +352,19 @@ export class ComputerUseService {
         ok: true,
         check,
         message: `Opened ${parsed.toString()}`,
+      };
+    }
+
+    if (input.kind === "focus_hint") {
+      const focused = await this.focusWindowImpl({
+        windowTitle: input.windowTitle,
+        targetProcess: input.targetProcess,
+      });
+      await this.recordAllowedAudit(input, check.remainingSteps, focused.message);
+      return {
+        ok: focused.ok,
+        check,
+        message: focused.message,
       };
     }
 

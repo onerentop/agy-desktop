@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { generateFollowUpSuggestions } from "../../lib/followUpSuggestions.ts";
+import { extractFollowUpSuggestions } from "../../lib/followUpSuggestions.ts";
 import { insertTextAtCursor } from "../../lib/voiceState.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import { VoiceOverlay } from "../voice/VoiceOverlay.tsx";
@@ -155,14 +155,15 @@ export function Composer({
     return [...map.values()];
   }, [availableCommands]);
 
-  // Auto-resize textarea 1-7 lines
+  // Auto-resize textarea 3-12 lines for a comfortable default editing area
   useEffect(() => {
     const el = textareaRef.current;
     if (!el || text.length < 0) return;
     el.style.height = "auto";
-    const lineHeight = 22 * (config.fontScale || 1);
-    const maxHeight = Math.round(lineHeight * 7 + 8);
-    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
+    const lineHeight = 22.75 * (config.fontScale || 1);
+    const minHeight = Math.round(lineHeight * 3);
+    const maxHeight = Math.round(lineHeight * 12 + 8);
+    el.style.height = `${Math.max(minHeight, Math.min(el.scrollHeight, maxHeight))}px`;
   }, [text, config.fontScale]);
 
   // Reset transient states when switching sessions
@@ -657,15 +658,8 @@ export function Composer({
         break;
       }
     }
-    return generateFollowUpSuggestions(lastAssistant, session.mode, config.locale);
-  }, [
-    config.showFollowUpSuggestions,
-    config.locale,
-    isRunning,
-    lockedByPendingPlan,
-    blocks,
-    session.mode,
-  ]);
+    return extractFollowUpSuggestions(lastAssistant);
+  }, [config.showFollowUpSuggestions, isRunning, lockedByPendingPlan, blocks]);
 
   const filteredClipboard = useMemo(() => {
     const q = clipboardQuery.trim().toLowerCase();
@@ -963,7 +957,7 @@ export function Composer({
 
         <textarea
           ref={textareaRef}
-          rows={1}
+          rows={3}
           disabled={lockedByPendingPlan}
           value={text}
           onChange={(e) => {
@@ -984,7 +978,7 @@ export function Composer({
           onPaste={(e) => void handlePaste(e)}
           onKeyDown={handleKeyDown}
           placeholder={lockedByPendingPlan ? t("askPlaceholderLocked") : t("askPlaceholder")}
-          className="w-full resize-none overflow-y-auto bg-transparent text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:cursor-not-allowed"
+          className="min-h-[68px] w-full resize-none overflow-y-auto bg-transparent text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:cursor-not-allowed"
         />
 
         {/* Control Bar (Custom Anchored Menus, zero native <select>) */}

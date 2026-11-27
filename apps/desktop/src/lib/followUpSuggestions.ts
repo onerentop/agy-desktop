@@ -1,5 +1,64 @@
 import type { SessionMode } from "@agy-desktop/shared";
 
+const CODE_SEGMENT_RE = /(```[\s\S]*?```|`[^`\n]+`)/g;
+const FOLLOW_UPS_COMMENT_RE = /<!--\s*FOLLOW_UPS\s*:\s*([\s\S]*?)\s*-->/gi;
+
+/**
+ * Extracts model-generated follow-up suggestions embedded as a hidden HTML protocol comment
+ * (`<!-- FOLLOW_UPS: ["...", "...", "..."] -->`) outside code blocks.
+ */
+export function extractFollowUpSuggestions(lastAssistantText: string): string[] {
+  if (!lastAssistantText?.includes("FOLLOW_UPS")) return [];
+
+  const parts = lastAssistantText.split(CODE_SEGMENT_RE);
+  let lastPayload: string | null = null;
+  for (let i = 0; i < parts.length; i += 2) {
+    const seg = parts[i];
+    if (!seg?.includes("FOLLOW_UPS")) continue;
+    FOLLOW_UPS_COMMENT_RE.lastIndex = 0;
+    let m = FOLLOW_UPS_COMMENT_RE.exec(seg);
+    while (m) {
+      if (m[1]?.trim()) {
+        lastPayload = m[1].trim();
+      }
+      m = FOLLOW_UPS_COMMENT_RE.exec(seg);
+    }
+  }
+
+  if (!lastPayload) return [];
+
+  let candidates: unknown[] = [];
+  try {
+    const parsed = JSON.parse(lastPayload);
+    if (Array.isArray(parsed)) {
+      candidates = parsed;
+    }
+  } catch {
+    // Tolerate single-quoted arrays or minor formatting quirks from models
+    const bracketMatch = /\[[\s\S]*\]/.exec(lastPayload);
+    if (bracketMatch) {
+      try {
+        const parsed = JSON.parse(bracketMatch[0].replace(/'/g, '"'));
+        if (Array.isArray(parsed)) candidates = parsed;
+      } catch {
+        // ignore unparseable payload
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of candidates) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.replace(/\s+/g, " ").trim().slice(0, 80);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
 export function generateFollowUpSuggestions(
   lastAssistantText: string,
   sessionMode: SessionMode,

@@ -3,10 +3,115 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { PreviewBounds, PreviewTabState, PreviewTabsState } from "@agy-desktop/shared";
-import { type BrowserWindow, shell, WebContentsView } from "electron";
+import { type BrowserWindow, type WebContents, WebContentsView } from "electron";
 
 const TITLEBAR_HEIGHT = 46;
 const HOT_RELOAD_DEBOUNCE_MS = 250;
+const DEFAULT_NAV_TIMEOUT_MS = 15_000;
+const DEFAULT_WAIT_TIMEOUT_MS = 10_000;
+const DEFAULT_SNAPSHOT_MAX_TEXT = 12_000;
+const DEFAULT_SNAPSHOT_MAX_ELEMENTS = 120;
+const EVAL_RESULT_MAX_CHARS = 32_000;
+
+export interface BrowserSnapshotElement {
+  ref: string;
+  tag: string;
+  role?: string;
+  name?: string;
+  type?: string;
+  value?: string;
+  placeholder?: string;
+  href?: string;
+  disabled?: boolean;
+  rect: { x: number; y: number; width: number; height: number };
+}
+
+export interface BrowserSnapshotResult {
+  tabId: string;
+  url: string;
+  title: string;
+  isLoading: boolean;
+  viewport: {
+    width: number;
+    height: number;
+    scrollX: number;
+    scrollY: number;
+    scrollHeight: number;
+  };
+  text: string;
+  elements: BrowserSnapshotElement[];
+}
+
+export interface BrowserScreenshotResult {
+  tabId: string;
+  url: string;
+  title: string;
+  mimeType: "image/png";
+  dataBase64: string;
+  width: number;
+  height: number;
+}
+
+export interface PreviewBrowserController {
+  getState(): PreviewTabsState;
+  openForAutomation(input?: {
+    url?: string;
+    newTab?: boolean;
+    timeoutMs?: number;
+  }): Promise<PreviewTabState>;
+  navigateAndWait(input: {
+    url: string;
+    tabId?: string;
+    timeoutMs?: number;
+  }): Promise<PreviewTabState>;
+  snapshot(input?: {
+    tabId?: string;
+    maxTextChars?: number;
+    maxElements?: number;
+  }): Promise<BrowserSnapshotResult>;
+  click(input: {
+    ref?: string;
+    selector?: string;
+    x?: number;
+    y?: number;
+    tabId?: string;
+  }): Promise<{ ok: boolean; clicked?: string; url: string; title: string }>;
+  typeText(input: {
+    ref?: string;
+    selector?: string;
+    text: string;
+    clear?: boolean;
+    submit?: boolean;
+    tabId?: string;
+  }): Promise<{ ok: boolean; url: string; title: string }>;
+  pressKey(input: {
+    key: string;
+    tabId?: string;
+  }): Promise<{ ok: boolean; url: string; title: string }>;
+  scroll(input: {
+    deltaY?: number;
+    deltaX?: number;
+    selector?: string;
+    tabId?: string;
+  }): Promise<{ ok: boolean; scrollX: number; scrollY: number; scrollHeight: number }>;
+  waitFor(input: {
+    text?: string;
+    selector?: string;
+    urlIncludes?: string;
+    timeoutMs?: number;
+    tabId?: string;
+  }): Promise<{ ok: boolean; matched: boolean; url: string; title: string }>;
+  screenshot(input?: { tabId?: string }): Promise<BrowserScreenshotResult>;
+  evaluate(input: {
+    expression: string;
+    tabId?: string;
+  }): Promise<{ value: unknown; truncated?: boolean }>;
+  goBack(tabId?: string): void;
+  goForward(tabId?: string): void;
+  reload(tabId?: string): void;
+  closeTab(tabId: string): PreviewTabsState;
+  waitForAttachment(timeoutMs?: number): Promise<boolean>;
+}
 
 export function sanitizePreviewUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -126,11 +231,12 @@ interface PreviewTabEntry {
  * Multi-tab WebContentsView manager for the right-side Preview Tab, with workspace local HTML
  * preview and 250ms debounced hot reload.
  */
-export class PreviewViewManager {
+export class PreviewViewManager implements PreviewBrowserController {
   private readonly tabs = new Map<string, PreviewTabEntry>();
   private activeTabId: string | null = null;
   private attachedTabId: string | null = null;
   private lastBounds: PreviewBounds | null = null;
+  private attachmentWaiters: Array<(attached: boolean) => void> = [];
   private readonly getWindow: () => BrowserWindow | null;
   private readonly onState: (state: PreviewTabsState) => void;
 
@@ -205,12 +311,20 @@ export class PreviewViewManager {
     this.attachedTabId = null;
   }
 
+  private notifyAttached(): void {
+    if (!this.attachedTabId || !this.lastBounds) return;
+    if (this.lastBounds.width <= 0 || this.lastBounds.height <= 0) return;
+    const waiters = this.attachmentWaiters.splice(0);
+    for (const resolve of waiters) resolve(true);
+  }
+
   private attachActive(): void {
     const win = this.getWindow();
     if (!win || !this.activeTabId || !this.lastBounds) return;
     if (this.attachedTabId === this.activeTabId) {
       const current = this.tabs.get(this.activeTabId);
       current?.view.setBounds(this.clampBounds(this.lastBounds));
+      this.notifyAttached();
       return;
     }
     this.detachCurrent();
@@ -219,6 +333,7 @@ export class PreviewViewManager {
     win.contentView.addChildView(next.view);
     next.view.setBounds(this.clampBounds(this.lastBounds));
     this.attachedTabId = next.tabId;
+    this.notifyAttached();
   }
 
   private createTabEntry(initialUrl?: string): PreviewTabEntry {
@@ -233,7 +348,9 @@ export class PreviewViewManager {
 
     view.webContents.setWindowOpenHandler(({ url }) => {
       if (/^https?:\/\//i.test(url)) {
-        void shell.openExternal(url);
+        // Keep target="_blank" links inside the built-in multi-tab Preview browser
+        // so both users and AI agents can browse search results seamlessly.
+        void this.createTab(url);
       }
       return { action: "deny" };
     });
@@ -363,6 +480,7 @@ export class PreviewViewManager {
     if (!this.attachedTabId) return;
     const entry = this.tabs.get(this.attachedTabId);
     entry?.view.setBounds(this.lastBounds);
+    this.notifyAttached();
   }
 
   async navigate(url: string, tabId?: string): Promise<PreviewTabsState> {
@@ -472,7 +590,608 @@ export class PreviewViewManager {
     }
   }
 
+  private resolveAutomationEntry(tabId?: string): PreviewTabEntry {
+    const entry =
+      (tabId ? this.tabs.get(tabId) : null) ??
+      (this.activeTabId ? this.tabs.get(this.activeTabId) : null);
+    if (!entry) {
+      throw new Error(
+        "No browser tab is open yet. Call browser_open or browser_navigate with a URL first.",
+      );
+    }
+    if (entry.view.webContents.isDestroyed()) {
+      throw new Error(`Browser tab ${entry.tabId} has been closed.`);
+    }
+    return entry;
+  }
+
+  private async waitForWebContentsLoad(
+    wc: WebContents,
+    timeoutMs = DEFAULT_NAV_TIMEOUT_MS,
+  ): Promise<void> {
+    if (wc.isDestroyed()) return;
+    const clampedTimeout = Math.min(Math.max(timeoutMs, 1000), 30_000);
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        wc.off("did-stop-loading", done);
+        wc.off("did-finish-load", done);
+        wc.off("did-fail-load", done);
+        wc.off("destroyed", done);
+        resolve();
+      };
+      const timer = setTimeout(done, clampedTimeout);
+      wc.once("did-stop-loading", done);
+      wc.once("did-finish-load", done);
+      wc.once("did-fail-load", done);
+      wc.once("destroyed", done);
+      if (!wc.isLoading()) {
+        // Give navigation a tick in case loadURL just initiated
+        setTimeout(() => {
+          if (!wc.isDestroyed() && !wc.isLoading()) {
+            done();
+          }
+        }, 120);
+      }
+    });
+    // Short settle delay so client-side SPA hydration finishes before snapshot
+    await new Promise((r) => setTimeout(r, 150));
+  }
+
+  async waitForAttachment(timeoutMs = 700): Promise<boolean> {
+    if (
+      this.attachedTabId &&
+      this.lastBounds &&
+      this.lastBounds.width > 0 &&
+      this.lastBounds.height > 0
+    ) {
+      return true;
+    }
+    return await new Promise<boolean>((resolve) => {
+      let done = false;
+      const finish = (attached: boolean) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        const idx = this.attachmentWaiters.indexOf(finish);
+        if (idx >= 0) this.attachmentWaiters.splice(idx, 1);
+        resolve(attached);
+      };
+      const timer = setTimeout(() => finish(false), Math.max(100, timeoutMs));
+      this.attachmentWaiters.push(finish);
+    });
+  }
+
+  async openForAutomation(input?: {
+    url?: string;
+    newTab?: boolean;
+    timeoutMs?: number;
+  }): Promise<PreviewTabState> {
+    const rawUrl = input?.url?.trim();
+    const activeId = this.activeTabId;
+    const shouldCreateNew = Boolean(input?.newTab) || this.tabs.size === 0 || !activeId;
+    let entry: PreviewTabEntry;
+    if (shouldCreateNew) {
+      entry = this.createTabEntry(rawUrl);
+      this.activeTabId = entry.tabId;
+      if (this.lastBounds) {
+        this.attachActive();
+      }
+      if (entry.url !== "about:blank") {
+        const loadPromise = this.waitForWebContentsLoad(entry.view.webContents, input?.timeoutMs);
+        await entry.view.webContents.loadURL(entry.url).catch(() => {});
+        await loadPromise;
+      }
+    } else {
+      const existing = this.tabs.get(activeId);
+      entry = existing ?? this.createTabEntry(rawUrl);
+      this.activeTabId = entry.tabId;
+      if (this.lastBounds) {
+        this.attachActive();
+      }
+      if (rawUrl) {
+        this.closeTabWatcher(entry);
+        const target = sanitizePreviewUrl(rawUrl);
+        entry.url = target;
+        const loadPromise = this.waitForWebContentsLoad(entry.view.webContents, input?.timeoutMs);
+        await entry.view.webContents.loadURL(target).catch(() => {});
+        await loadPromise;
+      }
+    }
+    this.emit();
+    return this.serializeTab(entry);
+  }
+
+  async navigateAndWait(input: {
+    url: string;
+    tabId?: string;
+    timeoutMs?: number;
+  }): Promise<PreviewTabState> {
+    const target = sanitizePreviewUrl(input.url);
+    if (target === "about:blank" && input.url.trim() !== "about:blank") {
+      throw new Error(`Disallowed or invalid URL: ${input.url}`);
+    }
+    let entry =
+      (input.tabId ? this.tabs.get(input.tabId) : null) ??
+      (this.activeTabId ? this.tabs.get(this.activeTabId) : null);
+    if (!entry) {
+      entry = this.createTabEntry(target);
+      this.activeTabId = entry.tabId;
+      if (this.lastBounds) this.attachActive();
+    } else {
+      this.activeTabId = entry.tabId;
+      if (this.lastBounds) this.attachActive();
+      this.closeTabWatcher(entry);
+      entry.url = target;
+    }
+    const loadPromise = this.waitForWebContentsLoad(entry.view.webContents, input.timeoutMs);
+    await entry.view.webContents.loadURL(target).catch(() => {});
+    await loadPromise;
+    this.emit();
+    return this.serializeTab(entry);
+  }
+
+  async snapshot(input?: {
+    tabId?: string;
+    maxTextChars?: number;
+    maxElements?: number;
+  }): Promise<BrowserSnapshotResult> {
+    const entry = this.resolveAutomationEntry(input?.tabId);
+    const wc = entry.view.webContents;
+    const maxText = Math.min(
+      Math.max(input?.maxTextChars ?? DEFAULT_SNAPSHOT_MAX_TEXT, 500),
+      40_000,
+    );
+    const maxElements = Math.min(
+      Math.max(input?.maxElements ?? DEFAULT_SNAPSHOT_MAX_ELEMENTS, 10),
+      250,
+    );
+
+    const script = `(() => {
+      const MAX_TEXT = ${maxText};
+      const MAX_EL = ${maxElements};
+      for (const old of document.querySelectorAll('[data-agy-ref]')) {
+        old.removeAttribute('data-agy-ref');
+      }
+      const selector = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [role="searchbox"], [role="combobox"], [role="checkbox"], [role="radio"], [role="tab"], [contenteditable="true"], summary';
+      const nodes = Array.from(document.querySelectorAll(selector));
+      const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      const isVisible = (el) => {
+        const style = window.getComputedStyle(el);
+        if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 1 && rect.height > 1;
+      };
+      const candidates = [];
+      for (const el of nodes) {
+        if (!isVisible(el)) continue;
+        const rect = el.getBoundingClientRect();
+        const inViewport = rect.bottom >= 0 && rect.top <= vh && rect.right >= 0 && rect.left <= vw;
+        candidates.push({ el, rect, inViewport });
+      }
+      // Prioritize elements currently in viewport so agent sees above-the-fold controls first
+      candidates.sort((a, b) => Number(b.inViewport) - Number(a.inViewport));
+      const elements = [];
+      let idx = 0;
+      for (const item of candidates) {
+        if (elements.length >= MAX_EL) break;
+        const el = item.el;
+        const rect = item.rect;
+        idx += 1;
+        const ref = 'e' + idx;
+        el.setAttribute('data-agy-ref', ref);
+        const tag = el.tagName.toLowerCase();
+        const type = typeof el.type === 'string' ? el.type : undefined;
+        let labelText = '';
+        if (el.id) {
+          const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+          if (lbl) labelText = (lbl.innerText || lbl.textContent || '').trim();
+        }
+        const rawName = (
+          el.getAttribute('aria-label') ||
+          labelText ||
+          el.getAttribute('placeholder') ||
+          el.getAttribute('title') ||
+          el.getAttribute('alt') ||
+          el.innerText ||
+          el.textContent ||
+          ''
+        ).replace(/\\s+/g, ' ').trim().slice(0, 120);
+        const out = {
+          ref,
+          tag,
+          rect: {
+            x: Math.round(rect.left),
+            y: Math.round(rect.top),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          },
+        };
+        const role = el.getAttribute('role');
+        if (role) out.role = role;
+        if (rawName) out.name = rawName;
+        if (type && tag === 'input') out.type = type;
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+          const val = String(el.value ?? '');
+          if (val) out.value = type === 'password' ? '***' : val.slice(0, 120);
+        }
+        const placeholder = el.getAttribute('placeholder');
+        if (placeholder) out.placeholder = placeholder.slice(0, 80);
+        if (tag === 'a') {
+          const href = el.href || el.getAttribute('href') || '';
+          if (href) out.href = href.slice(0, 240);
+        }
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') out.disabled = true;
+        elements.push(out);
+      }
+      const rawText = (document.body ? (document.body.innerText || document.body.textContent || '') : '')
+        .replace(/\\n{3,}/g, '\\n\\n')
+        .trim();
+      const text = rawText.length > MAX_TEXT ? rawText.slice(0, MAX_TEXT) + '\\n...[truncated]' : rawText;
+      return {
+        viewport: {
+          width: vw,
+          height: vh,
+          scrollX: Math.round(window.scrollX || 0),
+          scrollY: Math.round(window.scrollY || 0),
+          scrollHeight: Math.round(document.documentElement.scrollHeight || 0),
+        },
+        text,
+        elements,
+      };
+    })()`;
+
+    const domData = (await wc.executeJavaScript(script, true)) as {
+      viewport: BrowserSnapshotResult["viewport"];
+      text: string;
+      elements: BrowserSnapshotElement[];
+    };
+
+    return {
+      tabId: entry.tabId,
+      url: wc.getURL() || entry.url,
+      title: wc.getTitle() || entry.title,
+      isLoading: wc.isLoading(),
+      viewport: domData.viewport,
+      text: domData.text,
+      elements: domData.elements,
+    };
+  }
+
+  async click(input: {
+    ref?: string;
+    selector?: string;
+    x?: number;
+    y?: number;
+    tabId?: string;
+  }): Promise<{ ok: boolean; clicked?: string; url: string; title: string }> {
+    const entry = this.resolveAutomationEntry(input.tabId);
+    const wc = entry.view.webContents;
+
+    let clickedLabel: string | undefined;
+    if (input.ref || input.selector) {
+      const targetSelector = input.ref
+        ? `[data-agy-ref=${JSON.stringify(input.ref)}]`
+        : (input.selector ?? "");
+      const res = (await wc.executeJavaScript(
+        `(() => {
+          const el = document.querySelector(${JSON.stringify(targetSelector)});
+          if (!el) return { found: false };
+          el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+          if (typeof el.focus === 'function') el.focus();
+          const rect = el.getBoundingClientRect();
+          const label = (el.getAttribute('aria-label') || el.innerText || el.textContent || el.tagName).replace(/\\s+/g, ' ').trim().slice(0, 80);
+          el.click();
+          return {
+            found: true,
+            label,
+            cx: Math.round(rect.left + rect.width / 2),
+            cy: Math.round(rect.top + rect.height / 2),
+          };
+        })()`,
+        true,
+      )) as { found: boolean; label?: string };
+      if (!res.found) {
+        throw new Error(
+          `Element not found for ${input.ref ? `ref="${input.ref}"` : `selector="${input.selector}"`}. Call browser_snapshot again to refresh refs.`,
+        );
+      }
+      clickedLabel = res.label;
+    } else if (typeof input.x === "number" && typeof input.y === "number") {
+      const x = Math.round(input.x);
+      const y = Math.round(input.y);
+      wc.sendInputEvent({ type: "mouseMove", x, y });
+      wc.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
+      wc.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
+      clickedLabel = `(${x}, ${y})`;
+    } else {
+      throw new Error("Provide ref, selector, or both x and y coordinates to browser_click.");
+    }
+
+    await new Promise((r) => setTimeout(r, 200));
+    if (!wc.isDestroyed() && wc.isLoading()) {
+      await this.waitForWebContentsLoad(wc, 6_000);
+    }
+    this.emit();
+    return {
+      ok: true,
+      clicked: clickedLabel,
+      url: wc.isDestroyed() ? entry.url : wc.getURL() || entry.url,
+      title: wc.isDestroyed() ? entry.title : wc.getTitle() || entry.title,
+    };
+  }
+
+  async typeText(input: {
+    ref?: string;
+    selector?: string;
+    text: string;
+    clear?: boolean;
+    submit?: boolean;
+    tabId?: string;
+  }): Promise<{ ok: boolean; url: string; title: string }> {
+    const entry = this.resolveAutomationEntry(input.tabId);
+    const wc = entry.view.webContents;
+    const clear = input.clear !== false;
+    const targetSelector = input.ref
+      ? `[data-agy-ref=${JSON.stringify(input.ref)}]`
+      : input.selector
+        ? input.selector
+        : null;
+
+    const res = (await wc.executeJavaScript(
+      `(() => {
+        const el = ${targetSelector ? `document.querySelector(${JSON.stringify(targetSelector)})` : "document.activeElement"};
+        if (!el || el === document.body) return { found: false };
+        el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+        if (typeof el.focus === 'function') el.focus();
+        const tag = el.tagName ? el.tagName.toLowerCase() : '';
+        const text = ${JSON.stringify(input.text)};
+        const shouldClear = ${JSON.stringify(clear)};
+        if (tag === 'input' || tag === 'textarea') {
+          const proto = tag === 'textarea' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+          const nextVal = shouldClear ? text : String(el.value ?? '') + text;
+          if (desc && typeof desc.set === 'function') {
+            desc.set.call(el, nextVal);
+          } else {
+            el.value = nextVal;
+          }
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return { found: true };
+        }
+        if (tag === 'select') {
+          el.value = text;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return { found: true };
+        }
+        if (el.isContentEditable) {
+          el.textContent = shouldClear ? text : (el.textContent || '') + text;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          return { found: true };
+        }
+        return { found: false, reason: 'Target element is not editable (' + tag + ')' };
+      })()`,
+      true,
+    )) as { found: boolean; reason?: string };
+
+    if (!res.found) {
+      throw new Error(
+        res.reason ??
+          `Editable element not found for ${input.ref ? `ref="${input.ref}"` : input.selector ? `selector="${input.selector}"` : "focused element"}.`,
+      );
+    }
+
+    if (input.submit) {
+      wc.sendInputEvent({ type: "keyDown", keyCode: "Return" });
+      wc.sendInputEvent({ type: "char", keyCode: "\r" });
+      wc.sendInputEvent({ type: "keyUp", keyCode: "Return" });
+      await new Promise((r) => setTimeout(r, 250));
+      if (!wc.isDestroyed() && wc.isLoading()) {
+        await this.waitForWebContentsLoad(wc, 8_000);
+      }
+    }
+
+    this.emit();
+    return {
+      ok: true,
+      url: wc.isDestroyed() ? entry.url : wc.getURL() || entry.url,
+      title: wc.isDestroyed() ? entry.title : wc.getTitle() || entry.title,
+    };
+  }
+
+  async pressKey(input: {
+    key: string;
+    tabId?: string;
+  }): Promise<{ ok: boolean; url: string; title: string }> {
+    const entry = this.resolveAutomationEntry(input.tabId);
+    const wc = entry.view.webContents;
+    const keyMap: Record<string, string> = {
+      Enter: "Return",
+      Esc: "Escape",
+      ArrowUp: "Up",
+      ArrowDown: "Down",
+      ArrowLeft: "Left",
+      ArrowRight: "Right",
+      " ": "Space",
+    };
+    const keyCode = keyMap[input.key] ?? input.key;
+    wc.sendInputEvent({ type: "keyDown", keyCode });
+    if (keyCode === "Return") {
+      wc.sendInputEvent({ type: "char", keyCode: "\r" });
+    } else if (input.key.length === 1) {
+      wc.sendInputEvent({ type: "char", keyCode: input.key });
+    }
+    wc.sendInputEvent({ type: "keyUp", keyCode });
+    await new Promise((r) => setTimeout(r, 200));
+    if (!wc.isDestroyed() && wc.isLoading()) {
+      await this.waitForWebContentsLoad(wc, 6_000);
+    }
+    this.emit();
+    return {
+      ok: true,
+      url: wc.isDestroyed() ? entry.url : wc.getURL() || entry.url,
+      title: wc.isDestroyed() ? entry.title : wc.getTitle() || entry.title,
+    };
+  }
+
+  async scroll(input: {
+    deltaY?: number;
+    deltaX?: number;
+    selector?: string;
+    tabId?: string;
+  }): Promise<{ ok: boolean; scrollX: number; scrollY: number; scrollHeight: number }> {
+    const entry = this.resolveAutomationEntry(input.tabId);
+    const wc = entry.view.webContents;
+    const dy = Math.round(input.deltaY ?? 500);
+    const dx = Math.round(input.deltaX ?? 0);
+    const selectorExpr = input.selector
+      ? `document.querySelector(${JSON.stringify(input.selector)})`
+      : "null";
+    const result = (await wc.executeJavaScript(
+      `(() => {
+        const container = ${selectorExpr};
+        if (container) {
+          container.scrollBy(${dx}, ${dy});
+          return {
+            ok: true,
+            scrollX: Math.round(container.scrollLeft || 0),
+            scrollY: Math.round(container.scrollTop || 0),
+            scrollHeight: Math.round(container.scrollHeight || 0),
+          };
+        }
+        window.scrollBy(${dx}, ${dy});
+        return {
+          ok: true,
+          scrollX: Math.round(window.scrollX || 0),
+          scrollY: Math.round(window.scrollY || 0),
+          scrollHeight: Math.round(document.documentElement.scrollHeight || 0),
+        };
+      })()`,
+      true,
+    )) as { ok: boolean; scrollX: number; scrollY: number; scrollHeight: number };
+    return result;
+  }
+
+  async waitFor(input: {
+    text?: string;
+    selector?: string;
+    urlIncludes?: string;
+    timeoutMs?: number;
+    tabId?: string;
+  }): Promise<{ ok: boolean; matched: boolean; url: string; title: string }> {
+    const entry = this.resolveAutomationEntry(input.tabId);
+    const wc = entry.view.webContents;
+    const timeoutMs = Math.min(Math.max(input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS, 250), 30_000);
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() <= deadline) {
+      if (wc.isDestroyed()) {
+        throw new Error("Browser tab closed while waiting.");
+      }
+      const currentUrl = wc.getURL() || entry.url;
+      const urlOk = !input.urlIncludes || currentUrl.includes(input.urlIncludes);
+      if (urlOk) {
+        const domOk = (await wc.executeJavaScript(
+          `(() => {
+            const wantText = ${JSON.stringify(input.text ?? null)};
+            const wantSel = ${JSON.stringify(input.selector ?? null)};
+            if (wantSel && !document.querySelector(wantSel)) return false;
+            if (wantText) {
+              const bodyText = document.body ? (document.body.innerText || document.body.textContent || '') : '';
+              if (!bodyText.includes(wantText)) return false;
+            }
+            return true;
+          })()`,
+          true,
+        )) as boolean;
+        if (domOk) {
+          return {
+            ok: true,
+            matched: true,
+            url: currentUrl,
+            title: wc.getTitle() || entry.title,
+          };
+        }
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    return {
+      ok: false,
+      matched: false,
+      url: wc.getURL() || entry.url,
+      title: wc.getTitle() || entry.title,
+    };
+  }
+
+  async screenshot(input?: { tabId?: string }): Promise<BrowserScreenshotResult> {
+    const entry = this.resolveAutomationEntry(input?.tabId);
+    if (entry.tabId !== this.activeTabId) {
+      this.activateTab(entry.tabId);
+    }
+    const wasAttached = Boolean(
+      this.attachedTabId === entry.tabId &&
+        this.lastBounds &&
+        this.lastBounds.width > 0 &&
+        this.lastBounds.height > 0,
+    );
+    if (!wasAttached) {
+      await this.waitForAttachment(700);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    const wc = entry.view.webContents;
+    const image = await wc.capturePage();
+    if (image.isEmpty()) {
+      throw new Error(
+        "Unable to capture screenshot because the Preview panel has no visible pixels yet. Ensure the AGY Desktop window is visible and open.",
+      );
+    }
+    const size = image.getSize();
+    return {
+      tabId: entry.tabId,
+      url: wc.getURL() || entry.url,
+      title: wc.getTitle() || entry.title,
+      mimeType: "image/png",
+      dataBase64: image.toPNG().toString("base64"),
+      width: size.width,
+      height: size.height,
+    };
+  }
+
+  async evaluate(input: {
+    expression: string;
+    tabId?: string;
+  }): Promise<{ value: unknown; truncated?: boolean }> {
+    const entry = this.resolveAutomationEntry(input.tabId);
+    const wc = entry.view.webContents;
+    const wrapped = `(async () => { return (${input.expression}); })()`;
+    const raw = await wc.executeJavaScript(wrapped, true);
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(raw);
+    } catch {
+      serialized = JSON.stringify(String(raw));
+    }
+    if (serialized === undefined) {
+      return { value: null };
+    }
+    if (serialized.length > EVAL_RESULT_MAX_CHARS) {
+      return {
+        value: `${serialized.slice(0, EVAL_RESULT_MAX_CHARS)}...[truncated]`,
+        truncated: true,
+      };
+    }
+    return { value: JSON.parse(serialized) as unknown };
+  }
+
   destroy(): void {
+    const waiters = this.attachmentWaiters.splice(0);
+    for (const resolve of waiters) resolve(false);
     this.unmount();
     for (const entry of this.tabs.values()) {
       this.closeTabWatcher(entry);

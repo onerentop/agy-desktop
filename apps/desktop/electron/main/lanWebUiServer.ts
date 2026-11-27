@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
+import path from "node:path";
 import type {
   AcpNormalizedEvent,
   LanPairedDevice,
@@ -429,6 +431,7 @@ const REMOTE_SPA_HTML = `<!doctype html>
 
 export class LanWebUiServer {
   private readonly delegate: LanWebUiDelegate;
+  private readonly devicesFilePath?: string;
   private server: http.Server | null = null;
   private boundPort = 39393;
   private pairingCode: string | null = null;
@@ -438,8 +441,62 @@ export class LanWebUiServer {
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private lastError: string | null = null;
 
-  constructor(delegate: LanWebUiDelegate) {
+  constructor(delegate: LanWebUiDelegate & { devicesFilePath?: string }) {
     this.delegate = delegate;
+    this.devicesFilePath = delegate.devicesFilePath;
+    this.loadPersistedDevices();
+  }
+
+  private loadPersistedDevices(): void {
+    if (!this.devicesFilePath || !fs.existsSync(this.devicesFilePath)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.devicesFilePath, "utf8")) as Array<{
+        id: string;
+        label: string;
+        userAgent?: string;
+        pairedAt: number;
+        lastSeenAt: number;
+        tokenHashHex: string;
+      }>;
+      if (!Array.isArray(raw)) return;
+      for (const item of raw) {
+        if (
+          typeof item?.id === "string" &&
+          typeof item.label === "string" &&
+          typeof item.tokenHashHex === "string" &&
+          /^[0-9a-f]{64}$/i.test(item.tokenHashHex)
+        ) {
+          this.devices.set(item.id, {
+            id: item.id,
+            label: item.label,
+            userAgent: typeof item.userAgent === "string" ? item.userAgent : "",
+            pairedAt: typeof item.pairedAt === "number" ? item.pairedAt : Date.now(),
+            lastSeenAt: typeof item.lastSeenAt === "number" ? item.lastSeenAt : Date.now(),
+            tokenHash: Buffer.from(item.tokenHashHex, "hex"),
+          });
+        }
+      }
+    } catch {
+      // Ignore corrupt file; start with empty device set
+    }
+  }
+
+  private persistDevices(): void {
+    if (!this.devicesFilePath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.devicesFilePath), { recursive: true });
+      const serialized = Array.from(this.devices.values()).map((d) => ({
+        id: d.id,
+        label: d.label,
+        userAgent: d.userAgent,
+        pairedAt: d.pairedAt,
+        lastSeenAt: d.lastSeenAt,
+        tokenHashHex: d.tokenHash.toString("hex"),
+      }));
+      fs.writeFileSync(this.devicesFilePath, `${JSON.stringify(serialized, null, 2)}\n`, "utf8");
+    } catch {
+      // Non-fatal
+    }
   }
 
   getStatus(): LanWebUiStatus {
@@ -576,6 +633,7 @@ export class LanWebUiServer {
       }
     }
     if (existed) {
+      this.persistDevices();
       this.delegate.onAudit?.(
         "lan.revoke_device",
         `Revoked LAN paired device ${deviceId}`,
@@ -589,6 +647,7 @@ export class LanWebUiServer {
   revokeAll(): LanWebUiStatus {
     const count = this.devices.size;
     this.devices.clear();
+    this.persistDevices();
     for (const res of this.sseClients.keys()) {
       try {
         res.end();
@@ -684,6 +743,7 @@ export class LanWebUiServer {
           tokenHash: sha256Buf(token),
         };
         this.devices.set(device.id, device);
+        this.persistDevices();
         // Consume one-time code and rotate immediately
         this.generatePairingCode();
         this.delegate.onAudit?.(

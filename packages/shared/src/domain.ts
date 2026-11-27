@@ -381,11 +381,16 @@ export interface BackgroundTaskSummary {
   startedAt: number;
   endedAt: number | null;
   outputBytes: number;
-  truncated: boolean;
+  truncated?: boolean;
+  outputTruncated?: boolean;
 }
 
 export interface BackgroundTaskOutput {
-  summary: BackgroundTaskSummary;
+  id?: string;
+  status?: "running" | "completed" | "stopped" | "failed";
+  exitCode?: number | null;
+  elapsedMs?: number;
+  summary?: BackgroundTaskSummary;
   output: string;
   truncated: boolean;
 }

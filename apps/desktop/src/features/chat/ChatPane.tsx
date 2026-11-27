@@ -640,8 +640,10 @@ export function ChatPane() {
         </div>
       )}
 
-      {/* Structured ModeRun Status Bar (Goal / Custom Modes) */}
-      <ModeRunStatusBar sessionId={activeSession.id} />
+      {/* Structured ModeRun Status Bar (shown only while in Goal or a Custom Mode) */}
+      {(activeSession.mode === "goal" || Boolean(activeSession.customModeId)) && (
+        <ModeRunStatusBar sessionId={activeSession.id} />
+      )}
 
       {/* Main Transcript + Minimap */}
       <div className="relative flex min-h-0 flex-1">

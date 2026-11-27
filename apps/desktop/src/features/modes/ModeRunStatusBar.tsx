@@ -1,5 +1,5 @@
 import type { ModeRun } from "@agy-desktop/shared";
-import { CheckCircle2, Clock, Pause, Play, SlidersHorizontal, Square, Zap } from "lucide-react";
+import { CheckCircle2, Clock, Pause, Play, SlidersHorizontal, Square, X, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
@@ -30,6 +30,7 @@ export function computeDisplayModeRunElapsedMs(
 export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation();
   const modeRun = useAppStore((s) => s.modeRunBySession[sessionId] ?? null);
+  const isSessionRunning = useAppStore((s) => s.runningSessions[sessionId] === true);
   const refreshModeRun = useAppStore((s) => s.refreshModeRun);
   const showToast = useAppStore((s) => s.showToast);
 
@@ -39,6 +40,9 @@ export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
   const [maxTurnsDraft, setMaxTurnsDraft] = useState("12");
   const [maxTokensDraft, setMaxTokensDraft] = useState("250000");
   const [busy, setBusy] = useState(false);
+  const [dismissedRunId, setDismissedRunId] = useState<string | null>(null);
+
+  const isActivelyRunning = modeRun?.state === "running" && isSessionRunning;
 
   useEffect(() => {
     if (!modeRun) return;
@@ -50,10 +54,10 @@ export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
   }, [modeRun]);
 
   useEffect(() => {
-    if (modeRun?.state !== "running") return;
+    if (!isActivelyRunning) return;
     const id = window.setInterval(() => setTickNow(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [modeRun]);
+  }, [isActivelyRunning]);
 
   useEffect(() => {
     if (!budgetOpen) return;
@@ -77,7 +81,22 @@ export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
 
   if (!modeRun) return null;
 
-  const liveElapsed = computeDisplayModeRunElapsedMs(modeRun, syncedAt, tickNow);
+  const isTerminal =
+    modeRun.state === "completed" || modeRun.state === "stopped" || modeRun.state === "failed";
+  if (isTerminal && dismissedRunId === modeRun.id) return null;
+
+  const displayState: ModeRun["state"] =
+    modeRun.state === "running" && !isSessionRunning
+      ? "waiting_user"
+      : modeRun.state === "paused" && modeRun.waitReason === "waiting_user"
+        ? "waiting_user"
+        : modeRun.state;
+
+  const liveElapsed = computeDisplayModeRunElapsedMs(
+    { state: isActivelyRunning ? "running" : "paused", elapsedMs: modeRun.elapsedMs },
+    syncedAt,
+    tickNow,
+  );
 
   const stateLabelMap: Record<ModeRun["state"], string> = {
     running: t("modeRunActive"),
@@ -111,9 +130,6 @@ export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
     }
   };
 
-  const isTerminal =
-    modeRun.state === "completed" || modeRun.state === "stopped" || modeRun.state === "failed";
-
   return (
     <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/80 px-4 py-2 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -123,9 +139,9 @@ export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
             <span>{modeRun.modeId}</span>
           </span>
           <span
-            className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${stateColorMap[modeRun.state]}`}
+            className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${stateColorMap[displayState]}`}
           >
-            {stateLabelMap[modeRun.state]}
+            {stateLabelMap[displayState]}
           </span>
           <span className="text-[11px] text-[var(--text-muted)]">
             {t("modeRunStage")}:{" "}
@@ -162,7 +178,17 @@ export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
             <button
               type="button"
               disabled={busy}
-              onClick={() => void runAction(() => window.agyDesktop.modeRun.resume(modeRun.id))}
+              onClick={() =>
+                void runAction(async () => {
+                  await window.agyDesktop.modeRun.resume(modeRun.id);
+                  if (!isSessionRunning) {
+                    await window.agyDesktop.agent.sendPrompt({
+                      sessionId,
+                      text: "Continue executing the current goal from where we paused.",
+                    });
+                  }
+                })
+              }
               className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-neutral)] px-2 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
             >
               <Play className="h-3 w-3" />
@@ -207,6 +233,17 @@ export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
                 <span>{t("modeRunStop")}</span>
               </button>
             </>
+          )}
+          {isTerminal && (
+            <button
+              type="button"
+              title={t("close")}
+              aria-label={t("close")}
+              onClick={() => setDismissedRunId(modeRun.id)}
+              className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           )}
 
           {budgetOpen && (

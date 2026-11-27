@@ -193,6 +193,65 @@ export function evaluateModeRunGate(existingRun: ModeRun | null): ModeRunGateDec
   return { action: "start_new" };
 }
 
+const GOAL_COMPLETION_MARKER_RE = /<!--\s*(?:GOAL_COMPLETE|GOAL_DONE|TASK_COMPLETE)\b/i;
+
+/**
+ * Determines how a Goal / Custom Mode run should transition once an individual agent turn finishes.
+ * Prevents `mode_runs` from remaining stuck in `state = "running"` with a perpetually ticking clock
+ * after the turn is already idle or completed.
+ */
+export function resolvePostTurnModeRunAction(input: {
+  status: "completed" | "cancelled" | "error";
+  assistantText: string;
+  currentState?: string | null;
+}): "finish" | "stop" | "pause" | "none" {
+  if (
+    input.currentState === "budget_exhausted" ||
+    input.currentState === "completed" ||
+    input.currentState === "stopped" ||
+    input.currentState === "failed"
+  ) {
+    return "none";
+  }
+  if (input.status === "cancelled") {
+    return "stop";
+  }
+  if (input.status === "error") {
+    return "pause";
+  }
+  if (GOAL_COMPLETION_MARKER_RE.test(input.assistantText)) {
+    return "finish";
+  }
+  return "pause";
+}
+
+/**
+ * Infers a meaningful execution stage for Goal / Custom Mode runs from the tools executed in a turn.
+ */
+export function inferModeRunStage(input: {
+  toolTitles: string[];
+  toolKinds: string[];
+  status: "completed" | "cancelled" | "error";
+  assistantText: string;
+}): string {
+  if (input.status === "completed" && GOAL_COMPLETION_MARKER_RE.test(input.assistantText)) {
+    return "done";
+  }
+  const combined = `${input.toolTitles.join(" ")} ${input.toolKinds.join(" ")}`.toLowerCase();
+  if (/\b(test|vitest|pytest|cargo test|lint|typecheck|build|verify|check)\b/.test(combined)) {
+    return "verify";
+  }
+  if (
+    /\b(edit|write|patch|create|delete|exec|command|terminal|run_command|ssh_exec)\b/.test(combined)
+  ) {
+    return "execute";
+  }
+  if (input.toolTitles.length > 0) {
+    return "analyze";
+  }
+  return "execute";
+}
+
 export const DEFAULT_MAX_MEMORY_CHARS = 4000;
 const MAX_SKILL_CONTENT_CHARS = 6000;
 const MAX_REF_SNIPPET_CHARS = 8000;
@@ -441,7 +500,9 @@ export interface BuildEffectivePromptInput {
   activeCustomMode?: CustomMode | null;
   referencedSnippets?: string;
   fastMode?: boolean;
+  showFollowUpSuggestions?: boolean;
   compactionSummary?: string | null;
+  remoteWorkspace?: { hostId: string; remotePath: string; label?: string } | null;
 }
 
 export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
@@ -516,9 +577,21 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
     sections.push(`[REFERENCED WORKSPACE SNIPPETS]\n${snippets}`);
   }
 
+  if (input.remoteWorkspace) {
+    sections.push(
+      `[REMOTE SSH WORKSPACE]\nThis project is bound to a remote SSH server.\n- Remote Host ID: ${input.remoteWorkspace.hostId}${input.remoteWorkspace.label ? ` (${input.remoteWorkspace.label})` : ""}\n- Remote Directory: ${input.remoteWorkspace.remotePath}\nUse the built-in \`ssh_list_dir\`, \`ssh_read_file\`, and \`ssh_exec\` MCP tools with \`hostId="${input.remoteWorkspace.hostId}"\` and \`cwd="${input.remoteWorkspace.remotePath}"\` to inspect files and run commands on the remote machine instead of assuming local paths.`,
+    );
+  }
+
   if (input.fastMode) {
     sections.push(
       `[FAST MODE]\nBe concise, direct, and prioritize quick execution over lengthy deliberation.`,
+    );
+  }
+
+  if (input.showFollowUpSuggestions) {
+    sections.push(
+      `[FOLLOW-UP SUGGESTIONS]\nAt the very end of your final response, append a hidden HTML comment containing a valid JSON array of 2-3 concise, context-relevant next-step prompts the user may want to ask next (written in the same language as the user's message, each under 24 characters): <!-- FOLLOW_UPS: ["...", "...", "..."] -->`,
     );
   }
 

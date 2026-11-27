@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type {
   AppConfig,
   AttachmentInput,
@@ -50,6 +51,131 @@ import { importExternalSessionsToHost, scanLocalExternalSessions } from "./sessi
 import type { VaultSyncService } from "./vaultSyncService.ts";
 import type { VoiceService } from "./voiceService.ts";
 import { applyWindowTheme } from "./window.ts";
+
+const MAX_INLINE_IMAGE_BYTES = 15 * 1024 * 1024;
+const ALLOWED_IMAGE_MIMES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".svg": "image/svg+xml",
+};
+
+function isPathInsideAnyRoot(targetPath: string, roots: string[]): boolean {
+  let targetReal: string;
+  try {
+    targetReal = fs.realpathSync(path.resolve(targetPath));
+  } catch {
+    return false;
+  }
+  for (const root of roots) {
+    if (!root?.trim()) continue;
+    try {
+      const rootReal = fs.realpathSync(path.resolve(root));
+      const rel = path.relative(rootReal, targetReal);
+      if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+        return true;
+      }
+    } catch {
+      // root may not exist yet
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves a local Markdown image `src` (file:// URI, Windows/POSIX absolute path, or relative path)
+ * strictly within approved directories (workspace, app data dir, OS temp dir) and returns a data URL
+ * so the sandboxed Electron renderer can display local screenshots/plots safely.
+ */
+export function resolveLocalImageToDataUrl(
+  rawSrc: string,
+  options: { workspacePath?: string | null; allowedRoots: string[] },
+): { ok: boolean; dataUrl?: string; resolvedPath?: string; error?: string } {
+  const cleaned = rawSrc.trim().replace(/[?#].*$/, "");
+  if (!cleaned) return { ok: false, error: "Empty image path." };
+
+  let decoded = cleaned;
+  if (/^file:\/\//i.test(cleaned)) {
+    try {
+      decoded = fileURLToPath(cleaned);
+    } catch {
+      try {
+        decoded = decodeURIComponent(cleaned.replace(/^file:\/\/\/?/i, ""));
+      } catch {
+        return { ok: false, error: "Invalid file URI." };
+      }
+    }
+  } else {
+    try {
+      decoded = decodeURIComponent(cleaned);
+    } catch {
+      decoded = cleaned;
+    }
+  }
+
+  // Strip leading slash before Windows drive letter (e.g. "/C:/foo/bar.png")
+  if (/^\/[a-zA-Z]:[\\/]/.test(decoded)) {
+    decoded = decoded.slice(1);
+  }
+
+  const candidates: string[] = [];
+  if (path.isAbsolute(decoded) || /^[a-zA-Z]:[\\/]/.test(decoded)) {
+    candidates.push(path.resolve(decoded));
+  } else {
+    if (options.workspacePath?.trim()) {
+      candidates.push(path.resolve(options.workspacePath, decoded));
+    }
+    for (const root of options.allowedRoots) {
+      if (root?.trim()) {
+        candidates.push(path.resolve(root, decoded));
+      }
+    }
+  }
+
+  const allAllowedRoots = [
+    ...(options.workspacePath?.trim() ? [options.workspacePath.trim()] : []),
+    ...options.allowedRoots,
+  ];
+
+  for (const candidate of candidates) {
+    if (!fs.existsSync(candidate)) continue;
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(candidate);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile()) continue;
+
+    const ext = path.extname(candidate).toLowerCase();
+    const mime = ALLOWED_IMAGE_MIMES[ext];
+    if (!mime) {
+      return { ok: false, error: `Unsupported image extension: ${ext || "(none)"}` };
+    }
+    if (!isPathInsideAnyRoot(candidate, allAllowedRoots)) {
+      return { ok: false, error: "Image path is outside allowed workspace/data directories." };
+    }
+    if (stat.size > MAX_INLINE_IMAGE_BYTES) {
+      return { ok: false, error: "Image exceeds 15 MB inline display limit." };
+    }
+    try {
+      const buf = fs.readFileSync(candidate);
+      return {
+        ok: true,
+        dataUrl: `data:${mime};base64,${buf.toString("base64")}`,
+        resolvedPath: candidate,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  return { ok: false, error: `Image file not found: ${decoded}` };
+}
 
 function mimeFromExt(filePath: string): { mimeType: string; type: "image" | "file" } {
   const ext = path.extname(filePath).toLowerCase();
@@ -1057,6 +1183,22 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("files:readText", (_ev, projectPath: string, relPath: string) =>
     host.call("files.readText", { projectPath, relPath }),
   );
+  ipcMain.handle(
+    "files:readImageDataUrl",
+    async (_ev, src: string, workspacePath?: string | null) => {
+      const projects = await host.call("project.list", { includeArchived: true }).catch(() => []);
+      const projectRoots = projects.flatMap((p) => [p.rootPath, ...p.roots.map((r) => r.path)]);
+      return resolveLocalImageToDataUrl(src, {
+        workspacePath: workspacePath ?? null,
+        allowedRoots: [
+          path.join(activeDataDir, "browser-screenshots"),
+          activeDataDir,
+          os.tmpdir(),
+          ...projectRoots,
+        ],
+      });
+    },
+  );
   ipcMain.handle("files:searchNames", (_ev, projectPath: string, query: string, limit?: number) =>
     host.call("files.searchNames", { projectPath, query, limit }),
   );
@@ -1117,11 +1259,21 @@ export function registerIpcHandlers(deps: {
       },
     ) => host.call("modeRun.start", input),
   );
-  ipcMain.handle("modeRun:pause", (_ev, id: string, waitReason?: string | null) =>
-    host.call("modeRun.pause", { id, waitReason: waitReason ?? null }),
-  );
+  ipcMain.handle("modeRun:pause", async (_ev, id: string, waitReason?: string | null) => {
+    const updated = await host.call("modeRun.pause", { id, waitReason: waitReason ?? null });
+    if (agent.isSessionRunning(updated.sessionId)) {
+      await agent.cancelTurn(updated.sessionId).catch(() => {});
+    }
+    return updated;
+  });
   ipcMain.handle("modeRun:resume", (_ev, id: string) => host.call("modeRun.resume", { id }));
-  ipcMain.handle("modeRun:stop", (_ev, id: string) => host.call("modeRun.stop", { id }));
+  ipcMain.handle("modeRun:stop", async (_ev, id: string) => {
+    const updated = await host.call("modeRun.stop", { id });
+    if (agent.isSessionRunning(updated.sessionId)) {
+      await agent.cancelTurn(updated.sessionId).catch(() => {});
+    }
+    return updated;
+  });
   ipcMain.handle(
     "modeRun:updateBudget",
     (_ev, input: { id: string; maxTurns?: number | null; maxTokens?: number | null }) =>
@@ -1249,7 +1401,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("preview:goForward", (_ev, tabId?: string) => preview.goForward(tabId));
   ipcMain.handle("preview:reload", (_ev, tabId?: string) => preview.reload(tabId));
   ipcMain.handle("preview:openExternal", (_ev, url: string) => {
-    if (/^https?:\/\//i.test(url)) {
+    if (/^(https?:\/\/|mailto:)/i.test(url)) {
       return shell.openExternal(url);
     }
     return undefined;

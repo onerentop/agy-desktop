@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   type AcpAccountTier,
+  type AcpMcpServerInput,
   AcpSessionPool,
   type AgyProfile,
   AntigravityAuthManager,
@@ -54,10 +55,12 @@ import {
   buildEffectivePrompt,
   deriveCleanAutoTitle,
   evaluateModeRunGate,
+  inferModeRunStage,
   parseInvokedSkill,
   parseInvokedSubagent,
   resolveEffectiveSystemPrompt,
   resolveFileLineReferences,
+  resolvePostTurnModeRunAction,
 } from "./promptContext.ts";
 import type { SecretStore } from "./secrets.ts";
 
@@ -98,6 +101,7 @@ interface TurnAccumulator {
   isPlanTurn: boolean;
   planApprovalId: string | null;
   modeRunId: string | null;
+  overridePermissionMode: PermissionMode | null;
   textBlockId: string | null;
   textContent: string;
   thinkingBlockId: string | null;
@@ -125,6 +129,8 @@ export class AgentBridge {
     alwaysRecord?: boolean;
   }) => void;
   private readonly onRunningChanged?: () => void;
+  private readonly getBuiltInMcpServers?: (sessionId: string) => AcpMcpServerInput[];
+  private readonly onSessionClosed?: (sessionId: string) => void;
   private readonly logger?: DiagnosticsLogger;
 
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
@@ -165,6 +171,8 @@ export class AgentBridge {
       alwaysRecord?: boolean;
     }) => void;
     onRunningChanged?: () => void;
+    getBuiltInMcpServers?: (sessionId: string) => AcpMcpServerInput[];
+    onSessionClosed?: (sessionId: string) => void;
     logger?: DiagnosticsLogger;
   }) {
     this.userDataDir = options.userDataDir;
@@ -174,6 +182,8 @@ export class AgentBridge {
     this.emitEvent = options.emitEvent;
     this.onNotify = options.onNotify;
     this.onRunningChanged = options.onRunningChanged;
+    this.getBuiltInMcpServers = options.getBuiltInMcpServers;
+    this.onSessionClosed = options.onSessionClosed;
     this.logger = options.logger;
     prepareProfile(options.userDataDir, "default");
     sweepStaleTempDirs();
@@ -181,6 +191,44 @@ export class AgentBridge {
 
   listActiveSessionIds(): string[] {
     return [...this.activeTurns.keys()];
+  }
+
+  isSessionRunning(sessionId: string): boolean {
+    return this.activeTurns.has(sessionId);
+  }
+
+  async waitForSessionIdle(
+    sessionId: string,
+    timeoutMs = 30_000,
+  ): Promise<{ settled: boolean; status?: string; error?: string }> {
+    const active = this.activeTurns.get(sessionId);
+    if (!active) {
+      return { settled: true, status: "idle" };
+    }
+    const clamped = Math.max(200, Math.min(45_000, Math.round(timeoutMs)));
+    return await new Promise<{ settled: boolean; status?: string; error?: string }>((resolve) => {
+      let done = false;
+      const waiter = (res: { status: "completed" | "cancelled" | "error"; error?: string }) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve({ settled: true, status: res.status, error: res.error });
+      };
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        const list = this.turnCompletionWaiters.get(active.turnId);
+        if (list) {
+          const idx = list.indexOf(waiter);
+          if (idx >= 0) list.splice(idx, 1);
+          if (list.length === 0) this.turnCompletionWaiters.delete(active.turnId);
+        }
+        resolve({ settled: false, status: "running" });
+      }, clamped);
+      const list = this.turnCompletionWaiters.get(active.turnId) ?? [];
+      list.push(waiter);
+      this.turnCompletionWaiters.set(active.turnId, list);
+    });
   }
 
   async branchAndTruncate(input: {
@@ -431,10 +479,11 @@ export class AgentBridge {
             {
               cwd: os.tmpdir(),
               env,
-              stdio: ["ignore", "pipe", "pipe"],
+              stdio: ["pipe", "pipe", "pipe"],
               windowsHide: true,
             },
           );
+          child.stdin?.end();
           let out = "";
           let errText = "";
           let settled = false;
@@ -1162,17 +1211,29 @@ export class AgentBridge {
     let projectPath: string | null = null;
     let additionalDirs: string[] = [];
     let projectInstructionsEnabled = true;
+    let remoteWorkspace: { hostId: string; remotePath: string; label?: string } | null = null;
     if (session.projectId) {
       const projects = await this.host.call("project.list", { includeArchived: true });
       const proj = projects.find((p) => p.id === session.projectId);
       if (proj) {
-        projectPath = proj.rootPath;
         projectInstructionsEnabled = proj.instructionsEnabled;
-        additionalDirs = proj.roots.filter((r) => !r.isPrimary).map((r) => r.path);
+        if (proj.remoteHostId && proj.remotePath) {
+          remoteWorkspace = {
+            hostId: proj.remoteHostId,
+            remotePath: proj.remotePath,
+            label: proj.name,
+          };
+          // Do not pass synthetic "ssh://..." URI as a local filesystem cwd to child processes.
+          projectPath = null;
+          additionalDirs = [];
+        } else {
+          projectPath = proj.rootPath;
+          additionalDirs = proj.roots.filter((r) => !r.isPrimary).map((r) => r.path);
+        }
       }
     }
     // Isolated worktree sessions strictly operate inside session.worktreePath, never touching main rootPath.
-    const effectiveWorkspacePath = session.worktreePath ?? projectPath;
+    const effectiveWorkspacePath = remoteWorkspace ? null : (session.worktreePath ?? projectPath);
     const cwd = effectiveWorkspacePath ?? os.tmpdir();
     const effectiveAdditionalDirs = additionalDirs;
 
@@ -1262,6 +1323,7 @@ export class AgentBridge {
       isPlanTurn: session.mode === "plan",
       planApprovalId,
       modeRunId,
+      overridePermissionMode: opts?.overrideSubagent?.permissionMode ?? null,
       textBlockId: null,
       textContent: "",
       thinkingBlockId: null,
@@ -1327,10 +1389,16 @@ export class AgentBridge {
           ? this.host.call("subagent.list", {}).catch(() => [])
           : Promise.resolve([]);
 
-        const [mcpServers, activeProfile] = await Promise.all([
+        const [userMcpServers, activeProfile] = await Promise.all([
           this.extensions.getEffectiveMcpServers(session.projectId).catch(() => []),
           this.getActiveProfileRecord(),
         ]);
+        const builtInMcpServers = this.getBuiltInMcpServers?.(input.sessionId) ?? [];
+        const existingMcpNames = new Set(userMcpServers.map((s) => s.name.trim().toLowerCase()));
+        const mcpServers: AcpMcpServerInput[] = [
+          ...userMcpServers,
+          ...builtInMcpServers.filter((s) => !existingMcpNames.has(s.name.trim().toLowerCase())),
+        ];
         const profileDir = this.resolveProfileDir(activeProfile.slug);
 
         const sysPromptSpec = resolveEffectiveSystemPrompt(
@@ -1398,28 +1466,6 @@ export class AgentBridge {
           }
         }
 
-        // Apply model / thought level ONLY when different from the runtime's active selection
-        const desiredModel = session.modelId ?? cfg.defaultModelId;
-        if (desiredModel && desiredModel !== runtime.currentModel) {
-          await runtime.setModel(desiredModel).catch(() => {});
-        }
-        acc.modelId = runtime.currentModel ?? desiredModel ?? acc.modelId;
-        const modelCatalog = started?.models.length ? started.models : cfg.cachedModels;
-        const activeModelObj = modelCatalog.find(
-          (m) => m.id === (desiredModel ?? runtime.currentModel),
-        );
-        const fastThought =
-          activeModelObj?.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
-            ?.value ??
-          activeModelObj?.thoughtLevels[0]?.value ??
-          "low";
-        const desiredThought = session.fastMode
-          ? fastThought
-          : (session.thoughtLevel ?? cfg.defaultThoughtLevel);
-        if (desiredThought && desiredThought !== runtime.currentThought) {
-          await runtime.setThoughtLevel(desiredThought).catch(() => {});
-        }
-
         let workingText = input.text;
         let activeSkill = null;
         if (skillMatch) {
@@ -1439,6 +1485,32 @@ export class AgentBridge {
           if (activeSubagent && subMatch.cleanedText) {
             workingText = subMatch.cleanedText;
           }
+        }
+        if (activeSubagent?.permissionMode) {
+          acc.overridePermissionMode = activeSubagent.permissionMode;
+        }
+
+        // Apply model / thought level ONLY when different from the runtime's active selection
+        // Honors inline `@agent:<slug>` subagent model override when specified.
+        const desiredModel = activeSubagent?.model ?? session.modelId ?? cfg.defaultModelId;
+        if (desiredModel && desiredModel !== runtime.currentModel) {
+          await runtime.setModel(desiredModel).catch(() => {});
+        }
+        acc.modelId = runtime.currentModel ?? desiredModel ?? acc.modelId;
+        const modelCatalog = started?.models.length ? started.models : cfg.cachedModels;
+        const activeModelObj = modelCatalog.find(
+          (m) => m.id === (desiredModel ?? runtime.currentModel),
+        );
+        const fastThought =
+          activeModelObj?.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
+            ?.value ??
+          activeModelObj?.thoughtLevels[0]?.value ??
+          "low";
+        const desiredThought = session.fastMode
+          ? fastThought
+          : (session.thoughtLevel ?? cfg.defaultThoughtLevel);
+        if (desiredThought && desiredThought !== runtime.currentThought) {
+          await runtime.setThoughtLevel(desiredThought).catch(() => {});
         }
 
         const referencedSnippets = resolveFileLineReferences(workingText, effectiveWorkspacePath);
@@ -1476,7 +1548,9 @@ export class AgentBridge {
           activeCustomMode,
           referencedSnippets,
           fastMode: session.fastMode,
+          showFollowUpSuggestions: Boolean(cfg.showFollowUpSuggestions),
           compactionSummary: !session.acpSessionId ? (checkpoints[0]?.summary ?? null) : null,
+          remoteWorkspace,
         });
 
         this.emitEvent({
@@ -1645,12 +1719,46 @@ export class AgentBridge {
       this.emitEvent({ type: "plan_updated", sessionId: acc.sessionId });
     }
 
-    // Record structured ModeRun round & budget accounting
+    // Record structured ModeRun round & budget accounting, then transition out of "running"
+    // so finished or idle turns never leave the Goal status bar stuck ticking as "执行中".
     if (acc.modeRunId) {
-      const deltaTokens = acc.inputTokens + acc.outputTokens + acc.thinkingTokens;
-      await this.host
-        .call("modeRun.recordRound", { id: acc.modeRunId, deltaTokens })
-        .catch(() => {});
+      const deltaTokens = acc.inputTokens + finalOutputTokens + finalThinkingTokens;
+      const toolEntries = [...acc.toolStates.values()];
+      const nextStageId = inferModeRunStage({
+        toolTitles: toolEntries.map((t) => t.payload.title),
+        toolKinds: toolEntries.map((t) => t.payload.kind),
+        status,
+        assistantText: acc.textContent,
+      });
+      const recorded = await this.host
+        .call("modeRun.recordRound", { id: acc.modeRunId, deltaTokens, stageId: nextStageId })
+        .catch(() => null);
+      const nextAction = resolvePostTurnModeRunAction({
+        status,
+        assistantText: acc.textContent,
+        currentState: recorded?.state,
+      });
+      if (nextAction === "finish") {
+        await this.host
+          .call("modeRun.finish", {
+            id: acc.modeRunId,
+            completionReport: {
+              summary: `Completed after ${recorded?.roundsCompleted ?? 1} round(s), ${(recorded?.tokensUsed ?? deltaTokens).toLocaleString()} tokens.`,
+              roundsCompleted: recorded?.roundsCompleted ?? 1,
+              tokensUsed: recorded?.tokensUsed ?? deltaTokens,
+            },
+          })
+          .catch(() => {});
+      } else if (nextAction === "stop") {
+        await this.host.call("modeRun.stop", { id: acc.modeRunId }).catch(() => {});
+      } else if (nextAction === "pause") {
+        await this.host
+          .call("modeRun.pause", {
+            id: acc.modeRunId,
+            waitReason: status === "error" ? "turn_error" : "waiting_user",
+          })
+          .catch(() => {});
+      }
       this.emitEvent({ type: "mode_run_updated", sessionId: acc.sessionId });
     }
 
@@ -1752,6 +1860,7 @@ export class AgentBridge {
   async closeSession(sessionId: string): Promise<void> {
     this.staleRuntimeSessions.delete(sessionId);
     this.appliedSystemPromptBySession.delete(sessionId);
+    this.onSessionClosed?.(sessionId);
     await this.cancelTurn(sessionId);
     await this.pool.closeSession(sessionId);
   }
@@ -1796,7 +1905,23 @@ export class AgentBridge {
         toolTitle: string;
         rawInput?: Record<string, unknown>;
       }) => {
-        return await this.host.call("permission.evaluate", input);
+        const res = await this.host.call("permission.evaluate", input);
+        const turnOverride = this.activeTurns.get(input.sessionId)?.overridePermissionMode;
+        if (turnOverride === "ask" && res.decision === "allow") {
+          return {
+            ...res,
+            decision: "ask" as const,
+            reason: "Inline subagent requires ask permission",
+          };
+        }
+        if (turnOverride === "full-access" && res.decision === "ask") {
+          return {
+            ...res,
+            decision: "allow" as const,
+            reason: "Inline subagent full-access policy",
+          };
+        }
+        return res;
       },
       awaitUserPermission: async (request: PendingPermissionRequest) => {
         this.onNotify?.({

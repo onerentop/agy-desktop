@@ -39,6 +39,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore, type WorkPanelTab } from "../../stores/appStore.ts";
 import { ShikiCodeView } from "../chat/MarkdownRenderer.tsx";
+import { SandboxedPluginFrame } from "../extensions/SandboxedPluginFrame.tsx";
 import { WorkersTab } from "./WorkersTab.tsx";
 
 function countDiffStats(diffText: string): { add: number; del: number } {
@@ -1415,8 +1416,9 @@ export function WorkPanel() {
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-2">
         <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
           {(["review", "files", "preview", "workers"] as const).map((tab) => {
-            const workerCount = activeSessionId
-              ? (workersByParent[activeSessionId]?.length ?? 0)
+            const effectiveWorkerParentId = activeSession?.parentSessionId ?? activeSessionId;
+            const workerCount = effectiveWorkerParentId
+              ? (workersByParent[effectiveWorkerParentId]?.length ?? 0)
               : 0;
             return (
               <button
@@ -1509,14 +1511,17 @@ export function WorkPanel() {
         )}
         {workPanelTab === "preview" && <PreviewTab suspended={anyModalOverlayOpen} />}
         {workPanelTab === "workers" && (
-          <WorkersTab key={`workers-${refreshNonce}`} parentSessionId={activeSessionId} />
+          <WorkersTab
+            key={`workers-${refreshNonce}`}
+            parentSessionId={activeSession?.parentSessionId ?? activeSessionId}
+          />
         )}
         {activePluginView && (
-          <iframe
+          <SandboxedPluginFrame
             key={`${activePluginView.tabId}-${refreshNonce}`}
+            pluginKey={activePluginView.tabId.replace(/^plugin:/, "")}
             title={activePluginView.title}
-            sandbox="allow-scripts"
-            srcDoc={activePluginView.html}
+            html={activePluginView.html}
             className="h-full w-full border-0 bg-[var(--bg-sidebar)]"
           />
         )}

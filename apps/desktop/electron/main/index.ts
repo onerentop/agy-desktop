@@ -2,6 +2,7 @@ import path from "node:path";
 import type { AcpNormalizedEvent, CloseBehavior, LauncherAction } from "@agy-desktop/shared";
 import { app, type BrowserWindow, crashReporter } from "electron";
 import { AgentBridge } from "./agentBridge.ts";
+import { BuiltInBrowserMcpServer } from "./builtInBrowserMcp.ts";
 import { ComputerUseService } from "./computerUseService.ts";
 import { readEffectiveDataDir } from "./dataRelocation.ts";
 import { DiagnosticsLogger } from "./diagnosticsLogger.ts";
@@ -19,6 +20,7 @@ import { PreviewViewManager } from "./previewView.ts";
 import { RemoteSshService } from "./remoteSshService.ts";
 import { SchedulerService } from "./schedulerService.ts";
 import { SecretStore } from "./secrets.ts";
+import { SessionOrchestrationMcpService } from "./sessionOrchestrationMcp.ts";
 import { applyTaskbarUnreadBadge } from "./taskbarBadge.ts";
 import { TrayService } from "./trayService.ts";
 import { VaultSyncService } from "./vaultSyncService.ts";
@@ -40,6 +42,7 @@ let hostClient: RustHostClient | null = null;
 let agentBridge: AgentBridge | null = null;
 let schedulerService: SchedulerService | null = null;
 let previewManager: PreviewViewManager | null = null;
+let builtInBrowserMcp: BuiltInBrowserMcpServer | null = null;
 let trayService: TrayService | null = null;
 let launcherService: LauncherService | null = null;
 let powerService: PowerService | null = null;
@@ -137,6 +140,31 @@ app.whenReady().then(async () => {
     }
   };
 
+  previewManager = new PreviewViewManager(
+    () => mainWindow,
+    (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("preview:state", state);
+      }
+    },
+  );
+
+  builtInBrowserMcp = new BuiltInBrowserMcpServer({
+    browser: previewManager,
+    screenshotsDir: path.join(userDataDir, "browser-screenshots"),
+    onRevealPreview: () => {
+      emitEvent({ type: "open_work_panel", tab: "preview" });
+    },
+    logger: diagnosticsLogger,
+  });
+  await builtInBrowserMcp.start().catch((err) => {
+    diagnosticsLogger.log(
+      "main",
+      "warn",
+      `Failed to start Built-in Browser MCP server: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  });
+
   agentBridge = new AgentBridge({
     userDataDir,
     host: hostClient,
@@ -149,8 +177,39 @@ app.whenReady().then(async () => {
     onRunningChanged: () => {
       void refreshTray();
     },
+    getBuiltInMcpServers: (sessionId) => {
+      const server = builtInBrowserMcp?.getAcpMcpServerInput(sessionId);
+      return server ? [server] : [];
+    },
+    onSessionClosed: (sessionId) => {
+      builtInBrowserMcp?.revokeSessionToken(sessionId);
+    },
     logger: diagnosticsLogger,
   });
+
+  const activeHostRef = hostClient;
+  const activeAgentRef = agentBridge;
+  const sessionOrchestrationMcp = new SessionOrchestrationMcpService({
+    getConfig: () => activeAgentRef.getConfig(),
+    getSession: (id) => activeHostRef.call("session.get", { id }),
+    listSessions: (input) => activeHostRef.call("session.list", input),
+    createSession: (input) => activeHostRef.call("session.create", input),
+    spawnWorkerSession: (input) => activeHostRef.call("orchestrator.spawnWorker", input),
+    updateWorkerStatus: (input) => activeHostRef.call("orchestrator.updateWorkerStatus", input),
+    updateSessionTitle: (id, title) =>
+      activeHostRef.call("session.update", { id, title, titleSource: "user" }),
+    listProjects: () => activeHostRef.call("project.list", { includeArchived: true }),
+    createWorktreeSession: (input) => activeHostRef.call("worktree.create", input),
+    listTranscript: (sessionId) => activeHostRef.call("transcript.list", { sessionId }),
+    sendPrompt: (input) => activeAgentRef.sendPrompt(input),
+    runTurnAndWait: (input) => activeAgentRef.runTurnAndWait(input),
+    cancelTurn: (sessionId) => activeAgentRef.cancelTurn(sessionId),
+    isSessionRunning: (sessionId) => activeAgentRef.isSessionRunning(sessionId),
+    waitForSessionIdle: (sessionId, timeoutMs) =>
+      activeAgentRef.waitForSessionIdle(sessionId, timeoutMs),
+    emitEvent,
+  });
+  builtInBrowserMcp.setSessionOrchestration(sessionOrchestrationMcp);
 
   schedulerService = new SchedulerService({
     host: hostClient,
@@ -171,15 +230,6 @@ app.whenReady().then(async () => {
     agent: agentBridge,
     emitEvent,
   });
-
-  previewManager = new PreviewViewManager(
-    () => mainWindow,
-    (state) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("preview:state", state);
-      }
-    },
-  );
 
   powerService = new PowerService();
 
@@ -215,8 +265,13 @@ app.whenReady().then(async () => {
   });
   const computerUse = new ComputerUseService({
     host: activeHost,
+    settingsFilePath: path.join(userDataDir, "data", "computer-use-settings.json"),
   });
+  await computerUse.hydratePersistedSettings().catch(() => {});
+  builtInBrowserMcp.setComputerUse(computerUse);
+  builtInBrowserMcp.setRemoteSsh(remoteSsh);
   lanWebUiServer = new LanWebUiServer({
+    devicesFilePath: path.join(userDataDir, "data", "lan-paired-devices.json"),
     listSessions: () => activeHost.call("session.list", { includeArchived: false }),
     getSessionTranscript: async (sessionId) => {
       const [session, blocks] = await Promise.all([
@@ -381,6 +436,7 @@ app.on("before-quit", (event) => {
   void (async () => {
     try {
       schedulerService?.stop();
+      await builtInBrowserMcp?.stop();
       await lanWebUiServer?.stop();
       previewManager?.destroy();
       launcherService?.destroy();

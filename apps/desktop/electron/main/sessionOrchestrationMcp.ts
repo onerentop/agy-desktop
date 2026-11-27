@@ -1,0 +1,1218 @@
+import crypto from "node:crypto";
+import type {
+  AcpNormalizedEvent,
+  AppConfig,
+  PermissionMode,
+  Project,
+  Session,
+  SessionMode,
+  TranscriptBlock,
+} from "@agy-desktop/shared";
+import { checkConcurrencyBudget } from "./orchestratorService.ts";
+
+const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
+const MAX_WAIT_TIMEOUT_MS = 45_000;
+const DEFAULT_READ_LIMIT = 12;
+const MAX_READ_LIMIT = 50;
+const DEFAULT_MAX_CHARS_PER_MSG = 2_000;
+const MAX_READ_TOTAL_BYTES = 24_000;
+const MAX_DELEGATION_DEPTH = 2;
+
+export const PERMISSION_MODE_RANK: Record<PermissionMode, number> = {
+  ask: 0,
+  "accept-edits": 1,
+  auto: 2,
+  "full-access": 3,
+};
+
+export const SESSION_MODE_WRITE_RANK: Record<SessionMode, number> = {
+  plan: 0,
+  agent: 1,
+  goal: 1,
+};
+
+export const RUNNING_DELEGATED_TASK_NEXT =
+  "Completion will automatically wake this session once delegated tasks settle. Do not sleep or poll; continue other work or end your turn.";
+
+/**
+ * Enforces T3 Code's permission-ceiling rule: a caller session cannot command, steer,
+ * or delegate to a target session running with broader permission or write modes than itself.
+ */
+export function assertTargetWithinCallerLimits(
+  caller: Pick<Session, "id" | "permissionMode" | "mode">,
+  target: Pick<Session, "id" | "permissionMode" | "mode">,
+): void {
+  if (PERMISSION_MODE_RANK[target.permissionMode] > PERMISSION_MODE_RANK[caller.permissionMode]) {
+    throw new Error(
+      `Permission ceiling exceeded: target session "${target.id}" runs in "${target.permissionMode}", above caller's "${caller.permissionMode}" limit.`,
+    );
+  }
+  if (SESSION_MODE_WRITE_RANK[target.mode] > SESSION_MODE_WRITE_RANK[caller.mode]) {
+    throw new Error(
+      `Mode ceiling exceeded: target session "${target.id}" runs in "${target.mode}", above caller's read-only "${caller.mode}" mode.`,
+    );
+  }
+}
+
+export function resolveDelegatedModes(
+  caller: Pick<Session, "id" | "permissionMode" | "mode">,
+  requested?: { permissionMode?: PermissionMode; mode?: SessionMode },
+): { permissionMode: PermissionMode; mode: SessionMode } {
+  const permissionMode = requested?.permissionMode ?? caller.permissionMode;
+  const mode: SessionMode = requested?.mode ?? (caller.mode === "plan" ? "plan" : "agent");
+  assertTargetWithinCallerLimits(caller, { id: "new-child", permissionMode, mode });
+  return { permissionMode, mode };
+}
+
+/**
+ * Per-session Bearer token registry modeled after T3 Code's McpSessionRegistry.
+ * Maps a hashed random Bearer token back to the owning desktop `sessionId` so the
+ * MCP server knows the caller's exact identity without trusting model-supplied IDs.
+ */
+export class McpSessionTokenRegistry {
+  private readonly tokenHashToSession = new Map<string, string>();
+  private readonly sessionToRawToken = new Map<string, string>();
+
+  private hash(rawToken: string): string {
+    return crypto.createHash("sha256").update(rawToken, "utf8").digest("hex");
+  }
+
+  issueForSession(sessionId: string): string {
+    const existing = this.sessionToRawToken.get(sessionId);
+    if (existing) return existing;
+    const rawToken = crypto.randomBytes(32).toString("base64url");
+    const tokenHash = this.hash(rawToken);
+    this.tokenHashToSession.set(tokenHash, sessionId);
+    this.sessionToRawToken.set(sessionId, rawToken);
+    return rawToken;
+  }
+
+  resolveSessionId(rawToken: string): string | null {
+    if (!rawToken) return null;
+    const tokenHash = this.hash(rawToken);
+    return this.tokenHashToSession.get(tokenHash) ?? null;
+  }
+
+  revokeSession(sessionId: string): void {
+    const raw = this.sessionToRawToken.get(sessionId);
+    if (!raw) return;
+    this.sessionToRawToken.delete(sessionId);
+    this.tokenHashToSession.delete(this.hash(raw));
+  }
+
+  clear(): void {
+    this.tokenHashToSession.clear();
+    this.sessionToRawToken.clear();
+  }
+}
+
+export interface SessionOrchestrationDeps {
+  getConfig: () => Promise<AppConfig>;
+  getSession: (id: string) => Promise<Session | null>;
+  listSessions: (input: {
+    projectId?: string | null;
+    includeArchived?: boolean;
+  }) => Promise<Session[]>;
+  createSession: (input: {
+    projectId: string | null;
+    title?: string;
+    mode?: SessionMode;
+    permissionMode?: PermissionMode;
+    modelId?: string | null;
+    thoughtLevel?: string | null;
+  }) => Promise<Session>;
+  spawnWorkerSession: (input: {
+    parentSessionId: string;
+    role: string;
+    task: string;
+    mode?: SessionMode;
+    permissionMode?: PermissionMode;
+    modelId?: string | null;
+  }) => Promise<Session>;
+  updateWorkerStatus: (input: {
+    sessionId: string;
+    status: "idle" | "running" | "completed" | "failed" | "cancelled";
+    summary?: string | null;
+  }) => Promise<unknown>;
+  updateSessionTitle?: (sessionId: string, title: string) => Promise<unknown>;
+  listProjects: () => Promise<Project[]>;
+  createWorktreeSession?: (input: {
+    projectId: string;
+    projectPath: string;
+    sessionTitle?: string;
+    baseBranch?: string | null;
+    mode?: SessionMode;
+    permissionMode?: PermissionMode;
+    modelId?: string | null;
+  }) => Promise<{ session: Session; isDirty?: boolean }>;
+  listTranscript: (sessionId: string) => Promise<TranscriptBlock[]>;
+  sendPrompt: (input: {
+    sessionId: string;
+    text: string;
+    steer?: boolean;
+  }) => Promise<{ turnId: string; queued?: boolean }>;
+  runTurnAndWait: (input: {
+    sessionId: string;
+    text: string;
+  }) => Promise<{ turnId: string; status: "completed" | "cancelled" | "error"; error?: string }>;
+  cancelTurn: (sessionId: string) => Promise<void>;
+  isSessionRunning: (sessionId: string) => boolean;
+  waitForSessionIdle: (
+    sessionId: string,
+    timeoutMs: number,
+  ) => Promise<{ settled: boolean; status?: string; error?: string }>;
+  emitEvent: (event: AcpNormalizedEvent) => void;
+}
+
+interface DelegatedTaskRecord {
+  taskId: string;
+  parentSessionId: string;
+  childSessionId: string;
+  role: string;
+  title: string;
+  task: string;
+  isolation: "shared" | "worktree";
+  worktreePath: string | null;
+  status: "running" | "completed" | "failed" | "cancelled";
+  summary: string | null;
+  error: string | null;
+  deliveredToParent: boolean;
+  startedAt: number;
+  finishedAt: number | null;
+  completionPromise: Promise<void>;
+}
+
+function stripInternalHtmlComments(text: string): string {
+  return text
+    .replace(
+      /[ \t]*<!--\s*(?:FOLLOW_UPS|GOAL_COMPLETE|GOAL_DONE|GOAL_BLOCKED|GOAL_FAILED|STEP_COMPLETE|TASK_COMPLETE)(?:\s*:[\s\S]*?)?\s*-->[ \t]*/gi,
+      "",
+    )
+    .trim();
+}
+
+function extractLatestAssistantReply(blocks: TranscriptBlock[]): string | null {
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const b = blocks[i];
+    if (b && b.role === "assistant" && b.kind === "text" && typeof b.payload.text === "string") {
+      const cleaned = stripInternalHtmlComments(b.payload.text);
+      if (cleaned) return cleaned;
+    }
+  }
+  return null;
+}
+
+function clampTimeout(raw?: number): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_WAIT_TIMEOUT_MS;
+  return Math.max(500, Math.min(MAX_WAIT_TIMEOUT_MS, Math.round(raw)));
+}
+
+export interface McpToolSpec {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
+  {
+    name: "delegate_task",
+    description:
+      "Delegate a focused subtask to a new child worker session (visible in the right-side Workers panel). No parent history is copied; pass a self-contained task brief. Defaults to mode='async': returns immediately and automatically wakes this session when delegated tasks settle. Use mode='wait' (<=45s) only when this turn needs the result synchronously. Set isolation='worktree' for an isolated Git branch/checkout.",
+    inputSchema: {
+      type: "object",
+      required: ["task"],
+      properties: {
+        task: { type: "string", description: "Self-contained instructions for the child session." },
+        title: {
+          type: "string",
+          description:
+            "Short, descriptive display name for this child session (shown in the Workers panel), e.g. '前端目录结构分析' or 'Rust 后端模块梳理'. Always provide a distinct, meaningful title.",
+        },
+        role: {
+          type: "string",
+          description:
+            "Short role tag matching the specific focus, e.g. '前端分析', '后端审计', '测试验证', 'frontend', 'backend'. Avoid repeating a generic role like 'research' for different workers.",
+        },
+        modelId: {
+          type: "string",
+          description: "Optional model ID override for the child session.",
+        },
+        permissionMode: {
+          type: "string",
+          enum: ["ask", "accept-edits", "auto", "full-access"],
+          description:
+            "Optional permission mode (cannot exceed the caller session's permission mode).",
+        },
+        isolation: {
+          type: "string",
+          enum: ["shared", "worktree"],
+          description:
+            "'shared' (default) uses parent workspace; 'worktree' creates an isolated Git worktree.",
+        },
+        mode: {
+          type: "string",
+          enum: ["async", "wait"],
+          description:
+            "Default 'async' (auto-wakes parent on completion). 'wait' blocks up to timeoutMs (<=45s).",
+        },
+        timeoutMs: {
+          type: "number",
+          description:
+            "For mode='wait' only (500..45000 ms, default 30000). Timeout does not cancel the child.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "task_status",
+    description:
+      "Inspect a delegated task by taskId (or childSessionId). Avoid polling running async tasks — completion automatically wakes the parent session. Reading a finished task marks its result delivered.",
+    inputSchema: {
+      type: "object",
+      required: ["taskId"],
+      properties: {
+        taskId: { type: "string", description: "taskId returned by delegate_task." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "task_cancel",
+    description: "Stop a running delegated child task by taskId.",
+    inputSchema: {
+      type: "object",
+      required: ["taskId"],
+      properties: {
+        taskId: { type: "string", description: "taskId returned by delegate_task." },
+        reason: { type: "string", description: "Optional cancellation reason." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "session_list",
+    description:
+      "List desktop sessions newest-first (current project by default, or allProjects=true). Returns sessionId, title, running/idle state, mode, permissionMode, and worker metadata.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Optional projectId filter." },
+        allProjects: {
+          type: "boolean",
+          description: "Set true to list sessions across all projects.",
+        },
+        includeWorkers: {
+          type: "boolean",
+          description: "Include child worker sessions (default true).",
+        },
+        includeArchived: {
+          type: "boolean",
+          description: "Include archived sessions (default false).",
+        },
+        limit: { type: "number", description: "Max sessions to return (default 20, max 100)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "session_read",
+    description:
+      "Read recent conversation messages from any desktop session by sessionId (bounded for context safety).",
+    inputSchema: {
+      type: "object",
+      required: ["sessionId"],
+      properties: {
+        sessionId: { type: "string", description: "Target desktop session ID." },
+        limit: {
+          type: "number",
+          description: "Max messages to return from the end (default 12, max 50).",
+        },
+        maxCharsPerMessage: {
+          type: "number",
+          description: "Max characters per message (default 2000, max 12000).",
+        },
+        includeTools: {
+          type: "boolean",
+          description:
+            "Include tool_call summaries in addition to user/assistant text (default false).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "session_send",
+    description:
+      "Send a prompt/instruction to another existing desktop session. Target session cannot run with broader permissions or write mode than the caller. mode='auto' (default) starts an idle session, steers a running one if supported, or queues; 'queue' enqueues a new turn; 'steer' sends mid-turn guidance; 'restart' cancels the active turn and starts fresh.",
+    inputSchema: {
+      type: "object",
+      required: ["sessionId", "message"],
+      properties: {
+        sessionId: { type: "string", description: "Target desktop session ID." },
+        message: {
+          type: "string",
+          description: "Instruction or prompt to send to the target session.",
+        },
+        mode: {
+          type: "string",
+          enum: ["auto", "queue", "steer", "restart"],
+          description: "Dispatch behavior (default 'auto').",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "session_wait",
+    description:
+      "Wait for one or more target sessions to finish their current running turn (up to 45s per call). Idle sessions return immediately along with their latest assistant reply.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: { type: "string", description: "Single target session ID to wait for." },
+        sessionIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Multiple target session IDs to wait for concurrently.",
+        },
+        timeoutMs: {
+          type: "number",
+          description: "Wait timeout in milliseconds (500..45000, default 30000).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "session_launch",
+    description:
+      "Create a new top-level desktop session in the sidebar (optionally with its own Git worktree) and optionally start it immediately with an initial message.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Title for the new session." },
+        message: { type: "string", description: "Optional first prompt to send immediately." },
+        projectId: {
+          type: "string",
+          description: "Optional projectId (defaults to caller's project).",
+        },
+        modelId: { type: "string", description: "Optional model ID." },
+        permissionMode: {
+          type: "string",
+          enum: ["ask", "accept-edits", "auto", "full-access"],
+          description: "Optional permission mode (cannot exceed caller's permission mode).",
+        },
+        mode: {
+          type: "string",
+          enum: ["agent", "plan", "goal"],
+          description: "Optional session mode (cannot exceed caller's write mode).",
+        },
+        worktree: {
+          type: "boolean",
+          description: "Set true to create an isolated Git worktree for the new session.",
+        },
+        baseBranch: {
+          type: "string",
+          description: "Optional base branch when worktree=true.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "session_interrupt",
+    description: "Interrupt/cancel a running turn in another desktop session.",
+    inputSchema: {
+      type: "object",
+      required: ["sessionId"],
+      properties: {
+        sessionId: { type: "string", description: "Target desktop session ID to interrupt." },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+function asString(v: unknown): string | undefined {
+  return typeof v === "string" ? v : undefined;
+}
+
+function asNumber(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
+}
+
+function asBoolean(v: unknown): boolean | undefined {
+  return typeof v === "boolean" ? v : undefined;
+}
+
+function asPermissionMode(v: unknown): PermissionMode | undefined {
+  if (v === "ask" || v === "accept-edits" || v === "auto" || v === "full-access") return v;
+  return undefined;
+}
+
+function asSessionMode(v: unknown): SessionMode | undefined {
+  if (v === "agent" || v === "plan" || v === "goal") return v;
+  return undefined;
+}
+
+/**
+ * T3-Code-inspired cross-session orchestration service exposed through AGY Desktop's
+ * built-in Streamable HTTP MCP server. Supports both:
+ *   1. Parent-child task delegation (`delegate_task`, `task_status`, `task_cancel`) with
+ *      automatic parent wake-up when async delegated tasks finish.
+ *   2. Peer cross-session control (`session_list`, `session_read`, `session_send`,
+ *      `session_wait`, `session_launch`, `session_interrupt`) with strict permission-ceiling checks.
+ */
+export class SessionOrchestrationMcpService {
+  private readonly deps: SessionOrchestrationDeps;
+  private readonly tasksById = new Map<string, DelegatedTaskRecord>();
+  private readonly taskIdByChildSession = new Map<string, string>();
+  private readonly activeTaskCount = () =>
+    [...this.tasksById.values()].filter((t) => t.status === "running").length;
+
+  constructor(deps: SessionOrchestrationDeps) {
+    this.deps = deps;
+  }
+
+  isOrchestrationTool(name: string): boolean {
+    return SESSION_ORCHESTRATION_MCP_TOOLS.some((t) => t.name === name);
+  }
+
+  private async requireLiveCaller(callerSessionId: string | null): Promise<Session> {
+    if (!callerSessionId) {
+      throw new Error("Cross-session tools require a session-scoped MCP credential.");
+    }
+    const caller = await this.deps.getSession(callerSessionId);
+    if (!caller) {
+      throw new Error(`Calling session not found: ${callerSessionId}`);
+    }
+    if (caller.archived) {
+      throw new Error("Archived sessions cannot orchestrate other sessions.");
+    }
+    return caller;
+  }
+
+  private async computeDelegationDepth(session: Session): Promise<number> {
+    let depth = 0;
+    let current: Session | null = session;
+    const visited = new Set<string>([session.id]);
+    while (current?.parentSessionId && depth < MAX_DELEGATION_DEPTH + 2) {
+      if (visited.has(current.parentSessionId)) break;
+      visited.add(current.parentSessionId);
+      depth += 1;
+      current = await this.deps.getSession(current.parentSessionId);
+    }
+    return depth;
+  }
+
+  private maybeAutoWakeParent(parentSessionId: string): void {
+    const siblings = [...this.tasksById.values()].filter(
+      (t) => t.parentSessionId === parentSessionId,
+    );
+    const stillRunning = siblings.some((t) => t.status === "running");
+    if (stillRunning) return;
+
+    const undelivered = siblings.filter((t) => !t.deliveredToParent);
+    if (undelivered.length === 0) return;
+
+    for (const item of undelivered) {
+      item.deliveredToParent = true;
+    }
+
+    const lines: string[] = [
+      `[DELEGATED TASKS SETTLED — ${undelivered.length} completed]`,
+      "The delegated child session(s) you launched have finished. Review their results below and synthesize or continue:",
+      "",
+    ];
+    for (const item of undelivered) {
+      const body = item.summary ?? item.error ?? "(no output)";
+      const capped = body.length > 4_000 ? `${body.slice(0, 4_000)}\n...[truncated]` : body;
+      lines.push(
+        `### ${item.role} (${item.title}) — status: ${item.status} [taskId=${item.taskId}, sessionId=${item.childSessionId}]`,
+      );
+      if (item.worktreePath) {
+        lines.push(`Worktree: ${item.worktreePath}`);
+      }
+      lines.push(capped, "");
+    }
+
+    void this.deps
+      .sendPrompt({
+        sessionId: parentSessionId,
+        text: lines.join("\n").trim(),
+      })
+      .catch(() => {
+        // Parent may have been deleted or archived before wake
+      });
+  }
+
+  async handleToolCall(
+    name: string,
+    args: Record<string, unknown>,
+    callerSessionId: string | null,
+  ): Promise<{
+    content: Array<{ type: "text"; text: string }>;
+    isError?: boolean;
+  }> {
+    try {
+      switch (name) {
+        case "delegate_task":
+          return this.ok(await this.delegateTask(callerSessionId, args));
+        case "task_status":
+          return this.ok(await this.taskStatus(callerSessionId, args));
+        case "task_cancel":
+          return this.ok(await this.taskCancel(callerSessionId, args));
+        case "session_list":
+          return this.ok(await this.sessionList(callerSessionId, args));
+        case "session_read":
+          return this.ok(await this.sessionRead(callerSessionId, args));
+        case "session_send":
+          return this.ok(await this.sessionSend(callerSessionId, args));
+        case "session_wait":
+          return this.ok(await this.sessionWait(callerSessionId, args));
+        case "session_launch":
+          return this.ok(await this.sessionLaunch(callerSessionId, args));
+        case "session_interrupt":
+          return this.ok(await this.sessionInterrupt(callerSessionId, args));
+        default:
+          return {
+            content: [{ type: "text", text: `Unknown orchestration tool: ${name}` }],
+            isError: true,
+          };
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        content: [{ type: "text", text: `Orchestration tool "${name}" error: ${message}` }],
+        isError: true,
+      };
+    }
+  }
+
+  private ok(payload: unknown): { content: Array<{ type: "text"; text: string }> } {
+    return {
+      content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+    };
+  }
+
+  private async delegateTask(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const task = asString(args.task)?.trim();
+    if (!task) {
+      throw new Error("'task' is required and must be non-empty.");
+    }
+
+    const depth = await this.computeDelegationDepth(caller);
+    if (depth >= MAX_DELEGATION_DEPTH) {
+      throw new Error(
+        `Delegation depth limit (${MAX_DELEGATION_DEPTH}) reached. Complete this task directly instead of spawning deeper child sessions.`,
+      );
+    }
+
+    const cfg = await this.deps.getConfig();
+    const budget = checkConcurrencyBudget({
+      activeCount: this.activeTaskCount(),
+      requestedCount: 1,
+      maxAllowed: cfg.maxConcurrentWorkers,
+      resourceLabel: "Delegated worker",
+    });
+    if (!budget.ok) {
+      throw new Error(budget.error);
+    }
+
+    const { permissionMode, mode } = resolveDelegatedModes(caller, {
+      permissionMode: asPermissionMode(args.permissionMode),
+    });
+
+    const role = asString(args.role)?.trim() || "Worker";
+    const explicitTitle = asString(args.title)?.trim();
+    const derivedTaskTitle =
+      task
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l.length > 0)
+        ?.replace(/^#+\s*/, "")
+        .replace(/[`*_~]+/g, "")
+        .slice(0, 36)
+        .trim() || role;
+    const title = explicitTitle || derivedTaskTitle;
+    const modelId = asString(args.modelId)?.trim() || caller.modelId || null;
+    const isolation = args.isolation === "worktree" ? "worktree" : "shared";
+    const waitMode = args.mode === "wait" ? "wait" : "async";
+    const timeoutMs = clampTimeout(asNumber(args.timeoutMs));
+
+    let childSession: Session;
+    let worktreePath: string | null = null;
+    let isWorkerRecord = false;
+
+    if (isolation === "worktree") {
+      if (!caller.projectId || !this.deps.createWorktreeSession) {
+        throw new Error(
+          "Worktree isolation requires the caller session to belong to a Git project.",
+        );
+      }
+      const projects = await this.deps.listProjects();
+      const proj = projects.find((p) => p.id === caller.projectId);
+      if (!proj) {
+        throw new Error(`Project not found for worktree isolation: ${caller.projectId}`);
+      }
+      const createdWt = await this.deps.createWorktreeSession({
+        projectId: proj.id,
+        projectPath: proj.rootPath,
+        sessionTitle: title,
+        mode,
+        permissionMode,
+        modelId,
+      });
+      childSession = createdWt.session;
+      worktreePath = createdWt.session.worktreePath;
+    } else {
+      childSession = await this.deps.spawnWorkerSession({
+        parentSessionId: caller.id,
+        role,
+        task,
+        mode,
+        permissionMode,
+        modelId,
+      });
+      if (this.deps.updateSessionTitle && title) {
+        await this.deps.updateSessionTitle(childSession.id, title).catch(() => {});
+        childSession = { ...childSession, title };
+      }
+      isWorkerRecord = true;
+    }
+
+    const taskId = `task_${crypto.randomUUID().slice(0, 12)}`;
+    const record: DelegatedTaskRecord = {
+      taskId,
+      parentSessionId: caller.id,
+      childSessionId: childSession.id,
+      role,
+      title: childSession.title || title,
+      task,
+      isolation,
+      worktreePath,
+      status: "running",
+      summary: null,
+      error: null,
+      deliveredToParent: false,
+      startedAt: Date.now(),
+      finishedAt: null,
+      completionPromise: Promise.resolve(),
+    };
+
+    this.tasksById.set(taskId, record);
+    this.taskIdByChildSession.set(childSession.id, taskId);
+
+    this.deps.emitEvent({ type: "workers_updated", parentSessionId: caller.id });
+    this.deps.emitEvent({ type: "sessions_updated", sessionId: childSession.id });
+    if (isWorkerRecord) {
+      this.deps.emitEvent({ type: "open_work_panel", tab: "workers" });
+    }
+
+    record.completionPromise = (async () => {
+      if (isWorkerRecord) {
+        await this.deps
+          .updateWorkerStatus({ sessionId: childSession.id, status: "running" })
+          .catch(() => {});
+      }
+      try {
+        const res = await this.deps.runTurnAndWait({
+          sessionId: childSession.id,
+          text: task,
+        });
+        const blocks = await this.deps.listTranscript(childSession.id).catch(() => []);
+        const summary = extractLatestAssistantReply(blocks);
+        record.summary = summary ?? res.error ?? null;
+        record.error = res.status === "error" ? (res.error ?? "Child turn failed") : null;
+        record.status =
+          res.status === "completed"
+            ? "completed"
+            : res.status === "cancelled"
+              ? "cancelled"
+              : "failed";
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        record.status = "failed";
+        record.error = msg;
+        record.summary = msg;
+      } finally {
+        record.finishedAt = Date.now();
+        if (isWorkerRecord) {
+          await this.deps
+            .updateWorkerStatus({
+              sessionId: childSession.id,
+              status: record.status,
+              summary: record.summary,
+            })
+            .catch(() => {});
+        }
+        this.deps.emitEvent({ type: "workers_updated", parentSessionId: caller.id });
+        this.deps.emitEvent({ type: "sessions_updated", sessionId: childSession.id });
+        // Give a synchronous mode='wait' caller a tick to mark deliveredToParent before auto-wake
+        await new Promise((r) => setTimeout(r, 25));
+        this.maybeAutoWakeParent(caller.id);
+      }
+    })();
+
+    let waitTimedOut = false;
+    if (waitMode === "wait") {
+      const winner = await Promise.race([
+        record.completionPromise.then(() => "done" as const),
+        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), timeoutMs)),
+      ]);
+      if (winner === "done") {
+        record.deliveredToParent = true;
+      } else {
+        waitTimedOut = true;
+      }
+    }
+
+    return this.formatTaskRecord(record, waitTimedOut);
+  }
+
+  private formatTaskRecord(
+    record: DelegatedTaskRecord,
+    waitTimedOut = false,
+  ): Record<string, unknown> {
+    const running = record.status === "running";
+    return {
+      taskId: record.taskId,
+      childSessionId: record.childSessionId,
+      parentSessionId: record.parentSessionId,
+      role: record.role,
+      title: record.title,
+      isolation: record.isolation,
+      ...(record.worktreePath ? { worktreePath: record.worktreePath } : {}),
+      status: record.status,
+      workState: running ? "working" : "result_available",
+      summary: record.summary,
+      error: record.error,
+      waitTimedOut,
+      ...(running ? { next: RUNNING_DELEGATED_TASK_NEXT } : {}),
+    };
+  }
+
+  private async taskStatus(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const id = asString(args.taskId)?.trim();
+    if (!id) throw new Error("'taskId' is required.");
+
+    const record =
+      this.tasksById.get(id) ??
+      (() => {
+        const mapped = this.taskIdByChildSession.get(id);
+        return mapped ? this.tasksById.get(mapped) : undefined;
+      })();
+
+    if (!record) {
+      throw new Error(`Delegated task not found: ${id}`);
+    }
+    if (record.parentSessionId !== caller.id) {
+      throw new Error(`Task "${id}" does not belong to the calling session.`);
+    }
+    if (record.status !== "running") {
+      record.deliveredToParent = true;
+    }
+    return this.formatTaskRecord(record, false);
+  }
+
+  private async taskCancel(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const id = asString(args.taskId)?.trim();
+    if (!id) throw new Error("'taskId' is required.");
+
+    const record = this.tasksById.get(id);
+    if (!record) {
+      throw new Error(`Delegated task not found: ${id}`);
+    }
+    if (record.parentSessionId !== caller.id) {
+      throw new Error(`Task "${id}" does not belong to the calling session.`);
+    }
+    if (record.status !== "running") {
+      return { taskId: record.taskId, status: record.status };
+    }
+
+    record.deliveredToParent = true;
+    await this.deps.cancelTurn(record.childSessionId);
+    record.status = "cancelled";
+    record.finishedAt = Date.now();
+    await this.deps
+      .updateWorkerStatus({
+        sessionId: record.childSessionId,
+        status: "cancelled",
+        summary: asString(args.reason)?.trim() || "Cancelled by parent session",
+      })
+      .catch(() => {});
+    this.deps.emitEvent({ type: "workers_updated", parentSessionId: caller.id });
+    return { taskId: record.taskId, status: "cancelled" };
+  }
+
+  private async sessionList(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const allProjects = asBoolean(args.allProjects) ?? false;
+    const includeWorkers = asBoolean(args.includeWorkers) ?? true;
+    const includeArchived = asBoolean(args.includeArchived) ?? false;
+    const limit = Math.max(1, Math.min(100, Math.round(asNumber(args.limit) ?? 20)));
+    const projectId = allProjects
+      ? undefined
+      : (asString(args.projectId)?.trim() ?? caller.projectId ?? undefined);
+
+    const all = await this.deps.listSessions({
+      projectId,
+      includeArchived,
+    });
+
+    const filtered = all
+      .filter((s) => (includeWorkers ? true : !s.parentSessionId))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, limit);
+
+    return {
+      currentSessionId: caller.id,
+      totalMatched: all.length,
+      sessions: filtered.map((s) => ({
+        sessionId: s.id,
+        title: s.title,
+        projectId: s.projectId,
+        mode: s.mode,
+        permissionMode: s.permissionMode,
+        modelId: s.modelId,
+        status: this.deps.isSessionRunning(s.id) ? "running" : "idle",
+        isCurrent: s.id === caller.id,
+        parentSessionId: s.parentSessionId,
+        workerRole: s.workerRole,
+        workerStatus: s.workerStatus,
+        worktreeBranch: s.worktreeBranch,
+        updatedAt: s.updatedAt,
+      })),
+    };
+  }
+
+  private async sessionRead(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    await this.requireLiveCaller(callerSessionId);
+    const sessionId = asString(args.sessionId)?.trim();
+    if (!sessionId) throw new Error("'sessionId' is required.");
+
+    const target = await this.deps.getSession(sessionId);
+    if (!target) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+
+    const limit = Math.max(
+      1,
+      Math.min(MAX_READ_LIMIT, Math.round(asNumber(args.limit) ?? DEFAULT_READ_LIMIT)),
+    );
+    const maxChars = Math.max(
+      200,
+      Math.min(12_000, Math.round(asNumber(args.maxCharsPerMessage) ?? DEFAULT_MAX_CHARS_PER_MSG)),
+    );
+    const includeTools = asBoolean(args.includeTools) ?? false;
+
+    const blocks = await this.deps.listTranscript(sessionId);
+    const relevant = blocks.filter((b) => {
+      if (b.kind === "text") return true;
+      if (includeTools && b.kind === "tool_call") return true;
+      return false;
+    });
+
+    const tail = relevant.slice(-limit);
+    const messages: Array<Record<string, unknown>> = [];
+    let totalBytes = 0;
+    let truncatedByBudget = false;
+
+    // Collect from newest to oldest under byte budget, then reverse to chronological order
+    for (let i = tail.length - 1; i >= 0; i -= 1) {
+      const block = tail[i];
+      if (!block) continue;
+      let text = "";
+      if (block.kind === "text" && typeof block.payload.text === "string") {
+        text = stripInternalHtmlComments(block.payload.text);
+      } else if (block.kind === "tool_call") {
+        const title = typeof block.payload.title === "string" ? block.payload.title : "tool";
+        const status = typeof block.payload.status === "string" ? block.payload.status : "";
+        const out = typeof block.payload.output === "string" ? block.payload.output : "";
+        text = `[tool:${title} (${status})] ${out}`.trim();
+      }
+      if (!text) continue;
+      const clipped = text.length > maxChars ? `${text.slice(0, maxChars)}...[truncated]` : text;
+      const bytes = Buffer.byteLength(clipped, "utf8");
+      if (totalBytes + bytes > MAX_READ_TOTAL_BYTES && messages.length > 0) {
+        truncatedByBudget = true;
+        break;
+      }
+      totalBytes += bytes;
+      messages.push({
+        id: block.id,
+        role: block.role,
+        kind: block.kind,
+        text: clipped,
+        createdAt: block.createdAt,
+      });
+    }
+    messages.reverse();
+
+    // Mark delegated task delivered if caller read a finished child session directly
+    const mappedTaskId = this.taskIdByChildSession.get(sessionId);
+    if (mappedTaskId) {
+      const rec = this.tasksById.get(mappedTaskId);
+      if (rec && rec.parentSessionId === callerSessionId && rec.status !== "running") {
+        rec.deliveredToParent = true;
+      }
+    }
+
+    return {
+      sessionId: target.id,
+      title: target.title,
+      mode: target.mode,
+      permissionMode: target.permissionMode,
+      modelId: target.modelId,
+      isRunning: this.deps.isSessionRunning(target.id),
+      totalBlocks: relevant.length,
+      truncatedByBudget,
+      messages,
+    };
+  }
+
+  private async sessionSend(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const sessionId = asString(args.sessionId)?.trim();
+    const message = asString(args.message)?.trim();
+    if (!sessionId) throw new Error("'sessionId' is required.");
+    if (!message) throw new Error("'message' is required and must be non-empty.");
+    if (sessionId === caller.id) {
+      throw new Error("Cannot send a message to the calling session itself.");
+    }
+
+    const target = await this.deps.getSession(sessionId);
+    if (!target) {
+      throw new Error(`Target session not found: ${sessionId}`);
+    }
+    if (target.archived) {
+      throw new Error(`Target session "${sessionId}" is archived and cannot receive messages.`);
+    }
+
+    assertTargetWithinCallerLimits(caller, target);
+
+    const dispatchMode =
+      args.mode === "queue" || args.mode === "steer" || args.mode === "restart"
+        ? args.mode
+        : "auto";
+    const running = this.deps.isSessionRunning(sessionId);
+
+    if (dispatchMode === "steer" && !running) {
+      throw new Error(
+        `Session "${sessionId}" is idle and has no active turn to steer. Use mode="auto" or mode="queue" instead.`,
+      );
+    }
+
+    if (dispatchMode === "restart" && running) {
+      await this.deps.cancelTurn(sessionId);
+      await this.deps.waitForSessionIdle(sessionId, 5_000);
+    }
+
+    const res = await this.deps.sendPrompt({
+      sessionId,
+      text: message,
+      steer: dispatchMode === "steer" || (dispatchMode === "auto" && running),
+    });
+
+    this.deps.emitEvent({ type: "sessions_updated", sessionId });
+
+    return {
+      sessionId: target.id,
+      title: target.title,
+      turnId: res.turnId,
+      queued: Boolean(res.queued),
+      dispatchedMode: dispatchMode,
+      status: res.queued ? "queued" : "running",
+    };
+  }
+
+  private async sessionWait(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const ids = new Set<string>();
+    const single = asString(args.sessionId)?.trim();
+    if (single) ids.add(single);
+    if (Array.isArray(args.sessionIds)) {
+      for (const item of args.sessionIds) {
+        if (typeof item === "string" && item.trim()) {
+          ids.add(item.trim());
+        }
+      }
+    }
+    if (ids.size === 0) {
+      throw new Error("Provide 'sessionId' or 'sessionIds' to session_wait.");
+    }
+    if (ids.has(caller.id)) {
+      throw new Error("Cannot wait on the calling session itself (would deadlock).");
+    }
+
+    const timeoutMs = clampTimeout(asNumber(args.timeoutMs));
+    const targetList = [...ids];
+
+    const results = await Promise.all(
+      targetList.map(async (id) => {
+        const sess = await this.deps.getSession(id);
+        if (!sess) {
+          return {
+            sessionId: id,
+            found: false,
+            settled: true,
+            isRunning: false,
+            error: "Session not found",
+          };
+        }
+        const waitRes = await this.deps.waitForSessionIdle(id, timeoutMs);
+        const blocks = await this.deps.listTranscript(id).catch(() => []);
+        const latestReply = extractLatestAssistantReply(blocks);
+        const clippedReply =
+          latestReply && latestReply.length > 4_000
+            ? `${latestReply.slice(0, 4_000)}...[truncated]`
+            : latestReply;
+
+        return {
+          sessionId: sess.id,
+          title: sess.title,
+          found: true,
+          settled: waitRes.settled,
+          isRunning: this.deps.isSessionRunning(id),
+          status: waitRes.status ?? (this.deps.isSessionRunning(id) ? "running" : "idle"),
+          latestReply: clippedReply,
+          ...(waitRes.error ? { error: waitRes.error } : {}),
+        };
+      }),
+    );
+
+    const allSettled = results.every((r) => r.settled);
+    return {
+      settled: allSettled,
+      timedOut: !allSettled,
+      sessions: results,
+    };
+  }
+
+  private async sessionLaunch(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const { permissionMode, mode } = resolveDelegatedModes(caller, {
+      permissionMode: asPermissionMode(args.permissionMode),
+      mode: asSessionMode(args.mode),
+    });
+
+    const projectId = asString(args.projectId)?.trim() ?? caller.projectId ?? null;
+    const title = asString(args.title)?.trim() || "New Session";
+    const modelId = asString(args.modelId)?.trim() || caller.modelId || null;
+    const initialMessage = asString(args.message)?.trim();
+    const useWorktree = asBoolean(args.worktree) ?? false;
+
+    let session: Session;
+    let worktreePath: string | null = null;
+    let branch: string | null = null;
+
+    if (useWorktree) {
+      if (!projectId || !this.deps.createWorktreeSession) {
+        throw new Error("worktree=true requires a valid Git project.");
+      }
+      const projects = await this.deps.listProjects();
+      const proj = projects.find((p) => p.id === projectId);
+      if (!proj) {
+        throw new Error(`Project not found: ${projectId}`);
+      }
+      const created = await this.deps.createWorktreeSession({
+        projectId: proj.id,
+        projectPath: proj.rootPath,
+        sessionTitle: title,
+        baseBranch: asString(args.baseBranch)?.trim() || null,
+        mode,
+        permissionMode,
+        modelId,
+      });
+      session = created.session;
+      worktreePath = created.session.worktreePath;
+      branch = created.session.worktreeBranch;
+    } else {
+      session = await this.deps.createSession({
+        projectId,
+        title,
+        mode,
+        permissionMode,
+        modelId,
+      });
+    }
+
+    let turnId: string | null = null;
+    if (initialMessage) {
+      const sent = await this.deps.sendPrompt({
+        sessionId: session.id,
+        text: initialMessage,
+      });
+      turnId = sent.turnId;
+    }
+
+    this.deps.emitEvent({ type: "sessions_updated", sessionId: session.id });
+
+    return {
+      sessionId: session.id,
+      title: session.title,
+      projectId: session.projectId,
+      mode: session.mode,
+      permissionMode: session.permissionMode,
+      modelId: session.modelId,
+      ...(worktreePath ? { worktreePath, branch } : {}),
+      status: turnId ? "running" : "idle",
+      turnId,
+    };
+  }
+
+  private async sessionInterrupt(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const sessionId = asString(args.sessionId)?.trim();
+    if (!sessionId) throw new Error("'sessionId' is required.");
+    if (sessionId === caller.id) {
+      throw new Error("Cannot interrupt the calling session itself.");
+    }
+    const target = await this.deps.getSession(sessionId);
+    if (!target) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+    assertTargetWithinCallerLimits(caller, target);
+
+    const wasRunning = this.deps.isSessionRunning(sessionId);
+    if (wasRunning) {
+      await this.deps.cancelTurn(sessionId);
+    }
+    return {
+      sessionId: target.id,
+      interrupted: wasRunning,
+      status: "idle",
+    };
+  }
+}

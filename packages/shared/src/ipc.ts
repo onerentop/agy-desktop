@@ -492,6 +492,10 @@ export interface AgyDesktopApi {
       projectPath: string,
       relPath: string,
     ) => Promise<{ content: string; truncated: boolean; byteLength: number }>;
+    readImageDataUrl: (
+      src: string,
+      workspacePath?: string | null,
+    ) => Promise<{ ok: boolean; dataUrl?: string; resolvedPath?: string; error?: string }>;
     searchNames: (projectPath: string, query: string, limit?: number) => Promise<string[]>;
     searchDirs: (projectPath: string, query: string, limit?: number) => Promise<string[]>;
     getPathForFile: (file: File) => string;

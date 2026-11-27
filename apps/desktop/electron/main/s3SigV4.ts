@@ -173,8 +173,15 @@ export async function testS3Connection(
     });
     const res = await fetch(url, { method: "HEAD", headers });
     const latencyMs = Date.now() - started;
-    if (res.ok || res.status === 404) {
+    if (res.ok) {
       return { ok: true, latencyMs, message: `S3 bucket reachable (HTTP ${res.status})` };
+    }
+    if (res.status === 404) {
+      return {
+        ok: false,
+        latencyMs,
+        message: "S3 bucket not found (HTTP 404). Check bucket name and endpoint.",
+      };
     }
     return {
       ok: false,

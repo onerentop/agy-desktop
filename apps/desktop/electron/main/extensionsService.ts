@@ -9,6 +9,7 @@ import {
   type McpServer,
   type McpTestResult,
   type PluginCatalogEntry,
+  type PluginManifest,
   PluginManifestSchema,
   type PluginReview,
   type SkillEntry,
@@ -430,6 +431,13 @@ export class ExtensionsService {
     return null;
   }
 
+  private hasPluginPermission(manifest: PluginManifest, perm: string): boolean {
+    // Enforce declared manifest permissions when the plugin declares any permissions list;
+    // legacy plugins with an empty permissions array keep backward-compatible defaults.
+    if (manifest.permissions.length === 0) return true;
+    return manifest.permissions.includes(perm);
+  }
+
   private loadPluginFromDir(
     dirPath: string,
     enabled: boolean,
@@ -439,7 +447,24 @@ export class ExtensionsService {
     if (!manifestPath) return null;
     try {
       const raw = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-      const manifest = PluginManifestSchema.parse(raw);
+      const parsed = PluginManifestSchema.parse(raw);
+
+      const allowWorkPanel = this.hasPluginPermission(parsed, "ui.workPanel");
+      const allowFloating = this.hasPluginPermission(parsed, "ui.floatingWidget");
+      const allowTheme = this.hasPluginPermission(parsed, "ui.theme");
+      const allowCommand = this.hasPluginPermission(parsed, "ui.command");
+      const allowMcp = this.hasPluginPermission(parsed, "mcp.register");
+
+      const manifest: PluginManifest = {
+        ...parsed,
+        contributes: {
+          commands: allowCommand ? parsed.contributes.commands : [],
+          workPanelViews: allowWorkPanel ? parsed.contributes.workPanelViews : [],
+          themes: allowTheme ? parsed.contributes.themes : [],
+          mcpServers: allowMcp ? parsed.contributes.mcpServers : [],
+          floatingWidgets: allowFloating ? parsed.contributes.floatingWidgets : [],
+        },
+      };
 
       const resolvedViews = manifest.contributes.workPanelViews.map((v) => {
         let html = v.html ?? "";
@@ -617,14 +642,7 @@ export class ExtensionsService {
             },
           },
         ],
-        mcpServers: [
-          {
-            name: "sample-toolkit-mcp",
-            transport: "http",
-            url: "http://127.0.0.1:4199/mcp",
-            headers: {},
-          },
-        ],
+        mcpServers: [],
         floatingWidgets: [
           {
             id: "focus-timer",
@@ -652,7 +670,7 @@ export class ExtensionsService {
 </head>
 <body>
   <h3>AGY Sample Toolkit Scratchpad</h3>
-  <p>Sandboxed Work Panel view contributed by local plugin <code>agy-sample-toolkit</code>.</p>
+  <p>Sandboxed Work Panel view contributed by local plugin <code>agy-sample-toolkit</code> (persisted locally).</p>
   <textarea id="note" placeholder="Jot down architecture notes, checklist items, or curl snippets..."></textarea>
   <div class="row">
     <span id="count">0 chars</span>
@@ -661,9 +679,19 @@ export class ExtensionsService {
   <script>
     const ta = document.getElementById('note');
     const count = document.getElementById('count');
-    const sync = () => { count.textContent = ta.value.length + ' chars'; };
-    ta.addEventListener('input', sync);
-    document.getElementById('clear').addEventListener('click', () => { ta.value = ''; sync(); });
+    const sync = (save) => {
+      count.textContent = ta.value.length + ' chars';
+      if (save) window.parent.postMessage({ type: 'agy:plugin:save', data: { text: ta.value } }, '*');
+    };
+    window.addEventListener('message', (ev) => {
+      if (ev.data && ev.data.type === 'agy:plugin:init' && ev.data.storage && typeof ev.data.storage.text === 'string') {
+        ta.value = ev.data.storage.text;
+        sync(false);
+      }
+    });
+    ta.addEventListener('input', () => sync(true));
+    document.getElementById('clear').addEventListener('click', () => { ta.value = ''; sync(true); });
+    window.parent.postMessage({ type: 'agy:plugin:ready' }, '*');
   </script>
 </body>
 </html>`;

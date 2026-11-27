@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { ThemeMode, WindowBounds } from "@agy-desktop/shared";
-import { BrowserWindow, Menu, nativeTheme, screen } from "electron";
+import { BrowserWindow, Menu, nativeTheme, screen, shell } from "electron";
 
 export function resolveTitleBarOverlay(theme: ThemeMode): {
   color: string;
@@ -149,6 +149,33 @@ export function createMainWindow(
   }
 
   const devUrl = process.env.ELECTRON_RENDERER_URL;
+  const isAllowedAppUrl = (targetUrl: string): boolean => {
+    if (devUrl) {
+      try {
+        return new URL(targetUrl).origin === new URL(devUrl).origin;
+      } catch {
+        return false;
+      }
+    }
+    return targetUrl.startsWith("file://") && targetUrl.includes("index.html");
+  };
+
+  // Never let clicked links hijack the Electron renderer window or spawn broken child windows.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^(https?:|mailto:)/i.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+
+  win.webContents.on("will-navigate", (event, url) => {
+    if (isAllowedAppUrl(url)) return;
+    event.preventDefault();
+    if (/^(https?:|mailto:)/i.test(url)) {
+      void shell.openExternal(url);
+    }
+  });
+
   if (devUrl) {
     void win.loadURL(devUrl);
   } else {
