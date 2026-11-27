@@ -323,6 +323,11 @@ export function buildAgyEnv(options: {
   // spawning a detached background updater process that flashes a Windows console window.
   env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   env.PYTHONUNBUFFERED = "1";
+  // Mark non-interactive agent execution and disable PowerShell 7 update/telemetry checks
+  // to cut per-command shell startup overhead on Windows.
+  env.AGY_ACP_NONINTERACTIVE = "1";
+  env.POWERSHELL_TELEMETRY_OPTOUT = "1";
+  env.POWERSHELL_UPDATECHECK = "Off";
 
   if (process.platform === "win32") {
     env.TEMP = options.tempDir;

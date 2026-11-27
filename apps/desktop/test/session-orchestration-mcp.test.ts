@@ -1,6 +1,9 @@
 import { AppConfigSchema, type Session, type TranscriptBlock } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BuiltInBrowserMcpServer } from "../electron/main/builtInBrowserMcp.ts";
+import {
+  BuiltInBrowserMcpServer,
+  selectMcpToolsForSession,
+} from "../electron/main/builtInBrowserMcp.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import {
   assertTargetWithinCallerLimits,
@@ -646,5 +649,57 @@ describe("Cross-session orchestration MCP (T3-Code-inspired)", () => {
     const data3 = JSON.parse(r3.content[0]?.text ?? "{}") as { status: string };
     expect(data3.status).toBe("cancelled");
     expect(cancelledChildren.length).toBe(1);
+  });
+
+  it("trims built-in MCP tool schemas per session to cut prompt bloat for workers and unconfigured features", () => {
+    // Read-only subagent (`code-reviewer` / `explorer` / `test-runner`): 0 built-in desktop MCP tools exposed!
+    const readOnlyWorker = selectMcpToolsForSession({
+      hasSessionOrchestration: true,
+      hasComputerUse: true,
+      hasRemoteSsh: true,
+      policy: {
+        isWorker: true,
+        allowedSubagentTools: ["Read", "Glob", "Grep"],
+        computerUseEnabled: false,
+        hasSshHosts: false,
+      },
+    });
+    expect(readOnlyWorker.tools).toHaveLength(0);
+
+    // UI designer subagent: gets only the 12 BrowserPreview tools (no orchestration / CU / SSH)
+    const uiWorker = selectMcpToolsForSession({
+      hasSessionOrchestration: true,
+      hasComputerUse: true,
+      hasRemoteSsh: true,
+      policy: {
+        isWorker: true,
+        allowedSubagentTools: ["Read", "Edit", "BrowserPreview"],
+        computerUseEnabled: true,
+        hasSshHosts: false,
+      },
+    });
+    expect(uiWorker.includeBrowser).toBe(true);
+    expect(uiWorker.includeOrchestration).toBe(false);
+    expect(uiWorker.includeComputerUse).toBe(false);
+    expect(uiWorker.includeRemoteSsh).toBe(false);
+    expect(uiWorker.tools).toHaveLength(12);
+
+    // Parent session with Computer Use disabled and no SSH hosts configured: omits 9 unused CU + SSH schemas
+    const normalParent = selectMcpToolsForSession({
+      hasSessionOrchestration: true,
+      hasComputerUse: true,
+      hasRemoteSsh: true,
+      policy: {
+        isWorker: false,
+        allowedSubagentTools: null,
+        computerUseEnabled: false,
+        hasSshHosts: false,
+      },
+    });
+    expect(normalParent.includeBrowser).toBe(true);
+    expect(normalParent.includeOrchestration).toBe(true);
+    expect(normalParent.includeComputerUse).toBe(false);
+    expect(normalParent.includeRemoteSsh).toBe(false);
+    expect(normalParent.tools).toHaveLength(21);
   });
 });

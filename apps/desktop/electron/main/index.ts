@@ -283,6 +283,23 @@ app
     });
     builtInBrowserMcp.setComputerUse(computerUse);
     builtInBrowserMcp.setRemoteSsh(remoteSsh);
+    builtInBrowserMcp.setSessionToolPolicyResolver(async (sessionId) => {
+      const [sess, cuPolicy, sshHosts] = await Promise.all([
+        sessionId
+          ? activeHost.call("session.get", { id: sessionId }).catch(() => null)
+          : Promise.resolve(null),
+        computerUse.getPolicyState().catch(() => null),
+        remoteSsh.listHosts().catch(() => []),
+      ]);
+      const isWorker = Boolean(sess?.parentSessionId);
+      const allowedSubagentTools = sessionId ? activeAgent.getActiveSubagentTools(sessionId) : null;
+      return {
+        isWorker,
+        allowedSubagentTools,
+        computerUseEnabled: Boolean(cuPolicy?.enabled),
+        hasSshHosts: sshHosts.length > 0,
+      };
+    });
     builtInBrowserMcp.setAuditRecorder((input) => {
       void activeHost
         .call("audit.record", {

@@ -1,6 +1,7 @@
 import type { CustomSubagent, PermissionMode } from "@agy-desktop/shared";
 import {
   Bot,
+  Brain,
   Check,
   ChevronDown,
   Copy,
@@ -56,6 +57,14 @@ const PERM_OPTIONS: Array<{ value: string; labelKey: string }> = [
   { value: "accept-edits", labelKey: "permAcceptEdits" },
   { value: "auto", labelKey: "permAuto" },
   { value: "full-access", labelKey: "permFullAccess" },
+];
+
+const THOUGHT_OPTIONS: Array<{ value: string | null; labelKey: string; shortKey: string }> = [
+  { value: null, labelKey: "subagentThoughtInherit", shortKey: "subagentThoughtInheritShort" },
+  { value: "low", labelKey: "subagentThoughtLow", shortKey: "subagentThoughtLowShort" },
+  { value: "medium", labelKey: "subagentThoughtMedium", shortKey: "subagentThoughtMediumShort" },
+  { value: "high", labelKey: "subagentThoughtHigh", shortKey: "subagentThoughtHighShort" },
+  { value: "xhigh", labelKey: "subagentThoughtXHigh", shortKey: "subagentThoughtXHighShort" },
 ];
 
 function SubagentSwitch({
@@ -120,9 +129,11 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
   const [viewingId, setViewingId] = useState<string | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [modelPickerId, setModelPickerId] = useState<string | null>(null);
+  const [thoughtPickerId, setThoughtPickerId] = useState<string | null>(null);
   const [formModelOpen, setFormModelOpen] = useState(false);
   const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({});
   const [updatingModelIds, setUpdatingModelIds] = useState<Record<string, boolean>>({});
+  const [updatingThoughtIds, setUpdatingThoughtIds] = useState<Record<string, boolean>>({});
   const [duplicatingIds, setDuplicatingIds] = useState<Record<string, boolean>>({});
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
@@ -156,12 +167,13 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
   }, [refreshExtensions]);
 
   useEffect(() => {
-    if (!menuId && !modelPickerId && !formModelOpen) return;
+    if (!menuId && !modelPickerId && !thoughtPickerId && !formModelOpen) return;
     const onDocDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target?.closest("[data-subagent-popover]")) {
         setMenuId(null);
         setModelPickerId(null);
+        setThoughtPickerId(null);
         setFormModelOpen(false);
       }
     };
@@ -170,6 +182,7 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
         e.stopPropagation();
         setMenuId(null);
         setModelPickerId(null);
+        setThoughtPickerId(null);
         setFormModelOpen(false);
       }
     };
@@ -179,7 +192,7 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
       window.removeEventListener("mousedown", onDocDown);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [menuId, modelPickerId, formModelOpen]);
+  }, [menuId, modelPickerId, thoughtPickerId, formModelOpen]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -227,6 +240,7 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
     setViewingId(null);
     setMenuId(null);
     setModelPickerId(null);
+    setThoughtPickerId(null);
     setFormModelOpen(false);
     setEditing(target);
     if (target === "new") {
@@ -374,6 +388,28 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
     }
   };
 
+  const handleSelectCardThought = async (sub: CustomSubagent, nextThought: string | null) => {
+    const lockKey = `thought:${sub.id}`;
+    if (inFlightRef.current.has(lockKey)) return;
+    inFlightRef.current.add(lockKey);
+    setThoughtPickerId(null);
+    setUpdatingThoughtIds((prev) => ({ ...prev, [sub.id]: true }));
+    try {
+      await window.agyDesktop.subagents.setThoughtLevel(sub.id, nextThought, effectiveProjectPath);
+      await refreshExtensions();
+      showToast(t("subagentThoughtUpdated"), "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      inFlightRef.current.delete(lockKey);
+      setUpdatingThoughtIds((prev) => {
+        const next = { ...prev };
+        delete next[sub.id];
+        return next;
+      });
+    }
+  };
+
   const handleDelete = async (sub: CustomSubagent) => {
     const lockKey = `delete:${sub.id}`;
     if (inFlightRef.current.has(lockKey)) return;
@@ -412,9 +448,19 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
       sub.enabled && activeWinner && activeWinner.id !== sub.id ? activeWinner.scope : null;
     const activeModelLabel = sub.model
       ? (modelNameById.get(sub.model) ?? sub.model)
-      : t("subagentModelInheritShort");
+      : sub.preferFastModel
+        ? t("subagentModelAutoFastShort")
+        : t("subagentModelInheritShort");
+    const activeThoughtOption =
+      THOUGHT_OPTIONS.find(
+        (opt) => (opt.value ?? "") === (sub.thoughtLevel?.toLowerCase() ?? ""),
+      ) ?? THOUGHT_OPTIONS[0];
+    const activeThoughtLabel = activeThoughtOption
+      ? t(activeThoughtOption.shortKey)
+      : (sub.thoughtLevel ?? t("subagentThoughtInheritShort"));
 
-    const hasOpenPopover = modelPickerId === sub.id || menuId === sub.id;
+    const hasOpenPopover =
+      modelPickerId === sub.id || thoughtPickerId === sub.id || menuId === sub.id;
 
     return (
       <div
@@ -484,6 +530,7 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
               title={sub.model ? activeModelLabel : t("subagentModel")}
               onClick={() => {
                 setMenuId(null);
+                setThoughtPickerId(null);
                 setFormModelOpen(false);
                 setModelPickerId((prev) => (prev === sub.id ? null : sub.id));
               }}
@@ -513,7 +560,9 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  <span className="truncate">{t("subagentInherit")}</span>
+                  <span className="truncate">
+                    {sub.preferFastModel ? t("subagentModelAutoFast") : t("subagentInherit")}
+                  </span>
                   {!sub.model && <Check className="h-3.5 w-3.5 shrink-0" />}
                 </button>
                 {availableModels.length > 0 && (
@@ -534,6 +583,57 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
                       }`}
                     >
                       <span className="truncate">{m.name}</span>
+                      {picked && <Check className="h-3.5 w-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Per-Subagent Thought Level Selector */}
+          <div className="relative" data-subagent-popover>
+            <button
+              type="button"
+              disabled={Boolean(updatingThoughtIds[sub.id])}
+              title={t("subagentThoughtLevel")}
+              onClick={() => {
+                setMenuId(null);
+                setModelPickerId(null);
+                setFormModelOpen(false);
+                setThoughtPickerId((prev) => (prev === sub.id ? null : sub.id));
+              }}
+              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] transition-colors disabled:opacity-50 ${
+                sub.thoughtLevel
+                  ? "border-[var(--border-strong)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Brain className="h-3 w-3 shrink-0 opacity-75" />
+              <span className="whitespace-nowrap">{activeThoughtLabel}</span>
+              <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+            </button>
+
+            {thoughtPickerId === sub.id && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-40 mt-1 w-44 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+              >
+                {THOUGHT_OPTIONS.map((opt) => {
+                  const picked = (opt.value ?? "") === (sub.thoughtLevel?.toLowerCase() ?? "");
+                  return (
+                    <button
+                      key={opt.value ?? "inherit"}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleSelectCardThought(sub, opt.value)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                        picked
+                          ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span className="truncate">{t(opt.labelKey)}</span>
                       {picked && <Check className="h-3.5 w-3.5 shrink-0" />}
                     </button>
                   );
@@ -574,6 +674,7 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
               title={t("subagentMoreActions")}
               onClick={() => {
                 setModelPickerId(null);
+                setThoughtPickerId(null);
                 setFormModelOpen(false);
                 setMenuId((prev) => (prev === sub.id ? null : sub.id));
               }}

@@ -20,6 +20,7 @@ import {
   inferToolsFromPermission,
   materializeBuiltInSubagents,
   parseSubagentMarkdown,
+  resolveDefaultSubagentPerformanceProfile,
   sanitizeSubagentModel,
 } from "./builtinSubagents.ts";
 import type { RustHostClient } from "./hostClient.ts";
@@ -979,6 +980,7 @@ export class ExtensionsService {
     disabledIds: Set<string>;
     toolsById: Record<string, string[]>;
     modelsById: Record<string, string | null>;
+    thoughtLevelsById: Record<string, string | null>;
     knownModelIds: Set<string>;
   }> {
     const cfg = await this.host
@@ -993,6 +995,10 @@ export class ExtensionsService {
       cfg.subagentModelsById && typeof cfg.subagentModelsById === "object"
         ? (cfg.subagentModelsById as Record<string, string | null>)
         : {};
+    const rawThoughts =
+      cfg.subagentThoughtLevelsById && typeof cfg.subagentThoughtLevelsById === "object"
+        ? (cfg.subagentThoughtLevelsById as Record<string, string | null>)
+        : {};
     const knownModelIds = new Set<string>();
     if (Array.isArray(cfg.cachedModels)) {
       for (const m of cfg.cachedModels) {
@@ -1005,6 +1011,7 @@ export class ExtensionsService {
       disabledIds: new Set(rawDisabled.filter((x): x is string => typeof x === "string")),
       toolsById: { ...rawTools },
       modelsById: { ...rawModels },
+      thoughtLevelsById: { ...rawThoughts },
       knownModelIds,
     };
   }
@@ -1015,19 +1022,31 @@ export class ExtensionsService {
       this.host.call("subagent.list", {}).catch(() => []),
     ]);
 
+    const resolveEffectiveThought = (id: string, fallback: string | null): string | null => {
+      if (Object.hasOwn(meta.thoughtLevelsById, id)) {
+        const raw = meta.thoughtLevelsById[id];
+        return typeof raw === "string" && raw.trim() ? raw.trim().toLowerCase() : null;
+      }
+      return fallback;
+    };
+
     const builtIns = materializeBuiltInSubagents(meta.disabledIds).map((sub) => {
       const override = meta.modelsById[sub.id];
       return {
         ...sub,
         model: override ? sanitizeSubagentModel(override, meta.knownModelIds) : null,
+        thoughtLevel: resolveEffectiveThought(sub.id, sub.thoughtLevel ?? null),
       };
     });
 
     const dbSubagents: CustomSubagent[] = dbRows.map((row) => {
       const savedTools = meta.toolsById[row.id];
+      const defaultPerf = resolveDefaultSubagentPerformanceProfile(row.slug);
       return {
         ...row,
         model: sanitizeSubagentModel(row.model, meta.knownModelIds),
+        thoughtLevel: resolveEffectiveThought(row.id, row.thoughtLevel ?? defaultPerf.thoughtLevel),
+        preferFastModel: row.preferFastModel ?? defaultPerf.preferFastModel,
         scope: "global",
         tools:
           savedTools && savedTools.length > 0
@@ -1067,6 +1086,7 @@ export class ExtensionsService {
           const effectiveModel = hasExplicitOverride
             ? sanitizeSubagentModel(meta.modelsById[id], meta.knownModelIds)
             : sanitizeSubagentModel(parsed.model, meta.knownModelIds);
+          const defaultPerf = resolveDefaultSubagentPerformanceProfile(parsed.slug);
           target.push({
             id,
             slug: parsed.slug,
@@ -1074,6 +1094,11 @@ export class ExtensionsService {
             description: parsed.description,
             systemPrompt: parsed.systemPrompt,
             model: effectiveModel,
+            thoughtLevel: resolveEffectiveThought(
+              id,
+              parsed.thoughtLevel ?? defaultPerf.thoughtLevel,
+            ),
+            preferFastModel: defaultPerf.preferFastModel,
             permissionMode: parsed.permissionMode,
             enabled: !meta.disabledIds.has(id),
             scope,
@@ -1260,6 +1285,26 @@ export class ExtensionsService {
       sourcePath: null,
       readonly: false,
     };
+  }
+
+  async setSubagentThoughtLevel(
+    id: string,
+    thoughtLevel: string | null,
+    projectPath?: string | null,
+  ): Promise<CustomSubagent> {
+    const cleanThought = thoughtLevel?.trim().toLowerCase() || null;
+    const meta = await this.readSubagentConfigMeta();
+    meta.thoughtLevelsById[id] = cleanThought;
+    await this.host.call("config.set", {
+      key: "subagentThoughtLevelsById",
+      value: meta.thoughtLevelsById,
+    });
+    const all = await this.listSubagents(projectPath);
+    const found = all.find((s) => s.id === id);
+    if (!found) {
+      throw new Error(`Subagent not found: ${id}`);
+    }
+    return found;
   }
 
   async deleteSubagent(id: string): Promise<void> {

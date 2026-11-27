@@ -6,6 +6,7 @@ import {
   type CustomSubagent,
   type ModeRun,
   PI_DEFAULT_SYSTEM_PROMPT,
+  PI_DEFAULT_SYSTEM_PROMPT_ZH,
   type ProjectMemory,
   type SessionMode,
   type SkillEntry,
@@ -541,6 +542,7 @@ export interface BuildEffectivePromptInput {
   activeCustomMode?: CustomMode | null;
   referencedSnippets?: string;
   fastMode?: boolean;
+  preferredLocale?: "zh-CN" | "en-US" | null;
   showFollowUpSuggestions?: boolean;
   compactionSummary?: string | null;
   remoteWorkspace?: { hostId: string; remotePath: string; label?: string } | null;
@@ -548,15 +550,28 @@ export interface BuildEffectivePromptInput {
 
 export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
   const sections: string[] = [];
+  const isZh = input.preferredLocale === "zh-CN";
+
+  if (isZh) {
+    sections.push(
+      "[LANGUAGE REQUIREMENT — 强制中文思考与回复]\n请全程严格使用简体中文进行内部思考过程（thinking / thought summary / reasoning）、任务规划、步骤说明与最终回复，不要使用英文撰写思考摘要或分析过程；仅代码、文件路径、命令、符号标识符与专有名词保留原文。",
+    );
+  }
 
   const compactInst = sanitizePromptText(input.compactionSummary ?? "");
   if (compactInst) {
     sections.push(
-      `[CONVERSATION COMPACTION SUMMARY]\nThe earlier conversation history was compacted to preserve context budget. Continue seamlessly from this checkpoint:\n${compactInst}`,
+      isZh
+        ? `[对话上下文压缩摘要]\n此前的对话历史已压缩以节省上下文空间，请基于以下检查点无缝继续：\n${compactInst}`
+        : `[CONVERSATION COMPACTION SUMMARY]\nThe earlier conversation history was compacted to preserve context budget. Continue seamlessly from this checkpoint:\n${compactInst}`,
     );
   }
 
-  const systemInst = sanitizePromptText(input.systemPrompt ?? "");
+  const rawSystemInst = sanitizePromptText(input.systemPrompt ?? "");
+  const systemInst =
+    isZh && rawSystemInst === sanitizePromptText(PI_DEFAULT_SYSTEM_PROMPT)
+      ? sanitizePromptText(PI_DEFAULT_SYSTEM_PROMPT_ZH)
+      : rawSystemInst;
   if (systemInst) {
     sections.push(`[SYSTEM INSTRUCTIONS]\n${systemInst}`);
   }
@@ -625,34 +640,40 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
         });
 
         if (autoDelegate) {
-          const BUILTIN_ROUTING_RULES: ReadonlyArray<[string, string]> = [
+          const BUILTIN_ROUTING_RULES: ReadonlyArray<[string, string, string]> = [
             [
               "explorer",
               "broad codebase search, locating implementations across multiple files/modules, or tracing cross-layer architecture & data flow",
+              "大范围代码库检索、跨模块定位实现、梳理架构与数据流",
             ],
             [
               "code-reviewer",
               "reviewing code changes, diffs, or newly written logic for bugs, edge cases, security risks, or regressions before finishing/committing",
+              "提交前审查代码变更、边界缺陷、安全隐患与回归风险",
             ],
             [
               "test-runner",
               "running test suites, lint, typecheck, or build verification commands (especially with long output or in parallel with other work)",
+              "执行测试套件、Lint、类型检查或构建校验并提炼失败点",
             ],
             [
               "ui-designer",
               "designing, styling, or refining UI layouts, components, responsive polish, or browser-verified visual work",
+              "设计、美化或重构界面布局、交互样式与浏览器实时预览验证",
             ],
             [
               "debugger",
               "investigating tricky bugs, regressions, stack traces, or runtime logs to isolate root causes",
+              "排查疑难 Bug、回归故障、堆栈报错与运行日志以定位根因",
             ],
             [
               "fixer",
               "implementing well-scoped multi-file changes or bug fixes from a clear spec with build/test verification",
+              "按明确方案实施跨多文件的功能改动或修复并完成构建测试验证",
             ],
           ];
           const routingLines = BUILTIN_ROUTING_RULES.filter(([slug]) => bySlug.has(slug)).map(
-            ([slug, rule]) => `- \`${slug}\`: ${rule}`,
+            ([slug, enRule, zhRule]) => `- \`${slug}\`：${isZh ? zhRule : enRule}`,
           );
           const customSlugs = activeList
             .filter(
@@ -661,40 +682,68 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
             .map((sub) => `\`${sub.slug}\``);
           if (customSlugs.length > 0) {
             routingLines.push(
-              `- Custom specialists (${customSlugs.join(", ")}): automatically delegate whenever the request matches their description below`,
+              isZh
+                ? `- 自定义专家（${customSlugs.join("、")}）：当需求符合其职责描述时自动委派`
+                : `- Custom specialists (${customSlugs.join(", ")}): automatically delegate whenever the request matches their description below`,
             );
           }
 
           sections.push(
-            [
-              "[AVAILABLE SUBAGENTS — PROACTIVE AUTO-DELEGATION]",
-              'You are the coordinator with specialized subagents available via MCP tool `delegate_task` (`subagent: "<slug>"`). Each delegated subagent runs in an isolated child session with its own system prompt, configured model, tool allowlist, and live in-chat progress card.',
-              "PROACTIVELY delegate without waiting for the user to ask or specify a subagent name whenever a task matches a specialist's domain or can run in parallel:",
-              ...routingLines,
-              "",
-              "Enabled subagents:",
-              ...rosterLines,
-              "",
-              "Auto-delegation rules:",
-              '1. Automatically call `delegate_task` with `subagent: "<slug>"` and a self-contained brief — do NOT ask the user for permission to delegate or wait for `@agent:<slug>` / `Task(<slug>)`.',
-              '2. `delegate_task` waits for the child subagent(s) to finish before returning (`mode: "wait"` by default), so the parent session always receives completed results before continuing. Launch 2+ independent specialists in parallel in the same turn so they run concurrently and all finish together.',
-              "3. Handle trivial 1-file lookups, simple Q&A, or tiny 1–2 line edits directly yourself to avoid unnecessary overhead.",
-            ].join("\n"),
+            (isZh
+              ? [
+                  "[可用子智能体 — 自动主动委派已开启]",
+                  '你是主协调智能体，可通过 MCP 工具 `delegate_task`（传入 `subagent: "<slug>"`）将专业子任务委派给下方已启用的子智能体。每个子智能体均在独立子会话中运行，拥有独立系统提示词、模型、工具白名单与实时卡片。',
+                  "无需等待用户点名或询问，只要任务符合下方专家领域或适合并行拆分，就应主动委派：",
+                  ...routingLines,
+                  "",
+                  "当前已启用子智能体：",
+                  ...rosterLines,
+                  "",
+                  "自动委派规范：",
+                  '1. 直接调用 `delegate_task` 并指定 `subagent: "<slug>"` 与自包含任务说明，无需先征求用户同意，也无需等用户输入 `@agent:<slug>` 或 `Task(<slug>)`。',
+                  '2. `delegate_task` 默认同步等待子智能体完成后再返回结果（`mode: "wait"`），同一轮发起多个独立 `delegate_task` 会并发执行并等待全部完成后再继续汇总。',
+                  "3. 简单的单文件查看、常规问答或 1–2 行小改动直接自己完成，避免无谓冷启动开销。",
+                ]
+              : [
+                  "[AVAILABLE SUBAGENTS — PROACTIVE AUTO-DELEGATION]",
+                  'You are the coordinator with specialized subagents available via MCP tool `delegate_task` (`subagent: "<slug>"`). Each delegated subagent runs in an isolated child session with its own system prompt, configured model, tool allowlist, and live in-chat progress card.',
+                  "PROACTIVELY delegate without waiting for the user to ask or specify a subagent name whenever a task matches a specialist's domain or can run in parallel:",
+                  ...routingLines,
+                  "",
+                  "Enabled subagents:",
+                  ...rosterLines,
+                  "",
+                  "Auto-delegation rules:",
+                  '1. Automatically call `delegate_task` with `subagent: "<slug>"` and a self-contained brief — do NOT ask the user for permission to delegate or wait for `@agent:<slug>` / `Task(<slug>)`.',
+                  '2. `delegate_task` waits for the child subagent(s) to finish before returning (`mode: "wait"` by default), so the parent session always receives completed results before continuing. Launch 2+ independent specialists in parallel in the same turn so they run concurrently and all finish together.',
+                  "3. Handle trivial 1-file lookups, simple Q&A, or tiny 1–2 line edits directly yourself to avoid unnecessary overhead.",
+                ]
+            ).join("\n"),
           );
         } else {
           sections.push(
-            [
-              "[AVAILABLE SUBAGENTS — MANUAL MODE]",
-              'Enabled subagents available via `delegate_task` (`subagent: "<slug>"`):',
-              ...rosterLines,
-              "Auto-delegation is disabled. Only invoke a subagent when the user explicitly requests one by name, `@agent:<slug>`, or `Task(<slug>)`.",
-            ].join("\n"),
+            (isZh
+              ? [
+                  "[可用子智能体 — 手动委派模式]",
+                  '当前已启用的子智能体（可通过 `delegate_task` 指定 `subagent: "<slug>"` 调用）：',
+                  ...rosterLines,
+                  "自动委派已关闭；仅在用户明确指定子智能体名称、`@agent:<slug>` 或 `Task(<slug>)` 时才调用。",
+                ]
+              : [
+                  "[AVAILABLE SUBAGENTS — MANUAL MODE]",
+                  'Enabled subagents available via `delegate_task` (`subagent: "<slug>"`):',
+                  ...rosterLines,
+                  "Auto-delegation is disabled. Only invoke a subagent when the user explicitly requests one by name, `@agent:<slug>`, or `Task(<slug>)`.",
+                ]
+            ).join("\n"),
           );
         }
       } else if (autoDelegate) {
         const slugsSummary = activeList.map((sub) => `\`${sub.slug}\``).join(", ");
         sections.push(
-          `[SUBAGENT AUTO-DELEGATION]\nEnabled subagents: ${slugsSummary}. Proactively call \`delegate_task\` with \`subagent: "<slug>"\` (without waiting for the user to specify a subagent) whenever the request fits a specialist or benefits from parallel execution; handle trivial 1-file/quick tasks directly.`,
+          isZh
+            ? `[子智能体自动委派提醒]\n当前已启用：${slugsSummary}。任务匹配专长或适合并行时请主动调用 \`delegate_task\`（传 \`subagent: "<slug>"\`），无需等待用户指定；简单单文件/快速任务直接处理。`
+            : `[SUBAGENT AUTO-DELEGATION]\nEnabled subagents: ${slugsSummary}. Proactively call \`delegate_task\` with \`subagent: "<slug>"\` (without waiting for the user to specify a subagent) whenever the request fits a specialist or benefits from parallel execution; handle trivial 1-file/quick tasks directly.`,
         );
       }
     }
@@ -754,13 +803,17 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
 
   if (input.fastMode) {
     sections.push(
-      `[FAST MODE]\nBe concise, direct, and prioritize quick execution over lengthy deliberation.`,
+      isZh
+        ? "[快速模式]\n保持回复简洁直接，优先快速执行并减少冗长推演。"
+        : `[FAST MODE]\nBe concise, direct, and prioritize quick execution over lengthy deliberation.`,
     );
   }
 
   if (input.showFollowUpSuggestions) {
     sections.push(
-      `[FOLLOW-UP SUGGESTIONS]\nAt the very end of your final response, append a hidden HTML comment containing a valid JSON array of 2-3 concise, context-relevant next-step prompts the user may want to ask next (written in the same language as the user's message, each under 24 characters): <!-- FOLLOW_UPS: ["...", "...", "..."] -->`,
+      isZh
+        ? `[后续建议]\n请在最终回复末尾附加一行隐藏 HTML 注释，内容为包含 2–3 条简短后续中文提问（每条不超过 24 字）的合法 JSON 数组：<!-- FOLLOW_UPS: ["...", "...", "..."] -->`
+        : `[FOLLOW-UP SUGGESTIONS]\nAt the very end of your final response, append a hidden HTML comment containing a valid JSON array of 2-3 concise, context-relevant next-step prompts the user may want to ask next (written in the same language as the user's message, each under 24 characters): <!-- FOLLOW_UPS: ["...", "...", "..."] -->`,
     );
   }
 

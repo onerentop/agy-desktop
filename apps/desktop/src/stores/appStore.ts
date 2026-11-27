@@ -423,6 +423,7 @@ const DEFAULT_CONFIG: AppConfig = {
   disabledSubagentIds: [],
   subagentToolsById: {},
   subagentModelsById: {},
+  subagentThoughtLevelsById: {},
   clipboardHistory: [],
   onboardingCompleted: false,
   networkProxy: {

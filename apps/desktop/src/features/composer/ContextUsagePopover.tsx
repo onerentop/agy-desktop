@@ -31,6 +31,7 @@ export function ContextUsagePopover({
   const turns = useAppStore((s) => s.turns);
   const contextCheckpoints = useAppStore((s) => s.contextCheckpoints);
   const compactSession = useAppStore((s) => s.compactSession);
+  const refreshWorkers = useAppStore((s) => s.refreshWorkers);
   const isRunning = useAppStore((s) => s.runningSessions[sessionId] === true);
   const liveText = useAppStore((s) => s.streamingTextBySession[sessionId]) ?? "";
   const liveThinking = useAppStore((s) => s.streamingThinkingBySession[sessionId]) ?? "";
@@ -52,6 +53,12 @@ export function ContextUsagePopover({
   const [showUsedMode, setShowUsedMode] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Refresh child subagent metrics whenever the inspector popover opens so rolled-up stats stay fresh.
+  useEffect(() => {
+    if (!open || !sessionId) return;
+    void refreshWorkers(sessionId);
+  }, [open, sessionId, refreshWorkers]);
 
   // Tick smoothly every 250ms while running (for live tokens/s speed), or 1s while open/workers active
   useEffect(() => {
@@ -115,6 +122,8 @@ export function ContextUsagePopover({
         : "stroke-[var(--status-success)]";
 
   const latestCheckpoint = contextCheckpoints[0] ?? null;
+  const shouldSuggestCompact =
+    !isRunning && blocks.length > 0 && (view.usedTokens >= 200_000 || view.usedPct >= 25);
 
   const formatPhaseTiming = (ms: number, pct: number | null) => {
     if (ms <= 0) return "—";
@@ -163,6 +172,12 @@ export function ContextUsagePopover({
         <span className="font-mono">
           {showUsedMode ? `${view.usedPct}%` : `${view.remainPct}%`}
         </span>
+        {shouldSuggestCompact && (
+          <span
+            title={t("contextCompactSpeedHint", { count: formatCompactTokens(view.usedTokens) })}
+            className="h-1.5 w-1.5 rounded-full bg-[var(--status-warning)]"
+          />
+        )}
         {isRunning && view.tokensPerSec !== null && (
           <span className="border-l border-[var(--border-subtle)] pl-1.5 font-mono text-[10.5px] text-[var(--status-running)]">
             {view.tokensPerSecEstimated ? "≈" : ""}
@@ -360,6 +375,11 @@ export function ContextUsagePopover({
 
           {/* Latest Compaction & Compact Action */}
           <div className="mt-3 border-t border-[var(--border-subtle)] pt-2.5">
+            {shouldSuggestCompact && (
+              <div className="mb-2 rounded-lg border border-[var(--status-warning)]/35 bg-[var(--status-warning)]/10 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--status-warning)]">
+                {t("contextCompactSpeedHint", { count: formatCompactTokens(view.usedTokens) })}
+              </div>
+            )}
             {latestCheckpoint && (
               <div className="mb-2 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                 <span>{t("contextLatestCheckpoint")}</span>

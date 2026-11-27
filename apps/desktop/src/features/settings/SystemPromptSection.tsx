@@ -1,5 +1,6 @@
 import {
   PI_DEFAULT_SYSTEM_PROMPT,
+  PI_DEFAULT_SYSTEM_PROMPT_ZH,
   type SystemPromptPolicy,
   type SystemPromptPreset,
 } from "@agy-desktop/shared";
@@ -24,26 +25,25 @@ export function SystemPromptSection() {
   const updateConfig = useAppStore((s) => s.updateConfig);
   const showToast = useAppStore((s) => s.showToast);
 
+  const defaultPiPrompt =
+    config.locale === "zh-CN" ? PI_DEFAULT_SYSTEM_PROMPT_ZH : PI_DEFAULT_SYSTEM_PROMPT;
+
   const policy: SystemPromptPolicy = {
     ...DEFAULT_POLICY,
     ...(config.systemPrompt ?? {}),
   };
 
   const persistedText =
-    policy.preset === "pi-default"
-      ? PI_DEFAULT_SYSTEM_PROMPT
-      : policy.customPrompt || PI_DEFAULT_SYSTEM_PROMPT;
+    policy.preset === "pi-default" ? defaultPiPrompt : policy.customPrompt || defaultPiPrompt;
 
   const [draft, setDraft] = useState(persistedText);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setDraft(
-      policy.preset === "pi-default"
-        ? PI_DEFAULT_SYSTEM_PROMPT
-        : policy.customPrompt || PI_DEFAULT_SYSTEM_PROMPT,
+      policy.preset === "pi-default" ? defaultPiPrompt : policy.customPrompt || defaultPiPrompt,
     );
-  }, [policy.preset, policy.customPrompt]);
+  }, [policy.preset, policy.customPrompt, defaultPiPrompt]);
 
   const patchPolicy = async (patch: Partial<SystemPromptPolicy>, toastMsg?: string) => {
     setSaving(true);
@@ -111,7 +111,7 @@ export function SystemPromptSection() {
               type="button"
               onClick={() => {
                 if (p.id === "pi-default") {
-                  setDraft(PI_DEFAULT_SYSTEM_PROMPT);
+                  setDraft(defaultPiPrompt);
                   void patchPolicy(
                     {
                       preset: "pi-default",
@@ -123,7 +123,7 @@ export function SystemPromptSection() {
                   void patchPolicy(
                     {
                       preset: "custom",
-                      customPrompt: draft.trim() ? draft : PI_DEFAULT_SYSTEM_PROMPT,
+                      customPrompt: draft.trim() ? draft : defaultPiPrompt,
                     },
                     t("sysPromptSavedToast"),
                   );
@@ -163,9 +163,9 @@ export function SystemPromptSection() {
                 type="button"
                 disabled={saving}
                 onClick={() => {
-                  setDraft(PI_DEFAULT_SYSTEM_PROMPT);
+                  setDraft(defaultPiPrompt);
                   void patchPolicy(
-                    { preset: "pi-default", customPrompt: PI_DEFAULT_SYSTEM_PROMPT },
+                    { preset: "pi-default", customPrompt: defaultPiPrompt },
                     t("sysPromptResetToast"),
                   );
                 }}
@@ -181,7 +181,10 @@ export function SystemPromptSection() {
                   void patchPolicy(
                     {
                       preset:
-                        draft.trim() === PI_DEFAULT_SYSTEM_PROMPT.trim() ? "pi-default" : "custom",
+                        draft.trim() === defaultPiPrompt.trim() ||
+                        draft.trim() === PI_DEFAULT_SYSTEM_PROMPT.trim()
+                          ? "pi-default"
+                          : "custom",
                       customPrompt: draft,
                     },
                     t("sysPromptSavedToast"),

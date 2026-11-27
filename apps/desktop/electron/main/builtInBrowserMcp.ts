@@ -481,6 +481,68 @@ function asBoolean(v: unknown): boolean | undefined {
  * to `agy acp` sessions so the LLM can open, navigate, inspect, interact with, and
  * screenshot web pages live inside the desktop workbench.
  */
+export interface SessionMcpToolPolicy {
+  isWorker: boolean;
+  allowedSubagentTools: readonly string[] | null;
+  computerUseEnabled: boolean;
+  hasSshHosts: boolean;
+}
+
+/**
+ * Computes which built-in MCP tool groups should be exposed to a given desktop session.
+ * Trimming irrelevant tool schemas (e.g. omitting 12 browser + 9 orchestration + 5 computer + 4 SSH
+ * tools from read-only subagents, or omitting Computer Use / SSH when unconfigured) reduces prompt
+ * token bloat and speeds up TTFT on every model turn.
+ */
+export function selectMcpToolsForSession(input: {
+  hasSessionOrchestration: boolean;
+  hasComputerUse: boolean;
+  hasRemoteSsh: boolean;
+  policy: SessionMcpToolPolicy | null;
+}): {
+  includeBrowser: boolean;
+  includeOrchestration: boolean;
+  includeComputerUse: boolean;
+  includeRemoteSsh: boolean;
+  tools: McpToolDefinition[];
+} {
+  const { hasSessionOrchestration, hasComputerUse, hasRemoteSsh, policy } = input;
+  const allowSet =
+    policy?.allowedSubagentTools && policy.allowedSubagentTools.length > 0
+      ? new Set(policy.allowedSubagentTools.map((t) => t.trim().toLowerCase()))
+      : null;
+
+  const includeBrowser =
+    !policy?.isWorker || !allowSet || allowSet.has("browserpreview") || allowSet.has("mcp");
+
+  const includeOrchestration = hasSessionOrchestration && !policy?.isWorker;
+
+  const includeComputerUse =
+    hasComputerUse && (policy ? policy.computerUseEnabled && !policy.isWorker : true);
+
+  const includeRemoteSsh =
+    hasRemoteSsh &&
+    (policy
+      ? policy.hasSshHosts &&
+        (!policy.isWorker || !allowSet || allowSet.has("bash") || allowSet.has("mcp"))
+      : true);
+
+  const tools: McpToolDefinition[] = [
+    ...(includeBrowser ? BROWSER_MCP_TOOLS : []),
+    ...(includeOrchestration ? SESSION_ORCHESTRATION_MCP_TOOLS : []),
+    ...(includeComputerUse ? COMPUTER_USE_MCP_TOOLS : []),
+    ...(includeRemoteSsh ? REMOTE_SSH_MCP_TOOLS : []),
+  ];
+
+  return {
+    includeBrowser,
+    includeOrchestration,
+    includeComputerUse,
+    includeRemoteSsh,
+    tools,
+  };
+}
+
 export class BuiltInBrowserMcpServer {
   private readonly browser: PreviewBrowserController;
   private readonly screenshotsDir?: string;
@@ -491,6 +553,9 @@ export class BuiltInBrowserMcpServer {
   private sessionOrchestration: SessionOrchestrationMcpService | null;
   private computerUse: ComputerUseService | null;
   private remoteSsh: RemoteSshService | null;
+  private sessionToolPolicyResolver:
+    | ((sessionId: string | null) => Promise<SessionMcpToolPolicy | null>)
+    | null = null;
   private server: http.Server | null = null;
   private port: number | null = null;
 
@@ -500,6 +565,9 @@ export class BuiltInBrowserMcpServer {
     sessionOrchestration?: SessionOrchestrationMcpService | null;
     computerUse?: ComputerUseService | null;
     remoteSsh?: RemoteSshService | null;
+    resolveSessionToolPolicy?:
+      | ((sessionId: string | null) => Promise<SessionMcpToolPolicy | null>)
+      | null;
     onRevealPreview?: () => void;
     logger?: DiagnosticsLogger;
   }) {
@@ -508,8 +576,15 @@ export class BuiltInBrowserMcpServer {
     this.sessionOrchestration = options.sessionOrchestration ?? null;
     this.computerUse = options.computerUse ?? null;
     this.remoteSsh = options.remoteSsh ?? null;
+    this.sessionToolPolicyResolver = options.resolveSessionToolPolicy ?? null;
     this.onRevealPreview = options.onRevealPreview;
     this.logger = options.logger;
+  }
+
+  setSessionToolPolicyResolver(
+    resolver: ((sessionId: string | null) => Promise<SessionMcpToolPolicy | null>) | null,
+  ): void {
+    this.sessionToolPolicyResolver = resolver;
   }
 
   setSessionOrchestration(service: SessionOrchestrationMcpService | null): void {
@@ -796,23 +871,36 @@ export class BuiltInBrowserMcpServer {
         return {};
       case "initialize": {
         const clientVersion = asString(params.protocolVersion)?.trim();
-        const extraParts: string[] = [];
-        if (this.sessionOrchestration) {
-          extraParts.push(
+        const policy = this.sessionToolPolicyResolver
+          ? await this.sessionToolPolicyResolver(callerSessionId).catch(() => null)
+          : null;
+        const selected = selectMcpToolsForSession({
+          hasSessionOrchestration: Boolean(this.sessionOrchestration),
+          hasComputerUse: Boolean(this.computerUse),
+          hasRemoteSsh: Boolean(this.remoteSsh),
+          policy,
+        });
+        const parts: string[] = [];
+        if (selected.includeBrowser) {
+          parts.push(
+            "AGY Desktop built-in interactive browser (right-side Preview panel). Use browser_open / browser_navigate to show pages live to the user, browser_snapshot to read text and get element ref IDs (e1, e2...), browser_click / browser_type / browser_press / browser_scroll to interact, and browser_screenshot to visually inspect pages.",
+          );
+        }
+        if (selected.includeOrchestration) {
+          parts.push(
             "Cross-session orchestration is enabled: use delegate_task/task_status/task_cancel to run child subagent sessions (delegate_task blocks by default until child subagents complete so the parent session waits for their results before continuing; parallel delegate_task calls in the same turn execute concurrently) and session_list/session_read/session_send/session_wait/session_launch/session_interrupt to inspect and coordinate other desktop sessions.",
           );
         }
-        if (this.computerUse) {
-          extraParts.push(
+        if (selected.includeComputerUse) {
+          parts.push(
             "Guarded Computer Use tools (computer_status/computer_list_sources/computer_screenshot/computer_open_url/computer_focus_window) are available when enabled with an active user lease.",
           );
         }
-        if (this.remoteSsh) {
-          extraParts.push(
+        if (selected.includeRemoteSsh) {
+          parts.push(
             "Remote SSH workspace tools (ssh_list_hosts/ssh_list_dir/ssh_read_file/ssh_exec) are available for configured SSH hosts.",
           );
         }
-        const extraInstructions = extraParts.length > 0 ? ` ${extraParts.join(" ")}` : "";
         return {
           protocolVersion: clientVersion || "2025-03-26",
           capabilities: {
@@ -822,18 +910,25 @@ export class BuiltInBrowserMcpServer {
             name: BUILT_IN_BROWSER_MCP_NAME,
             version: MCP_SERVER_VERSION,
           },
-          instructions: `AGY Desktop built-in interactive browser (right-side Preview panel). Use browser_open / browser_navigate to show pages live to the user, browser_snapshot to read text and get element ref IDs (e1, e2...), browser_click / browser_type / browser_press / browser_scroll to interact, and browser_screenshot to visually inspect pages.${extraInstructions}`,
+          instructions:
+            parts.join(" ") ||
+            "AGY Desktop built-in MCP server (no optional desktop tools enabled for this scoped subagent session).",
         };
       }
-      case "tools/list":
+      case "tools/list": {
+        const policy = this.sessionToolPolicyResolver
+          ? await this.sessionToolPolicyResolver(callerSessionId).catch(() => null)
+          : null;
+        const selected = selectMcpToolsForSession({
+          hasSessionOrchestration: Boolean(this.sessionOrchestration),
+          hasComputerUse: Boolean(this.computerUse),
+          hasRemoteSsh: Boolean(this.remoteSsh),
+          policy,
+        });
         return {
-          tools: [
-            ...BROWSER_MCP_TOOLS,
-            ...(this.sessionOrchestration ? SESSION_ORCHESTRATION_MCP_TOOLS : []),
-            ...(this.computerUse ? COMPUTER_USE_MCP_TOOLS : []),
-            ...(this.remoteSsh ? REMOTE_SSH_MCP_TOOLS : []),
-          ],
+          tools: selected.tools,
         };
+      }
       case "tools/call": {
         const name = asString(params.name) ?? "";
         const args =

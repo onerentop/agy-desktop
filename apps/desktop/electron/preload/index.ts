@@ -104,6 +104,8 @@ const agyDesktop: AgyDesktopApi = {
       ipcRenderer.invoke("subagents:toggle", id, enabled, projectPath),
     setModel: (id, model, projectPath) =>
       ipcRenderer.invoke("subagents:setModel", id, model, projectPath),
+    setThoughtLevel: (id, thoughtLevel, projectPath) =>
+      ipcRenderer.invoke("subagents:setThoughtLevel", id, thoughtLevel, projectPath),
     delete: (id) => ipcRenderer.invoke("subagents:delete", id),
   },
   plugins: {

@@ -861,6 +861,11 @@ export function registerIpcHandlers(deps: {
     (_ev, id: string, model: string | null, projectPath?: string | null) =>
       extensions.setSubagentModel(id, model, projectPath),
   );
+  ipcMain.handle(
+    "subagents:setThoughtLevel",
+    (_ev, id: string, thoughtLevel: string | null, projectPath?: string | null) =>
+      extensions.setSubagentThoughtLevel(id, thoughtLevel, projectPath),
+  );
   ipcMain.handle("subagents:delete", async (_ev, id: string) => {
     await extensions.deleteSubagent(id);
   });

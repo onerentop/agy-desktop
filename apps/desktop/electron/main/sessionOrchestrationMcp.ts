@@ -9,6 +9,7 @@ import type {
   SessionMode,
   TranscriptBlock,
 } from "@agy-desktop/shared";
+import { resolveSubagentExecutionSpec } from "./builtinSubagents.ts";
 import { checkConcurrencyBudget } from "./orchestratorService.ts";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
@@ -766,8 +767,21 @@ export class SessionOrchestrationMcpService {
     const title =
       explicitTitle ||
       (matchedSubagent ? `${matchedSubagent.name} · ${derivedTaskTitle}` : derivedTaskTitle);
-    const modelId =
-      asString(args.modelId)?.trim() || matchedSubagent?.model || caller.modelId || null;
+    const executionSpec = resolveSubagentExecutionSpec({
+      explicitModelId: asString(args.modelId)?.trim() || null,
+      subagent: matchedSubagent,
+      catalogModels: cfg.cachedModels,
+      fallbackModelId: caller.modelId,
+      fallbackThoughtLevel: caller.thoughtLevel ?? cfg.defaultThoughtLevel,
+    });
+    const modelId = executionSpec.modelId;
+    const effectiveSubagentOverride: CustomSubagent | null = matchedSubagent
+      ? {
+          ...matchedSubagent,
+          model: modelId,
+          thoughtLevel: executionSpec.thoughtLevel ?? matchedSubagent.thoughtLevel ?? null,
+        }
+      : null;
     const isolation = args.isolation === "worktree" ? "worktree" : "shared";
     const waitMode = args.mode === "async" ? "async" : "wait";
     const timeoutMs = clampDelegateTimeout(asNumber(args.timeoutMs));
@@ -867,7 +881,7 @@ export class SessionOrchestrationMcpService {
             sessionId: childSession.id,
             text: task,
           },
-          matchedSubagent ? { overrideSubagent: matchedSubagent } : undefined,
+          effectiveSubagentOverride ? { overrideSubagent: effectiveSubagentOverride } : undefined,
         );
         if (!this.cancelledTaskIds.has(taskId)) {
           const blocks = await this.deps.listTranscript(childSession.id).catch(() => []);

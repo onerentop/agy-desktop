@@ -4,6 +4,8 @@ import {
   evaluateSubagentToolPolicy,
   materializeBuiltInSubagents,
   parseSubagentMarkdown,
+  pickPreferredFastModelId,
+  resolveSubagentExecutionSpec,
   sanitizeSubagentModel,
 } from "../electron/main/builtinSubagents.ts";
 import {
@@ -162,6 +164,21 @@ describe("Batch 2 prompt context assembly (instructions, memory, skills, subagen
       showFollowUpSuggestions: false,
     });
     expect(withoutFollowUps).not.toContain("[FOLLOW-UP SUGGESTIONS]");
+
+    const zhPrompt = buildEffectivePrompt({
+      userText: "检查一下构建脚本",
+      sessionMode: "agent",
+      systemPrompt:
+        "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use bash or PowerShell for file operations like listing, searching, and finding files\n- Use read to examine files instead of cat or sed.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edit's old text must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n- 优先在单轮并行发起独立的只读、搜索或子智能体调用，并在单条 shell 命令中合并连续检查步骤，减少多轮往返与重复启动 shell 的开销\n- 思考过程（thinking/reasoning）和所有回复都必须使用简体中文（代码、文件路径、命令、符号标识符与专有名词保留原文）\n</rules>",
+      skipStaticContext: true,
+      preferredLocale: "zh-CN",
+      showFollowUpSuggestions: true,
+    });
+    expect(zhPrompt.startsWith("[LANGUAGE REQUIREMENT — 强制中文思考与回复]")).toBe(true);
+    expect(zhPrompt).toContain("思考过程");
+    expect(zhPrompt).toContain("简体中文");
+    expect(zhPrompt).toContain("你是运行在 AGY Desktop 中的中文编程智能体助手");
+    expect(zhPrompt).toContain("[后续建议]");
   });
 
   it("materializes built-in subagents, parses markdown subagents, and supports Task(<slug>) invocation", () => {
@@ -306,5 +323,63 @@ Measure before optimizing and cite exact file/line numbers.`,
 
     // Unknown tool targeting a path containing "search" must defer (null), not auto-allow
     expect(evaluateSubagentToolPolicy("other", "custom_action src/search.ts", readOnly)).toBeNull();
+  });
+
+  it("tiers subagent model and thoughtLevel for speed while honoring explicit user overrides", () => {
+    const catalog = [
+      { id: "gemini-4-neon", name: "Gemini 4 Neon" },
+      { id: "gemini-4-argon", name: "Gemini 4 Argon" },
+      { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash" },
+      { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+    ];
+    expect(pickPreferredFastModelId(catalog)).toBe("gemini-3.8-flash");
+    expect(pickPreferredFastModelId([{ id: "gemini-4-neon" }, { id: "gemini-4-argon" }])).toBe(
+      "gemini-4-argon",
+    );
+
+    const builtIns = materializeBuiltInSubagents(new Set());
+    const explorer = builtIns.find((b) => b.slug === "explorer");
+    const reviewer = builtIns.find((b) => b.slug === "code-reviewer");
+    const debuggerSub = builtIns.find((b) => b.slug === "debugger");
+
+    // Explorer defaults to fast model + low thought level instead of inheriting heavy model + high
+    expect(
+      resolveSubagentExecutionSpec({
+        subagent: explorer,
+        catalogModels: catalog,
+        fallbackModelId: "gemini-4-neon",
+        fallbackThoughtLevel: "high",
+      }),
+    ).toEqual({ modelId: "gemini-3.8-flash", thoughtLevel: "low" });
+
+    // Explicit user-selected model overrides fast-model auto-selection
+    expect(
+      resolveSubagentExecutionSpec({
+        subagent: explorer ? { ...explorer, model: "claude-sonnet-5-5" } : null,
+        catalogModels: catalog,
+        fallbackModelId: "gemini-4-neon",
+        fallbackThoughtLevel: "high",
+      }),
+    ).toEqual({ modelId: "claude-sonnet-5-5", thoughtLevel: "low" });
+
+    // Code-reviewer keeps parent model quality with balanced medium thoughtLevel
+    expect(
+      resolveSubagentExecutionSpec({
+        subagent: reviewer,
+        catalogModels: catalog,
+        fallbackModelId: "gemini-4-neon",
+        fallbackThoughtLevel: "high",
+      }),
+    ).toEqual({ modelId: "gemini-4-neon", thoughtLevel: "medium" });
+
+    // Debugger keeps high thoughtLevel for deep root-cause diagnosis
+    expect(
+      resolveSubagentExecutionSpec({
+        subagent: debuggerSub,
+        catalogModels: catalog,
+        fallbackModelId: "gemini-4-neon",
+        fallbackThoughtLevel: "medium",
+      }),
+    ).toEqual({ modelId: "gemini-4-neon", thoughtLevel: "high" });
   });
 });

@@ -371,6 +371,11 @@ export interface AgyDesktopApi {
       model: string | null,
       projectPath?: string | null,
     ) => Promise<CustomSubagent>;
+    setThoughtLevel: (
+      id: string,
+      thoughtLevel: string | null,
+      projectPath?: string | null,
+    ) => Promise<CustomSubagent>;
     delete: (id: string) => Promise<void>;
   };
   plugins: {

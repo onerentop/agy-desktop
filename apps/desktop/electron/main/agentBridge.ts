@@ -214,6 +214,11 @@ export class AgentBridge {
     return this.activeTurns.has(sessionId);
   }
 
+  getActiveSubagentTools(sessionId: string): string[] | null {
+    const tools = this.activeTurns.get(sessionId)?.activeSubagentTools;
+    return tools && tools.length > 0 ? [...tools] : null;
+  }
+
   async waitForSessionIdle(
     sessionId: string,
     timeoutMs = 30_000,
@@ -1580,6 +1585,11 @@ export class AgentBridge {
       void (async () => {
         const dispatchStartedAt = Date.now();
         try {
+          // Populate subagent tool allowlist BEFORE `pool.ensureStarted` so the MCP server's
+          // `tools/list` handshake immediately trims irrelevant desktop tools for this child session.
+          if (opts?.overrideSubagent?.tools && opts.overrideSubagent.tools.length > 0) {
+            acc.activeSubagentTools = [...opts.overrideSubagent.tools];
+          }
           // Start Git pre-turn snapshot in background; never block session/prompt on Git hashing
           const preTurnPromise = effectiveWorkspacePath
             ? this.host
@@ -1734,9 +1744,24 @@ export class AgentBridge {
               ?.value ??
             activeModelObj?.thoughtLevels[0]?.value ??
             "low";
+          const resolveModelThought = (wanted: string | null | undefined): string | null => {
+            const norm = wanted?.trim();
+            if (!norm) return null;
+            if (!activeModelObj || activeModelObj.thoughtLevels.length === 0) return norm;
+            const exact = activeModelObj.thoughtLevels.find(
+              (lvl) => lvl.value.toLowerCase() === norm.toLowerCase(),
+            );
+            if (exact) return exact.value;
+            if (norm.toLowerCase() === "low") return fastThought;
+            return activeModelObj.thoughtLevels[0]?.value ?? norm;
+          };
+          const balancedDefaultThought = resolveModelThought("medium");
           const desiredThought = session.fastMode
             ? fastThought
-            : (session.thoughtLevel ?? cfg.defaultThoughtLevel);
+            : (resolveModelThought(activeSubagent?.thoughtLevel) ??
+              resolveModelThought(session.thoughtLevel) ??
+              resolveModelThought(cfg.defaultThoughtLevel) ??
+              balancedDefaultThought);
           if (desiredThought && desiredThought !== runtime.currentThought) {
             await runtime.setThoughtLevel(desiredThought).catch(() => {});
           }
@@ -1803,6 +1828,7 @@ export class AgentBridge {
             activeCustomMode,
             referencedSnippets,
             fastMode: session.fastMode,
+            preferredLocale: cfg.locale,
             showFollowUpSuggestions: Boolean(cfg.showFollowUpSuggestions),
             compactionSummary: !resumedExistingSession ? (checkpoints[0]?.summary ?? null) : null,
             remoteWorkspace,

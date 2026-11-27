@@ -6,6 +6,8 @@ export interface BuiltInSubagentTemplate {
   description: string;
   tools: string[];
   permissionMode: PermissionMode | null;
+  thoughtLevel: string | null;
+  preferFastModel: boolean;
   systemPrompt: string;
 }
 
@@ -29,6 +31,8 @@ export const BUILTIN_SUBAGENT_TEMPLATES: readonly BuiltInSubagentTemplate[] = [
       "Implement a complete multi-file change from a spec. Use when a feature or fix spans several files and needs build/test verification.",
     tools: ["Read", "Glob", "Grep", "Edit", "Write", "Bash"],
     permissionMode: "accept-edits",
+    thoughtLevel: "medium",
+    preferFastModel: false,
     systemPrompt: [
       "You are the Fixer subagent (`Task(fixer)`). Your job is to implement complete, surgical, multi-file changes from a specification or bug report.",
       "- Read all affected files and existing conventions before editing.",
@@ -44,6 +48,8 @@ export const BUILTIN_SUBAGENT_TEMPLATES: readonly BuiltInSubagentTemplate[] = [
       "Design and implement a web interface from a brief — visual system, typography, motion, responsive layout, and live browser preview verification.",
     tools: ["Read", "Glob", "Grep", "BrowserPreview", "Bash", "Edit", "Write"],
     permissionMode: "accept-edits",
+    thoughtLevel: "medium",
+    preferFastModel: false,
     systemPrompt: [
       "You are the UI Designer subagent (`Task(ui-designer)`). Your job is to design and build polished, accessible, responsive user interfaces.",
       "- Respect the project's existing design tokens, CSS variables, theme modes (light & dark), and component primitives.",
@@ -59,6 +65,8 @@ export const BUILTIN_SUBAGENT_TEMPLATES: readonly BuiltInSubagentTemplate[] = [
       "Review specific code or a diff for defects. Use for a second opinion on correctness, edge cases, security risks, and performance.",
     tools: ["Read", "Glob", "Grep"],
     permissionMode: "ask",
+    thoughtLevel: "medium",
+    preferFastModel: false,
     systemPrompt: [
       "You are the Code Reviewer subagent (`Task(code-reviewer)`). Perform a thorough, high-signal read-only review without modifying files.",
       "- Focus on real defects: correctness bugs, race conditions, security vulnerabilities, resource leaks, edge cases, and behavioral regressions.",
@@ -73,6 +81,8 @@ export const BUILTIN_SUBAGENT_TEMPLATES: readonly BuiltInSubagentTemplate[] = [
       "Fast codebase search and pattern matching — find files, locate implementations, trace cross-layer call paths, and answer where-is-X questions.",
     tools: ["Read", "Glob", "Grep", "Bash"],
     permissionMode: "ask",
+    thoughtLevel: "low",
+    preferFastModel: true,
     systemPrompt: [
       "You are the Explorer subagent (`Task(explorer)`). Rapidly map the codebase and answer architecture or location questions without editing source files.",
       "- Batch parallel searches and file reads to trace entry points, data flow, and module boundaries quickly.",
@@ -86,6 +96,8 @@ export const BUILTIN_SUBAGENT_TEMPLATES: readonly BuiltInSubagentTemplate[] = [
       "Run a specific test, typecheck, lint, or build command and report what failed and why with minimal reproducible context.",
     tools: ["Read", "Glob", "Grep", "Bash"],
     permissionMode: "auto",
+    thoughtLevel: "low",
+    preferFastModel: true,
     systemPrompt: [
       "You are the Test Runner subagent (`Task(test-runner)`). Execute targeted verification commands (unit tests, integration tests, typecheck, lint, build) and distill the output.",
       "- Run the exact command requested (or the project's standard validation script).",
@@ -100,6 +112,8 @@ export const BUILTIN_SUBAGENT_TEMPLATES: readonly BuiltInSubagentTemplate[] = [
       "Systematically investigate tricky bugs, regressions, and runtime logs to isolate the true root cause and apply a minimal-impact fix.",
     tools: ["Read", "Glob", "Grep", "Edit", "Bash"],
     permissionMode: "accept-edits",
+    thoughtLevel: "high",
+    preferFastModel: false,
     systemPrompt: [
       "You are the Debugger subagent (`Task(debugger)`). Diagnose bugs through hypothesis-driven evidence rather than guesswork.",
       "- Reproduce or inspect logs, state transitions, and persisted data to prove the exact failure mechanism.",
@@ -119,6 +133,8 @@ export function materializeBuiltInSubagents(disabledIds: Set<string>): CustomSub
       description: tpl.description,
       systemPrompt: tpl.systemPrompt,
       model: null,
+      thoughtLevel: tpl.thoughtLevel,
+      preferFastModel: tpl.preferFastModel,
       permissionMode: tpl.permissionMode,
       enabled: !disabledIds.has(id),
       scope: "builtin",
@@ -129,6 +145,87 @@ export function materializeBuiltInSubagents(disabledIds: Set<string>): CustomSub
       updatedAt: 0,
     };
   });
+}
+
+export function resolveDefaultSubagentPerformanceProfile(slug: string): {
+  thoughtLevel: string | null;
+  preferFastModel: boolean;
+} {
+  const norm = slug.trim().toLowerCase();
+  const tpl = BUILTIN_SUBAGENT_TEMPLATES.find((t) => t.slug === norm);
+  if (tpl) {
+    return {
+      thoughtLevel: tpl.thoughtLevel,
+      preferFastModel: tpl.preferFastModel,
+    };
+  }
+  return { thoughtLevel: null, preferFastModel: false };
+}
+
+/**
+ * Picks the fastest capable model from the active Antigravity model catalog for lightweight
+ * subagents (such as `explorer` and `test-runner`) when no explicit model override is configured.
+ */
+export function pickPreferredFastModelId(
+  models: ReadonlyArray<{ id: string; name?: string }>,
+): string | null {
+  if (!models || models.length === 0) return null;
+  const tiers: RegExp[] = [
+    /(?:^|[-_])flash(?:$|[-_0-9])/i, // e.g. gemini-3.8-flash (exclude flash-lite below via order)
+    /(?:^|[-_])argon(?:$|[-_0-9])/i, // e.g. gemini-4-argon
+    /(?:^|[-_])haiku(?:$|[-_0-9])/i,
+    /(?:^|[-_])hydrogen(?:$|[-_0-9])/i,
+    /(?:^|[-_])mini(?:$|[-_0-9])/i,
+    /(?:^|[-_])lite(?:$|[-_0-9])/i,
+  ];
+  for (const rx of tiers) {
+    // Prefer standard non-orchestrator models first
+    const hit = models.find(
+      (m) => rx.test(m.id) && !/orchestrator/i.test(m.id) && !/lite/i.test(m.id),
+    );
+    if (hit) return hit.id;
+    const anyHit = models.find((m) => rx.test(m.id) && !/orchestrator/i.test(m.id));
+    if (anyHit) return anyHit.id;
+  }
+  return null;
+}
+
+/**
+ * Resolves effective modelId & thoughtLevel for a delegated subagent:
+ * - Explicit caller/subagent model override always wins.
+ * - Lightweight specialists (`preferFastModel: true`, e.g. `explorer`, `test-runner`)
+ *   automatically select a fast catalog model (e.g. Flash/Argon) instead of inheriting heavy models.
+ * - Subagent `thoughtLevel` (e.g. `low` for explorer/test-runner, `medium` for reviewer/fixer)
+ *   avoids inheriting parent `high` reasoning overhead on routine subtasks.
+ */
+export function resolveSubagentExecutionSpec(input: {
+  explicitModelId?: string | null;
+  subagent?: Pick<CustomSubagent, "slug" | "model" | "thoughtLevel" | "preferFastModel"> | null;
+  catalogModels?: ReadonlyArray<{ id: string; name?: string }>;
+  fallbackModelId?: string | null;
+  fallbackThoughtLevel?: string | null;
+}): { modelId: string | null; thoughtLevel: string | null } {
+  const defaultPerf = input.subagent
+    ? resolveDefaultSubagentPerformanceProfile(input.subagent.slug)
+    : { thoughtLevel: null, preferFastModel: false };
+
+  const preferFast = input.subagent?.preferFastModel ?? defaultPerf.preferFastModel;
+  const fastModel =
+    preferFast && input.catalogModels ? pickPreferredFastModelId(input.catalogModels) : null;
+
+  const modelId =
+    input.explicitModelId?.trim() ||
+    input.subagent?.model?.trim() ||
+    fastModel ||
+    input.fallbackModelId?.trim() ||
+    null;
+
+  const thoughtLevel =
+    input.subagent && input.subagent.thoughtLevel !== undefined
+      ? input.subagent.thoughtLevel?.trim() || input.fallbackThoughtLevel?.trim() || null
+      : defaultPerf.thoughtLevel || input.fallbackThoughtLevel?.trim() || null;
+
+  return { modelId, thoughtLevel };
 }
 
 export function inferToolsFromPermission(permissionMode: PermissionMode | null): string[] {
@@ -297,6 +394,7 @@ export function parseSubagentMarkdown(
   description: string;
   tools: string[];
   model: string | null;
+  thoughtLevel: string | null;
   permissionMode: PermissionMode | null;
   systemPrompt: string;
 } {
@@ -308,6 +406,7 @@ export function parseSubagentMarkdown(
       description: "",
       tools: ["Read", "Glob", "Grep", "Bash"],
       model: null,
+      thoughtLevel: null,
       permissionMode: null,
       systemPrompt: raw.trim(),
     };
@@ -319,6 +418,7 @@ export function parseSubagentMarkdown(
   let name = fallbackSlug;
   let description = "";
   let model: string | null = null;
+  let thoughtLevel: string | null = null;
   let permissionMode: PermissionMode | null = null;
   let tools: string[] = [];
 
@@ -344,6 +444,8 @@ export function parseSubagentMarkdown(
       description = val;
     } else if (key === "model") {
       model = val;
+    } else if (key === "thoughtlevel" || key === "thought_level" || key === "reasoning") {
+      thoughtLevel = val.toLowerCase();
     } else if (key === "permissionmode" || key === "permission_mode" || key === "permission") {
       if (validPerms.has(val as PermissionMode)) {
         permissionMode = val as PermissionMode;
@@ -367,6 +469,7 @@ export function parseSubagentMarkdown(
     description,
     tools,
     model,
+    thoughtLevel,
     permissionMode,
     systemPrompt: body,
   };
