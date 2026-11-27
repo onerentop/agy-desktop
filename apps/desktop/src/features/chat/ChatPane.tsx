@@ -247,8 +247,7 @@ export function ChatPane() {
   const turnStartedAtBySession = useAppStore((s) => s.turnStartedAtBySession);
   const runtimeStatusBySession = useAppStore((s) => s.runtimeStatusBySession);
   const streamingTextBySession = useAppStore((s) => s.streamingTextBySession);
-  const streamingThinkingBySession = useAppStore((s) => s.streamingThinkingBySession);
-  const streamingToolsBySession = useAppStore((s) => s.streamingToolsBySession);
+  const streamingTimelineBySession = useAppStore((s) => s.streamingTimelineBySession);
   const pendingPermissionsBySession = useAppStore((s) => s.pendingPermissionsBySession);
   const pendingAsksBySession = useAppStore((s) => s.pendingAsksBySession);
 
@@ -313,8 +312,9 @@ export function ChatPane() {
   const turnStartedAt = activeSessionId ? turnStartedAtBySession[activeSessionId] : undefined;
   const runtimeStatus = activeSessionId ? runtimeStatusBySession[activeSessionId] : undefined;
   const streamText = activeSessionId ? (streamingTextBySession[activeSessionId] ?? "") : "";
-  const streamThinking = activeSessionId ? (streamingThinkingBySession[activeSessionId] ?? "") : "";
-  const streamTools = activeSessionId ? (streamingToolsBySession[activeSessionId] ?? []) : [];
+  const streamTimeline = activeSessionId
+    ? (streamingTimelineBySession[activeSessionId] ?? null)
+    : null;
   const permissionQueue = activeSessionId
     ? (pendingPermissionsBySession[activeSessionId] ?? [])
     : [];
@@ -389,24 +389,14 @@ export function ChatPane() {
   );
 
   const liveProcess = useMemo(() => {
-    if (!isRunning) return null;
-    const raw: Array<
-      | { kind: "thinking"; id: string; text: string }
-      | { kind: "tool"; id: string; tool: (typeof streamTools)[number] }
-    > = [];
-    if (config.showThinking && streamThinking) {
-      raw.push({ kind: "thinking", id: "live-thinking", text: streamThinking });
-    }
-    for (const tool of streamTools) {
-      raw.push({ kind: "tool", id: `live-${tool.toolCallId}`, tool });
-    }
-    if (raw.length === 0) return null;
-    return buildProcessEntries(raw, {
+    if (!isRunning || !streamTimeline || streamTimeline.length === 0) return null;
+    const built = buildProcessEntries(streamTimeline, {
       projectPath: effectiveWorkspacePath,
       turnSettled: false,
       showThinking: config.showThinking,
     });
-  }, [isRunning, config.showThinking, streamThinking, streamTools, effectiveWorkspacePath]);
+    return built.entries.length > 0 ? built : null;
+  }, [isRunning, config.showThinking, streamTimeline, effectiveWorkspacePath]);
 
   const scrollToBottom = useCallback((smooth = true) => {
     const el = scrollRef.current;
@@ -483,12 +473,17 @@ export function ChatPane() {
     }
   }, [userBlocks.length, highlightBlockId]);
 
+  const streamTimelineSignal = useMemo(() => {
+    if (!streamTimeline || streamTimeline.length === 0) return 0;
+    let total = streamTimeline.length;
+    for (const item of streamTimeline) {
+      if (item.kind === "thinking") total += item.text.length;
+    }
+    return total;
+  }, [streamTimeline]);
+
   const scrollSignal =
-    blocks.length +
-    streamText.length +
-    streamThinking.length +
-    streamTools.length +
-    (isRunning ? 1 : 0);
+    blocks.length + streamText.length + streamTimelineSignal + (isRunning ? 1 : 0);
 
   useEffect(() => {
     const el = scrollRef.current;

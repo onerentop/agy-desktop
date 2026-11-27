@@ -135,4 +135,106 @@ describe("Turn process presentation & deduplication", () => {
       }
     }
   });
+
+  it("preserves interleaved thinking -> tools -> thinking -> tools chronological order without merging across thinking boundaries", () => {
+    const turn: Turn = {
+      id: "turn-2",
+      sessionId: "sess-1",
+      status: "completed",
+      startedAt: 1000,
+      endedAt: 8000,
+      inputTokens: 200,
+      outputTokens: 80,
+      thinkingTokens: 40,
+      preTreeOid: null,
+      postTreeOid: null,
+    };
+
+    const mkBlock = (
+      id: string,
+      role: TranscriptBlock["role"],
+      kind: TranscriptBlock["kind"],
+      payload: Record<string, unknown>,
+    ): TranscriptBlock => ({
+      id,
+      sessionId: "sess-1",
+      turnId: "turn-2",
+      role,
+      kind,
+      payload,
+      createdAt: 1000,
+    });
+
+    const blocks: TranscriptBlock[] = [
+      mkBlock("u1", "user", "text", { text: "Fix image preview" }),
+      mkBlock("th1", "assistant", "thinking", { text: "Step 1: inspect ChatPane and Composer." }),
+      mkBlock("t1", "assistant", "tool_call", {
+        toolCallId: "tc-1",
+        title: "Read ChatPane.tsx",
+        kind: "read",
+        status: "completed",
+        rawInput: { path: "src/ChatPane.tsx" },
+      }),
+      mkBlock("t2", "assistant", "tool_call", {
+        toolCallId: "tc-2",
+        title: "Read Composer.tsx",
+        kind: "read",
+        status: "completed",
+        rawInput: { path: "src/Composer.tsx" },
+      }),
+      mkBlock("th2", "assistant", "thinking", {
+        text: "Step 2: check ipc.ts and add ImageAttachmentThumb.",
+      }),
+      mkBlock("t3", "assistant", "tool_call", {
+        toolCallId: "tc-3",
+        title: "Read ipc.ts",
+        kind: "read",
+        status: "completed",
+        rawInput: { path: "electron/ipc.ts" },
+      }),
+      mkBlock("t4", "assistant", "tool_call", {
+        toolCallId: "tc-4",
+        title: "Edit ChatPane.tsx",
+        kind: "edit",
+        status: "completed",
+        rawInput: { path: "src/ChatPane.tsx" },
+      }),
+      mkBlock("th3", "assistant", "thinking", { text: "Step 3: run verification tests." }),
+      mkBlock("t5", "assistant", "tool_call", {
+        toolCallId: "tc-5",
+        title: "pnpm test",
+        kind: "execute",
+        status: "completed",
+      }),
+      mkBlock("a1", "assistant", "text", { text: "Done." }),
+    ];
+
+    const segments = projectTranscriptSegments(blocks, {
+      projectPath: null,
+      turnById: new Map([[turn.id, turn]]),
+      showThinking: true,
+    });
+
+    expect(segments).toHaveLength(3);
+    const proc = segments[1];
+    expect(proc?.type).toBe("process");
+    if (proc?.type === "process") {
+      expect(proc.summary.thinkingCount).toBe(3);
+      expect(proc.summary.readCount).toBe(3);
+      expect(proc.summary.editCount).toBe(1);
+      expect(proc.summary.execCount).toBe(1);
+      expect(proc.entries.map((e) => e.kind)).toEqual([
+        "thinking",
+        "tool_batch", // t1 + t2
+        "thinking",
+        "tool", // t3 (NOT merged with t1+t2 because th2 separates them!)
+        "tool", // t4
+        "thinking",
+        "tool", // t5
+      ]);
+      expect(proc.entries[0]?.kind === "thinking" && proc.entries[0].text).toContain("Step 1");
+      expect(proc.entries[2]?.kind === "thinking" && proc.entries[2].text).toContain("Step 2");
+      expect(proc.entries[5]?.kind === "thinking" && proc.entries[5].text).toContain("Step 3");
+    }
+  });
 });

@@ -109,6 +109,7 @@ interface TurnAccumulator {
   textContent: string;
   thinkingBlockId: string | null;
   thinkingContent: string;
+  totalThinkingContent: string;
   toolStates: Map<string, TurnToolState>;
   persistChain: Promise<void>;
   inputTokens: number;
@@ -1536,6 +1537,7 @@ export class AgentBridge {
         textContent: "",
         thinkingBlockId: null,
         thinkingContent: "",
+        totalThinkingContent: "",
         toolStates: new Map(),
         persistChain: Promise.resolve(),
         inputTokens: 0,
@@ -1855,14 +1857,7 @@ export class AgentBridge {
         })
         .catch(() => {});
     }
-    if (acc.thinkingBlockId && acc.thinkingContent) {
-      await this.host
-        .call("transcript.updateBlock", {
-          id: acc.thinkingBlockId,
-          payload: { text: acc.thinkingContent },
-        })
-        .catch(() => {});
-    }
+    await this.sealActiveThinkingSegment(acc);
 
     // Capture post-turn review snapshots (resolve background pre-turn snapshot if still settling)
     let postTreeOid: string | null = null;
@@ -1906,7 +1901,9 @@ export class AgentBridge {
     const finalOutputTokens =
       acc.outputTokens > 0 ? acc.outputTokens : estimateFallbackTokens(acc.textContent);
     const finalThinkingTokens =
-      acc.thinkingTokens > 0 ? acc.thinkingTokens : estimateFallbackTokens(acc.thinkingContent);
+      acc.thinkingTokens > 0
+        ? acc.thinkingTokens
+        : estimateFallbackTokens(acc.totalThinkingContent || acc.thinkingContent);
 
     await this.host
       .call("turn.finish", {
@@ -2236,6 +2233,27 @@ export class AgentBridge {
     };
   }
 
+  /**
+   * Flushes and closes the currently open `thinking` transcript block so subsequent
+   * `thinking_delta` chunks after a tool call start a new block in chronological order
+   * (`thinking₁ → tool₁ → thinking₂ → tool₂`) instead of lumping all reasoning at the top.
+   */
+  private async sealActiveThinkingSegment(acc: TurnAccumulator): Promise<void> {
+    if (!acc.thinkingBlockId) return;
+    const blockId = acc.thinkingBlockId;
+    const content = acc.thinkingContent;
+    acc.thinkingBlockId = null;
+    acc.thinkingContent = "";
+    if (content) {
+      await this.host
+        .call("transcript.updateBlock", {
+          id: blockId,
+          payload: { text: content },
+        })
+        .catch(() => {});
+    }
+  }
+
   private async persistStreamEvent(
     event: AcpNormalizedEvent,
     boundAcc?: TurnAccumulator,
@@ -2243,6 +2261,9 @@ export class AgentBridge {
     if (event.type === "text_delta") {
       const acc = boundAcc ?? this.activeTurns.get(event.sessionId);
       if (!acc) return;
+      if (!acc.textBlockId) {
+        await this.sealActiveThinkingSegment(acc);
+      }
       acc.textContent += event.delta;
       if (!acc.textBlockId) {
         const block = await this.host
@@ -2260,6 +2281,7 @@ export class AgentBridge {
       const acc = boundAcc ?? this.activeTurns.get(event.sessionId);
       if (!acc) return;
       acc.thinkingContent += event.delta;
+      acc.totalThinkingContent += event.delta;
       if (!acc.thinkingBlockId) {
         const block = await this.host
           .call("transcript.appendBlock", {
@@ -2276,6 +2298,9 @@ export class AgentBridge {
       const acc = boundAcc ?? this.activeTurns.get(event.sessionId);
       if (!acc) return;
       const existing = acc.toolStates.get(event.toolCallId);
+      if (!existing) {
+        await this.sealActiveThinkingSegment(acc);
+      }
       const mergedPaths = new Set<string>([
         ...(existing?.payload.changedPaths ?? []),
         ...(event.changedPaths ?? []),

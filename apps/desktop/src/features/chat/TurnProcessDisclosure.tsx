@@ -50,6 +50,17 @@ function statusDot(status: NormalizedProcessTool["tool"]["status"]) {
   return <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--status-running)]" />;
 }
 
+function extractThinkingPreview(text: string): string {
+  const firstLine =
+    text
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^[\s#>*`-]+/, "").trim())
+      .find((line) => line.length > 0) ?? "";
+  const cleaned = firstLine.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ");
+  if (cleaned.length <= 110) return cleaned;
+  return `${cleaned.slice(0, 107).trimEnd()}…`;
+}
+
 function CompactThinkingRow({
   text,
   streaming,
@@ -62,12 +73,13 @@ function CompactThinkingRow({
   const { t } = useTranslation();
   const [open, setOpen] = useState(Boolean(streaming && !autoCollapse));
   const userToggledRef = useRef(false);
+  const preview = useMemo(() => extractThinkingPreview(text), [text]);
 
   useEffect(() => {
     if (userToggledRef.current) return;
     if (streaming) {
       setOpen(!autoCollapse);
-    } else if (autoCollapse) {
+    } else {
       setOpen(false);
     }
   }, [streaming, autoCollapse]);
@@ -80,12 +92,25 @@ function CompactThinkingRow({
           userToggledRef.current = true;
           setOpen((v) => !v);
         }}
-        className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
       >
-        {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-        <Brain className="h-3 w-3 opacity-75" />
-        <span>{streaming ? t("thinkingStreaming") : t("thinking")}</span>
-        {streaming && <Loader2 className="h-3 w-3 animate-spin text-[var(--status-running)]" />}
+        {open ? (
+          <ChevronDown className="h-3 w-3 shrink-0" />
+        ) : (
+          <ChevronRight className="h-3 w-3 shrink-0" />
+        )}
+        <Brain className="h-3 w-3 shrink-0 opacity-75" />
+        <span className="shrink-0 font-medium">
+          {streaming ? t("thinkingStreaming") : t("thinking")}
+        </span>
+        {!open && preview && (
+          <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-muted)]">
+            {preview}
+          </span>
+        )}
+        {streaming && (
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--status-running)]" />
+        )}
       </button>
       {open && (
         <div className="selectable-content mt-1 ml-2.5 max-h-56 overflow-y-auto border-l border-[var(--border-subtle)] pl-2.5 text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
@@ -425,13 +450,14 @@ export function TurnProcessDisclosure({
               isActive ? "max-h-56 overflow-y-auto pr-1" : ""
             }`}
           >
-            {entries.map((entry) => {
+            {entries.map((entry, idx) => {
               if (entry.kind === "thinking") {
+                const isActiveTailThinking = processStillWorking && idx === entries.length - 1;
                 return (
                   <CompactThinkingRow
                     key={entry.id}
                     text={entry.text}
-                    streaming={processStillWorking}
+                    streaming={isActiveTailThinking}
                     autoCollapse={autoCollapseThinking}
                   />
                 );

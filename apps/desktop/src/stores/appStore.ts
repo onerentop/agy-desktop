@@ -85,6 +85,10 @@ export interface LiveToolCall {
   changedPaths?: string[];
 }
 
+export type LiveProcessItem =
+  | { kind: "thinking"; id: string; text: string }
+  | { kind: "tool"; id: string; tool: LiveToolCall };
+
 export interface ToastItem {
   id: string;
   text: string;
@@ -156,6 +160,7 @@ interface AppState {
   streamingTextBySession: Record<string, string>;
   streamingThinkingBySession: Record<string, string>;
   streamingToolsBySession: Record<string, LiveToolCall[]>;
+  streamingTimelineBySession: Record<string, LiveProcessItem[]>;
   todoStepsBySession: Record<string, TodoStep[]>;
   pendingPermissionsBySession: Record<string, PendingPermissionRequest[]>;
   pendingAsksBySession: Record<string, PendingAskRequest[]>;
@@ -571,6 +576,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   streamingTextBySession: {},
   streamingThinkingBySession: {},
   streamingToolsBySession: {},
+  streamingTimelineBySession: {},
   todoStepsBySession: {},
   pendingPermissionsBySession: {},
   pendingAsksBySession: {},
@@ -1599,6 +1605,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         streamingTextBySession: { ...s.streamingTextBySession, [sessionId]: "" },
         streamingThinkingBySession: { ...s.streamingThinkingBySession, [sessionId]: "" },
         streamingToolsBySession: { ...s.streamingToolsBySession, [sessionId]: [] },
+        streamingTimelineBySession: { ...s.streamingTimelineBySession, [sessionId]: [] },
         telemetryBySession: {
           ...s.telemetryBySession,
           [sessionId]: {
@@ -1725,6 +1732,10 @@ export const useAppStore = create<AppState>((set, get) => ({
               ...s.turnStartedAtBySession,
               [event.sessionId]: startedAt,
             },
+            streamingTimelineBySession: {
+              ...s.streamingTimelineBySession,
+              [event.sessionId]: [],
+            },
             telemetryBySession: {
               ...s.telemetryBySession,
               [event.sessionId]: {
@@ -1789,6 +1800,19 @@ export const useAppStore = create<AppState>((set, get) => ({
           const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
           const turnStart =
             prevTel.activeTurnStartedAt ?? s.turnStartedAtBySession[event.sessionId] ?? now;
+          const prevTimeline = s.streamingTimelineBySession[event.sessionId] ?? [];
+          const lastItem = prevTimeline[prevTimeline.length - 1];
+          const nextTimeline: LiveProcessItem[] =
+            lastItem && lastItem.kind === "thinking"
+              ? [...prevTimeline.slice(0, -1), { ...lastItem, text: lastItem.text + event.delta }]
+              : [
+                  ...prevTimeline,
+                  {
+                    kind: "thinking",
+                    id: `live-think-${prevTimeline.length}`,
+                    text: event.delta,
+                  },
+                ];
           return {
             runningSessions: { ...s.runningSessions, [event.sessionId]: true },
             turnStartedAtBySession: s.turnStartedAtBySession[event.sessionId]
@@ -1798,6 +1822,10 @@ export const useAppStore = create<AppState>((set, get) => ({
               ...s.streamingThinkingBySession,
               [event.sessionId]:
                 (s.streamingThinkingBySession[event.sessionId] ?? "") + event.delta,
+            },
+            streamingTimelineBySession: {
+              ...s.streamingTimelineBySession,
+              [event.sessionId]: nextTimeline,
             },
             telemetryBySession: {
               ...s.telemetryBySession,
@@ -1837,6 +1865,17 @@ export const useAppStore = create<AppState>((set, get) => ({
           };
           const next = idx === -1 ? [...prev, item] : prev.map((t, i) => (i === idx ? item : t));
 
+          const prevTimeline = s.streamingTimelineBySession[event.sessionId] ?? [];
+          const tlIdx = prevTimeline.findIndex(
+            (entry) => entry.kind === "tool" && entry.tool.toolCallId === event.toolCallId,
+          );
+          const nextTimeline: LiveProcessItem[] =
+            tlIdx === -1
+              ? [...prevTimeline, { kind: "tool", id: `live-${item.toolCallId}`, tool: item }]
+              : prevTimeline.map((entry, i) =>
+                  i === tlIdx && entry.kind === "tool" ? { ...entry, tool: item } : entry,
+                );
+
           const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
           const turnStart =
             prevTel.activeTurnStartedAt ?? s.turnStartedAtBySession[event.sessionId] ?? now;
@@ -1870,6 +1909,10 @@ export const useAppStore = create<AppState>((set, get) => ({
             streamingToolsBySession: {
               ...s.streamingToolsBySession,
               [event.sessionId]: next,
+            },
+            streamingTimelineBySession: {
+              ...s.streamingTimelineBySession,
+              [event.sessionId]: nextTimeline,
             },
             telemetryBySession: {
               ...s.telemetryBySession,
@@ -2026,6 +2069,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             streamingTextBySession: { ...s.streamingTextBySession, [event.sessionId]: "" },
             streamingThinkingBySession: { ...s.streamingThinkingBySession, [event.sessionId]: "" },
             streamingToolsBySession: { ...s.streamingToolsBySession, [event.sessionId]: [] },
+            streamingTimelineBySession: { ...s.streamingTimelineBySession, [event.sessionId]: [] },
             telemetryBySession: {
               ...s.telemetryBySession,
               [event.sessionId]: {
@@ -2073,6 +2117,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             delete nextThink[event.sessionId];
             const nextTools = { ...s.streamingToolsBySession };
             delete nextTools[event.sessionId];
+            const nextTimeline = { ...s.streamingTimelineBySession };
+            delete nextTimeline[event.sessionId];
             const prevTel = s.telemetryBySession[event.sessionId];
             return {
               runningSessions: { ...s.runningSessions, [event.sessionId]: false },
@@ -2081,6 +2127,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               streamingTextBySession: nextText,
               streamingThinkingBySession: nextThink,
               streamingToolsBySession: nextTools,
+              streamingTimelineBySession: nextTimeline,
               ...(prevTel
                 ? {
                     telemetryBySession: {
