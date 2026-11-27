@@ -1,11 +1,14 @@
 import type {
   FileTreeNode,
   PreviewState,
+  ProjectRoot,
   ReviewSnapshot,
+  Session,
   Turn,
   WorkingTreeDiffEntry,
 } from "@agy-desktop/shared";
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -16,19 +19,23 @@ import {
   File,
   Folder,
   FolderOpen,
+  GitBranch,
   GitCommit,
+  GitMerge,
   Globe,
   Maximize2,
   Minimize2,
   RefreshCw,
   RotateCcw,
   Search,
+  Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 import { ShikiCodeView } from "../chat/MarkdownRenderer.tsx";
+import { WorkersTab } from "./WorkersTab.tsx";
 
 function countDiffStats(diffText: string): { add: number; del: number } {
   let add = 0;
@@ -124,14 +131,21 @@ function DiffLinesView({ diff }: { diff: string }) {
 }
 
 function ReviewTab({
-  sessionId,
+  session,
   projectPath,
+  mainProjectPath,
 }: {
-  sessionId: string | null;
+  session: Session | null;
   projectPath: string | null;
+  mainProjectPath: string | null;
 }) {
   const { t } = useTranslation();
+  const sessionId = session?.id ?? null;
   const turns = useAppStore((s) => s.turns);
+  const worktreeStatusBySession = useAppStore((s) => s.worktreeStatusBySession);
+  const refreshWorktreeStatus = useAppStore((s) => s.refreshWorktreeStatus);
+  const refreshProjectsAndSessions = useAppStore((s) => s.refreshProjectsAndSessions);
+  const openWorktreeMergeModal = useAppStore((s) => s.openWorktreeMergeModal);
   const showToast = useAppStore((s) => s.showToast);
 
   const [subMode, setSubMode] = useState<"turns" | "working">("turns");
@@ -142,6 +156,13 @@ function ReviewTab({
   const [checkedPaths, setCheckedPaths] = useState<Record<string, boolean>>({});
   const [commitMsg, setCommitMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmCleanup, setConfirmCleanup] = useState(false);
+
+  useEffect(() => {
+    if (sessionId !== undefined) {
+      setConfirmCleanup(false);
+    }
+  }, [sessionId]);
 
   const load = useCallback(async () => {
     if (!projectPath) {
@@ -288,8 +309,137 @@ function ReviewTab({
   const selectedWorking =
     workingDiffs.find((w) => w.relPath === selectedId) ?? workingDiffs[0] ?? null;
 
+  const isWorktreeSession = Boolean(
+    session?.worktreePath &&
+      session.worktreeBranch &&
+      session.worktreeBaseBranch &&
+      mainProjectPath,
+  );
+  const wtStatus = session ? worktreeStatusBySession[session.id] : undefined;
+
+  const handleSyncWorktree = async () => {
+    if (!session?.worktreePath || !session.worktreeBaseBranch || !mainProjectPath) return;
+    setBusy(true);
+    try {
+      const res = await window.agyDesktop.worktree.sync(
+        mainProjectPath,
+        session.worktreePath,
+        session.worktreeBaseBranch,
+      );
+      await refreshWorktreeStatus(session.id);
+      await load();
+      if (res.ok) {
+        showToast(t("wtSyncedSuccess"), "success");
+      } else {
+        showToast(res.conflicted ? t("wtSyncConflict") : res.message, "error");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCleanupWorktree = async () => {
+    if (!session?.worktreePath || !session.worktreeBranch || !mainProjectPath) return;
+    if (!confirmCleanup) {
+      setConfirmCleanup(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      await window.agyDesktop.worktree.cleanup({
+        projectPath: mainProjectPath,
+        worktreePath: session.worktreePath,
+        branch: session.worktreeBranch,
+        sessionId: session.id,
+        force: true,
+      });
+      setConfirmCleanup(false);
+      await refreshProjectsAndSessions();
+      await refreshWorktreeStatus(session.id);
+      showToast(t("wtCleanedSuccess"), "info");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="flex h-full flex-col">
+      {/* Worktree Management Toolbar (for isolated worktree sessions) */}
+      {isWorktreeSession && session && (
+        <div className="flex flex-col gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--status-running)]" />
+              <span className="truncate font-mono text-[11px] font-medium text-[var(--text-primary)]">
+                {session.worktreeBranch}
+              </span>
+              <span className="text-[10.5px] text-[var(--text-muted)]">
+                ({t("wtBarBase")}: {session.worktreeBaseBranch})
+              </span>
+            </div>
+            {wtStatus && (
+              <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                ↑{wtStatus.ahead} / ↓{wtStatus.behind}
+              </span>
+            )}
+          </div>
+
+          {wtStatus && wtStatus.conflictFiles.length > 0 && (
+            <div className="rounded-lg border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 p-2 text-[11px] text-[var(--status-error)]">
+              <div className="mb-1 flex items-center gap-1 font-medium">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>{t("wtSyncConflict")}</span>
+              </div>
+              <ul className="list-disc pl-4 font-mono text-[10.5px]">
+                {wtStatus.conflictFiles.map((cf) => (
+                  <li key={cf}>{cf}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {session.worktreeStatus !== "cleaned" && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={busy || wtStatus?.exists === false}
+                onClick={() => void handleSyncWorktree()}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>{t("wtSyncFromProject")}</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy || wtStatus?.exists === false}
+                onClick={() => openWorktreeMergeModal(session.id)}
+                className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-neutral)] px-2 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+              >
+                <GitMerge className="h-3 w-3" />
+                <span>{t("wtMergeIntoProject")}</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleCleanupWorktree()}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] disabled:opacity-40 ${
+                  confirmCleanup
+                    ? "bg-[var(--status-error)] font-medium text-white hover:opacity-90"
+                    : "border border-[var(--status-error)]/40 text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                }`}
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>{confirmCleanup ? t("wtConfirmCleanup") : t("wtCleanup")}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-2">
         <div className="flex items-center gap-1 rounded-lg bg-[var(--bg-sidebar)] p-0.5 text-xs">
           <button
@@ -546,13 +696,14 @@ function ReviewTab({
   );
 }
 
-function FilesTab({ projectPath }: { projectPath: string | null }) {
+function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: ProjectRoot[] }) {
   const { t } = useTranslation();
   const insertComposerText = useAppStore((s) => s.insertComposerText);
   const selectedFile = useAppStore((s) => s.workPanelSelectedFile);
   const setSelectedFile = useAppStore((s) => s.setWorkPanelSelectedFile);
   const revealProjectInFolder = useAppStore((s) => s.revealProjectInFolder);
 
+  const [activeRootPath, setActiveRootPath] = useState<string | null>(projectPath);
   const [tree, setTree] = useState<FileTreeNode[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState("");
@@ -560,23 +711,29 @@ function FilesTab({ projectPath }: { projectPath: string | null }) {
   const [readError, setReadError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
 
+  useEffect(() => {
+    setActiveRootPath(projectPath);
+  }, [projectPath]);
+
+  const effectiveRoot = activeRootPath ?? projectPath;
+
   const loadTree = useCallback(() => {
-    if (!projectPath) {
+    if (!effectiveRoot) {
       setTree([]);
       return;
     }
     void window.agyDesktop.files
-      .listTree(projectPath, undefined, 4)
+      .listTree(effectiveRoot, undefined, 4)
       .then(setTree)
       .catch(() => setTree([]));
-  }, [projectPath]);
+  }, [effectiveRoot]);
 
   useEffect(() => {
     loadTree();
   }, [loadTree]);
 
   useEffect(() => {
-    if (!projectPath || !selectedFile) {
+    if (!effectiveRoot || !selectedFile) {
       setFileContent("");
       setReadError(null);
       return;
@@ -584,7 +741,7 @@ function FilesTab({ projectPath }: { projectPath: string | null }) {
     let active = true;
     setReadError(null);
     void window.agyDesktop.files
-      .readText(projectPath, selectedFile)
+      .readText(effectiveRoot, selectedFile)
       .then((res) => {
         if (!active) return;
         setFileContent(res.content + (res.truncated ? "\n\n... [truncated]" : ""));
@@ -597,11 +754,11 @@ function FilesTab({ projectPath }: { projectPath: string | null }) {
     return () => {
       active = false;
     };
-  }, [projectPath, selectedFile]);
+  }, [effectiveRoot, selectedFile]);
 
   const visibleTree = useMemo(() => filterTreeNodes(tree, searchQuery), [tree, searchQuery]);
 
-  if (!projectPath) {
+  if (!effectiveRoot) {
     return <div className="p-4 text-xs text-[var(--text-secondary)]">{t("noWorkspaceTemp")}</div>;
   }
 
@@ -652,6 +809,42 @@ function FilesTab({ projectPath }: { projectPath: string | null }) {
 
   return (
     <div className="flex h-full flex-col">
+      {/* Multi-root switcher when project has > 1 roots */}
+      {roots.length > 1 && (
+        <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2.5 py-1.5 text-xs">
+          <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+            {t("workspaceRootSelect")}:
+          </span>
+          <div className="flex min-w-0 flex-1 flex-wrap gap-1">
+            {roots.map((r) => {
+              const parts = r.path.replace(/\\/g, "/").split("/").filter(Boolean);
+              const label = parts[parts.length - 1] ?? r.path;
+              const isSelected = effectiveRoot === r.path;
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  title={r.path}
+                  onClick={() => {
+                    setActiveRootPath(r.path);
+                    setSelectedFile(null);
+                    setExpanded({});
+                  }}
+                  className={`rounded-md px-2 py-0.5 font-mono text-[11px] ${
+                    isSelected
+                      ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  {label}
+                  {r.isPrimary ? " ★" : ""}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Search + Refresh + Reveal toolbar */}
       <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2">
         <div className="flex flex-1 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-1">
@@ -683,7 +876,7 @@ function FilesTab({ projectPath }: { projectPath: string | null }) {
         </button>
         <button
           type="button"
-          onClick={() => void revealProjectInFolder(projectPath)}
+          onClick={() => void revealProjectInFolder(effectiveRoot)}
           title={t("openInExplorer")}
           className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
@@ -910,10 +1103,20 @@ export function WorkPanel() {
   const workPanelMaximized = useAppStore((s) => s.workPanelMaximized);
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const projectEditorTarget = useAppStore((s) => s.projectEditorTarget);
+  const instructionsModalProjectId = useAppStore((s) => s.instructionsModalProjectId);
+  const memoryModalProjectId = useAppStore((s) => s.memoryModalProjectId);
+  const worktreeMergeModalSessionId = useAppStore((s) => s.worktreeMergeModalSessionId);
+  const worktreeDeleteModalSessionId = useAppStore((s) => s.worktreeDeleteModalSessionId);
+  const closeModalOpen = useAppStore((s) => s.closeModalOpen);
+  const notificationsOpen = useAppStore((s) => s.notificationsOpen);
+  const mainView = useAppStore((s) => s.mainView);
+  const plugins = useAppStore((s) => s.plugins);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const sessions = useAppStore((s) => s.sessions);
   const allProjects = useAppStore((s) => s.allProjects);
   const reviewStatus = useAppStore((s) => s.reviewStatus);
+  const workersByParent = useAppStore((s) => s.workersByParent);
 
   const setWorkPanelTab = useAppStore((s) => s.setWorkPanelTab);
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen);
@@ -923,14 +1126,51 @@ export function WorkPanel() {
 
   const dragging = useRef(false);
 
+  const pluginViews = useMemo(() => {
+    const out: Array<{ tabId: `plugin:${string}`; title: string; html: string }> = [];
+    for (const p of plugins) {
+      if (!p.enabled) continue;
+      for (const v of p.resolvedViews) {
+        out.push({ tabId: `plugin:${v.id}`, title: v.title, html: v.html });
+      }
+    }
+    return out;
+  }, [plugins]);
+
   if (!workPanelOpen) return null;
 
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
-  const projectPath = activeSession?.projectId
-    ? (allProjects.find((p) => p.id === activeSession.projectId)?.rootPath ?? null)
+  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
+  const activeProject = activeSession?.projectId
+    ? (allProjects.find((p) => p.id === activeSession.projectId) ?? null)
     : null;
+  const mainProjectPath = activeProject?.rootPath ?? null;
+  const effectiveProjectPath = activeSession?.worktreePath ?? mainProjectPath;
+  const effectiveRoots: ProjectRoot[] = activeSession?.worktreePath
+    ? [
+        {
+          id: "worktree-root",
+          projectId: activeProject?.id ?? "worktree",
+          path: activeSession.worktreePath,
+          isPrimary: true,
+          sortOrder: 0,
+          createdAt: activeSession.createdAt,
+        },
+      ]
+    : (activeProject?.roots ?? []);
 
-  const anyModalOverlayOpen = commandPaletteOpen || settingsOpen;
+  const anyModalOverlayOpen =
+    commandPaletteOpen ||
+    settingsOpen ||
+    projectEditorTarget !== null ||
+    instructionsModalProjectId !== undefined ||
+    memoryModalProjectId !== null ||
+    worktreeMergeModalSessionId !== null ||
+    worktreeDeleteModalSessionId !== null ||
+    closeModalOpen ||
+    notificationsOpen ||
+    mainView !== "chat";
+
+  const activePluginView = pluginViews.find((v) => v.tabId === workPanelTab) ?? null;
 
   const onMouseDownResize = () => {
     if (workPanelMaximized) return;
@@ -967,28 +1207,52 @@ export function WorkPanel() {
 
       {/* Tab Bar */}
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-2">
-        <div className="flex items-center gap-1">
-          {(["review", "files", "preview"] as const).map((tab) => (
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+          {(["review", "files", "preview", "workers"] as const).map((tab) => {
+            const workerCount = activeSessionId
+              ? (workersByParent[activeSessionId]?.length ?? 0)
+              : 0;
+            return (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setWorkPanelTab(tab)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  workPanelTab === tab
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span>{t(tab)}</span>
+                {tab === "review" && reviewStatus && reviewStatus.dirtyCount > 0 && (
+                  <span className="rounded-full bg-[var(--status-running)]/15 px-1.5 text-[10px] text-[var(--status-running)]">
+                    {reviewStatus.dirtyCount}
+                  </span>
+                )}
+                {tab === "workers" && workerCount > 0 && (
+                  <span className="rounded-full bg-[var(--status-running)]/15 px-1.5 text-[10px] text-[var(--status-running)]">
+                    {workerCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          {pluginViews.map((pv) => (
             <button
-              key={tab}
+              key={pv.tabId}
               type="button"
-              onClick={() => setWorkPanelTab(tab)}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                workPanelTab === tab
+              onClick={() => setWorkPanelTab(pv.tabId)}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                workPanelTab === pv.tabId
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <span>{t(tab)}</span>
-              {tab === "review" && reviewStatus && reviewStatus.dirtyCount > 0 && (
-                <span className="rounded-full bg-[var(--status-running)]/15 px-1.5 text-[10px] text-[var(--status-running)]">
-                  {reviewStatus.dirtyCount}
-                </span>
-              )}
+              <span>{pv.title}</span>
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             onClick={() => setWorkPanelMaximized(!workPanelMaximized)}
@@ -1015,14 +1279,29 @@ export function WorkPanel() {
       {/* Tab Body */}
       <div className="min-h-0 flex-1 overflow-hidden">
         {workPanelTab === "review" && (
-          <ReviewTab sessionId={activeSessionId} projectPath={projectPath} />
+          <ReviewTab
+            session={activeSession}
+            projectPath={effectiveProjectPath}
+            mainProjectPath={mainProjectPath}
+          />
         )}
-        {workPanelTab === "files" && <FilesTab projectPath={projectPath} />}
+        {workPanelTab === "files" && (
+          <FilesTab projectPath={effectiveProjectPath} roots={effectiveRoots} />
+        )}
         {workPanelTab === "preview" && (
           <PreviewTab
             key={activeSessionId ?? "none"}
             sessionId={activeSessionId}
             suspended={anyModalOverlayOpen}
+          />
+        )}
+        {workPanelTab === "workers" && <WorkersTab parentSessionId={activeSessionId} />}
+        {activePluginView && (
+          <iframe
+            title={activePluginView.title}
+            sandbox="allow-scripts"
+            srcDoc={activePluginView.html}
+            className="h-full w-full border-0 bg-[var(--bg-sidebar)]"
           />
         )}
       </div>

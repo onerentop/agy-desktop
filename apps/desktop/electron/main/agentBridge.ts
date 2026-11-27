@@ -17,18 +17,28 @@ import {
   type AgyBinaryStatus,
   type AppConfig,
   AppConfigSchema,
+  type AuthProfile,
   type AuthStatus,
+  type ContextCheckpoint,
+  type CustomSubagent,
   type ModelOption,
+  type NotificationKind,
   type PendingAskRequest,
   type PendingPermissionRequest,
   type PermissionMode,
   type PlanApproval,
   type QueuedPromptItem,
+  type QuotaStatus,
   type SendPromptInput,
+  type Session,
   type SlashCommand,
+  type TranscriptBlock,
 } from "@agy-desktop/shared";
 import { shell } from "electron";
+import { buildCompactionSummary } from "./compaction.ts";
+import type { ExtensionsService } from "./extensionsService.ts";
 import type { RustHostClient } from "./hostClient.ts";
+import { buildEffectivePrompt, parseInvokedSkill, parseInvokedSubagent } from "./promptContext.ts";
 import type { SecretStore } from "./secrets.ts";
 
 const API_KEY_SECRET_NAME = "gemini-api-key";
@@ -60,29 +70,98 @@ interface TurnAccumulator {
 }
 
 export class AgentBridge {
+  private readonly userDataDir: string;
   private readonly host: RustHostClient;
   private readonly secrets: SecretStore;
-  private readonly profile: AgyProfile;
+  private readonly extensions: ExtensionsService;
   private readonly pool = new AcpSessionPool();
   private readonly authManager = new AntigravityAuthManager();
   private readonly emitEvent: (event: AcpNormalizedEvent) => void;
+  private readonly onNotify?: (input: {
+    kind: NotificationKind;
+    title: string;
+    body: string;
+    sessionId?: string | null;
+    alwaysRecord?: boolean;
+  }) => void;
+  private readonly onRunningChanged?: () => void;
 
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
   private readonly pendingAsks = new Map<string, PendingAskEntry>();
   private readonly activeTurns = new Map<string, TurnAccumulator>();
   private readonly promptQueues = new Map<string, QueuedPromptItem[]>();
+  private readonly staleRuntimeSessions = new Set<string>();
+  private readonly turnCompletionWaiters = new Map<
+    string,
+    Array<(res: { status: "completed" | "cancelled" | "error"; error?: string }) => void>
+  >();
 
   constructor(options: {
     userDataDir: string;
     host: RustHostClient;
     secrets: SecretStore;
+    extensions: ExtensionsService;
     emitEvent: (event: AcpNormalizedEvent) => void;
+    onNotify?: (input: {
+      kind: NotificationKind;
+      title: string;
+      body: string;
+      sessionId?: string | null;
+      alwaysRecord?: boolean;
+    }) => void;
+    onRunningChanged?: () => void;
   }) {
+    this.userDataDir = options.userDataDir;
     this.host = options.host;
     this.secrets = options.secrets;
-    this.profile = prepareProfile(options.userDataDir, "default");
+    this.extensions = options.extensions;
     this.emitEvent = options.emitEvent;
+    this.onNotify = options.onNotify;
+    this.onRunningChanged = options.onRunningChanged;
+    prepareProfile(options.userDataDir, "default");
     sweepStaleTempDirs();
+  }
+
+  listActiveSessionIds(): string[] {
+    return [...this.activeTurns.keys()];
+  }
+
+  async branchAndTruncate(input: {
+    sessionId: string;
+    fromBlockId?: string | null;
+    fromTurnId?: string | null;
+    branchTitle?: string | null;
+  }): Promise<{ session: Session; branch: Session }> {
+    if (this.activeTurns.has(input.sessionId)) {
+      throw new Error("Cannot edit or regenerate while a turn is currently running.");
+    }
+    await this.pool.closeSession(input.sessionId).catch(() => {});
+    return await this.host.call("session.branchAndTruncate", input);
+  }
+
+  private apiKeySecretName(slug: string): string {
+    return slug === "default" ? API_KEY_SECRET_NAME : `${API_KEY_SECRET_NAME}:${slug}`;
+  }
+
+  private resolveProfileDir(slug: string): AgyProfile {
+    return prepareProfile(this.userDataDir, slug);
+  }
+
+  async getActiveProfileRecord(): Promise<AuthProfile> {
+    return await this.host.call("profile.getActive", {});
+  }
+
+  async invalidateRuntimes(): Promise<void> {
+    const idleToClose: string[] = [];
+    for (const sessionId of this.pool.listSessionIds()) {
+      if (this.activeTurns.has(sessionId)) {
+        this.staleRuntimeSessions.add(sessionId);
+      } else {
+        this.staleRuntimeSessions.delete(sessionId);
+        idleToClose.push(sessionId);
+      }
+    }
+    await Promise.allSettled(idleToClose.map((id) => this.pool.closeSession(id)));
   }
 
   async getConfig(): Promise<AppConfig> {
@@ -105,30 +184,130 @@ export class AgentBridge {
   }
 
   async getAuthStatus(): Promise<AuthStatus> {
-    const cfg = await this.getConfig();
-    const hasApiKey = this.secrets.has(API_KEY_SECRET_NAME);
-    const hasOAuth = this.authManager.hasOAuthToken(this.profile);
+    const active = await this.getActiveProfileRecord();
+    const profileDir = this.resolveProfileDir(active.slug);
+    const hasApiKey = this.secrets.has(this.apiKeySecretName(active.slug));
+    const hasOAuth = this.authManager.hasOAuthToken(profileDir);
+    const hasVertex = Boolean(active.vertexProject?.trim() && active.vertexLocation?.trim());
+    const authenticated =
+      active.authMethod === "gemini-api-key"
+        ? hasApiKey
+        : active.authMethod === "agent-platform"
+          ? hasVertex
+          : hasOAuth;
     return {
-      method: cfg.authMethod,
-      authenticated: cfg.authMethod === "gemini-api-key" ? hasApiKey : hasOAuth,
+      method: active.authMethod,
+      authenticated,
       hasApiKey,
       hasOAuthToken: hasOAuth,
-      profileDir: this.profile.geminiHome,
+      activeProfileId: active.id,
+      activeProfileName: active.name,
+      activeProfileSlug: active.slug,
+      vertexProject: active.vertexProject,
+      vertexLocation: active.vertexLocation,
+      vertexCredentialsPath: active.vertexCredentialsPath,
+      profileDir: profileDir.geminiHome,
       pendingAuthUrl: this.authManager.pendingAuthUrl,
       loginInProgress: this.authManager.isLoginInProgress,
     };
   }
 
-  async startOAuthLogin(): Promise<{ authUrl: string }> {
+  async getQuotaStatus(): Promise<QuotaStatus> {
+    const checkedAt = Date.now();
+    try {
+      const status = await this.getAuthStatus();
+      if (!status.authenticated) {
+        return {
+          state: "unauthenticated",
+          authMethod: status.method,
+          profileName: status.activeProfileName,
+          credentialSource: "none",
+          summary: "Not signed in",
+          details:
+            "Configure OAuth, Gemini API Key, or Vertex AI on the active profile to enable quota and model requests.",
+          checkedAt,
+        };
+      }
+
+      if (status.method === "agent-platform") {
+        const credPath = status.vertexCredentialsPath?.trim();
+        if (credPath && !fs.existsSync(credPath)) {
+          return {
+            state: "degraded",
+            authMethod: status.method,
+            profileName: status.activeProfileName,
+            credentialSource: credPath,
+            summary: "Vertex credentials file missing",
+            details: `Configured credentials file does not exist on disk: ${credPath}`,
+            checkedAt,
+          };
+        }
+        return {
+          state: "available",
+          authMethod: status.method,
+          profileName: status.activeProfileName,
+          credentialSource: credPath ? `Service Account (${path.basename(credPath)})` : "ADC",
+          summary: `Vertex AI (${status.vertexProject} / ${status.vertexLocation})`,
+          details:
+            "Billing and quota limits are governed by your Google Cloud Vertex AI project quotas.",
+          checkedAt,
+        };
+      }
+
+      if (status.method === "gemini-api-key") {
+        return {
+          state: "available",
+          authMethod: status.method,
+          profileName: status.activeProfileName,
+          credentialSource: `safeStorage (${status.activeProfileSlug})`,
+          summary: "Gemini API Key active",
+          details:
+            "Requests authenticate with your encrypted API key; rate limits follow Google AI Studio tier quotas.",
+          checkedAt,
+        };
+      }
+
+      return {
+        state: "available",
+        authMethod: status.method,
+        profileName: status.activeProfileName,
+        credentialSource: `OAuth token (${status.activeProfileSlug})`,
+        summary:
+          status.method === "oauth-business"
+            ? "Google Workspace / Enterprise OAuth active"
+            : "Personal Google OAuth active",
+        details:
+          "Local isolated OAuth token is present. Usage is tracked locally in SQLite; remote quota API is fail-safe.",
+        checkedAt,
+      };
+    } catch (err) {
+      return {
+        state: "degraded",
+        authMethod: "oauth-personal",
+        profileName: "Default",
+        credentialSource: "unknown",
+        summary: "Quota status check degraded",
+        details: err instanceof Error ? err.message : String(err),
+        checkedAt,
+      };
+    }
+  }
+
+  async startOAuthLogin(
+    mode: "oauth-personal" | "oauth-business" = "oauth-personal",
+  ): Promise<{ authUrl: string }> {
     const cfg = await this.getConfig();
     const resolved = resolveAgyBinary(cfg.agyBinaryOverride);
     if (!resolved.found || !resolved.path) {
       throw new Error("未找到 agy 可执行文件，请在设置中配置路径或先安装 Antigravity CLI。");
     }
-    await this.updateConfig({ authMethod: "oauth-personal" });
+    const active = await this.getActiveProfileRecord();
+    await this.host.call("profile.update", { id: active.id, authMethod: mode });
+    const profileDir = this.resolveProfileDir(active.slug);
     const res = await this.authManager.startOAuthLogin({
       binaryPath: resolved.path,
-      profile: this.profile,
+      profile: profileDir,
+      authMethod: mode,
     });
     void shell.openExternal(res.authUrl);
     return res;
@@ -143,21 +322,113 @@ export class AgentBridge {
   }
 
   async saveApiKey(apiKey: string): Promise<{ ok: true }> {
-    this.secrets.set(API_KEY_SECRET_NAME, apiKey);
-    await this.updateConfig({ authMethod: "gemini-api-key" });
-    await this.pool.stopAll();
+    const active = await this.getActiveProfileRecord();
+    this.secrets.set(this.apiKeySecretName(active.slug), apiKey);
+    await this.host.call("profile.update", { id: active.id, authMethod: "gemini-api-key" });
+    await this.invalidateRuntimes();
     return { ok: true };
   }
 
+  async saveVertexConfig(input: {
+    vertexProject: string;
+    vertexLocation: string;
+    vertexCredentialsPath?: string | null;
+  }): Promise<AuthProfile> {
+    if (!input.vertexProject.trim() || !input.vertexLocation.trim()) {
+      throw new Error("Vertex AI requires both Project ID and Location.");
+    }
+    const active = await this.getActiveProfileRecord();
+    const updated = await this.host.call("profile.update", {
+      id: active.id,
+      authMethod: "agent-platform",
+      vertexProject: input.vertexProject.trim(),
+      vertexLocation: input.vertexLocation.trim(),
+      vertexCredentialsPath: input.vertexCredentialsPath?.trim() || null,
+    });
+    await this.invalidateRuntimes();
+    return updated;
+  }
+
   async logout(): Promise<{ ok: true }> {
-    await this.pool.stopAll();
-    await this.authManager.logout(this.profile);
-    this.secrets.delete(API_KEY_SECRET_NAME);
+    const active = await this.getActiveProfileRecord();
+    const profileDir = this.resolveProfileDir(active.slug);
+    await this.invalidateRuntimes();
+    await this.authManager.logout(profileDir);
+    this.secrets.delete(this.apiKeySecretName(active.slug));
+    if (active.vertexProject || active.vertexLocation || active.vertexCredentialsPath) {
+      await this.host.call("profile.update", {
+        id: active.id,
+        vertexProject: null,
+        vertexLocation: null,
+        vertexCredentialsPath: null,
+      });
+    }
     return { ok: true };
+  }
+
+  async deleteProfile(id: string): Promise<void> {
+    const profiles = await this.host.call("profile.list", {});
+    const target = profiles.find((p) => p.id === id);
+    await this.host.call("profile.delete", { id });
+    if (target?.slug) {
+      this.secrets.delete(this.apiKeySecretName(target.slug));
+      const profileDir = path.join(this.userDataDir, "profiles", target.slug);
+      try {
+        fs.rmSync(profileDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of isolated directory
+      }
+    }
+  }
+
+  async compactSession(sessionId: string): Promise<{
+    checkpoint: ContextCheckpoint;
+    block: TranscriptBlock;
+  }> {
+    if (this.activeTurns.has(sessionId)) {
+      throw new Error("Cannot compact context while a turn is currently running.");
+    }
+    const [blocks, existingCheckpoints] = await Promise.all([
+      this.host.call("transcript.list", { sessionId }),
+      this.host.call("context.listCheckpoints", { sessionId }),
+    ]);
+
+    const priorSummary = existingCheckpoints[0]?.summary ?? null;
+    const result = buildCompactionSummary(blocks, priorSummary);
+
+    const checkpoint = await this.host.call("context.createCheckpoint", {
+      sessionId,
+      summary: result.summary,
+      compactedBlockCount: result.compactedBlockCount,
+      estimatedTokensBefore: result.estimatedTokensBefore,
+      estimatedTokensAfter: result.estimatedTokensAfter,
+    });
+
+    const block = await this.host.call("transcript.appendBlock", {
+      sessionId,
+      turnId: null,
+      role: "system",
+      kind: "compaction",
+      payload: {
+        checkpointId: checkpoint.id,
+        summary: checkpoint.summary,
+        compactedBlockCount: checkpoint.compactedBlockCount,
+        estimatedTokensBefore: checkpoint.estimatedTokensBefore,
+        estimatedTokensAfter: checkpoint.estimatedTokensAfter,
+      },
+    });
+
+    // Reset remote ACP session ID and tear down old runtime so next turn starts fresh with checkpoint summary
+    await this.host.call("session.update", { id: sessionId, acpSessionId: null });
+    await this.pool.closeSession(sessionId);
+
+    return { checkpoint, block };
   }
 
   async refreshModels(): Promise<{ models: ModelOption[]; commands: SlashCommand[] }> {
     const cfg = await this.getConfig();
+    const active = await this.getActiveProfileRecord();
+    const profileDir = this.resolveProfileDir(active.slug);
     const resolved = resolveAgyBinary(cfg.agyBinaryOverride);
     if (!resolved.found || !resolved.path) {
       throw new Error("未找到 agy 可执行文件。");
@@ -169,9 +440,12 @@ export class AgentBridge {
         sessionId: probeSessionId,
         cwd: tempCwd,
         binaryPath: resolved.path,
-        profile: this.profile,
-        authMethod: cfg.authMethod,
-        apiKey: this.secrets.get(API_KEY_SECRET_NAME),
+        profile: profileDir,
+        authMethod: active.authMethod,
+        apiKey: this.secrets.get(this.apiKeySecretName(active.slug)),
+        vertexProject: active.vertexProject,
+        vertexLocation: active.vertexLocation,
+        vertexCredentialsPath: active.vertexCredentialsPath,
         callbacks: this.makeCallbacks(),
       });
       const models = started?.models ?? [];
@@ -368,10 +642,45 @@ export class AgentBridge {
     return await this.executeTurn(input);
   }
 
-  private async executeTurn(input: SendPromptInput): Promise<{ turnId: string }> {
+  async runTurnAndWait(
+    input: SendPromptInput,
+    opts?: { overrideSubagent?: CustomSubagent | null },
+  ): Promise<{
+    turnId: string;
+    status: "completed" | "cancelled" | "error";
+    error?: string;
+  }> {
+    if (this.activeTurns.has(input.sessionId)) {
+      throw new Error(
+        `Session ${input.sessionId} already has an active running turn; skipping unattended run.`,
+      );
+    }
+    let resolveCompletion!: (res: {
+      status: "completed" | "cancelled" | "error";
+      error?: string;
+    }) => void;
+    const completionPromise = new Promise<{
+      status: "completed" | "cancelled" | "error";
+      error?: string;
+    }>((resolve) => {
+      resolveCompletion = resolve;
+    });
+    const { turnId } = await this.executeTurn(input, resolveCompletion, opts);
+    const completion = await completionPromise;
+    return { turnId, ...completion };
+  }
+
+  private async executeTurn(
+    input: SendPromptInput,
+    onComplete?: (res: { status: "completed" | "cancelled" | "error"; error?: string }) => void,
+    opts?: { overrideSubagent?: CustomSubagent | null },
+  ): Promise<{ turnId: string }> {
     const cfg = await this.getConfig();
     const session = await this.host.call("session.get", { id: input.sessionId });
     if (!session) throw new Error("Session not found");
+    if (this.activeTurns.has(input.sessionId)) {
+      throw new Error(`Session ${input.sessionId} already has an active running turn.`);
+    }
 
     const resolved = resolveAgyBinary(cfg.agyBinaryOverride);
     if (!resolved.found || !resolved.path) {
@@ -379,18 +688,29 @@ export class AgentBridge {
     }
 
     let projectPath: string | null = null;
+    let additionalDirs: string[] = [];
+    let projectInstructionsEnabled = true;
     if (session.projectId) {
       const projects = await this.host.call("project.list", { includeArchived: true });
       const proj = projects.find((p) => p.id === session.projectId);
-      projectPath = proj?.rootPath ?? null;
+      if (proj) {
+        projectPath = proj.rootPath;
+        projectInstructionsEnabled = proj.instructionsEnabled;
+        additionalDirs = proj.roots.filter((r) => !r.isPrimary).map((r) => r.path);
+      }
     }
-    const cwd = projectPath ?? os.tmpdir();
+    // Isolated worktree sessions strictly operate inside session.worktreePath, never touching main rootPath.
+    const effectiveWorkspacePath = session.worktreePath ?? projectPath;
+    const cwd = effectiveWorkspacePath ?? os.tmpdir();
+    const effectiveAdditionalDirs = additionalDirs;
 
-    // 1. Capture pre-turn Git tree snapshot (only for Git projects)
+    // 1. Capture pre-turn Git tree snapshot (only for Git projects / worktrees)
     let preTreeOid: string | null = null;
-    if (projectPath) {
+    if (effectiveWorkspacePath) {
       try {
-        const snap = await this.host.call("review.capturePreTurn", { projectPath });
+        const snap = await this.host.call("review.capturePreTurn", {
+          projectPath: effectiveWorkspacePath,
+        });
         preTreeOid = snap.treeOid;
       } catch {
         // non-fatal
@@ -423,7 +743,7 @@ export class AgentBridge {
     const acc: TurnAccumulator = {
       turnId: turn.id,
       sessionId: input.sessionId,
-      projectPath,
+      projectPath: effectiveWorkspacePath,
       preTreeOid,
       isPlanTurn: session.mode === "plan",
       textBlockId: null,
@@ -435,20 +755,37 @@ export class AgentBridge {
       outputTokens: 0,
       thinkingTokens: 0,
     };
+    if (onComplete) {
+      const list = this.turnCompletionWaiters.get(turn.id) ?? [];
+      list.push(onComplete);
+      this.turnCompletionWaiters.set(turn.id, list);
+    }
     this.activeTurns.set(input.sessionId, acc);
+    this.onRunningChanged?.();
 
     // 3. Run ACP prompt asynchronously so IPC returns immediately with turnId
     void (async () => {
       try {
+        const [mcpServers, activeProfile] = await Promise.all([
+          this.extensions.getEffectiveMcpServers(session.projectId).catch(() => []),
+          this.getActiveProfileRecord(),
+        ]);
+        const profileDir = this.resolveProfileDir(activeProfile.slug);
+
         const { runtime, started } = await this.pool.ensureStarted({
           sessionId: input.sessionId,
           cwd,
+          additionalDirs: effectiveAdditionalDirs,
+          mcpServers,
           binaryPath: resolved.path ?? "agy",
-          profile: this.profile,
-          authMethod: cfg.authMethod,
-          apiKey: this.secrets.get(API_KEY_SECRET_NAME),
+          profile: profileDir,
+          authMethod: activeProfile.authMethod,
+          apiKey: this.secrets.get(this.apiKeySecretName(activeProfile.slug)),
+          vertexProject: activeProfile.vertexProject,
+          vertexLocation: activeProfile.vertexLocation,
+          vertexCredentialsPath: activeProfile.vertexCredentialsPath,
           resumeAcpSessionId: session.acpSessionId,
-          callbacks: this.makeCallbacks(),
+          callbacks: this.makeCallbacks([cwd, ...effectiveAdditionalDirs]),
         });
 
         if (started) {
@@ -471,12 +808,57 @@ export class AgentBridge {
           await runtime.setThoughtLevel(desiredThought).catch(() => {});
         }
 
-        const effectivePrompt =
-          session.mode === "plan"
-            ? `[PLAN MODE] Inspect the workspace and produce a clear, concrete implementation plan in Markdown. Do NOT edit files or execute destructive commands until the user approves the plan.\n\nUser request:\n${input.text}`
-            : session.mode === "goal" && !input.text.startsWith("/goal")
-              ? `/goal ${input.text}`
-              : input.text;
+        // Assemble instructions, memories, compaction checkpoint (on fresh ACP session), skill & subagent
+        const [instSnap, memories, checkpoints] = await Promise.all([
+          this.extensions.getInstructions(session.projectId).catch(() => null),
+          session.projectId
+            ? this.host.call("memory.list", { projectId: session.projectId }).catch(() => [])
+            : Promise.resolve([]),
+          !session.acpSessionId
+            ? this.host.call("context.listCheckpoints", { sessionId: session.id }).catch(() => [])
+            : Promise.resolve([]),
+        ]);
+
+        let workingText = input.text;
+        let activeSkill = null;
+        const skillMatch = parseInvokedSkill(workingText);
+        if (skillMatch) {
+          const allSkills = await this.extensions
+            .listSkills(effectiveWorkspacePath)
+            .catch(() => []);
+          activeSkill =
+            allSkills.find(
+              (s) => s.enabled && s.name.toLowerCase() === skillMatch.skillName.toLowerCase(),
+            ) ?? null;
+          if (activeSkill && skillMatch.restText) {
+            workingText = skillMatch.restText;
+          }
+        }
+
+        let activeSubagent: CustomSubagent | null = opts?.overrideSubagent ?? null;
+        if (!activeSubagent) {
+          const subMatch = parseInvokedSubagent(workingText);
+          if (subMatch) {
+            const allSubs = await this.host.call("subagent.list", {}).catch(() => []);
+            activeSubagent =
+              allSubs.find((a) => a.enabled && a.slug.toLowerCase() === subMatch.slug) ?? null;
+            if (activeSubagent && subMatch.cleanedText) {
+              workingText = subMatch.cleanedText;
+            }
+          }
+        }
+
+        const effectivePrompt = buildEffectivePrompt({
+          userText: workingText,
+          sessionMode: session.mode,
+          globalInstructions: instSnap?.globalContent,
+          projectInstructions: instSnap?.projectContent,
+          instructionsEnabled: projectInstructionsEnabled,
+          memories,
+          activeSkill,
+          activeSubagent,
+          compactionSummary: !session.acpSessionId ? (checkpoints[0]?.summary ?? null) : null,
+        });
 
         const res = await runtime.sendPrompt(turn.id, effectivePrompt, input.attachments);
         await this.finalizeTurn(acc, res.stopReason === "cancelled" ? "cancelled" : "completed");
@@ -494,7 +876,7 @@ export class AgentBridge {
           kind: "text",
           payload: { text: `Error: ${message}`, isError: true },
         });
-        await this.finalizeTurn(acc, "error");
+        await this.finalizeTurn(acc, "error", message);
       }
     })();
 
@@ -504,8 +886,10 @@ export class AgentBridge {
   private async finalizeTurn(
     acc: TurnAccumulator,
     status: "completed" | "cancelled" | "error",
+    errorMessage?: string,
   ): Promise<void> {
     this.activeTurns.delete(acc.sessionId);
+    this.onRunningChanged?.();
 
     // Flush final text/thinking blocks
     if (acc.textBlockId && acc.textContent) {
@@ -564,6 +948,44 @@ export class AgentBridge {
         .catch(() => {});
     }
 
+    // Notify any background waiters (e.g., SchedulerService) that this turn has finalized
+    const waiters = this.turnCompletionWaiters.get(acc.turnId);
+    if (waiters) {
+      this.turnCompletionWaiters.delete(acc.turnId);
+      for (const resolve of waiters) {
+        resolve({ status, error: errorMessage });
+      }
+    }
+
+    if (this.onNotify && (status === "completed" || status === "error")) {
+      const sess = await this.host.call("session.get", { id: acc.sessionId }).catch(() => null);
+      const sessTitle = sess?.title ?? "AGY Session";
+      if (status === "error") {
+        this.onNotify({
+          kind: "turn_error",
+          title: `Turn failed · ${sessTitle}`,
+          body: (errorMessage ?? "An error occurred during agent execution.").slice(0, 180),
+          sessionId: acc.sessionId,
+          alwaysRecord: true,
+        });
+      } else {
+        const preview = acc.textContent.trim().replace(/\s+/g, " ").slice(0, 140);
+        this.onNotify({
+          kind: "turn_completed",
+          title: `Completed · ${sessTitle}`,
+          body: preview || "Agent turn finished.",
+          sessionId: acc.sessionId,
+          alwaysRecord: Boolean(sess?.isScheduled || sess?.parentSessionId),
+        });
+      }
+    }
+
+    // If config/MCP/plugins/roots changed mid-turn, tear down the old runtime now
+    // so the next turn (including any queued prompt below) spawns with fresh settings.
+    if (this.staleRuntimeSessions.delete(acc.sessionId)) {
+      await this.pool.closeSession(acc.sessionId).catch(() => {});
+    }
+
     // Drain queued prompts for this session
     const queue = this.promptQueues.get(acc.sessionId);
     if (queue && queue.length > 0 && status !== "cancelled") {
@@ -609,6 +1031,7 @@ export class AgentBridge {
   }
 
   async closeSession(sessionId: string): Promise<void> {
+    this.staleRuntimeSessions.delete(sessionId);
     await this.cancelTurn(sessionId);
     await this.pool.closeSession(sessionId);
   }
@@ -618,7 +1041,7 @@ export class AgentBridge {
     await this.pool.stopAll();
   }
 
-  private makeCallbacks() {
+  private makeCallbacks(allowedRoots: string[] = []) {
     return {
       onEvent: (event: AcpNormalizedEvent) => {
         this.emitEvent(event);
@@ -633,6 +1056,13 @@ export class AgentBridge {
         return await this.host.call("permission.evaluate", input);
       },
       awaitUserPermission: async (request: PendingPermissionRequest) => {
+        this.onNotify?.({
+          kind: "permission_request",
+          title: "Permission Required",
+          body: `${request.toolTitle}${request.reason ? ` — ${request.reason}` : ""}`.slice(0, 180),
+          sessionId: request.sessionId,
+          alwaysRecord: true,
+        });
         return await new Promise<{
           decision: "allow_once" | "allow_session" | "deny";
           optionId?: string;
@@ -641,6 +1071,13 @@ export class AgentBridge {
         });
       },
       awaitUserAsk: async (request: PendingAskRequest) => {
+        this.onNotify?.({
+          kind: "ask_question",
+          title: request.title || "Input Requested",
+          body: request.prompt.slice(0, 180),
+          sessionId: request.sessionId,
+          alwaysRecord: true,
+        });
         return await new Promise<{ optionIds: string[] }>((resolve) => {
           this.pendingAsks.set(request.requestId, { request, resolve });
         });
@@ -650,6 +1087,17 @@ export class AgentBridge {
         cwd: string;
         filePath: string;
       }) => {
+        const roots = allowedRoots.length > 0 ? allowedRoots : [input.cwd];
+        for (const root of roots) {
+          const rel = normalizeRelativeReadPath(root, input.filePath);
+          if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
+            const res = await this.host.call("files.readText", {
+              projectPath: root,
+              relPath: rel,
+            });
+            return res.content;
+          }
+        }
         const rel = normalizeRelativeReadPath(input.cwd, input.filePath);
         const res = await this.host.call("files.readText", {
           projectPath: input.cwd,

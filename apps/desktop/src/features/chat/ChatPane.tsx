@@ -2,7 +2,10 @@ import type { TodoStep, TranscriptBlock, Turn } from "@agy-desktop/shared";
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeft,
+  Bot,
   Brain,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -14,7 +17,10 @@ import {
   FolderPlus,
   ListChecks,
   Loader2,
+  Minimize2,
+  Pencil,
   Play,
+  RotateCcw,
   Terminal,
   X,
   XCircle,
@@ -446,9 +452,18 @@ export function ChatPane() {
   const openSettings = useAppStore((s) => s.openSettings);
   const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
   const showToast = useAppStore((s) => s.showToast);
+  const scheduledTasks = useAppStore((s) => s.scheduledTasks);
+  const openScheduled = useAppStore((s) => s.openScheduled);
+  const workersByParent = useAppStore((s) => s.workersByParent);
+  const selectSession = useAppStore((s) => s.selectSession);
+  const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen);
+  const highlightBlockId = useAppStore((s) => s.highlightBlockId);
+  const branchAndEditPrompt = useAppStore((s) => s.branchAndEditPrompt);
+  const regenerateTurn = useAppStore((s) => s.regenerateTurn);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const userMessageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const blockRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const isPinnedRef = useRef(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [hasOverflow, setHasOverflow] = useState(false);
@@ -459,11 +474,20 @@ export function ChatPane() {
     preview: string;
   } | null>(null);
   const [dismissedErrorIds, setDismissedErrorIds] = useState<Record<string, boolean>>({});
+  const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [submittingEdit, setSubmittingEdit] = useState(false);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
   const activeProject = activeSession?.projectId
     ? (allProjects.find((p) => p.id === activeSession.projectId) ?? null)
     : null;
+  const effectiveWorkspacePath = activeSession?.worktreePath ?? activeProject?.rootPath ?? null;
+  const linkedScheduledTask = activeSession?.scheduledTaskId
+    ? (scheduledTasks.find((tk) => tk.id === activeSession.scheduledTaskId) ?? null)
+    : null;
+  const derivedWorkers = activeSession ? (workersByParent[activeSession.id] ?? []) : [];
+  const [expandedCompactions, setExpandedCompactions] = useState<Record<string, boolean>>({});
 
   const isRunning = activeSessionId ? runningSessions[activeSessionId] === true : false;
   const turnStartedAt = activeSessionId ? turnStartedAtBySession[activeSessionId] : undefined;
@@ -492,6 +516,22 @@ export function ChatPane() {
     for (const turn of turns) map.set(turn.id, turn);
     return map;
   }, [turns]);
+
+  const userTextByTurnId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of blocks) {
+      if (
+        b.turnId &&
+        b.role === "user" &&
+        b.kind === "text" &&
+        !map.has(b.turnId) &&
+        typeof b.payload.text === "string"
+      ) {
+        map.set(b.turnId, b.payload.text);
+      }
+    }
+    return map;
+  }, [blocks]);
 
   // Precompute last assistant block ID per completed turn and full assistant text per turn
   const turnFooterByLastBlockId = useMemo(() => {
@@ -566,18 +606,33 @@ export function ChatPane() {
   // Reset pin when switching sessions or when a new user message is appended
   useEffect(() => {
     if (activeSessionId !== undefined) {
-      isPinnedRef.current = true;
+      if (!useAppStore.getState().highlightBlockId) {
+        isPinnedRef.current = true;
+      }
       setShowScrollBottom(false);
       setDismissedErrorIds({});
+      setEditingBlockId(null);
+      setEditDraft("");
     }
   }, [activeSessionId]);
 
   useEffect(() => {
-    if (userBlocks.length > 0) {
+    if (!highlightBlockId) return;
+    if (!blocks.some((b) => b.id === highlightBlockId)) return;
+    const node = blockRefs.current.get(highlightBlockId);
+    if (node) {
+      isPinnedRef.current = false;
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      node.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
+    }
+  }, [highlightBlockId, blocks]);
+
+  useEffect(() => {
+    if (userBlocks.length > 0 && !highlightBlockId) {
       isPinnedRef.current = true;
       setShowScrollBottom(false);
     }
-  }, [userBlocks.length]);
+  }, [userBlocks.length, highlightBlockId]);
 
   const scrollSignal =
     blocks.length + streamText.length + streamThinking.length + streamTools.length;
@@ -647,6 +702,92 @@ export function ChatPane() {
 
   return (
     <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      {/* Scheduled Run Return Banner */}
+      {activeSession.isScheduled && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2 text-[var(--text-secondary)]">
+            <CalendarClock className="h-3.5 w-3.5 shrink-0 text-[var(--status-running)]" />
+            <span className="shrink-0 text-[var(--text-muted)]">{t("schedBannerLabel")}:</span>
+            <span className="truncate font-medium text-[var(--text-primary)]">
+              {linkedScheduledTask?.name ?? activeSession.title}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => openScheduled(activeSession.scheduledTaskId ?? null)}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <ArrowLeft className="h-3 w-3" />
+            <span>{t("schedBackToScheduled")}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Worker Session Return Banner */}
+      {activeSession.parentSessionId && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2 text-[var(--text-secondary)]">
+            <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--status-running)]" />
+            <span className="shrink-0 text-[var(--text-muted)]">{t("workersBannerLabel")}:</span>
+            <span className="truncate font-medium text-[var(--text-primary)]">
+              {activeSession.workerRole ?? activeSession.title}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (activeSession.parentSessionId) {
+                void selectSession(activeSession.parentSessionId);
+              }
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <ArrowLeft className="h-3 w-3" />
+            <span>{t("workersBackToParent")}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Inline Parallel Workers Topology Bar (when parent session has derived workers) */}
+      {derivedWorkers.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 px-4 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 font-medium text-[var(--text-secondary)]">
+              <Bot className="h-3.5 w-3.5 text-[var(--status-running)]" />
+              <span>{t("workersTopologyTitle", { count: derivedWorkers.length })}</span>
+            </span>
+            {derivedWorkers.map((w) => (
+              <button
+                key={w.id}
+                type="button"
+                onClick={() => setWorkPanelOpen(true, "workers")}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    w.workerStatus === "running"
+                      ? "animate-pulse bg-[var(--status-running)]"
+                      : w.workerStatus === "completed"
+                        ? "bg-[var(--status-success)]"
+                        : w.workerStatus === "failed"
+                          ? "bg-[var(--status-error)]"
+                          : "bg-[var(--text-muted)]"
+                  }`}
+                />
+                <span className="max-w-[120px] truncate">{w.workerRole ?? w.title}</span>
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => setWorkPanelOpen(true, "workers")}
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            {t("workersOpenPanel")}
+          </button>
+        </div>
+      )}
+
       {/* Main Transcript + Minimap */}
       <div className="relative flex min-h-0 flex-1">
         <div
@@ -691,30 +832,130 @@ export function ChatPane() {
                 {blocks.map((block: TranscriptBlock) => {
                   const payload = block.payload as Record<string, unknown>;
                   const turnFooter = turnFooterByLastBlockId.get(block.id);
+                  const isHighlighted = highlightBlockId === block.id;
+                  const highlightClass = isHighlighted
+                    ? "rounded-xl ring-2 ring-[var(--status-running)] bg-[var(--status-running)]/10 transition-all"
+                    : "";
+                  const setBlockRef = (el: HTMLDivElement | null) => {
+                    if (el) blockRefs.current.set(block.id, el);
+                    else blockRefs.current.delete(block.id);
+                  };
+                  const footerRegenerate =
+                    turnFooter && userTextByTurnId.get(turnFooter.turn.id)
+                      ? () => {
+                          const orig = userTextByTurnId.get(turnFooter.turn.id);
+                          if (orig) {
+                            void regenerateTurn(activeSession.id, turnFooter.turn.id, orig);
+                          }
+                        }
+                      : undefined;
 
                   if (block.role === "user" && block.kind === "text") {
                     const text = typeof payload.text === "string" ? payload.text : "";
                     const steered = Boolean(payload.steered);
+                    const isEditingHere = editingBlockId === block.id;
                     return (
                       <div
                         key={block.id}
                         ref={(el) => {
+                          setBlockRef(el);
                           if (el) userMessageRefs.current.set(block.id, el);
                           else userMessageRefs.current.delete(block.id);
                         }}
-                        className="group flex flex-col items-end gap-1"
+                        className={`group flex flex-col items-end gap-1 ${highlightClass}`}
                       >
-                        <div className="selectable-content max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-2.5 text-[14px] whitespace-pre-wrap text-[var(--text-primary)]">
-                          {steered && (
-                            <span className="mr-1.5 inline-block rounded bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
-                              {t("steeredBadge")}
-                            </span>
-                          )}
-                          {text}
-                        </div>
-                        <div className="opacity-0 transition-opacity group-hover:opacity-100">
-                          <CopyButton text={text} />
-                        </div>
+                        {isEditingHere ? (
+                          <div className="w-full max-w-[85%] rounded-2xl border border-[var(--accent-neutral)] bg-[var(--bg-surface)] p-3 shadow-sm">
+                            <textarea
+                              rows={3}
+                              value={editDraft}
+                              onChange={(e) => setEditDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                                if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setEditingBlockId(null);
+                                  setEditDraft("");
+                                } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                                  e.preventDefault();
+                                  if (!editDraft.trim() || submittingEdit) return;
+                                  setSubmittingEdit(true);
+                                  const nextText = editDraft;
+                                  setEditingBlockId(null);
+                                  void branchAndEditPrompt(
+                                    activeSession.id,
+                                    block.id,
+                                    nextText,
+                                  ).finally(() => setSubmittingEdit(false));
+                                }
+                              }}
+                              className="w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                            />
+                            <div className="mt-2 flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-[var(--text-muted)]">
+                                {t("editSubmitHint")}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingBlockId(null);
+                                    setEditDraft("");
+                                  }}
+                                  className="rounded-md px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                >
+                                  {t("cancel")}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={submittingEdit || !editDraft.trim()}
+                                  onClick={() => {
+                                    if (!editDraft.trim() || submittingEdit) return;
+                                    setSubmittingEdit(true);
+                                    const nextText = editDraft;
+                                    setEditingBlockId(null);
+                                    void branchAndEditPrompt(
+                                      activeSession.id,
+                                      block.id,
+                                      nextText,
+                                    ).finally(() => setSubmittingEdit(false));
+                                  }}
+                                  className="rounded-md bg-[var(--accent-neutral)] px-3 py-1 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+                                >
+                                  {t("editSaveAndResend")}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="selectable-content max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-2.5 text-[14px] whitespace-pre-wrap text-[var(--text-primary)]">
+                              {steered && (
+                                <span className="mr-1.5 inline-block rounded bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
+                                  {t("steeredBadge")}
+                                </span>
+                              )}
+                              {text}
+                            </div>
+                            <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                              <button
+                                type="button"
+                                disabled={isRunning || submittingEdit}
+                                onClick={() => {
+                                  setEditingBlockId(block.id);
+                                  setEditDraft(text);
+                                }}
+                                title={t("editMessage")}
+                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                <span>{t("editMessage")}</span>
+                              </button>
+                              <CopyButton text={text} />
+                            </div>
+                          </>
+                        )}
                       </div>
                     );
                   }
@@ -723,10 +964,15 @@ export function ChatPane() {
                     if (!config.showThinking) return null;
                     const text = typeof payload.text === "string" ? payload.text : "";
                     return text ? (
-                      <div key={block.id}>
+                      <div key={block.id} ref={setBlockRef} className={highlightClass}>
                         <ThinkingInline text={text} autoCollapse={config.autoCollapseThinking} />
                         {turnFooter && (
-                          <TurnMetaFooter turn={turnFooter.turn} copyText={turnFooter.copyText} />
+                          <TurnMetaFooter
+                            turn={turnFooter.turn}
+                            copyText={turnFooter.copyText}
+                            onRegenerate={footerRegenerate}
+                            disabledRegenerate={isRunning}
+                          />
                         )}
                       </div>
                     ) : null;
@@ -745,14 +991,19 @@ export function ChatPane() {
                         : undefined,
                     };
                     return (
-                      <div key={block.id}>
+                      <div key={block.id} ref={setBlockRef} className={highlightClass}>
                         <ToolCallCard
                           tool={tool}
-                          projectPath={activeProject?.rootPath ?? null}
+                          projectPath={effectiveWorkspacePath}
                           onOpenFile={openFileInWorkPanel}
                         />
                         {turnFooter && (
-                          <TurnMetaFooter turn={turnFooter.turn} copyText={turnFooter.copyText} />
+                          <TurnMetaFooter
+                            turn={turnFooter.turn}
+                            copyText={turnFooter.copyText}
+                            onRegenerate={footerRegenerate}
+                            disabledRegenerate={isRunning}
+                          />
                         )}
                       </div>
                     );
@@ -762,7 +1013,8 @@ export function ChatPane() {
                     return (
                       <div
                         key={block.id}
-                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
+                        ref={setBlockRef}
+                        className={`rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 text-xs text-[var(--text-secondary)] ${highlightClass}`}
                       >
                         {t("permissionLogged")}:{" "}
                         <span className="font-medium text-[var(--text-primary)]">
@@ -780,7 +1032,8 @@ export function ChatPane() {
                     return (
                       <div
                         key={block.id}
-                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
+                        ref={setBlockRef}
+                        className={`rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 text-xs text-[var(--text-secondary)] ${highlightClass}`}
                       >
                         {declined ? t("askDeclinedLogged") : t("askLogged")}:{" "}
                         <span className="font-medium text-[var(--text-primary)]">
@@ -788,6 +1041,49 @@ export function ChatPane() {
                         </span>
                         {custom && (
                           <span className="ml-1.5 text-[var(--text-muted)]">({custom})</span>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  if (block.kind === "compaction") {
+                    const summary = typeof payload.summary === "string" ? payload.summary : "";
+                    const count = Number(payload.compactedBlockCount ?? 0);
+                    const before = Number(payload.estimatedTokensBefore ?? 0);
+                    const after = Number(payload.estimatedTokensAfter ?? 0);
+                    const isOpen = Boolean(expandedCompactions[block.id]);
+                    return (
+                      <div
+                        key={block.id}
+                        ref={setBlockRef}
+                        className={`my-2 select-none ${highlightClass}`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <div className="h-px flex-1 bg-[var(--border-subtle)]" />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedCompactions((prev) => ({
+                                ...prev,
+                                [block.id]: !prev[block.id],
+                              }))
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-sidebar)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          >
+                            <Minimize2 className="h-3 w-3 text-[var(--status-running)]" />
+                            <span>{t("compactDividerLabel", { count, before, after })}</span>
+                            {isOpen ? (
+                              <ChevronDown className="h-3 w-3" />
+                            ) : (
+                              <ChevronRight className="h-3 w-3" />
+                            )}
+                          </button>
+                          <div className="h-px flex-1 bg-[var(--border-subtle)]" />
+                        </div>
+                        {isOpen && summary && (
+                          <div className="selectable-content mt-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3 text-xs text-[var(--text-secondary)]">
+                            <MarkdownRenderer content={summary} />
+                          </div>
                         )}
                       </div>
                     );
@@ -801,7 +1097,8 @@ export function ChatPane() {
                       return (
                         <div
                           key={block.id}
-                          className="rounded-xl border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-3.5 py-2.5 text-xs text-[var(--status-error)]"
+                          ref={setBlockRef}
+                          className={`rounded-xl border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-3.5 py-2.5 text-xs text-[var(--status-error)] ${highlightClass}`}
                         >
                           <div className="selectable-content whitespace-pre-wrap">{text}</div>
                           <div className="mt-2 flex items-center gap-2">
@@ -828,10 +1125,15 @@ export function ChatPane() {
                       );
                     }
                     return (
-                      <div key={block.id} className="group">
+                      <div key={block.id} ref={setBlockRef} className={`group ${highlightClass}`}>
                         <MarkdownRenderer content={text} />
                         {turnFooter ? (
-                          <TurnMetaFooter turn={turnFooter.turn} copyText={turnFooter.copyText} />
+                          <TurnMetaFooter
+                            turn={turnFooter.turn}
+                            copyText={turnFooter.copyText}
+                            onRegenerate={footerRegenerate}
+                            disabledRegenerate={isRunning}
+                          />
                         ) : (
                           <div className="mt-1 flex items-center opacity-0 transition-opacity group-hover:opacity-100">
                             <CopyButton text={text} />
@@ -868,7 +1170,7 @@ export function ChatPane() {
                       <ToolCallCard
                         key={tool.toolCallId}
                         tool={tool}
-                        projectPath={activeProject?.rootPath ?? null}
+                        projectPath={effectiveWorkspacePath}
                         onOpenFile={openFileInWorkPanel}
                       />
                     ))}
@@ -969,7 +1271,7 @@ export function ChatPane() {
         <TodoDock steps={todoSteps} />
         <Composer
           session={activeSession}
-          projectPath={activeProject?.rootPath ?? null}
+          projectPath={effectiveWorkspacePath}
           lockedByPendingPlan={hasPendingPlan}
         />
       </div>
@@ -977,7 +1279,17 @@ export function ChatPane() {
   );
 }
 
-function TurnMetaFooter({ turn, copyText }: { turn: Turn; copyText: string }) {
+function TurnMetaFooter({
+  turn,
+  copyText,
+  onRegenerate,
+  disabledRegenerate,
+}: {
+  turn: Turn;
+  copyText: string;
+  onRegenerate?: () => void;
+  disabledRegenerate?: boolean;
+}) {
   const { t } = useTranslation();
   const duration = formatDuration(turn.startedAt, turn.endedAt);
   const hasTokens = turn.inputTokens > 0 || turn.outputTokens > 0 || turn.thinkingTokens > 0;
@@ -985,6 +1297,18 @@ function TurnMetaFooter({ turn, copyText }: { turn: Turn; copyText: string }) {
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--text-muted)]">
       {copyText && <CopyButton text={copyText} />}
+      {onRegenerate && (
+        <button
+          type="button"
+          disabled={disabledRegenerate}
+          onClick={onRegenerate}
+          title={t("regenerateBtn")}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+        >
+          <RotateCcw className="h-3 w-3" />
+          <span>{t("regenerateBtn")}</span>
+        </button>
+      )}
       {duration && <span>{duration}</span>}
       {hasTokens && (
         <span className="font-mono">

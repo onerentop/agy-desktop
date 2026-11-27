@@ -1,18 +1,30 @@
 import { useEffect } from "react";
 import { ChatPane } from "./features/chat/ChatPane.tsx";
 import { CommandPalette } from "./features/command-palette/CommandPalette.tsx";
+import { ExtensionsCenter } from "./features/extensions/ExtensionsCenter.tsx";
+import { PluginFloatingWidgets } from "./features/extensions/PluginFloatingWidgets.tsx";
+import { CloseConfirmModal } from "./features/native/CloseConfirmModal.tsx";
+import { ProjectModalsHost } from "./features/projects/ProjectModals.tsx";
+import { ScheduledPage } from "./features/scheduled/ScheduledPage.tsx";
 import { SettingsDialog } from "./features/settings/SettingsDialog.tsx";
 import { Sidebar } from "./features/sidebar/Sidebar.tsx";
 import { Titlebar } from "./features/titlebar/Titlebar.tsx";
 import { ToastHost } from "./features/toast/ToastHost.tsx";
 import { WorkPanel } from "./features/work-panel/WorkPanel.tsx";
+import { WorktreeModalsHost } from "./features/worktree/WorktreeModals.tsx";
 import { i18n } from "./lib/i18n.ts";
+import {
+  matchesKeybinding,
+  resolveKeybinding,
+  shouldMatchCommandPaletteFallbackAlias,
+} from "./lib/keybindings.ts";
 import { useAppStore } from "./stores/appStore.ts";
 
 export function App() {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const handleAgentEvent = useAppStore((s) => s.handleAgentEvent);
   const syncSystemTheme = useAppStore((s) => s.syncSystemTheme);
+  const mainView = useAppStore((s) => s.mainView);
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
   const workPanelMaximized = useAppStore((s) => s.workPanelMaximized);
 
@@ -33,8 +45,9 @@ export function App() {
     return () => media.removeEventListener("change", onChange);
   }, [syncSystemTheme]);
 
-  // Global keyboard shortcuts (PI-Desktop parity, IME guarded)
+  // Global keyboard shortcuts (live customizable via config.keybindings, IME guarded)
   useEffect(() => {
+    const platform = window.agyDesktop.platform;
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.defaultPrevented) return;
@@ -42,9 +55,45 @@ export function App() {
       const state = useAppStore.getState();
 
       if (ev.key === "Escape") {
+        if (state.closeModalOpen) {
+          ev.preventDefault();
+          state.setCloseModalOpen(false);
+          void window.agyDesktop.native.respondCloseRequest({ action: "cancel" });
+          return;
+        }
+        if (state.notificationsOpen) {
+          ev.preventDefault();
+          state.setNotificationsOpen(false);
+          return;
+        }
         if (state.commandPaletteOpen) {
           ev.preventDefault();
           state.setCommandPaletteOpen(false);
+          return;
+        }
+        if (state.projectEditorTarget) {
+          ev.preventDefault();
+          state.openProjectEditor(null);
+          return;
+        }
+        if (state.instructionsModalProjectId !== undefined) {
+          ev.preventDefault();
+          state.openInstructionsModal(undefined);
+          return;
+        }
+        if (state.memoryModalProjectId !== null) {
+          ev.preventDefault();
+          state.openMemoryModal(null);
+          return;
+        }
+        if (state.worktreeDeleteModalSessionId !== null) {
+          ev.preventDefault();
+          state.openWorktreeDeleteModal(null);
+          return;
+        }
+        if (state.worktreeMergeModalSessionId !== null) {
+          ev.preventDefault();
+          state.openWorktreeMergeModal(null);
           return;
         }
         if (state.settingsOpen) {
@@ -55,42 +104,47 @@ export function App() {
         return;
       }
 
-      const mod = ev.metaKey || ev.ctrlKey;
-      if (!mod) return;
-
-      const lower = ev.key.toLowerCase();
-
       // Prevent accidental reload with unmodified Ctrl/Cmd+R
-      if (lower === "r" && !ev.shiftKey && !ev.altKey) {
+      if (
+        (ev.metaKey || ev.ctrlKey) &&
+        ev.key.toLowerCase() === "r" &&
+        !ev.shiftKey &&
+        !ev.altKey
+      ) {
         ev.preventDefault();
         return;
       }
 
-      if (lower === "k" || (ev.shiftKey && lower === "p")) {
+      const kb = state.config.keybindings;
+      const paletteBinding = resolveKeybinding("commandPalette", kb, platform);
+      if (
+        matchesKeybinding(ev, paletteBinding, platform) ||
+        shouldMatchCommandPaletteFallbackAlias(ev, kb, platform)
+      ) {
         ev.preventDefault();
         state.setCommandPaletteOpen(!state.commandPaletteOpen);
         return;
       }
 
-      if (lower === "b" && !ev.shiftKey && !ev.altKey) {
+      if (matchesKeybinding(ev, resolveKeybinding("toggleSidebar", kb, platform), platform)) {
         ev.preventDefault();
         state.toggleSidebarCollapsed();
         return;
       }
 
-      if (lower === "n" && !ev.shiftKey && !ev.altKey) {
+      if (matchesKeybinding(ev, resolveKeybinding("newSession", kb, platform), platform)) {
         ev.preventDefault();
         void state.createSession(null, { reuseEmpty: true });
         return;
       }
 
-      if (lower === "o" && !ev.shiftKey && !ev.altKey) {
+      if (matchesKeybinding(ev, resolveKeybinding("openProject", kb, platform), platform)) {
         ev.preventDefault();
         void state.openProjectDialog();
         return;
       }
 
-      if (ev.key === "," && !ev.shiftKey && !ev.altKey) {
+      if (matchesKeybinding(ev, resolveKeybinding("openSettings", kb, platform), platform)) {
         ev.preventDefault();
         if (state.settingsOpen) {
           state.closeSettings();
@@ -100,7 +154,7 @@ export function App() {
         return;
       }
 
-      if (ev.key === "." && !ev.shiftKey && !ev.altKey) {
+      if (matchesKeybinding(ev, resolveKeybinding("stopRun", kb, platform), platform)) {
         const sid = state.activeSessionId;
         if (sid && state.runningSessions[sid]) {
           ev.preventDefault();
@@ -110,19 +164,19 @@ export function App() {
         return;
       }
 
-      if (lower === "j" && !ev.shiftKey && !ev.altKey) {
+      if (matchesKeybinding(ev, resolveKeybinding("toggleWorkPanel", kb, platform), platform)) {
         ev.preventDefault();
         state.setWorkPanelOpen(!state.workPanelOpen);
         return;
       }
 
-      if (ev.key === "[" && !ev.shiftKey && !ev.altKey) {
+      if (matchesKeybinding(ev, resolveKeybinding("navBack", kb, platform), platform)) {
         ev.preventDefault();
         if (!ev.repeat) state.navigateBack();
         return;
       }
 
-      if (ev.key === "]" && !ev.shiftKey && !ev.altKey) {
+      if (matchesKeybinding(ev, resolveKeybinding("navForward", kb, platform), platform)) {
         ev.preventDefault();
         if (!ev.repeat) state.navigateForward();
       }
@@ -141,13 +195,25 @@ export function App() {
         <Sidebar />
         <main className="relative flex min-w-0 flex-1 overflow-hidden">
           <ToastHost />
-          {!hideChatForMaximizedPanel && <ChatPane />}
-          <WorkPanel />
+          {mainView === "extensions" ? (
+            <ExtensionsCenter />
+          ) : mainView === "scheduled" ? (
+            <ScheduledPage />
+          ) : (
+            <>
+              {!hideChatForMaximizedPanel && <ChatPane />}
+              <WorkPanel />
+            </>
+          )}
         </main>
       </div>
 
+      <PluginFloatingWidgets />
+      <ProjectModalsHost />
+      <WorktreeModalsHost />
       <CommandPalette />
       <SettingsDialog />
+      <CloseConfirmModal />
     </div>
   );
 }

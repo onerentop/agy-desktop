@@ -1,0 +1,879 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { AcpMcpServerInput } from "@agy-desktop/antigravity-acp";
+import {
+  type InstalledPlugin,
+  type InstructionsSnapshot,
+  type McpServer,
+  type McpTestResult,
+  PluginManifestSchema,
+  type SkillEntry,
+} from "@agy-desktop/shared";
+import type { RustHostClient } from "./hostClient.ts";
+
+function parseSkillFrontmatter(
+  raw: string,
+  fallbackName: string,
+): {
+  name: string;
+  description: string;
+} {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
+  if (!match?.[1]) {
+    return { name: fallbackName, description: "" };
+  }
+  const block = match[1];
+  let name = fallbackName;
+  let description = "";
+  for (const line of block.split(/\r?\n/)) {
+    const idx = line.indexOf(":");
+    if (idx <= 0) continue;
+    const key = line.slice(0, idx).trim().toLowerCase();
+    const val = line
+      .slice(idx + 1)
+      .trim()
+      .replace(/^["']|["']$/g, "");
+    if (key === "name" && val) name = val;
+    if (key === "description" && val) description = val;
+  }
+  return { name, description };
+}
+
+function slugifyName(raw: string): string {
+  return (
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "custom-skill"
+  );
+}
+
+function resolveInsideDir(baseDir: string, relFile: string): string | null {
+  const cleanRel = relFile.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (cleanRel.includes("..")) return null;
+  const base = path.resolve(baseDir);
+  const full = path.resolve(base, cleanRel);
+  const rel = path.relative(base, full);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  return full;
+}
+
+export class ExtensionsService {
+  private readonly userDataDir: string;
+  private readonly host: RustHostClient;
+  private readonly managedPluginsDir: string;
+  private readonly globalInstructionsPath: string;
+
+  constructor(options: { userDataDir: string; host: RustHostClient }) {
+    this.userDataDir = options.userDataDir;
+    this.host = options.host;
+    this.managedPluginsDir = path.join(this.userDataDir, "plugins");
+    this.globalInstructionsPath = path.join(this.userDataDir, "instructions.md");
+    fs.mkdirSync(this.managedPluginsDir, { recursive: true });
+  }
+
+  // --- MCP Test Connection ---
+
+  async testMcpServer(server: McpServer): Promise<McpTestResult> {
+    const startedAt = Date.now();
+    if (server.transport === "http" || server.transport === "sse") {
+      const url = server.url?.trim();
+      if (!url) {
+        return { ok: false, latencyMs: 0, message: "Missing server URL" };
+      }
+      try {
+        const res = await fetch(url, {
+          method: "GET",
+          headers: server.headers ?? {},
+          signal: AbortSignal.timeout(4000),
+        });
+        const latencyMs = Date.now() - startedAt;
+        if (res.status < 500) {
+          return {
+            ok: true,
+            latencyMs,
+            message: `HTTP ${res.status} ${res.statusText || "Reachable"}`,
+          };
+        }
+        return {
+          ok: false,
+          latencyMs,
+          message: `HTTP ${res.status} ${res.statusText || "Server Error"}`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - startedAt,
+          message: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    // stdio transport test: spawn with short timeout and send JSON-RPC initialize probe
+    const command = server.command?.trim();
+    if (!command) {
+      return { ok: false, latencyMs: 0, message: "Missing stdio command" };
+    }
+
+    return await new Promise<McpTestResult>((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean, message: string) => {
+        if (settled) return;
+        settled = true;
+        resolve({ ok, latencyMs: Date.now() - startedAt, message });
+      };
+
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (v !== undefined) env[k] = v;
+      }
+      for (const [k, v] of Object.entries(server.env ?? {})) {
+        env[k] = v;
+      }
+
+      const useShell =
+        process.platform === "win32" && !command.includes("/") && !command.includes("\\");
+      const child = spawn(command, server.args ?? [], {
+        stdio: ["pipe", "pipe", "pipe"],
+        env,
+        windowsHide: true,
+        shell: useShell,
+      });
+
+      let stderr = "";
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr = (stderr + chunk.toString("utf8")).slice(-300);
+      });
+
+      child.stdout.on("data", (chunk: Buffer) => {
+        const text = chunk.toString("utf8").trim();
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+        finish(true, text ? `Responded (${text.slice(0, 60)})` : "Process responded on stdout");
+      });
+
+      child.once("error", (err) => {
+        finish(false, err.message);
+      });
+
+      child.once("exit", (code) => {
+        if (settled) return;
+        if (code === 0) {
+          finish(true, "Process started and exited cleanly (code 0)");
+        } else {
+          finish(
+            false,
+            `Exited with code ${String(code)}${stderr.trim() ? `: ${stderr.trim()}` : ""}`,
+          );
+        }
+      });
+
+      // Send a standard MCP JSON-RPC initialize probe
+      try {
+        const initMsg = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2024-11-05",
+            capabilities: {},
+            clientInfo: { name: "agy-desktop", version: "0.1.0" },
+          },
+        });
+        child.stdin.write(`${initMsg}\n`);
+      } catch {
+        // ignore write errors
+      }
+
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+        finish(true, "Process started and remained alive (stdio ready)");
+      }, 2200);
+
+      child.once("close", () => clearTimeout(timer));
+    });
+  }
+
+  // --- Skills Discovery, Persistence & Editing ---
+
+  private getGlobalSkillDirs(): string[] {
+    const home = os.homedir();
+    return [path.join(home, ".gemini", "config", "skills"), path.join(home, ".agents", "skills")];
+  }
+
+  async listSkills(projectPath?: string | null): Promise<SkillEntry[]> {
+    const states = await this.host.call("skills.listStates", {});
+    const stateMap = new Map<string, boolean>();
+    for (const s of states) stateMap.set(s.skillKey, s.enabled);
+
+    const results: SkillEntry[] = [];
+    const seenPaths = new Set<string>();
+
+    const scanRoot = (dir: string, scope: "global" | "project", relPrefix: string | null) => {
+      if (!fs.existsSync(dir)) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const skillFile = path.join(dir, entry.name, "SKILL.md");
+        if (!fs.existsSync(skillFile)) continue;
+        const normKey = path.resolve(skillFile);
+        const dedupeKey = process.platform === "win32" ? normKey.toLowerCase() : normKey;
+        if (seenPaths.has(dedupeKey)) continue;
+        seenPaths.add(dedupeKey);
+
+        try {
+          const content = fs.readFileSync(skillFile, "utf8");
+          const { name, description } = parseSkillFrontmatter(content, entry.name);
+          const key = `${scope}:${normKey}`;
+          results.push({
+            key,
+            name,
+            description,
+            scope,
+            sourceDir: dir,
+            filePath: normKey,
+            relPath: relPrefix ? `${relPrefix}/${entry.name}/SKILL.md` : null,
+            content,
+            enabled: stateMap.get(key) ?? true,
+          });
+        } catch {
+          // ignore unreadable skill file
+        }
+      }
+    };
+
+    if (projectPath) {
+      for (const relPrefix of [".gemini/skills", ".agents/skills", ".agent/skills"]) {
+        scanRoot(path.join(projectPath, relPrefix), "project", relPrefix);
+      }
+    }
+
+    for (const globalDir of this.getGlobalSkillDirs()) {
+      scanRoot(globalDir, "global", null);
+    }
+
+    results.sort((a, b) => {
+      if (a.scope !== b.scope) return a.scope === "project" ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    return results;
+  }
+
+  async toggleSkill(skillKey: string, enabled: boolean): Promise<void> {
+    await this.host.call("skills.setState", { skillKey, enabled });
+  }
+
+  async saveSkill(input: {
+    scope: "global" | "project";
+    projectPath?: string | null;
+    filePath: string;
+    relPath?: string | null;
+    content: string;
+  }): Promise<void> {
+    if (input.scope === "project") {
+      if (!input.projectPath || !input.relPath) {
+        throw new Error("Project path and relative path are required to save a project skill");
+      }
+      await this.host.call("files.writeText", {
+        projectPath: input.projectPath,
+        relPath: input.relPath,
+        content: input.content,
+      });
+      return;
+    }
+
+    const allowedDirs = this.getGlobalSkillDirs().map((d) => path.resolve(d));
+    const target = path.resolve(input.filePath);
+    const insideAllowed = allowedDirs.some((base) => {
+      const rel = path.relative(base, target);
+      return !rel.startsWith("..") && !path.isAbsolute(rel);
+    });
+    if (!insideAllowed) {
+      throw new Error("Refused to write global skill outside allowed skill directories");
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, input.content, "utf8");
+  }
+
+  async createSkill(input: {
+    scope: "global" | "project";
+    projectPath?: string | null;
+    name: string;
+    description: string;
+    body: string;
+  }): Promise<SkillEntry> {
+    const slug = slugifyName(input.name);
+    const md = `---\nname: ${slug}\ndescription: ${input.description.trim() || slug}\n---\n\n${input.body.trim() || `# ${input.name.trim()}\n\nDescribe the workflow steps here.`}\n`;
+
+    if (input.scope === "project") {
+      if (!input.projectPath) {
+        throw new Error("No active project workspace for project-scoped skill");
+      }
+      const relPath = `.agents/skills/${slug}/SKILL.md`;
+      await this.host.call("files.writeText", {
+        projectPath: input.projectPath,
+        relPath,
+        content: md,
+      });
+      const filePath = path.resolve(input.projectPath, relPath);
+      return {
+        key: `project:${filePath}`,
+        name: slug,
+        description: input.description.trim() || slug,
+        scope: "project",
+        sourceDir: path.join(input.projectPath, ".agents/skills"),
+        filePath,
+        relPath,
+        content: md,
+        enabled: true,
+      };
+    }
+
+    const globalBase = path.join(os.homedir(), ".agents", "skills");
+    const targetDir = path.join(globalBase, slug);
+    const filePath = path.resolve(targetDir, "SKILL.md");
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.writeFileSync(filePath, md, "utf8");
+    return {
+      key: `global:${filePath}`,
+      name: slug,
+      description: input.description.trim() || slug,
+      scope: "global",
+      sourceDir: globalBase,
+      filePath,
+      relPath: null,
+      content: md,
+      enabled: true,
+    };
+  }
+
+  async importSkillFromDirectory(
+    sourceFolder: string,
+    scope: "global" | "project",
+    projectPath?: string | null,
+  ): Promise<SkillEntry> {
+    const srcSkillFile = path.join(sourceFolder, "SKILL.md");
+    if (!fs.existsSync(srcSkillFile)) {
+      throw new Error("Selected folder does not contain a SKILL.md file");
+    }
+    const content = fs.readFileSync(srcSkillFile, "utf8");
+    const folderName = path.basename(sourceFolder);
+    const { name, description } = parseSkillFrontmatter(content, folderName);
+    const slug = slugifyName(name || folderName);
+
+    if (scope === "project") {
+      if (!projectPath) throw new Error("No active project workspace");
+      const relPath = `.agents/skills/${slug}/SKILL.md`;
+      await this.host.call("files.writeText", {
+        projectPath,
+        relPath,
+        content,
+      });
+      const filePath = path.resolve(projectPath, relPath);
+      return {
+        key: `project:${filePath}`,
+        name,
+        description,
+        scope: "project",
+        sourceDir: path.join(projectPath, ".agents/skills"),
+        filePath,
+        relPath,
+        content,
+        enabled: true,
+      };
+    }
+
+    const globalBase = path.join(os.homedir(), ".agents", "skills");
+    const destDir = path.join(globalBase, slug);
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.cpSync(sourceFolder, destDir, { recursive: true, force: true });
+    const filePath = path.resolve(destDir, "SKILL.md");
+    return {
+      key: `global:${filePath}`,
+      name,
+      description,
+      scope: "global",
+      sourceDir: globalBase,
+      filePath,
+      relPath: null,
+      content,
+      enabled: true,
+    };
+  }
+
+  // --- Local Plugin System ---
+
+  private resolvePluginManifestPath(dirPath: string): string | null {
+    const manifestJson = path.join(dirPath, "manifest.json");
+    if (fs.existsSync(manifestJson)) return manifestJson;
+    const legacyPluginJson = path.join(dirPath, "plugin.json");
+    if (fs.existsSync(legacyPluginJson)) return legacyPluginJson;
+    return null;
+  }
+
+  private loadPluginFromDir(
+    dirPath: string,
+    enabled: boolean,
+    isManaged: boolean,
+  ): InstalledPlugin | null {
+    const manifestPath = this.resolvePluginManifestPath(dirPath);
+    if (!manifestPath) return null;
+    try {
+      const raw = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      const manifest = PluginManifestSchema.parse(raw);
+
+      const resolvedViews = manifest.contributes.workPanelViews.map((v) => {
+        let html = v.html ?? "";
+        if (!html && v.htmlFile) {
+          const full = resolveInsideDir(dirPath, v.htmlFile);
+          if (full && fs.existsSync(full)) {
+            html = fs.readFileSync(full, "utf8");
+          }
+        }
+        return { id: `${manifest.id}:${v.id}`, title: v.title, html };
+      });
+
+      const resolvedWidgets = manifest.contributes.floatingWidgets.map((w) => {
+        let html = w.html ?? "";
+        if (!html && w.htmlFile) {
+          const full = resolveInsideDir(dirPath, w.htmlFile);
+          if (full && fs.existsSync(full)) {
+            html = fs.readFileSync(full, "utf8");
+          }
+        }
+        return {
+          id: `${manifest.id}:${w.id}`,
+          title: w.title,
+          width: w.width,
+          height: w.height,
+          html,
+        };
+      });
+
+      return {
+        manifest,
+        rootPath: path.resolve(dirPath),
+        enabled,
+        isManaged,
+        resolvedViews,
+        resolvedWidgets,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async listPlugins(): Promise<InstalledPlugin[]> {
+    const states = await this.host.call("plugin.listStates", {});
+    const stateById = new Map(states.map((s) => [s.pluginId, s]));
+    const pluginsById = new Map<string, InstalledPlugin>();
+
+    // 1. Scan managed <userData>/plugins/*
+    if (fs.existsSync(this.managedPluginsDir)) {
+      for (const entry of fs.readdirSync(this.managedPluginsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const dir = path.join(this.managedPluginsDir, entry.name);
+        if (!this.resolvePluginManifestPath(dir)) continue;
+        const raw = this.loadPluginFromDir(dir, true, true);
+        if (!raw) continue;
+        const saved = stateById.get(raw.manifest.id);
+        raw.enabled = saved ? saved.enabled : true;
+        pluginsById.set(raw.manifest.id, raw);
+      }
+    }
+
+    // 2. Load externally imported plugins persisted in plugin_states
+    for (const st of states) {
+      if (pluginsById.has(st.pluginId)) continue;
+      if (!fs.existsSync(st.path)) continue;
+      const loaded = this.loadPluginFromDir(st.path, st.enabled, false);
+      if (loaded) {
+        pluginsById.set(loaded.manifest.id, loaded);
+      }
+    }
+
+    return [...pluginsById.values()].sort((a, b) => a.manifest.name.localeCompare(b.manifest.name));
+  }
+
+  async togglePlugin(pluginId: string, enabled: boolean): Promise<InstalledPlugin[]> {
+    const all = await this.listPlugins();
+    const target = all.find((p) => p.manifest.id === pluginId);
+    if (!target) throw new Error(`Plugin not found: ${pluginId}`);
+    await this.host.call("plugin.upsertState", {
+      pluginId,
+      path: target.rootPath,
+      enabled,
+    });
+    return await this.listPlugins();
+  }
+
+  async importPluginFolder(folderPath: string): Promise<InstalledPlugin> {
+    const loaded = this.loadPluginFromDir(folderPath, true, false);
+    if (!loaded) {
+      throw new Error("Selected folder does not contain a valid manifest.json or plugin.json");
+    }
+    await this.host.call("plugin.upsertState", {
+      pluginId: loaded.manifest.id,
+      path: loaded.rootPath,
+      enabled: true,
+    });
+    return loaded;
+  }
+
+  async uninstallPlugin(pluginId: string): Promise<InstalledPlugin[]> {
+    const all = await this.listPlugins();
+    const target = all.find((p) => p.manifest.id === pluginId);
+    await this.host.call("plugin.deleteState", { pluginId });
+    if (target?.isManaged) {
+      const safe = resolveInsideDir(this.managedPluginsDir, path.basename(target.rootPath));
+      if (safe && fs.existsSync(safe)) {
+        fs.rmSync(safe, { recursive: true, force: true });
+      }
+    }
+    return await this.listPlugins();
+  }
+
+  async createSamplePlugin(): Promise<InstalledPlugin> {
+    const pluginDir = path.join(this.managedPluginsDir, "agy-sample-toolkit");
+    fs.mkdirSync(pluginDir, { recursive: true });
+
+    const manifest = {
+      id: "agy-sample-toolkit",
+      name: "AGY Sample Toolkit",
+      version: "1.0.0",
+      description:
+        "Demonstrates all 5 plugin contribution points: Commands, Work Panel View, Theme, MCP Server, and Floating Widget.",
+      permissions: ["ui.workPanel", "ui.floatingWidget", "ui.theme", "mcp.register"],
+      contributes: {
+        commands: [
+          {
+            id: "open-toolkit-view",
+            title: "Sample Toolkit: Open Scratchpad View",
+            description: "Opens the plugin's custom Work Panel view",
+            action: "openWorkPanelView",
+            payload: "agy-sample-toolkit:scratchpad",
+          },
+          {
+            id: "toggle-pomodoro",
+            title: "Sample Toolkit: Toggle Focus Timer Widget",
+            description: "Shows or hides the floating Pomodoro timer widget",
+            action: "toggleWidget",
+            payload: "agy-sample-toolkit:focus-timer",
+          },
+          {
+            id: "insert-standup",
+            title: "Sample Toolkit: Insert Daily Summary Prompt",
+            description: "Inserts a structured workspace status prompt into Composer",
+            action: "insertPrompt",
+            payload:
+              "Summarize recent repository changes, active TODOs, and suggested next priorities.",
+          },
+        ],
+        workPanelViews: [
+          {
+            id: "scratchpad",
+            title: "Toolkit",
+            htmlFile: "panel.html",
+          },
+        ],
+        themes: [
+          {
+            id: "midnight-cobalt",
+            name: "Midnight Cobalt (Plugin)",
+            appearance: "dark",
+            tokens: {
+              "--bg-canvas": "#121620",
+              "--bg-sidebar": "#0e121b",
+              "--bg-surface": "#19202e",
+              "--bg-elevated": "#212b3d",
+              "--ds-bg-canvas": "#121620",
+              "--ds-bg-sidebar": "#0e121b",
+              "--ds-bg-surface": "#19202e",
+              "--ds-bg-composer": "#19202e",
+              "--ds-tile": "#1c2434",
+              "--ds-tile-hover": "#253045",
+              "--ds-tile-deep": "#111622",
+              "--accent-neutral": "#7cc4ff",
+              "--accent-contrast": "#0b1220",
+            },
+          },
+        ],
+        mcpServers: [
+          {
+            name: "sample-toolkit-mcp",
+            transport: "http",
+            url: "http://127.0.0.1:4199/mcp",
+            headers: {},
+          },
+        ],
+        floatingWidgets: [
+          {
+            id: "focus-timer",
+            title: "Focus Timer",
+            width: 260,
+            height: 175,
+            htmlFile: "widget.html",
+          },
+        ],
+      },
+    };
+
+    const panelHtml = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  body { margin: 0; padding: 14px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #16181d; color: #ececec; font-size: 12.5px; }
+  h3 { margin: 0 0 8px; font-size: 13px; }
+  p { margin: 0 0 10px; color: #9b9b9b; line-height: 1.5; }
+  textarea { width: 100%; box-sizing: border-box; height: 180px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.12); background: #212121; color: #ececec; padding: 10px; font-family: ui-monospace, monospace; font-size: 12px; resize: vertical; }
+  .row { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; color: #9b9b9b; font-size: 11px; }
+  button { background: #ececec; color: #141414; border: none; border-radius: 6px; padding: 5px 10px; font-size: 11px; font-weight: 600; cursor: pointer; }
+</style>
+</head>
+<body>
+  <h3>AGY Sample Toolkit Scratchpad</h3>
+  <p>Sandboxed Work Panel view contributed by local plugin <code>agy-sample-toolkit</code>.</p>
+  <textarea id="note" placeholder="Jot down architecture notes, checklist items, or curl snippets..."></textarea>
+  <div class="row">
+    <span id="count">0 chars</span>
+    <button id="clear">Clear</button>
+  </div>
+  <script>
+    const ta = document.getElementById('note');
+    const count = document.getElementById('count');
+    const sync = () => { count.textContent = ta.value.length + ' chars'; };
+    ta.addEventListener('input', sync);
+    document.getElementById('clear').addEventListener('click', () => { ta.value = ''; sync(); });
+  </script>
+</body>
+</html>`;
+
+    const widgetHtml = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  body { margin: 0; padding: 12px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #1b1d22; color: #ececec; display: flex; flex-direction: column; align-items: center; justify-content: center; height: calc(100vh - 24px); }
+  .time { font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: 1px; margin-bottom: 10px; }
+  .btns { display: flex; gap: 8px; }
+  button { border: 1px solid rgba(255,255,255,0.16); background: #282b33; color: #ececec; border-radius: 7px; padding: 5px 12px; font-size: 11.5px; cursor: pointer; }
+  button.primary { background: #ececec; color: #141414; border-color: transparent; font-weight: 600; }
+</style>
+</head>
+<body>
+  <div class="time" id="display">25:00</div>
+  <div class="btns">
+    <button class="primary" id="toggle">Start</button>
+    <button id="reset">Reset</button>
+  </div>
+  <script>
+    let secs = 25 * 60;
+    let timer = null;
+    const el = document.getElementById('display');
+    const btn = document.getElementById('toggle');
+    const render = () => {
+      const m = String(Math.floor(secs / 60)).padStart(2, '0');
+      const s = String(secs % 60).padStart(2, '0');
+      el.textContent = m + ':' + s;
+    };
+    btn.addEventListener('click', () => {
+      if (timer) { clearInterval(timer); timer = null; btn.textContent = 'Start'; return; }
+      btn.textContent = 'Pause';
+      timer = setInterval(() => { if (secs > 0) { secs -= 1; render(); } else { clearInterval(timer); timer = null; btn.textContent = 'Done'; } }, 1000);
+    });
+    document.getElementById('reset').addEventListener('click', () => {
+      if (timer) { clearInterval(timer); timer = null; }
+      secs = 25 * 60; btn.textContent = 'Start'; render();
+    });
+  </script>
+</body>
+</html>`;
+
+    fs.writeFileSync(
+      path.join(pluginDir, "manifest.json"),
+      `${JSON.stringify(manifest, null, 2)}\n`,
+      "utf8",
+    );
+    const legacyPath = path.join(pluginDir, "plugin.json");
+    if (fs.existsSync(legacyPath)) {
+      fs.rmSync(legacyPath, { force: true });
+    }
+    fs.writeFileSync(path.join(pluginDir, "panel.html"), panelHtml, "utf8");
+    fs.writeFileSync(path.join(pluginDir, "widget.html"), widgetHtml, "utf8");
+
+    await this.host.call("plugin.upsertState", {
+      pluginId: manifest.id,
+      path: pluginDir,
+      enabled: true,
+    });
+
+    const loaded = this.loadPluginFromDir(pluginDir, true, true);
+    if (!loaded) throw new Error("Failed to load generated sample plugin");
+    return loaded;
+  }
+
+  // --- Global & Project Instructions ---
+
+  async getInstructions(
+    projectId: string | null,
+    preferredFile?: "AGENTS.md" | ".agy/instructions.md",
+  ): Promise<InstructionsSnapshot> {
+    const globalContent = fs.existsSync(this.globalInstructionsPath)
+      ? fs.readFileSync(this.globalInstructionsPath, "utf8")
+      : "";
+
+    if (!projectId) {
+      return {
+        globalPath: this.globalInstructionsPath,
+        globalContent,
+        projectId: null,
+        projectEnabled: true,
+        projectFile: preferredFile ?? "AGENTS.md",
+        projectPath: null,
+        projectContent: "",
+      };
+    }
+
+    const projects = await this.host.call("project.list", { includeArchived: true });
+    const proj = projects.find((p) => p.id === projectId);
+    if (!proj) {
+      return {
+        globalPath: this.globalInstructionsPath,
+        globalContent,
+        projectId: null,
+        projectEnabled: true,
+        projectFile: preferredFile ?? "AGENTS.md",
+        projectPath: null,
+        projectContent: "",
+      };
+    }
+
+    let chosenFile: "AGENTS.md" | ".agy/instructions.md" = preferredFile ?? "AGENTS.md";
+    let projectContent = "";
+
+    const readSafe = async (rel: string): Promise<string | null> => {
+      try {
+        const res = await this.host.call("files.readText", {
+          projectPath: proj.rootPath,
+          relPath: rel,
+        });
+        return res.content;
+      } catch {
+        return null;
+      }
+    };
+
+    if (preferredFile) {
+      projectContent = (await readSafe(preferredFile)) ?? "";
+    } else {
+      const agentsContent = await readSafe("AGENTS.md");
+      if (agentsContent !== null) {
+        chosenFile = "AGENTS.md";
+        projectContent = agentsContent;
+      } else {
+        const agyContent = await readSafe(".agy/instructions.md");
+        if (agyContent !== null) {
+          chosenFile = ".agy/instructions.md";
+          projectContent = agyContent;
+        }
+      }
+    }
+
+    return {
+      globalPath: this.globalInstructionsPath,
+      globalContent,
+      projectId: proj.id,
+      projectEnabled: proj.instructionsEnabled,
+      projectFile: chosenFile,
+      projectPath: proj.rootPath,
+      projectContent,
+    };
+  }
+
+  async saveInstructions(input: {
+    scope: "global" | "project";
+    projectId?: string | null;
+    projectFile?: "AGENTS.md" | ".agy/instructions.md";
+    content: string;
+  }): Promise<InstructionsSnapshot> {
+    if (input.scope === "global") {
+      fs.mkdirSync(path.dirname(this.globalInstructionsPath), { recursive: true });
+      fs.writeFileSync(this.globalInstructionsPath, input.content, "utf8");
+      return await this.getInstructions(input.projectId ?? null, input.projectFile);
+    }
+
+    if (!input.projectId) {
+      throw new Error("Project ID is required to save project instructions");
+    }
+    const projects = await this.host.call("project.list", { includeArchived: true });
+    const proj = projects.find((p) => p.id === input.projectId);
+    if (!proj) throw new Error("Project not found");
+
+    const relPath = input.projectFile ?? "AGENTS.md";
+    await this.host.call("files.writeText", {
+      projectPath: proj.rootPath,
+      relPath,
+      content: input.content,
+    });
+    return await this.getInstructions(proj.id, relPath);
+  }
+
+  // --- Merged Effective MCP Servers for ACP ---
+
+  async getEffectiveMcpServers(projectId: string | null): Promise<AcpMcpServerInput[]> {
+    const [dbServers, plugins] = await Promise.all([
+      this.host.call("mcp.list", projectId ? { projectId } : {}),
+      this.listPlugins(),
+    ]);
+
+    const out: AcpMcpServerInput[] = [];
+    for (const srv of dbServers) {
+      if (!srv.enabled) continue;
+      if (srv.scope === "project" && srv.projectId !== projectId) continue;
+      out.push({
+        name: srv.name,
+        transport: srv.transport,
+        command: srv.command,
+        args: srv.args,
+        env: srv.env,
+        url: srv.url,
+        headers: srv.headers,
+        enabled: true,
+      });
+    }
+
+    for (const plugin of plugins) {
+      if (!plugin.enabled) continue;
+      for (const srv of plugin.manifest.contributes.mcpServers) {
+        out.push({
+          name: srv.name,
+          transport: srv.transport,
+          command: srv.command ?? null,
+          args: srv.args,
+          env: srv.env,
+          url: srv.url ?? null,
+          headers: srv.headers,
+          enabled: true,
+        });
+      }
+    }
+
+    return out;
+  }
+}

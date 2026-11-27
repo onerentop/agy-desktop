@@ -1,16 +1,23 @@
-import type { HostPingResult, PermissionMode, SessionMode, ThemeMode } from "@agy-desktop/shared";
+import type {
+  CloseBehavior,
+  HostPingResult,
+  PermissionMode,
+  SessionMode,
+  ThemeMode,
+} from "@agy-desktop/shared";
 import {
   Archive,
   ArchiveRestore,
+  BookOpen,
   Bot,
-  CheckCircle2,
+  Brain,
+  FileUp,
+  FolderCog,
   FolderGit2,
   FolderOpen,
+  FolderPlus,
   Info,
   Keyboard,
-  KeyRound,
-  LogIn,
-  LogOut,
   MessageSquare,
   Palette,
   Pin,
@@ -18,12 +25,15 @@ import {
   RefreshCw,
   Search,
   Sliders,
-  Terminal,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type SettingsSectionId, useAppStore } from "../../stores/appStore.ts";
+import { InstructionsEditorPane } from "../projects/ProjectModals.tsx";
+import { AuthModelsSection } from "./AuthModelsSection.tsx";
+import { ImportSessionsSection } from "./ImportSessionsSection.tsx";
+import { ShortcutsSection } from "./ShortcutsSection.tsx";
 
 const FONT_SCALE_PRESETS = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
 
@@ -66,6 +76,13 @@ const NAV_ITEMS: NavItemDef[] = [
     icon: Sliders,
   },
   {
+    id: "instructions",
+    group: "agent",
+    labelKey: "tabInstructions",
+    keywords: "instructions agents.md global project rules prompt 指令 规范 全局 项目",
+    icon: BookOpen,
+  },
+  {
     id: "models-auth",
     group: "agent",
     labelKey: "tabModelsAuth",
@@ -81,10 +98,18 @@ const NAV_ITEMS: NavItemDef[] = [
     icon: FolderGit2,
   },
   {
+    id: "import-sessions",
+    group: "workspace",
+    labelKey: "tabImportSessions",
+    keywords: "import claude codex opencode pi antigravity jsonl history 导入 会话 历史",
+    icon: FileUp,
+  },
+  {
     id: "system-info",
     group: "system",
     labelKey: "tabSystemInfo",
-    keywords: "version host core rust pid sqlite db profile diagnostics 版本 宿主 数据库 路径 诊断",
+    keywords:
+      "version host core rust pid sqlite db profile diagnostics tray close awake sleep power 版本 宿主 数据库 托盘 休眠 电源",
     icon: Info,
   },
 ];
@@ -138,8 +163,6 @@ function ToggleRow({
 
 export function SettingsDialog() {
   const { t } = useTranslation();
-  const isMac = window.agyDesktop.platform === "darwin";
-  const mod = isMac ? "⌘" : "Ctrl";
 
   const open = useAppStore((s) => s.settingsOpen);
   const closeSettings = useAppStore((s) => s.closeSettings);
@@ -147,14 +170,21 @@ export function SettingsDialog() {
   const setSettingsSection = useAppStore((s) => s.setSettingsSection);
 
   const config = useAppStore((s) => s.config);
-  const binaryStatus = useAppStore((s) => s.binaryStatus);
   const authStatus = useAppStore((s) => s.authStatus);
-  const models = useAppStore((s) => s.models);
+  const plugins = useAppStore((s) => s.plugins);
   const allProjects = useAppStore((s) => s.allProjects);
+  const sessions = useAppStore((s) => s.sessions);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
 
   const updateConfig = useAppStore((s) => s.updateConfig);
   const setTheme = useAppStore((s) => s.setTheme);
+  const setActivePluginTheme = useAppStore((s) => s.setActivePluginTheme);
+  const openProjectEditor = useAppStore((s) => s.openProjectEditor);
+  const openInstructionsModal = useAppStore((s) => s.openInstructionsModal);
+  const openMemoryModal = useAppStore((s) => s.openMemoryModal);
   const refreshAuthAndBinary = useAppStore((s) => s.refreshAuthAndBinary);
+  const refreshAuthProfiles = useAppStore((s) => s.refreshAuthProfiles);
+  const refreshQuotaStatus = useAppStore((s) => s.refreshQuotaStatus);
   const refreshProjectsAndSessions = useAppStore((s) => s.refreshProjectsAndSessions);
   const updateProject = useAppStore((s) => s.updateProject);
   const revealProjectInFolder = useAppStore((s) => s.revealProjectInFolder);
@@ -163,9 +193,6 @@ export function SettingsDialog() {
 
   const [navQuery, setNavQuery] = useState("");
   const [binaryOverride, setBinaryOverride] = useState(config.agyBinaryOverride);
-  const [apiKeyInput, setApiKeyInput] = useState("");
-  const [oauthUrl, setOauthUrl] = useState<string | null>(authStatus?.pendingAuthUrl ?? null);
-  const [oauthCode, setOauthCode] = useState("");
   const [busy, setBusy] = useState(false);
 
   const [projectSearch, setProjectSearch] = useState("");
@@ -213,7 +240,17 @@ export function SettingsDialog() {
 
   if (!open) return null;
 
-  const selectedModelObj = models.find((m) => m.id === config.defaultModelId) ?? models[0] ?? null;
+  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
+  const activeProjectId = activeSession?.projectId ?? null;
+  const pluginThemes = plugins
+    .filter((p) => p.enabled)
+    .flatMap((p) =>
+      p.manifest.contributes.themes.map((th) => ({
+        key: `${p.manifest.id}:${th.id}`,
+        name: th.name,
+        pluginName: p.manifest.name,
+      })),
+    );
 
   const handleSaveBinaryPath = async () => {
     setBusy(true);
@@ -221,51 +258,6 @@ export function SettingsDialog() {
       await updateConfig({ agyBinaryOverride: binaryOverride.trim() });
       await refreshAuthAndBinary();
       showToast(t("binaryUpdated"), "success");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleStartOAuth = async () => {
-    setBusy(true);
-    try {
-      const res = await window.agyDesktop.auth.startOAuthLogin();
-      setOauthUrl(res.authUrl);
-      await refreshAuthAndBinary();
-      showToast(t("authBrowserOpened"), "info");
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSubmitOAuthCode = async () => {
-    if (!oauthCode.trim()) return;
-    setBusy(true);
-    try {
-      const res = await window.agyDesktop.auth.submitOAuthCode(oauthCode.trim());
-      if (res.ok) {
-        setOauthCode("");
-        setOauthUrl(null);
-        await refreshAuthAndBinary();
-        showToast(t("authSignedIn"), "success");
-      } else {
-        showToast(res.error ?? t("authLoginFailed"), "error");
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSaveApiKey = async () => {
-    if (!apiKeyInput.trim()) return;
-    setBusy(true);
-    try {
-      await window.agyDesktop.auth.saveApiKey(apiKeyInput.trim());
-      setApiKeyInput("");
-      await refreshAuthAndBinary();
-      showToast(t("authKeySaved"), "success");
     } finally {
       setBusy(false);
     }
@@ -288,8 +280,7 @@ export function SettingsDialog() {
     setBusy(true);
     try {
       await window.agyDesktop.auth.logout();
-      setOauthUrl(null);
-      await refreshAuthAndBinary();
+      await Promise.all([refreshAuthAndBinary(), refreshAuthProfiles(), refreshQuotaStatus()]);
       showToast(t("authSignedOut"), "info");
     } finally {
       setBusy(false);
@@ -313,28 +304,6 @@ export function SettingsDialog() {
     { key: "agent", title: t("settingsGroupAgent") },
     { key: "workspace", title: t("settingsGroupWorkspace") },
     { key: "system", title: t("settingsGroupSystem") },
-  ];
-
-  const shortcutGroups = [
-    {
-      title: t("settingsGroupPreferences"),
-      rows: [
-        { keys: `${mod}+K / ${mod}+Shift+P`, desc: t("palettePlaceholder") },
-        { keys: `${mod}+B`, desc: t("cmdToggleSidebar") },
-        { keys: `${mod}+J`, desc: t("cmdToggleWorkPanel") },
-        { keys: `${mod}+,`, desc: t("cmdOpenSettings") },
-        { keys: `${mod}+[ / ${mod}+]`, desc: `${t("back")} / ${t("forward")}` },
-      ],
-    },
-    {
-      title: t("settingsGroupAgent"),
-      rows: [
-        { keys: `${mod}+N`, desc: t("cmdNewSession") },
-        { keys: `${mod}+O`, desc: t("cmdOpenProject") },
-        { keys: `${mod}+.`, desc: t("cmdStopRun") },
-        { keys: isMac ? "⌥+Enter" : "Alt+Enter", desc: t("steerHint") },
-      ],
-    },
   ];
 
   return (
@@ -527,7 +496,47 @@ export function SettingsDialog() {
                   checked={config.sidebarRunningIndicators}
                   onChange={(next) => void updateConfig({ sidebarRunningIndicators: next })}
                 />
+
+                {pluginThemes.length > 0 && (
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+                    <div className="mb-2 text-xs font-medium text-[var(--text-primary)]">
+                      {t("pluginThemeSection")}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void setActivePluginTheme(null)}
+                        className={`rounded-lg border px-3 py-1.5 text-xs ${
+                          !config.activePluginThemeId
+                            ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        {t("pluginThemeDefault")}
+                      </button>
+                      {pluginThemes.map((th) => (
+                        <button
+                          key={th.key}
+                          type="button"
+                          onClick={() => void setActivePluginTheme(th.key)}
+                          className={`rounded-lg border px-3 py-1.5 text-xs ${
+                            config.activePluginThemeId === th.key
+                              ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          {th.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
+            )}
+
+            {/* INSTRUCTIONS */}
+            {activeSection === "instructions" && (
+              <InstructionsEditorPane projectId={activeProjectId} />
             )}
 
             {/* CONVERSATION */}
@@ -555,34 +564,8 @@ export function SettingsDialog() {
               </div>
             )}
 
-            {/* SHORTCUTS */}
-            {activeSection === "shortcuts" && (
-              <div className="flex flex-col gap-5">
-                {shortcutGroups.map((group) => (
-                  <div
-                    key={group.title}
-                    className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)]"
-                  >
-                    <div className="border-b border-[var(--border-subtle)] px-4 py-2 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
-                      {group.title}
-                    </div>
-                    <div className="divide-y divide-[var(--border-subtle)]">
-                      {group.rows.map((row) => (
-                        <div
-                          key={row.keys}
-                          className="flex items-center justify-between px-4 py-2.5 text-xs"
-                        >
-                          <span className="text-[var(--text-primary)]">{row.desc}</span>
-                          <kbd className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-                            {row.keys}
-                          </kbd>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            {/* SHORTCUTS (Interactive Recorder + Conflict Detection + Global Launcher) */}
+            {activeSection === "shortcuts" && <ShortcutsSection />}
 
             {/* BEHAVIOR */}
             {activeSection === "behavior" && (
@@ -648,226 +631,48 @@ export function SettingsDialog() {
                     ))}
                   </div>
                 </div>
+
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+                  <div>
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      {t("showScheduledNavLabel")}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                      {t("showScheduledNavDesc")}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={t("showScheduledNavLabel")}
+                    onClick={() =>
+                      void updateConfig({ showScheduledNav: !config.showScheduledNav })
+                    }
+                    className={`h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors ${
+                      config.showScheduledNav
+                        ? "bg-[var(--status-success)]"
+                        : "bg-[var(--border-strong)]"
+                    }`}
+                  >
+                    <span
+                      className={`block h-4 w-4 rounded-full bg-white transition-transform ${
+                        config.showScheduledNav ? "translate-x-4" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
             )}
 
             {/* MODELS & AUTH */}
             {activeSection === "models-auth" && (
-              <div className="flex flex-col gap-4">
-                {/* CLI Binary */}
-                <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                      <Terminal className="h-4 w-4 text-[var(--text-secondary)]" />
-                      <span>{t("cliRuntimeTitle")}</span>
-                    </div>
-                    {binaryStatus?.found ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-success)]/15 px-2.5 py-0.5 text-[11px] text-[var(--status-success)]">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>v{binaryStatus.version ?? "detected"}</span>
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-[var(--status-warning)]/15 px-2.5 py-0.5 text-[11px] text-[var(--status-warning)]">
-                        {t("cliNotFound")}
-                      </span>
-                    )}
-                  </div>
-                  {binaryStatus?.path && (
-                    <p className="selectable-content mt-2 font-mono text-[11.5px] text-[var(--text-secondary)]">
-                      {t("cliResolvedFrom", { source: binaryStatus.source ?? "auto" })}:{" "}
-                      {binaryStatus.path}
-                    </p>
-                  )}
-                  {binaryStatus?.warning && (
-                    <p className="mt-1.5 text-xs text-[var(--status-warning)]">
-                      {binaryStatus.warning}
-                    </p>
-                  )}
-                  <div className="mt-3 flex gap-2">
-                    <input
-                      type="text"
-                      value={binaryOverride}
-                      onChange={(e) => setBinaryOverride(e.target.value)}
-                      placeholder={t("cliOverridePlaceholder")}
-                      className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-                    />
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleSaveBinaryPath()}
-                      className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)]"
-                    >
-                      {t("saveAndProbe")}
-                    </button>
-                  </div>
-                </section>
-
-                {/* Auth & Model Catalog */}
-                <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs font-semibold text-[var(--text-primary)]">
-                      {t("authModelsTitle")}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleRefreshModels()}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                      >
-                        <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
-                        <span>{t("refreshModelsBtn", { count: models.length })}</span>
-                      </button>
-                      {authStatus?.authenticated && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleLogout()}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--status-error)]/30 px-2.5 py-1 text-xs text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
-                        >
-                          <LogOut className="h-3.5 w-3.5" />
-                          <span>{t("signOut")}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <p className="selectable-content mt-1.5 font-mono text-[11px] text-[var(--text-muted)]">
-                    {t("isolatedProfile")}: {authStatus?.profileDir ?? "default"}
-                  </p>
-
-                  {/* Default Model & Thought Level */}
-                  {models.length > 0 && (
-                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                        <div className="mb-1.5 text-[11px] text-[var(--text-secondary)]">
-                          {t("defaultModelLabelSetting")}
-                        </div>
-                        <div className="flex max-h-32 flex-col gap-1 overflow-y-auto">
-                          {models.map((m) => (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onClick={() => void updateConfig({ defaultModelId: m.id })}
-                              className={`rounded-md px-2 py-1 text-left text-xs ${
-                                (config.defaultModelId ?? models[0]?.id) === m.id
-                                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                              }`}
-                            >
-                              {m.name}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      {selectedModelObj && selectedModelObj.thoughtLevels.length > 0 && (
-                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                          <div className="mb-1.5 text-[11px] text-[var(--text-secondary)]">
-                            {t("defaultThoughtLabelSetting")}
-                          </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {selectedModelObj.thoughtLevels.map((lvl) => (
-                              <button
-                                key={lvl.value}
-                                type="button"
-                                onClick={() =>
-                                  void updateConfig({ defaultThoughtLevel: lvl.value })
-                                }
-                                className={`rounded-md border px-2.5 py-1 text-xs ${
-                                  config.defaultThoughtLevel === lvl.value
-                                    ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                                    : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
-                                }`}
-                              >
-                                {lvl.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Personal Google OAuth */}
-                  <div className="mt-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-medium text-[var(--text-primary)]">
-                          {t("oauthTitle")}
-                        </div>
-                        <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                          {t("oauthDesc")}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleStartOAuth()}
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
-                      >
-                        <LogIn className="h-3.5 w-3.5" />
-                        <span>{authStatus?.hasOAuthToken ? t("reSignIn") : t("signInGoogle")}</span>
-                      </button>
-                    </div>
-
-                    {oauthUrl && (
-                      <div className="mt-3 flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-3">
-                        <p className="text-[11px] text-[var(--text-secondary)]">
-                          {t("oauthPasteHint")}
-                        </p>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={oauthCode}
-                            onChange={(e) => setOauthCode(e.target.value)}
-                            placeholder={t("oauthCodePlaceholder")}
-                            className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none"
-                          />
-                          <button
-                            type="button"
-                            disabled={busy || !oauthCode.trim()}
-                            onClick={() => void handleSubmitOAuthCode()}
-                            className="rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
-                          >
-                            {t("submitCode")}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Gemini API Key */}
-                  <div className="mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
-                      <KeyRound className="h-3.5 w-3.5" />
-                      <span>{t("apiKeyTitle")}</span>
-                      {authStatus?.hasApiKey && (
-                        <span className="ml-1 rounded bg-[var(--status-success)]/15 px-1.5 py-0.5 text-[10px] text-[var(--status-success)]">
-                          {t("apiKeySavedBadge")}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-2 flex gap-2">
-                      <input
-                        type="password"
-                        value={apiKeyInput}
-                        onChange={(e) => setApiKeyInput(e.target.value)}
-                        placeholder={t("apiKeyPlaceholder")}
-                        className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={busy || !apiKeyInput.trim()}
-                        onClick={() => void handleSaveApiKey()}
-                        className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] disabled:opacity-40"
-                      >
-                        {t("saveKey")}
-                      </button>
-                    </div>
-                  </div>
-                </section>
-              </div>
+              <AuthModelsSection
+                binaryOverride={binaryOverride}
+                setBinaryOverride={setBinaryOverride}
+                busy={busy}
+                onSaveBinaryPath={handleSaveBinaryPath}
+                onRefreshModels={handleRefreshModels}
+                onLogout={handleLogout}
+              />
             )}
 
             {/* PROJECTS */}
@@ -908,6 +713,17 @@ export function SettingsDialog() {
                       {t("sortName")}
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeSettings();
+                      openProjectEditor({ mode: "create" });
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-2.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    <span>{t("createProjectGroup")}</span>
+                  </button>
                 </div>
 
                 {visibleProjects.length === 0 ? (
@@ -966,6 +782,39 @@ export function SettingsDialog() {
                           )}
                           <button
                             type="button"
+                            title={t("editProject")}
+                            onClick={() => {
+                              closeSettings();
+                              openProjectEditor({ mode: "edit", projectId: proj.id });
+                            }}
+                            className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          >
+                            <FolderCog className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title={t("projectInstructionsMenu")}
+                            onClick={() => {
+                              closeSettings();
+                              openInstructionsModal(proj.id);
+                            }}
+                            className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          >
+                            <BookOpen className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title={t("projectMemoryMenu")}
+                            onClick={() => {
+                              closeSettings();
+                              openMemoryModal(proj.id);
+                            }}
+                            className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          >
+                            <Brain className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
                             title={t("openInExplorer")}
                             onClick={() => void revealProjectInFolder(proj.rootPath)}
                             className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1007,10 +856,58 @@ export function SettingsDialog() {
               </div>
             )}
 
-            {/* SYSTEM INFO */}
+            {/* IMPORT EXTERNAL SESSIONS (B5-SESS-5) */}
+            {activeSection === "import-sessions" && <ImportSessionsSection />}
+
+            {/* SYSTEM INFO, CLOSE BEHAVIOR & POWER (B5-NAT-2, B5-NAT-5) */}
             {activeSection === "system-info" && (
-              <div className="flex flex-col gap-3">
-                <div className="flex items-center justify-between">
+              <div className="flex flex-col gap-4">
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+                  <div className="text-xs font-medium text-[var(--text-primary)]">
+                    {t("closeBehaviorLabel")}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                    {t("closeBehaviorDesc")}
+                  </div>
+                  <div className="mt-3 grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        ["ask", "closeBehaviorAsk"],
+                        ["tray", "closeBehaviorTray"],
+                        ["quit", "closeBehaviorQuit"],
+                      ] as Array<[CloseBehavior, string]>
+                    ).map(([behavior, labelKey]) => (
+                      <button
+                        key={behavior}
+                        type="button"
+                        onClick={() => void updateConfig({ closeBehavior: behavior })}
+                        className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+                          config.closeBehavior === behavior
+                            ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                        }`}
+                      >
+                        {t(labelKey)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <ToggleRow
+                  label={t("keepAwakeLabel")}
+                  description={t("keepAwakeDesc")}
+                  checked={config.keepAwake}
+                  onChange={(next) => void updateConfig({ keepAwake: next })}
+                />
+
+                <ToggleRow
+                  label={t("preventScreenSleepLabel")}
+                  description={t("preventScreenSleepDesc")}
+                  checked={config.preventScreenSleep}
+                  onChange={(next) => void updateConfig({ preventScreenSleep: next })}
+                />
+
+                <div className="flex items-center justify-between pt-1">
                   <div className="text-xs font-medium text-[var(--text-secondary)]">
                     {t("systemInfoTitle")}
                   </div>

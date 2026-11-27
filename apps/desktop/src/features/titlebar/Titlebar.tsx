@@ -1,12 +1,45 @@
-import { ArrowLeft, ArrowRight, GitBranch, PanelLeft, PanelRight, Search } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Download,
+  FileCode,
+  FileText,
+  GitBranch,
+  PanelLeft,
+  PanelRight,
+  Search,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { formatKeybindingDisplay, resolveKeybinding } from "../../lib/keybindings.ts";
 import { useAppStore } from "../../stores/appStore.ts";
+import { NotificationCenter } from "../native/NotificationCenter.tsx";
 
 export function Titlebar() {
   const { t } = useTranslation();
-  const isMac = window.agyDesktop.platform === "darwin";
-  const modLabel = isMac ? "⌘" : "Ctrl+";
+  const platform = window.agyDesktop.platform;
+  const isMac = platform === "darwin";
+  const config = useAppStore((s) => s.config);
+  const searchShortcut = formatKeybindingDisplay(
+    resolveKeybinding("commandPalette", config.keybindings, platform),
+    platform,
+  );
+  const sidebarShortcut = formatKeybindingDisplay(
+    resolveKeybinding("toggleSidebar", config.keybindings, platform),
+    platform,
+  );
+  const panelShortcut = formatKeybindingDisplay(
+    resolveKeybinding("toggleWorkPanel", config.keybindings, platform),
+    platform,
+  );
+  const backShortcut = formatKeybindingDisplay(
+    resolveKeybinding("navBack", config.keybindings, platform),
+    platform,
+  );
+  const fwdShortcut = formatKeybindingDisplay(
+    resolveKeybinding("navForward", config.keybindings, platform),
+    platform,
+  );
 
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const sessions = useAppStore((s) => s.sessions);
@@ -23,6 +56,7 @@ export function Titlebar() {
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const updateSession = useAppStore((s) => s.updateSession);
+  const exportSession = useAppStore((s) => s.exportSession);
   const showToast = useAppStore((s) => s.showToast);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
@@ -32,7 +66,28 @@ export function Titlebar() {
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if ((ev.target as HTMLElement | null)?.closest("[data-export-menu]")) return;
+      setExportMenuOpen(false);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setExportMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [exportMenuOpen]);
 
   useEffect(() => {
     if (activeSessionId !== undefined) {
@@ -76,7 +131,9 @@ export function Titlebar() {
           <button
             type="button"
             onClick={toggleSidebarCollapsed}
-            title={`${t("toggleSidebar")} (${modLabel}B)`}
+            title={
+              sidebarShortcut ? `${t("toggleSidebar")} (${sidebarShortcut})` : t("toggleSidebar")
+            }
             className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <PanelLeft className="h-4 w-4" />
@@ -87,7 +144,7 @@ export function Titlebar() {
           type="button"
           onClick={navigateBack}
           disabled={navIndex <= 0}
-          title={`${t("back")} (${modLabel}[)`}
+          title={backShortcut ? `${t("back")} (${backShortcut})` : t("back")}
           className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
@@ -96,7 +153,7 @@ export function Titlebar() {
           type="button"
           onClick={navigateForward}
           disabled={navIndex >= navHistory.length - 1}
-          title={`${t("forward")} (${modLabel}])`}
+          title={fwdShortcut ? `${t("forward")} (${fwdShortcut})` : t("forward")}
           className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
         >
           <ArrowRight className="h-3.5 w-3.5" />
@@ -177,15 +234,68 @@ export function Titlebar() {
         >
           <Search className="h-3.5 w-3.5" />
           <span>{t("search")}</span>
-          <kbd className="rounded bg-[var(--bg-elevated)] px-1 text-[10px] text-[var(--text-muted)]">
-            {modLabel}K
-          </kbd>
+          {searchShortcut && (
+            <kbd className="rounded bg-[var(--bg-elevated)] px-1 text-[10px] text-[var(--text-muted)]">
+              {searchShortcut}
+            </kbd>
+          )}
         </button>
+
+        {activeSession && (
+          <div className="relative" data-export-menu>
+            <button
+              type="button"
+              onClick={() => setExportMenuOpen((v) => !v)}
+              title={t("exportMarkdown")}
+              aria-label={t("exportMarkdown")}
+              className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                exportMenuOpen
+                  ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Download className="h-3.5 w-3.5" />
+            </button>
+            {exportMenuOpen && (
+              <div
+                role="menu"
+                className="absolute top-full right-0 z-50 mt-1 w-48 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void exportSession(activeSession.id, "markdown");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <FileText className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  <span>{t("exportMarkdown")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void exportSession(activeSession.id, "json");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <FileCode className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  <span>{t("exportJson")}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        <NotificationCenter />
 
         <button
           type="button"
           onClick={() => setWorkPanelOpen(!workPanelOpen)}
-          title={`${t("workPanel")} (${modLabel}J)`}
+          title={panelShortcut ? `${t("workPanel")} (${panelShortcut})` : t("workPanel")}
           className={`flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${
             workPanelOpen
               ? "bg-[var(--bg-active)] text-[var(--text-primary)]"

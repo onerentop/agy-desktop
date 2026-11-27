@@ -1,0 +1,739 @@
+import type { InstructionsSnapshot, ProjectMemory } from "@agy-desktop/shared";
+import {
+  BookOpen,
+  Brain,
+  FolderPlus,
+  Pencil,
+  Plus,
+  Save,
+  Search,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { useAppStore } from "../../stores/appStore.ts";
+
+function ProjectEditorModal() {
+  const { t } = useTranslation();
+  const target = useAppStore((s) => s.projectEditorTarget);
+  const allProjects = useAppStore((s) => s.allProjects);
+  const openProjectEditor = useAppStore((s) => s.openProjectEditor);
+  const refreshProjectsAndSessions = useAppStore((s) => s.refreshProjectsAndSessions);
+  const createSession = useAppStore((s) => s.createSession);
+  const showToast = useAppStore((s) => s.showToast);
+
+  const existing =
+    target?.mode === "edit" ? (allProjects.find((p) => p.id === target.projectId) ?? null) : null;
+
+  const [name, setName] = useState("");
+  const [draftRoots, setDraftRoots] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!target) return;
+    if (target.mode === "edit" && existing) {
+      setName(existing.name);
+      setDraftRoots([]);
+    } else if (target.mode === "create") {
+      setName("");
+      setDraftRoots([]);
+    }
+  }, [target, existing]);
+
+  if (!target) return null;
+
+  const handleAddDirectory = async () => {
+    const picked = await window.agyDesktop.projects.pickDirectory();
+    if (!picked) return;
+    if (target.mode === "edit" && existing) {
+      setBusy(true);
+      try {
+        await window.agyDesktop.projects.addRoot(existing.id, picked);
+        await refreshProjectsAndSessions();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      } finally {
+        setBusy(false);
+      }
+    } else {
+      setDraftRoots((prev) => (prev.includes(picked) ? prev : [...prev, picked]));
+      if (!name.trim()) {
+        const parts = picked.replace(/\\/g, "/").split("/").filter(Boolean);
+        setName(parts[parts.length - 1] ?? "Workspace");
+      }
+    }
+  };
+
+  const handleSave = async () => {
+    setBusy(true);
+    try {
+      if (target.mode === "edit" && existing) {
+        if (name.trim() && name.trim() !== existing.name) {
+          await window.agyDesktop.projects.update({ id: existing.id, name: name.trim() });
+          await refreshProjectsAndSessions();
+        }
+        showToast(t("projectSaved"), "success");
+        openProjectEditor(null);
+      } else if (target.mode === "create") {
+        const primary = draftRoots[0];
+        if (!primary) return;
+        const created = await window.agyDesktop.projects.openPath(
+          primary,
+          name.trim() || undefined,
+        );
+        for (const extra of draftRoots.slice(1)) {
+          await window.agyDesktop.projects.addRoot(created.id, extra);
+        }
+        await refreshProjectsAndSessions();
+        await createSession(created.id, { reuseEmpty: true });
+        showToast(t("projectSaved"), "success");
+        openProjectEditor(null);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center p-6"
+    >
+      <button
+        type="button"
+        aria-label={t("close")}
+        onClick={() => openProjectEditor(null)}
+        className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+      />
+      <div className="relative z-10 w-full max-w-lg rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 shadow-[var(--ds-shadow-popover)]">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            {target.mode === "create" ? t("createProjectGroup") : t("editProject")}
+          </h2>
+          <button
+            type="button"
+            onClick={() => openProjectEditor(null)}
+            className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex flex-col gap-4">
+          <label className="flex flex-col gap-1.5 text-xs">
+            <span className="text-[var(--text-secondary)]">{t("projectNameLabel")}</span>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+            />
+          </label>
+
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs text-[var(--text-secondary)]">{t("projectRootsLabel")}</span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleAddDirectory()}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--ds-tile)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--ds-tile-hover)]"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+                <span>{t("projectAddRoot")}</span>
+              </button>
+            </div>
+
+            <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto">
+              {target.mode === "edit" && existing ? (
+                existing.roots.map((root) => (
+                  <div
+                    key={root.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        {root.isPrimary && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-[var(--status-success)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-success)]">
+                            <Star className="h-2.5 w-2.5 fill-current" />
+                            {t("projectPrimaryBadge")}
+                          </span>
+                        )}
+                      </div>
+                      <div className="selectable-content mt-0.5 truncate font-mono text-[11px] text-[var(--text-primary)]">
+                        {root.path}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {!root.isPrimary && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await window.agyDesktop.projects.setPrimaryRoot(existing.id, root.id);
+                              await refreshProjectsAndSessions();
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          {t("projectSetPrimary")}
+                        </button>
+                      )}
+                      {existing.roots.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          title={t("projectRemoveRoot")}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await window.agyDesktop.projects.removeRoot(existing.id, root.id);
+                              await refreshProjectsAndSessions();
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : String(err), "error");
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--status-error)]/10 hover:text-[var(--status-error)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              ) : draftRoots.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[var(--border-subtle)] p-4 text-center text-xs text-[var(--text-muted)]">
+                  {t("projectAddRoot")}
+                </div>
+              ) : (
+                draftRoots.map((p, idx) => (
+                  <div
+                    key={p}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      {idx === 0 && (
+                        <span className="rounded bg-[var(--status-success)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-success)]">
+                          {t("projectPrimaryBadge")}
+                        </span>
+                      )}
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-primary)]">
+                        {p}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDraftRoots((prev) => prev.filter((item) => item !== p))}
+                      className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--status-error)]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => openProjectEditor(null)}
+              className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
+            >
+              {t("cancel")}
+            </button>
+            <button
+              type="button"
+              disabled={busy || (target.mode === "create" && draftRoots.length === 0)}
+              onClick={() => void handleSave()}
+              className="rounded-lg bg-[var(--accent-neutral)] px-4 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
+            >
+              {t("save")}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function InstructionsEditorPane({ projectId }: { projectId: string | null }) {
+  const { t } = useTranslation();
+  const refreshProjectsAndSessions = useAppStore((s) => s.refreshProjectsAndSessions);
+  const showToast = useAppStore((s) => s.showToast);
+
+  const [snapshot, setSnapshot] = useState<InstructionsSnapshot | null>(null);
+  const [globalDraft, setGlobalDraft] = useState("");
+  const [projectDraft, setProjectDraft] = useState("");
+  const [projectFile, setProjectFile] = useState<"AGENTS.md" | ".agy/instructions.md">("AGENTS.md");
+  const [projectEnabled, setProjectEnabled] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(
+    async (preferred?: "AGENTS.md" | ".agy/instructions.md") => {
+      const snap = await window.agyDesktop.projects.getInstructions(projectId, preferred);
+      setSnapshot(snap);
+      setGlobalDraft(snap.globalContent);
+      setProjectDraft(snap.projectContent);
+      setProjectFile(snap.projectFile);
+      setProjectEnabled(snap.projectEnabled);
+    },
+    [projectId],
+  );
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleSaveGlobal = async () => {
+    setBusy(true);
+    try {
+      const snap = await window.agyDesktop.projects.saveInstructions({
+        scope: "global",
+        projectId,
+        projectFile,
+        content: globalDraft,
+      });
+      setSnapshot(snap);
+      showToast(t("instructionsSaved"), "success");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveProject = async () => {
+    if (!projectId) return;
+    setBusy(true);
+    try {
+      const snap = await window.agyDesktop.projects.saveInstructions({
+        scope: "project",
+        projectId,
+        projectFile,
+        content: projectDraft,
+      });
+      setSnapshot(snap);
+      showToast(t("instructionsSaved"), "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      {/* Global Instructions */}
+      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-[var(--text-primary)]">
+              {t("globalInstructionsLabel")}
+            </div>
+            <div className="selectable-content truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+              {snapshot?.globalPath ?? "instructions.md"} ·{" "}
+              {t("instructionsChars", { count: globalDraft.length })}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleSaveGlobal()}
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>{t("save")}</span>
+          </button>
+        </div>
+        <textarea
+          rows={6}
+          value={globalDraft}
+          onChange={(e) => setGlobalDraft(e.target.value)}
+          placeholder={t("instructionsPlaceholder")}
+          className="selectable-content w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 font-mono text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+        />
+      </section>
+
+      {/* Project Instructions */}
+      {projectId && (
+        <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[var(--text-primary)]">
+                {t("projectInstructionsLabel")}
+              </div>
+              <div className="selectable-content truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                {projectFile} · {t("instructionsChars", { count: projectDraft.length })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
+                {(["AGENTS.md", ".agy/instructions.md"] as const).map((file) => (
+                  <button
+                    key={file}
+                    type="button"
+                    onClick={() => void load(file)}
+                    className={`rounded-md px-2 py-0.5 font-mono ${
+                      projectFile === file
+                        ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {file}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSaveProject()}
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>{t("save")}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="mb-3 flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+            <span className="text-[var(--text-secondary)]">{t("projectInstructionsToggle")}</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={projectEnabled}
+              onClick={async () => {
+                const next = !projectEnabled;
+                setProjectEnabled(next);
+                await window.agyDesktop.projects.update({
+                  id: projectId,
+                  instructionsEnabled: next,
+                });
+                await refreshProjectsAndSessions();
+              }}
+              className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+                projectEnabled ? "bg-[var(--accent-neutral)]" : "bg-[var(--border-strong)]"
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full transition-transform ${
+                  projectEnabled
+                    ? "translate-x-4 bg-[var(--accent-contrast)]"
+                    : "translate-x-0 bg-[var(--bg-surface)]"
+                }`}
+              />
+            </button>
+          </div>
+
+          <textarea
+            rows={8}
+            value={projectDraft}
+            onChange={(e) => setProjectDraft(e.target.value)}
+            placeholder={t("instructionsPlaceholder")}
+            className="selectable-content w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 font-mono text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+          />
+        </section>
+      )}
+    </div>
+  );
+}
+
+function ProjectInstructionsModal() {
+  const { t } = useTranslation();
+  const projectId = useAppStore((s) => s.instructionsModalProjectId);
+  const openInstructionsModal = useAppStore((s) => s.openInstructionsModal);
+
+  if (projectId === undefined) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center p-6"
+    >
+      <button
+        type="button"
+        aria-label={t("close")}
+        onClick={() => openInstructionsModal(undefined)}
+        className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+      />
+      <div className="relative z-10 flex max-h-[calc(100vh-48px)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--ds-shadow-popover)]">
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+            <BookOpen className="h-4 w-4 text-[var(--text-secondary)]" />
+            <span>{t("instructionsTitle")}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => openInstructionsModal(undefined)}
+            className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-5">
+          <InstructionsEditorPane projectId={projectId} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ProjectMemoryModal() {
+  const { t } = useTranslation();
+  const projectId = useAppStore((s) => s.memoryModalProjectId);
+  const allProjects = useAppStore((s) => s.allProjects);
+  const openMemoryModal = useAppStore((s) => s.openMemoryModal);
+  const showToast = useAppStore((s) => s.showToast);
+
+  const [memories, setMemories] = useState<ProjectMemory[]>([]);
+  const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<ProjectMemory | "new" | null>(null);
+  const [title, setTitle] = useState("");
+  const [content, setContent] = useState("");
+
+  const project = projectId ? (allProjects.find((p) => p.id === projectId) ?? null) : null;
+
+  const load = useCallback(async () => {
+    if (!projectId) return;
+    const list = await window.agyDesktop.memories.list(projectId).catch(() => []);
+    setMemories(list);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (projectId) {
+      setQuery("");
+      setEditing(null);
+      void load();
+    }
+  }, [projectId, load]);
+
+  if (!projectId) return null;
+
+  const openEditor = (target: ProjectMemory | "new") => {
+    setEditing(target);
+    if (target === "new") {
+      setTitle("");
+      setContent("");
+    } else {
+      setTitle(target.title);
+      setContent(target.content);
+    }
+  };
+
+  const handleSave = async () => {
+    if (!title.trim()) return;
+    if (editing === "new") {
+      await window.agyDesktop.memories.create({
+        projectId,
+        title: title.trim(),
+        content,
+        enabled: true,
+      });
+    } else if (editing) {
+      await window.agyDesktop.memories.update({
+        id: editing.id,
+        title: title.trim(),
+        content,
+      });
+    }
+    setEditing(null);
+    await load();
+    showToast(t("memorySaved"), "success");
+  };
+
+  const visible = memories.filter((m) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return m.title.toLowerCase().includes(q) || m.content.toLowerCase().includes(q);
+  });
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center p-6"
+    >
+      <button
+        type="button"
+        aria-label={t("close")}
+        onClick={() => openMemoryModal(null)}
+        className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+      />
+      <div className="relative z-10 flex max-h-[calc(100vh-48px)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--ds-shadow-popover)]">
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+            <Brain className="h-4 w-4 text-[var(--text-secondary)]" />
+            <span>
+              {t("memoryTitle")}
+              {project ? ` · ${project.name}` : ""}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => openMemoryModal(null)}
+            className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-5">
+          <div className="flex items-center gap-2">
+            <div className="flex flex-1 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1.5">
+              <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t("memorySearchPlaceholder")}
+                className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => openEditor("new")}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t("memoryNew")}</span>
+            </button>
+          </div>
+
+          {editing && (
+            <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--ds-tile)] p-4">
+              <div className="flex flex-col gap-3">
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-[var(--text-secondary)]">{t("memoryItemTitle")}</span>
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-[var(--text-secondary)]">{t("memoryItemContent")}</span>
+                  <textarea
+                    rows={4}
+                    value={content}
+                    onChange={(e) => setContent(e.target.value)}
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--text-primary)] outline-none"
+                  />
+                </label>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditing(null)}
+                    className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
+                  >
+                    {t("cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!title.trim()}
+                    onClick={() => void handleSave()}
+                    className="rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
+                  >
+                    {t("save")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {visible.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-xs text-[var(--text-muted)]">
+              {t("memoryEmpty")}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {visible.map((mem) => (
+                <div
+                  key={mem.id}
+                  className={`flex items-start justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-3 ${
+                    mem.enabled ? "" : "opacity-60"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                      {mem.title}
+                    </div>
+                    <p className="selectable-content mt-1 whitespace-pre-wrap text-xs text-[var(--text-secondary)]">
+                      {mem.content}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      title={t("edit")}
+                      onClick={() => openEditor(mem)}
+                      className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title={t("delete")}
+                      onClick={async () => {
+                        await window.agyDesktop.memories.delete(mem.id);
+                        await load();
+                        showToast(t("memoryDeleted"), "info");
+                      }}
+                      className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--status-error)]/10 hover:text-[var(--status-error)]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={mem.enabled}
+                      onClick={async () => {
+                        await window.agyDesktop.memories.update({
+                          id: mem.id,
+                          enabled: !mem.enabled,
+                        });
+                        await load();
+                      }}
+                      className={`relative ml-1 h-5 w-9 shrink-0 rounded-full transition-colors ${
+                        mem.enabled ? "bg-[var(--accent-neutral)]" : "bg-[var(--border-strong)]"
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full transition-transform ${
+                          mem.enabled
+                            ? "translate-x-4 bg-[var(--accent-contrast)]"
+                            : "translate-x-0 bg-[var(--bg-surface)]"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ProjectModalsHost() {
+  return (
+    <>
+      <ProjectEditorModal />
+      <ProjectInstructionsModal />
+      <ProjectMemoryModal />
+    </>
+  );
+}

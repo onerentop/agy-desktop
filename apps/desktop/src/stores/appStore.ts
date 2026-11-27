@@ -2,8 +2,15 @@ import type {
   AcpNormalizedEvent,
   AgyBinaryStatus,
   AppConfig,
+  AppNotification,
   AttachmentInput,
+  AuthProfile,
   AuthStatus,
+  ContextCheckpoint,
+  CustomSubagent,
+  InstalledPlugin,
+  LauncherAction,
+  McpServer,
   ModelOption,
   PendingAskRequest,
   PendingPermissionRequest,
@@ -11,27 +18,36 @@ import type {
   PlanApproval,
   Project,
   QueuedPromptItem,
+  QuotaStatus,
   ReviewStatusResult,
+  ScheduledRun,
+  ScheduledTask,
   Session,
   SessionMode,
+  SkillEntry,
   SlashCommand,
   ThemeMode,
   TodoStep,
   TranscriptBlock,
   Turn,
+  WorktreeStatus,
 } from "@agy-desktop/shared";
 import { create } from "zustand";
 import { i18n } from "../lib/i18n.ts";
 
-export type WorkPanelTab = "review" | "files" | "preview";
+export type WorkPanelTab = "review" | "files" | "preview" | "workers" | `plugin:${string}`;
+export type MainView = "chat" | "extensions" | "scheduled";
+export type ExtensionsTab = "mcp" | "skills" | "subagents" | "plugins";
 export type SessionSortMode = "recent" | "created" | "oldest" | "name";
 export type SettingsSectionId =
   | "appearance"
   | "conversation"
   | "shortcuts"
   | "behavior"
+  | "instructions"
   | "models-auth"
   | "projects"
+  | "import-sessions"
   | "system-info";
 
 export interface LiveToolCall {
@@ -124,11 +140,42 @@ interface AppState {
   inputHistoryBySession: Record<string, string[]>;
   askDraftsByRequestId: Record<string, AskDraft>;
 
-  // Discovered models & commands
+  // Discovered models, commands & extensions
   models: ModelOption[];
   availableCommands: SlashCommand[];
+  mcpServers: McpServer[];
+  skills: SkillEntry[];
+  subagents: CustomSubagent[];
+  plugins: InstalledPlugin[];
+
+  // Scheduled Automations & Git Worktrees (Batch 3)
+  scheduledTasks: ScheduledTask[];
+  scheduledRunsByTask: Record<string, ScheduledRun[]>;
+  selectedScheduledTaskId: string | null;
+  scheduledReturnTaskId: string | null;
+  worktreeStatusBySession: Record<string, WorktreeStatus>;
+  worktreeMergeModalSessionId: string | null;
+  worktreeDeleteModalSessionId: string | null;
+
+  // Orchestrator, Profiles, Quota & Context Checkpoints (Batch 4)
+  workersByParent: Record<string, Session[]>;
+  contextCheckpoints: ContextCheckpoint[];
+  authProfiles: AuthProfile[];
+  quotaStatus: QuotaStatus | null;
+
+  // Notifications, Close Modal, Block Jump Highlight (Batch 5)
+  notifications: AppNotification[];
+  notificationsOpen: boolean;
+  closeModalOpen: boolean;
+  highlightBlockId: string | null;
 
   // UI shell
+  mainView: MainView;
+  extensionsTab: ExtensionsTab;
+  openFloatingWidgets: Record<string, boolean>;
+  projectEditorTarget: { mode: "create" } | { mode: "edit"; projectId: string } | null;
+  instructionsModalProjectId: string | null | undefined;
+  memoryModalProjectId: string | null;
   sidebarWidth: number;
   sidebarCollapsed: boolean;
   workPanelOpen: boolean;
@@ -148,6 +195,46 @@ interface AppState {
   bootstrap: () => Promise<void>;
   refreshAuthAndBinary: () => Promise<void>;
   refreshProjectsAndSessions: () => Promise<void>;
+  refreshExtensions: () => Promise<void>;
+  refreshSkillsForActiveProject: () => Promise<void>;
+  openExtensions: (tab?: ExtensionsTab) => void;
+  closeExtensions: () => void;
+  setExtensionsTab: (tab: ExtensionsTab) => void;
+  openScheduled: (taskId?: string | null) => void;
+  closeScheduled: () => void;
+  setSelectedScheduledTaskId: (taskId: string | null) => void;
+  refreshScheduledTasks: () => Promise<void>;
+  refreshScheduledRuns: (taskId: string) => Promise<void>;
+  openScheduledConversation: (taskId: string, sessionId: string) => Promise<void>;
+  returnToScheduledTask: () => void;
+  refreshWorktreeStatus: (sessionId: string) => Promise<WorktreeStatus | null>;
+  refreshAllWorktreeStatuses: () => Promise<void>;
+  openWorktreeMergeModal: (sessionId: string | null) => void;
+  openWorktreeDeleteModal: (sessionId: string | null) => void;
+  createIsolatedSession: (projectId: string) => Promise<Session | null>;
+  refreshWorkers: (parentSessionId: string) => Promise<void>;
+  refreshContextCheckpoints: (sessionId: string) => Promise<void>;
+  compactSession: (sessionId: string) => Promise<void>;
+  refreshAuthProfiles: () => Promise<void>;
+  refreshQuotaStatus: () => Promise<void>;
+  refreshNotifications: () => Promise<void>;
+  setNotificationsOpen: (open: boolean) => void;
+  markNotificationRead: (id: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  clearNotifications: () => Promise<void>;
+  setCloseModalOpen: (open: boolean) => void;
+  jumpToSessionBlock: (sessionId: string, blockId?: string) => Promise<void>;
+  branchAndEditPrompt: (sessionId: string, blockId: string, newText: string) => Promise<void>;
+  regenerateTurn: (sessionId: string, turnId: string, userText: string) => Promise<void>;
+  exportSession: (sessionId: string, format: "markdown" | "json") => Promise<void>;
+  executeLauncherAction: (action: LauncherAction) => Promise<void>;
+  toggleFloatingWidget: (widgetId: string, force?: boolean) => void;
+  setActivePluginTheme: (themeKey: string | null) => Promise<void>;
+  openProjectEditor: (
+    target: { mode: "create" } | { mode: "edit"; projectId: string } | null,
+  ) => void;
+  openInstructionsModal: (projectId: string | null | undefined) => void;
+  openMemoryModal: (projectId: string | null) => void;
   selectSession: (sessionId: string) => Promise<void>;
   createSession: (projectId: string | null, options?: { reuseEmpty?: boolean }) => Promise<Session>;
   deleteSession: (sessionId: string) => Promise<void>;
@@ -168,6 +255,7 @@ interface AppState {
     name?: string;
     pinned?: boolean;
     archived?: boolean;
+    instructionsEnabled?: boolean;
   }) => Promise<void>;
   revealProjectInFolder: (rootPath: string) => Promise<void>;
   toggleProjectCollapsed: (projectId: string) => void;
@@ -239,7 +327,43 @@ const DEFAULT_CONFIG: AppConfig = {
   autoCollapseThinking: true,
   enterToSend: true,
   sidebarRunningIndicators: true,
+  showScheduledNav: true,
+  activePluginThemeId: null,
+  closeBehavior: "ask",
+  windowBounds: null,
+  keybindings: {},
+  keepAwake: false,
+  preventScreenSleep: false,
 };
+
+let appliedPluginTokenKeys: string[] = [];
+
+function applyPluginThemeTokens(plugins: InstalledPlugin[], activePluginThemeId: string | null) {
+  const rootStyle = document.documentElement.style;
+  for (const key of appliedPluginTokenKeys) {
+    rootStyle.removeProperty(key);
+  }
+  appliedPluginTokenKeys = [];
+  if (!activePluginThemeId) return;
+
+  for (const plugin of plugins) {
+    if (!plugin.enabled) continue;
+    for (const theme of plugin.manifest.contributes.themes) {
+      const fullId = `${plugin.manifest.id}:${theme.id}`;
+      if (fullId === activePluginThemeId) {
+        const applied: string[] = [];
+        for (const [k, v] of Object.entries(theme.tokens)) {
+          if (k.startsWith("--")) {
+            rootStyle.setProperty(k, v);
+            applied.push(k);
+          }
+        }
+        appliedPluginTokenKeys = applied;
+        return;
+      }
+    }
+  }
+}
 
 function resolveDark(theme: ThemeMode): boolean {
   const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
@@ -334,7 +458,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     { name: "agent", description: "Switch back to standard Agent mode" },
     { name: "clear", description: "Start a fresh session context" },
   ],
+  mcpServers: [],
+  skills: [],
+  subagents: [],
+  plugins: [],
 
+  scheduledTasks: [],
+  scheduledRunsByTask: {},
+  selectedScheduledTaskId: null,
+  scheduledReturnTaskId: null,
+  worktreeStatusBySession: {},
+  worktreeMergeModalSessionId: null,
+  worktreeDeleteModalSessionId: null,
+
+  workersByParent: {},
+  contextCheckpoints: [],
+  authProfiles: [],
+  quotaStatus: null,
+
+  notifications: [],
+  notificationsOpen: false,
+  closeModalOpen: false,
+  highlightBlockId: null,
+
+  mainView: "chat",
+  extensionsTab: "mcp",
+  openFloatingWidgets: {},
+  projectEditorTarget: null,
+  instructionsModalProjectId: undefined,
+  memoryModalProjectId: null,
   sidebarWidth: 275,
   sidebarCollapsed: false,
   workPanelOpen: false,
@@ -363,7 +515,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     applyFontScale(config.fontScale);
     void i18n.changeLanguage(config.locale);
 
-    const firstSession = sessions[0]?.id ?? null;
+    const firstSession = sessions.find((s) => !s.isScheduled && !s.parentSessionId)?.id ?? null;
     set({
       initialized: true,
       config,
@@ -382,11 +534,272 @@ export const useAppStore = create<AppState>((set, get) => ({
       await get().selectSession(firstSession);
     }
 
+    // Load extensions catalog, scheduled tasks, worktree statuses & auth profiles
+    await get().refreshExtensions();
+    void get().refreshScheduledTasks();
+    void get().refreshAllWorktreeStatuses();
+    void get().refreshAuthProfiles();
+    void get().refreshNotifications();
+
     // Probe binary lazily in background after initial paint
     void window.agyDesktop.auth.getBinaryStatus().then((binaryStatus) => {
       set({ binaryStatus });
     });
   },
+
+  refreshExtensions: async () => {
+    const state = get();
+    const activeSession = state.sessions.find((s) => s.id === state.activeSessionId) ?? null;
+    const activeProject = activeSession?.projectId
+      ? (state.allProjects.find((p) => p.id === activeSession.projectId) ?? null)
+      : null;
+    const effectivePath = activeSession?.worktreePath ?? activeProject?.rootPath ?? null;
+
+    const [mcpServers, skills, subagents, plugins] = await Promise.all([
+      window.agyDesktop.mcp.list().catch(() => []),
+      window.agyDesktop.skills.list(effectivePath).catch(() => []),
+      window.agyDesktop.subagents.list().catch(() => []),
+      window.agyDesktop.plugins.list().catch(() => []),
+    ]);
+
+    const currentThemeId = get().config.activePluginThemeId;
+    const themeStillInstalled =
+      !currentThemeId ||
+      plugins.some((p) =>
+        p.manifest.contributes.themes.some((th) => `${p.manifest.id}:${th.id}` === currentThemeId),
+      );
+    if (currentThemeId && !themeStillInstalled) {
+      applyPluginThemeTokens(plugins, null);
+      void get().updateConfig({ activePluginThemeId: null });
+    } else {
+      applyPluginThemeTokens(plugins, currentThemeId);
+    }
+
+    // Clean up open floating widgets or work panel tabs from disabled/uninstalled plugins
+    const validWidgetIds = new Set<string>();
+    const validViewTabs = new Set<string>();
+    for (const p of plugins) {
+      if (!p.enabled) continue;
+      for (const w of p.resolvedWidgets) validWidgetIds.add(w.id);
+      for (const v of p.resolvedViews) validViewTabs.add(`plugin:${v.id}`);
+    }
+
+    set((s) => {
+      const nextWidgets: Record<string, boolean> = {};
+      for (const [wid, isOpen] of Object.entries(s.openFloatingWidgets)) {
+        if (isOpen && validWidgetIds.has(wid)) nextWidgets[wid] = true;
+      }
+      const nextWorkPanelTab =
+        s.workPanelTab.startsWith("plugin:") && !validViewTabs.has(s.workPanelTab)
+          ? ("review" as const)
+          : s.workPanelTab;
+      return {
+        mcpServers,
+        skills,
+        subagents,
+        plugins,
+        openFloatingWidgets: nextWidgets,
+        workPanelTab: nextWorkPanelTab,
+      };
+    });
+  },
+
+  refreshSkillsForActiveProject: async () => {
+    const state = get();
+    const activeSession = state.sessions.find((s) => s.id === state.activeSessionId) ?? null;
+    const activeProject = activeSession?.projectId
+      ? (state.allProjects.find((p) => p.id === activeSession.projectId) ?? null)
+      : null;
+    const effectivePath = activeSession?.worktreePath ?? activeProject?.rootPath ?? null;
+    const skills = await window.agyDesktop.skills.list(effectivePath).catch(() => []);
+    set({ skills });
+  },
+
+  openExtensions: (tab) =>
+    set((s) => ({
+      mainView: "extensions",
+      extensionsTab: tab ?? s.extensionsTab,
+    })),
+
+  closeExtensions: () => set({ mainView: "chat" }),
+
+  setExtensionsTab: (tab) => set({ extensionsTab: tab }),
+
+  openScheduled: (taskId) => {
+    set((s) => ({
+      mainView: "scheduled",
+      selectedScheduledTaskId: taskId !== undefined ? taskId : s.selectedScheduledTaskId,
+    }));
+    void get().refreshScheduledTasks();
+  },
+
+  closeScheduled: () => set({ mainView: "chat" }),
+
+  setSelectedScheduledTaskId: (taskId) => {
+    set({ selectedScheduledTaskId: taskId });
+    if (taskId) {
+      void get().refreshScheduledRuns(taskId);
+    }
+  },
+
+  refreshScheduledTasks: async () => {
+    const tasks = await window.agyDesktop.scheduled.list().catch(() => []);
+    set((s) => ({
+      scheduledTasks: tasks,
+      selectedScheduledTaskId:
+        s.selectedScheduledTaskId && tasks.some((t) => t.id === s.selectedScheduledTaskId)
+          ? s.selectedScheduledTaskId
+          : (tasks[0]?.id ?? null),
+    }));
+    const activeTaskId = get().selectedScheduledTaskId;
+    if (activeTaskId) {
+      void get().refreshScheduledRuns(activeTaskId);
+    }
+  },
+
+  refreshScheduledRuns: async (taskId) => {
+    const runs = await window.agyDesktop.scheduled.listRuns(taskId, 50).catch(() => []);
+    set((s) => ({
+      scheduledRunsByTask: {
+        ...s.scheduledRunsByTask,
+        [taskId]: runs,
+      },
+    }));
+  },
+
+  openScheduledConversation: async (taskId, sessionId) => {
+    await get().refreshProjectsAndSessions();
+    set({ scheduledReturnTaskId: taskId });
+    await get().selectSession(sessionId);
+  },
+
+  returnToScheduledTask: () => {
+    const taskId = get().scheduledReturnTaskId;
+    set({
+      mainView: "scheduled",
+      selectedScheduledTaskId: taskId ?? get().selectedScheduledTaskId,
+    });
+    void get().refreshScheduledTasks();
+  },
+
+  refreshWorktreeStatus: async (sessionId) => {
+    const state = get();
+    const sess = state.sessions.find((s) => s.id === sessionId);
+    if (!sess?.worktreePath || !sess.worktreeBaseBranch || !sess.projectId) return null;
+    const proj = state.allProjects.find((p) => p.id === sess.projectId);
+    if (!proj) return null;
+    const st = await window.agyDesktop.worktree
+      .status(proj.rootPath, sess.worktreePath, sess.worktreeBaseBranch)
+      .catch(() => null);
+    if (st) {
+      set((s) => ({
+        worktreeStatusBySession: { ...s.worktreeStatusBySession, [sessionId]: st },
+      }));
+    }
+    return st;
+  },
+
+  refreshAllWorktreeStatuses: async () => {
+    const state = get();
+    const wtSessions = state.sessions.filter(
+      (s) =>
+        s.worktreePath && s.worktreeBaseBranch && s.worktreeStatus !== "cleaned" && s.projectId,
+    );
+    await Promise.all(wtSessions.map((s) => get().refreshWorktreeStatus(s.id)));
+  },
+
+  openWorktreeMergeModal: (sessionId) => set({ worktreeMergeModalSessionId: sessionId }),
+
+  openWorktreeDeleteModal: (sessionId) => set({ worktreeDeleteModalSessionId: sessionId }),
+
+  createIsolatedSession: async (projectId) => {
+    const state = get();
+    const proj = state.allProjects.find((p) => p.id === projectId);
+    if (!proj) return null;
+    try {
+      const cfg = state.config;
+      const res = await window.agyDesktop.worktree.create({
+        projectId: proj.id,
+        projectPath: proj.rootPath,
+        mode: cfg.defaultSessionMode,
+        permissionMode: cfg.defaultPermissionMode,
+        modelId: cfg.defaultModelId,
+        thoughtLevel: cfg.defaultThoughtLevel,
+      });
+      await get().refreshProjectsAndSessions();
+      await get().selectSession(res.session.id);
+      void get().refreshWorktreeStatus(res.session.id);
+      if (res.isDirty) {
+        get().showToast(i18n.t("wtDirtyWarningToast"), "info");
+      }
+      return res.session;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
+      return null;
+    }
+  },
+
+  refreshWorkers: async (parentSessionId) => {
+    const workers = await window.agyDesktop.orchestrator
+      .listWorkers(parentSessionId)
+      .catch(() => []);
+    set((s) => ({
+      workersByParent: { ...s.workersByParent, [parentSessionId]: workers },
+    }));
+  },
+
+  refreshContextCheckpoints: async (sessionId) => {
+    const checkpoints = await window.agyDesktop.context.listCheckpoints(sessionId).catch(() => []);
+    if (get().activeSessionId === sessionId) {
+      set({ contextCheckpoints: checkpoints });
+    }
+  },
+
+  compactSession: async (sessionId) => {
+    try {
+      const { checkpoint } = await window.agyDesktop.context.compact(sessionId);
+      await get().refreshActiveTranscript();
+      await get().refreshContextCheckpoints(sessionId);
+      get().showToast(
+        i18n.t("compactDoneToast", {
+          before: checkpoint.estimatedTokensBefore,
+          after: checkpoint.estimatedTokensAfter,
+        }),
+        "success",
+      );
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  },
+
+  refreshAuthProfiles: async () => {
+    const authProfiles = await window.agyDesktop.profiles.list().catch(() => []);
+    set({ authProfiles });
+  },
+
+  refreshQuotaStatus: async () => {
+    const quotaStatus = await window.agyDesktop.auth.getQuotaStatus().catch(() => null);
+    set({ quotaStatus });
+  },
+
+  toggleFloatingWidget: (widgetId, force) =>
+    set((s) => ({
+      openFloatingWidgets: {
+        ...s.openFloatingWidgets,
+        [widgetId]: force !== undefined ? force : !s.openFloatingWidgets[widgetId],
+      },
+    })),
+
+  setActivePluginTheme: async (themeKey) => {
+    await get().updateConfig({ activePluginThemeId: themeKey });
+    applyPluginThemeTokens(get().plugins, themeKey);
+  },
+
+  openProjectEditor: (target) => set({ projectEditorTarget: target }),
+
+  openInstructionsModal: (projectId) => set({ instructionsModalProjectId: projectId }),
+
+  openMemoryModal: (projectId) => set({ memoryModalProjectId: projectId }),
 
   refreshAuthAndBinary: async () => {
     const [authStatus, binaryStatus] = await Promise.all([
@@ -404,6 +817,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     ]);
     const projects = allProjects.filter((p) => !p.archived);
     set({ projects, allProjects, sessions });
+    void get().refreshAllWorktreeStatuses();
   },
 
   selectSession: async (sessionId) => {
@@ -419,6 +833,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
 
     set({
+      mainView: "chat",
       activeSessionId: sessionId,
       navHistory: nextHistory,
       navIndex: nextHistory.length - 1,
@@ -437,11 +852,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     const proj = session?.projectId
       ? get().allProjects.find((p) => p.id === session.projectId)
       : null;
+    const effectivePath = session?.worktreePath ?? proj?.rootPath ?? null;
 
     let reviewStatus: ReviewStatusResult | null = null;
-    if (proj) {
-      reviewStatus = await window.agyDesktop.review.status(proj.rootPath).catch(() => null);
+    if (effectivePath) {
+      reviewStatus = await window.agyDesktop.review.status(effectivePath).catch(() => null);
     }
+    if (session?.worktreePath) {
+      void get().refreshWorktreeStatus(session.id);
+    }
+    void get().refreshWorkers(sessionId);
+    void get().refreshContextCheckpoints(sessionId);
+    void get().refreshSkillsForActiveProject();
 
     set((s) => ({
       turns: data.turns,
@@ -479,9 +901,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     const proj = session?.projectId
       ? get().allProjects.find((p) => p.id === session.projectId)
       : null;
-    const reviewStatus = proj
-      ? await window.agyDesktop.review.status(proj.rootPath).catch(() => null)
+    const effectivePath = session?.worktreePath ?? proj?.rootPath ?? null;
+    const reviewStatus = effectivePath
+      ? await window.agyDesktop.review.status(effectivePath).catch(() => null)
       : null;
+    if (session?.worktreePath) {
+      void get().refreshWorktreeStatus(session.id);
+    }
 
     set((s) => ({
       sessions,
@@ -511,6 +937,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         .sessions.filter(
           (s) =>
             !s.archived &&
+            !s.isScheduled &&
+            !s.parentSessionId &&
+            !s.worktreePath &&
             s.projectId === projectId &&
             s.title === "New Session" &&
             !get().runningSessions[s.id],
@@ -553,7 +982,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     await get().refreshProjectsAndSessions();
     if (get().activeSessionId === sessionId) {
-      const next = get().sessions[0]?.id ?? null;
+      const next = get().sessions.find((s) => !s.isScheduled && !s.parentSessionId)?.id ?? null;
       if (next) {
         await get().selectSession(next);
       } else {
@@ -582,7 +1011,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { sessions: nextSessions };
     });
     if (!includeArchived && updated.archived && get().activeSessionId === updated.id) {
-      const next = get().sessions[0]?.id ?? null;
+      const next = get().sessions.find((s) => !s.isScheduled && !s.parentSessionId)?.id ?? null;
       if (next) {
         await get().selectSession(next);
       } else {
@@ -1006,6 +1435,160 @@ export const useAppStore = create<AppState>((set, get) => ({
         break;
       case "auth_url":
         get().showToast(i18n.t("heroSetupBanner"), "info");
+        break;
+      case "scheduled_updated":
+        void get().refreshScheduledTasks();
+        if (event.taskId) {
+          void get().refreshScheduledRuns(event.taskId);
+        }
+        break;
+      case "workers_updated":
+        void get().refreshWorkers(event.parentSessionId);
+        void get().refreshProjectsAndSessions();
+        if (get().activeSessionId === event.parentSessionId) {
+          void get().refreshActiveTranscript();
+        }
+        break;
+      case "notification_created":
+        set((s) => ({
+          notifications: [
+            event.notification,
+            ...s.notifications.filter((n) => n.id !== event.notification.id),
+          ].slice(0, 100),
+        }));
+        break;
+      case "navigate_session":
+        void get().jumpToSessionBlock(event.sessionId, event.blockId);
+        break;
+      case "close_requested":
+        set({ closeModalOpen: true });
+        break;
+      case "launcher_action":
+        void get().executeLauncherAction(event.action);
+        break;
+      default:
+        break;
+    }
+  },
+
+  refreshNotifications: async () => {
+    const list = await window.agyDesktop.notifications.list(false, 80).catch(() => []);
+    set({ notifications: list });
+  },
+
+  setNotificationsOpen: (open) => set({ notificationsOpen: open }),
+
+  markNotificationRead: async (id) => {
+    const updated = await window.agyDesktop.notifications.markRead(id).catch(() => null);
+    if (updated) {
+      set((s) => ({
+        notifications: s.notifications.map((n) => (n.id === id ? updated : n)),
+      }));
+    }
+  },
+
+  markAllNotificationsRead: async () => {
+    await window.agyDesktop.notifications.markAllRead().catch(() => {});
+    set((s) => ({
+      notifications: s.notifications.map((n) => ({ ...n, read: true })),
+    }));
+  },
+
+  clearNotifications: async () => {
+    await window.agyDesktop.notifications.clear().catch(() => {});
+    set({ notifications: [] });
+  },
+
+  setCloseModalOpen: (open) => set({ closeModalOpen: open }),
+
+  jumpToSessionBlock: async (sessionId, blockId) => {
+    set({ mainView: "chat", notificationsOpen: false });
+    await get().selectSession(sessionId);
+    if (blockId) {
+      set({ highlightBlockId: blockId });
+      window.setTimeout(() => {
+        if (get().highlightBlockId === blockId) {
+          set({ highlightBlockId: null });
+        }
+      }, 2600);
+    }
+  },
+
+  branchAndEditPrompt: async (sessionId, blockId, newText) => {
+    const trimmed = newText.trim();
+    if (!trimmed) return;
+    try {
+      const { branch } = await window.agyDesktop.sessions.branchAndTruncate({
+        sessionId,
+        fromBlockId: blockId,
+      });
+      await get().refreshProjectsAndSessions();
+      await get().refreshActiveTranscript();
+      get().showToast(i18n.t("editBranchPreserved", { title: branch.title }), "info");
+      await window.agyDesktop.agent.sendPrompt({ sessionId, text: trimmed });
+      await get().refreshActiveTranscript();
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  },
+
+  regenerateTurn: async (sessionId, turnId, userText) => {
+    const trimmed = userText.trim();
+    if (!trimmed) return;
+    try {
+      const { branch } = await window.agyDesktop.sessions.branchAndTruncate({
+        sessionId,
+        fromTurnId: turnId,
+      });
+      await get().refreshProjectsAndSessions();
+      await get().refreshActiveTranscript();
+      get().showToast(i18n.t("regenerateBranchPreserved", { title: branch.title }), "info");
+      await window.agyDesktop.agent.sendPrompt({ sessionId, text: trimmed });
+      await get().refreshActiveTranscript();
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  },
+
+  exportSession: async (sessionId, format) => {
+    try {
+      const res = await window.agyDesktop.sessions.exportSession(sessionId, format);
+      if (res.ok && res.filePath) {
+        get().showToast(i18n.t("exportSuccess", { path: res.filePath }), "success");
+      }
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : i18n.t("exportFailed"), "error");
+    }
+  },
+
+  executeLauncherAction: async (action) => {
+    const state = get();
+    switch (action.kind) {
+      case "open_session":
+        await state.jumpToSessionBlock(action.sessionId, action.blockId);
+        break;
+      case "new_session":
+        set({ mainView: "chat" });
+        await state.createSession(action.projectId, { reuseEmpty: true });
+        break;
+      case "open_settings":
+        state.openSettings((action.section as SettingsSectionId | undefined) ?? "appearance");
+        break;
+      case "open_extensions":
+        state.openExtensions();
+        break;
+      case "open_scheduled":
+        state.openScheduled();
+        break;
+      case "open_plugin_view":
+        set({ mainView: "chat" });
+        state.setWorkPanelOpen(true, `plugin:${action.viewId}`);
+        break;
+      case "toggle_work_panel":
+        state.setWorkPanelOpen(!state.workPanelOpen);
+        break;
+      case "open_project_dialog":
+        await state.openProjectDialog();
         break;
       default:
         break;

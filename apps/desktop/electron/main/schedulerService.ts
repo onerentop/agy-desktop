@@ -1,0 +1,367 @@
+import type {
+  AcpNormalizedEvent,
+  PermissionMode,
+  ScheduledRun,
+  ScheduledTask,
+  ScheduledTriggerResult,
+  ScheduleKind,
+  SessionMode,
+  SessionStrategy,
+} from "@agy-desktop/shared";
+import type { AgentBridge } from "./agentBridge.ts";
+import type { RustHostClient } from "./hostClient.ts";
+import { computeNextRunAt, parseCronExpr, validateScheduledExecutionMode } from "./scheduleCalc.ts";
+
+const TICK_INTERVAL_MS = 30_000;
+
+export class SchedulerService {
+  private readonly host: RustHostClient;
+  private readonly agent: AgentBridge;
+  private readonly emitEvent: (event: AcpNormalizedEvent) => void;
+  private readonly runningTaskIds = new Set<string>();
+  private timer: NodeJS.Timeout | null = null;
+
+  constructor(options: {
+    host: RustHostClient;
+    agent: AgentBridge;
+    emitEvent: (event: AcpNormalizedEvent) => void;
+  }) {
+    this.host = options.host;
+    this.agent = options.agent;
+    this.emitEvent = options.emitEvent;
+  }
+
+  start(): void {
+    if (this.timer) return;
+    void this.reconcileOnStartup();
+    this.timer = setInterval(() => {
+      void this.tick();
+    }, TICK_INTERVAL_MS);
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  /**
+   * On app startup, only schedule FUTURE triggers — never backfill missed runs while app was closed.
+   */
+  async reconcileOnStartup(): Promise<void> {
+    try {
+      const tasks = await this.host.call("schedule.list", {});
+      const now = Date.now();
+      for (const task of tasks) {
+        if (!task.enabled || task.scheduleKind === "manual") {
+          if (task.nextRunAt !== null) {
+            await this.host.call("schedule.update", { id: task.id, nextRunAt: null });
+          }
+          continue;
+        }
+        if (task.nextRunAt === null || task.nextRunAt <= now) {
+          try {
+            const nextRunAt = computeNextRunAt(task, now);
+            await this.host.call("schedule.update", { id: task.id, nextRunAt });
+          } catch {
+            // Invalid cron persisted externally — keep disabled/null next run
+            await this.host.call("schedule.update", { id: task.id, nextRunAt: null });
+          }
+        }
+      }
+    } catch {
+      // Non-fatal on startup
+    }
+  }
+
+  async listTasks(): Promise<ScheduledTask[]> {
+    return await this.host.call("schedule.list", {});
+  }
+
+  async listRuns(taskId: string, limit = 50): Promise<ScheduledRun[]> {
+    return await this.host.call("schedule.listRuns", { taskId, limit });
+  }
+
+  previewNextRun(input: {
+    scheduleKind: ScheduleKind;
+    intervalMinutes?: number | null;
+    timeOfDay?: string | null;
+    weekdays?: number[];
+    cronExpr?: string | null;
+    enabled?: boolean;
+  }): { ok: boolean; nextRunAt: number | null; error?: string } {
+    if (input.scheduleKind === "cron") {
+      const parsed = parseCronExpr(input.cronExpr ?? "");
+      if (!parsed.ok) {
+        return { ok: false, nextRunAt: null, error: parsed.error };
+      }
+    }
+    try {
+      const nextRunAt = computeNextRunAt({ ...input, enabled: input.enabled ?? true }, Date.now());
+      return { ok: true, nextRunAt };
+    } catch (err) {
+      return {
+        ok: false,
+        nextRunAt: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async createTask(input: {
+    name: string;
+    projectId?: string | null;
+    prompt: string;
+    scheduleKind: ScheduleKind;
+    intervalMinutes?: number | null;
+    timeOfDay?: string | null;
+    weekdays?: number[];
+    cronExpr?: string | null;
+    sessionMode?: SessionMode;
+    permissionMode?: PermissionMode;
+    modelId?: string | null;
+    thoughtLevel?: string | null;
+    sessionStrategy?: SessionStrategy;
+    enabled?: boolean;
+  }): Promise<ScheduledTask> {
+    if (!input.name.trim()) throw new Error("Task name is required");
+    if (!input.prompt.trim()) throw new Error("Prompt is required");
+    if (input.scheduleKind === "cron") {
+      const parsed = parseCronExpr(input.cronExpr ?? "");
+      if (!parsed.ok) throw new Error(parsed.error);
+    }
+
+    const enabled = input.enabled ?? true;
+    const nextRunAt = computeNextRunAt(
+      {
+        scheduleKind: input.scheduleKind,
+        intervalMinutes: input.intervalMinutes,
+        timeOfDay: input.timeOfDay,
+        weekdays: input.weekdays,
+        cronExpr: input.cronExpr,
+        enabled,
+      },
+      Date.now(),
+    );
+
+    const created = await this.host.call("schedule.create", {
+      ...input,
+      enabled,
+      nextRunAt,
+    });
+    this.emitEvent({ type: "scheduled_updated", taskId: created.id });
+    return created;
+  }
+
+  async updateTask(input: {
+    id: string;
+    name?: string;
+    projectId?: string | null;
+    prompt?: string;
+    scheduleKind?: ScheduleKind;
+    intervalMinutes?: number | null;
+    timeOfDay?: string | null;
+    weekdays?: number[];
+    cronExpr?: string | null;
+    sessionMode?: SessionMode;
+    permissionMode?: PermissionMode;
+    modelId?: string | null;
+    thoughtLevel?: string | null;
+    sessionStrategy?: SessionStrategy;
+    enabled?: boolean;
+  }): Promise<ScheduledTask> {
+    const existing = await this.host.call("schedule.get", { id: input.id });
+    if (!existing) throw new Error(`Scheduled task not found: ${input.id}`);
+
+    const mergedKind = input.scheduleKind ?? existing.scheduleKind;
+    const mergedCron = input.cronExpr !== undefined ? input.cronExpr : existing.cronExpr;
+    if (mergedKind === "cron") {
+      const parsed = parseCronExpr(mergedCron ?? "");
+      if (!parsed.ok) throw new Error(parsed.error);
+    }
+
+    const mergedEnabled = input.enabled !== undefined ? input.enabled : existing.enabled;
+    const nextRunAt = computeNextRunAt(
+      {
+        scheduleKind: mergedKind,
+        intervalMinutes:
+          input.intervalMinutes !== undefined ? input.intervalMinutes : existing.intervalMinutes,
+        timeOfDay: input.timeOfDay !== undefined ? input.timeOfDay : existing.timeOfDay,
+        weekdays: input.weekdays !== undefined ? input.weekdays : existing.weekdays,
+        cronExpr: mergedCron,
+        enabled: mergedEnabled,
+      },
+      Date.now(),
+    );
+
+    const updated = await this.host.call("schedule.update", {
+      ...input,
+      nextRunAt,
+    });
+    this.emitEvent({ type: "scheduled_updated", taskId: updated.id });
+    return updated;
+  }
+
+  async deleteTask(id: string): Promise<void> {
+    await this.host.call("schedule.delete", { id });
+    this.emitEvent({ type: "scheduled_updated", taskId: id });
+  }
+
+  async tick(): Promise<void> {
+    try {
+      const tasks = await this.host.call("schedule.list", {});
+      const now = Date.now();
+      for (const task of tasks) {
+        if (!task.enabled || task.scheduleKind === "manual") continue;
+        if (task.nextRunAt === null || task.nextRunAt > now) continue;
+
+        // Immediately advance nextRunAt so we never double-fire on overlapping ticks
+        let nextRunAt: number | null = null;
+        try {
+          nextRunAt = computeNextRunAt(task, now);
+        } catch {
+          nextRunAt = null;
+        }
+        await this.host.call("schedule.update", { id: task.id, nextRunAt });
+
+        if (this.runningTaskIds.has(task.id)) {
+          continue;
+        }
+        void this.triggerTask(task.id, "schedule");
+      }
+    } catch {
+      // Non-fatal background ticker error
+    }
+  }
+
+  async triggerTask(
+    taskId: string,
+    triggerKind: "schedule" | "manual",
+  ): Promise<ScheduledTriggerResult> {
+    const task = await this.host.call("schedule.get", { id: taskId });
+    if (!task) {
+      return {
+        ok: false,
+        errorCode: "TASK_NOT_FOUND",
+        errorMessage: `Scheduled task not found: ${taskId}`,
+      };
+    }
+
+    // Strict unattended safety guard: plan/goal require interactive approvals
+    const modeCheck = validateScheduledExecutionMode(task.sessionMode);
+    if (!modeCheck.ok) {
+      const rejectedRun = await this.host.call("schedule.createRun", {
+        taskId: task.id,
+        sessionId: null,
+        triggerKind,
+        status: "rejected",
+        errorCode: modeCheck.errorCode ?? null,
+        errorMessage: modeCheck.errorMessage ?? null,
+      });
+      this.emitEvent({ type: "scheduled_updated", taskId: task.id });
+      return {
+        ok: false,
+        errorCode: modeCheck.errorCode,
+        errorMessage: modeCheck.errorMessage,
+        run: rejectedRun,
+      };
+    }
+
+    if (this.runningTaskIds.has(task.id)) {
+      return {
+        ok: false,
+        errorCode: "TASK_ALREADY_RUNNING",
+        errorMessage: "This scheduled task is already running.",
+      };
+    }
+
+    // Resolve or create scheduled session according to sessionStrategy
+    let sessionId: string | null = null;
+    if (task.sessionStrategy === "reuse" && task.boundSessionId) {
+      const existingSession = await this.host
+        .call("session.get", { id: task.boundSessionId })
+        .catch(() => null);
+      if (existingSession) {
+        sessionId = existingSession.id;
+        await this.host
+          .call("session.update", {
+            id: existingSession.id,
+            mode: task.sessionMode,
+            permissionMode: task.permissionMode,
+            modelId: task.modelId,
+            thoughtLevel: task.thoughtLevel,
+          })
+          .catch(() => {});
+      }
+    }
+
+    if (!sessionId) {
+      const createdSession = await this.host.call("session.create", {
+        projectId: task.projectId,
+        title: `[Scheduled] ${task.name}`,
+        mode: task.sessionMode,
+        permissionMode: task.permissionMode,
+        modelId: task.modelId,
+        thoughtLevel: task.thoughtLevel,
+        isScheduled: true,
+        scheduledTaskId: task.id,
+      });
+      sessionId = createdSession.id;
+      if (task.sessionStrategy === "reuse") {
+        await this.host.call("schedule.update", {
+          id: task.id,
+          boundSessionId: sessionId,
+        });
+      }
+    }
+
+    const run = await this.host.call("schedule.createRun", {
+      taskId: task.id,
+      sessionId,
+      triggerKind,
+      status: "running",
+    });
+
+    this.runningTaskIds.add(task.id);
+    this.emitEvent({ type: "scheduled_updated", taskId: task.id });
+
+    // Execute turn in background and record final status in SQLite
+    void (async () => {
+      try {
+        const result = await this.agent.runTurnAndWait({
+          sessionId,
+          text: task.prompt,
+        });
+        if (result.status === "completed") {
+          await this.host.call("schedule.finishRun", {
+            runId: run.id,
+            status: "completed",
+          });
+        } else {
+          await this.host.call("schedule.finishRun", {
+            runId: run.id,
+            status: "failed",
+            errorCode: result.status === "cancelled" ? "TURN_CANCELLED" : "TURN_ERROR",
+            errorMessage: result.error ?? `Turn ended with status '${result.status}'`,
+          });
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        await this.host
+          .call("schedule.finishRun", {
+            runId: run.id,
+            status: "failed",
+            errorCode: "EXECUTION_FAILED",
+            errorMessage: message,
+          })
+          .catch(() => {});
+      } finally {
+        this.runningTaskIds.delete(task.id);
+        this.emitEvent({ type: "scheduled_updated", taskId: task.id });
+      }
+    })();
+
+    return { ok: true, run };
+  }
+}
