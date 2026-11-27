@@ -174,6 +174,23 @@ export function registerIpcHandlers(deps: {
     if (patch.locale !== undefined) {
       void onRefreshTray();
     }
+    if (patch.systemPrompt !== undefined) {
+      await agent.invalidateRuntimes();
+      void host
+        .call("audit.record", {
+          category: "config",
+          action: "system_prompt.update",
+          summary: `Updated system prompt policy (preset=${updated.systemPrompt.preset}, stripDefaults=${String(updated.systemPrompt.stripDefaultCustomizations)})`,
+          detail: {
+            preset: updated.systemPrompt.preset,
+            stripDefaultCustomizations: updated.systemPrompt.stripDefaultCustomizations,
+            dedupeWorkspaceRules: updated.systemPrompt.dedupeWorkspaceRules,
+            injectContextFirstTurnOnly: updated.systemPrompt.injectContextFirstTurnOnly,
+            respectPiSystemFiles: updated.systemPrompt.respectPiSystemFiles,
+          },
+        })
+        .catch(() => {});
+    }
     return updated;
   });
   ipcMain.handle("config:setTheme", async (_ev, theme: ThemeMode) => {

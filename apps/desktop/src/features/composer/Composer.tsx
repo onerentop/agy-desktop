@@ -67,6 +67,8 @@ export function Composer({
   const consumeComposerInsertText = useAppStore((s) => s.consumeComposerInsertText);
   const setSessionDraft = useAppStore((s) => s.setSessionDraft);
   const clearSessionDraft = useAppStore((s) => s.clearSessionDraft);
+  const beginOptimisticSend = useAppStore((s) => s.beginOptimisticSend);
+  const rollbackOptimisticSend = useAppStore((s) => s.rollbackOptimisticSend);
   const pushInputHistory = useAppStore((s) => s.pushInputHistory);
   const removeQueuedPrompt = useAppStore((s) => s.removeQueuedPrompt);
   const updateSession = useAppStore((s) => s.updateSession);
@@ -362,6 +364,9 @@ export function Composer({
           clearSessionDraft(session.id);
           setSlashMatches([]);
           setAtMatches([]);
+          const optimisticId = !isRunning
+            ? beginOptimisticSend(session.id, rest, payloadAttachments)
+            : null;
           try {
             const res = await window.agyDesktop.agent.sendPrompt({
               sessionId: session.id,
@@ -369,9 +374,14 @@ export function Composer({
               attachments: payloadAttachments,
               steer: opts?.steer,
             });
-            if (res.queued) showToast(t("promptQueued"), "info");
+            if (res.queued) {
+              if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
+              showToast(t("promptQueued"), "info");
+            }
             await refreshActiveTranscript();
           } catch (err) {
+            if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
+            setSessionDraft(session.id, { text: trimmed, attachments: payloadAttachments });
             showToast(err instanceof Error ? err.message : String(err), "error");
           }
           return;
@@ -388,6 +398,10 @@ export function Composer({
     setSlashMatches([]);
     setAtMatches([]);
 
+    const optimisticId = !isRunning
+      ? beginOptimisticSend(session.id, payloadText, payloadAttachments)
+      : null;
+
     try {
       const res = await window.agyDesktop.agent.sendPrompt({
         sessionId: session.id,
@@ -396,10 +410,13 @@ export function Composer({
         steer: opts?.steer,
       });
       if (res.queued) {
+        if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
         showToast(t("promptQueued"), "info");
       }
       await refreshActiveTranscript();
     } catch (err) {
+      if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
+      setSessionDraft(session.id, { text: payloadText, attachments: payloadAttachments });
       showToast(err instanceof Error ? err.message : String(err), "error");
     }
   };

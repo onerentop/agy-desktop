@@ -1,13 +1,168 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import type {
-  CustomMode,
-  CustomSubagent,
-  ModeRun,
-  ProjectMemory,
-  SessionMode,
-  SkillEntry,
+import {
+  type CustomMode,
+  type CustomSubagent,
+  type ModeRun,
+  PI_DEFAULT_SYSTEM_PROMPT,
+  type ProjectMemory,
+  type SessionMode,
+  type SkillEntry,
+  type SystemPromptPolicy,
 } from "@agy-desktop/shared";
+
+const MAX_SYSTEM_PROMPT_BYTES = 64 * 1024;
+
+/**
+ * Sanitizes system/context prompt text:
+ * - Strips zero-width and Unicode bidirectional override control characters (prevents hidden prompt injection)
+ * - Strips HTML comments (`<!-- ... -->`)
+ * - Redacts obvious accidentally pasted API keys / private keys
+ * - Collapses excessive blank lines
+ */
+export function sanitizePromptText(raw: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(/[\u200B-\u200D\uFEFF\u202A-\u202E\u2066-\u2069]/g, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(
+      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+      "[REDACTED_PRIVATE_KEY]",
+    )
+    .replace(
+      /\b(AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{20,}|gh[pousr]_[0-9A-Za-z_]{20,})\b/g,
+      "[REDACTED_KEY]",
+    )
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export interface PiSystemPromptFiles {
+  replace?: string;
+  append?: string;
+  replacePath?: string;
+  appendPath?: string;
+}
+
+function readPromptFileSafe(filePath: string): string | undefined {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size === 0) return undefined;
+    const raw = fs.readFileSync(filePath, "utf8");
+    const sliced =
+      Buffer.byteLength(raw, "utf8") > MAX_SYSTEM_PROMPT_BYTES
+        ? raw.slice(0, MAX_SYSTEM_PROMPT_BYTES)
+        : raw;
+    const cleaned = sliced.trim();
+    return cleaned.length > 0 ? cleaned : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Discovers PI-Desktop compatible `SYSTEM.md` and `APPEND_SYSTEM.md` files
+ * (project `<workspace>/.pi/` takes precedence over global `~/.pi/agent/`).
+ */
+export function loadPiSystemPromptFiles(
+  workspaceRoot: string | null | undefined,
+  overrideDirs?: { project?: string; global?: string },
+): PiSystemPromptFiles {
+  const dirs: string[] = [];
+  if (overrideDirs?.project) dirs.push(overrideDirs.project);
+  else if (workspaceRoot?.trim()) dirs.push(path.join(workspaceRoot.trim(), ".pi"));
+  dirs.push(overrideDirs?.global ?? path.join(os.homedir(), ".pi", "agent"));
+
+  let replace: string | undefined;
+  let replacePath: string | undefined;
+  let append: string | undefined;
+  let appendPath: string | undefined;
+
+  for (const dir of dirs) {
+    if (!replace) {
+      const candidate = path.join(dir, "SYSTEM.md");
+      const content = readPromptFileSafe(candidate);
+      if (content) {
+        replace = content;
+        replacePath = candidate;
+      }
+    }
+    if (!append) {
+      const candidate = path.join(dir, "APPEND_SYSTEM.md");
+      const content = readPromptFileSafe(candidate);
+      if (content) {
+        append = content;
+        appendPath = candidate;
+      }
+    }
+  }
+
+  return { replace, append, replacePath, appendPath };
+}
+
+export interface ResolvedSystemPromptSpec {
+  agentName: string | null;
+  includeDefaultCustomizations: boolean;
+  systemPromptBody: string | null;
+  source: "pi-default" | "custom" | "pi-file" | "antigravity-native";
+}
+
+export function resolveEffectiveSystemPrompt(
+  policy: SystemPromptPolicy | undefined,
+  workspaceRoot: string | null | undefined,
+  overrideDirs?: { project?: string; global?: string },
+): ResolvedSystemPromptSpec {
+  const effectivePolicy: SystemPromptPolicy = policy ?? {
+    preset: "pi-default",
+    customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
+    stripDefaultCustomizations: true,
+    dedupeWorkspaceRules: true,
+    injectContextFirstTurnOnly: true,
+    respectPiSystemFiles: true,
+  };
+
+  const includeDefaultCustomizations = !effectivePolicy.stripDefaultCustomizations;
+
+  if (effectivePolicy.preset === "antigravity-native") {
+    return {
+      agentName: null,
+      includeDefaultCustomizations,
+      systemPromptBody: null,
+      source: "antigravity-native",
+    };
+  }
+
+  const piFiles = effectivePolicy.respectPiSystemFiles
+    ? loadPiSystemPromptFiles(workspaceRoot, overrideDirs)
+    : {};
+
+  let baseBody =
+    effectivePolicy.preset === "custom" && effectivePolicy.customPrompt.trim().length > 0
+      ? effectivePolicy.customPrompt
+      : PI_DEFAULT_SYSTEM_PROMPT;
+  let source: ResolvedSystemPromptSpec["source"] =
+    effectivePolicy.preset === "custom" ? "custom" : "pi-default";
+
+  if (piFiles.replace) {
+    baseBody = piFiles.replace;
+    source = "pi-file";
+  }
+
+  const parts = [sanitizePromptText(baseBody)];
+  if (piFiles.append) {
+    parts.push(sanitizePromptText(piFiles.append));
+  }
+
+  const systemPromptBody = parts.filter(Boolean).join("\n\n");
+  return {
+    agentName: effectivePolicy.preset === "custom" ? "agy-custom" : "pi-default",
+    includeDefaultCustomizations,
+    systemPromptBody: systemPromptBody || PI_DEFAULT_SYSTEM_PROMPT,
+    source,
+  };
+}
 
 export type ModeRunGateDecision =
   | { action: "reject"; reason: string }
@@ -276,6 +431,8 @@ export interface BuildEffectivePromptInput {
   globalInstructions?: string;
   projectInstructions?: string;
   instructionsEnabled?: boolean;
+  skipStaticContext?: boolean;
+  skipProjectInstructions?: boolean;
   memories?: ProjectMemory[];
   maxMemoryChars?: number;
   activeSkill?: SkillEntry | null;
@@ -289,36 +446,44 @@ export interface BuildEffectivePromptInput {
 export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
   const sections: string[] = [];
 
-  const compactInst = input.compactionSummary?.trim();
+  const compactInst = sanitizePromptText(input.compactionSummary ?? "");
   if (compactInst) {
     sections.push(
       `[CONVERSATION COMPACTION SUMMARY]\nThe earlier conversation history was compacted to preserve context budget. Continue seamlessly from this checkpoint:\n${compactInst}`,
     );
   }
 
-  const globalInst = input.globalInstructions?.trim();
-  if (globalInst) {
-    sections.push(`[GLOBAL INSTRUCTIONS]\n${globalInst}`);
-  }
+  if (!input.skipStaticContext) {
+    const globalInst = sanitizePromptText(input.globalInstructions ?? "");
+    if (globalInst) {
+      sections.push(`[GLOBAL INSTRUCTIONS]\n${globalInst}`);
+    }
 
-  const projectInst = input.instructionsEnabled !== false ? input.projectInstructions?.trim() : "";
-  if (projectInst) {
-    sections.push(`[PROJECT INSTRUCTIONS]\n${projectInst}`);
-  }
+    const projectInst =
+      input.instructionsEnabled !== false && !input.skipProjectInstructions
+        ? sanitizePromptText(input.projectInstructions ?? "")
+        : "";
+    if (projectInst) {
+      sections.push(`[PROJECT INSTRUCTIONS]\n${projectInst}`);
+    }
 
-  const memoryBlock = formatMemoriesWithBudget(
-    input.memories ?? [],
-    input.maxMemoryChars ?? DEFAULT_MAX_MEMORY_CHARS,
-  );
-  if (memoryBlock) {
-    sections.push(`[PROJECT MEMORY]\n${memoryBlock}`);
+    const memoryBlock = sanitizePromptText(
+      formatMemoriesWithBudget(
+        input.memories ?? [],
+        input.maxMemoryChars ?? DEFAULT_MAX_MEMORY_CHARS,
+      ),
+    );
+    if (memoryBlock) {
+      sections.push(`[PROJECT MEMORY]\n${memoryBlock}`);
+    }
   }
 
   if (input.activeSkill?.enabled) {
+    const sanitizedSkill = sanitizePromptText(input.activeSkill.content);
     const skillBody =
-      input.activeSkill.content.length > MAX_SKILL_CONTENT_CHARS
-        ? `${input.activeSkill.content.slice(0, MAX_SKILL_CONTENT_CHARS)}\n... [skill truncated]`
-        : input.activeSkill.content;
+      sanitizedSkill.length > MAX_SKILL_CONTENT_CHARS
+        ? `${sanitizedSkill.slice(0, MAX_SKILL_CONTENT_CHARS)}\n... [skill truncated]`
+        : sanitizedSkill;
     sections.push(
       `[ACTIVE SKILL: ${input.activeSkill.name}]\nSkill file: ${input.activeSkill.filePath}\nFollow the instructions in this skill carefully:\n${skillBody}`,
     );
@@ -328,7 +493,7 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
     sections.push(
       `[CUSTOM SUBAGENT PERSONA: ${input.activeSubagent.name} (@agent:${input.activeSubagent.slug})]\n${
         input.activeSubagent.description ? `Role: ${input.activeSubagent.description}\n` : ""
-      }${input.activeSubagent.systemPrompt}`,
+      }${sanitizePromptText(input.activeSubagent.systemPrompt)}`,
     );
   }
 
@@ -336,11 +501,11 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
     sections.push(
       `[CUSTOM EXECUTION MODE: ${input.activeCustomMode.name} (${input.activeCustomMode.slug})]\n${
         input.activeCustomMode.description ? `${input.activeCustomMode.description}\n` : ""
-      }${input.activeCustomMode.systemPrompt}`,
+      }${sanitizePromptText(input.activeCustomMode.systemPrompt)}`,
     );
   }
 
-  const snippets = input.referencedSnippets?.trim();
+  const snippets = sanitizePromptText(input.referencedSnippets ?? "");
   if (snippets) {
     sections.push(`[REFERENCED WORKSPACE SNIPPETS]\n${snippets}`);
   }

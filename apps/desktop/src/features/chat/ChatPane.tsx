@@ -90,14 +90,27 @@ function LiveWorkingRow({
     return () => window.clearInterval(id);
   }, [startedAt]);
 
+  const stageLabel =
+    runtimeStatus?.status === "starting"
+      ? (runtimeStatus.message ?? t("startingRuntime"))
+      : runtimeStatus?.status === "preparing"
+        ? t("stagePreparing")
+        : runtimeStatus?.status === "waiting_model"
+          ? t("stageWaitingModel")
+          : t("workingElapsed", { seconds: elapsedSec });
+
+  const showSeparateTimer =
+    runtimeStatus?.status === "starting" ||
+    runtimeStatus?.status === "preparing" ||
+    runtimeStatus?.status === "waiting_model";
+
   return (
-    <div className="flex items-center gap-2 py-1.5 text-xs text-[var(--text-secondary)]">
-      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--status-running)]" />
-      <span>
-        {runtimeStatus?.status === "starting"
-          ? (runtimeStatus.message ?? t("startingRuntime"))
-          : t("workingElapsed", { seconds: elapsedSec })}
-      </span>
+    <div className="inline-flex w-fit items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1.5 text-xs text-[var(--text-secondary)]">
+      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
+      <span className="animate-pulse font-medium text-[var(--text-primary)]">{stageLabel}</span>
+      {showSeparateTimer && elapsedSec > 0 && (
+        <span className="font-mono text-[11px] text-[var(--text-muted)]">{elapsedSec}s</span>
+      )}
     </div>
   );
 }
@@ -447,7 +460,11 @@ export function ChatPane() {
   }, [userBlocks.length, highlightBlockId]);
 
   const scrollSignal =
-    blocks.length + streamText.length + streamThinking.length + streamTools.length;
+    blocks.length +
+    streamText.length +
+    streamThinking.length +
+    streamTools.length +
+    (isRunning ? 1 : 0);
 
   useEffect(() => {
     const el = scrollRef.current;

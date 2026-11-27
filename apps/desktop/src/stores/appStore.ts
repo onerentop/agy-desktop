@@ -1,46 +1,47 @@
-import type {
-  AcpNormalizedEvent,
-  AgyBinaryStatus,
-  AppConfig,
-  AppNotification,
-  AttachmentInput,
-  AuthProfile,
-  AuthStatus,
-  BackgroundTaskSummary,
-  ComputerUsePolicyState,
-  ContextCheckpoint,
-  CustomMode,
-  CustomSubagent,
-  InstalledPlugin,
-  LauncherAction,
-  LocalAppInfo,
-  McpServer,
-  ModelOption,
-  ModeRun,
-  PendingAskRequest,
-  PendingPermissionRequest,
-  PermissionMode,
-  PlanApproval,
-  PluginCatalogEntry,
-  PluginReview,
-  Project,
-  QueuedPromptItem,
-  QuotaStatus,
-  RemoteHost,
-  ReviewStatusResult,
-  ScheduledRun,
-  ScheduledTask,
-  Session,
-  SessionArtifact,
-  SessionMode,
-  SessionTodo,
-  SkillEntry,
-  SlashCommand,
-  ThemeMode,
-  TodoStep,
-  TranscriptBlock,
-  Turn,
-  WorktreeStatus,
+import {
+  type AcpNormalizedEvent,
+  type AgyBinaryStatus,
+  type AppConfig,
+  type AppNotification,
+  type AttachmentInput,
+  type AuthProfile,
+  type AuthStatus,
+  type BackgroundTaskSummary,
+  type ComputerUsePolicyState,
+  type ContextCheckpoint,
+  type CustomMode,
+  type CustomSubagent,
+  type InstalledPlugin,
+  type LauncherAction,
+  type LocalAppInfo,
+  type McpServer,
+  type ModelOption,
+  type ModeRun,
+  type PendingAskRequest,
+  type PendingPermissionRequest,
+  type PermissionMode,
+  PI_DEFAULT_SYSTEM_PROMPT,
+  type PlanApproval,
+  type PluginCatalogEntry,
+  type PluginReview,
+  type Project,
+  type QueuedPromptItem,
+  type QuotaStatus,
+  type RemoteHost,
+  type ReviewStatusResult,
+  type ScheduledRun,
+  type ScheduledTask,
+  type Session,
+  type SessionArtifact,
+  type SessionMode,
+  type SessionTodo,
+  type SkillEntry,
+  type SlashCommand,
+  type ThemeMode,
+  type TodoStep,
+  type TranscriptBlock,
+  type Turn,
+  type WorktreeStatus,
 } from "@agy-desktop/shared";
 import { create } from "zustand";
 import {
@@ -354,6 +355,8 @@ interface AppState {
   consumeComposerInsertText: () => void;
   setSessionDraft: (sessionId: string, draft: Partial<SessionDraft>) => void;
   clearSessionDraft: (sessionId: string) => void;
+  beginOptimisticSend: (sessionId: string, text: string, attachments: AttachmentInput[]) => string;
+  rollbackOptimisticSend: (sessionId: string, tempBlockId: string) => void;
   pushInputHistory: (sessionId: string, text: string) => void;
   setAskDraft: (requestId: string, patch: Partial<AskDraft>) => void;
   clearAskDraft: (requestId: string) => void;
@@ -437,6 +440,14 @@ const DEFAULT_CONFIG: AppConfig = {
   lanWebUi: {
     enabled: false,
     port: 39393,
+  },
+  systemPrompt: {
+    preset: "pi-default",
+    customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
+    stripDefaultCustomizations: true,
+    dedupeWorkspaceRules: true,
+    injectContextFirstTurnOnly: true,
+    respectPiSystemFiles: true,
   },
 };
 
@@ -1431,6 +1442,84 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
     })),
 
+  beginOptimisticSend: (sessionId, text, attachments) => {
+    const now = Date.now();
+    const tempBlockId = `optimistic-${now}-${Math.random().toString(36).slice(2, 7)}`;
+    set((s) => {
+      const prevTel = s.telemetryBySession[sessionId] ?? createEmptySessionTelemetry();
+      const nextBlocks =
+        s.activeSessionId === sessionId
+          ? [
+              ...s.blocks,
+              {
+                id: tempBlockId,
+                sessionId,
+                turnId: null,
+                role: "user" as const,
+                kind: "text" as const,
+                payload: { text, attachments, optimistic: true },
+                seq: (s.blocks[s.blocks.length - 1]?.seq ?? 0) + 1,
+                createdAt: now,
+              },
+            ]
+          : s.blocks;
+      return {
+        blocks: nextBlocks,
+        runningSessions: { ...s.runningSessions, [sessionId]: true },
+        turnStartedAtBySession: { ...s.turnStartedAtBySession, [sessionId]: now },
+        runtimeStatusBySession: {
+          ...s.runtimeStatusBySession,
+          [sessionId]: { status: "preparing" },
+        },
+        streamingTextBySession: { ...s.streamingTextBySession, [sessionId]: "" },
+        streamingThinkingBySession: { ...s.streamingThinkingBySession, [sessionId]: "" },
+        streamingToolsBySession: { ...s.streamingToolsBySession, [sessionId]: [] },
+        telemetryBySession: {
+          ...s.telemetryBySession,
+          [sessionId]: {
+            ...prevTel,
+            activeTurnStartedAt: now,
+            activeFirstTokenAt: null,
+            activeLastTokenAt: null,
+            activeLiveOutputChars: 0,
+            activeLiveThinkingChars: 0,
+            activeToolStarts: {},
+            activeToolElapsedMs: 0,
+          },
+        },
+      };
+    });
+    return tempBlockId;
+  },
+
+  rollbackOptimisticSend: (sessionId, tempBlockId) =>
+    set((s) => {
+      const nextStarted = { ...s.turnStartedAtBySession };
+      delete nextStarted[sessionId];
+      const nextStatus = { ...s.runtimeStatusBySession };
+      delete nextStatus[sessionId];
+      const prevTel = s.telemetryBySession[sessionId];
+      return {
+        blocks: s.blocks.filter((b) => b.id !== tempBlockId),
+        runningSessions: { ...s.runningSessions, [sessionId]: false },
+        turnStartedAtBySession: nextStarted,
+        runtimeStatusBySession: nextStatus,
+        ...(prevTel
+          ? {
+              telemetryBySession: {
+                ...s.telemetryBySession,
+                [sessionId]: {
+                  ...prevTel,
+                  activeTurnStartedAt: null,
+                  activeFirstTokenAt: null,
+                  activeLastTokenAt: null,
+                },
+              },
+            }
+          : {}),
+      };
+    }),
+
   pushInputHistory: (sessionId, text) =>
     set((s) => {
       const trimmed = text.trim();
@@ -1501,6 +1590,26 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   handleAgentEvent: (event) => {
     switch (event.type) {
+      case "turn_started":
+        set((s) => {
+          const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
+          const startedAt = s.turnStartedAtBySession[event.sessionId] ?? event.startedAt;
+          return {
+            runningSessions: { ...s.runningSessions, [event.sessionId]: true },
+            turnStartedAtBySession: {
+              ...s.turnStartedAtBySession,
+              [event.sessionId]: startedAt,
+            },
+            telemetryBySession: {
+              ...s.telemetryBySession,
+              [event.sessionId]: {
+                ...prevTel,
+                activeTurnStartedAt: prevTel.activeTurnStartedAt ?? startedAt,
+              },
+            },
+          };
+        });
+        break;
       case "runtime_status":
         set((s) => ({
           runtimeStatusBySession: {
@@ -1710,6 +1819,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           const now = Date.now();
           const nextStarted = { ...s.turnStartedAtBySession };
           delete nextStarted[event.sessionId];
+          const nextRuntimeStatus = { ...s.runtimeStatusBySession };
+          delete nextRuntimeStatus[event.sessionId];
 
           const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
           const turnStart =
@@ -1746,6 +1857,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           return {
             runningSessions: { ...s.runningSessions, [event.sessionId]: false },
             turnStartedAtBySession: nextStarted,
+            runtimeStatusBySession: nextRuntimeStatus,
             streamingTextBySession: { ...s.streamingTextBySession, [event.sessionId]: "" },
             streamingThinkingBySession: { ...s.streamingThinkingBySession, [event.sessionId]: "" },
             streamingToolsBySession: { ...s.streamingToolsBySession, [event.sessionId]: [] },

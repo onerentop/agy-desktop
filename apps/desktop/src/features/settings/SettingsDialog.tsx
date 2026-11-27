@@ -52,6 +52,7 @@ import { NetworkProxySection } from "./NetworkProxySection.tsx";
 import { RemoteHostsSection } from "./RemoteHostsSection.tsx";
 import { ShortcutsSection } from "./ShortcutsSection.tsx";
 import { StorageSection } from "./StorageSection.tsx";
+import { SystemPromptSection } from "./SystemPromptSection.tsx";
 import { VoiceSection } from "./VoiceSection.tsx";
 
 const FONT_SCALE_PRESETS = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
@@ -628,9 +629,12 @@ export function SettingsDialog() {
               </div>
             )}
 
-            {/* INSTRUCTIONS */}
+            {/* INSTRUCTIONS & SYSTEM PROMPT CLEANSING */}
             {activeSection === "instructions" && (
-              <InstructionsEditorPane projectId={activeProjectId} />
+              <div className="flex flex-col">
+                <SystemPromptSection />
+                <InstructionsEditorPane projectId={activeProjectId} />
+              </div>
             )}
 
             {/* CONVERSATION */}

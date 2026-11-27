@@ -11,6 +11,7 @@ import {
   probeAgyBinaryStatus,
   resolveAgyBinary,
   sweepStaleTempDirs,
+  syncManagedAgentFile,
 } from "@agy-desktop/antigravity-acp";
 import {
   type AcpNormalizedEvent,
@@ -46,6 +47,7 @@ import {
   evaluateModeRunGate,
   parseInvokedSkill,
   parseInvokedSubagent,
+  resolveEffectiveSystemPrompt,
   resolveFileLineReferences,
 } from "./promptContext.ts";
 import type { SecretStore } from "./secrets.ts";
@@ -814,23 +816,10 @@ export class AgentBridge {
       }
     }
 
-    // 2. Capture pre-turn Git tree snapshot (only for Git projects / worktrees)
-    let preTreeOid: string | null = null;
-    if (effectiveWorkspacePath) {
-      try {
-        const snap = await this.host.call("review.capturePreTurn", {
-          projectPath: effectiveWorkspacePath,
-        });
-        preTreeOid = snap.treeOid;
-      } catch {
-        // non-fatal
-      }
-    }
-
-    // 3. Start turn & persist user message block in Rust SQLite
+    // 2. Start turn & persist user message block IMMEDIATELY (do not block IPC on Git pre-turn snapshot)
     const turn = await this.host.call("turn.start", {
       sessionId: input.sessionId,
-      preTreeOid,
+      preTreeOid: null,
     });
 
     await this.host.call("transcript.appendBlock", {
@@ -871,7 +860,7 @@ export class AgentBridge {
       turnId: turn.id,
       sessionId: input.sessionId,
       projectPath: effectiveWorkspacePath,
-      preTreeOid,
+      preTreeOid: null,
       isPlanTurn: session.mode === "plan",
       planApprovalId,
       modeRunId,
@@ -893,31 +882,65 @@ export class AgentBridge {
     this.activeTurns.set(input.sessionId, acc);
     this.onRunningChanged?.();
 
-    // 3. Run ACP prompt asynchronously so IPC returns immediately with turnId
+    // Emit immediate turn_started & preparing stage so UI updates at 0ms
+    this.emitEvent({
+      type: "turn_started",
+      sessionId: input.sessionId,
+      turnId: turn.id,
+      startedAt: turn.startedAt || Date.now(),
+    });
+    this.emitEvent({
+      type: "runtime_status",
+      sessionId: input.sessionId,
+      status: "preparing",
+    });
+
+    // 3. Run pre-turn Git snapshot, ACP startup, and prompt asynchronously so IPC returns immediately
     void (async () => {
       try {
+        const preTurnPromise = effectiveWorkspacePath
+          ? this.host
+              .call("review.capturePreTurn", { projectPath: effectiveWorkspacePath })
+              .then((snap) => snap.treeOid)
+              .catch(() => null)
+          : Promise.resolve(null);
+
         const [mcpServers, activeProfile] = await Promise.all([
           this.extensions.getEffectiveMcpServers(session.projectId).catch(() => []),
           this.getActiveProfileRecord(),
         ]);
         const profileDir = this.resolveProfileDir(activeProfile.slug);
 
-        const { runtime, started } = await this.pool.ensureStarted({
-          sessionId: input.sessionId,
-          cwd,
-          additionalDirs: effectiveAdditionalDirs,
-          mcpServers,
-          binaryPath: resolved.path ?? "agy",
-          profile: profileDir,
-          authMethod: activeProfile.authMethod,
-          apiKey: this.secrets.get(this.apiKeySecretName(activeProfile.slug)),
-          vertexProject: activeProfile.vertexProject,
-          vertexLocation: activeProfile.vertexLocation,
-          vertexCredentialsPath: activeProfile.vertexCredentialsPath,
-          networkProxy: cfg.networkProxy,
-          resumeAcpSessionId: session.acpSessionId,
-          callbacks: this.makeCallbacks([cwd, ...effectiveAdditionalDirs]),
-        });
+        const sysPromptSpec = resolveEffectiveSystemPrompt(
+          cfg.systemPrompt,
+          effectiveWorkspacePath,
+        );
+        if (sysPromptSpec.agentName && sysPromptSpec.systemPromptBody) {
+          syncManagedAgentFile(profileDir, sysPromptSpec.agentName, sysPromptSpec.systemPromptBody);
+        }
+
+        const [{ runtime, started }, preTreeOid] = await Promise.all([
+          this.pool.ensureStarted({
+            sessionId: input.sessionId,
+            cwd,
+            additionalDirs: effectiveAdditionalDirs,
+            mcpServers,
+            binaryPath: resolved.path ?? "agy",
+            profile: profileDir,
+            authMethod: activeProfile.authMethod,
+            apiKey: this.secrets.get(this.apiKeySecretName(activeProfile.slug)),
+            vertexProject: activeProfile.vertexProject,
+            vertexLocation: activeProfile.vertexLocation,
+            vertexCredentialsPath: activeProfile.vertexCredentialsPath,
+            networkProxy: cfg.networkProxy,
+            includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
+            agentName: sysPromptSpec.agentName,
+            resumeAcpSessionId: session.acpSessionId,
+            callbacks: this.makeCallbacks([cwd, ...effectiveAdditionalDirs]),
+          }),
+          preTurnPromise,
+        ]);
+        acc.preTreeOid = preTreeOid;
 
         if (started) {
           this.logger?.log(
@@ -994,12 +1017,20 @@ export class AgentBridge {
 
         const referencedSnippets = resolveFileLineReferences(workingText, effectiveWorkspacePath);
 
+        const isSubsequentTurn = Boolean(session.acpSessionId);
+        const skipStaticContext =
+          Boolean(cfg.systemPrompt?.injectContextFirstTurnOnly) && isSubsequentTurn;
+        const skipProjectInstructions =
+          Boolean(cfg.systemPrompt?.dedupeWorkspaceRules) && instSnap?.projectFile === "AGENTS.md";
+
         const effectivePrompt = buildEffectivePrompt({
           userText: workingText,
           sessionMode: session.mode,
           globalInstructions: instSnap?.globalContent,
           projectInstructions: instSnap?.projectContent,
           instructionsEnabled: projectInstructionsEnabled,
+          skipStaticContext,
+          skipProjectInstructions,
           memories,
           activeSkill,
           activeSubagent,
@@ -1007,6 +1038,12 @@ export class AgentBridge {
           referencedSnippets,
           fastMode: session.fastMode,
           compactionSummary: !session.acpSessionId ? (checkpoints[0]?.summary ?? null) : null,
+        });
+
+        this.emitEvent({
+          type: "runtime_status",
+          sessionId: input.sessionId,
+          status: "waiting_model",
         });
 
         const res = await runtime.sendPrompt(turn.id, effectivePrompt, input.attachments);
