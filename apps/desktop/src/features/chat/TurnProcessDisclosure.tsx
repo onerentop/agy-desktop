@@ -72,18 +72,15 @@ function CompactThinkingRow({
   autoCollapse: boolean;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(Boolean(streaming && !autoCollapse));
+  const shouldAutoOpen = Boolean(streaming || !autoCollapse);
+  const [open, setOpen] = useState(shouldAutoOpen);
   const userToggledRef = useRef(false);
   const preview = useMemo(() => extractThinkingPreview(text), [text]);
 
   useEffect(() => {
     if (userToggledRef.current) return;
-    if (streaming) {
-      setOpen(!autoCollapse);
-    } else {
-      setOpen(false);
-    }
-  }, [streaming, autoCollapse]);
+    setOpen(shouldAutoOpen);
+  }, [shouldAutoOpen]);
 
   return (
     <div className="py-0.5">
@@ -330,8 +327,10 @@ export function TurnProcessDisclosure({
 }) {
   const { t } = useTranslation();
   const processStillWorking = isActive && !hasAnswerText;
-  // Active processes start open with a capped compact height; settled turns (or once final answer text starts) fold cleanly.
-  const [open, setOpen] = useState(processStillWorking || forceReveal);
+  const keepExpandedForThinking = !autoCollapseThinking && summary.thinkingCount > 0;
+  const defaultOpen = processStillWorking || keepExpandedForThinking;
+  // Active processes start open with a capped compact height; settled turns fold cleanly when autoCollapseThinking is on.
+  const [open, setOpen] = useState(defaultOpen || forceReveal);
   const userChoiceRef = useRef<boolean | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
 
@@ -343,8 +342,8 @@ export function TurnProcessDisclosure({
 
   useEffect(() => {
     if (userChoiceRef.current !== null) return;
-    setOpen(processStillWorking);
-  }, [processStillWorking]);
+    setOpen(defaultOpen);
+  }, [defaultOpen]);
 
   useEffect(() => {
     if (!processStillWorking) return;
