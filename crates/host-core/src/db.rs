@@ -297,6 +297,43 @@ pub struct TokenUsageStatsRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct QuotaWindowSummaryRow {
+    pub window_hours: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub thinking_tokens: i64,
+    pub total_tokens: i64,
+    pub turns: i64,
+    pub estimated_cost_usd: f64,
+    pub oldest_turn_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaModelGroupUsageRow {
+    pub group: String,
+    pub label: String,
+    pub tokens_5h: i64,
+    pub turns_5h: i64,
+    pub tokens_24h: i64,
+    pub turns_24h: i64,
+    pub tokens_7d: i64,
+    pub turns_7d: i64,
+    pub estimated_cost_7d_usd: f64,
+    pub last_used_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaSummaryStatsRow {
+    pub window_5h: QuotaWindowSummaryRow,
+    pub window_24h: QuotaWindowSummaryRow,
+    pub window_7d: QuotaWindowSummaryRow,
+    pub by_model_group: Vec<QuotaModelGroupUsageRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScheduledTaskRow {
     pub id: String,
     pub name: String,
@@ -3615,6 +3652,150 @@ impl Database {
         })
     }
 
+    pub fn stats_quota_summary(&self) -> Result<QuotaSummaryStatsRow> {
+        let now = now_ms();
+        let cutoff_5h = now - 5 * 60 * 60 * 1000;
+        let cutoff_24h = now - 24 * 60 * 60 * 1000;
+        let cutoff_7d = now - 7 * 24 * 60 * 60 * 1000;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT t.started_at, t.input_tokens, t.output_tokens, t.thinking_tokens,
+                    COALESCE(s.model_id, 'default') AS model_id
+             FROM turns t
+             INNER JOIN sessions s ON s.id = t.session_id
+             WHERE t.started_at >= ?1
+             ORDER BY t.started_at ASC",
+        )?;
+
+        let mut w5 = QuotaWindowSummaryRow {
+            window_hours: 5,
+            input_tokens: 0,
+            output_tokens: 0,
+            thinking_tokens: 0,
+            total_tokens: 0,
+            turns: 0,
+            estimated_cost_usd: 0.0,
+            oldest_turn_at: None,
+        };
+        let mut w24 = QuotaWindowSummaryRow {
+            window_hours: 24,
+            input_tokens: 0,
+            output_tokens: 0,
+            thinking_tokens: 0,
+            total_tokens: 0,
+            turns: 0,
+            estimated_cost_usd: 0.0,
+            oldest_turn_at: None,
+        };
+        let mut w7 = QuotaWindowSummaryRow {
+            window_hours: 168,
+            input_tokens: 0,
+            output_tokens: 0,
+            thinking_tokens: 0,
+            total_tokens: 0,
+            turns: 0,
+            estimated_cost_usd: 0.0,
+            oldest_turn_at: None,
+        };
+
+        let mut group_map = std::collections::BTreeMap::<String, QuotaModelGroupUsageRow>::new();
+
+        let rows = stmt.query_map(params![cutoff_7d], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+
+        let add_window = |w: &mut QuotaWindowSummaryRow,
+                          started_at: i64,
+                          inp: i64,
+                          out: i64,
+                          think: i64,
+                          cost: f64| {
+            w.input_tokens += inp;
+            w.output_tokens += out;
+            w.thinking_tokens += think;
+            w.total_tokens += inp + out + think;
+            w.turns += 1;
+            w.estimated_cost_usd += cost;
+            if w.oldest_turn_at.is_none() || started_at < w.oldest_turn_at.unwrap_or(i64::MAX) {
+                w.oldest_turn_at = Some(started_at);
+            }
+        };
+
+        for row in rows {
+            let (started_at, inp, out, think, model_id) = row?;
+            let tokens = inp + out + think;
+            let cost = estimate_token_cost_usd(&model_id, inp, out, think);
+
+            add_window(&mut w7, started_at, inp, out, think, cost);
+            if started_at >= cutoff_24h {
+                add_window(&mut w24, started_at, inp, out, think, cost);
+            }
+            if started_at >= cutoff_5h {
+                add_window(&mut w5, started_at, inp, out, think, cost);
+            }
+
+            let (group_key, group_label) = classify_quota_model_group(&model_id);
+            let entry = group_map
+                .entry(group_key.to_string())
+                .or_insert_with(|| QuotaModelGroupUsageRow {
+                    group: group_key.to_string(),
+                    label: group_label.to_string(),
+                    tokens_5h: 0,
+                    turns_5h: 0,
+                    tokens_24h: 0,
+                    turns_24h: 0,
+                    tokens_7d: 0,
+                    turns_7d: 0,
+                    estimated_cost_7d_usd: 0.0,
+                    last_used_at: None,
+                });
+            entry.tokens_7d += tokens;
+            entry.turns_7d += 1;
+            entry.estimated_cost_7d_usd += cost;
+            if started_at >= cutoff_24h {
+                entry.tokens_24h += tokens;
+                entry.turns_24h += 1;
+            }
+            if started_at >= cutoff_5h {
+                entry.tokens_5h += tokens;
+                entry.turns_5h += 1;
+            }
+            if entry.last_used_at.is_none_or(|prev| started_at > prev) {
+                entry.last_used_at = Some(started_at);
+            }
+        }
+
+        w5.estimated_cost_usd = (w5.estimated_cost_usd * 10000.0).round() / 10000.0;
+        w24.estimated_cost_usd = (w24.estimated_cost_usd * 10000.0).round() / 10000.0;
+        w7.estimated_cost_usd = (w7.estimated_cost_usd * 10000.0).round() / 10000.0;
+
+        let mut by_model_group: Vec<QuotaModelGroupUsageRow> = group_map
+            .into_values()
+            .map(|mut g| {
+                g.estimated_cost_7d_usd = (g.estimated_cost_7d_usd * 10000.0).round() / 10000.0;
+                g
+            })
+            .collect();
+        by_model_group.sort_by(|a, b| {
+            b.tokens_5h
+                .cmp(&a.tokens_5h)
+                .then_with(|| b.tokens_7d.cmp(&a.tokens_7d))
+        });
+
+        Ok(QuotaSummaryStatsRow {
+            window_5h: w5,
+            window_24h: w24,
+            window_7d: w7,
+            by_model_group,
+        })
+    }
+
     // --- Context Checkpoints (Batch 4) ---
 
     pub fn context_list_checkpoints(&self, session_id: &str) -> Result<Vec<ContextCheckpointRow>> {
@@ -4795,6 +4976,36 @@ fn build_like_snippet(content: &str, needle: &str) -> String {
         let truncated: String = content_chars.iter().take(120).collect();
         truncated.replace(['\r', '\n'], " ")
     }
+}
+
+fn classify_quota_model_group(model_id: &str) -> (&'static str, &'static str) {
+    let lower = model_id.trim().to_lowercase();
+    if lower.is_empty()
+        || lower == "default"
+        || lower.contains("gemini")
+        || lower.contains("imagen")
+        || lower.contains("veo")
+    {
+        return ("gemini", "Gemini");
+    }
+    if lower.contains("claude")
+        || lower.contains("anthropic")
+        || lower.contains("sonnet")
+        || lower.contains("opus")
+        || lower.contains("haiku")
+    {
+        return ("claude", "Claude");
+    }
+    if lower.contains("gpt")
+        || lower.contains("openai")
+        || lower.contains("codex")
+        || lower.starts_with("o1")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+    {
+        return ("gpt", "GPT");
+    }
+    ("other", "Other")
 }
 
 fn estimate_token_cost_usd(model_id: &str, input: i64, output: i64, thinking: i64) -> f64 {
@@ -6163,5 +6374,88 @@ mod tests {
         assert!(db.remote_host_list().expect("list").is_empty());
         let after_del = db.project_get(&remote_proj.id).expect("get").expect("still exists");
         assert!(after_del.remote_host_id.is_none());
+    }
+
+    #[test]
+    fn stats_quota_summary_buckets_5h_24h_7d_and_model_groups() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("quota-summary.sqlite");
+        let db = Database::open(&db_path).expect("open db");
+
+        let s_gem = db
+            .session_create(None, Some("Gemini"), Some("agent"), Some("ask"), Some("gemini-4-neon"), None)
+            .expect("gemini session");
+        let s_claude = db
+            .session_create(None, Some("Claude"), Some("agent"), Some("ask"), Some("claude-sonnet-4-6"), None)
+            .expect("claude session");
+        let s_gpt = db
+            .session_create(None, Some("GPT"), Some("agent"), Some("ask"), Some("gpt-5.4"), None)
+            .expect("gpt session");
+
+        let now = now_ms();
+        let t1 = db.turn_start(&s_gem.id, None).expect("t1");
+        db.turn_finish(&t1.id, "completed", None, 1_000, 500, 200).expect("f1");
+        // t1: 1 hour ago -> inside 5h, 24h, 7d
+        db.conn
+            .execute(
+                "UPDATE turns SET started_at = ?1 WHERE id = ?2",
+                params![now - 3_600_000, t1.id],
+            )
+            .expect("backdate t1");
+
+        let t2 = db.turn_start(&s_claude.id, None).expect("t2");
+        db.turn_finish(&t2.id, "completed", None, 2_000, 1_000, 0).expect("f2");
+        // t2: 10 hours ago -> outside 5h, inside 24h & 7d
+        db.conn
+            .execute(
+                "UPDATE turns SET started_at = ?1 WHERE id = ?2",
+                params![now - 10 * 3_600_000, t2.id],
+            )
+            .expect("backdate t2");
+
+        let t3 = db.turn_start(&s_gpt.id, None).expect("t3");
+        db.turn_finish(&t3.id, "completed", None, 4_000, 1_000, 0).expect("f3");
+        // t3: 3 days ago -> outside 5h & 24h, inside 7d
+        db.conn
+            .execute(
+                "UPDATE turns SET started_at = ?1 WHERE id = ?2",
+                params![now - 3 * 24 * 3_600_000, t3.id],
+            )
+            .expect("backdate t3");
+
+        let t4 = db.turn_start(&s_gem.id, None).expect("t4");
+        db.turn_finish(&t4.id, "completed", None, 9_999, 1, 0).expect("f4");
+        // t4: 10 days ago -> outside 7d completely
+        db.conn
+            .execute(
+                "UPDATE turns SET started_at = ?1 WHERE id = ?2",
+                params![now - 10 * 24 * 3_600_000, t4.id],
+            )
+            .expect("backdate t4");
+
+        let summary = db.stats_quota_summary().expect("quota summary");
+        assert_eq!(summary.window_5h.turns, 1);
+        assert_eq!(summary.window_5h.total_tokens, 1_700);
+        assert_eq!(summary.window_24h.turns, 2);
+        assert_eq!(summary.window_24h.total_tokens, 4_700);
+        assert_eq!(summary.window_7d.turns, 3);
+        assert_eq!(summary.window_7d.total_tokens, 9_700);
+        assert_eq!(summary.by_model_group.len(), 3);
+        // Sorted by tokens_5h desc, then tokens_7d desc: Gemini (1700 in 5h) -> GPT (5000 in 7d) -> Claude (3000 in 7d)
+        assert_eq!(summary.by_model_group[0].group, "gemini");
+        assert_eq!(summary.by_model_group[0].tokens_5h, 1_700);
+        assert_eq!(summary.by_model_group[1].group, "gpt");
+        assert_eq!(summary.by_model_group[1].tokens_7d, 5_000);
+        assert_eq!(summary.by_model_group[2].group, "claude");
+        assert_eq!(summary.by_model_group[2].tokens_24h, 3_000);
+
+        // Verify camelCase JSON contract matches TypeScript QuotaSummaryStats
+        let val = serde_json::to_value(&summary).expect("serialize");
+        assert!(val.get("window5h").is_some());
+        assert!(val.get("window24h").is_some());
+        assert!(val.get("window7d").is_some());
+        assert!(val.get("byModelGroup").is_some());
+        assert_eq!(val["byModelGroup"][0]["tokens5h"], 1_700);
+        assert_eq!(val["byModelGroup"][1]["tokens7d"], 5_000);
     }
 }

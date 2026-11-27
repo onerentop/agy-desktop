@@ -16,6 +16,7 @@ import {
   Puzzle,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Trash2,
   UserCheck,
@@ -23,6 +24,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
+import { OfficialQuotaBars } from "../quota/OfficialQuotaBars.tsx";
 
 const AUTH_METHODS: Array<{ id: AuthMethod; labelKey: string }> = [
   { id: "oauth-personal", labelKey: "authMethodPersonal" },
@@ -82,6 +84,7 @@ export function AuthModelsSection({
   // Usage & Quota state
   const [usageDays, setUsageDays] = useState<7 | 30>(30);
   const [usageStats, setUsageStats] = useState<TokenUsageStats | null>(null);
+  const [fetchingOfficialQuota, setFetchingOfficialQuota] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
 
   const loadUsage = useCallback(async (days: number) => {
@@ -838,23 +841,51 @@ export function AuthModelsSection({
         {/* Fail-safe Quota Status Card */}
         {quotaStatus && (
           <div className="mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-[var(--text-primary)]">{t("quotaCardTitle")}</span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                  quotaStatus.state === "available"
-                    ? "bg-[var(--status-success)]/15 text-[var(--status-success)]"
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-[var(--text-primary)]">
+                  {t("quotaCardTitle")}
+                </span>
+                {quotaStatus.tierName && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-success)]/15 px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-success)]">
+                    <Sparkles className="h-2.5 w-2.5" />
+                    <span>{quotaStatus.tierName}</span>
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await window.agyDesktop.auth.openCliUsage();
+                    showToast(
+                      res.ok
+                        ? t("quotaOpenCliUsageLaunched")
+                        : (res.error ?? t("quotaOpenCliUsageFailed")),
+                      res.ok ? "success" : "error",
+                    );
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                >
+                  <Terminal className="h-3 w-3" />
+                  <span>{t("quotaOpenCliUsageBtn")}</span>
+                </button>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                    quotaStatus.state === "available"
+                      ? "bg-[var(--status-success)]/15 text-[var(--status-success)]"
+                      : quotaStatus.state === "degraded"
+                        ? "bg-[var(--status-warning)]/15 text-[var(--status-warning)]"
+                        : "bg-[var(--status-error)]/15 text-[var(--status-error)]"
+                  }`}
+                >
+                  {quotaStatus.state === "available"
+                    ? t("quotaAvailable")
                     : quotaStatus.state === "degraded"
-                      ? "bg-[var(--status-warning)]/15 text-[var(--status-warning)]"
-                      : "bg-[var(--status-error)]/15 text-[var(--status-error)]"
-                }`}
-              >
-                {quotaStatus.state === "available"
-                  ? t("quotaAvailable")
-                  : quotaStatus.state === "degraded"
-                    ? t("quotaDegraded")
-                    : t("quotaUnauthenticated")}
-              </span>
+                      ? t("quotaDegraded")
+                      : t("quotaUnauthenticated")}
+                </span>
+              </div>
             </div>
             <div className="mt-1 text-[11.5px] text-[var(--text-primary)]">
               {quotaStatus.summary} ·{" "}
@@ -863,6 +894,80 @@ export function AuthModelsSection({
               </span>
             </div>
             <p className="mt-1 text-[11px] text-[var(--text-secondary)]">{quotaStatus.details}</p>
+
+            {quotaStatus.state !== "unauthenticated" && (
+              <div className="mt-3">
+                <OfficialQuotaBars
+                  snapshot={quotaStatus.officialQuota}
+                  loading={fetchingOfficialQuota}
+                  onFetch={async () => {
+                    setFetchingOfficialQuota(true);
+                    try {
+                      const res = await window.agyDesktop.auth.fetchOfficialQuota();
+                      await refreshQuotaStatus();
+                      if (res.ok) {
+                        if (!res.cached) showToast(t("quotaOfficialUpdatedToast"), "success");
+                      } else {
+                        showToast(res.error ?? t("quotaOfficialFailedToast"), "error");
+                      }
+                    } finally {
+                      setFetchingOfficialQuota(false);
+                    }
+                  }}
+                />
+              </div>
+            )}
+
+            {(quotaStatus.window5h || quotaStatus.window24h || quotaStatus.window7d) && (
+              <div className="mt-2.5 grid grid-cols-3 gap-2">
+                <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5">
+                  <div className="text-[10px] text-[var(--text-muted)]">{t("quotaWindow5h")}</div>
+                  <div className="mt-0.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                    {(quotaStatus.window5h?.totalTokens ?? 0).toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">
+                    {t("quotaTurnsCount", { count: quotaStatus.window5h?.turns ?? 0 })}
+                  </div>
+                </div>
+                <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5">
+                  <div className="text-[10px] text-[var(--text-muted)]">{t("quotaWindow24h")}</div>
+                  <div className="mt-0.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                    {(quotaStatus.window24h?.totalTokens ?? 0).toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">
+                    {t("quotaTurnsCount", { count: quotaStatus.window24h?.turns ?? 0 })}
+                  </div>
+                </div>
+                <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5">
+                  <div className="text-[10px] text-[var(--text-muted)]">{t("quotaWindow7d")}</div>
+                  <div className="mt-0.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                    {(quotaStatus.window7d?.totalTokens ?? 0).toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">
+                    {t("quotaTurnsCount", { count: quotaStatus.window7d?.turns ?? 0 })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {quotaStatus.rateLimitedModels && quotaStatus.rateLimitedModels.length > 0 && (
+              <div className="mt-2.5 rounded-md border border-[var(--status-warning)]/45 bg-[var(--status-warning)]/10 p-2 text-[11px]">
+                <div className="flex items-center gap-1.5 font-medium text-[var(--status-warning)]">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <span>{t("quotaRateLimitBannerTitle")}</span>
+                </div>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {quotaStatus.rateLimitedModels.map((item) => (
+                    <span
+                      key={item.modelId}
+                      className="rounded bg-[var(--status-warning)]/15 px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)]"
+                    >
+                      {item.modelId} (#{item.retryAttempt})
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

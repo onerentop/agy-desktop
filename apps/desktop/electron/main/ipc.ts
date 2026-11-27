@@ -203,6 +203,8 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("auth:getBinaryStatus", () => agent.getBinaryStatus());
   ipcMain.handle("auth:getStatus", () => agent.getAuthStatus());
   ipcMain.handle("auth:getQuotaStatus", () => agent.getQuotaStatus());
+  ipcMain.handle("auth:fetchOfficialQuota", () => agent.fetchOfficialQuota());
+  ipcMain.handle("auth:openCliUsage", () => agent.openOfficialCliUsage());
   ipcMain.handle("auth:startOAuthLogin", (_ev, mode?: "oauth-personal" | "oauth-business") =>
     agent.startOAuthLogin(mode),
   );

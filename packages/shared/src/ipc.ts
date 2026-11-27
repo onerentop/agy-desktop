@@ -39,6 +39,7 @@ import type {
   ModelOption,
   ModeRun,
   NetworkProxyConfig,
+  OfficialQuotaSnapshot,
   PermissionMode,
   PlanApproval,
   PluginCatalogEntry,
@@ -166,6 +167,13 @@ export interface AgyDesktopApi {
     getBinaryStatus: () => Promise<AgyBinaryStatus>;
     getStatus: () => Promise<AuthStatus>;
     getQuotaStatus: () => Promise<QuotaStatus>;
+    fetchOfficialQuota: () => Promise<{
+      ok: boolean;
+      snapshot: OfficialQuotaSnapshot | null;
+      cached?: boolean;
+      error?: string;
+    }>;
+    openCliUsage: () => Promise<{ ok: boolean; command: string; error?: string }>;
     startOAuthLogin: (mode?: "oauth-personal" | "oauth-business") => Promise<{ authUrl: string }>;
     submitOAuthCode: (codeOrUrl: string) => Promise<{ ok: boolean; error?: string }>;
     cancelOAuthLogin: () => Promise<void>;

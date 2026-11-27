@@ -18,6 +18,7 @@ import { formatKeybindingDisplay, resolveKeybinding } from "../../lib/keybinding
 import { useAppStore } from "../../stores/appStore.ts";
 import { NotificationCenter } from "../native/NotificationCenter.tsx";
 import { OpenInAppMenu } from "../projects/OpenInAppMenu.tsx";
+import { QuotaPopover } from "../quota/QuotaPopover.tsx";
 
 export function Titlebar() {
   const { t } = useTranslation();
@@ -255,6 +256,7 @@ export function Titlebar() {
       </div>
 
       <div className="titlebar-no-drag flex shrink-0 items-center gap-1.5">
+        <QuotaPopover />
         {activeGrant && (
           <div className="inline-flex items-center overflow-hidden rounded-md border border-[var(--status-error)]/50 bg-[var(--status-error)]/12 text-[11px]">
             <button

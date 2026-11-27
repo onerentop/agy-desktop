@@ -53,6 +53,59 @@ export function hasOAuthToken(profile: AgyProfile): boolean {
   }
 }
 
+/**
+ * Prepares a per-profile isolated CLI home (`<profile.geminiHome>/cli-home`) and mirrors
+ * the profile's ACP OAuth token into `.gemini/antigravity-cli/antigravity-oauth-token`.
+ *
+ * This allows `agy -p /usage --output-format json` and interactive `agy` launches to
+ * authenticate seamlessly using AGY Desktop's own logged-in profile, regardless of whether
+ * the user has ever signed in to the global `agy` CLI (and without touching `~/.gemini`).
+ */
+export function prepareCliQuotaEnv(
+  profile: AgyProfile,
+  baseEnv: Record<string, string>,
+): { cliHome: string; cliTokenPath: string; env: Record<string, string> } {
+  const cliHome = path.join(profile.geminiHome, "cli-home");
+  const cliAppDir = path.join(cliHome, ".gemini", "antigravity-cli");
+  const cliTokenPath = path.join(cliAppDir, "antigravity-oauth-token");
+  fs.mkdirSync(cliAppDir, { recursive: true });
+
+  if (hasOAuthToken(profile)) {
+    fs.copyFileSync(profile.tokenPath, cliTokenPath);
+    if (process.platform !== "win32") {
+      try {
+        fs.chmodSync(cliTokenPath, 0o600);
+      } catch {
+        // best-effort permission tightening
+      }
+    }
+  } else if (fs.existsSync(cliTokenPath)) {
+    try {
+      fs.rmSync(cliTokenPath, { force: true });
+    } catch {
+      // ignore
+    }
+  }
+
+  const env: Record<string, string> = {
+    ...baseEnv,
+    USERPROFILE: cliHome,
+    HOME: cliHome,
+  };
+  return { cliHome, cliTokenPath, env };
+}
+
+export function cleanupCliQuotaHome(profile: AgyProfile): void {
+  const cliHome = path.join(profile.geminiHome, "cli-home");
+  try {
+    if (fs.existsSync(cliHome)) {
+      fs.rmSync(cliHome, { recursive: true, force: true });
+    }
+  } catch {
+    // best-effort cleanup
+  }
+}
+
 export function createProcessTempDir(): string {
   const shortId = crypto.randomBytes(4).toString("hex");
   const dir = path.join(os.tmpdir(), `${TEMP_DIR_PREFIX}${shortId}`);

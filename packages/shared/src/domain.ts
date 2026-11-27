@@ -553,6 +553,98 @@ export interface TokenUsageStats {
   byProject: TokenUsageProject[];
 }
 
+export type QuotaModelGroup = "gemini" | "claude" | "gpt" | "other";
+
+export function classifyModelGroup(modelId: string | null | undefined): QuotaModelGroup {
+  const m = (modelId ?? "").toLowerCase();
+  if (!m || m === "default" || m.includes("gemini") || m.includes("imagen") || m.includes("veo")) {
+    return "gemini";
+  }
+  if (
+    m.includes("claude") ||
+    m.includes("anthropic") ||
+    m.includes("sonnet") ||
+    m.includes("opus") ||
+    m.includes("haiku")
+  ) {
+    return "claude";
+  }
+  if (
+    m.includes("gpt") ||
+    m.includes("openai") ||
+    /\bo[134](?:-|$)/.test(m) ||
+    m.includes("codex")
+  ) {
+    return "gpt";
+  }
+  return "other";
+}
+
+export interface QuotaWindowSummary {
+  windowHours: number;
+  inputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  totalTokens: number;
+  turns: number;
+  estimatedCostUsd: number;
+  oldestTurnAt: number | null;
+}
+
+export interface QuotaModelGroupUsage {
+  group: QuotaModelGroup;
+  label: string;
+  tokens5h: number;
+  turns5h: number;
+  tokens24h: number;
+  turns24h: number;
+  tokens7d: number;
+  turns7d: number;
+  estimatedCost7dUsd: number;
+  lastUsedAt: number | null;
+}
+
+export interface QuotaSummaryStats {
+  window5h: QuotaWindowSummary;
+  window24h: QuotaWindowSummary;
+  window7d: QuotaWindowSummary;
+  byModelGroup: QuotaModelGroupUsage[];
+}
+
+export interface RateLimitNotice {
+  modelId: string;
+  modelGroup: QuotaModelGroup;
+  hitAt: number;
+  expiresAt: number;
+  retryAttempt: number;
+  message?: string;
+}
+
+export const OfficialQuotaBucketSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().optional(),
+  window: z.string(),
+  remainingFraction: z.number().min(0).max(1),
+  resetTime: z.string().nullable().default(null),
+});
+export type OfficialQuotaBucket = z.infer<typeof OfficialQuotaBucketSchema>;
+
+export const OfficialQuotaGroupSchema = z.object({
+  name: z.string(),
+  description: z.string().optional(),
+  buckets: z.array(OfficialQuotaBucketSchema).default([]),
+});
+export type OfficialQuotaGroup = z.infer<typeof OfficialQuotaGroupSchema>;
+
+export const OfficialQuotaSnapshotSchema = z.object({
+  description: z.string().optional(),
+  groups: z.array(OfficialQuotaGroupSchema).default([]),
+  fetchedAt: z.number().int(),
+  profileSlug: z.string().nullable().default(null),
+});
+export type OfficialQuotaSnapshot = z.infer<typeof OfficialQuotaSnapshotSchema>;
+
 export interface QuotaStatus {
   state: "available" | "degraded" | "unauthenticated";
   authMethod: AuthMethod;
@@ -561,6 +653,15 @@ export interface QuotaStatus {
   summary: string;
   details: string;
   checkedAt: number;
+  tierName?: string | null;
+  tierId?: string | null;
+  tierUpgradeUri?: string | null;
+  window5h?: QuotaWindowSummary;
+  window24h?: QuotaWindowSummary;
+  window7d?: QuotaWindowSummary;
+  byModelGroup?: QuotaModelGroupUsage[];
+  rateLimitedModels?: RateLimitNotice[];
+  officialQuota?: OfficialQuotaSnapshot | null;
 }
 
 export const ScheduleKindSchema = z.enum([
@@ -1131,6 +1232,17 @@ export const AppConfigSchema = z.object({
   agyBinaryOverride: z.string().default(""),
   authMethod: AuthMethodSchema.default("oauth-personal"),
   cachedModels: z.array(ModelOptionSchema).default([]),
+  cachedAccountTier: z
+    .object({
+      name: z.string(),
+      id: z.string().nullable().default(null),
+      upgradeUri: z.string().nullable().default(null),
+      profileSlug: z.string().nullable().default(null),
+      updatedAt: z.number().int(),
+    })
+    .nullable()
+    .default(null),
+  cachedOfficialQuota: OfficialQuotaSnapshotSchema.nullable().default(null),
   defaultModelId: z.string().nullable().default(null),
   defaultThoughtLevel: z.string().nullable().default(null),
   fontScale: z.number().min(0.8).max(1.5).default(1),

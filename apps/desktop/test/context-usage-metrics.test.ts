@@ -4,6 +4,7 @@ import {
   calculateTokensPerSecond,
   computeContextInspectorView,
   createEmptySessionTelemetry,
+  estimateApiCostUsd,
   formatCompactTokens,
   formatDurationCompact,
 } from "../src/lib/contextUsageMetrics.ts";
@@ -78,5 +79,62 @@ describe("Context usage inspector & live token throughput metrics", () => {
     expect(view.toolCallMs).toBe(2_000);
     expect(view.toolKindCount).toBe(2);
     expect(view.toolCallCount).toBe(2);
+    // Fallback equivalent API cost estimation when ACP omits billing cost (subscription OAuth)
+    expect(view.turnCostLabel).toMatch(/^≈ \$0\.\d{4}$/);
+    expect(view.sessionCostLabel).toBe(view.turnCostLabel);
+    expect(estimateApiCostUsd("gemini-4-neon", 5_000, 428, 87, 26_600)).toBeGreaterThan(0.01);
+    expect(estimateApiCostUsd("claude-opus-5-5", 10_000, 1_000, 0, 0)).toBeGreaterThan(
+      estimateApiCostUsd("gemini-3.8-flash", 10_000, 1_000, 0, 0),
+    );
+  });
+
+  it("reports real-time generation speed during multi-tool turns before final text arrives", () => {
+    const tel = {
+      ...createEmptySessionTelemetry(),
+      activeTurnStartedAt: 100_000,
+      activeFirstTokenAt: 102_000,
+      activeLastTokenAt: 108_000,
+      activeToolWindowStartedAt: 108_000,
+      activeToolElapsedMs: 2_000,
+    };
+
+    const view = computeContextInspectorView({
+      blocks: [],
+      turns: [],
+      liveText: "",
+      liveThinking: "",
+      liveTools: [
+        {
+          toolCallId: "tc-1",
+          title: "Search codebase",
+          kind: "read",
+          status: "completed",
+          rawInput: {
+            query: "find quota summary and live throughput calculation logic across files",
+          },
+        },
+        {
+          toolCallId: "tc-2",
+          title: "Read contextUsageMetrics.ts",
+          kind: "read",
+          status: "in_progress",
+          rawInput: {
+            path: "apps/desktop/src/lib/contextUsageMetrics.ts",
+            startLine: 1,
+            endLine: 400,
+          },
+        },
+      ],
+      isRunning: true,
+      telemetry: tel,
+      modelId: "gemini-4-neon",
+      nowMs: 110_000,
+    });
+
+    expect(view.tokensPerSec).not.toBeNull();
+    expect(view.tokensPerSec ?? 0).toBeGreaterThan(0);
+    expect(view.tokensPerSecEstimated).toBe(true);
+    expect(view.modelResponseMs).toBe(4_000);
+    expect(view.toolCallMs).toBe(4_000);
   });
 });

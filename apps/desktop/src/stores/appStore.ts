@@ -392,6 +392,8 @@ const DEFAULT_CONFIG: AppConfig = {
   agyBinaryOverride: "",
   authMethod: "oauth-personal",
   cachedModels: [],
+  cachedAccountTier: null,
+  cachedOfficialQuota: null,
   defaultModelId: null,
   defaultThoughtLevel: null,
   fontScale: 1,
@@ -677,6 +679,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     void get().refreshScheduledTasks();
     void get().refreshAllWorktreeStatuses();
     void get().refreshAuthProfiles();
+    void get().refreshQuotaStatus();
     void get().refreshNotifications();
     void get().refreshCustomModes();
     void get().refreshLocalApps();
@@ -1017,6 +1020,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       window.agyDesktop.auth.getBinaryStatus(),
     ]);
     set({ authStatus, binaryStatus });
+    void get().refreshQuotaStatus();
   },
 
   refreshProjectsAndSessions: async () => {
@@ -1613,7 +1617,16 @@ export const useAppStore = create<AppState>((set, get) => ({
               ...s.telemetryBySession,
               [event.sessionId]: {
                 ...prevTel,
-                activeTurnStartedAt: prevTel.activeTurnStartedAt ?? startedAt,
+                activeTurnStartedAt: startedAt,
+                activeFirstTokenAt: null,
+                activeLastTokenAt: null,
+                activeLiveOutputChars: 0,
+                activeLiveThinkingChars: 0,
+                activeToolStarts: {},
+                activeToolWindowStartedAt: null,
+                activeToolElapsedMs: 0,
+                activeTurnOutputTokens: 0,
+                activeTurnThinkingTokens: 0,
               },
             },
           };
@@ -1626,6 +1639,9 @@ export const useAppStore = create<AppState>((set, get) => ({
             [event.sessionId]: { status: event.status, message: event.message },
           },
         }));
+        if (event.isRateLimit) {
+          void get().refreshQuotaStatus();
+        }
         break;
       case "text_delta":
         set((s) => {
@@ -1714,15 +1730,23 @@ export const useAppStore = create<AppState>((set, get) => ({
             prevTel.activeTurnStartedAt ?? s.turnStartedAtBySession[event.sessionId] ?? now;
           const nextToolStarts = { ...prevTel.activeToolStarts };
           let nextToolElapsed = prevTel.activeToolElapsedMs;
+          let nextToolWindowStart = prevTel.activeToolWindowStartedAt ?? null;
+          const hadActiveTools = Object.keys(nextToolStarts).length > 0;
           if (event.status === "in_progress" || event.status === "pending") {
             if (nextToolStarts[event.toolCallId] === undefined) {
               nextToolStarts[event.toolCallId] = now;
             }
+            if (!hadActiveTools && nextToolWindowStart === null) {
+              nextToolWindowStart = now;
+            }
           } else {
-            const startedAt = nextToolStarts[event.toolCallId];
-            if (startedAt !== undefined) {
-              nextToolElapsed += Math.max(0, now - startedAt);
+            if (nextToolStarts[event.toolCallId] !== undefined) {
               delete nextToolStarts[event.toolCallId];
+            }
+            const hasActiveToolsNow = Object.keys(nextToolStarts).length > 0;
+            if (!hasActiveToolsNow && nextToolWindowStart !== null) {
+              nextToolElapsed += Math.max(0, now - nextToolWindowStart);
+              nextToolWindowStart = null;
             }
           }
 
@@ -1740,7 +1764,10 @@ export const useAppStore = create<AppState>((set, get) => ({
               [event.sessionId]: {
                 ...prevTel,
                 activeTurnStartedAt: turnStart,
+                activeFirstTokenAt: prevTel.activeFirstTokenAt ?? now,
+                activeLastTokenAt: now,
                 activeToolStarts: nextToolStarts,
+                activeToolWindowStartedAt: nextToolWindowStart,
                 activeToolElapsedMs: nextToolElapsed,
               },
             },
@@ -1765,6 +1792,14 @@ export const useAppStore = create<AppState>((set, get) => ({
                   event.outputTokens > 0 ? event.outputTokens : prevTel.lastTurnOutputTokens,
                 lastTurnThinkingTokens:
                   event.thinkingTokens > 0 ? event.thinkingTokens : prevTel.lastTurnThinkingTokens,
+                activeTurnOutputTokens:
+                  event.outputTokens > 0
+                    ? Math.max(prevTel.activeTurnOutputTokens ?? 0, event.outputTokens)
+                    : (prevTel.activeTurnOutputTokens ?? 0),
+                activeTurnThinkingTokens:
+                  event.thinkingTokens > 0
+                    ? Math.max(prevTel.activeTurnThinkingTokens ?? 0, event.thinkingTokens)
+                    : (prevTel.activeTurnThinkingTokens ?? 0),
                 lastTurnCachedReadTokens:
                   event.cachedReadTokens ?? prevTel.lastTurnCachedReadTokens,
                 lastTurnCachedWriteTokens:
@@ -1835,8 +1870,16 @@ export const useAppStore = create<AppState>((set, get) => ({
           const turnStart =
             prevTel.activeTurnStartedAt ?? s.turnStartedAtBySession[event.sessionId];
           let turnToolMs = prevTel.activeToolElapsedMs;
-          for (const started of Object.values(prevTel.activeToolStarts)) {
-            turnToolMs += Math.max(0, now - started);
+          if (prevTel.activeToolWindowStartedAt) {
+            turnToolMs += Math.max(0, now - prevTel.activeToolWindowStartedAt);
+          } else {
+            const activeStarts = Object.values(prevTel.activeToolStarts);
+            if (activeStarts.length > 0) {
+              turnToolMs += Math.max(0, now - Math.min(...activeStarts));
+            }
+          }
+          if (turnStart) {
+            turnToolMs = Math.min(turnToolMs, Math.max(0, now - turnStart));
           }
           const turnNetworkMs =
             turnStart && prevTel.activeFirstTokenAt
@@ -1880,7 +1923,10 @@ export const useAppStore = create<AppState>((set, get) => ({
                 activeLiveOutputChars: 0,
                 activeLiveThinkingChars: 0,
                 activeToolStarts: {},
+                activeToolWindowStartedAt: null,
                 activeToolElapsedMs: 0,
+                activeTurnOutputTokens: 0,
+                activeTurnThinkingTokens: 0,
                 lastTurnOutputTokensMeasured:
                   measuredGen > 0 ? measuredGen : prevTel.lastTurnOutputTokensMeasured,
                 lastTurnOutputEstimated: reportedGen === 0,
@@ -1898,6 +1944,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (get().activeSessionId === event.sessionId) {
           void get().refreshActiveTranscript();
         }
+        void get().refreshQuotaStatus();
         break;
       case "error":
         get().showToast(event.message, "error");

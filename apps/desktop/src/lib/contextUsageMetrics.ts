@@ -19,7 +19,10 @@ export interface SessionTelemetry {
   activeLiveOutputChars: number;
   activeLiveThinkingChars: number;
   activeToolStarts: Record<string, number>;
+  activeToolWindowStartedAt?: number | null;
   activeToolElapsedMs: number;
+  activeTurnOutputTokens?: number;
+  activeTurnThinkingTokens?: number;
   // Last settled turn metrics (for stable display after turn completes)
   lastTurnOutputTokensMeasured: number;
   lastTurnOutputEstimated: boolean;
@@ -43,6 +46,7 @@ export function createEmptySessionTelemetry(): SessionTelemetry {
     activeLiveOutputChars: 0,
     activeLiveThinkingChars: 0,
     activeToolStarts: {},
+    activeToolWindowStartedAt: null,
     activeToolElapsedMs: 0,
     lastTurnOutputTokensMeasured: 0,
     lastTurnOutputEstimated: true,
@@ -168,10 +172,59 @@ export interface ComputedContextInspectorView {
   toolContextTokens: number;
 }
 
-function formatCost(amount?: number, currency?: string): string {
+function formatCost(amount?: number, currency?: string, estimated = false): string {
   if (amount === undefined || !Number.isFinite(amount) || amount <= 0) return "—";
   const sym = !currency || currency.toUpperCase() === "USD" ? "$" : `${currency} `;
-  return amount < 0.01 ? `${sym}${amount.toFixed(4)}` : `${sym}${amount.toFixed(2)}`;
+  const formatted = amount < 0.1 ? `${sym}${amount.toFixed(4)}` : `${sym}${amount.toFixed(2)}`;
+  return estimated ? `≈ ${formatted}` : formatted;
+}
+
+/**
+ * Estimates equivalent API cost in USD when ACP does not report explicit billing cost
+ * (e.g., Google AI Ultra / Pro OAuth subscription accounts).
+ */
+export function estimateApiCostUsd(
+  modelId: string | null | undefined,
+  inputTokens: number,
+  outputTokens: number,
+  thinkingTokens: number,
+  cachedReadTokens = 0,
+): number {
+  const lower = (modelId ?? "").toLowerCase();
+  let inPerM = 1.25;
+  let cachePerM = 0.125;
+  let outPerM = 10.0;
+
+  if (lower.includes("opus")) {
+    inPerM = 15.0;
+    cachePerM = 1.5;
+    outPerM = 75.0;
+  } else if (lower.includes("haiku")) {
+    inPerM = 0.8;
+    cachePerM = 0.08;
+    outPerM = 4.0;
+  } else if (lower.includes("claude") || lower.includes("sonnet")) {
+    inPerM = 3.0;
+    cachePerM = 0.3;
+    outPerM = 15.0;
+  } else if (lower.includes("flash-lite") || lower.includes("lite") || lower.includes("hydrogen")) {
+    inPerM = 0.1;
+    cachePerM = 0.025;
+    outPerM = 0.4;
+  } else if (lower.includes("flash") || lower.includes("argon")) {
+    inPerM = 0.3;
+    cachePerM = 0.075;
+    outPerM = 2.5;
+  } else if (lower.includes("gpt") || lower.includes("openai")) {
+    inPerM = 2.5;
+    cachePerM = 0.25;
+    outPerM = 10.0;
+  }
+
+  const inCost = (Math.max(0, inputTokens) / 1_000_000) * inPerM;
+  const cacheCost = (Math.max(0, cachedReadTokens) / 1_000_000) * cachePerM;
+  const outCost = ((Math.max(0, outputTokens) + Math.max(0, thinkingTokens)) / 1_000_000) * outPerM;
+  return inCost + cacheCost + outCost;
 }
 
 export function computeContextInspectorView(input: {
@@ -230,6 +283,7 @@ export function computeContextInspectorView(input: {
     }
   }
 
+  let liveToolCallArgsTokens = 0;
   for (const lt of liveTools) {
     if (!seenToolCallIds.has(lt.toolCallId)) {
       seenToolCallIds.add(lt.toolCallId);
@@ -239,6 +293,7 @@ export function computeContextInspectorView(input: {
     const inStr = lt.rawInput ? JSON.stringify(lt.rawInput) : "";
     const outStr = lt.output ?? "";
     estToolContextTokens += estimateTextTokens(inStr.slice(0, 1200) + outStr.slice(0, 4000));
+    liveToolCallArgsTokens += estimateTextTokens((lt.title || "") + inStr.slice(0, 1200));
   }
 
   const liveStreamOutputTokens = estimateTextTokens(liveText);
@@ -306,15 +361,25 @@ export function computeContextInspectorView(input: {
   const usedPct = Math.round(usedRatio * 100);
   const remainPct = Math.max(0, 100 - usedPct);
 
-  // Live & settled timing breakdown
+  // Live & settled timing breakdown (wall-clock non-overlapping tool duration)
   const activeStart = telemetry?.activeTurnStartedAt ?? null;
   const activeFirstTok = telemetry?.activeFirstTokenAt ?? null;
+  const activeLastTok = telemetry?.activeLastTokenAt ?? null;
   const activeTurnElapsed = isRunning && activeStart ? Math.max(0, nowMs - activeStart) : 0;
 
   let activeToolMs = telemetry?.activeToolElapsedMs ?? 0;
   if (isRunning && telemetry) {
-    for (const started of Object.values(telemetry.activeToolStarts)) {
-      activeToolMs += Math.max(0, nowMs - started);
+    if (telemetry.activeToolWindowStartedAt) {
+      activeToolMs += Math.max(0, nowMs - telemetry.activeToolWindowStartedAt);
+    } else {
+      const activeStarts = Object.values(telemetry.activeToolStarts);
+      if (activeStarts.length > 0) {
+        const earliest = Math.min(...activeStarts);
+        activeToolMs += Math.max(0, nowMs - earliest);
+      }
+    }
+    if (activeTurnElapsed > 0) {
+      activeToolMs = Math.min(activeToolMs, activeTurnElapsed);
     }
   }
 
@@ -322,7 +387,7 @@ export function computeContextInspectorView(input: {
     isRunning && activeStart
       ? activeFirstTok
         ? Math.max(0, activeFirstTok - activeStart)
-        : activeTurnElapsed
+        : Math.max(0, activeTurnElapsed - activeToolMs)
       : 0;
 
   const activeModelMs =
@@ -340,22 +405,27 @@ export function computeContextInspectorView(input: {
       ? Math.min(100, Math.round((part / sessionTotalMs) * 100))
       : null;
 
-  // Real-time token generation speed (tokens/s)
+  // Real-time token generation speed (tokens/s) across text, thinking, and tool-call generation
   let tokensPerSec: number | null = null;
   let tokensPerSecEstimated = true;
   if (isRunning) {
-    const liveReportedGen =
-      (telemetry?.lastTurnOutputTokens ?? 0) + (telemetry?.lastTurnThinkingTokens ?? 0);
-    const liveEstGen = liveStreamOutputTokens + liveStreamThinkingTokens;
+    const activeReportedGen =
+      (telemetry?.activeTurnOutputTokens ?? 0) + (telemetry?.activeTurnThinkingTokens ?? 0);
+    const legacyReportedGen =
+      telemetry?.activeTurnOutputTokens === undefined
+        ? (telemetry?.lastTurnOutputTokens ?? 0) + (telemetry?.lastTurnThinkingTokens ?? 0)
+        : 0;
+    const liveReportedGen = activeReportedGen > 0 ? activeReportedGen : legacyReportedGen;
+    const liveEstGen = liveStreamOutputTokens + liveStreamThinkingTokens + liveToolCallArgsTokens;
     const genTokens = liveReportedGen > 0 ? liveReportedGen : liveEstGen;
     tokensPerSecEstimated = liveReportedGen === 0;
-    const genWindowMs =
-      activeModelMs >= 250
+    const streamingWindowMs =
+      activeModelMs >= 200
         ? activeModelMs
-        : activeFirstTok
-          ? Math.max(250, nowMs - activeFirstTok)
-          : activeTurnElapsed;
-    tokensPerSec = calculateTokensPerSecond(genTokens, genWindowMs);
+        : activeFirstTok && activeLastTok && activeLastTok > activeFirstTok
+          ? Math.max(200, activeLastTok - activeFirstTok - activeToolMs)
+          : Math.max(200, activeTurnElapsed - activeToolMs);
+    tokensPerSec = calculateTokensPerSecond(genTokens, streamingWindowMs);
   } else if (telemetry && telemetry.lastTurnResponseMs > 0) {
     tokensPerSec = calculateTokensPerSecond(
       telemetry.lastTurnOutputTokensMeasured,
@@ -370,6 +440,34 @@ export function computeContextInspectorView(input: {
     }
   }
 
+  const estTurnCostUsd = estimateApiCostUsd(
+    modelId,
+    inputTokens,
+    outputTokens,
+    thinkingTokens,
+    cachedReadTokens ?? 0,
+  );
+  let priorTurnsCostUsd = 0;
+  const completedTurns = turns.filter((tr) => tr.status !== "running");
+  const priorCount = isRunning ? completedTurns.length : Math.max(0, completedTurns.length - 1);
+  for (let i = 0; i < priorCount; i++) {
+    const tr = completedTurns[i];
+    if (!tr) continue;
+    priorTurnsCostUsd += estimateApiCostUsd(
+      modelId,
+      tr.inputTokens,
+      tr.outputTokens,
+      tr.thinkingTokens,
+      0,
+    );
+  }
+  const estSessionCostUsd = priorTurnsCostUsd + estTurnCostUsd;
+
+  const hasReportedTurnCost =
+    telemetry?.lastTurnCostAmount !== undefined && telemetry.lastTurnCostAmount > 0;
+  const hasReportedSessionCost =
+    telemetry?.sessionCostAmount !== undefined && telemetry.sessionCostAmount > 0;
+
   return {
     contextWindow,
     contextWindowEstimated,
@@ -381,8 +479,12 @@ export function computeContextInspectorView(input: {
     turnTotalTokens: usedTokens,
     tokensPerSec,
     tokensPerSecEstimated,
-    turnCostLabel: formatCost(telemetry?.lastTurnCostAmount, telemetry?.costCurrency),
-    sessionCostLabel: formatCost(telemetry?.sessionCostAmount, telemetry?.costCurrency),
+    turnCostLabel: hasReportedTurnCost
+      ? formatCost(telemetry?.lastTurnCostAmount, telemetry?.costCurrency, false)
+      : formatCost(estTurnCostUsd, "USD", true),
+    sessionCostLabel: hasReportedSessionCost
+      ? formatCost(telemetry?.sessionCostAmount, telemetry?.costCurrency, false)
+      : formatCost(estSessionCostUsd, "USD", true),
     sessionTotalMs,
     networkRequestMs,
     networkRequestPct: pctOf(networkRequestMs),

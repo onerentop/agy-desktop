@@ -28,6 +28,7 @@ import type {
   Project,
   ProjectMemory,
   ProxyValidationResult,
+  QuotaSummaryStats,
   RemoteHost,
   RemoteHostAuthKind,
   ReviewSnapshot,
@@ -558,6 +559,7 @@ export interface HostRpcMethods {
   "profile.delete": { params: { id: string }; result: { ok: true } };
 
   "stats.tokenUsage": { params: { days?: number }; result: TokenUsageStats };
+  "stats.quotaSummary": { params: Record<string, never>; result: QuotaSummaryStats };
 
   "context.listCheckpoints": { params: { sessionId: string }; result: ContextCheckpoint[] };
   "context.createCheckpoint": {

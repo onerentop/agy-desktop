@@ -34,11 +34,25 @@ export function LiveVoicePill() {
 
   const openRef = useRef(open);
   const phaseRef = useRef(voiceState.phase);
+  const blocksRef = useRef(blocks);
   const prevRunningRef = useRef(false);
   const lastSpokenBlockIdRef = useRef<string | null>(null);
+  const pendingTurnIdRef = useRef<string | null>(null);
 
   openRef.current = open;
   phaseRef.current = voiceState.phase;
+  blocksRef.current = blocks;
+
+  const findLatestAssistantBlockId = useCallback((): string | null => {
+    const list = blocksRef.current;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const b = list[i];
+      if (b && b.role === "assistant" && b.kind === "text" && typeof b.payload.text === "string") {
+        return b.id;
+      }
+    }
+    return null;
+  }, []);
 
   const isSessionRunning = activeSessionId ? runningSessions[activeSessionId] === true : false;
 
@@ -92,13 +106,22 @@ export function LiveVoicePill() {
       if (!openRef.current) return;
 
       if (promptText && activeSessionId) {
+        // Snapshot the latest existing assistant block before dispatching so we never re-speak a prior turn.
+        lastSpokenBlockIdRef.current = findLatestAssistantBlockId();
+        pendingTurnIdRef.current = null;
         setStatusNote("");
         setVoiceState((prev) =>
           transitionLiveVoice(prev, { type: "speech_final", text: promptText }),
         );
         void window.agyDesktop.agent
           .sendPrompt({ sessionId: activeSessionId, text: promptText })
+          .then((sent) => {
+            if (sent?.turnId) {
+              pendingTurnIdRef.current = sent.turnId;
+            }
+          })
           .catch((err) => {
+            pendingTurnIdRef.current = null;
             showToast(err instanceof Error ? err.message : String(err), "error");
             setVoiceState((prev) => transitionLiveVoice(prev, { type: "barge_in" }));
           });
@@ -119,7 +142,7 @@ export function LiveVoicePill() {
       committingRef.current = false;
       setTranscribing(false);
     }
-  }, [activeSessionId, showToast, t, voiceCfg.language]);
+  }, [activeSessionId, findLatestAssistantBlockId, showToast, t, voiceCfg.language]);
 
   const startListening = useCallback(() => {
     stopListening();
@@ -166,6 +189,7 @@ export function LiveVoicePill() {
     if (!open) {
       stopListening();
       stopSpeaking();
+      pendingTurnIdRef.current = null;
       setVoiceState(createInitialLiveVoiceState());
       setStatusNote("");
       setTranscribing(false);
@@ -176,12 +200,25 @@ export function LiveVoicePill() {
       setLiveVoiceOpen(false);
       return;
     }
+    // Mark any pre-existing assistant reply as already seen when entering live voice mode.
+    lastSpokenBlockIdRef.current = findLatestAssistantBlockId();
+    pendingTurnIdRef.current = null;
+    prevRunningRef.current = false;
     setVoiceState(transitionLiveVoice(createInitialLiveVoiceState(), { type: "start" }));
     return () => {
       stopListening();
       stopSpeaking();
     };
-  }, [open, activeSessionId, setLiveVoiceOpen, showToast, stopListening, stopSpeaking, t]);
+  }, [
+    open,
+    activeSessionId,
+    findLatestAssistantBlockId,
+    setLiveVoiceOpen,
+    showToast,
+    stopListening,
+    stopSpeaking,
+    t,
+  ]);
 
   // Manage mic lifecycle according to voice phase
   useEffect(() => {
@@ -193,26 +230,40 @@ export function LiveVoicePill() {
     }
   }, [open, voiceState.phase, startListening, stopListening]);
 
-  // Detect turn completion in active session and speak assistant reply via TTS
+  // Detect turn completion in active session and speak the fresh assistant reply via TTS
   useEffect(() => {
     if (!open || !activeSessionId) return;
     const wasRunning = prevRunningRef.current;
     prevRunningRef.current = isSessionRunning;
 
-    if (wasRunning && !isSessionRunning && voiceState.phase === "thinking") {
+    if (!wasRunning || isSessionRunning || voiceState.phase !== "thinking") return;
+
+    let cancelled = false;
+    const targetTurnId = pendingTurnIdRef.current;
+    pendingTurnIdRef.current = null;
+
+    void (async () => {
+      // Read freshly committed SQLite blocks directly instead of racing store refreshActiveTranscript()
+      const freshBlocks = await window.agyDesktop.sessions
+        .getTranscript(activeSessionId)
+        .then((res) => res.blocks)
+        .catch(() => blocksRef.current);
+
+      if (cancelled || !openRef.current || phaseRef.current !== "thinking") return;
+
       let latestAssistant: { id: string; text: string } | null = null;
-      for (let i = blocks.length - 1; i >= 0; i--) {
-        const b = blocks[i];
-        if (
-          b &&
-          b.role === "assistant" &&
-          b.kind === "text" &&
-          typeof b.payload.text === "string"
-        ) {
-          latestAssistant = { id: b.id, text: b.payload.text };
-          break;
+      for (let i = freshBlocks.length - 1; i >= 0; i--) {
+        const b = freshBlocks[i];
+        if (b?.role !== "assistant" || b.kind !== "text" || typeof b.payload.text !== "string") {
+          continue;
         }
+        if (targetTurnId && b.turnId !== targetTurnId) {
+          continue;
+        }
+        latestAssistant = { id: b.id, text: b.payload.text };
+        break;
       }
+
       if (!latestAssistant || latestAssistant.id === lastSpokenBlockIdRef.current) {
         setVoiceState((prev) => transitionLiveVoice(prev, { type: "assistant_reply", text: "" }));
         return;
@@ -241,12 +292,15 @@ export function LiveVoicePill() {
         setVoiceState((prev) => transitionLiveVoice(prev, { type: "tts_done" }));
       };
       window.speechSynthesis.speak(utter);
-    }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [
     open,
     activeSessionId,
     isSessionRunning,
-    blocks,
     voiceState.phase,
     voiceCfg.ttsEnabled,
     voiceCfg.language,

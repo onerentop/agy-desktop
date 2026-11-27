@@ -39,11 +39,11 @@ export function ContextUsagePopover({
   const [compacting, setCompacting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Tick smoothly every 500ms while running (for live tokens/s speed), or 1s while open
+  // Tick smoothly every 250ms while running (for live tokens/s speed), or 1s while open
   useEffect(() => {
     if (!isRunning && !open) return;
     setNowMs(Date.now());
-    const interval = window.setInterval(() => setNowMs(Date.now()), isRunning ? 500 : 1000);
+    const interval = window.setInterval(() => setNowMs(Date.now()), isRunning ? 250 : 1000);
     return () => window.clearInterval(interval);
   }, [isRunning, open]);
 

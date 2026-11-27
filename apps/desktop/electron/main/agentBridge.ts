@@ -1,13 +1,19 @@
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  type AcpAccountTier,
   AcpSessionPool,
   type AgyProfile,
   AntigravityAuthManager,
+  buildAgyEnv,
+  cleanupCliQuotaHome,
   cleanupManagedAgentFiles,
   normalizeRelativeReadPath,
+  parseAgyUsageJson,
+  prepareCliQuotaEnv,
   prepareProfile,
   probeAgyBinaryStatus,
   resolveAgyBinary,
@@ -23,20 +29,23 @@ import {
   type ContextCheckpoint,
   type CustomMode,
   type CustomSubagent,
+  classifyModelGroup,
   type ModelOption,
   type NotificationKind,
+  type OfficialQuotaSnapshot,
   type PendingAskRequest,
   type PendingPermissionRequest,
   type PermissionMode,
   type PlanApproval,
   type QueuedPromptItem,
   type QuotaStatus,
+  type RateLimitNotice,
   type SendPromptInput,
   type Session,
   type SlashCommand,
   type TranscriptBlock,
 } from "@agy-desktop/shared";
-import { shell } from "electron";
+import { clipboard, shell } from "electron";
 import { buildCompactionSummary } from "./compaction.ts";
 import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
@@ -53,6 +62,8 @@ import {
 import type { SecretStore } from "./secrets.ts";
 
 const API_KEY_SECRET_NAME = "gemini-api-key";
+const RATE_LIMIT_COOLDOWN_MS = 15 * 60 * 1000;
+const OFFICIAL_QUOTA_MIN_INTERVAL_MS = 15 * 1000;
 
 interface PendingPermissionEntry {
   request: PendingPermissionRequest;
@@ -80,6 +91,7 @@ interface TurnToolState {
 interface TurnAccumulator {
   turnId: string;
   sessionId: string;
+  modelId: string | null;
   projectPath: string | null;
   preTreeOid: string | null;
   preTreeOidPromise: Promise<string | null> | null;
@@ -122,6 +134,18 @@ export class AgentBridge {
   private readonly promptQueues = new Map<string, QueuedPromptItem[]>();
   private readonly staleRuntimeSessions = new Set<string>();
   private readonly appliedSystemPromptBySession = new Map<string, string>();
+  private readonly accountTierByProfile = new Map<string, AcpAccountTier>();
+  private readonly officialQuotaByProfile = new Map<string, OfficialQuotaSnapshot>();
+  private readonly officialQuotaInFlight = new Map<
+    string,
+    Promise<{
+      ok: boolean;
+      snapshot: OfficialQuotaSnapshot | null;
+      cached?: boolean;
+      error?: string;
+    }>
+  >();
+  private readonly rateLimitedModels = new Map<string, RateLimitNotice>();
   private readonly turnCompletionWaiters = new Map<
     string,
     Array<(res: { status: "completed" | "cancelled" | "error"; error?: string }) => void>
@@ -284,10 +308,324 @@ export class AgentBridge {
     };
   }
 
+  private recordAccountTier(profileSlug: string, tier: AcpAccountTier | null | undefined): void {
+    if (!tier?.name.trim()) return;
+    const prev = this.accountTierByProfile.get(profileSlug);
+    this.accountTierByProfile.set(profileSlug, tier);
+    if (!prev || prev.name !== tier.name || prev.id !== tier.id) {
+      void this.updateConfig({
+        cachedAccountTier: {
+          name: tier.name,
+          id: tier.id,
+          upgradeUri: tier.upgradeUri,
+          profileSlug,
+          updatedAt: Date.now(),
+        },
+      }).catch(() => {});
+    }
+  }
+
+  private recordRateLimitHit(
+    modelId: string | null | undefined,
+    retryAttempt: number,
+    message?: string,
+  ): void {
+    const key = modelId?.trim() || "default";
+    const now = Date.now();
+    this.rateLimitedModels.set(key, {
+      modelId: key,
+      modelGroup: classifyModelGroup(key),
+      hitAt: now,
+      expiresAt: now + RATE_LIMIT_COOLDOWN_MS,
+      retryAttempt,
+      message,
+    });
+  }
+
+  private clearRateLimitForModel(modelId: string | null | undefined): void {
+    const key = modelId?.trim() || "default";
+    this.rateLimitedModels.delete(key);
+  }
+
+  private getActiveRateLimitedModels(): RateLimitNotice[] {
+    const now = Date.now();
+    const active: RateLimitNotice[] = [];
+    for (const [key, notice] of this.rateLimitedModels.entries()) {
+      if (notice.expiresAt <= now) {
+        this.rateLimitedModels.delete(key);
+      } else {
+        active.push(notice);
+      }
+    }
+    return active.sort((a, b) => b.hitAt - a.hitAt);
+  }
+
+  /**
+   * Manually fetches official 5h / weekly quota percentages via the documented
+   * `agy -p /usage --output-format json` CLI flag (0 tokens consumed, strictly
+   * on-demand when clicked by the user, deduplicated + 15s cooldown guard).
+   */
+  async fetchOfficialQuota(): Promise<{
+    ok: boolean;
+    snapshot: OfficialQuotaSnapshot | null;
+    cached?: boolean;
+    error?: string;
+  }> {
+    const [cfg, active, authStatus] = await Promise.all([
+      this.getConfig(),
+      this.getActiveProfileRecord(),
+      this.getAuthStatus(),
+    ]);
+    if (!authStatus.authenticated) {
+      return { ok: false, snapshot: null, error: "当前账号未登录，请先完成登录。" };
+    }
+
+    const slug = active.slug;
+    const existingInFlight = this.officialQuotaInFlight.get(slug);
+    if (existingInFlight) {
+      return await existingInFlight;
+    }
+
+    const memCached = this.officialQuotaByProfile.get(slug);
+    if (memCached && Date.now() - memCached.fetchedAt < OFFICIAL_QUOTA_MIN_INTERVAL_MS) {
+      return { ok: true, snapshot: memCached, cached: true };
+    }
+
+    const task = (async (): Promise<{
+      ok: boolean;
+      snapshot: OfficialQuotaSnapshot | null;
+      cached?: boolean;
+      error?: string;
+    }> => {
+      try {
+        const resolved = resolveAgyBinary(cfg.agyBinaryOverride);
+        if (!resolved.found || !resolved.path) {
+          return {
+            ok: false,
+            snapshot: memCached ?? null,
+            error: "未找到 agy 可执行文件，请先在 Settings 中配置路径。",
+          };
+        }
+
+        const profileDir = this.resolveProfileDir(slug);
+        const baseEnv = buildAgyEnv({
+          profile: profileDir,
+          tempDir: os.tmpdir(),
+          authMethod: active.authMethod,
+          apiKey: this.secrets.get(this.apiKeySecretName(slug)),
+          vertexProject: active.vertexProject,
+          vertexLocation: active.vertexLocation,
+          vertexCredentialsPath: active.vertexCredentialsPath,
+          networkProxy: cfg.networkProxy,
+        });
+        const { env } = prepareCliQuotaEnv(profileDir, baseEnv);
+
+        const { stdout, stderr, exitCode } = await new Promise<{
+          stdout: string;
+          stderr: string;
+          exitCode: number | null;
+        }>((resolve, reject) => {
+          const child = spawn(
+            resolved.path as string,
+            ["-p", "/usage", "--output-format", "json", "--print-timeout", "15s"],
+            {
+              cwd: os.tmpdir(),
+              env,
+              stdio: ["ignore", "pipe", "pipe"],
+              windowsHide: true,
+            },
+          );
+          let out = "";
+          let errText = "";
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            try {
+              child.kill();
+            } catch {
+              // ignore
+            }
+            reject(new Error("查询官方配额超时 (20s)，请检查网络或代理设置后重试。"));
+          }, 20_000);
+
+          child.stdout.on("data", (chunk: Buffer) => {
+            out += chunk.toString("utf8");
+          });
+          child.stderr.on("data", (chunk: Buffer) => {
+            errText += chunk.toString("utf8");
+          });
+          child.once("error", (spawnErr) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(spawnErr);
+          });
+          child.once("close", (code) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({ stdout: out, stderr: errText, exitCode: code });
+          });
+        });
+
+        const snapshot = parseAgyUsageJson(stdout, Date.now(), slug);
+        if (!snapshot) {
+          const errDetail = stderr.trim() || stdout.trim().slice(0, 200);
+          return {
+            ok: false,
+            snapshot: memCached ?? null,
+            error: errDetail || `agy -p /usage 未返回有效配额数据 (exit=${String(exitCode)})`,
+          };
+        }
+
+        this.officialQuotaByProfile.set(slug, snapshot);
+        void this.updateConfig({ cachedOfficialQuota: snapshot }).catch(() => {});
+        this.logger?.log(
+          "acp",
+          "info",
+          `Fetched official /usage quota (${snapshot.groups.length} groups, profile=${slug})`,
+        );
+        return { ok: true, snapshot };
+      } catch (err) {
+        return {
+          ok: false,
+          snapshot: memCached ?? null,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      } finally {
+        this.officialQuotaInFlight.delete(slug);
+      }
+    })();
+
+    this.officialQuotaInFlight.set(slug, task);
+    return await task;
+  }
+
+  async openOfficialCliUsage(): Promise<{ ok: boolean; command: string; error?: string }> {
+    try {
+      const [cfg, active] = await Promise.all([this.getConfig(), this.getActiveProfileRecord()]);
+      const resolved = resolveAgyBinary(cfg.agyBinaryOverride);
+      if (!resolved.found || !resolved.path) {
+        return {
+          ok: false,
+          command: "agy",
+          error: "未找到 agy 可执行文件，请先在 Settings 中配置路径。",
+        };
+      }
+      const profileDir = this.resolveProfileDir(active.slug);
+      const baseEnv = buildAgyEnv({
+        profile: profileDir,
+        tempDir: os.tmpdir(),
+        authMethod: active.authMethod,
+        apiKey: this.secrets.get(this.apiKeySecretName(active.slug)),
+        vertexProject: active.vertexProject,
+        vertexLocation: active.vertexLocation,
+        vertexCredentialsPath: active.vertexCredentialsPath,
+        networkProxy: cfg.networkProxy,
+      });
+      const { env } = prepareCliQuotaEnv(profileDir, baseEnv);
+
+      // Copy `/usage` to clipboard so the user can paste & press Enter immediately inside official agy CLI
+      try {
+        clipboard.writeText("/usage");
+      } catch {
+        // ignore headless clipboard failure
+      }
+
+      const binaryPath = resolved.path;
+      if (process.platform === "win32") {
+        // Write a tiny temp .cmd wrapper and use windowsVerbatimArguments so Node's spawn
+        // never escapes quotes as `\"` inside `cmd.exe /k`.
+        const scriptPath = path.join(os.tmpdir(), "agy-desktop-open-usage.cmd");
+        const safePath = binaryPath.replace(/"/g, "");
+        const scriptBody = [
+          "@echo off",
+          "chcp 65001 >nul",
+          "echo [AGY Desktop] /usage 已复制到剪贴板，启动 agy 后直接粘贴 /usage 并回车即可查看官方 5h / 周剩余配额。",
+          "echo.",
+          `"${safePath}"`,
+          "",
+        ].join("\r\n");
+        fs.writeFileSync(scriptPath, scriptBody, "utf8");
+        const child = spawn(
+          "cmd.exe",
+          ["/c", "start", '"AGY Quota (/usage)"', "cmd.exe", "/k", `"${scriptPath}"`],
+          {
+            env,
+            detached: true,
+            stdio: "ignore",
+            windowsHide: false,
+            windowsVerbatimArguments: true,
+          },
+        );
+        child.unref();
+      } else if (process.platform === "darwin") {
+        const escaped = binaryPath.replace(/'/g, "'\\''");
+        const script = `tell application "Terminal" to do script "'${escaped}'"`;
+        const child = spawn("osascript", ["-e", script], {
+          env,
+          detached: true,
+          stdio: "ignore",
+        });
+        child.unref();
+      } else {
+        const child = spawn("x-terminal-emulator", ["-e", binaryPath], {
+          env,
+          detached: true,
+          stdio: "ignore",
+        });
+        child.unref();
+      }
+
+      return { ok: true, command: `${binaryPath} -> /usage` };
+    } catch (err) {
+      return {
+        ok: false,
+        command: "agy",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   async getQuotaStatus(): Promise<QuotaStatus> {
     const checkedAt = Date.now();
     try {
-      const status = await this.getAuthStatus();
+      const [status, cfg, quotaSummary] = await Promise.all([
+        this.getAuthStatus(),
+        this.getConfig().catch(() => null),
+        this.host.call("stats.quotaSummary", {}).catch(() => null),
+      ]);
+
+      const cachedTier =
+        cfg?.cachedAccountTier &&
+        (!cfg.cachedAccountTier.profileSlug ||
+          cfg.cachedAccountTier.profileSlug === status.activeProfileSlug)
+          ? cfg.cachedAccountTier
+          : null;
+      const tier = this.accountTierByProfile.get(status.activeProfileSlug) ?? cachedTier;
+      const cachedOfficial =
+        cfg?.cachedOfficialQuota &&
+        (!cfg.cachedOfficialQuota.profileSlug ||
+          cfg.cachedOfficialQuota.profileSlug === status.activeProfileSlug)
+          ? cfg.cachedOfficialQuota
+          : null;
+      const officialQuota =
+        this.officialQuotaByProfile.get(status.activeProfileSlug) ?? cachedOfficial;
+      const rateLimitedModels = this.getActiveRateLimitedModels();
+
+      const sharedStats = {
+        tierName: tier?.name ?? null,
+        tierId: tier?.id ?? null,
+        tierUpgradeUri: tier?.upgradeUri ?? null,
+        window5h: quotaSummary?.window5h,
+        window24h: quotaSummary?.window24h,
+        window7d: quotaSummary?.window7d,
+        byModelGroup: quotaSummary?.byModelGroup ?? [],
+        rateLimitedModels,
+        officialQuota,
+      };
+
       if (!status.authenticated) {
         return {
           state: "unauthenticated",
@@ -298,6 +636,10 @@ export class AgentBridge {
           details:
             "Configure OAuth, Gemini API Key, or Vertex AI on the active profile to enable quota and model requests.",
           checkedAt,
+          ...sharedStats,
+          tierName: null,
+          tierId: null,
+          tierUpgradeUri: null,
         };
       }
 
@@ -312,6 +654,7 @@ export class AgentBridge {
             summary: "Vertex credentials file missing",
             details: `Configured credentials file does not exist on disk: ${credPath}`,
             checkedAt,
+            ...sharedStats,
           };
         }
         return {
@@ -323,6 +666,7 @@ export class AgentBridge {
           details:
             "Billing and quota limits are governed by your Google Cloud Vertex AI project quotas.",
           checkedAt,
+          ...sharedStats,
         };
       }
 
@@ -332,25 +676,28 @@ export class AgentBridge {
           authMethod: status.method,
           profileName: status.activeProfileName,
           credentialSource: `safeStorage (${status.activeProfileSlug})`,
-          summary: "Gemini API Key active",
+          summary: tier?.name ? `${tier.name} · Gemini API Key` : "Gemini API Key active",
           details:
             "Requests authenticate with your encrypted API key; rate limits follow Google AI Studio tier quotas.",
           checkedAt,
+          ...sharedStats,
         };
       }
 
+      const oauthBase =
+        status.method === "oauth-business"
+          ? "Google Workspace / Enterprise OAuth"
+          : "Personal Google OAuth";
       return {
-        state: "available",
+        state: rateLimitedModels.length > 0 ? "degraded" : "available",
         authMethod: status.method,
         profileName: status.activeProfileName,
         credentialSource: `OAuth token (${status.activeProfileSlug})`,
-        summary:
-          status.method === "oauth-business"
-            ? "Google Workspace / Enterprise OAuth active"
-            : "Personal Google OAuth active",
+        summary: tier?.name ? `${tier.name} · ${oauthBase}` : `${oauthBase} active`,
         details:
-          "Local isolated OAuth token is present. Usage is tracked locally in SQLite; remote quota API is fail-safe.",
+          "Official ACP subscription tier + local SQLite 5h/24h/7d usage tracking. Use official CLI /usage for server-side remaining %.",
         checkedAt,
+        ...sharedStats,
       };
     } catch (err) {
       return {
@@ -450,9 +797,13 @@ export class AgentBridge {
   async logout(): Promise<{ ok: true }> {
     const active = await this.getActiveProfileRecord();
     const profileDir = this.resolveProfileDir(active.slug);
+    this.accountTierByProfile.delete(active.slug);
+    this.officialQuotaByProfile.delete(active.slug);
     await this.invalidateRuntimes();
     await this.authManager.logout(profileDir);
+    cleanupCliQuotaHome(profileDir);
     this.secrets.delete(this.apiKeySecretName(active.slug));
+    void this.updateConfig({ cachedAccountTier: null, cachedOfficialQuota: null }).catch(() => {});
     if (active.vertexProject || active.vertexLocation || active.vertexCredentialsPath) {
       await this.host.call("profile.update", {
         id: active.id,
@@ -559,6 +910,9 @@ export class AgentBridge {
       });
       const models = started?.models ?? [];
       const commands = started?.commands ?? [];
+      if (started?.accountTier) {
+        this.recordAccountTier(active.slug, started.accountTier);
+      }
       this.logger?.log(
         "acp",
         "info",
@@ -901,6 +1255,7 @@ export class AgentBridge {
     const acc: TurnAccumulator = {
       turnId: turn.id,
       sessionId: input.sessionId,
+      modelId: session.modelId ?? cfg.defaultModelId ?? null,
       projectPath: effectiveWorkspacePath,
       preTreeOid: null,
       preTreeOidPromise: null,
@@ -1019,6 +1374,9 @@ export class AgentBridge {
         ]);
 
         if (started) {
+          if (started.accountTier) {
+            this.recordAccountTier(activeProfile.slug, started.accountTier);
+          }
           this.logger?.log(
             "acp",
             "info",
@@ -1045,6 +1403,7 @@ export class AgentBridge {
         if (desiredModel && desiredModel !== runtime.currentModel) {
           await runtime.setModel(desiredModel).catch(() => {});
         }
+        acc.modelId = runtime.currentModel ?? desiredModel ?? acc.modelId;
         const modelCatalog = started?.models.length ? started.models : cfg.cachedModels;
         const activeModelObj = modelCatalog.find(
           (m) => m.id === (desiredModel ?? runtime.currentModel),
@@ -1174,6 +1533,9 @@ export class AgentBridge {
     await acc.persistChain.catch(() => {});
 
     this.activeTurns.delete(acc.sessionId);
+    if (status === "completed") {
+      this.clearRateLimitForModel(acc.modelId);
+    }
     this.onRunningChanged?.();
 
     // Settle any tool_call blocks that never received a terminal status update
@@ -1405,6 +1767,11 @@ export class AgentBridge {
         // Hold `turn_completed` until finalizeTurn() finishes flushing blocks & `turn.finish` to SQLite.
         if (event.type === "turn_completed") {
           return;
+        }
+        if (event.type === "runtime_status" && event.isRateLimit) {
+          const activeModelId =
+            event.modelId ?? this.activeTurns.get(event.sessionId)?.modelId ?? null;
+          this.recordRateLimitHit(activeModelId, event.retryAttempt ?? 1, event.message);
         }
         this.emitEvent(event);
         if (

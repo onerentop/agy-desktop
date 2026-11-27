@@ -1160,6 +1160,10 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let db = ctx.db.lock().unwrap();
             Ok(serde_json::to_value(db.stats_token_usage(days)?)?)
         }
+        "stats.quotaSummary" => {
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.stats_quota_summary()?)?)
+        }
 
         // --- Context Checkpoints (Batch 4) ---
         "context.listCheckpoints" => {

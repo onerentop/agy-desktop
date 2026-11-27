@@ -10,6 +10,9 @@ import type {
   AuthMethod,
   ModelOption,
   NetworkProxyConfig,
+  OfficialQuotaBucket,
+  OfficialQuotaGroup,
+  OfficialQuotaSnapshot,
   PendingAskRequest,
   PendingPermissionRequest,
   SlashCommand,
@@ -122,6 +125,139 @@ export interface AcpSessionRuntimeOptions {
   callbacks: AcpHostCallbacks;
 }
 
+export interface AcpAccountTier {
+  name: string;
+  id: string | null;
+  upgradeUri: string | null;
+}
+
+/**
+ * Extracts the official subscription tier metadata advertised by `agy acp` in
+ * `session/new` (or `session/resume`) `_meta.antigravity.tier`.
+ */
+export function parseAcpAccountTier(meta: unknown): AcpAccountTier | null {
+  if (!meta || typeof meta !== "object") return null;
+  const antigravity = (meta as Record<string, unknown>).antigravity;
+  if (!antigravity || typeof antigravity !== "object") return null;
+  const tier = (antigravity as Record<string, unknown>).tier;
+  if (!tier || typeof tier !== "object") return null;
+  const tierObj = tier as Record<string, unknown>;
+  const name = typeof tierObj.name === "string" ? tierObj.name.trim() : "";
+  if (!name) return null;
+  const id = typeof tierObj.id === "string" && tierObj.id.trim() ? tierObj.id.trim() : null;
+  const upgradeUri =
+    typeof tierObj.upgradeUri === "string" && tierObj.upgradeUri.trim()
+      ? tierObj.upgradeUri.trim()
+      : null;
+  return { name, id, upgradeUri };
+}
+
+/**
+ * Parses the structured JSON output of `agy -p /usage --output-format json` into an
+ * `OfficialQuotaSnapshot` for graphical display in the desktop UI.
+ */
+export function parseAgyUsageJson(
+  rawStdout: string,
+  fetchedAt = Date.now(),
+  profileSlug: string | null = null,
+): OfficialQuotaSnapshot | null {
+  const trimmed = rawStdout.trim();
+  if (!trimmed) return null;
+
+  // Locate the JSON object even if proxy/env wrappers print prefix lines before `{`.
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    parsed = JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    const lines = trimmed.split(/\r?\n/).reverse();
+    for (const line of lines) {
+      const candidate = line.trim();
+      if (!candidate.startsWith("{") || !candidate.endsWith("}")) continue;
+      try {
+        parsed = JSON.parse(candidate) as Record<string, unknown>;
+        break;
+      } catch {
+        // continue scanning
+      }
+    }
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+
+  const command = parsed.command as Record<string, unknown> | undefined;
+  const data = (command?.data ?? parsed.data ?? parsed) as Record<string, unknown> | undefined;
+  if (!data || !Array.isArray(data.groups)) return null;
+
+  const groups: OfficialQuotaGroup[] = [];
+  for (const rawGroup of data.groups) {
+    if (!rawGroup || typeof rawGroup !== "object") continue;
+    const g = rawGroup as Record<string, unknown>;
+    const name = typeof g.name === "string" ? g.name.trim() : "";
+    if (!name) continue;
+    const description =
+      typeof g.description === "string" && g.description.trim() ? g.description.trim() : undefined;
+    const rawBuckets = Array.isArray(g.buckets) ? g.buckets : [];
+    const buckets: OfficialQuotaBucket[] = [];
+    for (const rawBucket of rawBuckets) {
+      if (!rawBucket || typeof rawBucket !== "object") continue;
+      const b = rawBucket as Record<string, unknown>;
+      const fractionRaw =
+        typeof b.remaining_fraction === "number"
+          ? b.remaining_fraction
+          : typeof b.remainingFraction === "number"
+            ? b.remainingFraction
+            : null;
+      if (fractionRaw === null || !Number.isFinite(fractionRaw)) continue;
+      const remainingFraction = Math.max(0, Math.min(1, fractionRaw));
+      const windowVal =
+        typeof b.window === "string" && b.window.trim() ? b.window.trim() : "unknown";
+      const id =
+        typeof b.id === "string" && b.id.trim()
+          ? b.id.trim()
+          : `${name.toLowerCase()}-${windowVal}`;
+      const bucketName =
+        typeof b.name === "string" && b.name.trim() ? b.name.trim() : `${windowVal} limit`;
+      const bucketDesc =
+        typeof b.description === "string" && b.description.trim()
+          ? b.description.trim()
+          : undefined;
+      const resetTime =
+        typeof b.reset_time === "string" && b.reset_time.trim()
+          ? b.reset_time.trim()
+          : typeof b.resetTime === "string" && b.resetTime.trim()
+            ? b.resetTime.trim()
+            : null;
+      buckets.push({
+        id,
+        name: bucketName,
+        description: bucketDesc,
+        window: windowVal,
+        remainingFraction,
+        resetTime,
+      });
+    }
+    if (buckets.length > 0) {
+      // Show 5h rolling window first, then weekly
+      buckets.sort((a, b) => {
+        const rank = (w: string) => (w === "5h" ? 0 : w === "weekly" ? 1 : 2);
+        return rank(a.window) - rank(b.window);
+      });
+      groups.push({ name, description, buckets });
+    }
+  }
+
+  if (groups.length === 0) return null;
+  const topDescription =
+    typeof data.description === "string" && data.description.trim()
+      ? data.description.trim()
+      : undefined;
+  return {
+    description: topDescription,
+    groups,
+    fetchedAt,
+    profileSlug,
+  };
+}
+
 export interface AcpSessionStartResult {
   acpSessionId: string;
   agentVersion: string | null;
@@ -131,6 +267,7 @@ export interface AcpSessionStartResult {
   currentModelId: string | null;
   currentThoughtLevel: string | null;
   commands: SlashCommand[];
+  accountTier: AcpAccountTier | null;
 }
 
 export interface AcpRuntimeRetryNotice {
@@ -187,6 +324,7 @@ export class AcpSessionRuntime {
   private currentModelId: string | null = null;
   private currentThoughtLevel: string | null = null;
   private commands: SlashCommand[] = [];
+  private accountTier: AcpAccountTier | null = null;
   private closed = false;
   private readonly options: AcpSessionRuntimeOptions;
 
@@ -223,6 +361,10 @@ export class AcpSessionRuntime {
 
   get currentThought(): string | null {
     return this.currentThoughtLevel;
+  }
+
+  get tier(): AcpAccountTier | null {
+    return this.accountTier;
   }
 
   /**
@@ -386,6 +528,7 @@ export class AcpSessionRuntime {
       sessionId: string;
       configOptions?: unknown;
       availableCommands?: unknown;
+      _meta?: unknown;
     };
 
     const acpMcpServers = formatAcpMcpServers(binding.mcpServers ?? []);
@@ -400,6 +543,7 @@ export class AcpSessionRuntime {
         sessionResp = {
           sessionId: binding.resumeAcpSessionId,
           configOptions: resumed?.configOptions,
+          _meta: resumed?._meta,
         };
       } catch {
         sessionResp = await connection.agent.request("session/new", {
@@ -415,6 +559,10 @@ export class AcpSessionRuntime {
     }
 
     this.acpSessionId = sessionResp.sessionId;
+    const parsedTier = parseAcpAccountTier(sessionResp._meta);
+    if (parsedTier) {
+      this.accountTier = parsedTier;
+    }
     const parsedConfig = parseAcpConfigOptions(sessionResp.configOptions);
     this.models = parsedConfig.models;
     this.currentModelId = parsedConfig.currentModelId;
@@ -445,6 +593,7 @@ export class AcpSessionRuntime {
       currentModelId: this.currentModelId,
       currentThoughtLevel: this.currentThoughtLevel,
       commands: this.commands,
+      accountTier: this.accountTier,
     };
   }
 
@@ -641,6 +790,9 @@ export class AcpSessionRuntime {
             sessionId: this.boundSessionId,
             status: "waiting_model",
             message: latestNotice.summary,
+            isRateLimit: latestNotice.isRateLimit,
+            retryAttempt: latestNotice.attempt,
+            modelId: this.currentModelId,
           });
         }
       } catch {

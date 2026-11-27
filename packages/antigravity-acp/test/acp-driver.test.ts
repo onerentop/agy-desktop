@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { AcpNormalizedEvent } from "@agy-desktop/shared";
+import { type AcpNormalizedEvent, classifyModelGroup } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   AcpSessionPool,
@@ -10,13 +10,17 @@ import {
   buildAgyArgs,
   buildAgyEnv,
   classifyAntigravityVersion,
+  cleanupCliQuotaHome,
   cleanupManagedAgentFiles,
   createAntigravityStdoutFilter,
   extractPlanTodoSteps,
   formatAcpMcpServers,
   isCompatibleAntigravityVersion,
+  parseAcpAccountTier,
   parseAcpRuntimeRetryLine,
+  parseAgyUsageJson,
   parseAuthorizationUrl,
+  prepareCliQuotaEnv,
   prepareProfile,
   syncManagedAgentFile,
   validateLoginResponse,
@@ -161,6 +165,80 @@ describe("antigravity-acp unit helpers", () => {
     expect(retry429?.retrySeconds).toBe(6);
     expect(retry429?.summary).toContain("HTTP 429");
     expect(parseAcpRuntimeRetryLine("unrelated log line")).toBeNull();
+
+    // Official ACP _meta.antigravity.tier parsing + model family grouping
+    expect(
+      parseAcpAccountTier({
+        antigravity: {
+          tier: { name: "Google AI Ultra", id: "g1-ultra-tier", upgradeUri: "" },
+        },
+      }),
+    ).toEqual({
+      name: "Google AI Ultra",
+      id: "g1-ultra-tier",
+      upgradeUri: null,
+    });
+    expect(parseAcpAccountTier({ antigravity: { tier: { name: "  " } } })).toBeNull();
+    expect(parseAcpAccountTier(null)).toBeNull();
+    expect(classifyModelGroup("gemini-4-neon")).toBe("gemini");
+    expect(classifyModelGroup("claude-sonnet-4-6")).toBe("claude");
+    expect(classifyModelGroup("gpt-5.4")).toBe("gpt");
+    expect(classifyModelGroup("o3-mini")).toBe("gpt");
+    expect(classifyModelGroup("llama-4-scout")).toBe("other");
+
+    // Official `agy -p /usage --output-format json` parser (handles leading proxy banner lines)
+    const sampleUsageStdout = `[proxy] ON -> http://127.0.0.1:7897\n${JSON.stringify({
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          description: "Quota policy",
+          groups: [
+            {
+              name: "Gemini Models",
+              description: "Models within this group: Gemini 4 Neon",
+              buckets: [
+                {
+                  id: "gemini-weekly",
+                  name: "Weekly Limit Remaining",
+                  window: "weekly",
+                  remaining_fraction: 0.9055,
+                  reset_time: "2026-12-03T07:05:23Z",
+                },
+                {
+                  id: "gemini-5h",
+                  name: "Five Hour Limit Remaining",
+                  window: "5h",
+                  remaining_fraction: 0.8983,
+                  reset_time: "2026-11-27T11:47:08Z",
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })}`;
+    const parsedUsage = parseAgyUsageJson(sampleUsageStdout, 1700000000000, "default");
+    expect(parsedUsage).not.toBeNull();
+    expect(parsedUsage?.groups).toHaveLength(1);
+    expect(parsedUsage?.groups[0]?.name).toBe("Gemini Models");
+    // 5h sorted before weekly
+    expect(parsedUsage?.groups[0]?.buckets[0]?.window).toBe("5h");
+    expect(parsedUsage?.groups[0]?.buckets[0]?.remainingFraction).toBeCloseTo(0.8983, 4);
+    expect(parsedUsage?.groups[0]?.buckets[1]?.window).toBe("weekly");
+    expect(parseAgyUsageJson("not json")).toBeNull();
+
+    // Isolated CLI quota env mirrors AGY Desktop's ACP OAuth token without requiring global `agy` CLI login
+    fs.writeFileSync(profile.tokenPath, "fake-oauth-token-payload", "utf8");
+    const quotaEnv = prepareCliQuotaEnv(
+      profile,
+      buildAgyEnv({ profile, tempDir: base, authMethod: "oauth-personal" }),
+    );
+    expect(quotaEnv.env.USERPROFILE).toBe(quotaEnv.cliHome);
+    expect(quotaEnv.env.HOME).toBe(quotaEnv.cliHome);
+    expect(fs.readFileSync(quotaEnv.cliTokenPath, "utf8")).toBe("fake-oauth-token-payload");
+    cleanupCliQuotaHome(profile);
+    expect(fs.existsSync(quotaEnv.cliHome)).toBe(false);
 
     const formatted = formatAcpMcpServers([
       {

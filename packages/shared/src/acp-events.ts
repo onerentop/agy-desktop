@@ -63,6 +63,9 @@ export type AcpNormalizedEvent =
       sessionId: string;
       status: "preparing" | "starting" | "waiting_model" | "ready" | "idle" | "error";
       message?: string;
+      isRateLimit?: boolean;
+      retryAttempt?: number;
+      modelId?: string | null;
     }
   | { type: "auth_url"; url: string }
   | { type: "text_delta"; sessionId: string; turnId: string; delta: string }
