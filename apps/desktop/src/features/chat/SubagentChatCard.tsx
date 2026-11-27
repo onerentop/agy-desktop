@@ -119,6 +119,21 @@ export function parseSubagentDelegation(
     status = "completed";
   }
 
+  const rawOutputText =
+    !outObj && typeof tool.output === "string" ? tool.output.trim() || null : null;
+  const parsedError =
+    typeof outObj?.error === "string" && outObj.error.trim()
+      ? outObj.error
+      : status === "failed"
+        ? rawOutputText
+        : null;
+  const parsedSummary =
+    typeof outObj?.summary === "string" && outObj.summary.trim()
+      ? outObj.summary
+      : status !== "failed"
+        ? rawOutputText
+        : null;
+
   return {
     taskId: typeof outObj?.taskId === "string" ? outObj.taskId : null,
     childSessionId: typeof outObj?.childSessionId === "string" ? outObj.childSessionId : null,
@@ -130,9 +145,37 @@ export function parseSubagentDelegation(
     title,
     task,
     status,
-    summary: typeof outObj?.summary === "string" ? outObj.summary : null,
-    error: typeof outObj?.error === "string" ? outObj.error : null,
+    summary: parsedSummary,
+    error: parsedError,
   };
+}
+
+export function resolveEffectiveSubagentStatus(params: {
+  toolStatus: LiveToolCall["status"];
+  parsed: Pick<ParsedSubagentDelegation, "childSessionId" | "status" | "error">;
+  childSession: Pick<Session, "workerStatus" | "archived"> | null;
+  childRunning: boolean;
+}): ParsedSubagentDelegation["status"] {
+  const { toolStatus, parsed, childSession, childRunning } = params;
+  if (childRunning) return "running";
+  if (childSession?.workerStatus === "completed") return "completed";
+  if (childSession?.workerStatus === "failed") return "failed";
+  if (childSession?.workerStatus === "cancelled") return "cancelled";
+  if (childSession && !childSession.archived && childSession.workerStatus === "running") {
+    return "running";
+  }
+  if (
+    parsed.status === "running" &&
+    parsed.childSessionId &&
+    toolStatus === "completed" &&
+    (!childSession ||
+      childSession.archived ||
+      childSession.workerStatus === null ||
+      childSession.workerStatus === "idle")
+  ) {
+    return parsed.error ? "failed" : "completed";
+  }
+  return parsed.status;
 }
 
 export function extractInlineSubagentMention(
@@ -184,42 +227,43 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
   const [expanded, setExpanded] = useState(false);
 
   const subagents = useAppStore((s) => s.subagents);
+  const parsed = useMemo(() => parseSubagentDelegation(tool, subagents), [tool, subagents]);
+  const childId = parsed.childSessionId;
+
   const models = useAppStore((s) => s.models);
   const cachedModels = useAppStore((s) => s.config.cachedModels);
-  const sessions = useAppStore((s) => s.sessions);
-  const workersByParent = useAppStore((s) => s.workersByParent);
-  const runningSessions = useAppStore((s) => s.runningSessions);
-  const streamingTextBySession = useAppStore((s) => s.streamingTextBySession);
-  const streamingToolsBySession = useAppStore((s) => s.streamingToolsBySession);
   const selectSession = useAppStore((s) => s.selectSession);
 
-  const parsed = useMemo(() => parseSubagentDelegation(tool, subagents), [tool, subagents]);
-
-  const childSession: Session | null = useMemo(() => {
-    if (!parsed.childSessionId) return null;
-    const direct = sessions.find((s) => s.id === parsed.childSessionId);
+  const childSession: Session | null = useAppStore((s) => {
+    if (!childId) return null;
+    const direct = s.sessions.find((item) => item.id === childId);
     if (direct) return direct;
-    for (const list of Object.values(workersByParent)) {
-      const hit = list.find((w) => w.id === parsed.childSessionId);
+    for (const list of Object.values(s.workersByParent)) {
+      const hit = list.find((w) => w.id === childId);
       if (hit) return hit;
     }
     return null;
-  }, [parsed.childSessionId, sessions, workersByParent]);
+  });
 
-  const childRunning = parsed.childSessionId
-    ? runningSessions[parsed.childSessionId] === true
-    : false;
-  const effectiveStatus: "running" | "completed" | "failed" | "cancelled" = childRunning
-    ? "running"
-    : childSession?.workerStatus === "completed"
-      ? "completed"
-      : childSession?.workerStatus === "failed"
-        ? "failed"
-        : childSession?.workerStatus === "cancelled"
-          ? "cancelled"
-          : childSession?.workerStatus === "running"
-            ? "running"
-            : parsed.status;
+  const childRunning = useAppStore((s) => (childId ? s.runningSessions[childId] === true : false));
+  const hasLiveText = useAppStore((s) =>
+    childId ? Boolean(s.streamingTextBySession[childId]) : false,
+  );
+  const liveText = useAppStore((s) =>
+    expanded && childId ? (s.streamingTextBySession[childId] ?? "") : "",
+  );
+  const liveLatestTool = useAppStore((s) => {
+    if (!childId) return null;
+    const list = s.streamingToolsBySession[childId];
+    return list && list.length > 0 ? list[list.length - 1] : null;
+  });
+
+  const effectiveStatus = resolveEffectiveSubagentStatus({
+    toolStatus: tool.status,
+    parsed,
+    childSession,
+    childRunning,
+  });
 
   const effectiveModelId = childSession?.modelId ?? parsed.modelId;
   const modelCatalog = models.length > 0 ? models : cachedModels;
@@ -227,16 +271,8 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
     ? (modelCatalog.find((m) => m.id === effectiveModelId)?.name ?? effectiveModelId)
     : null;
 
-  const liveTools = parsed.childSessionId
-    ? (streamingToolsBySession[parsed.childSessionId] ?? null)
-    : null;
-  const liveLatestTool = liveTools && liveTools.length > 0 ? liveTools[liveTools.length - 1] : null;
-  const liveText = parsed.childSessionId
-    ? (streamingTextBySession[parsed.childSessionId] ?? "")
-    : "";
-
   const effectiveSummary = childSession?.workerSummary ?? parsed.summary ?? parsed.error;
-  const hasDetails = Boolean(parsed.task || effectiveSummary || liveText || liveLatestTool);
+  const hasDetails = Boolean(parsed.task || effectiveSummary || hasLiveText || liveLatestTool);
   const headingName = parsed.subagentName ?? parsed.role ?? parsed.title;
 
   return (
@@ -298,9 +334,11 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
             <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
               {effectiveStatus === "running" && liveLatestTool
                 ? `${liveLatestTool.title}`
-                : parsed.title !== headingName
-                  ? parsed.title
-                  : parsed.task.replace(/\s+/g, " ").slice(0, 110)}
+                : effectiveStatus === "failed" && parsed.error
+                  ? parsed.error
+                  : parsed.title !== headingName
+                    ? parsed.title
+                    : parsed.task.replace(/\s+/g, " ").slice(0, 110)}
             </div>
           </div>
         </button>
@@ -360,7 +398,9 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
   );
 }
 
-export function ActiveSubagentsStrip({
+const EMPTY_SESSIONS: Session[] = [];
+
+function ActiveSubagentsStripInner({
   workers,
   maxWidth,
   onSelectWorker,
@@ -370,15 +410,24 @@ export function ActiveSubagentsStrip({
   onSelectWorker: (sessionId: string) => void;
 }) {
   const { t } = useTranslation();
-  const runningSessions = useAppStore((s) => s.runningSessions);
+  const runningWorkerKey = useAppStore((s) => {
+    let key = "";
+    for (const w of workers) {
+      if (s.runningSessions[w.id] === true || w.workerStatus === "running") {
+        key += `${w.id}\0`;
+      }
+    }
+    return key;
+  });
   const models = useAppStore((s) => s.models);
   const cachedModels = useAppStore((s) => s.config.cachedModels);
   const modelCatalog = models.length > 0 ? models : cachedModels;
 
-  const runningWorkers = useMemo(
-    () => workers.filter((w) => runningSessions[w.id] === true || w.workerStatus === "running"),
-    [workers, runningSessions],
-  );
+  const runningWorkers = useMemo(() => {
+    if (!runningWorkerKey) return EMPTY_SESSIONS;
+    const runningSet = new Set(runningWorkerKey.split("\0").filter(Boolean));
+    return workers.filter((w) => runningSet.has(w.id));
+  }, [workers, runningWorkerKey]);
 
   if (runningWorkers.length === 0) return null;
 
@@ -416,5 +465,24 @@ export function ActiveSubagentsStrip({
         })}
       </div>
     </div>
+  );
+}
+
+export function ActiveSubagentsStrip({
+  workers,
+  maxWidth,
+  onSelectWorker,
+}: {
+  workers: Session[];
+  maxWidth: number;
+  onSelectWorker: (sessionId: string) => void;
+}) {
+  if (workers.length === 0) return null;
+  return (
+    <ActiveSubagentsStripInner
+      workers={workers}
+      maxWidth={maxWidth}
+      onSelectWorker={onSelectWorker}
+    />
   );
 }

@@ -13,9 +13,30 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
+
+export function normalizeSubagentSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+export function sanitizeSubagentSlugInput(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9_-]/g, "");
+}
+
+export function createDuplicateSlug(baseSlug: string): string {
+  const normalizedBase = normalizeSubagentSlug(baseSlug) || "subagent";
+  const suffix =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 6)
+      : Math.random().toString(36).slice(2, 8);
+  return `${normalizedBase}-custom-${suffix}`;
+}
 
 const TOOL_PRESETS = [
   "Read",
@@ -94,21 +115,31 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
 
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<CustomSubagent | "new" | null>(null);
-  const [viewing, setViewing] = useState<CustomSubagent | null>(null);
+  const [viewingId, setViewingId] = useState<string | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [modelPickerId, setModelPickerId] = useState<string | null>(null);
   const [formModelOpen, setFormModelOpen] = useState(false);
-  const [togglingId, setTogglingId] = useState<string | null>(null);
-  const [updatingModelId, setUpdatingModelId] = useState<string | null>(null);
+  const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({});
+  const [updatingModelIds, setUpdatingModelIds] = useState<Record<string, boolean>>({});
+  const [duplicatingIds, setDuplicatingIds] = useState<Record<string, boolean>>({});
+  const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
+  const inFlightRef = useRef<Set<string>>(new Set());
 
   const [slug, setSlug] = useState("");
+  const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [model, setModel] = useState("");
   const [permissionMode, setPermissionMode] = useState<string>("");
   const [tools, setTools] = useState<string[]>(["Read", "Glob", "Grep", "Edit", "Write", "Bash"]);
+
+  const viewing = useMemo(
+    () => (viewingId ? (subagents.find((s) => s.id === viewingId) ?? null) : null),
+    [subagents, viewingId],
+  );
+  const normalizedSlug = useMemo(() => normalizeSubagentSlug(slug), [slug]);
 
   const effectiveProjectPath = useMemo(() => {
     const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
@@ -132,8 +163,20 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
         setFormModelOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setMenuId(null);
+        setModelPickerId(null);
+        setFormModelOpen(false);
+      }
+    };
     window.addEventListener("mousedown", onDocDown);
-    return () => window.removeEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
   }, [menuId, modelPickerId, formModelOpen]);
 
   const filtered = useMemo(() => {
@@ -161,13 +204,14 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
   const projectItems = useMemo(() => filtered.filter((s) => s.scope === "project"), [filtered]);
 
   const openEditor = (target: CustomSubagent | "new") => {
-    setViewing(null);
+    setViewingId(null);
     setMenuId(null);
     setModelPickerId(null);
     setFormModelOpen(false);
     setEditing(target);
     if (target === "new") {
       setSlug("");
+      setSlugManuallyEdited(false);
       setName("");
       setDescription("");
       setSystemPrompt("");
@@ -176,6 +220,7 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
       setTools(["Read", "Glob", "Grep", "Edit", "Write", "Bash"]);
     } else {
       setSlug(target.slug);
+      setSlugManuallyEdited(true);
       setName(target.name);
       setDescription(target.description);
       setSystemPrompt(target.systemPrompt);
@@ -196,14 +241,16 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
   };
 
   const handleSave = async () => {
-    if (!slug.trim() || !name.trim()) return;
+    const finalSlug = normalizeSubagentSlug(slug);
+    const finalName = name.trim();
+    if (!finalSlug || !finalName || saving) return;
     setSaving(true);
     try {
       const permVal = (permissionMode || null) as PermissionMode | null;
       if (editing === "new") {
         await window.agyDesktop.subagents.create({
-          slug: slug.trim(),
-          name: name.trim(),
+          slug: finalSlug,
+          name: finalName,
           description: description.trim(),
           systemPrompt,
           model: model.trim() || null,
@@ -214,8 +261,8 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
       } else if (editing) {
         await window.agyDesktop.subagents.update({
           id: editing.id,
-          slug: slug.trim(),
-          name: name.trim(),
+          slug: finalSlug,
+          name: finalName,
           description: description.trim(),
           systemPrompt,
           model: model.trim() || null,
@@ -234,10 +281,14 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
   };
 
   const handleDuplicate = async (sub: CustomSubagent) => {
+    const lockKey = `duplicate:${sub.id}`;
+    if (inFlightRef.current.has(lockKey)) return;
+    inFlightRef.current.add(lockKey);
     setMenuId(null);
+    setDuplicatingIds((prev) => ({ ...prev, [sub.id]: true }));
     try {
       await window.agyDesktop.subagents.create({
-        slug: `${sub.slug}-custom-${Date.now().toString(36).slice(-3)}`,
+        slug: createDuplicateSlug(sub.slug),
         name: `${sub.name} (Copy)`,
         description: sub.description,
         systemPrompt: sub.systemPrompt,
@@ -246,29 +297,47 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
         tools: sub.tools,
         enabled: true,
       });
-      setViewing(null);
+      setViewingId(null);
       await refreshExtensions();
       showToast(t("subagentDuplicated"), "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      inFlightRef.current.delete(lockKey);
+      setDuplicatingIds((prev) => {
+        const next = { ...prev };
+        delete next[sub.id];
+        return next;
+      });
     }
   };
 
   const handleToggle = async (sub: CustomSubagent, nextEnabled: boolean) => {
-    setTogglingId(sub.id);
+    const lockKey = `toggle:${sub.id}`;
+    if (inFlightRef.current.has(lockKey)) return;
+    inFlightRef.current.add(lockKey);
+    setTogglingIds((prev) => ({ ...prev, [sub.id]: true }));
     try {
       await window.agyDesktop.subagents.toggle(sub.id, nextEnabled, effectiveProjectPath);
       await refreshExtensions();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
-      setTogglingId(null);
+      inFlightRef.current.delete(lockKey);
+      setTogglingIds((prev) => {
+        const next = { ...prev };
+        delete next[sub.id];
+        return next;
+      });
     }
   };
 
   const handleSelectCardModel = async (sub: CustomSubagent, nextModel: string | null) => {
+    const lockKey = `model:${sub.id}`;
+    if (inFlightRef.current.has(lockKey)) return;
+    inFlightRef.current.add(lockKey);
     setModelPickerId(null);
-    setUpdatingModelId(sub.id);
+    setUpdatingModelIds((prev) => ({ ...prev, [sub.id]: true }));
     try {
       await window.agyDesktop.subagents.setModel(sub.id, nextModel, effectiveProjectPath);
       await refreshExtensions();
@@ -276,20 +345,36 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
-      setUpdatingModelId(null);
+      inFlightRef.current.delete(lockKey);
+      setUpdatingModelIds((prev) => {
+        const next = { ...prev };
+        delete next[sub.id];
+        return next;
+      });
     }
   };
 
   const handleDelete = async (sub: CustomSubagent) => {
+    const lockKey = `delete:${sub.id}`;
+    if (inFlightRef.current.has(lockKey)) return;
+    inFlightRef.current.add(lockKey);
     setMenuId(null);
+    setDeletingIds((prev) => ({ ...prev, [sub.id]: true }));
     try {
       await window.agyDesktop.subagents.delete(sub.id);
       if (editing && editing !== "new" && editing.id === sub.id) setEditing(null);
-      if (viewing?.id === sub.id) setViewing(null);
+      setViewingId((prev) => (prev === sub.id ? null : prev));
       await refreshExtensions();
       showToast(t("subagentDeleted"), "info");
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      inFlightRef.current.delete(lockKey);
+      setDeletingIds((prev) => {
+        const next = { ...prev };
+        delete next[sub.id];
+        return next;
+      });
     }
   };
 
@@ -306,49 +391,55 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
       ? (modelNameById.get(sub.model) ?? sub.model)
       : t("subagentModelInheritShort");
 
+    const hasOpenPopover = modelPickerId === sub.id || menuId === sub.id;
+
     return (
       <div
         key={sub.id}
         className={`group relative flex items-center gap-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-3.5 transition-colors hover:border-[var(--border-strong)] ${
-          !sub.enabled ? "opacity-65" : ""
+          hasOpenPopover ? "z-30" : ""
         }`}
       >
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)]">
-          <Bot className="h-4 w-4" />
-        </div>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-              {sub.name}
-            </span>
-            <span className="rounded-md bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
-              {scopeLabel}
-            </span>
+        <div
+          className={`flex min-w-0 flex-1 items-center gap-3.5 ${!sub.enabled ? "opacity-65" : ""}`}
+        >
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-surface)] text-[var(--text-secondary)]">
+            <Bot className="h-4 w-4" />
           </div>
 
-          <div className="mt-0.5 font-mono text-[11.5px] text-[var(--text-muted)]">
-            Task({sub.slug})
-          </div>
-
-          {sub.description && (
-            <p className="mt-1 line-clamp-1 text-xs text-[var(--text-secondary)]">
-              {sub.description}
-            </p>
-          )}
-
-          {sub.tools && sub.tools.length > 0 && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              {sub.tools.map((tool) => (
-                <span
-                  key={tool}
-                  className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
-                >
-                  {tool}
-                </span>
-              ))}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                {sub.name}
+              </span>
+              <span className="rounded-md bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
+                {scopeLabel}
+              </span>
             </div>
-          )}
+
+            <div className="mt-0.5 font-mono text-[11.5px] text-[var(--text-muted)]">
+              Task({sub.slug})
+            </div>
+
+            {sub.description && (
+              <p className="mt-1 line-clamp-1 text-xs text-[var(--text-secondary)]">
+                {sub.description}
+              </p>
+            )}
+
+            {sub.tools && sub.tools.length > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {sub.tools.map((tool) => (
+                  <span
+                    key={tool}
+                    className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
+                  >
+                    {tool}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -356,10 +447,11 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
           <div className="relative" data-subagent-popover>
             <button
               type="button"
-              disabled={updatingModelId === sub.id}
+              disabled={Boolean(updatingModelIds[sub.id])}
               title={sub.model ? activeModelLabel : t("subagentModel")}
               onClick={() => {
                 setMenuId(null);
+                setFormModelOpen(false);
                 setModelPickerId((prev) => (prev === sub.id ? null : sub.id));
               }}
               className={`inline-flex h-7 max-w-[148px] items-center gap-1 rounded-lg border px-2 text-[11px] transition-colors disabled:opacity-50 ${
@@ -422,8 +514,11 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
               type="button"
               title={t("subagentInspect")}
               onClick={() => {
+                setMenuId(null);
+                setModelPickerId(null);
+                setFormModelOpen(false);
                 setEditing(null);
-                setViewing(sub);
+                setViewingId(sub.id);
               }}
               className="rounded-lg p-1.5 text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100 focus:opacity-100"
             >
@@ -446,6 +541,7 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
               title={t("subagentMoreActions")}
               onClick={() => {
                 setModelPickerId(null);
+                setFormModelOpen(false);
                 setMenuId((prev) => (prev === sub.id ? null : sub.id));
               }}
               className={`rounded-lg p-1.5 text-[var(--text-muted)] transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
@@ -466,8 +562,10 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
                   role="menuitem"
                   onClick={() => {
                     setMenuId(null);
+                    setModelPickerId(null);
+                    setFormModelOpen(false);
                     setEditing(null);
-                    setViewing(sub);
+                    setViewingId(sub.id);
                   }}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
@@ -477,8 +575,9 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
                 <button
                   type="button"
                   role="menuitem"
+                  disabled={Boolean(duplicatingIds[sub.id])}
                   onClick={() => void handleDuplicate(sub)}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                 >
                   <Copy className="h-3.5 w-3.5" />
                   <span>{t("subagentDuplicateAction")}</span>
@@ -487,8 +586,9 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
                   <button
                     type="button"
                     role="menuitem"
+                    disabled={Boolean(deletingIds[sub.id])}
                     onClick={() => void handleDelete(sub)}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--status-error)] hover:bg-[var(--status-error)]/10 disabled:opacity-40"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     <span>{t("delete")}</span>
@@ -500,7 +600,7 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
 
           <SubagentSwitch
             checked={sub.enabled}
-            disabled={togglingId === sub.id}
+            disabled={Boolean(togglingIds[sub.id])}
             onChange={(next) => void handleToggle(sub, next)}
             label={sub.name}
           />
@@ -561,7 +661,7 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
             </div>
             <button
               type="button"
-              onClick={() => setViewing(null)}
+              onClick={() => setViewingId(null)}
               className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3.5 w-3.5" />
@@ -581,8 +681,9 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
           <div className="mt-3 flex justify-end gap-2">
             <button
               type="button"
+              disabled={Boolean(duplicatingIds[viewing.id])}
               onClick={() => void handleDuplicate(viewing)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
             >
               <Copy className="h-3.5 w-3.5" />
               <span>{t("subagentCloneCustomize")}</span>
@@ -614,14 +715,10 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
                 type="text"
                 value={name}
                 onChange={(e) => {
-                  setName(e.target.value);
-                  if (editing === "new" && !slug) {
-                    setSlug(
-                      e.target.value
-                        .toLowerCase()
-                        .replace(/[^a-z0-9_-]+/g, "-")
-                        .replace(/^-+|-+$/g, ""),
-                    );
+                  const nextName = e.target.value;
+                  setName(nextName);
+                  if (editing === "new" && !slugManuallyEdited) {
+                    setSlug(normalizeSubagentSlug(nextName));
                   }
                 }}
                 placeholder="Security Auditor"
@@ -633,7 +730,10 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
               <input
                 type="text"
                 value={slug}
-                onChange={(e) => setSlug(e.target.value)}
+                onChange={(e) => {
+                  setSlugManuallyEdited(true);
+                  setSlug(sanitizeSubagentSlugInput(e.target.value));
+                }}
                 placeholder="security-auditor"
                 className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
               />
@@ -675,7 +775,11 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
               <span className="text-[var(--text-secondary)]">{t("subagentModel")}</span>
               <button
                 type="button"
-                onClick={() => setFormModelOpen((v) => !v)}
+                onClick={() => {
+                  setMenuId(null);
+                  setModelPickerId(null);
+                  setFormModelOpen((v) => !v);
+                }}
                 className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
               >
                 <span className="flex min-w-0 items-center gap-1.5">
@@ -774,7 +878,7 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
             </button>
             <button
               type="button"
-              disabled={saving || !slug.trim() || !name.trim()}
+              disabled={saving || !normalizedSlug || !name.trim()}
               onClick={() => void handleSave()}
               className="rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
             >
