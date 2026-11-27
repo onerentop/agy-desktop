@@ -145,6 +145,10 @@ export interface WorkerMetricsSummary {
   durationMs: number;
   startedAt: number | null;
   endedAt: number | null;
+  /** Completed per-turn `[startedAt, endedAt]` execution intervals so multi-turn idle gaps are excluded. */
+  turnIntervals?: Array<[number, number]>;
+  /** Start timestamp of the currently running turn, if any. */
+  activeTurnStartedAt?: number | null;
   inputTokens: number;
   outputTokens: number;
   thinkingTokens: number;

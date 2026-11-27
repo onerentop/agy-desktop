@@ -2159,11 +2159,21 @@ export class AgentBridge {
           activeTurn?.activeSubagentTools ?? undefined,
         );
         if (subagentPolicy) {
-          return {
-            ...res,
-            decision: subagentPolicy.decision,
-            reason: subagentPolicy.reason,
-          };
+          if (subagentPolicy.decision === "deny") {
+            return {
+              ...res,
+              decision: "deny" as const,
+              reason: subagentPolicy.reason,
+            };
+          }
+          // Subagent read-only auto-allow must never override an explicit host-level deny.
+          if (res.decision !== "deny") {
+            return {
+              ...res,
+              decision: subagentPolicy.decision,
+              reason: subagentPolicy.reason,
+            };
+          }
         }
         const turnOverride = activeTurn?.overridePermissionMode;
         if (turnOverride === "ask" && res.decision === "allow") {

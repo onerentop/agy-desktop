@@ -271,6 +271,7 @@ export function computeContextInspectorView(input: {
   activeWorkerLiveMeta?: Array<{
     sessionId: string;
     startedAt: number | null;
+    fallbackCreatedAt?: number | null;
     liveStepCount: number;
     running: boolean;
   }>;
@@ -500,33 +501,58 @@ export function computeContextInspectorView(input: {
       wm.thinkingTokens,
       0,
     );
-    const wStart = wm.startedAt ?? live?.startedAt ?? null;
-    if (wStart && wm.endedAt && wm.endedAt > wStart && !live?.running) {
-      childIntervals.push([wStart, wm.endedAt]);
-    } else if (wStart && live?.running && nowMs > wStart) {
-      childIntervals.push([wStart, nowMs]);
+
+    let contributedHistory = false;
+    if (wm.turnIntervals && wm.turnIntervals.length > 0) {
+      for (const [s, e] of wm.turnIntervals) {
+        if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
+          childIntervals.push([s, e]);
+          contributedHistory = true;
+        }
+      }
+    } else if (wm.startedAt && wm.endedAt && wm.endedAt > wm.startedAt) {
+      const spanMs = wm.endedAt - wm.startedAt;
+      // Legacy summary without per-turn intervals: if span exceeds recorded durationMs,
+      // avoid counting inter-turn idle gaps by falling back to recorded active durationMs.
+      if (wm.durationMs > 0 && spanMs > wm.durationMs) {
+        subagentFallbackDurationMs += wm.durationMs;
+      } else {
+        childIntervals.push([wm.startedAt, wm.endedAt]);
+      }
+      contributedHistory = true;
     } else if (wm.durationMs > 0) {
       subagentFallbackDurationMs += wm.durationMs;
+      contributedHistory = true;
+    }
+
+    if (live?.running) {
+      // Never stretch an active re-run turn back to Turn 1's `wm.startedAt` across idle gaps.
+      const activeTurnStart =
+        live.startedAt ??
+        wm.activeTurnStartedAt ??
+        (!contributedHistory ? (wm.startedAt ?? live.fallbackCreatedAt ?? null) : null);
+      if (activeTurnStart && nowMs > activeTurnStart) {
+        childIntervals.push([activeTurnStart, nowMs]);
+      }
     }
   }
   for (const live of activeWorkerLiveMeta) {
     if (countedWorkerIds.has(live.sessionId)) continue;
     countedWorkerIds.add(live.sessionId);
     subagentTotalSteps += live.liveStepCount;
-    if (live.running && live.startedAt && nowMs > live.startedAt) {
-      childIntervals.push([live.startedAt, nowMs]);
+    const liveStart = live.startedAt ?? live.fallbackCreatedAt ?? null;
+    if (live.running && liveStart && nowMs > liveStart) {
+      childIntervals.push([liveStart, nowMs]);
     }
   }
 
   const subagentCount = countedWorkerIds.size;
-  const subagentDurationMs =
-    childIntervals.length > 0 ? mergeTimeIntervalsMs(childIntervals) : subagentFallbackDurationMs;
-  const mergedWallClockMs = mergeTimeIntervalsMs([...parentIntervals, ...childIntervals]);
+  const subagentDurationMs = mergeTimeIntervalsMs(childIntervals) + subagentFallbackDurationMs;
+  const mergedWallClockMs =
+    mergeTimeIntervalsMs([...parentIntervals, ...childIntervals]) + subagentFallbackDurationMs;
   const sessionTotalMs = Math.max(
     mergedWallClockMs,
-    persistedDurationMs +
-      activeTurnElapsed +
-      (childIntervals.length === 0 ? subagentFallbackDurationMs : 0),
+    persistedDurationMs + activeTurnElapsed + subagentFallbackDurationMs,
     trackedBreakdownMs,
   );
 

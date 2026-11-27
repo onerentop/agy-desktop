@@ -175,39 +175,26 @@ export function evaluateSubagentToolPolicy(
 ): { decision: "allow" | "deny"; reason: string } | null {
   if (!allowedTools || allowedTools.length === 0) return null;
   const allowSet = new Set(allowedTools.map((t) => t.trim().toLowerCase()));
-  const k = toolKind.toLowerCase();
-  const title = toolTitle.toLowerCase();
-  const combined = `${k} ${title}`;
+  const k = toolKind.trim().toLowerCase();
+  const titleTrim = toolTitle.trim();
+  const actionHead = titleTrim
+    .toLowerCase()
+    .replace(/^(?:run|call|invoke|use)\s+/i, "")
+    .trim();
 
-  // Browser preview tools
-  if (/browser_|browserpreview/.test(combined)) {
-    if (!allowSet.has("browserpreview") && !allowSet.has("mcp")) {
+  // 1. Explicit canonical ACP toolKind takes priority so file paths inside toolTitle
+  // (e.g. `toolKind: "read", toolTitle: "Read src/terminal.ts"` or `"Read src/browser_panel.ts"`)
+  // are never misclassified as Bash or BrowserPreview.
+  if (k === "read" || k === "search") {
+    if (allowSet.has("read") || allowSet.has("glob") || allowSet.has("grep")) {
       return {
-        decision: "deny",
-        reason: `Subagent tool allowlist [${allowedTools.join(", ")}] does not allow BrowserPreview`,
+        decision: "allow",
+        reason: "Permitted by active subagent read-only tool allowlist",
       };
     }
     return null;
   }
 
-  // Shell execution tools
-  if (
-    k === "execute" ||
-    k === "command" ||
-    k === "shell" ||
-    k === "bash" ||
-    /\b(run_command|execute|shell|terminal|bash|powershell)\b/.test(combined)
-  ) {
-    if (!allowSet.has("bash")) {
-      return {
-        decision: "deny",
-        reason: `Subagent tool allowlist [${allowedTools.join(", ")}] does not allow Bash / shell execution`,
-      };
-    }
-    return null;
-  }
-
-  // File write / edit / delete tools
   if (
     k === "edit" ||
     k === "write" ||
@@ -224,13 +211,71 @@ export function evaluateSubagentToolPolicy(
     return null;
   }
 
-  // Read-only file & search tools: auto-allow when explicitly permitted so read-only
-  // subagents running in background child sessions do not hang waiting for `ask` approvals.
+  if (k === "execute" || k === "command" || k === "shell" || k === "bash") {
+    if (!allowSet.has("bash")) {
+      return {
+        decision: "deny",
+        reason: `Subagent tool allowlist [${allowedTools.join(", ")}] does not allow Bash / shell execution`,
+      };
+    }
+    return null;
+  }
+
+  if (/^(?:browser_|browserpreview)/.test(k)) {
+    if (!allowSet.has("browserpreview") && !allowSet.has("mcp")) {
+      return {
+        decision: "deny",
+        reason: `Subagent tool allowlist [${allowedTools.join(", ")}] does not allow BrowserPreview`,
+      };
+    }
+    return null;
+  }
+
+  // 2. Fallback classification when toolKind is generic (e.g. "other" or empty):
+  // inspect only the leading tool/action token in toolTitle (never arbitrary path substrings),
+  // and evaluate mutating/privileged categories BEFORE read-only auto-allow.
+  if (/^(?:mcp_[a-z0-9_-]+_)?(?:browser_[a-z0-9_]+|browserpreview)\b/.test(actionHead)) {
+    if (!allowSet.has("browserpreview") && !allowSet.has("mcp")) {
+      return {
+        decision: "deny",
+        reason: `Subagent tool allowlist [${allowedTools.join(", ")}] does not allow BrowserPreview`,
+      };
+    }
+    return null;
+  }
+
   if (
-    k === "read" ||
-    k === "search" ||
-    /\b(read_file|view_file|grep|glob|find|list_dir|search)\b/.test(combined) ||
-    /^file\s+/i.test(toolTitle)
+    /^(?:edit_file|write_file|delete_file|remove_file|create_file|replace_file_content|multi_replace_file_content|apply_patch|patch_file|patch|write_to_file|edit|write|delete|move|rename|file\s+(?:write|edit|delete|create|modify|patch|move|rename))\b/.test(
+      actionHead,
+    )
+  ) {
+    if (!allowSet.has("edit") && !allowSet.has("write")) {
+      return {
+        decision: "deny",
+        reason: `Subagent tool allowlist [${allowedTools.join(", ")}] does not allow file modifications (Edit/Write)`,
+      };
+    }
+    return null;
+  }
+
+  if (
+    /^(?:run_command|execute_command|exec_command|execute|shell|terminal|bash|powershell|pwsh|cmd|command)\b/.test(
+      actionHead,
+    )
+  ) {
+    if (!allowSet.has("bash")) {
+      return {
+        decision: "deny",
+        reason: `Subagent tool allowlist [${allowedTools.join(", ")}] does not allow Bash / shell execution`,
+      };
+    }
+    return null;
+  }
+
+  if (
+    /^(?:read_file|view_file|view_file_outline|view_code_item|read|grep|grep_search|glob|find|find_by_name|list_dir|search|ripgrep|file\s+(?:read|view|search|list|find))\b/.test(
+      actionHead,
+    )
   ) {
     if (allowSet.has("read") || allowSet.has("glob") || allowSet.has("grep")) {
       return {

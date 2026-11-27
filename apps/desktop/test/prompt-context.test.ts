@@ -1,6 +1,7 @@
 import type { CustomSubagent, ProjectMemory, SkillEntry } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
 import {
+  evaluateSubagentToolPolicy,
   materializeBuiltInSubagents,
   parseSubagentMarkdown,
   sanitizeSubagentModel,
@@ -227,5 +228,50 @@ Measure before optimizing and cite exact file/line numbers.`,
     expect(rosterPrompt).toContain("`fixer` (修复者)");
     expect(rosterPrompt).toContain("`code-reviewer` (代码审查员)");
     expect(rosterPrompt).not.toContain("`ui-designer`");
+  });
+
+  it("enforces subagent tool allowlists accurately across canonical kinds, generic fallback titles, and tricky file paths", () => {
+    const readOnly = ["Read", "Glob", "Grep"];
+
+    // High-severity fix: generic toolKind="other" with mutating tool titles must be denied,
+    // even if title starts with "File " or path contains "search"/"find".
+    expect(evaluateSubagentToolPolicy("other", "edit_file src/app.ts", readOnly)?.decision).toBe(
+      "deny",
+    );
+    expect(evaluateSubagentToolPolicy("other", "File write src/app.ts", readOnly)?.decision).toBe(
+      "deny",
+    );
+    expect(
+      evaluateSubagentToolPolicy("other", "write_file src/search.ts", readOnly)?.decision,
+    ).toBe("deny");
+    expect(
+      evaluateSubagentToolPolicy("other", "Run write_to_file src/find.ts", readOnly)?.decision,
+    ).toBe("deny");
+
+    // Medium-severity fix: canonical read/search tools touching paths with shell/browser words
+    // must NOT be misclassified as Bash or BrowserPreview.
+    expect(evaluateSubagentToolPolicy("read", "Read src/terminal.ts", readOnly)?.decision).toBe(
+      "allow",
+    );
+    expect(
+      evaluateSubagentToolPolicy("read", "Read src/browser_panel.tsx", readOnly)?.decision,
+    ).toBe("allow");
+    expect(
+      evaluateSubagentToolPolicy("search", "Grep execute in src/shell.ts", readOnly)?.decision,
+    ).toBe("allow");
+    expect(
+      evaluateSubagentToolPolicy("other", "read_file src/terminal.ts", readOnly)?.decision,
+    ).toBe("allow");
+
+    // Generic fallback Bash / BrowserPreview tools are still denied for read-only subagents
+    expect(evaluateSubagentToolPolicy("other", "run_command npm test", readOnly)?.decision).toBe(
+      "deny",
+    );
+    expect(evaluateSubagentToolPolicy("other", "browser_click e12", readOnly)?.decision).toBe(
+      "deny",
+    );
+
+    // Unknown tool targeting a path containing "search" must defer (null), not auto-allow
+    expect(evaluateSubagentToolPolicy("other", "custom_action src/search.ts", readOnly)).toBeNull();
   });
 });

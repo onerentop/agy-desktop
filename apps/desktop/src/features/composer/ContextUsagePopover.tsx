@@ -65,7 +65,8 @@ export function ContextUsagePopover({
     () =>
       workers.map((w) => ({
         sessionId: w.id,
-        startedAt: turnStartedAtBySession[w.id] ?? w.createdAt ?? null,
+        startedAt: turnStartedAtBySession[w.id] ?? null,
+        fallbackCreatedAt: w.createdAt ?? null,
         liveStepCount: streamingToolsBySession[w.id]?.length ?? 0,
         running: runningSessions[w.id] === true || w.workerStatus === "running",
       })),

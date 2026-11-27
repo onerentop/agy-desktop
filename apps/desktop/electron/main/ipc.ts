@@ -456,12 +456,18 @@ export function registerIpcHandlers(deps: {
         let outputTokens = 0;
         let thinkingTokens = 0;
         let hasRunningTurn = false;
+        let activeTurnStartedAt: number | null = null;
+        const turnIntervals: Array<[number, number]> = [];
         for (const tr of turns) {
           if (startedAt === null || tr.startedAt < startedAt) startedAt = tr.startedAt;
           if (tr.status === "running") {
             hasRunningTurn = true;
+            if (activeTurnStartedAt === null || tr.startedAt > activeTurnStartedAt) {
+              activeTurnStartedAt = tr.startedAt;
+            }
           } else if (tr.endedAt && tr.endedAt > tr.startedAt) {
             durationMs += tr.endedAt - tr.startedAt;
+            turnIntervals.push([tr.startedAt, tr.endedAt]);
             if (endedAt === null || tr.endedAt > endedAt) endedAt = tr.endedAt;
           }
           inputTokens += tr.inputTokens;
@@ -508,6 +514,8 @@ export function registerIpcHandlers(deps: {
           durationMs,
           startedAt,
           endedAt,
+          turnIntervals,
+          activeTurnStartedAt,
           inputTokens,
           outputTokens,
           thinkingTokens,

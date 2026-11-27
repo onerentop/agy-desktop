@@ -416,4 +416,86 @@ describe("Context usage inspector & live token throughput metrics", () => {
     expect(view.subagentTotalTokens).toBe(38_300);
     expect(view.sessionCostLabel).not.toBe(view.turnCostLabel);
   });
+
+  it("preserves fallback worker durations alongside interval workers and excludes inter-turn idle gaps on multi-turn/rerun workers", () => {
+    const view = computeContextInspectorView({
+      blocks: [],
+      turns: [
+        {
+          id: "p1",
+          sessionId: "parent-2",
+          seq: 1,
+          status: "completed",
+          preTreeOid: null,
+          postTreeOid: null,
+          inputTokens: 5_000,
+          outputTokens: 200,
+          thinkingTokens: 0,
+          startedAt: 10_000,
+          endedAt: 15_000, // 5s parent
+        },
+      ],
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: false,
+      telemetry: createEmptySessionTelemetry(),
+      modelId: "gemini-4-neon",
+      nowMs: 120_000,
+      workerMetrics: [
+        // Worker A: multi-turn worker with 80s idle gap between Turn 1 [12s..22s] and Turn 2 [102s..112s],
+        // currently re-running Turn 3 starting at 115s (nowMs = 120s => +5s).
+        {
+          sessionId: "wa",
+          parentSessionId: "parent-2",
+          stepCount: 5,
+          durationMs: 20_000,
+          startedAt: 12_000,
+          endedAt: null,
+          turnIntervals: [
+            [12_000, 22_000],
+            [102_000, 112_000],
+          ],
+          activeTurnStartedAt: 115_000,
+          inputTokens: 8_000,
+          outputTokens: 400,
+          thinkingTokens: 100,
+          totalTokens: 8_500,
+          modelId: "gemini-4-neon",
+          recentSteps: [],
+        },
+        // Worker B: fallback-only durationMs (no start/end timestamps)
+        {
+          sessionId: "wb",
+          parentSessionId: "parent-2",
+          stepCount: 2,
+          durationMs: 15_000,
+          startedAt: null,
+          endedAt: null,
+          inputTokens: 3_000,
+          outputTokens: 200,
+          thinkingTokens: 0,
+          totalTokens: 3_200,
+          modelId: "gemini-4-neon",
+          recentSteps: [],
+        },
+      ],
+      activeWorkerLiveMeta: [
+        {
+          sessionId: "wa",
+          startedAt: 115_000,
+          fallbackCreatedAt: 12_000,
+          liveStepCount: 6,
+          running: true,
+        },
+      ],
+    });
+
+    // Worker A active intervals: [12s..22s] (10s) + [102s..112s] (10s) + [115s..120s] (5s) = 25s
+    // Worker B fallback: +15s (MUST NOT be dropped when childIntervals is non-empty!)
+    expect(view.subagentDurationMs).toBe(40_000);
+    // Parent [10s..15s] merged with Worker A [12s..22s], [102s..112s], [115s..120s] = [10s..22s] (12s) + 10s + 5s = 27s, + Worker B fallback 15s = 42s
+    expect(view.sessionTotalMs).toBe(42_000);
+    expect(view.subagentTotalSteps).toBe(8);
+  });
 });

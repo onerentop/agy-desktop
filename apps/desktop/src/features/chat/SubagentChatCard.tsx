@@ -370,6 +370,7 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
 
   const effectiveStartAt =
     childStartedAt ??
+    workerMetric?.activeTurnStartedAt ??
     workerMetric?.startedAt ??
     parsed.startedAt ??
     childSession?.createdAt ??
@@ -684,7 +685,8 @@ function ActiveSubagentsStripInner({
     const m = metricById.get(w.id);
     const liveCount = streamingToolsBySession[w.id]?.length ?? 0;
     totalRunningSteps += Math.max(liveCount, m?.stepCount ?? 0);
-    const start = turnStartedAtBySession[w.id] ?? m?.startedAt ?? w.createdAt;
+    const start =
+      turnStartedAtBySession[w.id] ?? m?.activeTurnStartedAt ?? m?.startedAt ?? w.createdAt;
     if (start && nowMs > start) intervals.push([start, nowMs]);
   }
   const activeWallMs = mergeTimeIntervalsMs(intervals);
@@ -715,7 +717,8 @@ function ActiveSubagentsStripInner({
             : null;
           const m = metricById.get(w.id);
           const steps = Math.max(streamingToolsBySession[w.id]?.length ?? 0, m?.stepCount ?? 0);
-          const start = turnStartedAtBySession[w.id] ?? m?.startedAt ?? w.createdAt;
+          const start =
+            turnStartedAtBySession[w.id] ?? m?.activeTurnStartedAt ?? m?.startedAt ?? w.createdAt;
           const durMs = start ? Math.max(0, nowMs - start) : 0;
           const needsApproval =
             (pendingPermissionsBySession[w.id]?.length ?? 0) +
