@@ -251,9 +251,11 @@ export function computeContextInspectorView(input: {
 
   // Estimate tokens from transcript blocks since last compaction + live streams
   let startIdx = 0;
+  let lastCompactionAt: number | null = null;
   for (let i = blocks.length - 1; i >= 0; i--) {
     if (blocks[i]?.kind === "compaction") {
       startIdx = i;
+      lastCompactionAt = blocks[i]?.createdAt ?? null;
       break;
     }
   }
@@ -301,52 +303,47 @@ export function computeContextInspectorView(input: {
   const liveStreamThinkingTokens = estimateTextTokens(liveThinking);
   const estTotalOccupancy = estBlocksTokens + liveStreamOutputTokens + liveStreamThinkingTokens;
 
-  // Prefer ACP-reported usage; fall back to turn records and accurate CJK/ASCII estimation
-  let persistedIn = 0;
-  let persistedOut = 0;
-  let persistedThink = 0;
+  // Prefer ACP-reported usage; fall back to the most recent post-compaction turn with usage
+  // (NEVER sum all historical turns' inputTokens into single-turn/context occupancy) and finally
+  // to accurate CJK/ASCII block estimation.
   let persistedDurationMs = 0;
   for (const tr of turns) {
-    persistedIn += tr.inputTokens;
-    persistedOut += tr.outputTokens;
-    persistedThink += tr.thinkingTokens;
     if (tr.endedAt && tr.endedAt > tr.startedAt) {
       persistedDurationMs += tr.endedAt - tr.startedAt;
     }
   }
   const latestTurn = turns[turns.length - 1];
+  let latestTurnWithUsage: Turn | undefined;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const tr = turns[i];
+    if (!tr) continue;
+    if (lastCompactionAt !== null && tr.startedAt < lastCompactionAt) break;
+    if (tr.inputTokens > 0 || tr.outputTokens > 0 || tr.thinkingTokens > 0) {
+      latestTurnWithUsage = tr;
+      break;
+    }
+  }
 
   const reportedIn =
     telemetry && telemetry.lastTurnInputTokens > 0
       ? telemetry.lastTurnInputTokens
-      : (latestTurn?.inputTokens ?? 0);
+      : (latestTurnWithUsage?.inputTokens ?? 0);
   const reportedOut =
     telemetry && telemetry.lastTurnOutputTokens > 0
       ? telemetry.lastTurnOutputTokens
-      : (latestTurn?.outputTokens ?? 0);
+      : isRunning
+        ? 0
+        : (latestTurnWithUsage?.outputTokens ?? 0);
   const reportedThink =
     telemetry && telemetry.lastTurnThinkingTokens > 0
       ? telemetry.lastTurnThinkingTokens
-      : (latestTurn?.thinkingTokens ?? 0);
+      : isRunning
+        ? 0
+        : (latestTurnWithUsage?.thinkingTokens ?? 0);
 
-  const inputTokens =
-    reportedIn > 0 ? reportedIn : persistedIn > 0 ? persistedIn : Math.max(0, estBlocksTokens);
-  const outputTokens =
-    reportedOut > 0
-      ? reportedOut
-      : isRunning
-        ? liveStreamOutputTokens
-        : persistedOut > 0
-          ? persistedOut
-          : liveStreamOutputTokens;
-  const thinkingTokens =
-    reportedThink > 0
-      ? reportedThink
-      : isRunning
-        ? liveStreamThinkingTokens
-        : persistedThink > 0
-          ? persistedThink
-          : liveStreamThinkingTokens;
+  const inputTokens = reportedIn > 0 ? reportedIn : Math.max(0, estBlocksTokens);
+  const outputTokens = reportedOut > 0 ? reportedOut : liveStreamOutputTokens;
+  const thinkingTokens = reportedThink > 0 ? reportedThink : liveStreamThinkingTokens;
 
   const cachedReadTokens = telemetry?.lastTurnCachedReadTokens;
   const cachedWriteTokens = telemetry?.lastTurnCachedWriteTokens;
@@ -354,11 +351,12 @@ export function computeContextInspectorView(input: {
 
   // Count tool calls in the active/latest turn so we know whether PromptResponse.usage
   // represents a single LLM call or a cumulative sum across multiple tool round-trips.
+  const referenceTurn = latestTurnWithUsage ?? latestTurn;
   let latestTurnToolCallCount = isRunning ? liveTools.length : 0;
-  if (!isRunning && latestTurn) {
+  if (!isRunning && referenceTurn) {
     for (let i = startIdx; i < blocks.length; i++) {
       const b = blocks[i];
-      if (b?.kind === "tool_call" && b.turnId === latestTurn.id) {
+      if (b?.kind === "tool_call" && b.turnId === referenceTurn.id) {
         latestTurnToolCallCount += 1;
       }
     }
@@ -456,10 +454,13 @@ export function computeContextInspectorView(input: {
       telemetry.lastTurnResponseMs,
     );
     tokensPerSecEstimated = telemetry.lastTurnOutputEstimated;
-  } else if (latestTurn?.endedAt && latestTurn.endedAt > latestTurn.startedAt) {
-    const turnGen = latestTurn.outputTokens + latestTurn.thinkingTokens;
+  } else if (referenceTurn?.endedAt && referenceTurn.endedAt > referenceTurn.startedAt) {
+    const turnGen = referenceTurn.outputTokens + referenceTurn.thinkingTokens;
     if (turnGen > 0) {
-      tokensPerSec = calculateTokensPerSecond(turnGen, latestTurn.endedAt - latestTurn.startedAt);
+      tokensPerSec = calculateTokensPerSecond(
+        turnGen,
+        referenceTurn.endedAt - referenceTurn.startedAt,
+      );
       tokensPerSecEstimated = false;
     }
   }
@@ -473,10 +474,9 @@ export function computeContextInspectorView(input: {
   );
   let priorTurnsCostUsd = 0;
   const completedTurns = turns.filter((tr) => tr.status !== "running");
-  const priorCount = isRunning ? completedTurns.length : Math.max(0, completedTurns.length - 1);
-  for (let i = 0; i < priorCount; i++) {
-    const tr = completedTurns[i];
-    if (!tr) continue;
+  const excludedCostTurnId = isRunning ? null : (referenceTurn?.id ?? null);
+  for (const tr of completedTurns) {
+    if (excludedCostTurnId && tr.id === excludedCostTurnId) continue;
     priorTurnsCostUsd += estimateApiCostUsd(
       modelId,
       tr.inputTokens,

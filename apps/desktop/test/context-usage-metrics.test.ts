@@ -235,4 +235,110 @@ describe("Context usage inspector & live token throughput metrics", () => {
     expect(viewFallback.remainPct).toBeGreaterThan(90);
     expect(viewFallback.turnTotalTokens).toBe(1_300_000);
   });
+
+  it("never sums historical turns' inputTokens into context occupancy when latest turn is running or cancelled", () => {
+    const historicalTurns = Array.from({ length: 12 }, (_, idx) => ({
+      id: `t-${idx + 1}`,
+      sessionId: "s1",
+      seq: idx + 1,
+      status: "completed" as const,
+      preTreeOid: null,
+      postTreeOid: null,
+      inputTokens: idx === 11 ? 88_169 : 450_000,
+      outputTokens: 2_000,
+      thinkingTokens: 800,
+      startedAt: (idx + 1) * 10_000,
+      endedAt: (idx + 1) * 10_000 + 5_000,
+    }));
+
+    // Case 1: New turn is running with 0 tokens so far (e.g., right after app restart)
+    const runningTurns = [
+      ...historicalTurns,
+      {
+        id: "t-13",
+        sessionId: "s1",
+        seq: 13,
+        status: "running" as const,
+        preTreeOid: null,
+        postTreeOid: null,
+        inputTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        startedAt: 130_000,
+        endedAt: null,
+      },
+    ];
+    const runningView = computeContextInspectorView({
+      blocks: [],
+      turns: runningTurns,
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: true,
+      telemetry: createEmptySessionTelemetry(),
+      modelId: "gemini-4-neon",
+      nowMs: 135_000,
+    });
+    expect(runningView.inputTokens).toBe(88_169);
+    expect(runningView.usedTokens).toBe(88_169);
+    expect(runningView.remainPct).toBe(91);
+
+    // Case 2: Latest turn was cancelled with 0 tokens
+    const cancelledTurns = [
+      ...historicalTurns,
+      {
+        id: "t-13",
+        sessionId: "s1",
+        seq: 13,
+        status: "cancelled" as const,
+        preTreeOid: null,
+        postTreeOid: null,
+        inputTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        startedAt: 130_000,
+        endedAt: 132_000,
+      },
+    ];
+    const cancelledView = computeContextInspectorView({
+      blocks: [],
+      turns: cancelledTurns,
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: false,
+      telemetry: undefined,
+      modelId: "gemini-4-neon",
+      nowMs: 140_000,
+    });
+    expect(cancelledView.inputTokens).toBe(88_169);
+    expect(cancelledView.usedTokens).toBeLessThan(100_000);
+    expect(cancelledView.remainPct).toBeGreaterThan(90);
+
+    // Case 3: Restarted right after a compaction block — pre-compaction turns must be ignored
+    const compactedView = computeContextInspectorView({
+      blocks: [
+        {
+          id: "c1",
+          sessionId: "s1",
+          turnId: null,
+          seq: 100,
+          role: "system" as const,
+          kind: "compaction" as const,
+          payload: { summary: "Compacted session summary." },
+          createdAt: 150_000,
+        },
+      ],
+      turns: historicalTurns,
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: false,
+      telemetry: undefined,
+      modelId: "gemini-4-neon",
+      nowMs: 155_000,
+    });
+    expect(compactedView.inputTokens).toBeLessThan(1_000);
+    expect(compactedView.usedTokens).toBeLessThan(1_000);
+  });
 });

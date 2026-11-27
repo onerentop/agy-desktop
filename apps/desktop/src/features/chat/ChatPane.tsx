@@ -733,6 +733,7 @@ export function ChatPane() {
                           entries={segment.entries}
                           summary={segment.summary}
                           isActive={Boolean(turn?.status === "running" && isRunning)}
+                          turnStatus={turn?.status}
                           forceReveal={hasHighlighted}
                           projectPath={effectiveWorkspacePath}
                           autoCollapseThinking={config.autoCollapseThinking}

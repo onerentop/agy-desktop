@@ -1,3 +1,4 @@
+import type { TurnStatus } from "@agy-desktop/shared";
 import {
   AlertCircle,
   Brain,
@@ -306,6 +307,7 @@ export function TurnProcessDisclosure({
   entries,
   summary,
   isActive,
+  turnStatus,
   hasAnswerText = false,
   forceReveal = false,
   projectPath,
@@ -317,6 +319,7 @@ export function TurnProcessDisclosure({
   entries: ProcessEntry[];
   summary: ProcessSummaryCounts;
   isActive: boolean;
+  turnStatus?: TurnStatus;
   hasAnswerText?: boolean;
   forceReveal?: boolean;
   projectPath: string | null;
@@ -369,13 +372,18 @@ export function TurnProcessDisclosure({
 
   if (entries.length === 0) return null;
 
+  const turnErrored = turnStatus === "error";
+  const turnCancelled = turnStatus === "cancelled";
+
   const statusText = processStillWorking
     ? summary.totalTools === 0 && summary.thinkingCount > 0
       ? t("thinkingStreaming")
       : t("processRunning")
-    : summary.failedCount > 0
+    : turnErrored
       ? t("processFailed")
-      : t("processCompleted");
+      : turnCancelled
+        ? t("processCancelled")
+        : t("processCompleted");
 
   const timingText = processStillWorking
     ? elapsedSec > 0
@@ -397,8 +405,10 @@ export function TurnProcessDisclosure({
       >
         {processStillWorking ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
-        ) : summary.failedCount > 0 ? (
+        ) : turnErrored ? (
           <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-error)]" />
+        ) : turnCancelled ? (
+          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
         ) : (
           <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]" />
         )}
