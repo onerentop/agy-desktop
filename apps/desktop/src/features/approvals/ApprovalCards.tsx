@@ -190,13 +190,33 @@ export function AskToolCard({
       const next = selected.includes(optionId)
         ? selected.filter((id) => id !== optionId)
         : [...selected, optionId];
-      setAskDraft(current.requestId, { selected: next, useCustom: false });
+      setAskDraft(current.requestId, { selected: next });
     } else {
       onRespond(current.requestId, [optionId]);
     }
   };
 
-  const canSubmit = useCustom ? customText.trim().length > 0 : selected.length > 0;
+  const trimmedCustom = customText.trim();
+  const canSubmit = current.multiSelect
+    ? selected.length > 0 || (useCustom && trimmedCustom.length > 0)
+    : useCustom
+      ? trimmedCustom.length > 0
+      : selected.length > 0;
+
+  const submitAnswer = () => {
+    if (!canSubmit) return;
+    if (current.multiSelect) {
+      onRespond(
+        current.requestId,
+        selected,
+        useCustom && trimmedCustom ? trimmedCustom : undefined,
+      );
+    } else if (useCustom) {
+      onRespond(current.requestId, [], trimmedCustom);
+    } else {
+      onRespond(current.requestId, selected);
+    }
+  };
 
   return (
     <div className="mx-auto mb-2 w-full max-w-[760px] rounded-2xl border border-[var(--status-approval)]/40 bg-[var(--ds-bg-composer)] p-4 shadow-[var(--ds-shadow-composer)]">
@@ -220,24 +240,40 @@ export function AskToolCard({
 
       <div className="mt-3 flex max-h-[min(320px,36dvh)] flex-col gap-1.5 overflow-y-auto pr-0.5">
         {current.options.map((opt) => {
-          const isPicked = !useCustom && selected.includes(opt.optionId);
+          const isPicked = current.multiSelect
+            ? selected.includes(opt.optionId)
+            : !useCustom && selected.includes(opt.optionId);
           return (
             <button
               key={opt.optionId}
               type="button"
               onClick={() => toggleOption(opt.optionId)}
-              className={`flex flex-col items-start rounded-xl border px-3 py-2 text-left text-[13px] transition-colors ${
+              className={`flex items-start gap-2.5 rounded-xl border px-3 py-2 text-left text-[13px] transition-colors ${
                 isPicked
                   ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "border-[var(--border-subtle)] bg-[var(--ds-tile)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--ds-tile-hover)]"
               }`}
             >
-              <span className="font-medium">{opt.label}</span>
-              {opt.description && (
-                <span className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                  {opt.description}
+              {current.multiSelect && (
+                <span
+                  aria-hidden="true"
+                  className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                    isPicked
+                      ? "border-[var(--accent-neutral)] bg-[var(--accent-neutral)] text-[var(--accent-contrast)]"
+                      : "border-[var(--border-strong)] bg-transparent"
+                  }`}
+                >
+                  {isPicked && <Check className="h-3 w-3 stroke-[2.5]" />}
                 </span>
               )}
+              <span className="flex min-w-0 flex-1 flex-col items-start">
+                <span className="font-medium">{opt.label}</span>
+                {opt.description && (
+                  <span className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                    {opt.description}
+                  </span>
+                )}
+              </span>
             </button>
           );
         })}
@@ -252,9 +288,28 @@ export function AskToolCard({
         >
           <button
             type="button"
-            onClick={() => setAskDraft(current.requestId, { useCustom: !useCustom, selected: [] })}
-            className="flex w-full items-center justify-between text-left text-[13px] font-medium text-[var(--text-primary)]"
+            onClick={() =>
+              setAskDraft(
+                current.requestId,
+                current.multiSelect
+                  ? { useCustom: !useCustom }
+                  : { useCustom: !useCustom, selected: [] },
+              )
+            }
+            className="flex w-full items-center gap-2.5 text-left text-[13px] font-medium text-[var(--text-primary)]"
           >
+            {current.multiSelect && (
+              <span
+                aria-hidden="true"
+                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                  useCustom
+                    ? "border-[var(--accent-neutral)] bg-[var(--accent-neutral)] text-[var(--accent-contrast)]"
+                    : "border-[var(--border-strong)] bg-transparent"
+                }`}
+              >
+                {useCustom && <Check className="h-3 w-3 stroke-[2.5]" />}
+              </span>
+            )}
             <span>{t("askCustomOption")}</span>
           </button>
           {useCustom && (
@@ -265,9 +320,9 @@ export function AskToolCard({
               onChange={(e) => setAskDraft(current.requestId, { customText: e.target.value })}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === "Enter" && customText.trim()) {
+                if (e.key === "Enter" && canSubmit) {
                   e.preventDefault();
-                  onRespond(current.requestId, [], customText.trim());
+                  submitAnswer();
                 }
               }}
               placeholder={t("askCustomPlaceholder")}
@@ -290,13 +345,7 @@ export function AskToolCard({
           <button
             type="button"
             disabled={!canSubmit}
-            onClick={() => {
-              if (useCustom) {
-                onRespond(current.requestId, [], customText.trim());
-              } else {
-                onRespond(current.requestId, selected);
-              }
-            }}
+            onClick={submitAnswer}
             className="rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
           >
             {t("askSubmit")}

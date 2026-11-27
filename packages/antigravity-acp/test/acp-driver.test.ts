@@ -1030,6 +1030,29 @@ rl.on("line", async (line) => {
         },
       },
     });
+    const r3 = await callClient("elicitation/create", {
+      sessionId: "elicit-s1",
+      toolCallId: "call_q_3",
+      mode: "form",
+      message: "The agent has a question.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          q1: {
+            type: "array",
+            title: "Select features",
+            items: {
+              anyOf: [
+                { const: "1", title: "Timeline" },
+                { const: "2", title: "Metrics" },
+                { const: "3", title: "Cards" },
+              ],
+            },
+          },
+          q1_other: { type: "string", title: "Other" },
+        },
+      },
+    });
     send({
       jsonrpc: "2.0",
       method: "session/update",
@@ -1045,7 +1068,9 @@ rl.on("line", async (line) => {
               ";r1=" +
               JSON.stringify(r1) +
               ";r2=" +
-              JSON.stringify(r2),
+              JSON.stringify(r2) +
+              ";r3=" +
+              JSON.stringify(r3),
           },
         },
       },
@@ -1076,7 +1101,11 @@ rl.on("line", async (line) => {
           if (askCount === 1) {
             return { optionIds: ["1"] };
           }
-          return { optionIds: [], customAnswer: "feat/custom-branch" };
+          if (askCount === 2) {
+            return { optionIds: [], customAnswer: "feat/custom-branch" };
+          }
+          expect(req.multiSelect).toBe(true);
+          return { optionIds: ["1", "3"], customAnswer: "plus dark mode" };
         },
         readWorkspaceTextFile: async () => "",
       },
@@ -1093,6 +1122,9 @@ rl.on("line", async (line) => {
       expect(text).toContain("cap=true");
       expect(text).toContain('r1={"action":"accept","content":{"q1":"1"}}');
       expect(text).toContain('r2={"action":"accept","content":{"q1_other":"feat/custom-branch"}}');
+      expect(text).toContain(
+        'r3={"action":"accept","content":{"q1":["1","3"],"q1_other":"plus dark mode"}}',
+      );
     } finally {
       await runtime.stop();
     }

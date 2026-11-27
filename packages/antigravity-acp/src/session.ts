@@ -1249,7 +1249,28 @@ export class AcpSessionRuntime {
       const answer = await callbacks.awaitUserAsk(request);
       const trimmedCustom = answer.customAnswer?.trim();
 
-      if (trimmedCustom && answer.optionIds.length === 0) {
+      if (answer.optionIds.length === 0 && !trimmedCustom) {
+        return { action: "decline" };
+      }
+
+      if (answer.optionIds.length > 0) {
+        if (q.fieldType === "array") {
+          content[q.fieldKey] =
+            trimmedCustom && !q.otherFieldKey
+              ? [...answer.optionIds, trimmedCustom]
+              : answer.optionIds;
+        } else if (q.fieldType === "boolean") {
+          content[q.fieldKey] = answer.optionIds[0] === "true";
+        } else {
+          const first = answer.optionIds[0];
+          if (first !== undefined) {
+            content[q.fieldKey] = first;
+          }
+        }
+        if (trimmedCustom && q.otherFieldKey) {
+          content[q.otherFieldKey] = trimmedCustom;
+        }
+      } else if (trimmedCustom) {
         if (q.otherFieldKey) {
           content[q.otherFieldKey] = trimmedCustom;
         } else if (q.fieldType === "string") {
@@ -1259,19 +1280,6 @@ export class AcpSessionRuntime {
         } else {
           return { action: "decline" };
         }
-      } else if (answer.optionIds.length > 0) {
-        if (q.fieldType === "array") {
-          content[q.fieldKey] = answer.optionIds;
-        } else if (q.fieldType === "boolean") {
-          content[q.fieldKey] = answer.optionIds[0] === "true";
-        } else {
-          const first = answer.optionIds[0];
-          if (first !== undefined) {
-            content[q.fieldKey] = first;
-          }
-        }
-      } else {
-        return { action: "decline" };
       }
     }
 

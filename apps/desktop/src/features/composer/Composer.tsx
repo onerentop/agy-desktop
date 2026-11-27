@@ -1013,14 +1013,14 @@ export function Composer({
         />
 
         {/* Control Bar (Custom Anchored Menus, zero native <select>) */}
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] pt-2">
+          <div className="flex min-w-0 shrink items-center gap-1">
             <button
               type="button"
               disabled={lockedByPendingPlan}
               onClick={() => void handlePickAttachments()}
               title={t("attachFiles")}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="flex h-7 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <Paperclip className="h-3.5 w-3.5" />
             </button>
@@ -1032,7 +1032,7 @@ export function Composer({
                 onClick={() => setDictating((v) => !v)}
                 title={dictating ? t("voiceMicStop") : t("voiceMicStart")}
                 aria-label={dictating ? t("voiceMicStop") : t("voiceMicStart")}
-                className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors disabled:opacity-40 ${
+                className={`flex h-7 w-6 shrink-0 items-center justify-center rounded-md transition-colors disabled:opacity-40 ${
                   dictating
                     ? "bg-[var(--status-running)]/15 text-[var(--status-running)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1043,7 +1043,7 @@ export function Composer({
             )}
 
             {/* Clipboard History Popover */}
-            <div className="relative" data-composer-popover>
+            <div className="relative shrink-0" data-composer-popover>
               <button
                 type="button"
                 disabled={lockedByPendingPlan}
@@ -1054,7 +1054,7 @@ export function Composer({
                 title={t("clipboardHistoryTitle", {
                   count: (config.clipboardHistory ?? []).length,
                 })}
-                className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                className="flex h-7 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
               >
                 <ClipboardList className="h-3.5 w-3.5" />
               </button>
@@ -1116,15 +1116,15 @@ export function Composer({
             </div>
 
             {/* Mode Chip (Built-in + Custom Modes) */}
-            <div className="relative" data-composer-popover>
+            <div className="relative shrink-0" data-composer-popover>
               <button
                 type="button"
                 disabled={lockedByPendingPlan}
                 onClick={() => setOpenPopover(openPopover === "mode" ? null : "mode")}
-                className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-40"
+                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-40"
               >
-                <span>{modeLabel}</span>
-                <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
+                <span className="max-w-[84px] truncate">{modeLabel}</span>
+                <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
               </button>
               {openPopover === "mode" && (
                 <div
@@ -1206,28 +1206,28 @@ export function Composer({
               disabled={lockedByPendingPlan}
               title={t("fastModeTooltip")}
               onClick={() => void updateSession({ id: session.id, fastMode: !session.fastMode })}
-              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors disabled:opacity-40 ${
+              className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-1.5 text-xs font-medium transition-colors disabled:opacity-40 ${
                 session.fastMode
                   ? "border-[var(--status-warning)]/60 bg-[var(--status-warning)]/15 text-[var(--status-warning)]"
                   : "border-[var(--border-subtle)] bg-[var(--ds-tile)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <Zap className="h-3 w-3" />
+              <Zap className="h-3 w-3 shrink-0" />
               <span>{t("fastModeLabel")}</span>
             </button>
 
             {/* Permission Chip */}
-            <div className="relative" data-composer-popover>
+            <div className="relative min-w-0 shrink" data-composer-popover>
               <button
                 type="button"
                 disabled={lockedByPendingPlan}
-                title={session.mode === "goal" ? t("permGoalHint") : undefined}
+                title={session.mode === "goal" ? t("permGoalHint") : permLabel}
                 onClick={() => setOpenPopover(openPopover === "perm" ? null : "perm")}
-                className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                className="inline-flex h-7 max-w-full items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-1.5 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
               >
-                <Shield className="h-3 w-3 opacity-75" />
-                <span>{permLabel}</span>
-                <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
+                <Shield className="h-3 w-3 shrink-0 opacity-75" />
+                <span className="truncate">{permLabel}</span>
+                <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
               </button>
               {openPopover === "perm" && (
                 <div
@@ -1269,26 +1269,29 @@ export function Composer({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex min-w-0 shrink items-center gap-1.5">
             {/* Context Usage Ring, Live Token Speed & Inspector Popover */}
-            <ContextUsagePopover
-              sessionId={session.id}
-              modelId={activeModel?.id ?? session.modelId}
-              open={openPopover === "context"}
-              onToggle={() => setOpenPopover(openPopover === "context" ? null : "context")}
-              onClose={() => setOpenPopover(null)}
-            />
+            <div className="shrink-0">
+              <ContextUsagePopover
+                sessionId={session.id}
+                modelId={activeModel?.id ?? session.modelId}
+                open={openPopover === "context"}
+                onToggle={() => setOpenPopover(openPopover === "context" ? null : "context")}
+                onClose={() => setOpenPopover(null)}
+              />
+            </div>
 
             {/* Combined Model × Reasoning Chip */}
-            <div className="relative" data-composer-popover>
+            <div className="relative min-w-0 shrink" data-composer-popover>
               <button
                 type="button"
                 disabled={lockedByPendingPlan}
+                title={activeModel?.name ?? t("defaultModelLabel")}
                 onClick={() => {
                   setModelSearch("");
                   setOpenPopover(openPopover === "model" ? null : "model");
                 }}
-                className="inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-40"
+                className="inline-flex h-7 max-w-[185px] min-w-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-40"
               >
                 <Sparkles className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
                 <span className="truncate">{activeModel?.name ?? t("defaultModelLabel")}</span>
@@ -1425,7 +1428,7 @@ export function Composer({
                 type="button"
                 onClick={() => void handleStop()}
                 title={t("stop")}
-                className="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--status-error)]/15 px-2.5 text-xs font-medium text-[var(--status-error)] hover:bg-[var(--status-error)]/25"
+                className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--status-error)]/15 px-2.5 text-xs font-medium text-[var(--status-error)] hover:bg-[var(--status-error)]/25"
               >
                 <Square className="h-3 w-3 fill-current" />
                 <span>{t("stop")}</span>
@@ -1437,7 +1440,7 @@ export function Composer({
                     type="button"
                     onClick={() => void handleStop()}
                     title={t("stop")}
-                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--status-error)]/40 text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--status-error)]/40 text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
                   >
                     <Square className="h-3 w-3 fill-current" />
                   </button>
@@ -1447,7 +1450,7 @@ export function Composer({
                   onClick={() => void handleSend()}
                   disabled={lockedByPendingPlan || !hasContent}
                   title={isRunning ? `${t("queueSend")} (${t("steerHint")})` : t("send")}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-neutral)] text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-30"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-neutral)] text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-30"
                 >
                   <ArrowUp className="h-4 w-4" />
                 </button>

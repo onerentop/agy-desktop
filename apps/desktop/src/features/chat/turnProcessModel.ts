@@ -438,12 +438,18 @@ export function projectTranscriptSegments(
           decision: String(payload.decision ?? ""),
         };
       }
+      const selectedLabels = Array.isArray(payload.selectedLabels)
+        ? payload.selectedLabels.filter((x): x is string => typeof x === "string" && x.length > 0)
+        : [];
+      const customText =
+        typeof payload.customAnswer === "string" ? payload.customAnswer.trim() : "";
+      const answerSummary = [...selectedLabels, ...(customText ? [customText] : [])].join(" / ");
       return {
         kind: "ask" as const,
         id: b.id,
         title: String(payload.title ?? ""),
         declined: Boolean(payload.declined),
-        customAnswer: typeof payload.customAnswer === "string" ? payload.customAnswer : "",
+        customAnswer: answerSummary,
       };
     });
 
