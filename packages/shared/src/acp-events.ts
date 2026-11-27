@@ -53,9 +53,15 @@ export interface PendingAskRequest {
 
 export type AcpNormalizedEvent =
   | {
+      type: "turn_started";
+      sessionId: string;
+      turnId: string;
+      startedAt: number;
+    }
+  | {
       type: "runtime_status";
       sessionId: string;
-      status: "starting" | "ready" | "idle" | "error";
+      status: "preparing" | "starting" | "waiting_model" | "ready" | "idle" | "error";
       message?: string;
     }
   | { type: "auth_url"; url: string }

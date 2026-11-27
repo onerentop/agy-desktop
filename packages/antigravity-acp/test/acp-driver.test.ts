@@ -15,6 +15,7 @@ import {
   isCompatibleAntigravityVersion,
   parseAuthorizationUrl,
   prepareProfile,
+  syncManagedAgentFile,
   validateLoginResponse,
 } from "../src/index.ts";
 
@@ -123,6 +124,27 @@ describe("antigravity-acp unit helpers", () => {
       "--add-dir",
       "/repo/shared",
     ]);
+
+    const cleansedArgs = buildAgyArgs(profile, [], [], {
+      includeDefaultCustomizations: false,
+      agentName: "pi-default",
+    });
+    expect(cleansedArgs).toEqual([
+      "acp",
+      "--gemini-dir",
+      profile.geminiHome,
+      "--app-data-dir",
+      "antigravity-acp",
+      "--include-default-customizations=false",
+      "--agent",
+      "pi-default",
+    ]);
+
+    const agentFile = syncManagedAgentFile(profile, "pi-default", "You are PI-Desktop.");
+    const agentContent = fs.readFileSync(agentFile, "utf8");
+    expect(agentContent).toContain("name: pi-default");
+    expect(agentContent).toContain("mainAgent: true");
+    expect(agentContent).toContain("You are PI-Desktop.");
 
     const formatted = formatAcpMcpServers([
       {

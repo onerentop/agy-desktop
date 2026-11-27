@@ -113,6 +113,8 @@ export interface AcpSessionRuntimeOptions {
   vertexLocation?: string | null;
   vertexCredentialsPath?: string | null;
   networkProxy?: NetworkProxyConfig | null;
+  includeDefaultCustomizations?: boolean;
+  agentName?: string | null;
   resumeAcpSessionId?: string | null;
   /** Override spawn args (primarily for mock ACP tests). */
   customArgs?: string[];
@@ -177,7 +179,11 @@ export class AcpSessionRuntime {
     this.tempDir = tempDir;
 
     const args =
-      this.options.customArgs ?? buildAgyArgs(profile, [], this.options.additionalDirs ?? []);
+      this.options.customArgs ??
+      buildAgyArgs(profile, [], this.options.additionalDirs ?? [], {
+        includeDefaultCustomizations: this.options.includeDefaultCustomizations,
+        agentName: this.options.agentName,
+      });
     const env = this.options.customArgs
       ? { ...process.env }
       : buildAgyEnv({

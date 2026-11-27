@@ -92,10 +92,47 @@ export function sweepStaleTempDirs(maxAgeMs = 6 * 60 * 60 * 1000): void {
   }
 }
 
+export interface BuildAgyArgsOptions {
+  includeDefaultCustomizations?: boolean;
+  agentName?: string | null;
+}
+
+/**
+ * Writes an Antigravity-compliant custom main agent definition (`config/agents/<name>/agent.md`)
+ * inside the isolated profile's `--gemini-dir` so `agy acp --agent <name>` loads it cleanly
+ * without touching the user's global `~/.gemini` directory.
+ */
+export function syncManagedAgentFile(
+  profile: AgyProfile,
+  agentName: string,
+  systemPromptBody: string,
+  description = "Managed primary coding agent persona configured by AGY Desktop.",
+): string {
+  const safeName = agentName.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "pi-default";
+  const agentDir = path.join(profile.geminiHome, "config", "agents", safeName);
+  fs.mkdirSync(agentDir, { recursive: true });
+  const filePath = path.join(agentDir, "agent.md");
+  const safeDesc = description.replace(/[\r\n]+/g, " ").trim();
+  const content = [
+    "---",
+    `name: ${safeName}`,
+    `description: ${safeDesc}`,
+    "mainAgent: true",
+    "subagent: false",
+    "---",
+    "",
+    systemPromptBody.trim(),
+    "",
+  ].join("\n");
+  fs.writeFileSync(filePath, content, "utf8");
+  return filePath;
+}
+
 export function buildAgyArgs(
   profile: AgyProfile,
   extraArgs: string[] = [],
   additionalDirs: string[] = [],
+  options?: BuildAgyArgsOptions,
 ): string[] {
   const dirArgs: string[] = [];
   const seen = new Set<string>();
@@ -107,12 +144,21 @@ export function buildAgyArgs(
     seen.add(key);
     dirArgs.push("--add-dir", trimmed);
   }
+  const promptArgs: string[] = [];
+  if (options?.includeDefaultCustomizations === false) {
+    promptArgs.push("--include-default-customizations=false");
+  }
+  const trimmedAgent = options?.agentName?.trim();
+  if (trimmedAgent) {
+    promptArgs.push("--agent", trimmedAgent);
+  }
   return [
     "acp",
     "--gemini-dir",
     profile.geminiHome,
     "--app-data-dir",
     "antigravity-acp",
+    ...promptArgs,
     ...dirArgs,
     ...extraArgs,
   ];

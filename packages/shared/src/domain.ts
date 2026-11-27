@@ -1064,6 +1064,27 @@ export interface ComputerActionResult {
   capturedDataUrl?: string;
 }
 
+export const PI_DEFAULT_SYSTEM_PROMPT = [
+  "You are PI-Desktop, a coding agent. Answer in the user's language. Be concise, direct, and actionable.",
+  "Complete the requested work and relevant checks without expanding scope. Preserve unrelated user changes. Resolve recoverable blockers yourself.",
+  "Before each tool batch, briefly state its purpose. Keep the user informed during long work. The final response must state the outcome, verification, and remaining blockers. Never claim actions or checks you did not perform.",
+  "When citing a real local file, use a Markdown link with a short label and its path. Link only to existing files in the accessible workspace.",
+  "Use targeted edits for small changes and full writes only for new files or intentional rewrites. Never modify the same path concurrently. On failure, diagnose the cause, re-read the file, and correct the payload before retrying.",
+].join("\n\n");
+
+export const SystemPromptPresetSchema = z.enum(["pi-default", "custom", "antigravity-native"]);
+export type SystemPromptPreset = z.infer<typeof SystemPromptPresetSchema>;
+
+export const SystemPromptPolicySchema = z.object({
+  preset: SystemPromptPresetSchema.default("pi-default"),
+  customPrompt: z.string().default(PI_DEFAULT_SYSTEM_PROMPT),
+  stripDefaultCustomizations: z.boolean().default(true),
+  dedupeWorkspaceRules: z.boolean().default(true),
+  injectContextFirstTurnOnly: z.boolean().default(true),
+  respectPiSystemFiles: z.boolean().default(true),
+});
+export type SystemPromptPolicy = z.infer<typeof SystemPromptPolicySchema>;
+
 export const AppConfigSchema = z.object({
   theme: ThemeModeSchema.default("dark"),
   locale: z.enum(["zh-CN", "en-US"]).default("zh-CN"),
@@ -1120,6 +1141,14 @@ export const AppConfigSchema = z.object({
   lanWebUi: LanWebUiConfigSchema.default({
     enabled: false,
     port: 39393,
+  }),
+  systemPrompt: SystemPromptPolicySchema.default({
+    preset: "pi-default",
+    customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
+    stripDefaultCustomizations: true,
+    dedupeWorkspaceRules: true,
+    injectContextFirstTurnOnly: true,
+    respectPiSystemFiles: true,
   }),
 });
 export type AppConfig = z.infer<typeof AppConfigSchema>;
