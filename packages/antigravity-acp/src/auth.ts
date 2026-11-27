@@ -66,6 +66,7 @@ export class AntigravityAuthManager {
   async startOAuthLogin(options: {
     binaryPath: string;
     profile: AgyProfile;
+    authMethod?: "oauth-personal" | "oauth-business";
     startupTimeoutMs?: number;
   }): Promise<{ authUrl: string }> {
     await this.cancelLogin();
@@ -75,7 +76,7 @@ export class AntigravityAuthManager {
     const env = buildAgyEnv({
       profile: options.profile,
       tempDir,
-      authMethod: "oauth-personal",
+      authMethod: options.authMethod ?? "oauth-personal",
       forLogin: true,
     });
 

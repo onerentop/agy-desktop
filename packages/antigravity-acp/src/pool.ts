@@ -11,6 +11,10 @@ export class AcpSessionPool {
     return this.runtimes.get(sessionId);
   }
 
+  listSessionIds(): string[] {
+    return [...this.runtimes.keys()];
+  }
+
   async ensureStarted(
     options: AcpSessionRuntimeOptions,
   ): Promise<{ runtime: AcpSessionRuntime; started?: AcpSessionStartResult }> {

@@ -6,8 +6,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   AcpSessionRuntime,
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
+  buildAgyArgs,
   buildAgyEnv,
+  classifyAntigravityVersion,
   createAntigravityStdoutFilter,
+  formatAcpMcpServers,
   isCompatibleAntigravityVersion,
   parseAuthorizationUrl,
   prepareProfile,
@@ -86,6 +89,144 @@ describe("antigravity-acp unit helpers", () => {
     expect(validateLoginResponse(parsed, "https://example.com/cb?state=wrong&code=abc")).toBeNull();
     expect(validateLoginResponse(parsed, "line1\nline2")).toBeNull();
   });
+
+  it("builds --add-dir flags for multi-root workspaces and filters disabled MCP servers", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "agy-args-test-"));
+    tempDirs.push(base);
+    const profile = prepareProfile(base);
+
+    const args = buildAgyArgs(profile, [], ["/repo/backend", "/repo/shared", "/repo/backend", " "]);
+    expect(args).toEqual([
+      "acp",
+      "--gemini-dir",
+      profile.geminiHome,
+      "--app-data-dir",
+      "antigravity-acp",
+      "--add-dir",
+      "/repo/backend",
+      "--add-dir",
+      "/repo/shared",
+    ]);
+
+    const formatted = formatAcpMcpServers([
+      {
+        name: "fs-enabled",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "mcp-fs"],
+        env: { ROOT: "/tmp" },
+        enabled: true,
+      },
+      {
+        name: "disabled-srv",
+        transport: "stdio",
+        command: "node",
+        args: ["server.js"],
+        enabled: false,
+      },
+      {
+        name: "remote-http",
+        transport: "http",
+        url: "http://localhost:8080/mcp",
+        headers: { Authorization: "Bearer tok" },
+        enabled: true,
+      },
+    ]);
+    expect(formatted).toHaveLength(2);
+    expect(formatted[0]).toMatchObject({
+      name: "fs-enabled",
+      command: "npx",
+      args: ["-y", "mcp-fs"],
+      env: [{ name: "ROOT", value: "/tmp" }],
+    });
+    expect(formatted[1]).toMatchObject({
+      type: "http",
+      name: "remote-http",
+      url: "http://localhost:8080/mcp",
+      headers: [{ name: "Authorization", value: "Bearer tok" }],
+    });
+  });
+
+  it("isolates multiple profiles and injects env cleanly for all 4 auth methods", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "agy-auth4-test-"));
+    tempDirs.push(base);
+
+    const profA = prepareProfile(base, "work-corp");
+    const profB = prepareProfile(base, "personal-lab");
+    expect(profA.geminiHome).not.toBe(profB.geminiHome);
+    expect(profA.tokenPath).not.toBe(profB.tokenPath);
+    expect(buildAgyArgs(profA)).toContain(profA.geminiHome);
+    expect(buildAgyArgs(profB)).toContain(profB.geminiHome);
+
+    // Seed ambient conflicting env vars to verify strict scrubbing
+    process.env.GEMINI_API_KEY = "ambient-key";
+    process.env.GOOGLE_CLOUD_PROJECT = "ambient-gcp";
+    process.env.GOOGLE_GENAI_USE_VERTEXAI = "1";
+    process.env.AGY_ACP_ENABLE_OAUTH = "1";
+
+    // 1. oauth-personal
+    const envPersonal = buildAgyEnv({
+      profile: profB,
+      tempDir: base,
+      authMethod: "oauth-personal",
+      apiKey: "should-not-leak",
+      vertexProject: "should-not-leak",
+    });
+    expect(envPersonal.GEMINI_HOME).toBe(profB.geminiHome);
+    expect(envPersonal.AGY_ACP_FORCE_FILE_STORAGE).toBe("1");
+    expect(envPersonal.AGY_ACP_ENABLE_OAUTH).toBeUndefined();
+    expect(envPersonal.GEMINI_API_KEY).toBeUndefined();
+    expect(envPersonal.GOOGLE_GENAI_USE_VERTEXAI).toBeUndefined();
+
+    // 2. oauth-business
+    const envBusiness = buildAgyEnv({
+      profile: profA,
+      tempDir: base,
+      authMethod: "oauth-business",
+      apiKey: "should-not-leak",
+    });
+    expect(envBusiness.GEMINI_HOME).toBe(profA.geminiHome);
+    expect(envBusiness.AGY_ACP_FORCE_FILE_STORAGE).toBe("1");
+    expect(envBusiness.AGY_ACP_ENABLE_OAUTH).toBe("1");
+    expect(envBusiness.GEMINI_API_KEY).toBeUndefined();
+    expect(envBusiness.GOOGLE_GENAI_USE_VERTEXAI).toBeUndefined();
+
+    // 3. gemini-api-key
+    const envApiKey = buildAgyEnv({
+      profile: profA,
+      tempDir: base,
+      authMethod: "gemini-api-key",
+      apiKey: "sk-live-secret-123",
+      vertexProject: "should-not-leak",
+    });
+    expect(envApiKey.GEMINI_API_KEY).toBe("sk-live-secret-123");
+    expect(envApiKey.AGY_ACP_ENABLE_OAUTH).toBeUndefined();
+    expect(envApiKey.GOOGLE_GENAI_USE_VERTEXAI).toBeUndefined();
+    expect(envApiKey.GOOGLE_CLOUD_PROJECT).toBeUndefined();
+
+    // 4. agent-platform (Vertex AI)
+    const envVertex = buildAgyEnv({
+      profile: profA,
+      tempDir: base,
+      authMethod: "agent-platform",
+      apiKey: "should-not-leak",
+      vertexProject: "prod-ai-proj",
+      vertexLocation: "us-central1",
+      vertexCredentialsPath: "/secure/sa.json",
+    });
+    expect(envVertex.GOOGLE_GENAI_USE_VERTEXAI).toBe("1");
+    expect(envVertex.GOOGLE_CLOUD_PROJECT).toBe("prod-ai-proj");
+    expect(envVertex.GOOGLE_CLOUD_LOCATION).toBe("us-central1");
+    expect(envVertex.GOOGLE_APPLICATION_CREDENTIALS).toBe("/secure/sa.json");
+    expect(envVertex.GEMINI_API_KEY).toBeUndefined();
+    expect(envVertex.AGY_ACP_ENABLE_OAUTH).toBeUndefined();
+
+    // Version classification
+    expect(classifyAntigravityVersion(false, null)).toBe("missing");
+    expect(classifyAntigravityVersion(true, "1.5.0")).toBe("outdated");
+    expect(classifyAntigravityVersion(true, "1.5.1")).toBe("compatible");
+    expect(classifyAntigravityVersion(true, "1.5.12")).toBe("recommended");
+  });
 });
 
 describe("AcpSessionRuntime mock ACP integration", () => {
@@ -133,6 +274,7 @@ rl.on("line", async (line) => {
       },
     });
   } else if (msg.method === "session/new") {
+    globalThis.__receivedMcpServers = msg.params.mcpServers ?? [];
     send({
       jsonrpc: "2.0",
       id: msg.id,
@@ -223,7 +365,13 @@ rl.on("line", async (line) => {
           sessionUpdate: "agent_message_chunk",
           content: {
             type: "text",
-            text: "Choice=" + askRes.outcome.optionId + ",Perm=" + permRes.outcome.optionId,
+            text:
+              "Choice=" +
+              askRes.outcome.optionId +
+              ",Perm=" +
+              permRes.outcome.optionId +
+              ",MCP=" +
+              (globalThis.__receivedMcpServers ?? []).map((s) => s.name).join(","),
           },
         },
       },
@@ -247,6 +395,21 @@ rl.on("line", async (line) => {
       cwd: dir,
       binaryPath: process.execPath,
       customArgs: [mockAgentPath],
+      mcpServers: [
+        {
+          name: "active-mcp",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "demo"],
+          enabled: true,
+        },
+        {
+          name: "inactive-mcp",
+          transport: "http",
+          url: "http://localhost:9999",
+          enabled: false,
+        },
+      ],
       profile,
       authMethod: "oauth-personal",
       callbacks: {
@@ -286,7 +449,10 @@ rl.on("line", async (line) => {
       ),
     ).toBe(true);
     expect(
-      events.some((e) => e.type === "text_delta" && e.delta === "Choice=opt_react,Perm=allow_once"),
+      events.some(
+        (e) =>
+          e.type === "text_delta" && e.delta === "Choice=opt_react,Perm=allow_once,MCP=active-mcp",
+      ),
     ).toBe(true);
   });
 });

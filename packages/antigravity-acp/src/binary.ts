@@ -8,6 +8,9 @@ import type { AgyBinaryStatus } from "@agy-desktop/shared";
 const execFileAsync = promisify(execFile);
 
 export const MIN_COMPATIBLE_VERSION = [1, 5, 1] as const;
+export const RECOMMENDED_VERSION = [1, 5, 12] as const;
+export const MIN_SUPPORTED_AGY_VERSION = "1.5.1";
+export const RECOMMENDED_AGY_VERSION = "1.5.12";
 export const STEERING_VERSION = [1, 5, 0] as const;
 
 export function parseAntigravityVersion(
@@ -34,6 +37,18 @@ export function isCompatibleAntigravityVersion(raw: string | null | undefined): 
   const parsed = parseAntigravityVersion(raw);
   if (!parsed) return true;
   return compareVersions(parsed, MIN_COMPATIBLE_VERSION) >= 0;
+}
+
+export function classifyAntigravityVersion(
+  found: boolean,
+  raw: string | null | undefined,
+): "missing" | "outdated" | "compatible" | "recommended" {
+  if (!found) return "missing";
+  const parsed = parseAntigravityVersion(raw);
+  if (!parsed) return "compatible";
+  if (compareVersions(parsed, MIN_COMPATIBLE_VERSION) < 0) return "outdated";
+  if (compareVersions(parsed, RECOMMENDED_VERSION) >= 0) return "recommended";
+  return "compatible";
 }
 
 export function supportsPromptSteering(raw: string | null | undefined): boolean {
@@ -111,6 +126,9 @@ export async function probeAgyBinaryStatus(overridePath?: string | null): Promis
       source: null,
       version: null,
       compatible: false,
+      minSupportedVersion: MIN_SUPPORTED_AGY_VERSION,
+      recommendedVersion: RECOMMENDED_AGY_VERSION,
+      versionStatus: "missing",
       warning: "未检测到 agy 可执行文件，请安装 Antigravity CLI 或手动指定路径。",
     };
   }
@@ -123,16 +141,20 @@ export async function probeAgyBinaryStatus(overridePath?: string | null): Promis
     const parsed = parseAntigravityVersion(stdout);
     const versionStr = parsed ? parsed.join(".") : stdout.trim() || null;
     const compatible = isCompatibleAntigravityVersion(versionStr);
+    const versionStatus = classifyAntigravityVersion(true, versionStr);
     return {
       found: true,
       path: resolved.path,
       source: resolved.source,
       version: versionStr,
       compatible,
+      minSupportedVersion: MIN_SUPPORTED_AGY_VERSION,
+      recommendedVersion: RECOMMENDED_AGY_VERSION,
+      versionStatus,
       ...(compatible
         ? {}
         : {
-            warning: `检测到 agy 版本 ${versionStr ?? "unknown"} 低于 1.5.1，建议升级 Antigravity CLI。`,
+            warning: `检测到 agy 版本 ${versionStr ?? "unknown"} 低于最低兼容版本 ${MIN_SUPPORTED_AGY_VERSION}，请升级 Antigravity CLI。`,
           }),
     };
   } catch (err) {
@@ -142,6 +164,9 @@ export async function probeAgyBinaryStatus(overridePath?: string | null): Promis
       source: resolved.source,
       version: null,
       compatible: true,
+      minSupportedVersion: MIN_SUPPORTED_AGY_VERSION,
+      recommendedVersion: RECOMMENDED_AGY_VERSION,
+      versionStatus: "compatible",
       warning: `版本探测失败：${err instanceof Error ? err.message : String(err)}`,
     };
   }

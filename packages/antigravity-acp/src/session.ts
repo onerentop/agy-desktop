@@ -55,13 +55,61 @@ export interface AcpHostCallbacks {
   }) => Promise<string>;
 }
 
+export interface AcpMcpServerInput {
+  name: string;
+  transport: "stdio" | "http" | "sse";
+  command?: string | null;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string | null;
+  headers?: Record<string, string>;
+  enabled?: boolean;
+}
+
+export function formatAcpMcpServers(servers: AcpMcpServerInput[]): acp.McpServer[] {
+  const formatted: acp.McpServer[] = [];
+  for (const srv of servers) {
+    if (srv.enabled === false) continue;
+    const name = srv.name.trim();
+    if (!name) continue;
+    if (srv.transport === "stdio") {
+      const command = srv.command?.trim();
+      if (!command) continue;
+      formatted.push({
+        name,
+        command,
+        args: srv.args ?? [],
+        env: Object.entries(srv.env ?? {}).map(([k, v]) => ({ name: k, value: String(v) })),
+      });
+    } else if (srv.transport === "http" || srv.transport === "sse") {
+      const url = srv.url?.trim();
+      if (!url) continue;
+      formatted.push({
+        type: srv.transport,
+        name,
+        url,
+        headers: Object.entries(srv.headers ?? {}).map(([k, v]) => ({
+          name: k,
+          value: String(v),
+        })),
+      });
+    }
+  }
+  return formatted;
+}
+
 export interface AcpSessionRuntimeOptions {
   sessionId: string;
   cwd: string;
+  additionalDirs?: string[];
+  mcpServers?: AcpMcpServerInput[];
   binaryPath: string;
   profile: AgyProfile;
   authMethod: AuthMethod;
   apiKey?: string | null;
+  vertexProject?: string | null;
+  vertexLocation?: string | null;
+  vertexCredentialsPath?: string | null;
   resumeAcpSessionId?: string | null;
   /** Override spawn args (primarily for mock ACP tests). */
   customArgs?: string[];
@@ -125,10 +173,19 @@ export class AcpSessionRuntime {
     const tempDir = createProcessTempDir();
     this.tempDir = tempDir;
 
-    const args = this.options.customArgs ?? buildAgyArgs(profile);
+    const args =
+      this.options.customArgs ?? buildAgyArgs(profile, [], this.options.additionalDirs ?? []);
     const env = this.options.customArgs
       ? { ...process.env }
-      : buildAgyEnv({ profile, tempDir, authMethod, apiKey });
+      : buildAgyEnv({
+          profile,
+          tempDir,
+          authMethod,
+          apiKey,
+          vertexProject: this.options.vertexProject,
+          vertexLocation: this.options.vertexLocation,
+          vertexCredentialsPath: this.options.vertexCredentialsPath,
+        });
 
     const child = spawn(binaryPath, args, {
       cwd,
@@ -231,22 +288,30 @@ export class AcpSessionRuntime {
       availableCommands?: unknown;
     };
 
+    const acpMcpServers = formatAcpMcpServers(this.options.mcpServers ?? []);
+
     if (this.options.resumeAcpSessionId) {
       try {
         const resumed = await connection.agent.request<Record<string, unknown>>("session/resume", {
           sessionId: this.options.resumeAcpSessionId,
           cwd,
-          mcpServers: [],
+          mcpServers: acpMcpServers,
         });
         sessionResp = {
           sessionId: this.options.resumeAcpSessionId,
           configOptions: resumed?.configOptions,
         };
       } catch {
-        sessionResp = await connection.agent.request("session/new", { cwd, mcpServers: [] });
+        sessionResp = await connection.agent.request("session/new", {
+          cwd,
+          mcpServers: acpMcpServers,
+        });
       }
     } else {
-      sessionResp = await connection.agent.request("session/new", { cwd, mcpServers: [] });
+      sessionResp = await connection.agent.request("session/new", {
+        cwd,
+        mcpServers: acpMcpServers,
+      });
     }
 
     this.acpSessionId = sessionResp.sessionId;

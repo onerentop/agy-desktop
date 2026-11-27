@@ -92,13 +92,28 @@ export function sweepStaleTempDirs(maxAgeMs = 6 * 60 * 60 * 1000): void {
   }
 }
 
-export function buildAgyArgs(profile: AgyProfile, extraArgs: string[] = []): string[] {
+export function buildAgyArgs(
+  profile: AgyProfile,
+  extraArgs: string[] = [],
+  additionalDirs: string[] = [],
+): string[] {
+  const dirArgs: string[] = [];
+  const seen = new Set<string>();
+  for (const rawDir of additionalDirs) {
+    const trimmed = rawDir.trim();
+    if (!trimmed) continue;
+    const key = process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    dirArgs.push("--add-dir", trimmed);
+  }
   return [
     "acp",
     "--gemini-dir",
     profile.geminiHome,
     "--app-data-dir",
     "antigravity-acp",
+    ...dirArgs,
     ...extraArgs,
   ];
 }
@@ -108,6 +123,9 @@ export function buildAgyEnv(options: {
   tempDir: string;
   authMethod: AuthMethod;
   apiKey?: string | null;
+  vertexProject?: string | null;
+  vertexLocation?: string | null;
+  vertexCredentialsPath?: string | null;
   forLogin?: boolean;
 }): Record<string, string> {
   const env: Record<string, string> = {};
@@ -133,8 +151,23 @@ export function buildAgyEnv(options: {
     // Force per-profile token storage instead of colliding on the shared OS keyring entry.
     env.AGY_ACP_FORCE_FILE_STORAGE = "1";
     env.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
+  } else if (options.authMethod === "oauth-business") {
+    env.AGY_ACP_FORCE_FILE_STORAGE = "1";
+    env.AGY_ACP_ENABLE_OAUTH = "1";
+    env.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
   } else if (options.authMethod === "gemini-api-key" && options.apiKey) {
     env.GEMINI_API_KEY = options.apiKey;
+  } else if (options.authMethod === "agent-platform") {
+    env.GOOGLE_GENAI_USE_VERTEXAI = "1";
+    if (options.vertexProject?.trim()) {
+      env.GOOGLE_CLOUD_PROJECT = options.vertexProject.trim();
+    }
+    if (options.vertexLocation?.trim()) {
+      env.GOOGLE_CLOUD_LOCATION = options.vertexLocation.trim();
+    }
+    if (options.vertexCredentialsPath?.trim()) {
+      env.GOOGLE_APPLICATION_CREDENTIALS = options.vertexCredentialsPath.trim();
+    }
   }
 
   return env;
