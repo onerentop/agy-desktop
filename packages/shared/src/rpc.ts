@@ -112,6 +112,7 @@ export interface HostRpcMethods {
     result: Session;
   };
   "session.delete": { params: { id: string }; result: { ok: true } };
+  "session.fork": { params: { id: string; title?: string }; result: Session };
 
   "turn.start": { params: { sessionId: string; preTreeOid?: string | null }; result: Turn };
   "turn.finish": {

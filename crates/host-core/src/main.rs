@@ -186,6 +186,12 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             db.session_delete(id)?;
             Ok(json!({ "ok": true }))
         }
+        "session.fork" => {
+            let id = param_str(params, "id")?;
+            let title = params.get("title").and_then(Value::as_str);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.session_fork(id, title)?)?)
+        }
 
         // --- Turns ---
         "turn.start" => {

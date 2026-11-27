@@ -77,7 +77,34 @@ pub fn evaluate(
         });
     }
 
-    // 2. Check explicit session/project grants (deny takes precedence).
+    let session = db.session_get(session_id)?;
+    let session_mode = session
+        .as_ref()
+        .map(|s| s.mode.as_str())
+        .unwrap_or("agent");
+
+    // 2. Plan & Goal modes unconditionally block workspace edit tools regardless of permission mode or grants.
+    if matches!(session_mode, "plan" | "goal") && is_edit_kind(&kind) {
+        let reason = format!("{session_mode} mode blocks file edits until approved");
+        let _ = db.audit_log(
+            Some(session_id),
+            "permission.evaluate",
+            json!({
+                "toolKey": tool_key,
+                "toolKind": kind,
+                "sessionMode": session_mode,
+                "decision": "deny",
+                "reason": reason,
+            }),
+        );
+        return Ok(PermissionEvaluation {
+            decision: "deny".to_string(),
+            tool_key,
+            reason,
+        });
+    }
+
+    // 3. Check explicit session/project grants (deny takes precedence).
     let grants = db.permission_list_grants(session_id)?;
     if grants
         .iter()
@@ -100,9 +127,8 @@ pub fn evaluate(
         });
     }
 
-    // 3. Evaluate session permission mode.
-    let perm_mode = db
-        .session_get(session_id)?
+    // 4. Evaluate session permission mode.
+    let perm_mode = session
         .map(|s| s.permission_mode)
         .unwrap_or_else(|| "ask".to_string());
 
@@ -197,5 +223,39 @@ mod tests {
         .expect("eval");
         assert_eq!(exec_eval.decision, "ask");
         assert_eq!(exec_eval.tool_key, "execute:rm");
+    }
+
+    #[test]
+    fn plan_and_goal_modes_always_deny_edits() {
+        let db = Database::open_in_memory().expect("db");
+        for session_mode in ["plan", "goal"] {
+            for perm_mode in ["ask", "accept-edits", "auto", "full-access"] {
+                let sess = db
+                    .session_create(
+                        None,
+                        Some("Guarded"),
+                        Some(session_mode),
+                        Some(perm_mode),
+                        None,
+                        None,
+                    )
+                    .expect("session");
+                // Even an explicit session allow grant must not bypass plan/goal edit guard.
+                db.permission_record_grant(&sess.id, "session", "edit:edit_file", "allow")
+                    .expect("grant");
+
+                for kind in ["edit", "write", "delete", "move"] {
+                    let res = evaluate(&db, &sess.id, kind, "edit_file", None).expect("eval");
+                    assert_eq!(
+                        res.decision, "deny",
+                        "expected {kind} to be denied in {session_mode}/{perm_mode}"
+                    );
+                }
+
+                // Read-only tools remain allowed.
+                let read_res = evaluate(&db, &sess.id, "read", "read_file", None).expect("eval");
+                assert_eq!(read_res.decision, "allow");
+            }
+        }
     }
 }

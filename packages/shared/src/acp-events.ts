@@ -1,4 +1,4 @@
-import type { ModelOption, SlashCommand, TodoStep } from "./domain.ts";
+import type { AttachmentInput, ModelOption, SlashCommand, TodoStep } from "./domain.ts";
 
 export interface PermissionOptionItem {
   optionId: string;
@@ -14,8 +14,16 @@ export interface PendingPermissionRequest {
   toolKind: string;
   toolTitle: string;
   toolKey: string;
+  reason?: string;
   rawInput?: Record<string, unknown>;
   options: PermissionOptionItem[];
+  createdAt: number;
+}
+
+export interface QueuedPromptItem {
+  id: string;
+  text: string;
+  attachments: AttachmentInput[];
   createdAt: number;
 }
 
@@ -85,4 +93,5 @@ export type AcpNormalizedEvent =
       status: "completed" | "cancelled" | "error";
       error?: string;
     }
+  | { type: "queue_updated"; sessionId: string; queue: QueuedPromptItem[] }
   | { type: "error"; sessionId: string; message: string; code?: string };

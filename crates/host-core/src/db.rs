@@ -544,6 +544,88 @@ impl Database {
         Ok(())
     }
 
+    pub fn session_fork(&self, source_id: &str, title: Option<&str>) -> Result<SessionRow> {
+        let source = self
+            .session_get(source_id)?
+            .context("source session not found")?;
+        let new_id = Uuid::new_v4().to_string();
+        let ts = now_ms();
+        let new_title = title
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| t.trim().to_string())
+            .unwrap_or_else(|| format!("{} (Branch)", source.title));
+
+        self.conn.execute(
+            "INSERT INTO sessions(id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived, created_at, updated_at)
+             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, ?8, ?8)",
+            params![
+                new_id,
+                source.project_id,
+                new_title,
+                source.mode,
+                source.permission_mode,
+                source.model_id,
+                source.thought_level,
+                ts
+            ],
+        )?;
+
+        let source_turns = self.turn_list(source_id)?;
+        let mut turn_id_map = std::collections::HashMap::<String, String>::new();
+        for turn in source_turns {
+            let forked_turn_id = Uuid::new_v4().to_string();
+            let status = if turn.status == "running" {
+                "completed"
+            } else {
+                turn.status.as_str()
+            };
+            self.conn.execute(
+                "INSERT INTO turns(id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, started_at, ended_at)
+                 VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    forked_turn_id,
+                    new_id,
+                    turn.seq,
+                    status,
+                    turn.input_tokens,
+                    turn.output_tokens,
+                    turn.thinking_tokens,
+                    turn.started_at,
+                    turn.ended_at
+                ],
+            )?;
+            turn_id_map.insert(turn.id, forked_turn_id);
+        }
+
+        let source_blocks = self.transcript_list(source_id)?;
+        for block in source_blocks {
+            let forked_block_id = Uuid::new_v4().to_string();
+            let mapped_turn_id = block
+                .turn_id
+                .as_ref()
+                .and_then(|tid| turn_id_map.get(tid))
+                .cloned();
+            let payload_json = serde_json::to_string(&block.payload)?;
+            self.conn.execute(
+                "INSERT INTO transcript_blocks(id, session_id, turn_id, role, kind, payload_json, seq, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    forked_block_id,
+                    new_id,
+                    mapped_turn_id,
+                    block.role,
+                    block.kind,
+                    payload_json,
+                    block.seq,
+                    block.created_at
+                ],
+            )?;
+        }
+
+        self.session_get(&new_id)?
+            .context("forked session disappeared")
+    }
+
     // --- Turns ---
 
     pub fn turn_start(&self, session_id: &str, pre_tree_oid: Option<&str>) -> Result<TurnRow> {
@@ -1077,5 +1159,14 @@ mod tests {
 
         let plans = db.plan_list(&sess.id).expect("plan list");
         assert_eq!(plans[0].status, "interrupted");
+
+        let forked = db.session_fork(&sess.id, None).expect("fork session");
+        assert_ne!(forked.id, sess.id);
+        assert_eq!(forked.project_id, sess.project_id);
+        assert!(forked.acp_session_id.is_none());
+        assert!(forked.title.contains("Fix Bug"));
+        let forked_blocks = db.transcript_list(&forked.id).expect("forked blocks");
+        assert_eq!(forked_blocks.len(), 1);
+        assert_eq!(forked_blocks[0].payload["text"], "hi");
     }
 }
