@@ -664,6 +664,13 @@ export function SettingsDialog() {
                   onChange={(next) => void updateConfig({ autoCollapseThinking: next })}
                 />
                 <ToggleRow
+                  label={t("autoTranslateThinkingLabel")}
+                  description={t("autoTranslateThinkingDesc")}
+                  checked={config.autoTranslateThinking !== false}
+                  disabled={!config.showThinking}
+                  onChange={(next) => void updateConfig({ autoTranslateThinking: next })}
+                />
+                <ToggleRow
                   label={t("enterToSendLabel")}
                   description={t("enterToSendDesc")}
                   checked={config.enterToSend}

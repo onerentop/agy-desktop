@@ -63,29 +63,111 @@ function extractThinkingPreview(text: string): string {
   return `${cleaned.slice(0, 107).trimEnd()}…`;
 }
 
+const MAX_RENDERER_THOUGHT_CACHE = 400;
+const rendererThoughtTranslationCache = new Map<string, string>();
+
+function isLikelyEnglishThought(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length < 12) return false;
+  let latin = 0;
+  let cjk = 0;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf)) {
+      cjk += 1;
+    } else if ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) {
+      latin += 1;
+    }
+  }
+  if (latin < 12) return false;
+  const total = latin + cjk;
+  return total > 0 && cjk / total < 0.18;
+}
+
+function cacheThoughtTranslation(source: string, translated: string): void {
+  if (rendererThoughtTranslationCache.has(source)) {
+    rendererThoughtTranslationCache.delete(source);
+  } else if (rendererThoughtTranslationCache.size >= MAX_RENDERER_THOUGHT_CACHE) {
+    const oldest = rendererThoughtTranslationCache.keys().next().value;
+    if (oldest !== undefined) rendererThoughtTranslationCache.delete(oldest);
+  }
+  rendererThoughtTranslationCache.set(source, translated);
+}
+
 function CompactThinkingRow({
   text,
   streaming,
   autoCollapse,
+  autoTranslate,
 }: {
   text: string;
   streaming?: boolean;
   autoCollapse: boolean;
+  autoTranslate: boolean;
 }) {
   const { t } = useTranslation();
   const shouldAutoOpen = Boolean(streaming || !autoCollapse);
   const [open, setOpen] = useState(shouldAutoOpen);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [translatedText, setTranslatedText] = useState<string | null>(
+    () => rendererThoughtTranslationCache.get(text) ?? null,
+  );
   const userToggledRef = useRef(false);
   const thinkScrollRef = useRef<HTMLDivElement | null>(null);
   const thinkPinnedRef = useRef(true);
-  const preview = useMemo(() => extractThinkingPreview(text), [text]);
+  const lastRequestedLenRef = useRef(0);
+
+  const needsTranslation = autoTranslate && isLikelyEnglishThought(text);
+
+  useEffect(() => {
+    if (!needsTranslation) return;
+    const cached = rendererThoughtTranslationCache.get(text);
+    if (cached !== undefined) {
+      setTranslatedText(cached);
+      lastRequestedLenRef.current = text.length;
+      return;
+    }
+    const translateApi = window.agyDesktop?.translate?.thought;
+    if (typeof translateApi !== "function") return;
+
+    let cancelled = false;
+    const run = () => {
+      lastRequestedLenRef.current = text.length;
+      void translateApi(text, "zh-CN")
+        .then((res) => {
+          if (cancelled || !res.translated || !res.text) return;
+          cacheThoughtTranslation(text, res.text);
+          setTranslatedText(res.text);
+        })
+        .catch(() => {});
+    };
+
+    if (!streaming) {
+      run();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    // While streaming, throttle translation requests so Chinese appears smoothly without flooding
+    const delta = text.length - lastRequestedLenRef.current;
+    const delayMs = delta >= 90 ? 180 : 850;
+    const timer = window.setTimeout(run, delayMs);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [text, streaming, needsTranslation]);
+
+  const effectiveText = needsTranslation && translatedText && !showOriginal ? translatedText : text;
+  const preview = useMemo(() => extractThinkingPreview(effectiveText), [effectiveText]);
 
   useEffect(() => {
     if (userToggledRef.current) return;
     setOpen(shouldAutoOpen);
   }, [shouldAutoOpen]);
 
-  const textLength = text.length;
+  const textLength = effectiveText.length;
   useEffect(() => {
     if (!open || !streaming || !thinkPinnedRef.current || textLength === 0) return;
     const raf = window.requestAnimationFrame(() => {
@@ -99,33 +181,48 @@ function CompactThinkingRow({
 
   return (
     <div className="py-0.5">
-      <button
-        type="button"
-        onClick={() => {
-          userToggledRef.current = true;
-          thinkPinnedRef.current = true;
-          setOpen((v) => !v);
-        }}
-        className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-      >
-        {open ? (
-          <ChevronDown className="h-3 w-3 shrink-0" />
-        ) : (
-          <ChevronRight className="h-3 w-3 shrink-0" />
-        )}
-        <Brain className="h-3 w-3 shrink-0 opacity-75" />
-        <span className="shrink-0 font-medium">
-          {streaming ? t("thinkingStreaming") : t("thinking")}
-        </span>
-        {!open && preview && (
-          <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-muted)]">
-            {preview}
+      <div className="flex w-full min-w-0 items-center gap-1">
+        <button
+          type="button"
+          onClick={() => {
+            userToggledRef.current = true;
+            thinkPinnedRef.current = true;
+            setOpen((v) => !v);
+          }}
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          {open ? (
+            <ChevronDown className="h-3 w-3 shrink-0" />
+          ) : (
+            <ChevronRight className="h-3 w-3 shrink-0" />
+          )}
+          <Brain className="h-3 w-3 shrink-0 opacity-75" />
+          <span className="shrink-0 font-medium">
+            {streaming ? t("thinkingStreaming") : t("thinking")}
           </span>
+          {!open && preview && (
+            <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-muted)]">
+              {preview}
+            </span>
+          )}
+          {streaming && (
+            <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--status-running)]" />
+          )}
+        </button>
+        {needsTranslation && translatedText && (
+          <button
+            type="button"
+            title={t("thinkingToggleOriginal")}
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowOriginal((v) => !v);
+            }}
+            className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.2 text-[10px] font-medium text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          >
+            {showOriginal ? t("thinkingBadgeOriginal") : t("thinkingBadgeTranslated")}
+          </button>
         )}
-        {streaming && (
-          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--status-running)]" />
-        )}
-      </button>
+      </div>
       {open && (
         <div
           ref={thinkScrollRef}
@@ -135,7 +232,7 @@ function CompactThinkingRow({
           }}
           className="selectable-content mt-1 ml-2.5 max-h-56 overflow-y-auto border-l border-[var(--border-subtle)] pl-2.5 text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
         >
-          {text}
+          {effectiveText}
         </div>
       )}
     </div>
@@ -332,6 +429,7 @@ export function TurnProcessDisclosure({
   forceReveal = false,
   projectPath,
   autoCollapseThinking,
+  autoTranslateThinking = false,
   startedAt,
   durationLabel,
   onOpenFile,
@@ -344,6 +442,7 @@ export function TurnProcessDisclosure({
   forceReveal?: boolean;
   projectPath: string | null;
   autoCollapseThinking: boolean;
+  autoTranslateThinking?: boolean;
   startedAt?: number;
   durationLabel?: string;
   onOpenFile: (relPath: string) => void;
@@ -531,6 +630,7 @@ export function TurnProcessDisclosure({
                     text={entry.text}
                     streaming={isActiveTailThinking}
                     autoCollapse={autoCollapseThinking}
+                    autoTranslate={autoTranslateThinking}
                   />
                 );
               }

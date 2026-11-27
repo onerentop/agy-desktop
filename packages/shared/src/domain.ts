@@ -1294,6 +1294,7 @@ export const AppConfigSchema = z.object({
   fontScale: z.number().min(0.8).max(1.5).default(1),
   showThinking: z.boolean().default(true),
   autoCollapseThinking: z.boolean().default(true),
+  autoTranslateThinking: z.boolean().default(true),
   enterToSend: z.boolean().default(true),
   sidebarRunningIndicators: z.boolean().default(true),
   showScheduledNav: z.boolean().default(true),

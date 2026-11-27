@@ -831,4 +831,7 @@ export interface AgyDesktopApi {
     listCaptureSources: () => Promise<ComputerCaptureSource[]>;
     executeAction: (input: ComputerActionInput) => Promise<ComputerActionResult>;
   };
+  translate: {
+    thought: (text: string, targetLang?: string) => Promise<{ text: string; translated: boolean }>;
+  };
 }

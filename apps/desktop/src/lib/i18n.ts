@@ -225,6 +225,11 @@ const resources = {
       showThinkingDesc: "在对话流中展示模型的推理思考内容",
       autoCollapseThinkingLabel: "思考结束后自动折叠",
       autoCollapseThinkingDesc: "流式推理期间展开，轮次完成后自动折叠",
+      autoTranslateThinkingLabel: "思考过程自动译为中文",
+      autoTranslateThinkingDesc: "将英文思考摘要自动译为简体中文展示，可一键切换原文对照",
+      thinkingToggleOriginal: "切换英文原文 / 中文译文",
+      thinkingBadgeTranslated: "译",
+      thinkingBadgeOriginal: "原",
       enterToSendLabel: "按 Enter 直接发送",
       enterToSendDesc: "开启时 Enter 发送、Shift+Enter 换行；关闭时使用 Ctrl/Cmd+Enter 发送",
 
@@ -1482,6 +1487,12 @@ const resources = {
       showThinkingDesc: "Display model reasoning traces inside the transcript",
       autoCollapseThinkingLabel: "Auto-fold Finished Thinking",
       autoCollapseThinkingDesc: "Expand while streaming and collapse once the turn completes",
+      autoTranslateThinkingLabel: "Auto-translate Thinking to Chinese",
+      autoTranslateThinkingDesc:
+        "Automatically translate English thought summaries into Simplified Chinese (with one-click original toggle)",
+      thinkingToggleOriginal: "Toggle original English / Chinese translation",
+      thinkingBadgeTranslated: "ZH",
+      thinkingBadgeOriginal: "EN",
       enterToSendLabel: "Press Enter to Send",
       enterToSendDesc:
         "When enabled, Enter sends and Shift+Enter inserts a newline; otherwise use Ctrl/Cmd+Enter",

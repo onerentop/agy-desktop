@@ -407,6 +407,7 @@ const DEFAULT_CONFIG: AppConfig = {
   fontScale: 1,
   showThinking: true,
   autoCollapseThinking: true,
+  autoTranslateThinking: true,
   enterToSend: true,
   sidebarRunningIndicators: true,
   showScheduledNav: true,

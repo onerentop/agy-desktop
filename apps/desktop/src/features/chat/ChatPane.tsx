@@ -786,6 +786,9 @@ export function ChatPane() {
                           forceReveal={hasHighlighted}
                           projectPath={effectiveWorkspacePath}
                           autoCollapseThinking={config.autoCollapseThinking}
+                          autoTranslateThinking={
+                            config.locale === "zh-CN" && config.autoTranslateThinking !== false
+                          }
                           startedAt={turn?.startedAt}
                           durationLabel={
                             turn ? formatDuration(turn.startedAt, turn.endedAt) : undefined
@@ -1124,6 +1127,9 @@ export function ChatPane() {
                         hasAnswerText={Boolean(streamText)}
                         projectPath={effectiveWorkspacePath}
                         autoCollapseThinking={config.autoCollapseThinking}
+                        autoTranslateThinking={
+                          config.locale === "zh-CN" && config.autoTranslateThinking !== false
+                        }
                         startedAt={turnStartedAt}
                         onOpenFile={openFileInWorkPanel}
                       />

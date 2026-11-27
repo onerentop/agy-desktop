@@ -25,7 +25,7 @@ import type {
   SessionStrategy,
   ThemeMode,
 } from "@agy-desktop/shared";
-import { app, type BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, type BrowserWindow, dialog, ipcMain, net, shell } from "electron";
 import type { AgentBridge } from "./agentBridge.ts";
 import type { ComputerUseService } from "./computerUseService.ts";
 import { computeStorageInfo, relocateDataDir, resetDataDirToDefault } from "./dataRelocation.ts";
@@ -48,6 +48,7 @@ import {
   sanitizeExportFilename,
 } from "./sessionExport.ts";
 import { importExternalSessionsToHost, scanLocalExternalSessions } from "./sessionImport.ts";
+import { ThoughtTranslatorService } from "./thoughtTranslator.ts";
 import type { VaultSyncService } from "./vaultSyncService.ts";
 import type { VoiceService } from "./voiceService.ts";
 import { applyWindowTheme } from "./window.ts";
@@ -2196,5 +2197,13 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("computer:listCaptureSources", () => computerUse.listCaptureSources());
   ipcMain.handle("computer:executeAction", (_ev, input: ComputerActionInput) =>
     computerUse.executeAction(input),
+  );
+
+  // --- Thinking Process Auto-Translation (uses Electron net.fetch to honor app/system proxy) ---
+  const thoughtTranslator = new ThoughtTranslatorService({
+    fetcher: (url, init) => net.fetch(url, init),
+  });
+  ipcMain.handle("translate:thought", (_ev, text: string, targetLang?: string) =>
+    thoughtTranslator.translateThought(text, targetLang),
   );
 }

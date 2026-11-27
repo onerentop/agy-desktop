@@ -365,6 +365,9 @@ const agyDesktop: AgyDesktopApi = {
     listCaptureSources: () => ipcRenderer.invoke("computer:listCaptureSources"),
     executeAction: (input) => ipcRenderer.invoke("computer:executeAction", input),
   },
+  translate: {
+    thought: (text, targetLang) => ipcRenderer.invoke("translate:thought", text, targetLang),
+  },
 };
 
 contextBridge.exposeInMainWorld("agyDesktop", agyDesktop);
