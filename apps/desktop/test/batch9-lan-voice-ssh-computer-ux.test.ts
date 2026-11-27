@@ -27,6 +27,11 @@ vi.mock("electron", () => ({
 import { ComputerUseService } from "../electron/main/computerUseService.ts";
 import { RustHostClient } from "../electron/main/hostClient.ts";
 import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
+import {
+  LOCAL_VOICE_MODEL_CATALOG,
+  LocalVoiceEngine,
+  parsePcm16WavToFloat32,
+} from "../electron/main/localVoiceEngine.ts";
 import { encodeQrMatrix, generateQrSvg } from "../electron/main/qrCodeSvg.ts";
 import {
   buildSshArgs,
@@ -36,7 +41,8 @@ import {
 } from "../electron/main/remoteSshService.ts";
 import { SecretStore } from "../electron/main/secrets.ts";
 import { createUnreadBadgePng } from "../electron/main/taskbarBadge.ts";
-import { validateSttEndpoint } from "../electron/main/voiceService.ts";
+import { isValidWavBuffer, validateSttEndpoint } from "../electron/main/voiceService.ts";
+import { downsamplePcm, encodePcm16Wav, normalizeAndPadPcm } from "../src/lib/audioWav.ts";
 import {
   createInitialLiveVoiceState,
   insertTextAtCursor,
@@ -222,6 +228,39 @@ describe("Batch 9: LAN WebUI, Voice, SSH Remote Hosts, Computer Use & Taskbar Ba
     expect(validateSttEndpoint("http://192.168.1.99:8080/transcribe", false).ok).toBe(false);
     expect(validateSttEndpoint("http://192.168.1.99:8080/transcribe", true).ok).toBe(true);
     expect(validateSttEndpoint("ftp://example.com/stt", true).ok).toBe(false);
+
+    // Verify PCM resampling, normalization/padding & WAV header validation used by Windows offline STT
+    const raw48k = new Float32Array(480);
+    for (let i = 0; i < raw48k.length; i++) {
+      raw48k[i] = Math.sin((2 * Math.PI * i) / 48) * 0.1;
+    }
+    const resampled16k = downsamplePcm(raw48k, 48000, 16000);
+    expect(resampled16k.length).toBe(160);
+
+    const normalized = normalizeAndPadPcm(resampled16k, 16000, 0.1);
+    expect(normalized.peak).toBeGreaterThan(0.08);
+    expect(normalized.samples.length).toBe(resampled16k.length + 1600 * 2);
+    expect(Math.max(...normalized.samples)).toBeCloseTo(0.9, 1);
+
+    const wavBytes = encodePcm16Wav(normalized.samples, 16000);
+    expect(wavBytes.length).toBe(44 + normalized.samples.length * 2);
+    const wavBuf = Buffer.from(wavBytes);
+    expect(isValidWavBuffer(wavBuf)).toBe(true);
+    expect(isValidWavBuffer(Buffer.from("not-a-wav"))).toBe(false);
+
+    // Verify local Whisper/SenseVoice PCM WAV parser roundtrip & model catalog
+    const decodedPcm = parsePcm16WavToFloat32(wavBuf);
+    expect(decodedPcm.length).toBe(normalized.samples.length);
+    expect(Math.max(...decodedPcm)).toBeCloseTo(0.9, 1);
+    expect(LOCAL_VOICE_MODEL_CATALOG.some((m) => m.id === "whisper-small")).toBe(true);
+    expect(LOCAL_VOICE_MODEL_CATALOG.some((m) => m.id === "qwen3-asr-0.6b")).toBe(true);
+    expect(LOCAL_VOICE_MODEL_CATALOG.some((m) => m.id === "whisper-large-v3-turbo")).toBe(true);
+
+    const emptyCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-voice-cat-"));
+    tempDirs.push(emptyCacheDir);
+    const localEngine = new LocalVoiceEngine({ cacheDir: emptyCacheDir });
+    expect(localEngine.listModels()).toHaveLength(LOCAL_VOICE_MODEL_CATALOG.length);
+    localEngine.dispose();
 
     const inserted = insertTextAtCursor("hello world", "beautiful", 6, 6);
     expect(inserted.nextText).toBe("hello beautiful world");

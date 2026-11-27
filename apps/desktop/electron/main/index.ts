@@ -44,6 +44,7 @@ let trayService: TrayService | null = null;
 let launcherService: LauncherService | null = null;
 let powerService: PowerService | null = null;
 let lanWebUiServer: LanWebUiServer | null = null;
+let voiceServiceInstance: VoiceService | null = null;
 let isForceQuitting = false;
 
 function showAndFocusMainWindow(): void {
@@ -200,7 +201,14 @@ app.whenReady().then(async () => {
   const voiceService = new VoiceService({
     secrets,
     getConfig: () => activeAgent.getConfig(),
+    userDataDir,
+    onModelProgress: (ev) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("voice:modelProgress", ev);
+      }
+    },
   });
+  voiceServiceInstance = voiceService;
   const remoteSsh = new RemoteSshService({
     host: activeHost,
     secrets,
@@ -378,6 +386,7 @@ app.on("before-quit", (event) => {
       launcherService?.destroy();
       trayService?.destroy();
       powerService?.dispose();
+      voiceServiceInstance?.dispose();
       await agentBridge?.shutdown();
       await hostClient?.stop();
     } finally {

@@ -1,7 +1,19 @@
-import type { VoiceSttProvider } from "@agy-desktop/shared";
-import { Check, ChevronDown, KeyRound, Mic, Trash2, Volume2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import type { VoiceLocalModelState, VoiceSttProvider } from "@agy-desktop/shared";
+import {
+  Check,
+  ChevronDown,
+  Cpu,
+  Download,
+  KeyRound,
+  Loader2,
+  Mic,
+  Trash2,
+  Volume2,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { type AudioInputOption, listAudioInputDevices } from "../../lib/audioWav.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 
 const VOICE_LANGUAGES = [
@@ -12,6 +24,11 @@ const VOICE_LANGUAGES = [
 ];
 
 const TTS_RATES = [0.75, 1.0, 1.25, 1.5];
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(2)} GB`;
+  return `${Math.round(bytes / 1_000_000)} MB`;
+}
 
 export function VoiceSection() {
   const { t } = useTranslation();
@@ -27,18 +44,55 @@ export function VoiceSection() {
   const [hasApiKey, setHasApiKey] = useState(false);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
+  const [localModels, setLocalModels] = useState<VoiceLocalModelState[]>([]);
+  const [audioInputs, setAudioInputs] = useState<AudioInputOption[]>([]);
+  const [micMenuOpen, setMicMenuOpen] = useState(false);
 
   useEffect(() => {
     setEndpointDraft(voice.sttEndpoint);
     setModelDraft(voice.sttModel);
   }, [voice.sttEndpoint, voice.sttModel]);
 
+  const refreshLocalModels = useCallback(async () => {
+    try {
+      const list = await window.agyDesktop.voice.listModels();
+      setLocalModels(list);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     void window.agyDesktop.voice
       .getSecretState()
       .then((st) => setHasApiKey(st.hasApiKey))
       .catch(() => {});
-  }, []);
+    void refreshLocalModels();
+    void listAudioInputDevices()
+      .then((devs) => setAudioInputs(devs))
+      .catch(() => {});
+
+    const unsub = window.agyDesktop.voice.onModelProgress((ev) => {
+      setLocalModels((prev) =>
+        prev.map((m) =>
+          m.info.id === ev.modelId
+            ? {
+                ...m,
+                status: ev.status,
+                downloadProgress: ev.progress,
+                downloadedBytes: ev.downloadedBytes,
+                totalBytes: ev.totalBytes,
+                error: ev.error,
+              }
+            : m,
+        ),
+      );
+      if (ev.status === "downloaded") {
+        void refreshLocalModels();
+      }
+    });
+    return () => unsub();
+  }, [refreshLocalModels]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -54,15 +108,17 @@ export function VoiceSection() {
   }, []);
 
   useEffect(() => {
-    if (!voiceMenuOpen) return;
+    if (!voiceMenuOpen && !micMenuOpen) return;
     const onMouseDown = (ev: MouseEvent) => {
-      if ((ev.target as HTMLElement | null)?.closest("[data-voice-menu]")) return;
-      setVoiceMenuOpen(false);
+      const target = ev.target as HTMLElement | null;
+      if (voiceMenuOpen && !target?.closest("[data-voice-menu]")) setVoiceMenuOpen(false);
+      if (micMenuOpen && !target?.closest("[data-mic-menu]")) setMicMenuOpen(false);
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") {
         ev.preventDefault();
         setVoiceMenuOpen(false);
+        setMicMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", onMouseDown);
@@ -71,10 +127,35 @@ export function VoiceSection() {
       window.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [voiceMenuOpen]);
+  }, [voiceMenuOpen, micMenuOpen]);
 
   const patchVoice = async (patch: Partial<typeof voice>) => {
     await updateConfig({ voice: { ...voice, ...patch } });
+  };
+
+  const handleDownloadModel = async (modelId: string) => {
+    try {
+      const res = await window.agyDesktop.voice.downloadModel(modelId);
+      if (res.status === "downloaded" || res.status === "loaded") {
+        await patchVoice({ sttProvider: "local", localModelId: modelId });
+        showToast(t("voiceModelDownloadedToast", { name: res.info.name }), "success");
+      }
+      await refreshLocalModels();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+      await refreshLocalModels();
+    }
+  };
+
+  const handleCancelDownload = async (modelId: string) => {
+    await window.agyDesktop.voice.cancelDownload(modelId).catch(() => {});
+    await refreshLocalModels();
+  };
+
+  const handleDeleteModel = async (modelId: string) => {
+    const next = await window.agyDesktop.voice.deleteModel(modelId);
+    setLocalModels(next);
+    showToast(t("voiceModelDeletedToast"), "info");
   };
 
   const handleSaveCustomEndpoint = async () => {
@@ -111,6 +192,10 @@ export function VoiceSection() {
     }
     window.speechSynthesis.speak(utter);
   };
+
+  const activeMicName =
+    audioInputs.find((d) => d.deviceId === voice.inputDeviceId)?.label ||
+    t("voiceMicSystemDefault");
 
   return (
     <div className="flex flex-col gap-4">
@@ -149,46 +234,105 @@ export function VoiceSection() {
         </button>
       </div>
 
-      {/* Recognition Language Pills */}
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
-        <div className="text-xs font-medium text-[var(--text-primary)]">
-          {t("voiceLanguageLabel")}
+      {/* Language + Input Microphone Device */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+          <div className="text-xs font-medium text-[var(--text-primary)]">
+            {t("voiceLanguageLabel")}
+          </div>
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            {VOICE_LANGUAGES.map((lang) => (
+              <button
+                key={lang.code}
+                type="button"
+                onClick={() => void patchVoice({ language: lang.code })}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  voice.language === lang.code
+                    ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                }`}
+              >
+                {lang.label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="mt-2.5 flex flex-wrap gap-2">
-          {VOICE_LANGUAGES.map((lang) => (
+
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+          <div className="text-xs font-medium text-[var(--text-primary)]">
+            {t("voiceInputDeviceLabel")}
+          </div>
+          <div className="relative mt-2.5" data-mic-menu>
             <button
-              key={lang.code}
               type="button"
-              onClick={() => void patchVoice({ language: lang.code })}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                voice.language === lang.code
-                  ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
-              }`}
+              onClick={() => setMicMenuOpen((v) => !v)}
+              className="flex w-full items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
             >
-              {lang.label}
+              <span className="truncate">{activeMicName}</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             </button>
-          ))}
+            {micMenuOpen && (
+              <div
+                role="menu"
+                className="absolute top-full left-0 z-30 mt-1 max-h-52 w-full overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMicMenuOpen(false);
+                    void patchVoice({ inputDeviceId: "" });
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <span>{t("voiceMicSystemDefault")}</span>
+                  {!voice.inputDeviceId && (
+                    <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                  )}
+                </button>
+                {audioInputs.map((dev) => (
+                  <button
+                    key={dev.deviceId}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMicMenuOpen(false);
+                      void patchVoice({ inputDeviceId: dev.deviceId });
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <span className="truncate">{dev.label}</span>
+                    {voice.inputDeviceId === dev.deviceId && (
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* STT Provider & Custom Whisper API */}
+      {/* STT Provider & PI-Desktop Local Offline Models / Custom Whisper API */}
       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
-        <div className="text-xs font-medium text-[var(--text-primary)]">
-          {t("voiceProviderLabel")}
+        <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+          <Cpu className="h-3.5 w-3.5 text-[var(--status-running)]" />
+          <span>{t("voiceProviderLabel")}</span>
         </div>
-        <div className="mt-2.5 grid grid-cols-2 gap-2">
+
+        <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
           {(
             [
-              ["browser", "voiceProviderBrowser"],
+              ["local", "voiceProviderLocal"],
               ["custom", "voiceProviderCustom"],
+              ["browser", "voiceProviderBrowser"],
             ] as Array<[VoiceSttProvider, string]>
           ).map(([provider, labelKey]) => (
             <button
               key={provider}
               type="button"
               onClick={() => void patchVoice({ sttProvider: provider })}
-              className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+              className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
                 voice.sttProvider === provider
                   ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
@@ -198,6 +342,146 @@ export function VoiceSection() {
             </button>
           ))}
         </div>
+
+        {/* PI-Desktop Identical Local GGUF Model Manager (transcribe-cpp) */}
+        {voice.sttProvider === "local" && (
+          <div className="mt-4 flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-3">
+            <div className="text-[11px] text-[var(--text-secondary)]">
+              {t("voiceLocalModelHint")}
+            </div>
+
+            {localModels.map((item) => {
+              const isDownloaded = item.status === "downloaded" || item.status === "loaded";
+              const isDownloading = item.status === "downloading";
+              const isLoading = item.status === "loading";
+              const isSelected = voice.localModelId === item.info.id;
+              const pct = Math.round((item.downloadProgress ?? 0) * 100);
+
+              return (
+                <div
+                  key={item.info.id}
+                  className={`flex flex-col gap-2 rounded-lg border px-3 py-2.5 transition-colors ${
+                    isSelected && isDownloaded
+                      ? "border-[var(--accent-neutral)] bg-[var(--bg-active)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={!isDownloaded}
+                      onClick={() => void patchVoice({ localModelId: item.info.id })}
+                      className="min-w-0 flex-1 text-left disabled:cursor-default"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-medium text-[var(--text-primary)]">
+                          {item.info.name}
+                        </span>
+                        <span className="rounded bg-[var(--ds-tile)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                          {formatBytes(item.info.sizeBytes)}
+                        </span>
+                        {item.info.recommended && (
+                          <span className="rounded bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
+                            {t("recommended")}
+                          </span>
+                        )}
+                        {item.status === "loaded" && (
+                          <span className="rounded bg-[var(--status-success)]/15 px-1.5 py-0.5 text-[10px] text-[var(--status-success)]">
+                            {t("voiceModelLoaded")}
+                          </span>
+                        )}
+                        {item.status === "downloaded" && (
+                          <span className="rounded bg-[var(--status-success)]/15 px-1.5 py-0.5 text-[10px] text-[var(--status-success)]">
+                            {t("voiceModelReady")}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        {item.info.description}
+                      </p>
+                      {item.error && (
+                        <p className="mt-0.5 text-[11px] text-[var(--status-error)]">
+                          {item.error}
+                        </p>
+                      )}
+                    </button>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {isDownloading ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleCancelDownload(item.info.id)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          <X className="h-3 w-3" />
+                          <span>{t("cancel")}</span>
+                        </button>
+                      ) : isLoading ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          <span>{t("voiceModelLoading")}</span>
+                        </span>
+                      ) : isDownloaded ? (
+                        <>
+                          {!isSelected && (
+                            <button
+                              type="button"
+                              onClick={() => void patchVoice({ localModelId: item.info.id })}
+                              className="rounded-md border border-[var(--border-strong)] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            >
+                              {t("voiceModelUseBtn")}
+                            </button>
+                          )}
+                          {isSelected && (
+                            <span className="inline-flex items-center gap-1 px-1.5 text-[11px] font-medium text-[var(--status-success)]">
+                              <Check className="h-3.5 w-3.5" />
+                              <span>{t("voiceModelActive")}</span>
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteModel(item.info.id)}
+                            title={t("delete")}
+                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--status-error)]/10 hover:text-[var(--status-error)]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadModel(item.info.id)}
+                          className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90"
+                        >
+                          <Download className="h-3 w-3" />
+                          <span>{t("voiceModelDownloadBtn")}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isDownloading && (
+                    <div className="flex flex-col gap-1">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--ds-tile)]">
+                        <div
+                          className="h-full rounded-full bg-[var(--status-running)] transition-all duration-150"
+                          style={{ width: `${Math.max(2, pct)}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between font-mono text-[10px] text-[var(--text-muted)]">
+                        <span>{pct}%</span>
+                        <span>
+                          {formatBytes(item.downloadedBytes ?? 0)} /{" "}
+                          {formatBytes(item.totalBytes ?? item.info.sizeBytes)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {voice.sttProvider === "custom" && (
           <div className="mt-4 flex flex-col gap-3 border-t border-[var(--border-subtle)] pt-3">

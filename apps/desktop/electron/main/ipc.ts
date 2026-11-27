@@ -1754,10 +1754,18 @@ export function registerIpcHandlers(deps: {
   );
   ipcMain.handle("lanWebUi:revokeAll", () => lanWebUi.revokeAll());
 
-  // --- Batch 9: Voice Dictation & Custom STT (B9-VOICE-1) ---
+  // --- Batch 9: Voice Dictation & Local/Custom STT (B9-VOICE-1) ---
   ipcMain.handle("voice:getSecretState", () => voiceService.getSecretState());
   ipcMain.handle("voice:saveApiKey", (_ev, apiKey: string) => voiceService.saveApiKey(apiKey));
   ipcMain.handle("voice:clearApiKey", () => voiceService.clearApiKey());
+  ipcMain.handle("voice:listModels", () => voiceService.listModels());
+  ipcMain.handle("voice:downloadModel", (_ev, modelId: string) =>
+    voiceService.downloadModel(modelId),
+  );
+  ipcMain.handle("voice:cancelDownload", (_ev, modelId: string) => {
+    voiceService.cancelDownload(modelId);
+  });
+  ipcMain.handle("voice:deleteModel", (_ev, modelId: string) => voiceService.deleteModel(modelId));
   ipcMain.handle(
     "voice:transcribe",
     (_ev, input: { audioBase64: string; mimeType: string; language?: string }) =>

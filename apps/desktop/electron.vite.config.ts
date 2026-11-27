@@ -7,6 +7,7 @@ export default defineConfig({
   main: {
     build: {
       rollupOptions: {
+        external: ["transcribe-cpp", "koffi", "opencc-js"],
         input: {
           index: resolve(__dirname, "electron/main/index.ts"),
         },

@@ -935,13 +935,53 @@ export interface DiagnosticsSnapshot {
   crashDumps: CrashDumpInfo[];
 }
 
-export const VoiceSttProviderSchema = z.enum(["browser", "custom"]);
+export const VoiceSttProviderSchema = z.enum(["local", "browser", "custom"]);
 export type VoiceSttProvider = z.infer<typeof VoiceSttProviderSchema>;
+
+export interface VoiceLocalModelInfo {
+  id: string;
+  name: string;
+  description: string;
+  languages: string[];
+  sizeBytes: number;
+  hfRepo: string;
+  hfFilename: string;
+  recommended: boolean;
+}
+
+export type VoiceLocalModelStatus =
+  | "not-downloaded"
+  | "downloading"
+  | "downloaded"
+  | "loading"
+  | "loaded"
+  | "error";
+
+export interface VoiceLocalModelState {
+  info: VoiceLocalModelInfo;
+  status: VoiceLocalModelStatus;
+  downloadProgress?: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  localPath?: string;
+  error?: string;
+}
+
+export interface VoiceModelProgressEvent {
+  modelId: string;
+  status: VoiceLocalModelStatus;
+  progress: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  error?: string;
+}
 
 export const VoiceConfigSchema = z.object({
   enabled: z.boolean().default(true),
   language: z.string().default("zh-CN"),
-  sttProvider: VoiceSttProviderSchema.default("browser"),
+  inputDeviceId: z.string().default(""),
+  sttProvider: VoiceSttProviderSchema.default("local"),
+  localModelId: z.string().default("whisper-small"),
   sttEndpoint: z.string().default(""),
   sttModel: z.string().default("whisper-1"),
   ttsEnabled: z.boolean().default(true),
@@ -1129,7 +1169,9 @@ export const AppConfigSchema = z.object({
   voice: VoiceConfigSchema.default({
     enabled: true,
     language: "zh-CN",
-    sttProvider: "browser",
+    inputDeviceId: "",
+    sttProvider: "local",
+    localModelId: "whisper-small",
     sttEndpoint: "",
     sttModel: "whisper-1",
     ttsEnabled: true,

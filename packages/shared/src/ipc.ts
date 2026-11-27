@@ -76,6 +76,8 @@ import type {
   TranscriptSearchHit,
   Turn,
   VaultPreviewSummary,
+  VoiceLocalModelState,
+  VoiceModelProgressEvent,
   WorktreeCleanupResult,
   WorktreeInfo,
   WorktreeMergeResult,
@@ -743,6 +745,11 @@ export interface AgyDesktopApi {
     getSecretState: () => Promise<{ hasApiKey: boolean }>;
     saveApiKey: (apiKey: string) => Promise<{ hasApiKey: boolean }>;
     clearApiKey: () => Promise<{ hasApiKey: boolean }>;
+    listModels: () => Promise<VoiceLocalModelState[]>;
+    downloadModel: (modelId: string) => Promise<VoiceLocalModelState>;
+    cancelDownload: (modelId: string) => Promise<void>;
+    deleteModel: (modelId: string) => Promise<VoiceLocalModelState[]>;
+    onModelProgress: (listener: (event: VoiceModelProgressEvent) => void) => () => void;
     transcribe: (input: {
       audioBase64: string;
       mimeType: string;

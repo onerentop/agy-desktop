@@ -430,7 +430,9 @@ const DEFAULT_CONFIG: AppConfig = {
   voice: {
     enabled: true,
     language: "zh-CN",
-    sttProvider: "browser",
+    inputDeviceId: "",
+    sttProvider: "local",
+    localModelId: "whisper-small",
     sttEndpoint: "",
     sttModel: "whisper-1",
     ttsEnabled: true,

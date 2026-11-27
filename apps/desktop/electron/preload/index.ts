@@ -1,4 +1,9 @@
-import type { AcpNormalizedEvent, AgyDesktopApi, PreviewTabsState } from "@agy-desktop/shared";
+import type {
+  AcpNormalizedEvent,
+  AgyDesktopApi,
+  PreviewTabsState,
+  VoiceModelProgressEvent,
+} from "@agy-desktop/shared";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 const agyDesktop: AgyDesktopApi = {
@@ -316,6 +321,18 @@ const agyDesktop: AgyDesktopApi = {
     getSecretState: () => ipcRenderer.invoke("voice:getSecretState"),
     saveApiKey: (apiKey) => ipcRenderer.invoke("voice:saveApiKey", apiKey),
     clearApiKey: () => ipcRenderer.invoke("voice:clearApiKey"),
+    listModels: () => ipcRenderer.invoke("voice:listModels"),
+    downloadModel: (modelId) => ipcRenderer.invoke("voice:downloadModel", modelId),
+    cancelDownload: (modelId) => ipcRenderer.invoke("voice:cancelDownload", modelId),
+    deleteModel: (modelId) => ipcRenderer.invoke("voice:deleteModel", modelId),
+    onModelProgress: (listener) => {
+      const wrapped = (_ev: Electron.IpcRendererEvent, event: VoiceModelProgressEvent) =>
+        listener(event);
+      ipcRenderer.on("voice:modelProgress", wrapped);
+      return () => {
+        ipcRenderer.removeListener("voice:modelProgress", wrapped);
+      };
+    },
     transcribe: (input) => ipcRenderer.invoke("voice:transcribe", input),
   },
   remoteHosts: {

@@ -1,6 +1,7 @@
-import { Hand, Mic, MicOff, PhoneOff, Radio, Volume2 } from "lucide-react";
+import { Hand, Loader2, Mic, MicOff, PhoneOff, Radio, Send, Volume2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { PcmMicRecorder } from "../../lib/audioWav.ts";
 import {
   createInitialLiveVoiceState,
   stripMarkdownForSpeech,
@@ -8,25 +9,8 @@ import {
 } from "../../lib/voiceState.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 
-interface BrowserSpeechRecognition {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-  onresult:
-    | ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void)
-    | null;
-  onerror: ((ev: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-}
-
-function getSpeechCtor(): (new () => BrowserSpeechRecognition) | null {
-  const w = window as unknown as Record<string, unknown>;
-  const ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
-  return typeof ctor === "function" ? (ctor as new () => BrowserSpeechRecognition) : null;
-}
+const SPEECH_RMS_THRESHOLD = 0.03;
+const SILENCE_COMMIT_MS = 1400;
 
 export function LiveVoicePill() {
   const { t } = useTranslation();
@@ -39,9 +23,15 @@ export function LiveVoicePill() {
   const showToast = useAppStore((s) => s.showToast);
 
   const [voiceState, setVoiceState] = useState(createInitialLiveVoiceState);
-  const [interim, setInterim] = useState("");
-  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
-  const restartTimerRef = useRef<number | null>(null);
+  const [transcribing, setTranscribing] = useState(false);
+  const [micLevel, setMicLevel] = useState(0.1);
+  const [statusNote, setStatusNote] = useState("");
+
+  const recorderRef = useRef<PcmMicRecorder | null>(null);
+  const speechDetectedRef = useRef(false);
+  const lastSpeechAtRef = useRef(0);
+  const committingRef = useRef(false);
+
   const openRef = useRef(open);
   const phaseRef = useRef(voiceState.phase);
   const prevRunningRef = useRef(false);
@@ -53,20 +43,12 @@ export function LiveVoicePill() {
   const isSessionRunning = activeSessionId ? runningSessions[activeSessionId] === true : false;
 
   const stopListening = useCallback(() => {
-    if (restartTimerRef.current !== null) {
-      window.clearTimeout(restartTimerRef.current);
-      restartTimerRef.current = null;
+    if (recorderRef.current) {
+      recorderRef.current.dispose();
+      recorderRef.current = null;
     }
-    const rec = recognitionRef.current;
-    recognitionRef.current = null;
-    if (rec) {
-      rec.onend = null;
-      try {
-        rec.abort();
-      } catch {
-        // ignore
-      }
-    }
+    speechDetectedRef.current = false;
+    setMicLevel(0.1);
   }, []);
 
   const stopSpeaking = useCallback(() => {
@@ -75,59 +57,109 @@ export function LiveVoicePill() {
     }
   }, []);
 
+  const startListeningRef = useRef<() => void>(() => {});
+
+  const commitCurrentRecording = useCallback(async () => {
+    if (committingRef.current) return;
+    const rec = recorderRef.current;
+    if (!rec) return;
+
+    committingRef.current = true;
+    setTranscribing(true);
+    setStatusNote(t("voiceTranscribing"));
+
+    const deviceLabel = rec.activeDeviceLabel || "Default";
+    const wav = rec.stopAndEncode(16000);
+    recorderRef.current = null;
+    speechDetectedRef.current = false;
+    setMicLevel(0.1);
+
+    try {
+      if (wav.durationSec < 0.15 || wav.peak < 0.003) {
+        setStatusNote(t("voiceMicSilent", { device: deviceLabel }));
+        if (openRef.current && phaseRef.current === "listening") {
+          startListeningRef.current();
+        }
+        return;
+      }
+
+      const res = await window.agyDesktop.voice.transcribe({
+        audioBase64: wav.base64,
+        mimeType: "audio/wav",
+        language: voiceCfg.language,
+      });
+      const promptText = res.text.trim();
+      if (!openRef.current) return;
+
+      if (promptText && activeSessionId) {
+        setStatusNote("");
+        setVoiceState((prev) =>
+          transitionLiveVoice(prev, { type: "speech_final", text: promptText }),
+        );
+        void window.agyDesktop.agent
+          .sendPrompt({ sessionId: activeSessionId, text: promptText })
+          .catch((err) => {
+            showToast(err instanceof Error ? err.message : String(err), "error");
+            setVoiceState((prev) => transitionLiveVoice(prev, { type: "barge_in" }));
+          });
+      } else {
+        setStatusNote(t("voiceEmptyResult"));
+        if (openRef.current && phaseRef.current === "listening") {
+          startListeningRef.current();
+        }
+      }
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const msg = rawMsg.includes("LOCAL_MODEL_NOT_DOWNLOADED")
+        ? t("voiceModelNotDownloadedError")
+        : rawMsg;
+      setStatusNote(msg);
+      showToast(msg, "error");
+    } finally {
+      committingRef.current = false;
+      setTranscribing(false);
+    }
+  }, [activeSessionId, showToast, t, voiceCfg.language]);
+
   const startListening = useCallback(() => {
     stopListening();
-    const Ctor = getSpeechCtor();
-    if (!Ctor) return;
-    try {
-      const rec = new Ctor();
-      rec.lang = voiceCfg.language || "zh-CN";
-      rec.continuous = false;
-      rec.interimResults = true;
-      rec.onresult = (ev) => {
-        let finalText = "";
-        let interimText = "";
-        for (let i = 0; i < ev.results.length; i++) {
-          const item = ev.results[i];
-          const text = item?.[0]?.transcript ?? "";
-          if (item?.isFinal) finalText += text;
-          else interimText += text;
+    const rec = new PcmMicRecorder();
+    recorderRef.current = rec;
+    speechDetectedRef.current = false;
+    lastSpeechAtRef.current = Date.now();
+    setStatusNote("");
+
+    void rec
+      .start({
+        deviceId: voiceCfg.inputDeviceId,
+        onLevel: (rms) => {
+          if (!openRef.current || phaseRef.current !== "listening") return;
+          setMicLevel(Math.min(1, Math.max(0.1, rms * 6)));
+          const now = Date.now();
+          if (rms >= SPEECH_RMS_THRESHOLD) {
+            speechDetectedRef.current = true;
+            lastSpeechAtRef.current = now;
+          } else if (
+            speechDetectedRef.current &&
+            now - lastSpeechAtRef.current >= SILENCE_COMMIT_MS
+          ) {
+            void commitCurrentRecording();
+          }
+        },
+      })
+      .then(() => {
+        if (!openRef.current || phaseRef.current !== "listening") {
+          rec.dispose();
         }
-        setInterim(interimText.trim());
-        if (finalText.trim() && activeSessionId) {
-          const promptText = finalText.trim();
-          setInterim("");
-          setVoiceState((prev) =>
-            transitionLiveVoice(prev, { type: "speech_final", text: promptText }),
-          );
-          void window.agyDesktop.agent
-            .sendPrompt({ sessionId: activeSessionId, text: promptText })
-            .catch((err) => {
-              showToast(err instanceof Error ? err.message : String(err), "error");
-              setVoiceState((prev) => transitionLiveVoice(prev, { type: "barge_in" }));
-            });
-        }
-      };
-      rec.onerror = () => {
-        // Silent recovery on no-speech
-      };
-      rec.onend = () => {
-        // Auto-resume listening after brief speech pauses while pill remains in listening phase
-        if (recognitionRef.current === rec && openRef.current && phaseRef.current === "listening") {
-          restartTimerRef.current = window.setTimeout(() => {
-            restartTimerRef.current = null;
-            if (openRef.current && phaseRef.current === "listening") {
-              startListening();
-            }
-          }, 250);
-        }
-      };
-      recognitionRef.current = rec;
-      rec.start();
-    } catch {
-      // Non-fatal
-    }
-  }, [activeSessionId, showToast, stopListening, voiceCfg.language]);
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setStatusNote(msg);
+        showToast(msg, "error");
+      });
+  }, [commitCurrentRecording, showToast, stopListening, voiceCfg.inputDeviceId]);
+
+  startListeningRef.current = startListening;
 
   // Boot / teardown when pill opens or closes
   useEffect(() => {
@@ -135,7 +167,8 @@ export function LiveVoicePill() {
       stopListening();
       stopSpeaking();
       setVoiceState(createInitialLiveVoiceState());
-      setInterim("");
+      setStatusNote("");
+      setTranscribing(false);
       return;
     }
     if (!activeSessionId) {
@@ -243,8 +276,9 @@ export function LiveVoicePill() {
     setLiveVoiceOpen(false);
   };
 
-  const phaseLabel =
-    voiceState.phase === "thinking"
+  const phaseLabel = transcribing
+    ? t("voiceTranscribing")
+    : voiceState.phase === "thinking"
       ? t("liveVoiceThinking")
       : voiceState.phase === "speaking"
         ? t("liveVoiceSpeaking")
@@ -255,7 +289,7 @@ export function LiveVoicePill() {
   const statusColor =
     voiceState.phase === "speaking"
       ? "bg-[var(--status-success)]"
-      : voiceState.phase === "thinking"
+      : voiceState.phase === "thinking" || transcribing
         ? "bg-[var(--status-warning)]"
         : voiceState.phase === "muted"
           ? "bg-[var(--text-muted)]"
@@ -265,7 +299,7 @@ export function LiveVoicePill() {
     <div
       role="dialog"
       aria-label={t("liveVoiceTitle")}
-      className="fixed right-5 bottom-5 z-50 flex w-80 flex-col gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-3 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+      className="fixed right-5 bottom-5 z-50 flex w-84 flex-col gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-3 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
@@ -278,6 +312,17 @@ export function LiveVoicePill() {
         </div>
 
         <div className="flex items-center gap-1">
+          {voiceState.phase === "listening" && !transcribing && (
+            <button
+              type="button"
+              onClick={() => void commitCurrentRecording()}
+              title={t("voiceSendNow")}
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-2 text-[10.5px] font-medium text-[var(--accent-contrast)] hover:opacity-90"
+            >
+              <Send className="h-3 w-3" />
+              <span>{t("voiceSendNow")}</span>
+            </button>
+          )}
           {(voiceState.phase === "speaking" || voiceState.phase === "thinking") && (
             <button
               type="button"
@@ -312,20 +357,40 @@ export function LiveVoicePill() {
         </div>
       </div>
 
-      {/* Live Transcript / Reply Preview */}
-      <div className="line-clamp-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)]">
-        {interim ? (
-          <span className="text-[var(--text-primary)]">{interim}</span>
-        ) : voiceState.phase === "speaking" && voiceState.lastAssistantReply ? (
-          <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)]">
-            <Volume2 className="h-3 w-3 shrink-0 text-[var(--status-success)]" />
-            <span className="line-clamp-2">{voiceState.lastAssistantReply}</span>
-          </span>
-        ) : voiceState.lastUserTranscript ? (
-          <span>{voiceState.lastUserTranscript}</span>
-        ) : (
-          <span className="text-[var(--text-muted)]">{t("voiceListening")}</span>
-        )}
+      {/* Live Transcript / Volume / Reply Preview */}
+      <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)]">
+        {transcribing ? (
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-warning)]" />
+        ) : voiceState.phase === "listening" ? (
+          <div className="flex h-3.5 shrink-0 items-end gap-0.5" aria-hidden="true">
+            {[
+              { id: "lv-1", mult: 0.5 },
+              { id: "lv-2", mult: 1 },
+              { id: "lv-3", mult: 0.7 },
+            ].map((bar) => (
+              <span
+                key={bar.id}
+                style={{ height: `${Math.max(20, Math.round(micLevel * bar.mult * 100))}%` }}
+                className="w-0.5 rounded-full bg-[var(--status-running)] transition-all duration-75"
+              />
+            ))}
+          </div>
+        ) : null}
+
+        <div className="line-clamp-2 min-w-0 flex-1">
+          {statusNote ? (
+            <span className="text-[var(--text-primary)]">{statusNote}</span>
+          ) : voiceState.phase === "speaking" && voiceState.lastAssistantReply ? (
+            <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)]">
+              <Volume2 className="h-3 w-3 shrink-0 text-[var(--status-success)]" />
+              <span className="line-clamp-2">{voiceState.lastAssistantReply}</span>
+            </span>
+          ) : voiceState.lastUserTranscript ? (
+            <span>{voiceState.lastUserTranscript}</span>
+          ) : (
+            <span className="text-[var(--text-muted)]">{t("liveVoiceAutoHint")}</span>
+          )}
+        </div>
       </div>
     </div>
   );
