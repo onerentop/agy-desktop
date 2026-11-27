@@ -76,6 +76,8 @@ function CompactThinkingRow({
   const shouldAutoOpen = Boolean(streaming || !autoCollapse);
   const [open, setOpen] = useState(shouldAutoOpen);
   const userToggledRef = useRef(false);
+  const thinkScrollRef = useRef<HTMLDivElement | null>(null);
+  const thinkPinnedRef = useRef(true);
   const preview = useMemo(() => extractThinkingPreview(text), [text]);
 
   useEffect(() => {
@@ -83,12 +85,25 @@ function CompactThinkingRow({
     setOpen(shouldAutoOpen);
   }, [shouldAutoOpen]);
 
+  const textLength = text.length;
+  useEffect(() => {
+    if (!open || !streaming || !thinkPinnedRef.current || textLength === 0) return;
+    const raf = window.requestAnimationFrame(() => {
+      const el = thinkScrollRef.current;
+      if (el && thinkPinnedRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, streaming, textLength]);
+
   return (
     <div className="py-0.5">
       <button
         type="button"
         onClick={() => {
           userToggledRef.current = true;
+          thinkPinnedRef.current = true;
           setOpen((v) => !v);
         }}
         className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -112,7 +127,14 @@ function CompactThinkingRow({
         )}
       </button>
       {open && (
-        <div className="selectable-content mt-1 ml-2.5 max-h-56 overflow-y-auto border-l border-[var(--border-subtle)] pl-2.5 text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+        <div
+          ref={thinkScrollRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            thinkPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
+          }}
+          className="selectable-content mt-1 ml-2.5 max-h-56 overflow-y-auto border-l border-[var(--border-subtle)] pl-2.5 text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
+        >
           {text}
         </div>
       )}
@@ -338,7 +360,19 @@ export function TurnProcessDisclosure({
   // Active processes start open with a capped compact height; settled turns fold cleanly when autoCollapseThinking is on.
   const [open, setOpen] = useState(defaultOpen || forceReveal);
   const userChoiceRef = useRef<boolean | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const listPinnedRef = useRef(true);
   const [elapsedSec, setElapsedSec] = useState(0);
+
+  const listScrollSignal = useMemo(() => {
+    let sig = entries.length;
+    for (const entry of entries) {
+      if (entry.kind === "thinking") sig += entry.text.length;
+      else if (entry.kind === "tool_batch") sig += entry.items.length * 17;
+      else if (entry.kind === "tool") sig += (entry.item.tool.output?.length ?? 0) + 1;
+    }
+    return sig;
+  }, [entries]);
 
   useEffect(() => {
     if (forceReveal) {
@@ -350,6 +384,24 @@ export function TurnProcessDisclosure({
     if (userChoiceRef.current !== null) return;
     setOpen(defaultOpen);
   }, [defaultOpen]);
+
+  useEffect(() => {
+    if (open && isActive) {
+      listPinnedRef.current = true;
+    }
+  }, [open, isActive]);
+
+  useEffect(() => {
+    if (!open || !isActive || !listPinnedRef.current) return;
+    if (listScrollSignal < 0) return;
+    const raf = window.requestAnimationFrame(() => {
+      const el = listScrollRef.current;
+      if (el && listPinnedRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, isActive, listScrollSignal]);
 
   useEffect(() => {
     if (!processStillWorking) return;
@@ -461,6 +513,11 @@ export function TurnProcessDisclosure({
           </button>
 
           <div
+            ref={listScrollRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              listPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
+            }}
             className={`flex min-w-0 flex-1 flex-col gap-0.5 ${
               isActive ? "max-h-56 overflow-y-auto pr-1" : ""
             }`}

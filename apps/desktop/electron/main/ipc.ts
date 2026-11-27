@@ -521,7 +521,7 @@ export function registerIpcHandlers(deps: {
           thinkingTokens,
           totalTokens: inputTokens + outputTokens + thinkingTokens,
           modelId: w.modelId,
-          recentSteps: allSteps.slice(-30),
+          recentSteps: allSteps,
         };
       }),
     );

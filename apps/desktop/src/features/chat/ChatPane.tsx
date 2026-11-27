@@ -45,6 +45,7 @@ import { TurnProcessDisclosure } from "./TurnProcessDisclosure.tsx";
 import {
   buildProcessEntries,
   filterSupersededLiveBlocks,
+  mergePersistedAndLiveProcessEntries,
   projectTranscriptSegments,
 } from "./turnProcessModel.ts";
 
@@ -395,16 +396,6 @@ export function ChatPane() {
     return result;
   }, [blocks, turnById]);
 
-  const liveProcess = useMemo(() => {
-    if (!isRunning || !streamTimeline || streamTimeline.length === 0) return null;
-    const built = buildProcessEntries(streamTimeline, {
-      projectPath: effectiveWorkspacePath,
-      turnSettled: false,
-      showThinking: config.showThinking,
-    });
-    return built.entries.length > 0 ? built : null;
-  }, [isRunning, config.showThinking, streamTimeline, effectiveWorkspacePath]);
-
   const activeRunningTurnId = useMemo(() => {
     if (!isRunning) return null;
     for (let i = turns.length - 1; i >= 0; i -= 1) {
@@ -412,6 +403,29 @@ export function ChatPane() {
     }
     return null;
   }, [isRunning, turns]);
+
+  const liveProcess = useMemo(() => {
+    if (!isRunning) return null;
+    const mergedRaw = mergePersistedAndLiveProcessEntries(
+      blocks,
+      activeRunningTurnId,
+      streamTimeline ?? [],
+    );
+    if (mergedRaw.length === 0) return null;
+    const built = buildProcessEntries(mergedRaw, {
+      projectPath: effectiveWorkspacePath,
+      turnSettled: false,
+      showThinking: config.showThinking,
+    });
+    return built.entries.length > 0 ? built : null;
+  }, [
+    isRunning,
+    blocks,
+    activeRunningTurnId,
+    config.showThinking,
+    streamTimeline,
+    effectiveWorkspacePath,
+  ]);
 
   const visibleBlocks = useMemo(
     () =>

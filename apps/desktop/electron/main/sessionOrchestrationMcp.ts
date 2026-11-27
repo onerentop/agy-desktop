@@ -12,9 +12,11 @@ import type {
 import { checkConcurrencyBudget } from "./orchestratorService.ts";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
-const MAX_WAIT_TIMEOUT_MS = 600_000;
-const DEFAULT_DELEGATE_WAIT_TIMEOUT_MS = 10 * 60 * 1000;
-const MAX_DELEGATE_WAIT_TIMEOUT_MS = 30 * 60 * 1000;
+const MAX_WAIT_TIMEOUT_MS = 170_000;
+// Keep below upstream ACP MCP HTTP tool-call timeout (~180s) so long-running subagents
+// return a clean `waitTimedOut: true` slice instead of a transport deadline error.
+const DEFAULT_DELEGATE_WAIT_TIMEOUT_MS = 150_000;
+const MAX_DELEGATE_WAIT_TIMEOUT_MS = 170_000;
 const DEFAULT_READ_LIMIT = 12;
 const MAX_READ_LIMIT = 50;
 const DEFAULT_MAX_CHARS_PER_MSG = 2_000;
@@ -279,7 +281,7 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
         timeoutMs: {
           type: "number",
           description:
-            "For mode='wait' only (500..1800000 ms, default 600000 = 10 min). Timeout does not cancel the child.",
+            "For mode='wait' only (500..170000 ms, default 150000 = 2.5 min, safely below upstream 3m MCP deadline). If waitTimedOut=true, call session_wait to keep waiting until completion.",
         },
       },
       additionalProperties: false,
@@ -975,7 +977,13 @@ export class SessionOrchestrationMcpService {
       summary: record.summary,
       error: record.error,
       waitTimedOut,
-      ...(running ? { next: RUNNING_DELEGATED_TASK_NEXT } : {}),
+      ...(running
+        ? {
+            next: waitTimedOut
+              ? `Child subagent is still running after the wait slice. Do NOT proceed as if it finished — call session_wait(sessionId="${record.childSessionId}", timeoutMs=150000) to keep waiting until it settles.`
+              : RUNNING_DELEGATED_TASK_NEXT,
+          }
+        : {}),
     };
   }
 

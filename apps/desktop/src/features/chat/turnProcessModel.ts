@@ -212,18 +212,19 @@ function summarizeEntries(entries: ProcessEntry[]): ProcessSummaryCounts {
   return counts;
 }
 
+export type RawProcessEntry =
+  | { kind: "thinking"; id: string; text: string }
+  | { kind: "tool"; id: string; tool: LiveToolCall }
+  | { kind: "permission"; id: string; toolTitle: string; decision: string }
+  | { kind: "ask"; id: string; title: string; declined: boolean; customAnswer: string };
+
 /**
  * Deduplicates tool calls (both by `toolCallId` and legacy persisted race duplicates where an
  * `in_progress` read for path X was immediately followed by a `completed` read for the same path X),
  * then condenses consecutive `read` or `search` items into compact batches.
  */
 export function buildProcessEntries(
-  rawEntries: Array<
-    | { kind: "thinking"; id: string; text: string }
-    | { kind: "tool"; id: string; tool: LiveToolCall }
-    | { kind: "permission"; id: string; toolTitle: string; decision: string }
-    | { kind: "ask"; id: string; title: string; declined: boolean; customAnswer: string }
-  >,
+  rawEntries: RawProcessEntry[],
   options: {
     projectPath: string | null;
     turnSettled: boolean;
@@ -233,7 +234,12 @@ export function buildProcessEntries(
   // Step 1: Normalize and deduplicate tools by toolCallId (latest wins, preserving order)
   const dedupedRaw: Array<
     | { kind: "thinking"; id: string; text: string }
-    | { kind: "tool"; id: string; item: NormalizedProcessTool }
+    | {
+        kind: "tool";
+        id: string;
+        item: NormalizedProcessTool;
+        rawStatus: LiveToolCall["status"];
+      }
     | { kind: "permission"; id: string; toolTitle: string; decision: string }
     | { kind: "ask"; id: string; title: string; declined: boolean; customAnswer: string }
   > = [];
@@ -251,9 +257,9 @@ export function buildProcessEntries(
       continue;
     }
 
+    const rawStatus = entry.tool.status;
     const effectiveTool: LiveToolCall =
-      options.turnSettled &&
-      (entry.tool.status === "in_progress" || entry.tool.status === "pending")
+      options.turnSettled && (rawStatus === "in_progress" || rawStatus === "pending")
         ? { ...entry.tool, status: "completed" }
         : entry.tool;
 
@@ -282,6 +288,7 @@ export function buildProcessEntries(
         dedupedRaw[existingIdx] = {
           kind: "tool",
           id: normalized.id,
+          rawStatus,
           item: {
             ...normalized,
             relativePaths: mergedPaths,
@@ -298,11 +305,14 @@ export function buildProcessEntries(
       continue;
     }
 
-    // Legacy duplicate guard: if previous item is the same read/search target from an earlier unserialized race
+    // Legacy duplicate guard: only merge distinct toolCallIds when the previous entry was an
+    // unclosed `in_progress`/`pending` read/search from an earlier unserialized race — never
+    // overwrite a genuinely completed earlier read/search step (e.g. reading another line range).
     const lastEntry = dedupedRaw[dedupedRaw.length - 1];
     if (
       lastEntry &&
       lastEntry.kind === "tool" &&
+      (lastEntry.rawStatus === "in_progress" || lastEntry.rawStatus === "pending") &&
       lastEntry.item.category === normalized.category &&
       (normalized.category === "read" || normalized.category === "search") &&
       lastEntry.item.displayLabel.toLowerCase() === normalized.displayLabel.toLowerCase()
@@ -310,6 +320,7 @@ export function buildProcessEntries(
       dedupedRaw[dedupedRaw.length - 1] = {
         kind: "tool",
         id: normalized.id,
+        rawStatus,
         item: {
           ...normalized,
           tool: {
@@ -325,7 +336,7 @@ export function buildProcessEntries(
     }
 
     toolIdxByCallId.set(effectiveTool.toolCallId, dedupedRaw.length);
-    dedupedRaw.push({ kind: "tool", id: entry.id, item: normalized });
+    dedupedRaw.push({ kind: "tool", id: entry.id, rawStatus, item: normalized });
   }
 
   // Step 2: Condense consecutive read/search tools (2+) into a single sleek tool_batch
@@ -350,13 +361,165 @@ export function buildProcessEntries(
         continue;
       }
     }
-    condensed.push(entry);
+    if (entry.kind === "tool") {
+      condensed.push({ kind: "tool", id: entry.id, item: entry.item });
+    } else {
+      condensed.push(entry);
+    }
   }
 
   return {
     entries: condensed,
     summary: summarizeEntries(condensed),
   };
+}
+
+function blockToRawProcessEntry(b: TranscriptBlock): RawProcessEntry {
+  const payload = b.payload as Record<string, unknown>;
+  if (b.kind === "thinking") {
+    return {
+      kind: "thinking",
+      id: b.id,
+      text: typeof payload.text === "string" ? payload.text : "",
+    };
+  }
+  if (b.kind === "tool_call") {
+    const tool: LiveToolCall = {
+      toolCallId: String(payload.toolCallId ?? b.id),
+      title: String(payload.title ?? "Tool"),
+      kind: String(payload.kind ?? "other"),
+      status: (payload.status as LiveToolCall["status"]) ?? "completed",
+      rawInput: payload.rawInput as Record<string, unknown> | undefined,
+      output: typeof payload.output === "string" ? payload.output : undefined,
+      changedPaths: Array.isArray(payload.changedPaths)
+        ? (payload.changedPaths as string[])
+        : undefined,
+    };
+    return { kind: "tool", id: b.id, tool };
+  }
+  if (b.kind === "permission") {
+    return {
+      kind: "permission",
+      id: b.id,
+      toolTitle: String(payload.toolTitle ?? ""),
+      decision: String(payload.decision ?? ""),
+    };
+  }
+  const selectedLabels = Array.isArray(payload.selectedLabels)
+    ? payload.selectedLabels.filter((x): x is string => typeof x === "string" && x.length > 0)
+    : [];
+  const customText = typeof payload.customAnswer === "string" ? payload.customAnswer.trim() : "";
+  const answerSummary = [...selectedLabels, ...(customText ? [customText] : [])].join(" / ");
+  return {
+    kind: "ask",
+    id: b.id,
+    title: String(payload.title ?? ""),
+    declined: Boolean(payload.declined),
+    customAnswer: answerSummary,
+  };
+}
+
+/**
+ * Merges persisted process blocks for the currently running turn with the live in-memory
+ * `streamingTimeline` so earlier steps (e.g. from before a session switch/reload, or persisted
+ * permission/ask records) are NEVER dropped while streaming, without creating duplicate entries.
+ */
+export function mergePersistedAndLiveProcessEntries(
+  persistedBlocks: TranscriptBlock[],
+  activeRunningTurnId: string | null,
+  liveTimeline: ReadonlyArray<
+    | { kind: "thinking"; id: string; text: string }
+    | { kind: "tool"; id: string; tool: LiveToolCall }
+  >,
+): RawProcessEntry[] {
+  const persistedTurnProcess = activeRunningTurnId
+    ? persistedBlocks
+        .filter((b) => b.turnId === activeRunningTurnId && isProcessBlock(b))
+        .map(blockToRawProcessEntry)
+    : [];
+
+  if (persistedTurnProcess.length === 0) {
+    return [...liveTimeline];
+  }
+  if (liveTimeline.length === 0) {
+    return persistedTurnProcess;
+  }
+
+  const merged: RawProcessEntry[] = [...persistedTurnProcess];
+  const toolIndexByCallId = new Map<string, number>();
+  const thinkingIndices: number[] = [];
+  for (let i = 0; i < merged.length; i += 1) {
+    const item = merged[i];
+    if (!item) continue;
+    if (item.kind === "tool") {
+      toolIndexByCallId.set(item.tool.toolCallId, i);
+    } else if (item.kind === "thinking") {
+      thinkingIndices.push(i);
+    }
+  }
+
+  let matchedThinkingCursor = 0;
+  for (const liveItem of liveTimeline) {
+    if (liveItem.kind === "tool") {
+      const existingIdx = toolIndexByCallId.get(liveItem.tool.toolCallId);
+      if (existingIdx !== undefined) {
+        const prev = merged[existingIdx];
+        if (prev && prev.kind === "tool") {
+          merged[existingIdx] = {
+            kind: "tool",
+            id: liveItem.id,
+            tool: {
+              ...prev.tool,
+              ...liveItem.tool,
+              rawInput: liveItem.tool.rawInput ?? prev.tool.rawInput,
+              output: liveItem.tool.output ?? prev.tool.output,
+              changedPaths: liveItem.tool.changedPaths ?? prev.tool.changedPaths,
+            },
+          };
+        }
+      } else {
+        toolIndexByCallId.set(liveItem.tool.toolCallId, merged.length);
+        merged.push(liveItem);
+      }
+      continue;
+    }
+
+    const liveTrim = liveItem.text.trim();
+    if (!liveTrim) continue;
+
+    // Match against persisted thinking segments in order (prefix/equality check) to avoid duplicates
+    let matchedIdx = -1;
+    for (let j = matchedThinkingCursor; j < thinkingIndices.length; j += 1) {
+      const idx = thinkingIndices[j];
+      if (idx === undefined) continue;
+      const existing = merged[idx];
+      if (existing && existing.kind === "thinking") {
+        const exTrim = existing.text.trim();
+        if (exTrim === liveTrim || liveTrim.startsWith(exTrim) || exTrim.startsWith(liveTrim)) {
+          matchedIdx = idx;
+          matchedThinkingCursor = j + 1;
+          break;
+        }
+      }
+    }
+
+    if (matchedIdx !== -1) {
+      const existing = merged[matchedIdx];
+      if (
+        existing &&
+        existing.kind === "thinking" &&
+        liveItem.text.length >= existing.text.length
+      ) {
+        merged[matchedIdx] = { ...existing, text: liveItem.text };
+      }
+    } else {
+      thinkingIndices.push(merged.length);
+      matchedThinkingCursor = thinkingIndices.length;
+      merged.push(liveItem);
+    }
+  }
+
+  return merged;
 }
 
 function isProcessBlock(block: TranscriptBlock): boolean {
@@ -433,51 +596,7 @@ export function projectTranscriptSegments(
     const turn = turnId ? options.turnById.get(turnId) : undefined;
     const turnSettled = turn?.status !== "running";
 
-    const rawEntries = rawGroup.map((b) => {
-      const payload = b.payload as Record<string, unknown>;
-      if (b.kind === "thinking") {
-        return {
-          kind: "thinking" as const,
-          id: b.id,
-          text: typeof payload.text === "string" ? payload.text : "",
-        };
-      }
-      if (b.kind === "tool_call") {
-        const tool: LiveToolCall = {
-          toolCallId: String(payload.toolCallId ?? b.id),
-          title: String(payload.title ?? "Tool"),
-          kind: String(payload.kind ?? "other"),
-          status: (payload.status as LiveToolCall["status"]) ?? "completed",
-          rawInput: payload.rawInput as Record<string, unknown> | undefined,
-          output: typeof payload.output === "string" ? payload.output : undefined,
-          changedPaths: Array.isArray(payload.changedPaths)
-            ? (payload.changedPaths as string[])
-            : undefined,
-        };
-        return { kind: "tool" as const, id: b.id, tool };
-      }
-      if (b.kind === "permission") {
-        return {
-          kind: "permission" as const,
-          id: b.id,
-          toolTitle: String(payload.toolTitle ?? ""),
-          decision: String(payload.decision ?? ""),
-        };
-      }
-      const selectedLabels = Array.isArray(payload.selectedLabels)
-        ? payload.selectedLabels.filter((x): x is string => typeof x === "string" && x.length > 0)
-        : [];
-      const customText =
-        typeof payload.customAnswer === "string" ? payload.customAnswer.trim() : "";
-      const answerSummary = [...selectedLabels, ...(customText ? [customText] : [])].join(" / ");
-      return {
-        kind: "ask" as const,
-        id: b.id,
-        title: String(payload.title ?? ""),
-        declined: Boolean(payload.declined),
-        customAnswer: answerSummary,
-      };
-    });
+    const rawEntries = rawGroup.map(blockToRawProcessEntry);
 
     const { entries, summary } = buildProcessEntries(rawEntries, {
       projectPath: options.projectPath,

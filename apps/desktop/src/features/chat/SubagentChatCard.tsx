@@ -19,7 +19,7 @@ import {
   Square,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   formatCompactTokens,
@@ -304,6 +304,8 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
   const [expanded, setExpanded] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const stepsScrollRef = useRef<HTMLDivElement | null>(null);
+  const stepsPinnedRef = useRef(true);
 
   const subagents = useAppStore((s) => s.subagents);
   const parsed = useMemo(() => parseSubagentDelegation(tool, subagents), [tool, subagents]);
@@ -405,7 +407,9 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
       : (workerMetric?.durationMs ?? parsed.durationMs ?? 0);
 
   const stepItems: WorkerStepPreview[] = useMemo(() => {
-    if (childLiveTools.length > 0) {
+    const persisted = workerMetric?.recentSteps ?? [];
+    if (childLiveTools.length === 0) return persisted;
+    if (persisted.length === 0) {
       return childLiveTools.map((lt) => ({
         toolCallId: lt.toolCallId,
         title: lt.title,
@@ -413,10 +417,50 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
         status: lt.status,
       }));
     }
-    return workerMetric?.recentSteps ?? [];
+    const merged = [...persisted];
+    const indexById = new Map<string, number>();
+    for (let i = 0; i < merged.length; i += 1) {
+      const item = merged[i];
+      if (item) indexById.set(item.toolCallId, i);
+    }
+    for (const lt of childLiveTools) {
+      const nextItem: WorkerStepPreview = {
+        toolCallId: lt.toolCallId,
+        title: lt.title,
+        kind: lt.kind,
+        status: lt.status,
+      };
+      const existingIdx = indexById.get(lt.toolCallId);
+      if (existingIdx !== undefined) {
+        merged[existingIdx] = nextItem;
+      } else {
+        indexById.set(lt.toolCallId, merged.length);
+        merged.push(nextItem);
+      }
+    }
+    return merged;
   }, [childLiveTools, workerMetric]);
 
-  const stepCount = Math.max(childLiveTools.length, workerMetric?.stepCount ?? 0);
+  const stepItemsLength = stepItems.length;
+  useEffect(() => {
+    if (expanded && effectiveStatus === "running") {
+      stepsPinnedRef.current = true;
+    }
+  }, [expanded, effectiveStatus]);
+
+  useEffect(() => {
+    if (!expanded || effectiveStatus !== "running" || !stepsPinnedRef.current) return;
+    if (stepItemsLength === 0) return;
+    const raf = window.requestAnimationFrame(() => {
+      const el = stepsScrollRef.current;
+      if (el && stepsPinnedRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [expanded, effectiveStatus, stepItemsLength]);
+
+  const stepCount = Math.max(stepItems.length, childLiveTools.length, workerMetric?.stepCount ?? 0);
   const liveLatestTool =
     childLiveTools.length > 0 ? childLiveTools[childLiveTools.length - 1] : null;
   const totalTokens = workerMetric?.totalTokens ?? 0;
@@ -605,7 +649,14 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
                   <span className="font-mono">{formatDurationCompact(effectiveDurationMs)}</span>
                 )}
               </div>
-              <div className="max-h-36 space-y-0.5 overflow-y-auto">
+              <div
+                ref={stepsScrollRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  stepsPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+                }}
+                className="max-h-40 space-y-0.5 overflow-y-auto"
+              >
                 {stepItems.map((st) => (
                   <div
                     key={st.toolCallId}

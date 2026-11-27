@@ -1,8 +1,10 @@
 import type { TranscriptBlock, Turn } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
 import {
+  buildProcessEntries,
   extractUniqueRelativePaths,
   filterSupersededLiveBlocks,
+  mergePersistedAndLiveProcessEntries,
   normalizeToolPath,
   projectTranscriptSegments,
   toProjectRelativePath,
@@ -289,5 +291,88 @@ describe("Turn process presentation & deduplication", () => {
       hasLiveText: false,
     });
     expect(kept).toHaveLength(blocks.length);
+  });
+
+  it("merges persisted earlier steps with partial live stream without losing earlier steps or distinct completed reads", () => {
+    const mk = (
+      id: string,
+      kind: TranscriptBlock["kind"],
+      payload: Record<string, unknown>,
+    ): TranscriptBlock => ({
+      id,
+      sessionId: "s1",
+      turnId: "t-live",
+      seq: 1,
+      role: kind === "permission" ? "system" : "assistant",
+      kind,
+      payload,
+      createdAt: 1000,
+    });
+
+    // Persisted DB already has earlier steps 1..3 + a permission record (e.g. before session switch/reload)
+    const persisted: TranscriptBlock[] = [
+      mk("p1", "thinking", { text: "Inspecting step 1" }),
+      mk("p2", "tool_call", {
+        toolCallId: "tc-1",
+        title: "Read src/app.ts",
+        kind: "read",
+        status: "completed",
+        rawInput: { path: "src/app.ts", StartLine: 1, EndLine: 200 },
+      }),
+      mk("p3", "tool_call", {
+        toolCallId: "tc-2",
+        title: "Read src/app.ts",
+        kind: "read",
+        status: "completed",
+        rawInput: { path: "src/app.ts", StartLine: 201, EndLine: 400 },
+      }),
+      mk("p4", "permission", { toolTitle: "pnpm test", decision: "allow_once" }),
+      mk("p5", "tool_call", {
+        toolCallId: "tc-3",
+        title: "pnpm test",
+        kind: "execute",
+        status: "in_progress",
+      }),
+    ];
+
+    // Live in-memory timeline only caught the update to tc-3 and a brand new tc-4
+    const liveTimeline = [
+      {
+        kind: "tool" as const,
+        id: "live-tc-3",
+        tool: {
+          toolCallId: "tc-3",
+          title: "pnpm test",
+          kind: "execute",
+          status: "completed" as const,
+          output: "All tests passed",
+        },
+      },
+      {
+        kind: "tool" as const,
+        id: "live-tc-4",
+        tool: {
+          toolCallId: "tc-4",
+          title: "pnpm lint",
+          kind: "execute",
+          status: "in_progress" as const,
+        },
+      },
+    ];
+
+    const merged = mergePersistedAndLiveProcessEntries(persisted, "t-live", liveTimeline);
+    const built = buildProcessEntries(merged, {
+      projectPath: null,
+      turnSettled: false,
+      showThinking: true,
+    });
+
+    // Both distinct completed reads of src/app.ts (tc-1 and tc-2) are preserved!
+    expect(built.summary.readCount).toBe(2);
+    // tc-3 updated in place (not duplicated), tc-4 appended -> total 2 exec calls
+    expect(built.summary.execCount).toBe(2);
+    expect(built.summary.thinkingCount).toBe(1);
+    expect(built.entries.some((e) => e.kind === "permission")).toBe(true);
+    expect(built.summary.runningCount).toBe(1);
   });
 });
