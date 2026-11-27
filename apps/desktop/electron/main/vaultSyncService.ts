@@ -144,6 +144,8 @@ export class VaultSyncService {
       allowInsecureEndpoints: cfg.allowInsecureEndpoints,
       maxConcurrentWorkers: cfg.maxConcurrentWorkers,
       maxConcurrentBgTasks: cfg.maxConcurrentBgTasks,
+      systemPrompt: cfg.systemPrompt,
+      voice: cfg.voice,
     };
 
     return {
@@ -238,7 +240,41 @@ export class VaultSyncService {
     const { payload, preview } = await this.decryptAndPreview(envelope, passphrase);
 
     if (payload.appConfig && typeof payload.appConfig === "object") {
-      const patch = { ...payload.appConfig };
+      // Strictly whitelist portable keys on restore so untrusted vaults can NEVER inject
+      // machine-local executable overrides (`agyBinaryOverride`), window bounds, or S3 credentials.
+      const ALLOWED_RESTORE_KEYS: ReadonlyArray<keyof AppConfig> = [
+        "theme",
+        "locale",
+        "defaultPermissionMode",
+        "defaultSessionMode",
+        "defaultModelId",
+        "defaultThoughtLevel",
+        "fontScale",
+        "showThinking",
+        "autoCollapseThinking",
+        "enterToSend",
+        "sidebarRunningIndicators",
+        "showScheduledNav",
+        "closeBehavior",
+        "keybindings",
+        "keepAwake",
+        "preventScreenSleep",
+        "chatMaxWidth",
+        "enableRadialMenu",
+        "showFollowUpSuggestions",
+        "networkProxy",
+        "allowInsecureEndpoints",
+        "maxConcurrentWorkers",
+        "maxConcurrentBgTasks",
+        "systemPrompt",
+        "voice",
+      ];
+      const patch: Partial<AppConfig> = {};
+      for (const key of ALLOWED_RESTORE_KEYS) {
+        if (payload.appConfig[key] !== undefined) {
+          (patch as Record<string, unknown>)[key] = payload.appConfig[key];
+        }
+      }
       if (patch.networkProxy) {
         const validated = await this.host
           .call("network.validateProxy", {
@@ -258,7 +294,9 @@ export class VaultSyncService {
           delete patch.networkProxy;
         }
       }
-      await this.agent.updateConfig(patch);
+      if (Object.keys(patch).length > 0) {
+        await this.agent.updateConfig(patch);
+      }
     }
 
     if (typeof payload.globalInstructions === "string" && payload.globalInstructions.trim()) {

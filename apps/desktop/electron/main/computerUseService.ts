@@ -18,25 +18,49 @@ interface PersistedComputerUseSettings {
   customBlockedProcesses: string[];
 }
 
+function normalizeProcessToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\.exe$/i, "");
+}
+
 function focusWindowBestEffort(input: {
   windowTitle?: string;
   targetProcess?: string;
+  blockedProcesses?: string[];
+  selfPid?: number;
 }): Promise<{ ok: boolean; message: string }> {
   const targetTitle = (input.windowTitle ?? "").trim();
-  const targetProcess = (input.targetProcess ?? "").trim().replace(/\.exe$/i, "");
+  const targetProcess = normalizeProcessToken(input.targetProcess ?? "");
   if (!targetTitle && !targetProcess) {
     return Promise.resolve({
       ok: false,
       message: "Provide windowTitle or targetProcess to focus a window.",
     });
   }
+  const blockedSet = new Set(
+    (input.blockedProcesses ?? []).map((p) => normalizeProcessToken(p)).filter(Boolean),
+  );
+  if (targetProcess && blockedSet.has(targetProcess)) {
+    return Promise.resolve({
+      ok: false,
+      message: `Target process "${targetProcess}" is blocked by Computer Use policy.`,
+    });
+  }
 
   return new Promise((resolve) => {
     if (process.platform === "win32") {
-      // Safe PowerShell Win32 AppActivate / SetForegroundWindow without shell string interpolation
+      // Safe PowerShell Win32 SetForegroundWindow using literal substring matching (no wildcards),
+      // enforcing both self-PID exclusion and blocked-process exclusion on the matched process.
       const psScript = `
 $title = $env:AGY_FOCUS_TITLE
 $proc = $env:AGY_FOCUS_PROC
+$selfPid = [int]$env:AGY_SELF_PID
+$blocked = @()
+if ($env:AGY_BLOCKED_PROCS) {
+  $blocked = ($env:AGY_BLOCKED_PROCS -split ',') | Where-Object { $_ } | ForEach-Object { $_.ToLowerInvariant() }
+}
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -46,13 +70,18 @@ public class AgyWin32 {
 }
 "@
 $matched = Get-Process | Where-Object {
-  $_.MainWindowHandle -ne 0 -and (
-    ($title -and $_.MainWindowTitle -like "*$title*") -or
-    ($proc -and $_.ProcessName -like "*$proc*")
+  $_.MainWindowHandle -ne 0 -and $_.Id -ne $selfPid -and (
+    ($title -and $_.MainWindowTitle -and $_.MainWindowTitle.IndexOf($title, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+    ($proc -and $_.ProcessName -and $_.ProcessName.IndexOf($proc, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
   )
 } | Select-Object -First 1
 if (-not $matched) {
   Write-Output "NOT_FOUND"
+  exit 0
+}
+$matchedProc = $matched.ProcessName.ToLowerInvariant()
+if ($blocked -contains $matchedProc) {
+  Write-Output ("BLOCKED:" + $matched.ProcessName)
   exit 0
 }
 [AgyWin32]::ShowWindowAsync($matched.MainWindowHandle, 9) | Out-Null
@@ -69,6 +98,8 @@ Write-Output ("FOCUSED:" + $matched.ProcessName + "|" + $matched.MainWindowTitle
             ...process.env,
             AGY_FOCUS_TITLE: targetTitle,
             AGY_FOCUS_PROC: targetProcess,
+            AGY_SELF_PID: String(input.selfPid ?? process.pid),
+            AGY_BLOCKED_PROCS: [...blockedSet].join(","),
           },
         },
         (err, stdout) => {
@@ -77,7 +108,12 @@ Write-Output ("FOCUSED:" + $matched.ProcessName + "|" + $matched.MainWindowTitle
             return;
           }
           const out = stdout.trim();
-          if (out.startsWith("FOCUSED:")) {
+          if (out.startsWith("BLOCKED:")) {
+            resolve({
+              ok: false,
+              message: `Matched process "${out.slice("BLOCKED:".length)}" is blocked by Computer Use policy`,
+            });
+          } else if (out.startsWith("FOCUSED:")) {
             resolve({ ok: true, message: `Focused window (${out.slice("FOCUSED:".length)})` });
           } else {
             resolve({
@@ -91,10 +127,27 @@ Write-Output ("FOCUSED:" + $matched.ProcessName + "|" + $matched.MainWindowTitle
     }
 
     if (process.platform === "darwin") {
-      const appName = targetProcess || targetTitle;
+      const appName = (input.targetProcess || input.windowTitle || "").trim();
+      if (blockedSet.has(normalizeProcessToken(appName))) {
+        resolve({
+          ok: false,
+          message: `Application "${appName}" is blocked by Computer Use policy`,
+        });
+        return;
+      }
+      // Pass appName via argv so AppleScript string escaping/injection is impossible
       execFile(
         "osascript",
-        ["-e", `tell application "${appName.replace(/"/g, '\\"')}" to activate`],
+        [
+          "-e",
+          "on run argv",
+          "-e",
+          "tell application (item 1 of argv) to activate",
+          "-e",
+          "end run",
+          "--",
+          appName,
+        ],
         { timeout: 5_000 },
         (err) => {
           if (err) {
@@ -120,6 +173,8 @@ export class ComputerUseService {
   private readonly focusWindowImpl: (input: {
     windowTitle?: string;
     targetProcess?: string;
+    blockedProcesses?: string[];
+    selfPid?: number;
   }) => Promise<{ ok: boolean; message: string }>;
 
   constructor(deps: {
@@ -128,6 +183,8 @@ export class ComputerUseService {
     focusWindow?: (input: {
       windowTitle?: string;
       targetProcess?: string;
+      blockedProcesses?: string[];
+      selfPid?: number;
     }) => Promise<{ ok: boolean; message: string }>;
   }) {
     this.host = deps.host;
@@ -254,9 +311,79 @@ export class ComputerUseService {
   }
 
   async executeAction(input: ComputerActionInput): Promise<ComputerActionResult> {
+    const supportedKinds = new Set(["list_sources", "screenshot", "open_url", "focus_hint"]);
+    if (!supportedKinds.has(input.kind)) {
+      return {
+        ok: false,
+        check: {
+          allowed: false,
+          code: "unsupported_action",
+          reason: `Unsupported Computer Use action kind: "${String(input.kind)}"`,
+          remainingSteps: 0,
+        },
+        message: `Unsupported Computer Use action kind: "${String(input.kind)}"`,
+      };
+    }
+
+    // Pre-validate arguments before burning a lease step in host-core.
+    let parsedOpenUrl: URL | null = null;
+    if (input.kind === "open_url") {
+      const rawUrl = (input.url ?? "").trim();
+      try {
+        parsedOpenUrl = new URL(rawUrl);
+      } catch {
+        return {
+          ok: false,
+          check: {
+            allowed: false,
+            code: "invalid_url",
+            reason: "Invalid URL for open_url action",
+            remainingSteps: 0,
+          },
+          message: "Invalid URL for open_url action",
+        };
+      }
+      if (parsedOpenUrl.protocol !== "https:" && parsedOpenUrl.protocol !== "http:") {
+        return {
+          ok: false,
+          check: {
+            allowed: false,
+            code: "invalid_url",
+            reason: "Only http(s) URLs are allowed",
+            remainingSteps: 0,
+          },
+          message: "Only http(s) URLs are allowed",
+        };
+      }
+    } else if (input.kind === "focus_hint") {
+      if (!(input.windowTitle ?? "").trim() && !(input.targetProcess ?? "").trim()) {
+        return {
+          ok: false,
+          check: {
+            allowed: false,
+            code: "invalid_input",
+            reason: "Provide windowTitle or targetProcess to focus a window.",
+            remainingSteps: 0,
+          },
+          message: "Provide windowTitle or targetProcess to focus a window.",
+        };
+      }
+    }
+
+    // Normalize targetProcess so `.exe`-omitted variants cannot bypass Rust's exact blocklist
+    const policySnapshot = await this.getPolicyState().catch(() => null);
+    const allBlocked = [
+      ...(policySnapshot?.hardBlockedProcesses ?? []),
+      ...(policySnapshot?.customBlockedProcesses ?? []),
+    ];
+    const normalizedTargetProc = normalizeProcessToken(input.targetProcess ?? "");
+    const matchedBlockedProc =
+      normalizedTargetProc &&
+      allBlocked.find((b) => normalizeProcessToken(b) === normalizedTargetProc);
+
     const check = await this.host.call("computer.checkAction", {
       actionKind: input.kind,
-      targetProcess: input.targetProcess ?? "",
+      targetProcess: matchedBlockedProc || input.targetProcess || "",
       targetWindowTitle: input.windowTitle ?? "",
       targetPid: input.targetPid ?? null,
       selfPid: process.pid,
@@ -321,6 +448,19 @@ export class ComputerUseService {
           message: "No capture source available",
         };
       }
+      const lowerName = matched.name.toLowerCase();
+      if (
+        allBlocked.some((b) => {
+          const tok = normalizeProcessToken(b);
+          return tok.length >= 4 && lowerName.includes(tok);
+        })
+      ) {
+        return {
+          ok: false,
+          check,
+          message: `Matched capture source "${matched.name}" is blocked by Computer Use policy`,
+        };
+      }
       const capturedDataUrl = matched.thumbnail.toDataURL();
       await this.recordAllowedAudit(
         input,
@@ -335,44 +475,27 @@ export class ComputerUseService {
       };
     }
 
-    if (input.kind === "open_url") {
-      const rawUrl = (input.url ?? "").trim();
-      let parsed: URL;
-      try {
-        parsed = new URL(rawUrl);
-      } catch {
-        return { ok: false, check, message: "Invalid URL for open_url action" };
-      }
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        return { ok: false, check, message: "Only http(s) URLs are allowed" };
-      }
-      await shell.openExternal(parsed.toString());
-      await this.recordAllowedAudit(input, check.remainingSteps, `Opened ${parsed.origin}`);
+    if (input.kind === "open_url" && parsedOpenUrl) {
+      await shell.openExternal(parsedOpenUrl.toString());
+      await this.recordAllowedAudit(input, check.remainingSteps, `Opened ${parsedOpenUrl.origin}`);
       return {
         ok: true,
         check,
-        message: `Opened ${parsed.toString()}`,
+        message: `Opened ${parsedOpenUrl.toString()}`,
       };
     }
 
-    if (input.kind === "focus_hint") {
-      const focused = await this.focusWindowImpl({
-        windowTitle: input.windowTitle,
-        targetProcess: input.targetProcess,
-      });
-      await this.recordAllowedAudit(input, check.remainingSteps, focused.message);
-      return {
-        ok: focused.ok,
-        check,
-        message: focused.message,
-      };
-    }
-
-    await this.recordAllowedAudit(input, check.remainingSteps, `Executed ${input.kind}`);
+    const focused = await this.focusWindowImpl({
+      windowTitle: input.windowTitle,
+      targetProcess: input.targetProcess,
+      blockedProcesses: allBlocked,
+      selfPid: process.pid,
+    });
+    await this.recordAllowedAudit(input, check.remainingSteps, focused.message);
     return {
-      ok: true,
+      ok: focused.ok,
       check,
-      message: `Executed guarded action "${input.kind}"`,
+      message: focused.message,
     };
   }
 

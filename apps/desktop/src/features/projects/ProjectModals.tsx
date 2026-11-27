@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 
@@ -31,16 +31,30 @@ function ProjectEditorModal() {
   const [draftRoots, setDraftRoots] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
+  const targetKey =
+    target?.mode === "edit"
+      ? `edit:${target.projectId}`
+      : target?.mode === "create"
+        ? "create"
+        : null;
+  const existingName = existing?.name ?? "";
+  const initializedTargetRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!target) return;
-    if (target.mode === "edit" && existing) {
-      setName(existing.name);
+    if (!targetKey) {
+      initializedTargetRef.current = null;
+      return;
+    }
+    if (initializedTargetRef.current === targetKey) return;
+    initializedTargetRef.current = targetKey;
+    if (targetKey.startsWith("edit:")) {
+      setName(existingName);
       setDraftRoots([]);
-    } else if (target.mode === "create") {
+    } else if (targetKey === "create") {
       setName("");
       setDraftRoots([]);
     }
-  }, [target, existing]);
+  }, [targetKey, existingName]);
 
   if (!target) return null;
 
@@ -284,7 +298,9 @@ export function InstructionsEditorPane({ projectId }: { projectId: string | null
     async (preferred?: "AGENTS.md" | ".agy/instructions.md") => {
       const snap = await window.agyDesktop.projects.getInstructions(projectId, preferred);
       setSnapshot(snap);
-      setGlobalDraft(snap.globalContent);
+      if (!preferred) {
+        setGlobalDraft(snap.globalContent);
+      }
       setProjectDraft(snap.projectContent);
       setProjectFile(snap.projectFile);
       setProjectEnabled(snap.projectEnabled);

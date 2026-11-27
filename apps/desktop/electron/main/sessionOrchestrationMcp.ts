@@ -468,11 +468,39 @@ export class SessionOrchestrationMcpService {
   private readonly deps: SessionOrchestrationDeps;
   private readonly tasksById = new Map<string, DelegatedTaskRecord>();
   private readonly taskIdByChildSession = new Map<string, string>();
+  private readonly delegationDepthBySession = new Map<string, number>();
+  private readonly cancelledTaskIds = new Set<string>();
+  private readonly syncWaitTaskIds = new Set<string>();
+  private pendingReservations = 0;
   private readonly activeTaskCount = () =>
-    [...this.tasksById.values()].filter((t) => t.status === "running").length;
+    [...this.tasksById.values()].filter((t) => t.status === "running").length +
+    this.pendingReservations;
 
   constructor(deps: SessionOrchestrationDeps) {
     this.deps = deps;
+  }
+
+  private pruneOldCompletedTasks(): void {
+    const MAX_RETAINED_TASKS = 200;
+    if (this.tasksById.size <= MAX_RETAINED_TASKS) return;
+    const completed = [...this.tasksById.values()]
+      .filter((t) => t.status !== "running" && t.deliveredToParent)
+      .sort((a, b) => (a.finishedAt ?? a.startedAt) - (b.finishedAt ?? b.startedAt));
+    const excess = this.tasksById.size - MAX_RETAINED_TASKS;
+    for (const item of completed.slice(0, excess)) {
+      this.tasksById.delete(item.taskId);
+      this.taskIdByChildSession.delete(item.childSessionId);
+      this.cancelledTaskIds.delete(item.taskId);
+    }
+  }
+
+  async assertCallerCanExecRemote(callerSessionId: string): Promise<void> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    if (caller.mode === "plan" || caller.permissionMode === "ask") {
+      throw new Error(
+        `Session "${caller.title}" is in ${caller.mode}/${caller.permissionMode} mode and cannot execute remote shell commands via ssh_exec.`,
+      );
+    }
   }
 
   isOrchestrationTool(name: string): boolean {
@@ -494,6 +522,7 @@ export class SessionOrchestrationMcpService {
   }
 
   private async computeDelegationDepth(session: Session): Promise<number> {
+    const tracked = this.delegationDepthBySession.get(session.id) ?? 0;
     let depth = 0;
     let current: Session | null = session;
     const visited = new Set<string>([session.id]);
@@ -503,7 +532,7 @@ export class SessionOrchestrationMcpService {
       depth += 1;
       current = await this.deps.getSession(current.parentSessionId);
     }
-    return depth;
+    return Math.max(depth, tracked);
   }
 
   private maybeAutoWakeParent(parentSessionId: string): void {
@@ -513,12 +542,15 @@ export class SessionOrchestrationMcpService {
     const stillRunning = siblings.some((t) => t.status === "running");
     if (stillRunning) return;
 
-    const undelivered = siblings.filter((t) => !t.deliveredToParent);
+    const undelivered = siblings.filter(
+      (t) => !t.deliveredToParent && !this.syncWaitTaskIds.has(t.taskId),
+    );
     if (undelivered.length === 0) return;
 
     for (const item of undelivered) {
       item.deliveredToParent = true;
     }
+    this.pruneOldCompletedTasks();
 
     const lines: string[] = [
       `[DELEGATED TASKS SETTLED — ${undelivered.length} completed]`,
@@ -623,6 +655,8 @@ export class SessionOrchestrationMcpService {
     if (!budget.ok) {
       throw new Error(budget.error);
     }
+    // Synchronously reserve a slot before async DB/worktree creation to eliminate TOCTOU races
+    this.pendingReservations += 1;
 
     const { permissionMode, mode } = resolveDelegatedModes(caller, {
       permissionMode: asPermissionMode(args.permissionMode),
@@ -649,41 +683,46 @@ export class SessionOrchestrationMcpService {
     let worktreePath: string | null = null;
     let isWorkerRecord = false;
 
-    if (isolation === "worktree") {
-      if (!caller.projectId || !this.deps.createWorktreeSession) {
-        throw new Error(
-          "Worktree isolation requires the caller session to belong to a Git project.",
-        );
+    try {
+      if (isolation === "worktree") {
+        if (!caller.projectId || !this.deps.createWorktreeSession) {
+          throw new Error(
+            "Worktree isolation requires the caller session to belong to a Git project.",
+          );
+        }
+        const projects = await this.deps.listProjects();
+        const proj = projects.find((p) => p.id === caller.projectId);
+        if (!proj) {
+          throw new Error(`Project not found for worktree isolation: ${caller.projectId}`);
+        }
+        const createdWt = await this.deps.createWorktreeSession({
+          projectId: proj.id,
+          projectPath: proj.rootPath,
+          sessionTitle: title,
+          mode,
+          permissionMode,
+          modelId,
+        });
+        childSession = createdWt.session;
+        worktreePath = createdWt.session.worktreePath;
+      } else {
+        childSession = await this.deps.spawnWorkerSession({
+          parentSessionId: caller.id,
+          role,
+          task,
+          mode,
+          permissionMode,
+          modelId,
+        });
+        if (this.deps.updateSessionTitle && title) {
+          await this.deps.updateSessionTitle(childSession.id, title).catch(() => {});
+          childSession = { ...childSession, title };
+        }
+        isWorkerRecord = true;
       }
-      const projects = await this.deps.listProjects();
-      const proj = projects.find((p) => p.id === caller.projectId);
-      if (!proj) {
-        throw new Error(`Project not found for worktree isolation: ${caller.projectId}`);
-      }
-      const createdWt = await this.deps.createWorktreeSession({
-        projectId: proj.id,
-        projectPath: proj.rootPath,
-        sessionTitle: title,
-        mode,
-        permissionMode,
-        modelId,
-      });
-      childSession = createdWt.session;
-      worktreePath = createdWt.session.worktreePath;
-    } else {
-      childSession = await this.deps.spawnWorkerSession({
-        parentSessionId: caller.id,
-        role,
-        task,
-        mode,
-        permissionMode,
-        modelId,
-      });
-      if (this.deps.updateSessionTitle && title) {
-        await this.deps.updateSessionTitle(childSession.id, title).catch(() => {});
-        childSession = { ...childSession, title };
-      }
-      isWorkerRecord = true;
+    } catch (err) {
+      this.pendingReservations = Math.max(0, this.pendingReservations - 1);
+      throw err;
     }
 
     const taskId = `task_${crypto.randomUUID().slice(0, 12)}`;
@@ -707,6 +746,12 @@ export class SessionOrchestrationMcpService {
 
     this.tasksById.set(taskId, record);
     this.taskIdByChildSession.set(childSession.id, taskId);
+    this.delegationDepthBySession.set(childSession.id, depth + 1);
+    this.pendingReservations = Math.max(0, this.pendingReservations - 1);
+
+    if (waitMode === "wait") {
+      this.syncWaitTaskIds.add(taskId);
+    }
 
     this.deps.emitEvent({ type: "workers_updated", parentSessionId: caller.id });
     this.deps.emitEvent({ type: "sessions_updated", sessionId: childSession.id });
@@ -725,24 +770,28 @@ export class SessionOrchestrationMcpService {
           sessionId: childSession.id,
           text: task,
         });
-        const blocks = await this.deps.listTranscript(childSession.id).catch(() => []);
-        const summary = extractLatestAssistantReply(blocks);
-        record.summary = summary ?? res.error ?? null;
-        record.error = res.status === "error" ? (res.error ?? "Child turn failed") : null;
-        record.status =
-          res.status === "completed"
-            ? "completed"
-            : res.status === "cancelled"
-              ? "cancelled"
-              : "failed";
+        if (!this.cancelledTaskIds.has(taskId)) {
+          const blocks = await this.deps.listTranscript(childSession.id).catch(() => []);
+          const summary = extractLatestAssistantReply(blocks);
+          record.summary = summary ?? res.error ?? null;
+          record.error = res.status === "error" ? (res.error ?? "Child turn failed") : null;
+          record.status =
+            res.status === "completed"
+              ? "completed"
+              : res.status === "cancelled"
+                ? "cancelled"
+                : "failed";
+        }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        record.status = "failed";
-        record.error = msg;
-        record.summary = msg;
+        if (!this.cancelledTaskIds.has(taskId)) {
+          const msg = err instanceof Error ? err.message : String(err);
+          record.status = "failed";
+          record.error = msg;
+          record.summary = msg;
+        }
       } finally {
-        record.finishedAt = Date.now();
-        if (isWorkerRecord) {
+        record.finishedAt = record.finishedAt ?? Date.now();
+        if (isWorkerRecord && !this.cancelledTaskIds.has(taskId)) {
           await this.deps
             .updateWorkerStatus({
               sessionId: childSession.id,
@@ -753,22 +802,32 @@ export class SessionOrchestrationMcpService {
         }
         this.deps.emitEvent({ type: "workers_updated", parentSessionId: caller.id });
         this.deps.emitEvent({ type: "sessions_updated", sessionId: childSession.id });
-        // Give a synchronous mode='wait' caller a tick to mark deliveredToParent before auto-wake
-        await new Promise((r) => setTimeout(r, 25));
-        this.maybeAutoWakeParent(caller.id);
+        if (!this.syncWaitTaskIds.has(taskId)) {
+          this.maybeAutoWakeParent(caller.id);
+        }
       }
     })();
 
     let waitTimedOut = false;
     if (waitMode === "wait") {
+      let waitTimer: NodeJS.Timeout | null = null;
       const winner = await Promise.race([
         record.completionPromise.then(() => "done" as const),
-        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), timeoutMs)),
-      ]);
+        new Promise<"timeout">((resolve) => {
+          waitTimer = setTimeout(() => resolve("timeout"), timeoutMs);
+        }),
+      ]).finally(() => {
+        if (waitTimer) clearTimeout(waitTimer);
+      });
+      this.syncWaitTaskIds.delete(taskId);
       if (winner === "done") {
         record.deliveredToParent = true;
+        this.pruneOldCompletedTasks();
       } else {
         waitTimedOut = true;
+        if (record.status !== "running") {
+          this.maybeAutoWakeParent(caller.id);
+        }
       }
     }
 
@@ -832,7 +891,12 @@ export class SessionOrchestrationMcpService {
     const id = asString(args.taskId)?.trim();
     if (!id) throw new Error("'taskId' is required.");
 
-    const record = this.tasksById.get(id);
+    const record =
+      this.tasksById.get(id) ??
+      (() => {
+        const mapped = this.taskIdByChildSession.get(id);
+        return mapped ? this.tasksById.get(mapped) : undefined;
+      })();
     if (!record) {
       throw new Error(`Delegated task not found: ${id}`);
     }
@@ -843,15 +907,17 @@ export class SessionOrchestrationMcpService {
       return { taskId: record.taskId, status: record.status };
     }
 
+    this.cancelledTaskIds.add(record.taskId);
     record.deliveredToParent = true;
-    await this.deps.cancelTurn(record.childSessionId);
     record.status = "cancelled";
+    record.summary = asString(args.reason)?.trim() || "Cancelled by parent session";
     record.finishedAt = Date.now();
+    await this.deps.cancelTurn(record.childSessionId);
     await this.deps
       .updateWorkerStatus({
         sessionId: record.childSessionId,
         status: "cancelled",
-        summary: asString(args.reason)?.trim() || "Cancelled by parent session",
+        summary: record.summary,
       })
       .catch(() => {});
     this.deps.emitEvent({ type: "workers_updated", parentSessionId: caller.id });
@@ -906,13 +972,27 @@ export class SessionOrchestrationMcpService {
     callerSessionId: string | null,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    await this.requireLiveCaller(callerSessionId);
+    const caller = await this.requireLiveCaller(callerSessionId);
     const sessionId = asString(args.sessionId)?.trim();
     if (!sessionId) throw new Error("'sessionId' is required.");
 
     const target = await this.deps.getSession(sessionId);
     if (!target) {
       throw new Error(`Session not found: ${sessionId}`);
+    }
+    const isSameProject = caller.projectId !== null && caller.projectId === target.projectId;
+    const isRelated =
+      target.id === caller.id ||
+      target.parentSessionId === caller.id ||
+      caller.parentSessionId === target.id;
+    if (
+      (caller.mode === "plan" || caller.permissionMode === "ask") &&
+      !isSameProject &&
+      !isRelated
+    ) {
+      throw new Error(
+        `Session "${caller.title}" (${caller.mode}/${caller.permissionMode}) cannot read sessions from another workspace.`,
+      );
     }
 
     const limit = Math.max(

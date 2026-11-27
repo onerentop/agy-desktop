@@ -153,6 +153,7 @@ const agyDesktop: AgyDesktopApi = {
   },
   agent: {
     sendPrompt: (input) => ipcRenderer.invoke("agent:sendPrompt", input),
+    preattachSession: (sessionId) => ipcRenderer.invoke("agent:preattachSession", sessionId),
     removeQueuedPrompt: (sessionId, queueItemId) =>
       ipcRenderer.invoke("agent:removeQueuedPrompt", sessionId, queueItemId),
     cancelTurn: (sessionId) => ipcRenderer.invoke("agent:cancelTurn", sessionId),

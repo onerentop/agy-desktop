@@ -1022,7 +1022,7 @@ export function AuthModelsSection({
                         <div
                           key={d.day}
                           title={`${d.day}: ${total.toLocaleString()} tok ($${d.estimatedCostUsd.toFixed(4)})`}
-                          className="flex flex-1 flex-col items-center justify-end gap-1"
+                          className="flex h-full flex-1 flex-col items-center justify-end gap-1"
                         >
                           <div
                             style={{ height: `${heightPct}%` }}

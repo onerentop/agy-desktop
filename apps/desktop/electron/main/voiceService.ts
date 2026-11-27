@@ -96,31 +96,34 @@ public static class AgyWinSpeech {
       var recognized = new StringBuilder();
       var rejected = new StringBuilder();
       string bestHypo = "";
-      var done = new ManualResetEventSlim(false);
-      engine.SpeechRecognized += (s, e) => {
-        if (e.Result != null && !string.IsNullOrWhiteSpace(e.Result.Text)) {
-          if (recognized.Length > 0) recognized.Append(" ");
-          recognized.Append(e.Result.Text.Trim());
+      using (var done = new ManualResetEventSlim(false)) {
+        engine.SpeechRecognized += (s, e) => {
+          if (e.Result != null && !string.IsNullOrWhiteSpace(e.Result.Text)) {
+            if (recognized.Length > 0) recognized.Append(" ");
+            recognized.Append(e.Result.Text.Trim());
+          }
+        };
+        engine.SpeechRecognitionRejected += (s, e) => {
+          if (e.Result != null && !string.IsNullOrWhiteSpace(e.Result.Text)) {
+            if (rejected.Length > 0) rejected.Append(" ");
+            rejected.Append(e.Result.Text.Trim());
+          }
+        };
+        engine.SpeechHypothesized += (s, e) => {
+          if (e.Result != null && !string.IsNullOrWhiteSpace(e.Result.Text)) {
+            var cand = e.Result.Text.Trim();
+            if (cand.Length >= bestHypo.Length) bestHypo = cand;
+          }
+        };
+        engine.RecognizeCompleted += (s, e) => done.Set();
+        engine.RecognizeAsync(RecognizeMode.Multiple);
+        if (!done.Wait(20000)) {
+          try { engine.RecognizeAsyncCancel(); } catch {}
         }
-      };
-      engine.SpeechRecognitionRejected += (s, e) => {
-        if (e.Result != null && !string.IsNullOrWhiteSpace(e.Result.Text)) {
-          if (rejected.Length > 0) rejected.Append(" ");
-          rejected.Append(e.Result.Text.Trim());
-        }
-      };
-      engine.SpeechHypothesized += (s, e) => {
-        if (e.Result != null && !string.IsNullOrWhiteSpace(e.Result.Text)) {
-          var cand = e.Result.Text.Trim();
-          if (cand.Length >= bestHypo.Length) bestHypo = cand;
-        }
-      };
-      engine.RecognizeCompleted += (s, e) => done.Set();
-      engine.RecognizeAsync(RecognizeMode.Multiple);
-      done.Wait(20000);
-      if (recognized.Length > 0) return recognized.ToString();
-      if (rejected.Length > 0) return rejected.ToString();
-      return bestHypo;
+        if (recognized.Length > 0) return recognized.ToString();
+        if (rejected.Length > 0) return rejected.ToString();
+        return bestHypo;
+      }
     }
   }
 }
@@ -246,6 +249,11 @@ export class VoiceService {
     const cfg = await this.getConfig();
     const voiceCfg = cfg.voice;
 
+    // Reject oversized base64 payload before allocating decoded Buffer
+    const maxBase64Chars = Math.ceil((MAX_AUDIO_BYTES * 4) / 3) + 16;
+    if (input.audioBase64.length > maxBase64Chars) {
+      throw new Error(`Audio payload exceeds ${MAX_AUDIO_BYTES / (1024 * 1024)}MB limit`);
+    }
     const rawBytes = Buffer.from(input.audioBase64, "base64");
     if (rawBytes.length === 0) {
       throw new Error("Audio payload is empty");
@@ -271,7 +279,7 @@ export class VoiceService {
         return await transcribeWithWindowsSpeech(rawBytes, lang);
       }
       throw new Error(
-        "Built-in OS speech recognition is only available on Windows. Switch to Local Whisper/SenseVoice or Custom API in Settings → Voice.",
+        "Built-in OS speech recognition is only available on Windows. Switch to Local Offline Model (Whisper / Qwen3-ASR) or Custom API in Settings → Voice.",
       );
     }
 
@@ -320,14 +328,18 @@ export class VoiceService {
     }
 
     if (contentType.includes("application/json")) {
-      const parsed = JSON.parse(bodyText) as { text?: unknown; transcript?: unknown };
-      const text =
-        typeof parsed.text === "string"
-          ? parsed.text
-          : typeof parsed.transcript === "string"
-            ? parsed.transcript
-            : "";
-      return { text: text.trim(), provider: "custom" };
+      try {
+        const parsed = JSON.parse(bodyText) as { text?: unknown; transcript?: unknown };
+        const text =
+          typeof parsed.text === "string"
+            ? parsed.text
+            : typeof parsed.transcript === "string"
+              ? parsed.transcript
+              : "";
+        return { text: text.trim(), provider: "custom" };
+      } catch {
+        throw new Error(`STT endpoint returned invalid JSON: ${bodyText.slice(0, 160)}`);
+      }
     }
     return { text: bodyText.trim(), provider: "custom" };
   }

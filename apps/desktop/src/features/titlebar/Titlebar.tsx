@@ -241,7 +241,10 @@ export function Titlebar() {
         {reviewStatus?.isGitRepo && reviewStatus.branch && (
           <button
             type="button"
-            onClick={() => setWorkPanelOpen(true, "review")}
+            onClick={() => {
+              useAppStore.setState({ mainView: "chat" });
+              setWorkPanelOpen(true, "review");
+            }}
             className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
             <GitBranch className="h-3 w-3" />
@@ -270,9 +273,13 @@ export function Titlebar() {
               type="button"
               title={t("computerEmergencyStopBtn")}
               onClick={async () => {
-                await window.agyDesktop.computer.emergencyStop();
-                await refreshComputerPolicy();
-                showToast(t("computerEmergencyStoppedToast"), "info");
+                try {
+                  await window.agyDesktop.computer.emergencyStop();
+                  await refreshComputerPolicy();
+                  showToast(t("computerEmergencyStoppedToast"), "info");
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : String(err), "error");
+                }
               }}
               className="inline-flex items-center gap-1 bg-[var(--status-error)] px-2 py-1 font-semibold text-white hover:opacity-90"
             >
@@ -366,7 +373,10 @@ export function Titlebar() {
 
         <button
           type="button"
-          onClick={() => setWorkPanelOpen(!workPanelOpen)}
+          onClick={() => {
+            if (!workPanelOpen) useAppStore.setState({ mainView: "chat" });
+            setWorkPanelOpen(!workPanelOpen);
+          }}
           title={panelShortcut ? `${t("workPanel")} (${panelShortcut})` : t("workPanel")}
           className={`flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${
             workPanelOpen

@@ -28,7 +28,7 @@ export function computeDisplayModeRunElapsedMs(
 }
 
 export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const modeRun = useAppStore((s) => s.modeRunBySession[sessionId] ?? null);
   const isSessionRunning = useAppStore((s) => s.runningSessions[sessionId] === true);
   const refreshModeRun = useAppStore((s) => s.refreshModeRun);
@@ -161,7 +161,7 @@ export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
         </div>
 
         <div className="relative flex flex-wrap items-center gap-1.5" data-mode-budget-popover>
-          {modeRun.state === "running" && (
+          {displayState === "running" && (
             <button
               type="button"
               disabled={busy}
@@ -174,7 +174,7 @@ export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
               <span>{t("modeRunPause")}</span>
             </button>
           )}
-          {(modeRun.state === "paused" || modeRun.state === "waiting_user") && (
+          {(displayState === "paused" || displayState === "waiting_user") && (
             <button
               type="button"
               disabled={busy}
@@ -182,10 +182,20 @@ export function ModeRunStatusBar({ sessionId }: { sessionId: string }) {
                 void runAction(async () => {
                   await window.agyDesktop.modeRun.resume(modeRun.id);
                   if (!isSessionRunning) {
-                    await window.agyDesktop.agent.sendPrompt({
-                      sessionId,
-                      text: "Continue executing the current goal from where we paused.",
-                    });
+                    const resumePrompt = i18n.language.startsWith("zh")
+                      ? "请从暂停的位置继续推进当前目标。"
+                      : "Continue executing the current goal from where we paused.";
+                    try {
+                      await window.agyDesktop.agent.sendPrompt({
+                        sessionId,
+                        text: resumePrompt,
+                      });
+                    } catch (err) {
+                      await window.agyDesktop.modeRun
+                        .pause(modeRun.id, "waiting_user")
+                        .catch(() => {});
+                      throw err;
+                    }
                   }
                 })
               }

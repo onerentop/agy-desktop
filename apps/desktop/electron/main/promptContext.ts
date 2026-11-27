@@ -50,12 +50,20 @@ function readPromptFileSafe(filePath: string): string | undefined {
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile() || stat.size === 0) return undefined;
-    const raw = fs.readFileSync(filePath, "utf8");
-    const sliced =
-      Buffer.byteLength(raw, "utf8") > MAX_SYSTEM_PROMPT_BYTES
-        ? raw.slice(0, MAX_SYSTEM_PROMPT_BYTES)
-        : raw;
-    const cleaned = sliced.trim();
+    const bytesToRead = Math.min(stat.size, MAX_SYSTEM_PROMPT_BYTES);
+    const buf = Buffer.alloc(bytesToRead);
+    const fd = fs.openSync(filePath, "r");
+    let readBytes = 0;
+    try {
+      readBytes = fs.readSync(fd, buf, 0, bytesToRead, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const cleaned = buf
+      .subarray(0, readBytes)
+      .toString("utf8")
+      .replace(/\uFFFD$/, "")
+      .trim();
     return cleaned.length > 0 ? cleaned : undefined;
   } catch {
     return undefined;
@@ -214,7 +222,8 @@ export function resolvePostTurnModeRunAction(input: {
     return "none";
   }
   if (input.status === "cancelled") {
-    return "stop";
+    // Preserve explicit user pause instead of permanently stopping the run
+    return input.currentState === "paused" ? "none" : "stop";
   }
   if (input.status === "error") {
     return "pause";
@@ -288,10 +297,11 @@ export function deriveCleanAutoTitle(rawPrompt: string, maxLen = 56): string {
 
 function isInsideWorkspace(workspaceReal: string, targetReal: string): boolean {
   const rel = path.relative(workspaceReal, targetReal);
-  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 function listShallowDirTree(
+  rootReal: string,
   dirPath: string,
   relPrefix: string,
   depth: number,
@@ -312,10 +322,18 @@ function listShallowDirTree(
   for (const entry of entries) {
     if (out.length >= maxEntries) break;
     if (IGNORED_REF_DIRS.has(entry.name)) continue;
+    const childFull = path.join(dirPath, entry.name);
+    let childReal: string;
+    try {
+      childReal = fs.realpathSync(childFull);
+    } catch {
+      continue;
+    }
+    if (!isInsideWorkspace(rootReal, childReal)) continue;
     const childRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
       out.push(`${childRel}/`);
-      listShallowDirTree(path.join(dirPath, entry.name), childRel, depth + 1, maxEntries, out);
+      listShallowDirTree(rootReal, childReal, childRel, depth + 1, maxEntries, out);
     } else {
       out.push(childRel);
     }
@@ -420,7 +438,14 @@ export function resolveFileLineReferences(
     try {
       if (!fs.statSync(targetReal).isDirectory()) continue;
       const entries: string[] = [];
-      listShallowDirTree(targetReal, normalized.replace(/\\/g, "/"), 0, maxDirEntries, entries);
+      listShallowDirTree(
+        rootReal,
+        targetReal,
+        normalized.replace(/\\/g, "/"),
+        0,
+        maxDirEntries,
+        entries,
+      );
       if (entries.length === 0) continue;
       const block = `### @${normalized.replace(/\\/g, "/")}/\n${entries.map((e) => `- ${e}`).join("\n")}`;
       if (usedChars + block.length > maxTotalChars) continue;
@@ -447,7 +472,10 @@ export function parseInvokedSubagent(text: string): { slug: string; cleanedText:
   const match = /(?:^|\s)@agent:([a-zA-Z0-9_-]+)/i.exec(text);
   if (!match?.[1]) return null;
   const slug = match[1].toLowerCase();
-  const cleanedText = text.replace(new RegExp(`@agent:${match[1]}\\b`, "i"), "").trim();
+  const escaped = match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const cleanedText = text
+    .replace(new RegExp(`@agent:${escaped}(?![a-zA-Z0-9_-])`, "i"), "")
+    .trim();
   return { slug, cleanedText };
 }
 
@@ -572,7 +600,17 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
     );
   }
 
-  const snippets = sanitizePromptText(input.referencedSnippets ?? "");
+  const snippets = (input.referencedSnippets ?? "")
+    .replace(/[\u200B-\u200D\uFEFF\u202A-\u202E\u2066-\u2069]/g, "")
+    .replace(
+      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+      "[REDACTED_PRIVATE_KEY]",
+    )
+    .replace(
+      /\b(AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{20,}|gh[pousr]_[0-9A-Za-z_]{20,})\b/g,
+      "[REDACTED_KEY]",
+    )
+    .trim();
   if (snippets) {
     sections.push(`[REFERENCED WORKSPACE SNIPPETS]\n${snippets}`);
   }

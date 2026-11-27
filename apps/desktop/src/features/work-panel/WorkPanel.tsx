@@ -163,13 +163,18 @@ function ReviewTab({
   const [busy, setBusy] = useState(false);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
 
+  const loadSeqRef = useRef(0);
+
   useEffect(() => {
     if (sessionId !== undefined) {
       setConfirmCleanup(false);
+      setSelectedId(null);
+      setCommitMsg("");
     }
   }, [sessionId]);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     if (!projectPath) {
       setIsGitRepo(false);
       setSnapshots([]);
@@ -187,9 +192,11 @@ function ReviewTab({
         : Promise.resolve([]),
       window.agyDesktop.review.workingTreeDiff(projectPath).catch(() => []),
     ]);
+    if (seq !== loadSeqRef.current) return;
     setIsGitRepo(st.isGitRepo);
     setSnapshots(snaps);
     setWorkingDiffs(wt);
+    useAppStore.setState({ reviewStatus: st });
     setCheckedPaths((prev) => {
       const next: Record<string, boolean> = {};
       for (const entry of wt) {
@@ -264,6 +271,8 @@ function ReviewTab({
         showToast(t("rolledBackPath", { path: snap.relPath }), "success");
         await load();
       }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setBusy(false);
     }
@@ -279,6 +288,8 @@ function ReviewTab({
         showToast(t("rolledBackTurnMsg", { count: res.rolledBackPaths.length }), "success");
         await load();
       }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setBusy(false);
     }
@@ -305,6 +316,8 @@ function ReviewTab({
       } else {
         showToast(res.error ?? t("commitFailed"), "error");
       }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setBusy(false);
     }
@@ -1062,10 +1075,13 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
   const activeTabUrl = activeTab?.url ?? null;
   const activeTabIsLocalHtml = activeTab?.isLocalHtml ?? false;
 
+  const prevSyncedUrlRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (activeTabId && activeTabUrl && activeTabUrl !== "about:blank") {
       setUrlInput(activeTabUrl);
-      if (!activeTabIsLocalHtml) {
+      if (!activeTabIsLocalHtml && prevSyncedUrlRef.current !== activeTabUrl) {
+        prevSyncedUrlRef.current = activeTabUrl;
         setPreviewUrl(activeTabUrl);
       }
     } else if (!activeTabId && previewUrl) {
@@ -1294,6 +1310,8 @@ export function WorkPanel() {
   const cloneModalOpen = useAppStore((s) => s.cloneModalOpen);
   const onboardingOpen = useAppStore((s) => s.onboardingOpen);
   const releaseNotesOpen = useAppStore((s) => s.releaseNotesOpen);
+  const liveVoiceOpen = useAppStore((s) => s.liveVoiceOpen);
+  const openFloatingWidgets = useAppStore((s) => s.openFloatingWidgets);
   const mainView = useAppStore((s) => s.mainView);
   const plugins = useAppStore((s) => s.plugins);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -1309,8 +1327,16 @@ export function WorkPanel() {
   const setWorkPanelMaximized = useAppStore((s) => s.setWorkPanelMaximized);
 
   const dragging = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const [tabMenu, setTabMenu] = useState<{ tab: WorkPanelTab; x: number; y: number } | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!tabMenu) return;
@@ -1375,6 +1401,9 @@ export function WorkPanel() {
     cloneModalOpen ||
     onboardingOpen ||
     releaseNotesOpen ||
+    liveVoiceOpen ||
+    tabMenu !== null ||
+    Object.values(openFloatingWidgets).some(Boolean) ||
     mainView !== "chat";
 
   const activePluginView = pluginViews.find((v) => v.tabId === workPanelTab) ?? null;
@@ -1386,13 +1415,16 @@ export function WorkPanel() {
       if (!dragging.current) return;
       setWorkPanelWidth(window.innerWidth - ev.clientX);
     };
-    const onUp = () => {
+    const cleanup = () => {
       dragging.current = false;
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("mouseup", cleanup);
+      dragCleanupRef.current = null;
     };
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = cleanup;
     window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("mouseup", cleanup);
   };
 
   return (

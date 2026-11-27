@@ -19,7 +19,11 @@ import type {
 } from "@agy-desktop/shared";
 import { buildPromptContentBlocks } from "./attachments.ts";
 import { killProcessTree } from "./auth.ts";
-import { isCompatibleAntigravityVersion, supportsPromptSteering } from "./binary.ts";
+import {
+  isCompatibleAntigravityVersion,
+  resolveAgySpawnSpec,
+  supportsPromptSteering,
+} from "./binary.ts";
 import {
   type AgyProfile,
   buildAgyArgs,
@@ -299,9 +303,25 @@ export function parseAcpRuntimeRetryLine(line: string): AcpRuntimeRetryNotice | 
 export interface AcpSessionAttachOptions {
   sessionId: string;
   cwd: string;
+  additionalDirs?: string[];
   mcpServers?: AcpMcpServerInput[];
   resumeAcpSessionId?: string | null;
   callbacks: AcpHostCallbacks;
+}
+
+function normalizeAdditionalDirs(dirs?: string[]): string[] {
+  if (!dirs || dirs.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of dirs) {
+    const trimmed = raw.trim();
+    if (!trimmed || !path.isAbsolute(trimmed)) continue;
+    const key = process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
 }
 
 export class AcpSessionRuntime {
@@ -315,6 +335,8 @@ export class AcpSessionRuntime {
   private boundCwd: string;
   private boundCallbacks: AcpHostCallbacks;
   private prewarmed = false;
+  private supportsAdditionalDirectoriesCap = false;
+  private supportsSessionCloseCap = false;
   private agentVersion: string | null = null;
   private compatibleVersion = true;
   private acpSessionId: string | null = null;
@@ -341,6 +363,22 @@ export class AcpSessionRuntime {
 
   get isPrewarmed(): boolean {
     return this.prewarmed && this.isRunning;
+  }
+
+  get supportsAdditionalDirectories(): boolean {
+    return this.supportsAdditionalDirectoriesCap;
+  }
+
+  get supportsSessionClose(): boolean {
+    return this.supportsSessionCloseCap;
+  }
+
+  get availableModels(): ModelOption[] {
+    return this.models;
+  }
+
+  get availableCommands(): SlashCommand[] {
+    return this.commands;
   }
 
   get isTurnActive(): boolean {
@@ -409,13 +447,38 @@ export class AcpSessionRuntime {
           networkProxy: this.options.networkProxy,
         });
 
-    const child = spawn(binaryPath, args, {
+    const spec = resolveAgySpawnSpec(binaryPath, args);
+    const child = spawn(spec.command, spec.args, {
       cwd: this.boundCwd,
       stdio: ["pipe", "pipe", "pipe"],
       env,
       windowsHide: true,
+      detached: process.platform !== "win32",
     });
     this.child = child;
+
+    let spawnErrReject: ((err: Error) => void) | null = null;
+    const spawnErrPromise = new Promise<never>((_resolve, reject) => {
+      spawnErrReject = reject;
+    });
+    // Prevent unhandled rejection if initialize succeeds before any late error event
+    spawnErrPromise.catch(() => {});
+
+    child.once("error", (err) => {
+      if (this.child === child) {
+        this.child = null;
+      }
+      this.prewarmed = false;
+      spawnErrReject?.(err);
+      if (!this.closed && this.boundSessionId) {
+        this.boundCallbacks.onEvent({
+          type: "runtime_status",
+          sessionId: this.boundSessionId,
+          status: "error",
+          message: `Antigravity ACP 进程启动失败: ${err.message}`,
+        });
+      }
+    });
 
     let stderrTail = "";
     child.stderr.on("data", (chunk: Buffer) => {
@@ -469,25 +532,34 @@ export class AcpSessionRuntime {
 
     // Honest clientInfo declaration + read-only fs capability (writeTextFile: false preserves diff edits;
     // no elicitation capability so questions route cleanly via interaction_* permission requests).
-    const initResult = await connection.agent.request("initialize", {
-      protocolVersion: acp.PROTOCOL_VERSION,
-      clientInfo: {
-        name: "agy-desktop",
-        title: "AGY Desktop",
-        version: "0.1.0",
-      },
-      clientCapabilities: {
-        fs: {
-          readTextFile: true,
-          writeTextFile: false,
+    const initResult = await Promise.race([
+      connection.agent.request("initialize", {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientInfo: {
+          name: "agy-desktop",
+          title: "AGY Desktop",
+          version: "0.1.0",
         },
-        terminal: false,
-      },
-    });
+        clientCapabilities: {
+          fs: {
+            readTextFile: true,
+            writeTextFile: false,
+          },
+          terminal: false,
+        },
+      }),
+      spawnErrPromise,
+    ]);
 
     this.agentVersion = initResult.agentInfo?.version ?? null;
     this.compatibleVersion = isCompatibleAntigravityVersion(this.agentVersion);
     this.steersWithPrompt = supportsPromptSteering(this.agentVersion);
+    const agentCaps = initResult.agentCapabilities as Record<string, unknown> | undefined;
+    const sessionCaps =
+      (agentCaps?.sessionCapabilities as Record<string, unknown> | undefined) ??
+      (agentCaps?.session_capabilities as Record<string, unknown> | undefined);
+    this.supportsAdditionalDirectoriesCap = sessionCaps?.additionalDirectories != null;
+    this.supportsSessionCloseCap = sessionCaps?.close != null;
 
     // Authenticate eagerly if auth methods are advertised.
     if (Array.isArray(initResult.authMethods) && initResult.authMethods.length > 0) {
@@ -532,6 +604,10 @@ export class AcpSessionRuntime {
     };
 
     const acpMcpServers = formatAcpMcpServers(binding.mcpServers ?? []);
+    const additionalDirectories = this.supportsAdditionalDirectoriesCap
+      ? normalizeAdditionalDirs(binding.additionalDirs)
+      : [];
+    const extraDirField = additionalDirectories.length > 0 ? { additionalDirectories } : {};
 
     if (binding.resumeAcpSessionId) {
       try {
@@ -539,6 +615,7 @@ export class AcpSessionRuntime {
           sessionId: binding.resumeAcpSessionId,
           cwd: binding.cwd,
           mcpServers: acpMcpServers,
+          ...extraDirField,
         });
         sessionResp = {
           sessionId: binding.resumeAcpSessionId,
@@ -549,12 +626,14 @@ export class AcpSessionRuntime {
         sessionResp = await connection.agent.request("session/new", {
           cwd: binding.cwd,
           mcpServers: acpMcpServers,
+          ...extraDirField,
         });
       }
     } else {
       sessionResp = await connection.agent.request("session/new", {
         cwd: binding.cwd,
         mcpServers: acpMcpServers,
+        ...extraDirField,
       });
     }
 
@@ -602,6 +681,7 @@ export class AcpSessionRuntime {
     return await this.attachSession({
       sessionId: this.options.sessionId,
       cwd: this.options.cwd,
+      additionalDirs: this.options.additionalDirs,
       mcpServers: this.options.mcpServers,
       resumeAcpSessionId: this.options.resumeAcpSessionId,
       callbacks: this.options.callbacks,
@@ -935,16 +1015,28 @@ export class AcpSessionRuntime {
       }
       case "config_option_update": {
         const parsed = parseAcpConfigOptions(update.configOptions);
-        if (parsed.models.length > 0) {
-          this.models = parsed.models;
-          this.currentModelId = parsed.currentModelId;
-          this.currentThoughtLevel = parsed.currentThoughtLevel;
+        const hasModels = parsed.models.length > 0;
+        const hasChanges =
+          hasModels ||
+          (parsed.currentModelId !== null && parsed.currentModelId !== this.currentModelId) ||
+          (parsed.currentThoughtLevel !== null &&
+            parsed.currentThoughtLevel !== this.currentThoughtLevel);
+        if (hasChanges) {
+          if (hasModels) {
+            this.models = parsed.models;
+          }
+          if (parsed.currentModelId !== null) {
+            this.currentModelId = parsed.currentModelId;
+          }
+          if (parsed.currentThoughtLevel !== null) {
+            this.currentThoughtLevel = parsed.currentThoughtLevel;
+          }
           callbacks.onEvent({
             type: "config_options_updated",
             sessionId,
-            models: parsed.models,
-            currentModelId: parsed.currentModelId,
-            currentThoughtLevel: parsed.currentThoughtLevel,
+            models: this.models,
+            currentModelId: this.currentModelId,
+            currentThoughtLevel: this.currentThoughtLevel,
           });
         }
         break;

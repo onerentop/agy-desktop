@@ -155,10 +155,10 @@ export function isWithinRoot(rootPath: string, candidatePath: string): boolean {
     const rootAbs = path.resolve(rootPath);
     const targetAbs = path.resolve(candidatePath);
     const rel = path.relative(rootAbs, targetAbs);
-    return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+    return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
   }
   const rel = path.relative(rootReal, targetReal);
-  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 /**
@@ -347,7 +347,7 @@ export class PreviewViewManager implements PreviewBrowserController {
     });
 
     view.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) {
+      if (/^https?:\/\//i.test(url) && this.tabs.size < 20) {
         // Keep target="_blank" links inside the built-in multi-tab Preview browser
         // so both users and AI agents can browse search results seamlessly.
         void this.createTab(url);
@@ -367,8 +367,15 @@ export class PreviewViewManager implements PreviewBrowserController {
     };
 
     const sync = () => this.emit();
-    view.webContents.on("will-navigate", (ev, targetUrl) => {
+    const guardNav = (ev: Electron.Event, targetUrl: string) => {
       if (!isAllowedPreviewNavigation(targetUrl, entry.workspaceRoot)) {
+        ev.preventDefault();
+      }
+    };
+    view.webContents.on("will-navigate", guardNav);
+    view.webContents.on("will-redirect", guardNav);
+    view.webContents.on("will-frame-navigate", (ev) => {
+      if (!isAllowedPreviewNavigation(ev.url, entry.workspaceRoot)) {
         ev.preventDefault();
       }
     });
@@ -552,6 +559,9 @@ export class PreviewViewManager implements PreviewBrowserController {
           }
         }, HOT_RELOAD_DEBOUNCE_MS);
       });
+      currentEntry.watcher.on("error", () => {
+        this.closeTabWatcher(currentEntry);
+      });
     } catch {
       // Non-fatal if OS watch limit hit
     }
@@ -613,10 +623,15 @@ export class PreviewViewManager implements PreviewBrowserController {
     const clampedTimeout = Math.min(Math.max(timeoutMs, 1000), 30_000);
     await new Promise<void>((resolve) => {
       let settled = false;
+      let idleCheckTimer: ReturnType<typeof setTimeout> | null = null;
       const done = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (idleCheckTimer) {
+          clearTimeout(idleCheckTimer);
+          idleCheckTimer = null;
+        }
         wc.off("did-stop-loading", done);
         wc.off("did-finish-load", done);
         wc.off("did-fail-load", done);
@@ -630,11 +645,12 @@ export class PreviewViewManager implements PreviewBrowserController {
       wc.once("destroyed", done);
       if (!wc.isLoading()) {
         // Give navigation a tick in case loadURL just initiated
-        setTimeout(() => {
+        idleCheckTimer = setTimeout(() => {
+          idleCheckTimer = null;
           if (!wc.isDestroyed() && !wc.isLoading()) {
             done();
           }
-        }, 120);
+        }, 250);
       }
     });
     // Short settle delay so client-side SPA hydration finishes before snapshot
@@ -885,7 +901,11 @@ export class PreviewViewManager implements PreviewBrowserController {
           if (typeof el.focus === 'function') el.focus();
           const rect = el.getBoundingClientRect();
           const label = (el.getAttribute('aria-label') || el.innerText || el.textContent || el.tagName).replace(/\\s+/g, ' ').trim().slice(0, 80);
-          el.click();
+          if (typeof el.click === 'function') {
+            el.click();
+          } else {
+            el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+          }
           return {
             found: true,
             label,
@@ -1145,6 +1165,9 @@ export class PreviewViewManager implements PreviewBrowserController {
       await new Promise((r) => setTimeout(r, 150));
     }
     const wc = entry.view.webContents;
+    if (wc.isDestroyed()) {
+      throw new Error(`Browser tab ${entry.tabId} was closed before screenshot completed.`);
+    }
     const image = await wc.capturePage();
     if (image.isEmpty()) {
       throw new Error(
@@ -1169,8 +1192,29 @@ export class PreviewViewManager implements PreviewBrowserController {
   }): Promise<{ value: unknown; truncated?: boolean }> {
     const entry = this.resolveAutomationEntry(input.tabId);
     const wc = entry.view.webContents;
-    const wrapped = `(async () => { return (${input.expression}); })()`;
-    const raw = await wc.executeJavaScript(wrapped, true);
+    const source = input.expression.trim().replace(/;+\s*$/, "");
+    // Support both single expressions (e.g. `document.title`) and multi-statement/async bodies
+    const wrapped = `(async () => {
+      const __src = ${JSON.stringify(source)};
+      const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+      try {
+        return await new AsyncFn("return (" + __src + ");")();
+      } catch (syntaxErr) {
+        if (!(syntaxErr instanceof SyntaxError)) throw syntaxErr;
+        return await new AsyncFn(__src)();
+      }
+    })()`;
+    let evalTimer: ReturnType<typeof setTimeout> | null = null;
+    const raw = await Promise.race([
+      wc.executeJavaScript(wrapped, true),
+      new Promise<never>((_resolve, reject) => {
+        evalTimer = setTimeout(() => {
+          reject(new Error("browser_evaluate timed out after 15s"));
+        }, 15_000);
+      }),
+    ]).finally(() => {
+      if (evalTimer) clearTimeout(evalTimer);
+    });
     let serialized: string;
     try {
       serialized = JSON.stringify(raw);

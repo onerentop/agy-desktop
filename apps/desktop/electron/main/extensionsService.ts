@@ -58,11 +58,23 @@ function slugifyName(raw: string): string {
 
 function resolveInsideDir(baseDir: string, relFile: string): string | null {
   const cleanRel = relFile.replace(/\\/g, "/").replace(/^\/+/, "");
-  if (cleanRel.includes("..")) return null;
+  if (cleanRel.split("/").includes("..")) return null;
   const base = path.resolve(baseDir);
   const full = path.resolve(base, cleanRel);
   const rel = path.relative(base, full);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+  if (fs.existsSync(full)) {
+    try {
+      const baseReal = fs.realpathSync(base);
+      const fullReal = fs.realpathSync(full);
+      const realRel = path.relative(baseReal, fullReal);
+      if (realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
   return full;
 }
 
@@ -96,7 +108,9 @@ export class ExtensionsService {
           signal: AbortSignal.timeout(4000),
         });
         const latencyMs = Date.now() - startedAt;
-        if (res.status < 500) {
+        // Streamable HTTP MCP endpoints often return 405 Method Not Allowed on GET probes;
+        // treat 2xx/3xx and 405 as reachable, while 401/403/404/5xx fail clearly.
+        if ((res.status >= 200 && res.status < 400) || res.status === 405) {
           return {
             ok: true,
             latencyMs,
@@ -106,7 +120,7 @@ export class ExtensionsService {
         return {
           ok: false,
           latencyMs,
-          message: `HTTP ${res.status} ${res.statusText || "Server Error"}`,
+          message: `HTTP ${res.status} ${res.statusText || "Error"}`,
         };
       } catch (err) {
         return {
@@ -304,9 +318,20 @@ export class ExtensionsService {
 
     const allowedDirs = this.getGlobalSkillDirs().map((d) => path.resolve(d));
     const target = path.resolve(input.filePath);
+    const isUnderBase = (base: string, candidate: string) => {
+      const rel = path.relative(base, candidate);
+      return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+    };
     const insideAllowed = allowedDirs.some((base) => {
-      const rel = path.relative(base, target);
-      return !rel.startsWith("..") && !path.isAbsolute(rel);
+      if (!isUnderBase(base, target)) return false;
+      if (fs.existsSync(target) && fs.existsSync(base)) {
+        try {
+          return isUnderBase(fs.realpathSync(base), fs.realpathSync(target));
+        } catch {
+          return false;
+        }
+      }
+      return true;
     });
     if (!insideAllowed) {
       throw new Error("Refused to write global skill outside allowed skill directories");
@@ -383,19 +408,29 @@ export class ExtensionsService {
 
     if (scope === "project") {
       if (!projectPath) throw new Error("No active project workspace");
-      const relPath = `.agents/skills/${slug}/SKILL.md`;
-      await this.host.call("files.writeText", {
-        projectPath,
-        relPath,
-        content,
+      const destBase = path.resolve(projectPath, ".agents", "skills");
+      const destDir = resolveInsideDir(destBase, slug);
+      if (!destDir) throw new Error(`Invalid skill slug: ${slug}`);
+      fs.mkdirSync(destDir, { recursive: true });
+      fs.cpSync(sourceFolder, destDir, {
+        recursive: true,
+        force: true,
+        filter: (src) => {
+          try {
+            return !fs.lstatSync(src).isSymbolicLink();
+          } catch {
+            return false;
+          }
+        },
       });
-      const filePath = path.resolve(projectPath, relPath);
+      const relPath = `.agents/skills/${slug}/SKILL.md`;
+      const filePath = path.resolve(destDir, "SKILL.md");
       return {
         key: `project:${filePath}`,
         name,
         description,
         scope: "project",
-        sourceDir: path.join(projectPath, ".agents/skills"),
+        sourceDir: destBase,
         filePath,
         relPath,
         content,
@@ -432,8 +467,12 @@ export class ExtensionsService {
   }
 
   private hasPluginPermission(manifest: PluginManifest, perm: string): boolean {
+    // High-privilege MCP server registration ALWAYS requires explicit opt-in permission
+    if (perm === "mcp.register") {
+      return manifest.permissions.includes("mcp.register");
+    }
     // Enforce declared manifest permissions when the plugin declares any permissions list;
-    // legacy plugins with an empty permissions array keep backward-compatible defaults.
+    // legacy UI-only plugins with an empty permissions array keep backward-compatible UI defaults.
     if (manifest.permissions.length === 0) return true;
     return manifest.permissions.includes(perm);
   }
@@ -587,7 +626,7 @@ export class ExtensionsService {
       version: "1.0.0",
       description:
         "Demonstrates all 5 plugin contribution points: Commands, Work Panel View, Theme, MCP Server, and Floating Widget.",
-      permissions: ["ui.workPanel", "ui.floatingWidget", "ui.theme", "mcp.register"],
+      permissions: ["ui.command", "ui.workPanel", "ui.floatingWidget", "ui.theme", "mcp.register"],
       contributes: {
         commands: [
           {

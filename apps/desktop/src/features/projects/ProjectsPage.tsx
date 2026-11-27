@@ -98,7 +98,16 @@ export function ProjectsPage() {
       if (ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
       if (groups.flat.length === 0) return;
       const target = ev.target as HTMLElement | null;
-      if (target && (target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable ||
+          target.closest('[role="dialog"]'))
+      ) {
+        return;
+      }
       if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
       const curIdx = groups.flat.findIndex((p) => p.id === selectedProjectId);
       ev.preventDefault();

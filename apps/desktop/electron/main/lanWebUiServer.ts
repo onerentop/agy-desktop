@@ -242,21 +242,39 @@ const REMOTE_SPA_HTML = `<!doctype html>
     };
   }
 
+  let reloadTimer = null;
+  function scheduleReloadTranscript(sid) {
+    if (reloadTimer) return;
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null;
+      if (activeSessionId === sid) void loadTranscript(sid);
+    }, 260);
+  }
+
   function connectEvents() {
     if (eventSource) eventSource.close();
     eventSource = new EventSource("/api/events?token=" + encodeURIComponent(token));
-    eventSource.onopen = () => { statusText = "Live"; renderApp(); };
-    eventSource.onerror = () => { statusText = "Reconnecting…"; renderApp(); };
+    eventSource.onopen = () => { statusText = "Live"; updateHeaderStatus(); };
+    eventSource.onerror = () => { statusText = "Reconnecting…"; updateHeaderStatus(); };
     eventSource.addEventListener("agy", (ev) => {
       try {
         const parsed = JSON.parse(ev.data);
-        if (parsed.sessionId && parsed.sessionId === activeSessionId) {
-          void loadTranscript(activeSessionId);
+        const evSid = parsed.sessionId || (parsed.request && parsed.request.sessionId) || null;
+        if (parsed.type === "text_delta" || parsed.type === "thinking_delta") {
+          return;
+        }
+        if (evSid && evSid === activeSessionId) {
+          scheduleReloadTranscript(activeSessionId);
         } else if (parsed.type === "turn_completed" || parsed.type === "turn_started") {
           void loadSessions();
         }
       } catch {}
     });
+  }
+
+  function updateHeaderStatus() {
+    const brand = document.getElementById("brandStatus");
+    if (brand) brand.textContent = "AGY Remote · " + statusText;
   }
 
   async function loadSessions() {
@@ -278,6 +296,16 @@ const REMOTE_SPA_HTML = `<!doctype html>
   }
 
   function renderApp() {
+    // Preserve in-progress user drafts & focus across live refreshes
+    const prevPromptEl = document.getElementById("promptBox");
+    const prevPromptVal = prevPromptEl ? prevPromptEl.value : "";
+    const promptWasFocused = document.activeElement === prevPromptEl;
+    const prevAskDrafts = {};
+    root.querySelectorAll("[data-ask-input]").forEach((el) => {
+      const k = el.getAttribute("data-ask-input");
+      if (k) prevAskDrafts[k] = el.value;
+    });
+
     const blocksHtml = (transcript.blocks || []).map((b) => {
       const text = b.kind === "text" ? (b.payload && b.payload.text) || ""
         : b.kind === "tool_call" ? "[Tool] " + ((b.payload && b.payload.title) || "tool") + " (" + ((b.payload && b.payload.status) || "") + ")"
@@ -287,16 +315,26 @@ const REMOTE_SPA_HTML = `<!doctype html>
       return \`<div class="msg \${b.role}">\${escapeHtml(text)}</div>\`;
     }).join("");
 
-    const permsHtml = (transcript.pendingPermissions || []).map((p) => \`
+    const permsHtml = (transcript.pendingPermissions || []).map((p) => {
+      const opts = p.options || [];
+      const optFor = (kinds) => {
+        const found = opts.find((o) => kinds.includes(o.kind));
+        return found ? found.optionId : "";
+      };
+      const allowOnceOpt = optFor(["allow_once"]);
+      const allowAlwaysOpt = optFor(["allow_always"]);
+      const denyOpt = optFor(["reject_once", "reject_always"]);
+      return \`
       <div class="approval">
         <div><strong>Permission Request:</strong> \${escapeHtml(p.toolTitle)} (\${escapeHtml(p.toolKind)})</div>
         <div class="approval-actions">
-          <button data-perm="\${escapeHtml(p.requestId)}" data-dec="allow_once">Allow Once</button>
-          <button class="secondary" data-perm="\${escapeHtml(p.requestId)}" data-dec="allow_session">Allow Session</button>
-          <button class="danger" data-perm="\${escapeHtml(p.requestId)}" data-dec="deny">Deny</button>
+          <button data-perm="\${escapeHtml(p.requestId)}" data-dec="allow_once" data-optid="\${escapeHtml(allowOnceOpt)}">Allow Once</button>
+          <button class="secondary" data-perm="\${escapeHtml(p.requestId)}" data-dec="allow_session" data-optid="\${escapeHtml(allowAlwaysOpt)}">Allow Session</button>
+          <button class="danger" data-perm="\${escapeHtml(p.requestId)}" data-dec="deny" data-optid="\${escapeHtml(denyOpt)}">Deny</button>
         </div>
       </div>
-    \`).join("");
+    \`;
+    }).join("");
 
     const asksHtml = (transcript.pendingAsks || []).map((a) => \`
       <div class="approval">
@@ -304,7 +342,7 @@ const REMOTE_SPA_HTML = `<!doctype html>
         \${a.prompt ? \`<div style="margin-top:4px;font-size:12.5px;color:var(--fg)">\${escapeHtml(a.prompt)}</div>\` : ""}
         \${(a.options || []).length > 0 ? \`
           <div class="approval-actions">
-            \${a.options.map((opt) => \`<button class="secondary" data-ask="\${escapeHtml(a.requestId)}" data-opt="\${escapeHtml(opt.id)}">\${escapeHtml(opt.label)}</button>\`).join("")}
+            \${a.options.map((opt) => \`<button class="secondary" data-ask="\${escapeHtml(a.requestId)}" data-opt="\${escapeHtml(opt.optionId || opt.id || "")}">\${escapeHtml(opt.label)}</button>\`).join("")}
           </div>
         \` : ""}
         <div class="approval-actions" style="margin-top:8px">
@@ -316,7 +354,7 @@ const REMOTE_SPA_HTML = `<!doctype html>
 
     root.innerHTML = \`
       <header>
-        <div class="brand"><span class="dot"></span>AGY Remote · \${escapeHtml(statusText)}</div>
+        <div class="brand"><span class="dot"></span><span id="brandStatus">AGY Remote · \${escapeHtml(statusText)}</span></div>
         <div style="display:flex;gap:8px">
           <button id="refreshBtn" class="secondary">Refresh</button>
           <button id="logoutBtn" class="secondary">Sign Out</button>
@@ -347,6 +385,18 @@ const REMOTE_SPA_HTML = `<!doctype html>
       </div>
     \`;
 
+    const restoredPromptEl = document.getElementById("promptBox");
+    if (restoredPromptEl && prevPromptVal) {
+      restoredPromptEl.value = prevPromptVal;
+    }
+    if (restoredPromptEl && promptWasFocused) {
+      restoredPromptEl.focus();
+    }
+    root.querySelectorAll("[data-ask-input]").forEach((el) => {
+      const k = el.getAttribute("data-ask-input");
+      if (k && prevAskDrafts[k]) el.value = prevAskDrafts[k];
+    });
+
     document.getElementById("logoutBtn").onclick = logout;
     document.getElementById("refreshBtn").onclick = () => void loadSessions();
     root.querySelectorAll("[data-sid]").forEach((el) => {
@@ -354,18 +404,21 @@ const REMOTE_SPA_HTML = `<!doctype html>
     });
     root.querySelectorAll("[data-perm]").forEach((el) => {
       el.onclick = async () => {
+        const optionId = el.getAttribute("data-optid") || undefined;
         await api("/api/permissions/" + encodeURIComponent(el.getAttribute("data-perm")), {
           method: "POST",
-          body: JSON.stringify({ decision: el.getAttribute("data-dec") }),
+          body: JSON.stringify({ decision: el.getAttribute("data-dec"), optionId }),
         });
         if (activeSessionId) await loadTranscript(activeSessionId);
       };
     });
     root.querySelectorAll("[data-ask]").forEach((el) => {
       el.onclick = async () => {
+        const optId = el.getAttribute("data-opt");
+        if (!optId) return;
         await api("/api/asks/" + encodeURIComponent(el.getAttribute("data-ask")), {
           method: "POST",
-          body: JSON.stringify({ optionIds: [el.getAttribute("data-opt")] }),
+          body: JSON.stringify({ optionIds: [optId] }),
         });
         if (activeSessionId) await loadTranscript(activeSessionId);
       };
@@ -390,12 +443,18 @@ const REMOTE_SPA_HTML = `<!doctype html>
         const text = (box.value || "").trim();
         if (!text || !activeSessionId) return;
         sendBtn.disabled = true;
-        await api("/api/sessions/" + encodeURIComponent(activeSessionId) + "/prompt", {
-          method: "POST",
-          body: JSON.stringify({ text }),
-        });
-        box.value = "";
-        await loadTranscript(activeSessionId);
+        try {
+          await api("/api/sessions/" + encodeURIComponent(activeSessionId) + "/prompt", {
+            method: "POST",
+            body: JSON.stringify({ text }),
+          });
+          box.value = "";
+          await loadTranscript(activeSessionId);
+        } catch (err) {
+          alert(err && err.message ? err.message : String(err));
+        } finally {
+          sendBtn.disabled = false;
+        }
       };
     }
     const cancelBtn = document.getElementById("cancelBtn");
@@ -438,6 +497,10 @@ export class LanWebUiServer {
   private pairingExpiresAt: number | null = null;
   private devices = new Map<string, StoredDevice>();
   private sseClients = new Map<ServerResponse, string>();
+  private pairFailuresByIp = new Map<
+    string,
+    { count: number; windowStart: number; lockedUntil: number }
+  >();
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private lastError: string | null = null;
 
@@ -613,7 +676,17 @@ export class LanWebUiServer {
     this.server = null;
     if (srv) {
       await new Promise<void>((resolve) => {
-        srv.close(() => resolve());
+        const timer = setTimeout(() => resolve(), 1_500);
+        timer.unref?.();
+        try {
+          (srv as http.Server & { closeAllConnections?: () => void }).closeAllConnections?.();
+        } catch {
+          // ignore
+        }
+        srv.close(() => {
+          clearTimeout(timer);
+          resolve();
+        });
       });
       this.delegate.onAudit?.("lan.stop", "Stopped LAN WebUI server", { port: this.boundPort });
     }
@@ -714,8 +787,19 @@ export class LanWebUiServer {
         return;
       }
 
-      // Public pairing endpoint (strictly one-time 6-digit code with TTL + timingSafeEqual)
+      // Public pairing endpoint (strictly one-time 6-digit code with TTL, timingSafeEqual, and IP rate-limit)
       if (method === "POST" && pathname === "/api/pair") {
+        const clientIp = req.socket.remoteAddress ?? "unknown";
+        const nowTs = Date.now();
+        const failure = this.pairFailuresByIp.get(clientIp);
+        if (failure && failure.lockedUntil > nowTs) {
+          const retrySec = Math.max(1, Math.ceil((failure.lockedUntil - nowTs) / 1000));
+          res.setHeader("Retry-After", String(retrySec));
+          sendJson(res, 429, {
+            error: `Too many failed pairing attempts. Try again in ${retrySec}s.`,
+          });
+          return;
+        }
         const body = await readJsonBody(req);
         const code = typeof body.code === "string" ? body.code.trim() : "";
         const label =
@@ -725,13 +809,34 @@ export class LanWebUiServer {
         if (
           !this.pairingCode ||
           !this.pairingExpiresAt ||
-          Date.now() > this.pairingExpiresAt ||
+          nowTs > this.pairingExpiresAt ||
           !code ||
           !constantTimeEquals(sha256Buf(code), sha256Buf(this.pairingCode))
         ) {
+          const windowMs = 5 * 60 * 1000;
+          const prev =
+            failure && nowTs - failure.windowStart < windowMs
+              ? failure
+              : { count: 0, windowStart: nowTs, lockedUntil: 0 };
+          const nextCount = prev.count + 1;
+          const lockedUntil = nextCount >= 5 ? nowTs + windowMs : 0;
+          this.pairFailuresByIp.set(clientIp, {
+            count: nextCount,
+            windowStart: prev.windowStart,
+            lockedUntil,
+          });
+          if (lockedUntil > 0) {
+            this.delegate.onAudit?.(
+              "lan.pair_rate_limited",
+              `Blocked brute-force pairing attempts from ${clientIp}`,
+              { clientIp, attempts: nextCount },
+              "warn",
+            );
+          }
           sendJson(res, 401, { error: "Invalid or expired pairing code" });
           return;
         }
+        this.pairFailuresByIp.delete(clientIp);
         const token = crypto.randomBytes(32).toString("hex");
         const now = Date.now();
         const device: StoredDevice = {

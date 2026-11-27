@@ -414,7 +414,11 @@ export function ScheduledPage() {
 
   const selectedTask = useMemo(
     () =>
-      creatingNew ? null : (filteredTasks.find((tk) => tk.id === selectedScheduledTaskId) ?? null),
+      creatingNew
+        ? null
+        : (filteredTasks.find((tk) => tk.id === selectedScheduledTaskId) ??
+          filteredTasks[0] ??
+          null),
     [creatingNew, filteredTasks, selectedScheduledTaskId],
   );
 
@@ -1102,7 +1106,10 @@ export function ScheduledPage() {
                       onChange={setProjectId}
                       options={[
                         { value: "", label: t("schedNoProject") },
-                        ...projects.map((p) => ({ value: p.id, label: p.name })),
+                        ...allProjects.map((p) => ({
+                          value: p.id,
+                          label: p.archived ? `${p.name} (${t("archivedTag")})` : p.name,
+                        })),
                       ]}
                     />
                   </div>

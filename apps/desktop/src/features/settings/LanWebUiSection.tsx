@@ -54,20 +54,41 @@ export function LanWebUiSection() {
   };
 
   const handleRefreshCode = async () => {
-    const next = await window.agyDesktop.lanWebUi.refreshPairingCode();
-    setStatus(next);
+    setBusy(true);
+    try {
+      const next = await window.agyDesktop.lanWebUi.refreshPairingCode();
+      setStatus(next);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleRevoke = async (deviceId: string) => {
-    const next = await window.agyDesktop.lanWebUi.revokeDevice(deviceId);
-    setStatus(next);
-    showToast(t("lanRevokedToast"), "info");
+    setBusy(true);
+    try {
+      const next = await window.agyDesktop.lanWebUi.revokeDevice(deviceId);
+      setStatus(next);
+      showToast(t("lanRevokedToast"), "info");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleRevokeAll = async () => {
-    const next = await window.agyDesktop.lanWebUi.revokeAll();
-    setStatus(next);
-    showToast(t("lanRevokedToast"), "info");
+    setBusy(true);
+    try {
+      const next = await window.agyDesktop.lanWebUi.revokeAll();
+      setStatus(next);
+      showToast(t("lanRevokedToast"), "info");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const qrDataUrl = status?.qrSvg

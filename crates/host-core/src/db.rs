@@ -2424,10 +2424,30 @@ impl Database {
     // --- Audit ---
 
     pub fn audit_log(&self, session_id: Option<&str>, category: &str, payload: Value) -> Result<()> {
-        let encoded = serde_json::to_string(&payload)?;
-        self.conn.execute(
-            "INSERT INTO audit_events(session_id, category, payload_json, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![session_id, category, encoded, now_ms()],
+        let action = payload
+            .get("action")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("{category}.event"));
+        let summary = payload
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .or_else(|| payload.get("reason").and_then(|v| v.as_str()))
+            .or_else(|| payload.get("toolKey").and_then(|v| v.as_str()))
+            .unwrap_or(category);
+        let severity = if payload.get("decision").and_then(|v| v.as_str()) == Some("deny") {
+            "warn"
+        } else {
+            "info"
+        };
+        let _ = self.audit_record(
+            category,
+            &action,
+            "system",
+            session_id,
+            summary,
+            &payload,
+            severity,
         )?;
         Ok(())
     }
@@ -4190,6 +4210,10 @@ impl Database {
     }
 
     pub fn modes_delete(&self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET custom_mode_id = NULL WHERE custom_mode_id = ?1",
+            params![id],
+        )?;
         self.conn
             .execute("DELETE FROM custom_modes WHERE id = ?1", params![id])?;
         Ok(())
@@ -4667,6 +4691,7 @@ impl Database {
 
     pub fn audit_clear(&self) -> Result<usize> {
         let count = self.conn.execute("DELETE FROM audit_log", [])?;
+        let _ = self.conn.execute("DELETE FROM audit_events", []);
         Ok(count)
     }
 

@@ -2,6 +2,7 @@ import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child
 import fs from "node:fs";
 import { promisify } from "node:util";
 import type { NetworkProxyConfig } from "@agy-desktop/shared";
+import { resolveAgySpawnSpec } from "./binary.ts";
 import {
   type AgyProfile,
   buildAgyArgs,
@@ -83,18 +84,30 @@ export class AntigravityAuthManager {
       forLogin: true,
     });
 
-    const child = spawn(options.binaryPath, args, {
+    const spec = resolveAgySpawnSpec(options.binaryPath, args);
+    const child = spawn(spec.command, spec.args, {
       stdio: ["pipe", "pipe", "pipe"],
       env,
       windowsHide: true,
+      detached: process.platform !== "win32",
     });
 
     let stderrBuf = "";
     let resolvedUrl = false;
 
     const urlPromise = new Promise<ParsedAuthorizationUrl>((resolve, reject) => {
+      let urlDebounce: NodeJS.Timeout | null = null;
+      const clearTimers = () => {
+        clearTimeout(timeout);
+        if (urlDebounce) {
+          clearTimeout(urlDebounce);
+          urlDebounce = null;
+        }
+      };
+
       const timeout = setTimeout(() => {
         if (!resolvedUrl) {
+          clearTimers();
           reject(
             new Error(
               "Antigravity 登录启动超时（90s）。请检查网络连接（尤其排查异常 IPv6）后重试。",
@@ -103,29 +116,46 @@ export class AntigravityAuthManager {
         }
       }, options.startupTimeoutMs ?? 90_000);
 
+      const tryResolveUrl = (allowPartialLine: boolean) => {
+        if (resolvedUrl) return;
+        const parsed = extractAuthUrlFromText(stderrBuf);
+        if (!parsed) return;
+        // Wait for trailing whitespace/newline after the URL so a URL split across two pipe
+        // chunks is never truncated prematurely; fall back after a short debounce if no newline follows.
+        const urlEndIdx =
+          stderrBuf.indexOf(parsed.authorizationUrl) + parsed.authorizationUrl.length;
+        const hasTerminator = urlEndIdx < stderrBuf.length && /\s/.test(stderrBuf[urlEndIdx] ?? "");
+        if (hasTerminator || allowPartialLine) {
+          resolvedUrl = true;
+          clearTimers();
+          resolve(parsed);
+          return;
+        }
+        if (urlDebounce) clearTimeout(urlDebounce);
+        urlDebounce = setTimeout(() => tryResolveUrl(true), 80);
+      };
+
       const inspectChunk = (chunk: Buffer) => {
         const text = chunk.toString("utf8");
-        stderrBuf = (stderrBuf + text).slice(-8192);
+        stderrBuf = (stderrBuf + text).slice(-16384);
         if (resolvedUrl) return;
-        const parsed = extractAuthUrlFromText(text);
-        if (parsed) {
-          resolvedUrl = true;
-          clearTimeout(timeout);
-          resolve(parsed);
-        }
+        tryResolveUrl(false);
       };
 
       child.stdout.on("data", inspectChunk);
       child.stderr.on("data", inspectChunk);
       child.once("error", (err) => {
         if (!resolvedUrl) {
-          clearTimeout(timeout);
+          clearTimers();
           reject(err);
         }
       });
       child.once("exit", (code) => {
         if (!resolvedUrl) {
-          clearTimeout(timeout);
+          tryResolveUrl(true);
+        }
+        if (!resolvedUrl) {
+          clearTimers();
           reject(
             new Error(
               `agy acp --login 在返回授权链接前退出 (code=${String(code)}): ${stderrBuf.trim()}`,
@@ -184,12 +214,18 @@ export class AntigravityAuthManager {
     flow.child.stdin.write(`${validated}\n`, "utf8");
     flow.child.stdin.end();
 
+    let loginTimer: NodeJS.Timeout | null = null;
     const result = await Promise.race([
       flow.exitPromise,
-      new Promise<{ code: number | null; stderr: string }>((resolve) =>
-        setTimeout(() => resolve({ code: -1, stderr: "等待登录确认超时（30s）" }), 30_000),
-      ),
-    ]);
+      new Promise<{ code: number | null; stderr: string }>((resolve) => {
+        loginTimer = setTimeout(
+          () => resolve({ code: -1, stderr: "等待登录确认超时（30s）" }),
+          30_000,
+        );
+      }),
+    ]).finally(() => {
+      if (loginTimer) clearTimeout(loginTimer);
+    });
 
     if (result.code === 0) {
       return { ok: true };

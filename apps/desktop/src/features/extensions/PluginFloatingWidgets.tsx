@@ -1,5 +1,5 @@
 import { GripHorizontal, X } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 import { SandboxedPluginFrame } from "./SandboxedPluginFrame.tsx";
@@ -24,6 +24,14 @@ function FloatingWidgetWindow({
   const { t } = useTranslation();
   const [pos, setPos] = useState({ x: 32 + index * 24, y: 72 + index * 24 });
   const draggingRef = useRef(false);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupDragRef.current?.();
+      cleanupDragRef.current = null;
+    };
+  }, []);
 
   const onMouseDownHeader = (e: React.MouseEvent) => {
     draggingRef.current = true;
@@ -44,13 +52,16 @@ function FloatingWidgetWindow({
       );
       setPos({ x: nextX, y: nextY });
     };
-    const onUp = () => {
+    const cleanup = () => {
       draggingRef.current = false;
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("mouseup", cleanup);
+      cleanupDragRef.current = null;
     };
+    cleanupDragRef.current?.();
+    cleanupDragRef.current = cleanup;
     window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("mouseup", cleanup);
   };
 
   return (
@@ -70,6 +81,7 @@ function FloatingWidgetWindow({
         <button
           type="button"
           aria-label={t("close")}
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={() => onClose(id)}
           className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >

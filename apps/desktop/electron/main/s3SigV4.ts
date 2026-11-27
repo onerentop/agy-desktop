@@ -24,9 +24,12 @@ function canonicalizePath(pathname: string): string {
 }
 
 function canonicalizeQuery(searchParams: URLSearchParams): string {
-  const entries = [...searchParams.entries()].sort(([aK, aV], [bK, bV]) =>
-    aK === bK ? aV.localeCompare(bV) : aK.localeCompare(bK),
-  );
+  // AWS SigV4 requires strict UTF-8 / ASCII code-point ordering (not localeCompare)
+  const entries = [...searchParams.entries()].sort(([aK, aV], [bK, bV]) => {
+    if (aK !== bK) return aK < bK ? -1 : 1;
+    if (aV !== bV) return aV < bV ? -1 : 1;
+    return 0;
+  });
   return entries.map(([k, v]) => `${uriEncodeSegment(k)}=${uriEncodeSegment(v)}`).join("&");
 }
 
@@ -171,7 +174,11 @@ export async function testS3Connection(
       accessKeyId: cfg.accessKeyId.trim(),
       secretAccessKey: secretAccessKey.trim(),
     });
-    const res = await fetch(url, { method: "HEAD", headers });
+    const res = await fetch(url, {
+      method: "HEAD",
+      headers,
+      signal: AbortSignal.timeout(30_000),
+    });
     const latencyMs = Date.now() - started;
     if (res.ok) {
       return { ok: true, latencyMs, message: `S3 bucket reachable (HTTP ${res.status})` };
@@ -217,7 +224,12 @@ export async function pushVaultToS3(
     body: vaultJson,
     contentType: "application/json",
   });
-  const res = await fetch(url, { method: "PUT", headers, body: vaultJson });
+  const res = await fetch(url, {
+    method: "PUT",
+    headers,
+    body: vaultJson,
+    signal: AbortSignal.timeout(30_000),
+  });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`S3 PUT failed (HTTP ${res.status}): ${body.slice(0, 240)}`);
@@ -246,7 +258,11 @@ export async function pullVaultFromS3(
     accessKeyId: cfg.accessKeyId.trim(),
     secretAccessKey: secretAccessKey.trim(),
   });
-  const res = await fetch(url, { method: "GET", headers });
+  const res = await fetch(url, {
+    method: "GET",
+    headers,
+    signal: AbortSignal.timeout(30_000),
+  });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`S3 GET failed (HTTP ${res.status}): ${body.slice(0, 240)}`);

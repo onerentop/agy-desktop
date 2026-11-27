@@ -345,7 +345,7 @@ export function RemoteHostsSection() {
                     onClick={() => startEdit(item)}
                     className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   >
-                    {t("rename")}
+                    {t("edit", { defaultValue: "Edit" })}
                   </button>
                   <button
                     type="button"
@@ -382,12 +382,33 @@ export function RemoteHostsSection() {
               {/* Remote Directory Browser Drawer */}
               {browsingHostId === item.id && (
                 <div className="mt-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-                  <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                    <span className="font-mono">{browsePath}</span>
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {browsePath !== "/" && browsePath !== "~" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const trimmed = browsePath.replace(/\/+$/, "");
+                            const lastSlash = trimmed.lastIndexOf("/");
+                            const parent =
+                              lastSlash <= 0
+                                ? trimmed.startsWith("~")
+                                  ? "~"
+                                  : "/"
+                                : trimmed.slice(0, lastSlash);
+                            void handleBrowse(item.id, parent);
+                          }}
+                          className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          ..
+                        </button>
+                      )}
+                      <span className="truncate font-mono">{browsePath}</span>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setBrowsingHostId(null)}
-                      className="hover:text-[var(--text-primary)]"
+                      className="shrink-0 hover:text-[var(--text-primary)]"
                     >
                       {t("close")}
                     </button>

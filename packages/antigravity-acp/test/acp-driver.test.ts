@@ -714,4 +714,171 @@ rl.on("line", (line) => {
       expect(pool.hasWarmStandby()).toBe(false);
     }
   });
+
+  it("maintains a 2-slot standby pool, negotiates additionalDirectories, and evicts LRU idle sessions", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-multislot-acp-"));
+    const extraDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-extra-root-"));
+    tempDirs.push(dir, extraDir);
+
+    const mockWithAddDirs = path.join(dir, "mock-adddirs.mjs");
+    fs.writeFileSync(
+      mockWithAddDirs,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: msg.params.protocolVersion,
+        agentInfo: { name: "mock-agy", version: "1.5.18" },
+        agentCapabilities: {
+          sessionCapabilities: { additionalDirectories: {}, close: {}, resume: {} },
+        },
+        authMethods: [],
+      },
+    });
+  } else if (msg.method === "session/new") {
+    const addDirs = Array.isArray(msg.params.additionalDirectories)
+      ? msg.params.additionalDirectories.join("|")
+      : "";
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: "multi:" + addDirs,
+        configOptions: [],
+      },
+    });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const mockWithoutAddDirs = path.join(dir, "mock-legacy.mjs");
+    fs.writeFileSync(
+      mockWithoutAddDirs,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: msg.params.protocolVersion,
+        agentInfo: { name: "mock-legacy", version: "1.5.10" },
+        agentCapabilities: {},
+        authMethods: [],
+      },
+    });
+  } else if (msg.method === "session/new") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { sessionId: "legacy-sess", configOptions: [] },
+    });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const makeCallbacks = () => ({
+      onEvent: () => {},
+      evaluatePermission: async () => ({ decision: "allow" as const, toolKey: "k", reason: "ok" }),
+      awaitUserPermission: async () => ({ decision: "allow_once" as const }),
+      awaitUserAsk: async () => ({ optionIds: [] }),
+      readWorkspaceTextFile: async () => "",
+    });
+
+    const pool = new AcpSessionPool({ standbyPoolSize: 2 });
+    const profile = prepareProfile(dir);
+    try {
+      // 1. Prewarm fills both slots and survives invalidate + re-prewarm
+      await pool.prewarmStandby({
+        binaryPath: process.execPath,
+        customArgs: [mockWithAddDirs],
+        profile,
+        authMethod: "oauth-personal",
+      });
+      expect(pool.warmStandbyCount()).toBe(2);
+
+      await pool.invalidateStandby();
+      expect(pool.warmStandbyCount()).toBe(0);
+
+      await pool.prewarmStandby({
+        binaryPath: process.execPath,
+        customArgs: [mockWithAddDirs],
+        profile,
+        authMethod: "oauth-personal",
+      });
+      expect(pool.warmStandbyCount()).toBe(2);
+
+      // 2. Two back-to-back sessions (including one with additionalDirs) both claim warm standbys
+      const first = await pool.ensureStarted({
+        sessionId: "slot-s1",
+        cwd: dir,
+        additionalDirs: [extraDir],
+        binaryPath: process.execPath,
+        customArgs: [mockWithAddDirs],
+        profile,
+        authMethod: "oauth-personal",
+        callbacks: makeCallbacks(),
+      });
+      expect(first.fromStandby).toBe(true);
+      expect(first.started?.acpSessionId).toBe(`multi:${extraDir}`);
+
+      const second = await pool.ensureStarted({
+        sessionId: "slot-s2",
+        cwd: dir,
+        binaryPath: process.execPath,
+        customArgs: [mockWithAddDirs],
+        profile,
+        authMethod: "oauth-personal",
+        callbacks: makeCallbacks(),
+      });
+      expect(second.fromStandby).toBe(true);
+
+      // 3. LRU idle eviction keeps busy & pinned sessions while trimming oldest idle session
+      const evicted = await pool.evictIdleSessions(1, () => false, "slot-s2");
+      expect(evicted).toBe(1);
+      expect(pool.get("slot-s1")).toBeUndefined();
+      expect(pool.get("slot-s2")?.isRunning).toBe(true);
+
+      // 4. Legacy server without `additionalDirectories` capability preserves warm standby and falls back to cold start
+      await pool.prewarmStandby({
+        binaryPath: process.execPath,
+        customArgs: [mockWithoutAddDirs],
+        profile,
+        authMethod: "oauth-personal",
+      });
+      expect(pool.warmStandbyCount()).toBe(2);
+
+      const legacyMulti = await pool.ensureStarted({
+        sessionId: "legacy-multi",
+        cwd: dir,
+        additionalDirs: [extraDir],
+        binaryPath: process.execPath,
+        customArgs: [mockWithoutAddDirs],
+        profile,
+        authMethod: "oauth-personal",
+        callbacks: makeCallbacks(),
+      });
+      expect(legacyMulti.fromStandby).toBe(false);
+      expect(pool.warmStandbyCount()).toBeGreaterThanOrEqual(1);
+    } finally {
+      await pool.stopAll();
+    }
+  });
 });

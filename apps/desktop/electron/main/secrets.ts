@@ -10,27 +10,55 @@ export class SecretStore {
     fs.mkdirSync(this.secretsDir, { recursive: true });
   }
 
-  private keyFile(name: string): string {
-    return path.join(this.secretsDir, `${name}.bin`);
+  private sanitizeKeyName(name: string): string {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error("Secret key name cannot be empty");
+    }
+    const encoded = trimmed.replace(
+      /[^a-zA-Z0-9._-]/g,
+      (ch) => `_x${ch.charCodeAt(0).toString(16)}_`,
+    );
+    return encoded === "." || encoded === ".." ? `_k_${encoded}` : encoded;
   }
 
-  set(name: string, plaintext: string): void {
+  private keyFile(name: string): string {
+    return path.join(this.secretsDir, `${this.sanitizeKeyName(name)}.bin`);
+  }
+
+  private legacyKeyFile(name: string): string | null {
+    if (!name || name.includes("/") || name.includes("\\") || name.includes("..")) {
+      return null;
+    }
+    const candidate = path.join(this.secretsDir, `${name}.bin`);
+    return candidate === this.keyFile(name) ? null : candidate;
+  }
+
+  set(name: string, plaintext: string, options?: { preserveWhitespace?: boolean }): void {
     const file = this.keyFile(name);
-    const trimmed = plaintext.trim();
-    if (!trimmed) {
+    const value = options?.preserveWhitespace ? plaintext : plaintext.trim();
+    if (!value) {
       this.delete(name);
       return;
     }
     if (safeStorage.isEncryptionAvailable()) {
-      const encrypted = safeStorage.encryptString(trimmed);
+      const encrypted = safeStorage.encryptString(value);
       fs.writeFileSync(file, encrypted);
     } else {
-      fs.writeFileSync(file, Buffer.from(trimmed, "utf8"));
+      fs.writeFileSync(file, Buffer.from(value, "utf8"));
+    }
+    // Remove legacy unsanitized filename if present after migrating
+    const legacy = this.legacyKeyFile(name);
+    if (legacy) {
+      try {
+        fs.rmSync(legacy, { force: true });
+      } catch {
+        // ignore
+      }
     }
   }
 
-  get(name: string): string | null {
-    const file = this.keyFile(name);
+  private readSecretFile(file: string): string | null {
     if (!fs.existsSync(file)) return null;
     try {
       const buf = fs.readFileSync(file);
@@ -44,6 +72,22 @@ export class SecretStore {
     }
   }
 
+  get(name: string): string | null {
+    const primary = this.readSecretFile(this.keyFile(name));
+    if (primary !== null) return primary;
+    const legacy = this.legacyKeyFile(name);
+    if (!legacy) return null;
+    const migrated = this.readSecretFile(legacy);
+    if (migrated !== null) {
+      try {
+        this.set(name, migrated, { preserveWhitespace: true });
+      } catch {
+        // Best-effort migration
+      }
+    }
+    return migrated;
+  }
+
   has(name: string): boolean {
     return this.get(name) !== null;
   }
@@ -53,6 +97,14 @@ export class SecretStore {
       fs.rmSync(this.keyFile(name), { force: true });
     } catch {
       // ignore
+    }
+    const legacy = this.legacyKeyFile(name);
+    if (legacy) {
+      try {
+        fs.rmSync(legacy, { force: true });
+      } catch {
+        // ignore
+      }
     }
   }
 }

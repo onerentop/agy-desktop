@@ -174,12 +174,18 @@ export function VoiceOverlay({
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === "Escape") {
         ev.preventDefault();
         ev.stopPropagation();
         cleanupMedia();
         onClose();
       } else if (ev.key === "Enter" && status === "listening") {
+        // Do not hijack Enter when user is interacting inside a modal dialog or another input
+        const target = ev.target as HTMLElement | null;
+        if (target?.closest('[role="dialog"]')) return;
+        const tag = target?.tagName;
+        if (tag === "INPUT" || tag === "SELECT") return;
         ev.preventDefault();
         ev.stopPropagation();
         void handleFinish();
@@ -191,13 +197,17 @@ export function VoiceOverlay({
 
   const handleSelectDevice = (deviceId: string) => {
     setDeviceMenuOpen(false);
+    if (deviceId === voiceCfg.inputDeviceId) {
+      startCapture(deviceId);
+      return;
+    }
+    // Updating voiceCfg.inputDeviceId triggers the capture useEffect once without double-restarting
     void updateConfig({
       voice: {
         ...voiceCfg,
         inputDeviceId: deviceId,
       },
     });
-    startCapture(deviceId);
   };
 
   const mm = Math.floor(elapsedSec / 60);

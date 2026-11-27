@@ -175,8 +175,16 @@ export function Composer({
       setFileDismissed(false);
       setLargeTexts([]);
       setClipboardQuery("");
+      setDictating(false);
     }
   }, [session.id]);
+
+  // Close inline dictation if voice is disabled or plan approval locks the composer
+  useEffect(() => {
+    if (dictating && (!config.voice?.enabled || lockedByPendingPlan)) {
+      setDictating(false);
+    }
+  }, [dictating, config.voice?.enabled, lockedByPendingPlan]);
 
   useEffect(() => {
     if (openPopover === "model") {
@@ -338,6 +346,13 @@ export function Composer({
         }
 
         if (cmd === "compact") {
+          if (isRunning) {
+            showToast(
+              t("cannotCompactWhileRunning", { defaultValue: "Cannot compact while running." }),
+              "info",
+            );
+            return;
+          }
           clearSessionDraft(session.id);
           await compactSession(session.id);
           return;
@@ -353,7 +368,7 @@ export function Composer({
         };
         const targetMode = modeMap[cmd];
         if (targetMode) {
-          await updateSession({ id: session.id, mode: targetMode });
+          await updateSession({ id: session.id, mode: targetMode, customModeId: null });
           const modeLabel =
             targetMode === "plan"
               ? t("modePlan")
@@ -1306,7 +1321,17 @@ export function Composer({
                           type="button"
                           role="menuitem"
                           onClick={() => {
-                            void updateSession({ id: session.id, modelId: m.id });
+                            const nextLevels = m.thoughtLevels ?? [];
+                            const keepThought =
+                              session.thoughtLevel &&
+                              nextLevels.some((lvl) => lvl.value === session.thoughtLevel);
+                            void updateSession({
+                              id: session.id,
+                              modelId: m.id,
+                              ...(session.thoughtLevel && !keepThought
+                                ? { thoughtLevel: nextLevels[0]?.value ?? null }
+                                : {}),
+                            });
                           }}
                           className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs ${
                             (session.modelId ?? activeModel?.id) === m.id

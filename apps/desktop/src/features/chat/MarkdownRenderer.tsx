@@ -509,18 +509,21 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: { co
                       void window.agyDesktop.preview.openExternal(cleanTarget);
                     }
                   } else if (/^file:\/\//i.test(rawTarget)) {
-                    try {
-                      const decoded = decodeURIComponent(
-                        rawTarget.replace(/^file:\/\/\/?/i, "").replace(/#.*$/, ""),
-                      );
-                      if (decoded) {
-                        void window.agyDesktop.projects.revealInFolder(decoded);
-                      }
-                    } catch {
-                      // ignore malformed file URI
-                    }
+                    void window.agyDesktop.projects.revealInFolder(rawTarget.replace(/#.*$/, ""));
                   } else if (WINDOWS_DRIVE_PATH_RE.test(rawTarget)) {
                     void window.agyDesktop.projects.revealInFolder(rawTarget.replace(/#.*$/, ""));
+                  } else if (
+                    activeWorkspacePath &&
+                    !rawTarget.startsWith("#") &&
+                    !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawTarget)
+                  ) {
+                    const cleanRel = rawTarget.replace(/#.*$/, "").replace(/^\.\//, "");
+                    if (cleanRel && !cleanRel.split(/[/\\]/).includes("..")) {
+                      const sep = activeWorkspacePath.includes("\\") ? "\\" : "/";
+                      const base = activeWorkspacePath.replace(/[/\\]+$/, "");
+                      const joined = `${base}${sep}${cleanRel.replace(/[/\\]+/g, sep)}`;
+                      void window.agyDesktop.projects.revealInFolder(joined);
+                    }
                   }
                 }}
                 className="cursor-pointer underline decoration-[var(--border-strong)] underline-offset-2 hover:decoration-current"

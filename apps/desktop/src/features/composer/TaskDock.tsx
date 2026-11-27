@@ -51,6 +51,14 @@ export function TaskDock({
   const [taskOutput, setTaskOutput] = useState<BackgroundTaskOutput | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Clear selected background task output when switching sessions so logs never leak across sessions
+  useEffect(() => {
+    if (sessionId) {
+      setSelectedTaskId(null);
+      setTaskOutput(null);
+    }
+  }, [sessionId]);
+
   const runningBgCount = bgTasks.filter((task) => task.status === "running").length;
 
   // Poll running background tasks & selected output while dock is open or tasks are running

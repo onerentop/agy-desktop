@@ -864,6 +864,29 @@ export function ChatPane() {
                                   {t("steeredBadge")}
                                 </span>
                               )}
+                              {Array.isArray(payload.attachments) &&
+                                payload.attachments.length > 0 && (
+                                  <div className="mb-1.5 flex flex-wrap gap-1.5">
+                                    {(
+                                      payload.attachments as Array<{
+                                        name?: string;
+                                        type?: string;
+                                        path?: string;
+                                      }>
+                                    ).map((att) => (
+                                      <span
+                                        key={`${att.type ?? "file"}:${att.path ?? att.name ?? ""}`}
+                                        title={att.path || att.name}
+                                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                                      >
+                                        <span>{att.type === "image" ? "🖼" : "📎"}</span>
+                                        <span className="max-w-[180px] truncate">
+                                          {att.name || att.path || "attachment"}
+                                        </span>
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
                               {text}
                             </div>
                             <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">

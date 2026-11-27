@@ -725,14 +725,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     const currentThemeId = get().config.activePluginThemeId;
     const themeStillInstalled =
       !currentThemeId ||
-      plugins.some((p) =>
-        p.manifest.contributes.themes.some((th) => `${p.manifest.id}:${th.id}` === currentThemeId),
+      plugins.some(
+        (p) =>
+          p.enabled &&
+          p.manifest.contributes.themes.some(
+            (th) => `${p.manifest.id}:${th.id}` === currentThemeId,
+          ),
       );
     if (currentThemeId && !themeStillInstalled) {
       applyPluginThemeTokens(plugins, null);
+      const resolvedIsDark = applyDocumentTheme(get().config.theme);
+      set({ resolvedIsDark });
       void get().updateConfig({ activePluginThemeId: null });
     } else {
-      applyPluginThemeTokens(plugins, currentThemeId);
+      const appearance = applyPluginThemeTokens(plugins, currentThemeId);
+      if (appearance) {
+        set({ resolvedIsDark: appearance === "dark" });
+      }
     }
 
     // Clean up open floating widgets or work panel tabs from disabled/uninstalled plugins
@@ -1015,7 +1024,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setActivePluginTheme: async (themeKey) => {
     await get().updateConfig({ activePluginThemeId: themeKey });
-    applyPluginThemeTokens(get().plugins, themeKey);
+    const appearance = applyPluginThemeTokens(get().plugins, themeKey);
+    if (appearance) {
+      set({ resolvedIsDark: appearance === "dark" });
+    } else {
+      const resolvedIsDark = applyDocumentTheme(get().config.theme);
+      set({ resolvedIsDark });
+    }
   },
 
   openProjectEditor: (target) => set({ projectEditorTarget: target }),
@@ -1072,6 +1087,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Guard against stale response if user switched again quickly
     if (get().activeSessionId !== sessionId) return;
 
+    // Speculatively pre-attach a warm standby ACP process while the user reads or types
+    void window.agyDesktop.agent.preattachSession?.(sessionId)?.catch?.(() => {});
+
     const session = get().sessions.find((s) => s.id === sessionId);
     const proj = session?.projectId
       ? get().allProjects.find((p) => p.id === session.projectId)
@@ -1082,6 +1100,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (effectivePath) {
       reviewStatus = await window.agyDesktop.review.status(effectivePath).catch(() => null);
     }
+    // Re-check after awaiting git status so rapid A->B switches never overwrite B
+    if (get().activeSessionId !== sessionId) return;
     if (session?.worktreePath) {
       void get().refreshWorktreeStatus(session.id);
     }
@@ -1133,6 +1153,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const reviewStatus = effectivePath
       ? await window.agyDesktop.review.status(effectivePath).catch(() => null)
       : null;
+    if (get().activeSessionId !== sid) {
+      set({ sessions });
+      return;
+    }
     if (session?.worktreePath) {
       void get().refreshWorktreeStatus(session.id);
     }
@@ -1214,7 +1238,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (next) {
         await get().selectSession(next);
       } else {
-        set({ activeSessionId: null, turns: [], blocks: [], planApprovals: [] });
+        set({
+          activeSessionId: null,
+          turns: [],
+          blocks: [],
+          planApprovals: [],
+          reviewStatus: null,
+          contextCheckpoints: [],
+        });
       }
     }
   },
@@ -1243,7 +1274,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (next) {
         await get().selectSession(next);
       } else {
-        set({ activeSessionId: null, turns: [], blocks: [], planApprovals: [] });
+        set({
+          activeSessionId: null,
+          turns: [],
+          blocks: [],
+          planApprovals: [],
+          reviewStatus: null,
+          contextCheckpoints: [],
+        });
       }
     }
   },
@@ -1289,6 +1327,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       ? (get().workPanelBySession[target.sessionId] ?? { ...DEFAULT_WORK_PANEL_STATE })
       : { ...DEFAULT_WORK_PANEL_STATE };
     set({
+      mainView: "chat",
       navIndex: navIndex - 1,
       activeSessionId: target.sessionId,
       workPanelOpen: savedPanel.open,
@@ -1296,9 +1335,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       workPanelSelectedFile: savedPanel.selectedFile,
       workPanelPreviewUrl: savedPanel.previewUrl,
       workPanelMaximized: savedPanel.maximized,
+      ...(target.sessionId
+        ? {}
+        : {
+            turns: [],
+            blocks: [],
+            planApprovals: [],
+            reviewStatus: null,
+            contextCheckpoints: [],
+          }),
     });
     if (target.sessionId) {
+      const sid = target.sessionId;
       void get().refreshActiveTranscript();
+      void get().refreshWorkers(sid);
+      void get().refreshContextCheckpoints(sid);
+      void get().refreshSkillsForActiveProject();
+      void get().refreshModeRun(sid);
+      void get().refreshTodos(sid);
+      void get().refreshBgTasks(sid);
+      void get().refreshArtifacts(sid);
     }
   },
 
@@ -1311,6 +1367,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       ? (get().workPanelBySession[target.sessionId] ?? { ...DEFAULT_WORK_PANEL_STATE })
       : { ...DEFAULT_WORK_PANEL_STATE };
     set({
+      mainView: "chat",
       navIndex: navIndex + 1,
       activeSessionId: target.sessionId,
       workPanelOpen: savedPanel.open,
@@ -1318,16 +1375,42 @@ export const useAppStore = create<AppState>((set, get) => ({
       workPanelSelectedFile: savedPanel.selectedFile,
       workPanelPreviewUrl: savedPanel.previewUrl,
       workPanelMaximized: savedPanel.maximized,
+      ...(target.sessionId
+        ? {}
+        : {
+            turns: [],
+            blocks: [],
+            planApprovals: [],
+            reviewStatus: null,
+            contextCheckpoints: [],
+          }),
     });
     if (target.sessionId) {
+      const sid = target.sessionId;
       void get().refreshActiveTranscript();
+      void get().refreshWorkers(sid);
+      void get().refreshContextCheckpoints(sid);
+      void get().refreshSkillsForActiveProject();
+      void get().refreshModeRun(sid);
+      void get().refreshTodos(sid);
+      void get().refreshBgTasks(sid);
+      void get().refreshArtifacts(sid);
     }
   },
 
   setTheme: async (theme) => {
+    // Clear any active plugin theme inline token overrides so Light/Dark/System always applies cleanly
+    const hadPluginTheme = Boolean(get().config.activePluginThemeId);
+    applyPluginThemeTokens([], null);
     const resolvedIsDark = applyDocumentTheme(theme);
     await window.agyDesktop.config.setTheme(theme);
-    set((s) => ({ config: { ...s.config, theme }, resolvedIsDark }));
+    if (hadPluginTheme) {
+      await window.agyDesktop.config.update({ activePluginThemeId: null }).catch(() => {});
+    }
+    set((s) => ({
+      config: { ...s.config, theme, activePluginThemeId: null },
+      resolvedIsDark,
+    }));
   },
 
   syncSystemTheme: () => {
@@ -1962,14 +2045,45 @@ export const useAppStore = create<AppState>((set, get) => ({
           set((s) => {
             const nextStarted = { ...s.turnStartedAtBySession };
             delete nextStarted[event.sessionId];
+            const nextStatus = { ...s.runtimeStatusBySession };
+            delete nextStatus[event.sessionId];
+            const nextText = { ...s.streamingTextBySession };
+            delete nextText[event.sessionId];
+            const nextThink = { ...s.streamingThinkingBySession };
+            delete nextThink[event.sessionId];
+            const nextTools = { ...s.streamingToolsBySession };
+            delete nextTools[event.sessionId];
+            const prevTel = s.telemetryBySession[event.sessionId];
             return {
               runningSessions: { ...s.runningSessions, [event.sessionId]: false },
               turnStartedAtBySession: nextStarted,
+              runtimeStatusBySession: nextStatus,
+              streamingTextBySession: nextText,
+              streamingThinkingBySession: nextThink,
+              streamingToolsBySession: nextTools,
+              ...(prevTel
+                ? {
+                    telemetryBySession: {
+                      ...s.telemetryBySession,
+                      [event.sessionId]: {
+                        ...prevTel,
+                        activeTurnStartedAt: null,
+                        activeFirstDeltaAt: null,
+                        activeLastDeltaAt: null,
+                        activeTurnDeltaChars: 0,
+                        activeToolStartedAt: {},
+                      },
+                    },
+                  }
+                : {}),
             };
           });
         }
         break;
       case "auth_url":
+        set((s) => ({
+          authStatus: s.authStatus ? { ...s.authStatus, pendingAuthUrl: event.url } : s.authStatus,
+        }));
         get().showToast(i18n.t("heroSetupBanner"), "info");
         break;
       case "scheduled_updated":

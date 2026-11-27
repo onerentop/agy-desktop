@@ -76,6 +76,7 @@ export function parsePcm16WavToFloat32(wavBytes: Buffer): Float32Array {
   let offset = 12;
   let dataOffset = -1;
   let dataSize = 0;
+  let audioFormat = 1;
   let bitsPerSample = 16;
   let channels = 1;
 
@@ -85,6 +86,7 @@ export function parsePcm16WavToFloat32(wavBytes: Buffer): Float32Array {
     const bodyStart = offset + 8;
 
     if (chunkId === "fmt " && bodyStart + 16 <= wavBytes.length) {
+      audioFormat = wavBytes.readUInt16LE(bodyStart);
       channels = wavBytes.readUInt16LE(bodyStart + 2);
       bitsPerSample = wavBytes.readUInt16LE(bodyStart + 14);
     } else if (chunkId === "data") {
@@ -98,6 +100,9 @@ export function parsePcm16WavToFloat32(wavBytes: Buffer): Float32Array {
 
   if (dataOffset < 0 || dataSize <= 0) {
     throw new Error("WAV payload contains no audio data chunk");
+  }
+  if (audioFormat !== 1) {
+    throw new Error(`Unsupported WAV format tag: ${audioFormat} (expected uncompressed PCM = 1)`);
   }
   if (bitsPerSample !== 16) {
     throw new Error(`Unsupported WAV bit depth: ${bitsPerSample} (expected 16-bit PCM)`);
@@ -179,11 +184,22 @@ export class LocalVoiceEngine {
   private readonly onProgress?: (event: VoiceModelProgressEvent) => void;
   private readonly states = new Map<string, VoiceLocalModelState>();
   private readonly activeDownloads = new Map<string, AbortController>();
+  private readonly downloadPromises = new Map<string, Promise<unknown>>();
   private loadedModelId: string | null = null;
   private loadedModel: Awaited<ReturnType<TranscribeCppModule["TranscribeModel"]["load"]>> | null =
     null;
   private idleUnloadTimer: ReturnType<typeof setTimeout> | null = null;
+  private opChain: Promise<void> = Promise.resolve();
   private disposed = false;
+
+  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.opChain.then(fn, fn);
+    this.opChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
 
   constructor(options: {
     cacheDir: string;
@@ -198,6 +214,8 @@ export class LocalVoiceEngine {
   private resolveExistingModelPath(info: VoiceLocalModelInfo): string | undefined {
     const primary = path.join(this.cacheDir, info.id, info.hfFilename);
     if (fs.existsSync(primary)) return primary;
+    const unlinkedMarker = path.join(this.cacheDir, info.id, ".unlinked");
+    if (fs.existsSync(unlinkedMarker)) return undefined;
     // Reuse existing PI-Desktop cached model automatically if already present on this machine
     const shared = path.join(this.sharedPiCacheDir, info.id, info.hfFilename);
     if (fs.existsSync(shared)) return shared;
@@ -278,6 +296,7 @@ export class LocalVoiceEngine {
     const targetDir = path.join(this.cacheDir, info.id);
     const targetPath = path.join(targetDir, info.hfFilename);
     const partPath = `${targetPath}.part`;
+    const unlinkedMarker = path.join(targetDir, ".unlinked");
 
     this.states.set(modelId, {
       info,
@@ -296,125 +315,168 @@ export class LocalVoiceEngine {
       `https://hf-mirror.com/${info.hfRepo}/resolve/main/${info.hfFilename}`,
     ];
 
-    try {
-      await mkdir(targetDir, { recursive: true });
-
-      let response: Response | null = null;
-      let lastErr: unknown = null;
-      for (const url of urls) {
-        try {
-          const res = await fetch(url, {
-            redirect: "follow",
-            signal: controller.signal,
-            headers: { "User-Agent": "AGY-Desktop/0.1.0" },
-          });
-          if (res.ok && res.body) {
-            response = res;
-            break;
-          }
-          lastErr = new Error(`HTTP ${res.status} from ${new URL(url).host}`);
-        } catch (err) {
-          if (controller.signal.aborted) throw err;
-          lastErr = err;
-        }
-      }
-
-      if (!response?.body) {
-        throw lastErr instanceof Error ? lastErr : new Error("Failed to connect to model mirror");
-      }
-
-      const totalBytes = Number(response.headers.get("content-length")) || info.sizeBytes;
-      const writer = fs.createWriteStream(partPath);
-      const writerClosed = new Promise<void>((resolve) => {
-        writer.once("close", () => resolve());
-      });
-      let writeErr: unknown = null;
-      writer.on("error", (err) => {
-        writeErr = err;
-      });
-
-      const reader = response.body.getReader();
-      let received = 0;
-      let lastEmitAt = 0;
-
+    const downloadTask = (async (): Promise<VoiceLocalModelState> => {
       try {
-        while (true) {
-          if (controller.signal.aborted) {
-            await reader.cancel().catch(() => {});
-            throw new DOMException("Download cancelled", "AbortError");
-          }
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (writeErr) throw writeErr;
-          if (value && value.byteLength > 0) {
-            if (!writer.write(Buffer.from(value))) {
-              await new Promise<void>((resolve) => writer.once("drain", resolve));
+        await mkdir(targetDir, { recursive: true });
+        await unlink(unlinkedMarker).catch(() => {});
+
+        let response: Response | null = null;
+        let lastErr: unknown = null;
+        for (const url of urls) {
+          try {
+            const res = await fetch(url, {
+              redirect: "follow",
+              signal: controller.signal,
+              headers: { "User-Agent": "AGY-Desktop/0.1.0" },
+            });
+            if (res.ok && res.body) {
+              response = res;
+              break;
             }
-            received += value.byteLength;
-            const now = Date.now();
-            if (now - lastEmitAt >= 200) {
-              lastEmitAt = now;
-              const progress = Math.min(0.99, totalBytes > 0 ? received / totalBytes : 0);
-              this.states.set(modelId, {
-                info,
-                status: "downloading",
-                downloadProgress: progress,
-                downloadedBytes: received,
-                totalBytes,
-              });
-              this.emitProgress(modelId, "downloading", progress, {
-                downloadedBytes: received,
-                totalBytes,
-              });
-            }
+            lastErr = new Error(`HTTP ${res.status} from ${new URL(url).host}`);
+          } catch (err) {
+            if (controller.signal.aborted) throw err;
+            lastErr = err;
           }
         }
 
-        await new Promise<void>((resolve, reject) => {
-          writer.end(() => resolve());
-          writer.once("error", reject);
+        if (!response?.body) {
+          throw lastErr instanceof Error ? lastErr : new Error("Failed to connect to model mirror");
+        }
+
+        const totalBytes = Number(response.headers.get("content-length")) || info.sizeBytes;
+        const writer = fs.createWriteStream(partPath);
+        const writerClosed = new Promise<void>((resolve) => {
+          writer.once("close", () => resolve());
         });
-        await writerClosed;
-        if (writeErr) throw writeErr;
+        let writeErr: unknown = null;
+        writer.on("error", (err) => {
+          writeErr = err;
+        });
 
-        await rename(partPath, targetPath);
+        const reader = response.body.getReader();
+        let received = 0;
+        let lastEmitAt = 0;
+
+        try {
+          while (true) {
+            if (controller.signal.aborted) {
+              await reader.cancel().catch(() => {});
+              throw new DOMException("Download cancelled", "AbortError");
+            }
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (writeErr) throw writeErr;
+            if (value && value.byteLength > 0) {
+              if (!writer.write(Buffer.from(value))) {
+                await new Promise<void>((resolve, reject) => {
+                  const onDrain = () => {
+                    cleanup();
+                    resolve();
+                  };
+                  const onErr = (err: Error) => {
+                    cleanup();
+                    reject(err);
+                  };
+                  const onClose = () => {
+                    cleanup();
+                    resolve();
+                  };
+                  const cleanup = () => {
+                    writer.off("drain", onDrain);
+                    writer.off("error", onErr);
+                    writer.off("close", onClose);
+                  };
+                  writer.once("drain", onDrain);
+                  writer.once("error", onErr);
+                  writer.once("close", onClose);
+                });
+              }
+              received += value.byteLength;
+              const now = Date.now();
+              if (now - lastEmitAt >= 200) {
+                lastEmitAt = now;
+                const progress = Math.min(0.99, totalBytes > 0 ? received / totalBytes : 0);
+                this.states.set(modelId, {
+                  info,
+                  status: "downloading",
+                  downloadProgress: progress,
+                  downloadedBytes: received,
+                  totalBytes,
+                });
+                this.emitProgress(modelId, "downloading", progress, {
+                  downloadedBytes: received,
+                  totalBytes,
+                });
+              }
+            }
+          }
+
+          await new Promise<void>((resolve, reject) => {
+            writer.end(() => resolve());
+            writer.once("error", reject);
+          });
+          await writerClosed;
+          if (writeErr) throw writeErr;
+
+          // Verify downloaded GGUF file magic header & minimum size before committing to cache
+          if (received < 1024 * 1024) {
+            throw new Error(`Downloaded model file is unexpectedly small (${received} bytes)`);
+          }
+          const headerBuf = Buffer.alloc(4);
+          const fd = fs.openSync(partPath, "r");
+          try {
+            fs.readSync(fd, headerBuf, 0, 4, 0);
+          } finally {
+            fs.closeSync(fd);
+          }
+          if (headerBuf.toString("ascii") !== "GGUF") {
+            throw new Error("Downloaded file is not a valid GGUF model binary");
+          }
+
+          await rename(partPath, targetPath);
+        } catch (err) {
+          await reader.cancel().catch(() => {});
+          writer.destroy();
+          await writerClosed;
+          await unlink(partPath).catch(() => {});
+          throw err;
+        }
+
+        const finished: VoiceLocalModelState = {
+          info,
+          status: "downloaded",
+          downloadProgress: 1,
+          downloadedBytes: received,
+          totalBytes: received,
+          localPath: targetPath,
+        };
+        this.states.set(modelId, finished);
+        this.emitProgress(modelId, "downloaded", 1, {
+          downloadedBytes: received,
+          totalBytes: received,
+        });
+        return finished;
       } catch (err) {
-        await reader.cancel().catch(() => {});
-        writer.destroy();
-        await writerClosed;
-        await unlink(partPath).catch(() => {});
+        const aborted = controller.signal.aborted;
+        const msg = aborted ? undefined : err instanceof Error ? err.message : String(err);
+        const next: VoiceLocalModelState = {
+          info,
+          status: aborted ? "not-downloaded" : "error",
+          error: msg,
+        };
+        this.states.set(modelId, next);
+        this.emitProgress(modelId, next.status, 0, { error: msg });
+        if (aborted) return next;
         throw err;
+      } finally {
+        this.activeDownloads.delete(modelId);
+        this.downloadPromises.delete(modelId);
       }
+    })();
 
-      const finished: VoiceLocalModelState = {
-        info,
-        status: "downloaded",
-        downloadProgress: 1,
-        downloadedBytes: received,
-        totalBytes: received,
-        localPath: targetPath,
-      };
-      this.states.set(modelId, finished);
-      this.emitProgress(modelId, "downloaded", 1, {
-        downloadedBytes: received,
-        totalBytes: received,
-      });
-      return finished;
-    } catch (err) {
-      const aborted = controller.signal.aborted;
-      const msg = aborted ? undefined : err instanceof Error ? err.message : String(err);
-      const next: VoiceLocalModelState = {
-        info,
-        status: aborted ? "not-downloaded" : "error",
-        error: msg,
-      };
-      this.states.set(modelId, next);
-      this.emitProgress(modelId, next.status, 0, { error: msg });
-      if (aborted) return next;
-      throw err;
-    } finally {
-      this.activeDownloads.delete(modelId);
-    }
+    this.downloadPromises.set(modelId, downloadTask);
+    return await downloadTask;
   }
 
   cancelDownload(modelId: string): void {
@@ -426,16 +488,29 @@ export class LocalVoiceEngine {
 
   async deleteModel(modelId: string): Promise<VoiceLocalModelState[]> {
     this.cancelDownload(modelId);
-    if (this.loadedModelId === modelId) {
-      this.unload();
+    const pendingDownload = this.downloadPromises.get(modelId);
+    if (pendingDownload) {
+      await pendingDownload.catch(() => {});
     }
-    const info = findLocalVoiceModel(modelId);
-    if (info) {
-      const targetDir = path.join(this.cacheDir, info.id);
-      await rm(targetDir, { recursive: true, force: true }).catch(() => {});
-    }
-    this.refreshStatesFromDisk();
-    return this.listModels();
+    return await this.runSerialized(async () => {
+      if (this.loadedModelId === modelId) {
+        this.unloadImmediate();
+      }
+      const info = findLocalVoiceModel(modelId);
+      if (info) {
+        const targetDir = path.join(this.cacheDir, info.id);
+        await rm(targetDir, { recursive: true, force: true }).catch(() => {});
+        // If a shared PI-Desktop cache copy exists, mark it unlinked locally so it doesn't
+        // immediately reappear as downloaded without deleting the external app's files.
+        const shared = path.join(this.sharedPiCacheDir, info.id, info.hfFilename);
+        if (fs.existsSync(shared)) {
+          await mkdir(targetDir, { recursive: true }).catch(() => {});
+          fs.writeFileSync(path.join(targetDir, ".unlinked"), "1", "utf8");
+        }
+      }
+      this.refreshStatesFromDisk();
+      return this.listModels();
+    });
   }
 
   private scheduleIdleUnload(): void {
@@ -446,12 +521,14 @@ export class LocalVoiceEngine {
     if (this.disposed || !this.loadedModel) return;
     this.idleUnloadTimer = setTimeout(() => {
       this.idleUnloadTimer = null;
-      this.unload();
+      void this.runSerialized(async () => {
+        this.unloadImmediate();
+      });
     }, MODEL_IDLE_UNLOAD_MS);
     this.idleUnloadTimer.unref?.();
   }
 
-  unload(): void {
+  private unloadImmediate(): void {
     if (this.idleUnloadTimer) {
       clearTimeout(this.idleUnloadTimer);
       this.idleUnloadTimer = null;
@@ -474,6 +551,12 @@ export class LocalVoiceEngine {
     }
   }
 
+  unload(): void {
+    void this.runSerialized(async () => {
+      this.unloadImmediate();
+    });
+  }
+
   private async ensureLoaded(modelId: string): Promise<void> {
     if (this.loadedModelId === modelId && this.loadedModel) return;
     this.refreshStatesFromDisk();
@@ -482,7 +565,7 @@ export class LocalVoiceEngine {
       throw new Error(`LOCAL_MODEL_NOT_DOWNLOADED:${modelId}`);
     }
 
-    this.unload();
+    this.unloadImmediate();
     this.states.set(modelId, { ...state, status: "loading" });
     this.emitProgress(modelId, "loading", 1);
 
@@ -507,34 +590,46 @@ export class LocalVoiceEngine {
     language: string,
     preferredModelId: string,
   ): Promise<{ text: string; provider: string }> {
-    this.refreshStatesFromDisk();
-    // Use requested model if downloaded; otherwise auto-pick any downloaded local model before asking user to download
-    let targetId = preferredModelId || "whisper-small";
-    if (!this.states.get(targetId)?.localPath) {
-      const anyDownloaded = [...this.states.values()].find((s) => Boolean(s.localPath));
-      if (anyDownloaded) {
-        targetId = anyDownloaded.info.id;
-      } else {
-        throw new Error(`LOCAL_MODEL_NOT_DOWNLOADED:${targetId}`);
-      }
-    }
-
-    await this.ensureLoaded(targetId);
-    const model = this.loadedModel;
-    if (!model) {
-      throw new Error(`Failed to load local voice model: ${targetId}`);
-    }
-
     const pcm = parsePcm16WavToFloat32(wavBytes);
-    const baseLang = (language || "zh-CN").toLowerCase().split("-")[0] || "zh";
-    const result = await model.transcribe(pcm, { language: baseLang });
-    this.scheduleIdleUnload();
+    const { rawResult, targetId } = await this.runSerialized(async () => {
+      if (this.idleUnloadTimer) {
+        clearTimeout(this.idleUnloadTimer);
+        this.idleUnloadTimer = null;
+      }
+      this.refreshStatesFromDisk();
+      let chosenId = preferredModelId || "whisper-small";
+      if (!this.states.get(chosenId)?.localPath) {
+        const anyDownloaded = [...this.states.values()].find((s) => Boolean(s.localPath));
+        if (anyDownloaded) {
+          chosenId = anyDownloaded.info.id;
+        } else {
+          throw new Error(`LOCAL_MODEL_NOT_DOWNLOADED:${chosenId}`);
+        }
+      }
 
-    let text = (typeof result === "string" ? result : (result?.text ?? "")).trim();
+      await this.ensureLoaded(chosenId);
+      const model = this.loadedModel;
+      if (!model) {
+        throw new Error(`Failed to load local voice model: ${chosenId}`);
+      }
+
+      const baseLang = (language || "zh-CN").toLowerCase().split("-")[0] || "zh";
+      try {
+        const res = await model.transcribe(pcm, { language: baseLang });
+        return { rawResult: res, targetId: chosenId };
+      } finally {
+        this.scheduleIdleUnload();
+      }
+    });
+
+    let text = (typeof rawResult === "string" ? rawResult : (rawResult?.text ?? "")).trim();
     // Clean SenseVoice / Whisper special token artifacts like <|zh|><|NEUTRAL|><|Speech|>
     text = text.replace(/<\|[^|>]+\|>/g, "").trim();
 
-    if (text && (language.toLowerCase() === "zh-cn" || baseLang === "zh")) {
+    const normLang = (language || "zh-CN").trim().toLowerCase();
+    const shouldConvertToSimplified =
+      normLang === "zh" || normLang === "zh-cn" || normLang === "zh-hans" || normLang === "zh-sg";
+    if (text && shouldConvertToSimplified) {
       text = await toSimplifiedChinese(text);
     }
     return { text, provider: `local:${targetId}` };

@@ -14,6 +14,7 @@ export interface HostClientOptions {
   dbPath: string;
   binaryPath?: string;
   onStderr?: (text: string) => void;
+  onRespawn?: () => void;
 }
 
 export class RustHostClient {
@@ -23,12 +24,19 @@ export class RustHostClient {
   private readonly dbPath: string;
   private readonly binaryPath: string;
   private readonly onStderr?: (text: string) => void;
+  private onRespawn?: () => void;
+  private hasStartedOnce = false;
   private stopping = false;
 
   constructor(options: HostClientOptions) {
     this.dbPath = options.dbPath;
     this.binaryPath = options.binaryPath ?? RustHostClient.resolveBinaryPath();
     this.onStderr = options.onStderr;
+    this.onRespawn = options.onRespawn;
+  }
+
+  setOnRespawn(handler: (() => void) | undefined): void {
+    this.onRespawn = handler;
   }
 
   static resolveBinaryPath(): string {
@@ -62,11 +70,33 @@ export class RustHostClient {
     fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     this.stopping = false;
 
+    const isRespawn = this.hasStartedOnce;
+    this.hasStartedOnce = true;
+
     const child = spawn(this.binaryPath, ["--db", this.dbPath], {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
     this.child = child;
+
+    const rejectAllPending = (err: Error) => {
+      for (const [, entry] of this.pending) {
+        clearTimeout(entry.timer);
+        entry.reject(err);
+      }
+      this.pending.clear();
+    };
+
+    child.on("error", (err) => {
+      if (this.child === child) {
+        this.child = null;
+      }
+      const wrapped = new Error(`host-core failed to spawn: ${err.message}`);
+      rejectAllPending(wrapped);
+      if (!this.stopping) {
+        console.error(wrapped.message);
+      }
+    });
 
     const rl = readline.createInterface({
       input: child.stdout,
@@ -77,7 +107,12 @@ export class RustHostClient {
       if (!trimmed) return;
       try {
         const msg = JSON.parse(trimmed) as RpcResponse;
-        if (typeof msg.id !== "number") return;
+        if (typeof msg.id !== "number") {
+          if (msg.error) {
+            console.error(`[host-core ${msg.error.code}] ${msg.error.message}`);
+          }
+          return;
+        }
         const entry = this.pending.get(msg.id);
         if (!entry) return;
         clearTimeout(entry.timer);
@@ -99,19 +134,27 @@ export class RustHostClient {
     });
 
     child.on("exit", (code, signal) => {
-      this.child = null;
+      if (this.child === child) {
+        this.child = null;
+      }
       const err = new Error(
         `host-core exited unexpectedly (code=${String(code)}, signal=${String(signal)})`,
       );
-      for (const [, entry] of this.pending) {
-        clearTimeout(entry.timer);
-        entry.reject(err);
-      }
-      this.pending.clear();
+      rejectAllPending(err);
       if (!this.stopping) {
         console.error(err.message);
       }
     });
+
+    if (isRespawn && !this.stopping) {
+      queueMicrotask(() => {
+        try {
+          this.onRespawn?.();
+        } catch {
+          // best-effort post-respawn rehydration
+        }
+      });
+    }
   }
 
   async call<M extends HostRpcMethod>(

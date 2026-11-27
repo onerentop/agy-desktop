@@ -76,6 +76,12 @@ fn normalize_process_name(raw: &str) -> String {
     base.trim().to_ascii_lowercase()
 }
 
+fn process_matches(candidate: &str, blocked: &str) -> bool {
+    let c = candidate.strip_suffix(".exe").unwrap_or(candidate);
+    let b = blocked.strip_suffix(".exe").unwrap_or(blocked);
+    !c.is_empty() && c == b
+}
+
 fn is_self_target(target_pid: Option<u32>, self_pid: Option<u32>, window_title: &str) -> bool {
     if let (Some(t), Some(s)) = (target_pid, self_pid) {
         if t == s {
@@ -220,7 +226,7 @@ impl ComputerUseEngine {
         if !proc_norm.is_empty()
             && HARD_BLOCKED_PROCESSES
                 .iter()
-                .any(|blocked| proc_norm == *blocked)
+                .any(|blocked| process_matches(&proc_norm, blocked))
         {
             return ComputerUseCheckResult {
                 allowed: false,
@@ -236,7 +242,12 @@ impl ComputerUseEngine {
             };
         }
 
-        if !proc_norm.is_empty() && guard.custom_blocked_processes.contains(&proc_norm) {
+        if !proc_norm.is_empty()
+            && guard
+                .custom_blocked_processes
+                .iter()
+                .any(|blocked| process_matches(&proc_norm, blocked))
+        {
             return ComputerUseCheckResult {
                 allowed: false,
                 code: "CUSTOM_BLACKLIST_BLOCKED".to_string(),

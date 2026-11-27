@@ -116,11 +116,19 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
     if (!name.trim()) return;
     const args = argsText
       .split(/\r?\n/)
-      .flatMap((line) => line.trim().split(/\s+/))
+      .flatMap((line) => {
+        const matches = line.trim().match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
+        return matches.map((tok) => tok.replace(/^(['"])(.*)\1$/, "$2"));
+      })
       .filter(Boolean);
     const env = parseKeyValueLines(envText, "=");
     const headers = parseKeyValueLines(headersText, ":");
-    const projectId = scope === "project" ? activeProjectId : null;
+    const projectId =
+      scope === "project"
+        ? editing && editing !== "new" && editing.scope === "project" && editing.projectId
+          ? editing.projectId
+          : activeProjectId
+        : null;
 
     try {
       if (editing === "new") {
@@ -949,6 +957,7 @@ function SubagentsTab() {
                     ["ask", "permAsk"],
                     ["accept-edits", "permAcceptEdits"],
                     ["auto", "permAuto"],
+                    ["full-access", "permFullAccess"],
                   ] as const
                 ).map(([val, key]) => (
                   <button

@@ -217,6 +217,7 @@ function WorkerLiveInspector({
 export function WorkersTab({ parentSessionId }: { parentSessionId: string | null }) {
   const { t } = useTranslation();
   const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const runningSessions = useAppStore((s) => s.runningSessions);
   const workersByParent = useAppStore((s) => s.workersByParent);
   const subagents = useAppStore((s) => s.subagents);
   const refreshWorkers = useAppStore((s) => s.refreshWorkers);
@@ -299,18 +300,26 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
   };
 
   const handleStopWorker = async (workerId: string) => {
+    if (busy) return;
+    setBusy(true);
     try {
       await window.agyDesktop.orchestrator.stopWorker(workerId);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleRerunWorker = async (workerId: string) => {
+    if (busy) return;
+    setBusy(true);
     try {
       await window.agyDesktop.orchestrator.rerunWorker(workerId);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -325,7 +334,7 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
             className="mb-2 inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           >
             <ArrowLeft className="h-3 w-3" />
-            <span>{t("backToParentSession", { defaultValue: "返回主会话" })}</span>
+            <span>{t("workersBackToParent")}</span>
           </button>
         )}
         <div className="mb-2 flex items-center justify-between">
@@ -475,7 +484,7 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
           <div className="flex flex-col gap-1.5">
             {workers.map((w) => {
               const isSelected = selectedWorker?.id === w.id;
-              const isRunning = w.workerStatus === "running";
+              const isRunning = w.workerStatus === "running" || runningSessions[w.id] === true;
               const { label, roleBadge } = formatWorkerDisplayName(w);
               return (
                 <div

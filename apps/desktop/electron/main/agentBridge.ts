@@ -12,6 +12,7 @@ import {
   buildAgyEnv,
   cleanupCliQuotaHome,
   cleanupManagedAgentFiles,
+  clearAgyBinaryCache,
   normalizeRelativeReadPath,
   parseAgyUsageJson,
   prepareCliQuotaEnv,
@@ -67,6 +68,8 @@ import type { SecretStore } from "./secrets.ts";
 const API_KEY_SECRET_NAME = "gemini-api-key";
 const RATE_LIMIT_COOLDOWN_MS = 15 * 60 * 1000;
 const OFFICIAL_QUOTA_MIN_INTERVAL_MS = 15 * 1000;
+const PREATTACH_DEBOUNCE_MS = 180;
+const MAX_IDLE_PREATTACHED_SESSIONS = 4;
 
 interface PendingPermissionEntry {
   request: PendingPermissionRequest;
@@ -111,6 +114,8 @@ interface TurnAccumulator {
   inputTokens: number;
   outputTokens: number;
   thinkingTokens: number;
+  cancelled?: boolean;
+  preserveQueueOnCancel?: boolean;
 }
 
 export class AgentBridge {
@@ -136,6 +141,7 @@ export class AgentBridge {
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
   private readonly pendingAsks = new Map<string, PendingAskEntry>();
   private readonly activeTurns = new Map<string, TurnAccumulator>();
+  private readonly startingTurnSessions = new Set<string>();
   private readonly activePlanApprovalBySession = new Map<string, string>();
   private readonly promptQueues = new Map<string, QueuedPromptItem[]>();
   private readonly staleRuntimeSessions = new Set<string>();
@@ -156,6 +162,10 @@ export class AgentBridge {
     string,
     Array<(res: { status: "completed" | "cancelled" | "error"; error?: string }) => void>
   >();
+  private cachedConfig: AppConfig | null = null;
+  private cachedActiveProfile: AuthProfile | null = null;
+  private preattachTimer: ReturnType<typeof setTimeout> | null = null;
+  private preattachTargetSessionId: string | null = null;
 
   constructor(options: {
     userDataDir: string;
@@ -253,8 +263,27 @@ export class AgentBridge {
     return prepareProfile(this.userDataDir, slug);
   }
 
-  async getActiveProfileRecord(): Promise<AuthProfile> {
-    return await this.host.call("profile.getActive", {});
+  invalidateCaches(): void {
+    this.cachedConfig = null;
+    this.cachedActiveProfile = null;
+    clearAgyBinaryCache();
+  }
+
+  private cancelPendingPreattach(): void {
+    if (this.preattachTimer) {
+      clearTimeout(this.preattachTimer);
+      this.preattachTimer = null;
+    }
+    this.preattachTargetSessionId = null;
+  }
+
+  async getActiveProfileRecord(forceRefresh = false): Promise<AuthProfile> {
+    if (!forceRefresh && this.cachedActiveProfile) {
+      return this.cachedActiveProfile;
+    }
+    const profile = await this.host.call("profile.getActive", {});
+    this.cachedActiveProfile = profile;
+    return profile;
   }
 
   async prewarm(): Promise<void> {
@@ -283,14 +312,147 @@ export class AgentBridge {
       this.logger?.log(
         "acp",
         "info",
-        `Pre-warmed standby ACP runtime (profile=${activeProfile.slug})`,
+        `Pre-warmed standby ACP pool (profile=${activeProfile.slug}, warm=${this.pool.warmStandbyCount()})`,
       );
     } catch {
       // Non-fatal background prewarm
     }
   }
 
+  /**
+   * Debounced speculative pre-attach when the user opens/selects a session in the UI.
+   * Only claims an already-warm standby runtime (never triggers a cold 3-4s spawn) so
+   * pressing Enter dispatches `session/prompt` with ~0ms connection wait.
+   */
+  schedulePreattachSession(sessionId: string): void {
+    if (!sessionId) return;
+    if (
+      this.activeTurns.has(sessionId) ||
+      this.startingTurnSessions.has(sessionId) ||
+      this.pool.get(sessionId)?.isRunning
+    ) {
+      return;
+    }
+    this.cancelPendingPreattach();
+    this.preattachTargetSessionId = sessionId;
+    this.preattachTimer = setTimeout(() => {
+      const target = this.preattachTargetSessionId;
+      this.preattachTimer = null;
+      this.preattachTargetSessionId = null;
+      if (target) {
+        void this.preattachSessionNow(target).catch(() => {});
+      }
+    }, PREATTACH_DEBOUNCE_MS);
+  }
+
+  private async preattachSessionNow(sessionId: string): Promise<void> {
+    if (
+      this.activeTurns.has(sessionId) ||
+      this.startingTurnSessions.has(sessionId) ||
+      this.pool.get(sessionId)?.isRunning
+    ) {
+      return;
+    }
+    // Never trigger a cold spawn solely from browsing sessions in the sidebar.
+    if (!this.pool.hasWarmStandby()) {
+      return;
+    }
+
+    const [cfg, activeProfile, session] = await Promise.all([
+      this.getConfig(),
+      this.getActiveProfileRecord(),
+      this.host.call("session.get", { id: sessionId }),
+    ]);
+    if (!session) return;
+    if (
+      this.activeTurns.has(sessionId) ||
+      this.startingTurnSessions.has(sessionId) ||
+      this.pool.get(sessionId)?.isRunning ||
+      !this.pool.hasWarmStandby()
+    ) {
+      return;
+    }
+
+    const resolved = resolveAgyBinary(cfg.agyBinaryOverride);
+    if (!resolved.found || !resolved.path) return;
+
+    let projectPath: string | null = null;
+    let additionalDirs: string[] = [];
+    let isRemoteWorkspace = false;
+    if (session.projectId) {
+      const projects = await this.host.call("project.list", { includeArchived: true });
+      const proj = projects.find((p) => p.id === session.projectId);
+      if (proj) {
+        if (proj.remoteHostId && proj.remotePath) {
+          isRemoteWorkspace = true;
+        } else {
+          projectPath = proj.rootPath;
+          additionalDirs = proj.roots.filter((r) => !r.isPrimary).map((r) => r.path);
+        }
+      }
+    }
+
+    const effectiveWorkspacePath = isRemoteWorkspace ? null : (session.worktreePath ?? projectPath);
+    const cwd = effectiveWorkspacePath ?? os.tmpdir();
+    const userMcpServers = await this.extensions
+      .getEffectiveMcpServers(session.projectId)
+      .catch(() => []);
+    const builtInMcpServers = this.getBuiltInMcpServers?.(sessionId) ?? [];
+    const existingMcpNames = new Set(userMcpServers.map((s) => s.name.trim().toLowerCase()));
+    const mcpServers: AcpMcpServerInput[] = [
+      ...userMcpServers,
+      ...builtInMcpServers.filter((s) => !existingMcpNames.has(s.name.trim().toLowerCase())),
+    ];
+    const profileDir = this.resolveProfileDir(activeProfile.slug);
+    const sysPromptSpec = resolveEffectiveSystemPrompt(cfg.systemPrompt, effectiveWorkspacePath);
+
+    const { started, fromStandby } = await this.pool.ensureStarted({
+      sessionId,
+      cwd,
+      additionalDirs,
+      mcpServers,
+      binaryPath: resolved.path,
+      profile: profileDir,
+      authMethod: activeProfile.authMethod,
+      apiKey: this.secrets.get(this.apiKeySecretName(activeProfile.slug)),
+      vertexProject: activeProfile.vertexProject,
+      vertexLocation: activeProfile.vertexLocation,
+      vertexCredentialsPath: activeProfile.vertexCredentialsPath,
+      networkProxy: cfg.networkProxy,
+      includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
+      resumeAcpSessionId: session.acpSessionId,
+      callbacks: this.makeCallbacks([cwd, ...additionalDirs]),
+    });
+
+    if (started) {
+      if (started.accountTier) {
+        this.recordAccountTier(activeProfile.slug, started.accountTier);
+      }
+      if (started.acpSessionId && started.acpSessionId !== session.acpSessionId) {
+        void this.host
+          .call("session.update", {
+            id: session.id,
+            acpSessionId: started.acpSessionId,
+          })
+          .catch(() => {});
+      }
+      this.logger?.log(
+        "acp",
+        "info",
+        `Speculatively pre-attached session=${session.id} (standby=${String(Boolean(fromStandby))})`,
+      );
+    }
+
+    await this.pool.evictIdleSessions(
+      MAX_IDLE_PREATTACHED_SESSIONS,
+      (id) => this.activeTurns.has(id) || this.startingTurnSessions.has(id),
+      sessionId,
+    );
+  }
+
   async invalidateRuntimes(): Promise<void> {
+    this.cancelPendingPreattach();
+    this.invalidateCaches();
     const idleToClose: string[] = [];
     for (const sessionId of this.pool.listSessionIds()) {
       if (this.activeTurns.has(sessionId)) {
@@ -308,9 +470,14 @@ export class AgentBridge {
     void this.prewarm().catch(() => {});
   }
 
-  async getConfig(): Promise<AppConfig> {
+  async getConfig(forceRefresh = false): Promise<AppConfig> {
+    if (!forceRefresh && this.cachedConfig) {
+      return this.cachedConfig;
+    }
     const raw = await this.host.call("config.getAll", {});
-    return AppConfigSchema.parse(raw);
+    const parsed = AppConfigSchema.parse(raw);
+    this.cachedConfig = parsed;
+    return parsed;
   }
 
   async updateConfig(patch: Partial<AppConfig>): Promise<AppConfig> {
@@ -319,7 +486,11 @@ export class AgentBridge {
         await this.host.call("config.set", { key, value });
       }
     }
-    return await this.getConfig();
+    this.cachedConfig = null;
+    if (patch.agyBinaryOverride !== undefined) {
+      clearAgyBinaryCache();
+    }
+    return await this.getConfig(true);
   }
 
   async getBinaryStatus(): Promise<AgyBinaryStatus> {
@@ -771,6 +942,7 @@ export class AgentBridge {
     }
     const active = await this.getActiveProfileRecord();
     await this.host.call("profile.update", { id: active.id, authMethod: mode });
+    this.cachedActiveProfile = null;
     const profileDir = this.resolveProfileDir(active.slug);
     const res = await this.authManager.startOAuthLogin({
       binaryPath: resolved.path,
@@ -792,7 +964,12 @@ export class AgentBridge {
   }
 
   async submitOAuthCode(codeOrUrl: string): Promise<{ ok: boolean; error?: string }> {
-    return await this.authManager.submitOAuthCode(codeOrUrl);
+    const res = await this.authManager.submitOAuthCode(codeOrUrl);
+    if (res.ok) {
+      await this.invalidateRuntimes().catch(() => {});
+      void this.prewarm().catch(() => {});
+    }
+    return res;
   }
 
   async cancelOAuthLogin(): Promise<void> {
@@ -860,6 +1037,7 @@ export class AgentBridge {
         vertexLocation: null,
         vertexCredentialsPath: null,
       });
+      this.cachedActiveProfile = null;
     }
     void this.host
       .call("audit.record", {
@@ -877,6 +1055,7 @@ export class AgentBridge {
     const profiles = await this.host.call("profile.list", {});
     const target = profiles.find((p) => p.id === id);
     await this.host.call("profile.delete", { id });
+    this.cachedActiveProfile = null;
     if (target?.slug) {
       this.secrets.delete(this.apiKeySecretName(target.slug));
       const profileDir = path.join(this.userDataDir, "profiles", target.slug);
@@ -941,8 +1120,9 @@ export class AgentBridge {
     if (!resolved.found || !resolved.path) {
       throw new Error("未找到 agy 可执行文件。");
     }
-    const probeSessionId = "__model-probe__";
+    const probeSessionId = `__model-probe__-${crypto.randomUUID().slice(0, 8)}`;
     const tempCwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-probe-"));
+    const sysPromptSpec = resolveEffectiveSystemPrompt(cfg.systemPrompt, null);
     try {
       const { started } = await this.pool.ensureStarted({
         sessionId: probeSessionId,
@@ -955,6 +1135,7 @@ export class AgentBridge {
         vertexLocation: active.vertexLocation,
         vertexCredentialsPath: active.vertexCredentialsPath,
         networkProxy: cfg.networkProxy,
+        includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
         callbacks: this.makeCallbacks(),
       });
       const models = started?.models ?? [];
@@ -1074,8 +1255,13 @@ export class AgentBridge {
     entry.resolve({ optionIds: input.optionIds });
 
     // If the user provided a custom free-text answer without picking a predefined option,
-    // follow up with a steer/queued prompt so the agent receives the custom text.
+    // follow up with a steer/queued prompt so the agent receives the custom text even if
+    // cancelling the ask settles the current turn as "cancelled".
     if (trimmedCustom && input.optionIds.length === 0) {
+      const activeAcc = this.activeTurns.get(entry.request.sessionId);
+      if (activeAcc) {
+        activeAcc.preserveQueueOnCancel = true;
+      }
       void this.sendPrompt({
         sessionId: entry.request.sessionId,
         text: trimmedCustom,
@@ -1119,14 +1305,14 @@ export class AgentBridge {
     // If a turn is already active on this session, steer when explicitly requested (Alt+Enter),
     // otherwise enqueue into the visible prompt queue.
     const existingRuntime = this.pool.get(input.sessionId);
-    if (this.activeTurns.has(input.sessionId)) {
+    if (this.activeTurns.has(input.sessionId) || this.startingTurnSessions.has(input.sessionId)) {
       if (input.steer && existingRuntime?.isRunning && existingRuntime.canSteer) {
         await this.host.call("transcript.appendBlock", {
           sessionId: input.sessionId,
           turnId: this.activeTurns.get(input.sessionId)?.turnId ?? null,
           role: "user",
           kind: "text",
-          payload: { text: input.text, steered: true },
+          payload: { text: input.text, attachments: input.attachments ?? [], steered: true },
         });
         void existingRuntime
           .sendPrompt(
@@ -1160,7 +1346,7 @@ export class AgentBridge {
       return { turnId: item.id, queued: true };
     }
 
-    return await this.executeTurn(input);
+    return await this.executeTurn(input, undefined, undefined, session);
   }
 
   async runTurnAndWait(
@@ -1195,406 +1381,435 @@ export class AgentBridge {
     input: SendPromptInput,
     onComplete?: (res: { status: "completed" | "cancelled" | "error"; error?: string }) => void,
     opts?: { overrideSubagent?: CustomSubagent | null },
+    prefetchedSession?: Session,
   ): Promise<{ turnId: string }> {
-    const cfg = await this.getConfig();
-    const session = await this.host.call("session.get", { id: input.sessionId });
-    if (!session) throw new Error("Session not found");
-    if (this.activeTurns.has(input.sessionId)) {
+    if (this.activeTurns.has(input.sessionId) || this.startingTurnSessions.has(input.sessionId)) {
       throw new Error(`Session ${input.sessionId} already has an active running turn.`);
     }
-
-    const resolved = resolveAgyBinary(cfg.agyBinaryOverride);
-    if (!resolved.found || !resolved.path) {
-      throw new Error("未找到 agy 可执行文件，请先在 Settings 中配置 Antigravity CLI 路径。");
+    if (this.preattachTargetSessionId === input.sessionId) {
+      this.cancelPendingPreattach();
     }
+    this.startingTurnSessions.add(input.sessionId);
+    try {
+      const [cfg, session] = await Promise.all([
+        this.getConfig(),
+        prefetchedSession
+          ? Promise.resolve(prefetchedSession)
+          : this.host.call("session.get", { id: input.sessionId }),
+      ]);
+      if (!session) throw new Error("Session not found");
 
-    let projectPath: string | null = null;
-    let additionalDirs: string[] = [];
-    let projectInstructionsEnabled = true;
-    let remoteWorkspace: { hostId: string; remotePath: string; label?: string } | null = null;
-    if (session.projectId) {
-      const projects = await this.host.call("project.list", { includeArchived: true });
-      const proj = projects.find((p) => p.id === session.projectId);
-      if (proj) {
-        projectInstructionsEnabled = proj.instructionsEnabled;
-        if (proj.remoteHostId && proj.remotePath) {
-          remoteWorkspace = {
-            hostId: proj.remoteHostId,
-            remotePath: proj.remotePath,
-            label: proj.name,
-          };
-          // Do not pass synthetic "ssh://..." URI as a local filesystem cwd to child processes.
-          projectPath = null;
-          additionalDirs = [];
-        } else {
-          projectPath = proj.rootPath;
-          additionalDirs = proj.roots.filter((r) => !r.isPrimary).map((r) => r.path);
+      const resolved = resolveAgyBinary(cfg.agyBinaryOverride);
+      if (!resolved.found || !resolved.path) {
+        throw new Error("未找到 agy 可执行文件，请先在 Settings 中配置 Antigravity CLI 路径。");
+      }
+
+      const [projects, allModes] = await Promise.all([
+        session.projectId
+          ? this.host.call("project.list", { includeArchived: true })
+          : Promise.resolve([]),
+        session.customModeId
+          ? this.host.call("modes.list", {}).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+
+      let projectPath: string | null = null;
+      let additionalDirs: string[] = [];
+      let projectInstructionsEnabled = true;
+      let remoteWorkspace: { hostId: string; remotePath: string; label?: string } | null = null;
+      if (session.projectId) {
+        const proj = projects.find((p) => p.id === session.projectId);
+        if (proj) {
+          projectInstructionsEnabled = proj.instructionsEnabled;
+          if (proj.remoteHostId && proj.remotePath) {
+            remoteWorkspace = {
+              hostId: proj.remoteHostId,
+              remotePath: proj.remotePath,
+              label: proj.name,
+            };
+            // Do not pass synthetic "ssh://..." URI as a local filesystem cwd to child processes.
+            projectPath = null;
+            additionalDirs = [];
+          } else {
+            projectPath = proj.rootPath;
+            additionalDirs = proj.roots.filter((r) => !r.isPrimary).map((r) => r.path);
+          }
         }
       }
-    }
-    // Isolated worktree sessions strictly operate inside session.worktreePath, never touching main rootPath.
-    const effectiveWorkspacePath = remoteWorkspace ? null : (session.worktreePath ?? projectPath);
-    const cwd = effectiveWorkspacePath ?? os.tmpdir();
-    const effectiveAdditionalDirs = additionalDirs;
+      // Isolated worktree sessions strictly operate inside session.worktreePath, never touching main rootPath.
+      const effectiveWorkspacePath = remoteWorkspace ? null : (session.worktreePath ?? projectPath);
+      const cwd = effectiveWorkspacePath ?? os.tmpdir();
+      const effectiveAdditionalDirs = additionalDirs;
 
-    // 1. Check ModeRun budget gate BEFORE starting a turn so budget_exhausted never creates orphan turns or resets counts
-    let activeCustomMode: CustomMode | null = null;
-    if (session.customModeId) {
-      const allModes = await this.host.call("modes.list", {}).catch(() => []);
-      activeCustomMode = allModes.find((m) => m.id === session.customModeId) ?? null;
-    }
+      // 1. Check ModeRun budget gate BEFORE starting a turn so budget_exhausted never creates orphan turns or resets counts
+      const activeCustomMode: CustomMode | null = session.customModeId
+        ? (allModes.find((m) => m.id === session.customModeId) ?? null)
+        : null;
 
-    let modeRunId: string | null = null;
-    if (session.mode === "goal" || activeCustomMode) {
-      const existingRun = await this.host
-        .call("modeRun.get", { sessionId: session.id })
-        .catch(() => null);
-      const gate = evaluateModeRunGate(existingRun);
-      if (gate.action === "reject") {
-        this.emitEvent({ type: "mode_run_updated", sessionId: session.id });
-        throw new Error(gate.reason);
+      let modeRunId: string | null = null;
+      if (session.mode === "goal" || activeCustomMode) {
+        const existingRun = await this.host
+          .call("modeRun.get", { sessionId: session.id })
+          .catch(() => null);
+        const gate = evaluateModeRunGate(existingRun);
+        if (gate.action === "reject") {
+          this.emitEvent({ type: "mode_run_updated", sessionId: session.id });
+          throw new Error(gate.reason);
+        }
+        if (gate.action === "resume") {
+          const resumed = await this.host.call("modeRun.resume", { id: gate.runId });
+          modeRunId = resumed.id;
+          this.emitEvent({ type: "mode_run_updated", sessionId: session.id });
+        } else if (gate.action === "continue") {
+          modeRunId = gate.runId;
+        } else {
+          const startedRun = await this.host.call("modeRun.start", {
+            sessionId: session.id,
+            modeId: activeCustomMode ? activeCustomMode.slug : "goal",
+            input: input.text.slice(0, 500),
+            maxTurns: activeCustomMode?.defaultMaxTurns ?? 12,
+            maxTokens: activeCustomMode?.defaultMaxTokens ?? 250_000,
+          });
+          modeRunId = startedRun.id;
+          this.emitEvent({ type: "mode_run_updated", sessionId: session.id });
+        }
       }
-      if (gate.action === "resume") {
-        const resumed = await this.host.call("modeRun.resume", { id: gate.runId });
-        modeRunId = resumed.id;
-        this.emitEvent({ type: "mode_run_updated", sessionId: session.id });
-      } else if (gate.action === "continue") {
-        modeRunId = gate.runId;
-      } else {
-        const startedRun = await this.host.call("modeRun.start", {
-          sessionId: session.id,
-          modeId: activeCustomMode ? activeCustomMode.slug : "goal",
-          input: input.text.slice(0, 500),
-          maxTurns: activeCustomMode?.defaultMaxTurns ?? 12,
-          maxTokens: activeCustomMode?.defaultMaxTokens ?? 250_000,
-        });
-        modeRunId = startedRun.id;
-        this.emitEvent({ type: "mode_run_updated", sessionId: session.id });
-      }
-    }
 
-    // 2. Start turn & persist user message block IMMEDIATELY (do not block IPC on Git pre-turn snapshot)
-    const turn = await this.host.call("turn.start", {
-      sessionId: input.sessionId,
-      preTreeOid: null,
-    });
-
-    await this.host.call("transcript.appendBlock", {
-      sessionId: input.sessionId,
-      turnId: turn.id,
-      role: "user",
-      kind: "text",
-      payload: {
-        text: input.text,
-        attachments: input.attachments ?? [],
-      },
-    });
-
-    // Auto-title first turn (only if titleSource is still auto)
-    if (session.titleSource !== "user" && session.title === "New Session" && input.text.trim()) {
-      const autoTitle = deriveCleanAutoTitle(input.text);
-      await this.host.call("session.update", {
-        id: session.id,
-        title: autoTitle,
-        titleSource: "auto",
+      // 2. Start turn & persist user message block IMMEDIATELY (do not block IPC on Git pre-turn snapshot)
+      const turn = await this.host.call("turn.start", {
+        sessionId: input.sessionId,
+        preTreeOid: null,
       });
-    }
 
-    // Track queued plan approval execution transition -> running
-    let planApprovalId: string | null = null;
-    if (this.activePlanApprovalBySession.has(session.id)) {
-      planApprovalId = this.activePlanApprovalBySession.get(session.id) ?? null;
-      this.activePlanApprovalBySession.delete(session.id);
-      if (planApprovalId) {
-        await this.host
-          .call("plan.updateExecutionState", { id: planApprovalId, executionState: "running" })
-          .catch(() => {});
-        this.emitEvent({ type: "plan_updated", sessionId: session.id });
-      }
-    }
+      await this.host.call("transcript.appendBlock", {
+        sessionId: input.sessionId,
+        turnId: turn.id,
+        role: "user",
+        kind: "text",
+        payload: {
+          text: input.text,
+          attachments: input.attachments ?? [],
+        },
+      });
 
-    const acc: TurnAccumulator = {
-      turnId: turn.id,
-      sessionId: input.sessionId,
-      modelId: session.modelId ?? cfg.defaultModelId ?? null,
-      projectPath: effectiveWorkspacePath,
-      preTreeOid: null,
-      preTreeOidPromise: null,
-      isPlanTurn: session.mode === "plan",
-      planApprovalId,
-      modeRunId,
-      overridePermissionMode: opts?.overrideSubagent?.permissionMode ?? null,
-      textBlockId: null,
-      textContent: "",
-      thinkingBlockId: null,
-      thinkingContent: "",
-      toolStates: new Map(),
-      persistChain: Promise.resolve(),
-      inputTokens: 0,
-      outputTokens: 0,
-      thinkingTokens: 0,
-    };
-    if (onComplete) {
-      const list = this.turnCompletionWaiters.get(turn.id) ?? [];
-      list.push(onComplete);
-      this.turnCompletionWaiters.set(turn.id, list);
-    }
-    this.activeTurns.set(input.sessionId, acc);
-    this.onRunningChanged?.();
-
-    // Emit immediate turn_started & preparing stage so UI updates at 0ms
-    this.emitEvent({
-      type: "turn_started",
-      sessionId: input.sessionId,
-      turnId: turn.id,
-      startedAt: turn.startedAt || Date.now(),
-    });
-    this.emitEvent({
-      type: "runtime_status",
-      sessionId: input.sessionId,
-      status: "preparing",
-    });
-
-    // 3. Run pre-turn Git snapshot, ACP startup, and prompt asynchronously so IPC returns immediately
-    void (async () => {
-      const dispatchStartedAt = Date.now();
-      try {
-        // Start Git pre-turn snapshot in background; never block session/prompt on Git hashing
-        const preTurnPromise = effectiveWorkspacePath
-          ? this.host
-              .call("review.capturePreTurn", { projectPath: effectiveWorkspacePath })
-              .then((snap) => snap.treeOid)
-              .catch(() => null)
-          : Promise.resolve(null);
-        acc.preTreeOidPromise = preTurnPromise;
-        void preTurnPromise.then((oid) => {
-          acc.preTreeOid = oid;
+      // Auto-title first turn (only if titleSource is still auto)
+      if (session.titleSource !== "user" && session.title === "New Session" && input.text.trim()) {
+        const autoTitle = deriveCleanAutoTitle(input.text);
+        await this.host.call("session.update", {
+          id: session.id,
+          title: autoTitle,
+          titleSource: "auto",
         });
+      }
 
-        // Kick off ALL context lookups in parallel with ACP runtime attach/startup
-        const skillMatch = parseInvokedSkill(input.text);
-        const subMatch = !opts?.overrideSubagent ? parseInvokedSubagent(input.text) : null;
+      // Track queued plan approval execution transition -> running
+      let planApprovalId: string | null = null;
+      if (this.activePlanApprovalBySession.has(session.id)) {
+        planApprovalId = this.activePlanApprovalBySession.get(session.id) ?? null;
+        this.activePlanApprovalBySession.delete(session.id);
+        if (planApprovalId) {
+          await this.host
+            .call("plan.updateExecutionState", { id: planApprovalId, executionState: "running" })
+            .catch(() => {});
+          this.emitEvent({ type: "plan_updated", sessionId: session.id });
+        }
+      }
 
-        const instPromise = this.extensions.getInstructions(session.projectId).catch(() => null);
-        const memoriesPromise = session.projectId
-          ? this.host.call("memory.list", { projectId: session.projectId }).catch(() => [])
-          : Promise.resolve([]);
-        const checkpointsPromise = !session.acpSessionId
-          ? this.host.call("context.listCheckpoints", { sessionId: session.id }).catch(() => [])
-          : Promise.resolve([]);
-        const skillsPromise = skillMatch
-          ? this.extensions.listSkills(effectiveWorkspacePath).catch(() => [])
-          : Promise.resolve([]);
-        const subagentsPromise = subMatch
-          ? this.host.call("subagent.list", {}).catch(() => [])
-          : Promise.resolve([]);
+      const acc: TurnAccumulator = {
+        turnId: turn.id,
+        sessionId: input.sessionId,
+        modelId: session.modelId ?? cfg.defaultModelId ?? null,
+        projectPath: effectiveWorkspacePath,
+        preTreeOid: null,
+        preTreeOidPromise: null,
+        isPlanTurn: session.mode === "plan",
+        planApprovalId,
+        modeRunId,
+        overridePermissionMode:
+          opts?.overrideSubagent?.permissionMode ?? activeCustomMode?.permissionMode ?? null,
+        textBlockId: null,
+        textContent: "",
+        thinkingBlockId: null,
+        thinkingContent: "",
+        toolStates: new Map(),
+        persistChain: Promise.resolve(),
+        inputTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+      };
+      if (onComplete) {
+        const list = this.turnCompletionWaiters.get(turn.id) ?? [];
+        list.push(onComplete);
+        this.turnCompletionWaiters.set(turn.id, list);
+      }
+      this.activeTurns.set(input.sessionId, acc);
+      this.onRunningChanged?.();
 
-        const [userMcpServers, activeProfile] = await Promise.all([
-          this.extensions.getEffectiveMcpServers(session.projectId).catch(() => []),
-          this.getActiveProfileRecord(),
-        ]);
-        const builtInMcpServers = this.getBuiltInMcpServers?.(input.sessionId) ?? [];
-        const existingMcpNames = new Set(userMcpServers.map((s) => s.name.trim().toLowerCase()));
-        const mcpServers: AcpMcpServerInput[] = [
-          ...userMcpServers,
-          ...builtInMcpServers.filter((s) => !existingMcpNames.has(s.name.trim().toLowerCase())),
-        ];
-        const profileDir = this.resolveProfileDir(activeProfile.slug);
+      // Emit immediate turn_started & preparing stage so UI updates at 0ms
+      this.emitEvent({
+        type: "turn_started",
+        sessionId: input.sessionId,
+        turnId: turn.id,
+        startedAt: turn.startedAt || Date.now(),
+      });
+      this.emitEvent({
+        type: "runtime_status",
+        sessionId: input.sessionId,
+        status: "preparing",
+      });
 
-        const sysPromptSpec = resolveEffectiveSystemPrompt(
-          cfg.systemPrompt,
-          effectiveWorkspacePath,
-        );
-        // Clean up any legacy managed agent manifests so `agy acp` stays out of AgentScript mode
-        // (which hits HTTP 429 ResourceExhausted on consumer OAuth accounts in agy v1.5.17).
-        cleanupManagedAgentFiles(profileDir);
+      // 3. Run pre-turn Git snapshot, ACP startup, and prompt asynchronously so IPC returns immediately
+      void (async () => {
+        const dispatchStartedAt = Date.now();
+        try {
+          // Start Git pre-turn snapshot in background; never block session/prompt on Git hashing
+          const preTurnPromise = effectiveWorkspacePath
+            ? this.host
+                .call("review.capturePreTurn", { projectPath: effectiveWorkspacePath })
+                .then((snap) => snap.treeOid)
+                .catch(() => null)
+            : Promise.resolve(null);
+          acc.preTreeOidPromise = preTurnPromise;
+          void preTurnPromise.then((oid) => {
+            acc.preTreeOid = oid;
+          });
 
-        const [
-          { runtime, started, fromStandby },
-          instSnap,
-          memories,
-          checkpoints,
-          allSkills,
-          allSubs,
-        ] = await Promise.all([
-          this.pool.ensureStarted({
-            sessionId: input.sessionId,
-            cwd,
-            additionalDirs: effectiveAdditionalDirs,
-            mcpServers,
-            binaryPath: resolved.path ?? "agy",
-            profile: profileDir,
-            authMethod: activeProfile.authMethod,
-            apiKey: this.secrets.get(this.apiKeySecretName(activeProfile.slug)),
-            vertexProject: activeProfile.vertexProject,
-            vertexLocation: activeProfile.vertexLocation,
-            vertexCredentialsPath: activeProfile.vertexCredentialsPath,
-            networkProxy: cfg.networkProxy,
-            includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
-            resumeAcpSessionId: session.acpSessionId,
-            callbacks: this.makeCallbacks([cwd, ...effectiveAdditionalDirs]),
-          }),
-          instPromise,
-          memoriesPromise,
-          checkpointsPromise,
-          skillsPromise,
-          subagentsPromise,
-        ]);
+          // Kick off ALL context lookups in parallel with ACP runtime attach/startup
+          const skillMatch = parseInvokedSkill(input.text);
+          const subMatch = !opts?.overrideSubagent ? parseInvokedSubagent(input.text) : null;
 
-        if (started) {
-          if (started.accountTier) {
-            this.recordAccountTier(activeProfile.slug, started.accountTier);
+          const instPromise = this.extensions.getInstructions(session.projectId).catch(() => null);
+          const memoriesPromise = session.projectId
+            ? this.host.call("memory.list", { projectId: session.projectId }).catch(() => [])
+            : Promise.resolve([]);
+          const checkpointsPromise = !session.acpSessionId
+            ? this.host.call("context.listCheckpoints", { sessionId: session.id }).catch(() => [])
+            : Promise.resolve([]);
+          const skillsPromise = skillMatch
+            ? this.extensions.listSkills(effectiveWorkspacePath).catch(() => [])
+            : Promise.resolve([]);
+          const subagentsPromise = subMatch
+            ? this.host.call("subagent.list", {}).catch(() => [])
+            : Promise.resolve([]);
+
+          const [userMcpServers, activeProfile] = await Promise.all([
+            this.extensions.getEffectiveMcpServers(session.projectId).catch(() => []),
+            this.getActiveProfileRecord(),
+          ]);
+          const builtInMcpServers = this.getBuiltInMcpServers?.(input.sessionId) ?? [];
+          const existingMcpNames = new Set(userMcpServers.map((s) => s.name.trim().toLowerCase()));
+          const mcpServers: AcpMcpServerInput[] = [
+            ...userMcpServers,
+            ...builtInMcpServers.filter((s) => !existingMcpNames.has(s.name.trim().toLowerCase())),
+          ];
+          const profileDir = this.resolveProfileDir(activeProfile.slug);
+
+          const sysPromptSpec = resolveEffectiveSystemPrompt(
+            cfg.systemPrompt,
+            effectiveWorkspacePath,
+          );
+          // Clean up any legacy managed agent manifests so `agy acp` stays out of AgentScript mode
+          // (which hits HTTP 429 ResourceExhausted on consumer OAuth accounts in agy v1.5.17).
+          cleanupManagedAgentFiles(profileDir);
+
+          const [
+            { runtime, started, fromStandby },
+            instSnap,
+            memories,
+            checkpoints,
+            allSkills,
+            allSubs,
+          ] = await Promise.all([
+            this.pool.ensureStarted({
+              sessionId: input.sessionId,
+              cwd,
+              additionalDirs: effectiveAdditionalDirs,
+              mcpServers,
+              binaryPath: resolved.path ?? "agy",
+              profile: profileDir,
+              authMethod: activeProfile.authMethod,
+              apiKey: this.secrets.get(this.apiKeySecretName(activeProfile.slug)),
+              vertexProject: activeProfile.vertexProject,
+              vertexLocation: activeProfile.vertexLocation,
+              vertexCredentialsPath: activeProfile.vertexCredentialsPath,
+              networkProxy: cfg.networkProxy,
+              includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
+              resumeAcpSessionId: session.acpSessionId,
+              callbacks: this.makeCallbacks([cwd, ...effectiveAdditionalDirs]),
+            }),
+            instPromise,
+            memoriesPromise,
+            checkpointsPromise,
+            skillsPromise,
+            subagentsPromise,
+          ]);
+
+          if (started) {
+            if (started.accountTier) {
+              this.recordAccountTier(activeProfile.slug, started.accountTier);
+            }
+            this.logger?.log(
+              "acp",
+              "info",
+              `ACP runtime started for session=${session.id} acpSessionId=${started.acpSessionId} (version=${started.agentVersion ?? "unknown"}, standby=${String(Boolean(fromStandby))}, prePromptMs=${Date.now() - dispatchStartedAt})`,
+            );
+            // Persist ACP session ID & updated model catalog without blocking session/prompt dispatch
+            void this.host
+              .call("session.update", {
+                id: session.id,
+                acpSessionId: started.acpSessionId,
+              })
+              .catch(() => {});
+            if (started.models.length > 0) {
+              const prevIds = cfg.cachedModels.map((m) => m.id).join(",");
+              const nextIds = started.models.map((m) => m.id).join(",");
+              if (prevIds !== nextIds) {
+                void this.updateConfig({ cachedModels: started.models }).catch(() => {});
+              }
+            }
           }
+
+          let workingText = input.text;
+          let activeSkill = null;
+          if (skillMatch) {
+            activeSkill =
+              allSkills.find(
+                (s) => s.enabled && s.name.toLowerCase() === skillMatch.skillName.toLowerCase(),
+              ) ?? null;
+            if (activeSkill && skillMatch.restText) {
+              workingText = skillMatch.restText;
+            }
+          }
+
+          let activeSubagent: CustomSubagent | null = opts?.overrideSubagent ?? null;
+          if (!activeSubagent && subMatch) {
+            activeSubagent =
+              allSubs.find((a) => a.enabled && a.slug.toLowerCase() === subMatch.slug) ?? null;
+            if (activeSubagent && subMatch.cleanedText) {
+              workingText = subMatch.cleanedText;
+            }
+          }
+          if (activeSubagent?.permissionMode) {
+            acc.overridePermissionMode = activeSubagent.permissionMode;
+          }
+
+          // Apply model / thought level ONLY when different from the runtime's active selection
+          // Honors inline `@agent:<slug>` subagent model override when specified.
+          const desiredModel = activeSubagent?.model ?? session.modelId ?? cfg.defaultModelId;
+          if (desiredModel && desiredModel !== runtime.currentModel) {
+            await runtime.setModel(desiredModel).catch(() => {});
+          }
+          acc.modelId = runtime.currentModel ?? desiredModel ?? acc.modelId;
+          const modelCatalog = started?.models.length ? started.models : cfg.cachedModels;
+          const activeModelObj = modelCatalog.find(
+            (m) => m.id === (desiredModel ?? runtime.currentModel),
+          );
+          const fastThought =
+            activeModelObj?.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
+              ?.value ??
+            activeModelObj?.thoughtLevels[0]?.value ??
+            "low";
+          const desiredThought = session.fastMode
+            ? fastThought
+            : (session.thoughtLevel ?? cfg.defaultThoughtLevel);
+          if (desiredThought && desiredThought !== runtime.currentThought) {
+            await runtime.setThoughtLevel(desiredThought).catch(() => {});
+          }
+
+          const referencedSnippets = resolveFileLineReferences(workingText, effectiveWorkspacePath);
+
+          const resumedExistingSession = Boolean(
+            session.acpSessionId && (!started || started.acpSessionId === session.acpSessionId),
+          );
+          const isSubsequentTurn = resumedExistingSession;
+          const skipStaticContext =
+            Boolean(cfg.systemPrompt?.injectContextFirstTurnOnly) && isSubsequentTurn;
+          const skipProjectInstructions =
+            Boolean(cfg.systemPrompt?.dedupeWorkspaceRules) &&
+            instSnap?.projectFile === "AGENTS.md";
+
+          const desiredSysPrompt = sysPromptSpec.systemPromptBody ?? "";
+          const shouldInjectSystemPrompt =
+            Boolean(desiredSysPrompt) &&
+            (!isSubsequentTurn ||
+              !cfg.systemPrompt?.injectContextFirstTurnOnly ||
+              this.appliedSystemPromptBySession.get(session.id) !== desiredSysPrompt);
+          if (desiredSysPrompt) {
+            this.appliedSystemPromptBySession.set(session.id, desiredSysPrompt);
+          } else {
+            this.appliedSystemPromptBySession.delete(session.id);
+          }
+
+          const effectivePrompt = buildEffectivePrompt({
+            userText: workingText,
+            sessionMode: session.mode,
+            systemPrompt: shouldInjectSystemPrompt ? desiredSysPrompt : null,
+            globalInstructions: instSnap?.globalContent,
+            projectInstructions: instSnap?.projectContent,
+            instructionsEnabled: projectInstructionsEnabled,
+            skipStaticContext,
+            skipProjectInstructions,
+            memories,
+            activeSkill,
+            activeSubagent,
+            activeCustomMode,
+            referencedSnippets,
+            fastMode: session.fastMode,
+            showFollowUpSuggestions: Boolean(cfg.showFollowUpSuggestions),
+            compactionSummary: !resumedExistingSession ? (checkpoints[0]?.summary ?? null) : null,
+            remoteWorkspace,
+          });
+
+          if (acc.cancelled) {
+            await this.finalizeTurn(acc, "cancelled", undefined, "cancelled");
+            return;
+          }
+
+          this.emitEvent({
+            type: "runtime_status",
+            sessionId: input.sessionId,
+            status: "waiting_model",
+          });
+
+          const res = await runtime.sendPrompt(turn.id, effectivePrompt, input.attachments);
           this.logger?.log(
             "acp",
             "info",
-            `ACP runtime started for session=${session.id} acpSessionId=${started.acpSessionId} (version=${started.agentVersion ?? "unknown"}, standby=${String(Boolean(fromStandby))}, prePromptMs=${Date.now() - dispatchStartedAt})`,
+            `Turn ${turn.id} finished for session=${session.id} (stopReason=${res.stopReason})`,
           );
-          // Persist ACP session ID & updated model catalog without blocking session/prompt dispatch
-          void this.host
-            .call("session.update", {
-              id: session.id,
-              acpSessionId: started.acpSessionId,
-            })
-            .catch(() => {});
-          if (started.models.length > 0) {
-            const prevIds = cfg.cachedModels.map((m) => m.id).join(",");
-            const nextIds = started.models.map((m) => m.id).join(",");
-            if (prevIds !== nextIds) {
-              void this.updateConfig({ cachedModels: started.models }).catch(() => {});
-            }
-          }
+          await this.finalizeTurn(
+            acc,
+            res.stopReason === "cancelled" || acc.cancelled ? "cancelled" : "completed",
+            undefined,
+            res.stopReason,
+          );
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.logger?.log(
+            "acp",
+            "error",
+            `Turn ${turn.id} error (session=${session.id}): ${message}`,
+          );
+          this.emitEvent({
+            type: "error",
+            sessionId: input.sessionId,
+            message,
+          });
+          await this.host.call("transcript.appendBlock", {
+            sessionId: input.sessionId,
+            turnId: turn.id,
+            role: "system",
+            kind: "text",
+            payload: { text: `Error: ${message}`, isError: true },
+          });
+          await this.finalizeTurn(acc, "error", message, "error");
         }
+      })();
 
-        let workingText = input.text;
-        let activeSkill = null;
-        if (skillMatch) {
-          activeSkill =
-            allSkills.find(
-              (s) => s.enabled && s.name.toLowerCase() === skillMatch.skillName.toLowerCase(),
-            ) ?? null;
-          if (activeSkill && skillMatch.restText) {
-            workingText = skillMatch.restText;
-          }
-        }
-
-        let activeSubagent: CustomSubagent | null = opts?.overrideSubagent ?? null;
-        if (!activeSubagent && subMatch) {
-          activeSubagent =
-            allSubs.find((a) => a.enabled && a.slug.toLowerCase() === subMatch.slug) ?? null;
-          if (activeSubagent && subMatch.cleanedText) {
-            workingText = subMatch.cleanedText;
-          }
-        }
-        if (activeSubagent?.permissionMode) {
-          acc.overridePermissionMode = activeSubagent.permissionMode;
-        }
-
-        // Apply model / thought level ONLY when different from the runtime's active selection
-        // Honors inline `@agent:<slug>` subagent model override when specified.
-        const desiredModel = activeSubagent?.model ?? session.modelId ?? cfg.defaultModelId;
-        if (desiredModel && desiredModel !== runtime.currentModel) {
-          await runtime.setModel(desiredModel).catch(() => {});
-        }
-        acc.modelId = runtime.currentModel ?? desiredModel ?? acc.modelId;
-        const modelCatalog = started?.models.length ? started.models : cfg.cachedModels;
-        const activeModelObj = modelCatalog.find(
-          (m) => m.id === (desiredModel ?? runtime.currentModel),
-        );
-        const fastThought =
-          activeModelObj?.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
-            ?.value ??
-          activeModelObj?.thoughtLevels[0]?.value ??
-          "low";
-        const desiredThought = session.fastMode
-          ? fastThought
-          : (session.thoughtLevel ?? cfg.defaultThoughtLevel);
-        if (desiredThought && desiredThought !== runtime.currentThought) {
-          await runtime.setThoughtLevel(desiredThought).catch(() => {});
-        }
-
-        const referencedSnippets = resolveFileLineReferences(workingText, effectiveWorkspacePath);
-
-        const isSubsequentTurn = Boolean(session.acpSessionId);
-        const skipStaticContext =
-          Boolean(cfg.systemPrompt?.injectContextFirstTurnOnly) && isSubsequentTurn;
-        const skipProjectInstructions =
-          Boolean(cfg.systemPrompt?.dedupeWorkspaceRules) && instSnap?.projectFile === "AGENTS.md";
-
-        const desiredSysPrompt = sysPromptSpec.systemPromptBody ?? "";
-        const shouldInjectSystemPrompt =
-          Boolean(desiredSysPrompt) &&
-          (!isSubsequentTurn ||
-            !cfg.systemPrompt?.injectContextFirstTurnOnly ||
-            this.appliedSystemPromptBySession.get(session.id) !== desiredSysPrompt);
-        if (desiredSysPrompt) {
-          this.appliedSystemPromptBySession.set(session.id, desiredSysPrompt);
-        } else {
-          this.appliedSystemPromptBySession.delete(session.id);
-        }
-
-        const effectivePrompt = buildEffectivePrompt({
-          userText: workingText,
-          sessionMode: session.mode,
-          systemPrompt: shouldInjectSystemPrompt ? desiredSysPrompt : null,
-          globalInstructions: instSnap?.globalContent,
-          projectInstructions: instSnap?.projectContent,
-          instructionsEnabled: projectInstructionsEnabled,
-          skipStaticContext,
-          skipProjectInstructions,
-          memories,
-          activeSkill,
-          activeSubagent,
-          activeCustomMode,
-          referencedSnippets,
-          fastMode: session.fastMode,
-          showFollowUpSuggestions: Boolean(cfg.showFollowUpSuggestions),
-          compactionSummary: !session.acpSessionId ? (checkpoints[0]?.summary ?? null) : null,
-          remoteWorkspace,
-        });
-
-        this.emitEvent({
-          type: "runtime_status",
-          sessionId: input.sessionId,
-          status: "waiting_model",
-        });
-
-        const res = await runtime.sendPrompt(turn.id, effectivePrompt, input.attachments);
-        this.logger?.log(
-          "acp",
-          "info",
-          `Turn ${turn.id} finished for session=${session.id} (stopReason=${res.stopReason})`,
-        );
-        await this.finalizeTurn(
-          acc,
-          res.stopReason === "cancelled" ? "cancelled" : "completed",
-          undefined,
-          res.stopReason,
-        );
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        this.logger?.log(
-          "acp",
-          "error",
-          `Turn ${turn.id} error (session=${session.id}): ${message}`,
-        );
-        this.emitEvent({
-          type: "error",
-          sessionId: input.sessionId,
-          message,
-        });
-        await this.host.call("transcript.appendBlock", {
-          sessionId: input.sessionId,
-          turnId: turn.id,
-          role: "system",
-          kind: "text",
-          payload: { text: `Error: ${message}`, isError: true },
-        });
-        await this.finalizeTurn(acc, "error", message, "error");
-      }
-    })();
-
-    return { turnId: turn.id };
+      return { turnId: turn.id };
+    } finally {
+      this.startingTurnSessions.delete(input.sessionId);
+    }
   }
 
   private async finalizeTurn(
@@ -1722,42 +1937,53 @@ export class AgentBridge {
     // Record structured ModeRun round & budget accounting, then transition out of "running"
     // so finished or idle turns never leave the Goal status bar stuck ticking as "执行中".
     if (acc.modeRunId) {
-      const deltaTokens = acc.inputTokens + finalOutputTokens + finalThinkingTokens;
-      const toolEntries = [...acc.toolStates.values()];
-      const nextStageId = inferModeRunStage({
-        toolTitles: toolEntries.map((t) => t.payload.title),
-        toolKinds: toolEntries.map((t) => t.payload.kind),
-        status,
-        assistantText: acc.textContent,
-      });
-      const recorded = await this.host
-        .call("modeRun.recordRound", { id: acc.modeRunId, deltaTokens, stageId: nextStageId })
+      const existingModeRun = await this.host
+        .call("modeRun.get", { sessionId: acc.sessionId })
         .catch(() => null);
-      const nextAction = resolvePostTurnModeRunAction({
-        status,
-        assistantText: acc.textContent,
-        currentState: recorded?.state,
-      });
-      if (nextAction === "finish") {
-        await this.host
-          .call("modeRun.finish", {
-            id: acc.modeRunId,
-            completionReport: {
-              summary: `Completed after ${recorded?.roundsCompleted ?? 1} round(s), ${(recorded?.tokensUsed ?? deltaTokens).toLocaleString()} tokens.`,
-              roundsCompleted: recorded?.roundsCompleted ?? 1,
-              tokensUsed: recorded?.tokensUsed ?? deltaTokens,
-            },
-          })
-          .catch(() => {});
-      } else if (nextAction === "stop") {
-        await this.host.call("modeRun.stop", { id: acc.modeRunId }).catch(() => {});
-      } else if (nextAction === "pause") {
-        await this.host
-          .call("modeRun.pause", {
-            id: acc.modeRunId,
-            waitReason: status === "error" ? "turn_error" : "waiting_user",
-          })
-          .catch(() => {});
+      const isAlreadyTerminalOrUserPaused =
+        existingModeRun?.state === "completed" ||
+        existingModeRun?.state === "stopped" ||
+        existingModeRun?.state === "failed" ||
+        (status === "cancelled" && existingModeRun?.state === "paused");
+
+      if (!isAlreadyTerminalOrUserPaused) {
+        const deltaTokens = acc.inputTokens + finalOutputTokens + finalThinkingTokens;
+        const toolEntries = [...acc.toolStates.values()];
+        const nextStageId = inferModeRunStage({
+          toolTitles: toolEntries.map((t) => t.payload.title),
+          toolKinds: toolEntries.map((t) => t.payload.kind),
+          status,
+          assistantText: acc.textContent,
+        });
+        const recorded = await this.host
+          .call("modeRun.recordRound", { id: acc.modeRunId, deltaTokens, stageId: nextStageId })
+          .catch(() => null);
+        const nextAction = resolvePostTurnModeRunAction({
+          status,
+          assistantText: acc.textContent,
+          currentState: recorded?.state ?? existingModeRun?.state,
+        });
+        if (nextAction === "finish") {
+          await this.host
+            .call("modeRun.finish", {
+              id: acc.modeRunId,
+              completionReport: {
+                summary: `Completed after ${recorded?.roundsCompleted ?? 1} round(s), ${(recorded?.tokensUsed ?? deltaTokens).toLocaleString()} tokens.`,
+                roundsCompleted: recorded?.roundsCompleted ?? 1,
+                tokensUsed: recorded?.tokensUsed ?? deltaTokens,
+              },
+            })
+            .catch(() => {});
+        } else if (nextAction === "stop") {
+          await this.host.call("modeRun.stop", { id: acc.modeRunId }).catch(() => {});
+        } else if (nextAction === "pause") {
+          await this.host
+            .call("modeRun.pause", {
+              id: acc.modeRunId,
+              waitReason: status === "error" ? "turn_error" : "waiting_user",
+            })
+            .catch(() => {});
+        }
       }
       this.emitEvent({ type: "mode_run_updated", sessionId: acc.sessionId });
     }
@@ -1815,7 +2041,7 @@ export class AgentBridge {
 
     // Drain queued prompts for this session
     const queue = this.promptQueues.get(acc.sessionId);
-    if (queue && queue.length > 0 && status !== "cancelled") {
+    if (queue && queue.length > 0 && (status !== "cancelled" || acc.preserveQueueOnCancel)) {
       const [next, ...rest] = queue;
       if (rest.length === 0) {
         this.promptQueues.delete(acc.sessionId);
@@ -1834,6 +2060,10 @@ export class AgentBridge {
   }
 
   async cancelTurn(sessionId: string): Promise<void> {
+    const active = this.activeTurns.get(sessionId);
+    if (active) {
+      active.cancelled = true;
+    }
     if (this.promptQueues.has(sessionId)) {
       this.promptQueues.delete(sessionId);
       this.emitEvent({ type: "queue_updated", sessionId, queue: [] });
@@ -1866,6 +2096,7 @@ export class AgentBridge {
   }
 
   async shutdown(): Promise<void> {
+    this.cancelPendingPreattach();
     await this.authManager.cancelLogin();
     await this.pool.stopAll();
   }
@@ -1911,14 +2142,38 @@ export class AgentBridge {
           return {
             ...res,
             decision: "ask" as const,
-            reason: "Inline subagent requires ask permission",
+            reason: "Active subagent/mode requires ask permission",
           };
+        }
+        if (turnOverride === "accept-edits" && res.decision === "ask") {
+          const isEditOrRead = /edit|write|create|patch|read|search|list|find/i.test(
+            `${input.toolKind} ${input.toolTitle}`,
+          );
+          if (isEditOrRead) {
+            return {
+              ...res,
+              decision: "allow" as const,
+              reason: "Active subagent/mode accept-edits policy",
+            };
+          }
+        }
+        if (turnOverride === "auto" && res.decision === "ask") {
+          const isDangerous = /delete|remove|drop|reset|format|rm\s+-rf/i.test(
+            `${input.toolKind} ${input.toolTitle}`,
+          );
+          if (!isDangerous) {
+            return {
+              ...res,
+              decision: "allow" as const,
+              reason: "Active subagent/mode auto policy",
+            };
+          }
         }
         if (turnOverride === "full-access" && res.decision === "ask") {
           return {
             ...res,
             decision: "allow" as const,
-            reason: "Inline subagent full-access policy",
+            reason: "Active subagent/mode full-access policy",
           };
         }
         return res;
@@ -2055,22 +2310,32 @@ export class AgentBridge {
         }
       }
       if (event.changedPaths && event.changedPaths.length > 0) {
-        const op = /delete|remove/i.test(event.kind)
-          ? "deleted"
-          : /create|write/i.test(event.kind)
-            ? "created"
-            : "modified";
-        for (const p of event.changedPaths) {
-          await this.host
-            .call("artifacts.upsert", {
-              sessionId: acc.sessionId,
-              path: p,
-              op,
-              turnId: acc.turnId,
-            })
-            .catch(() => {});
+        const kindAndTitle = `${event.kind} ${event.title}`.toLowerCase();
+        const isReadOnlyTool =
+          /\b(read|view|list|search|grep|find|glob|stat|inspect|cat|head|tail|outline|ls)\b/.test(
+            kindAndTitle,
+          ) &&
+          !/\b(write|edit|patch|replace|create|delete|remove|move|rename|save)\b/.test(
+            kindAndTitle,
+          );
+        if (!isReadOnlyTool) {
+          const op = /delete|remove/i.test(event.kind)
+            ? "deleted"
+            : /create|write/i.test(event.kind)
+              ? "created"
+              : "modified";
+          for (const p of event.changedPaths) {
+            await this.host
+              .call("artifacts.upsert", {
+                sessionId: acc.sessionId,
+                path: p,
+                op,
+                turnId: acc.turnId,
+              })
+              .catch(() => {});
+          }
+          this.emitEvent({ type: "artifacts_updated", sessionId: acc.sessionId });
         }
-        this.emitEvent({ type: "artifacts_updated", sessionId: acc.sessionId });
       }
     } else if (event.type === "todo_steps_updated") {
       const todos = event.steps.map((s) => ({

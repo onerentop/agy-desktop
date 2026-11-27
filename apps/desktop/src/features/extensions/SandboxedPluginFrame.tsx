@@ -3,6 +3,18 @@ import { useAppStore } from "../../stores/appStore.ts";
 
 const STORAGE_PREFIX = "agy-plugin-store:";
 const MAX_STORED_BYTES = 64 * 1024;
+const STORAGE_SYNC_EVENT = "agy:plugin-storage-sync";
+const PLUGIN_CSP_META = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:;">`;
+
+function injectPluginCsp(html: string): string {
+  if (/<meta[^>]+http-equiv=["']Content-Security-Policy["']/i.test(html)) {
+    return html;
+  }
+  if (/<head[^>]*>/i.test(html)) {
+    return html.replace(/<head[^>]*>/i, (match) => `${match}${PLUGIN_CSP_META}`);
+  }
+  return `${PLUGIN_CSP_META}${html}`;
+}
 
 function readPluginStorage(storageKey: string): unknown {
   try {
@@ -13,11 +25,16 @@ function readPluginStorage(storageKey: string): unknown {
   }
 }
 
-function writePluginStorage(storageKey: string, data: unknown): void {
+function writePluginStorage(storageKey: string, data: unknown, sourceWindow?: Window | null): void {
   try {
     const serialized = JSON.stringify(data);
     if (serialized.length > MAX_STORED_BYTES) return;
     window.localStorage.setItem(`${STORAGE_PREFIX}${storageKey}`, serialized);
+    window.dispatchEvent(
+      new CustomEvent(STORAGE_SYNC_EVENT, {
+        detail: { namespace: storageKey, data, sourceWindow: sourceWindow ?? null },
+      }),
+    );
   } catch {
     // ignore quota errors
   }
@@ -68,15 +85,23 @@ export function SandboxedPluginFrame({
 
   const metricsRef = useRef(liveMetrics);
   metricsRef.current = liveMetrics;
+  const initializedRef = useRef(false);
+  const safeHtml = useMemo(() => injectPluginCsp(html), [html]);
+  const prevSafeHtmlRef = useRef(safeHtml);
+  if (prevSafeHtmlRef.current !== safeHtml) {
+    prevSafeHtmlRef.current = safeHtml;
+    initializedRef.current = false;
+  }
 
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       const win = iframeRef.current?.contentWindow;
-      if (!win || ev.source !== win) return;
+      if (!win || ev.source !== win || ev.origin !== "null") return;
       const msg = ev.data as { type?: string; data?: unknown } | null;
       if (!msg || typeof msg !== "object") return;
 
       if (msg.type === "agy:plugin:ready") {
+        initializedRef.current = true;
         win.postMessage(
           {
             type: "agy:plugin:init",
@@ -86,11 +111,35 @@ export function SandboxedPluginFrame({
           "*",
         );
       } else if (msg.type === "agy:plugin:save") {
-        writePluginStorage(storageNamespace, msg.data);
+        writePluginStorage(storageNamespace, msg.data, win);
       }
     };
+    const onStorageSync = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          namespace: string;
+          data: unknown;
+          sourceWindow: Window | null;
+        }>
+      ).detail;
+      if (!detail || detail.namespace !== storageNamespace) return;
+      const win = iframeRef.current?.contentWindow;
+      if (!win || detail.sourceWindow === win) return;
+      win.postMessage(
+        {
+          type: "agy:plugin:init",
+          storage: detail.data,
+          metrics: metricsRef.current,
+        },
+        "*",
+      );
+    };
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    window.addEventListener(STORAGE_SYNC_EVENT, onStorageSync);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      window.removeEventListener(STORAGE_SYNC_EVENT, onStorageSync);
+    };
   }, [storageNamespace]);
 
   useEffect(() => {
@@ -104,10 +153,12 @@ export function SandboxedPluginFrame({
       ref={iframeRef}
       title={title}
       sandbox="allow-scripts"
-      srcDoc={html}
+      srcDoc={safeHtml}
       onLoad={() => {
+        if (initializedRef.current) return;
         const win = iframeRef.current?.contentWindow;
         if (!win) return;
+        initializedRef.current = true;
         win.postMessage(
           {
             type: "agy:plugin:init",

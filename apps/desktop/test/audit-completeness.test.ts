@@ -17,6 +17,11 @@ vi.mock("electron", () => ({
     ]),
   },
   shell: { openExternal: vi.fn().mockResolvedValue(undefined) },
+  safeStorage: {
+    isEncryptionAvailable: () => false,
+    encryptString: (s: string) => Buffer.from(s, "utf8"),
+    decryptString: (b: Buffer) => b.toString("utf8"),
+  },
   WebContentsView: class MockWebContentsView {},
 }));
 
@@ -25,8 +30,13 @@ import { ComputerUseService } from "../electron/main/computerUseService.ts";
 import { computeStorageInfo, relocateDataDir } from "../electron/main/dataRelocation.ts";
 import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
-import { buildEffectivePrompt, inferModeRunStage } from "../electron/main/promptContext.ts";
-import { buildSshArgs } from "../electron/main/remoteSshService.ts";
+import {
+  buildEffectivePrompt,
+  inferModeRunStage,
+  resolvePostTurnModeRunAction,
+} from "../electron/main/promptContext.ts";
+import { buildSshArgs, escapeRemoteShellPath } from "../electron/main/remoteSshService.ts";
+import { SecretStore } from "../electron/main/secrets.ts";
 
 const tempDirs: string[] = [];
 const activeServers: Array<{ stop: () => Promise<unknown> }> = [];
@@ -278,5 +288,68 @@ describe("Audit completeness fixes — Computer Use, SSH, LAN persistence, Stora
         assistantText: "Done <!-- GOAL_COMPLETE -->",
       }),
     ).toBe("done");
+  });
+
+  it("sanitizes Windows-illegal colons in SecretStore, expands ~/ paths for SSH, preserves user pause, and rate-limits LAN /api/pair", async () => {
+    // 1. SecretStore colon-safe filenames + preserveWhitespace
+    const secretRoot = mkTempDir("agy-secrets-");
+    const store = new SecretStore(secretRoot);
+    store.set("remote-ssh-pw:host-1", "  p&ss|word^1  ", { preserveWhitespace: true });
+    expect(store.get("remote-ssh-pw:host-1")).toBe("  p&ss|word^1  ");
+    const writtenFiles = fs.readdirSync(path.join(secretRoot, "secrets"));
+    expect(writtenFiles.length).toBe(1);
+    expect(writtenFiles[0]?.includes(":")).toBe(false);
+
+    // 2. SSH tilde path expansion preserves $HOME while quoting subpath
+    expect(escapeRemoteShellPath("~")).toBe('"$HOME"');
+    expect(escapeRemoteShellPath("~/my projects/app's")).toBe("\"$HOME\"/'my projects/app'\\''s'");
+
+    // 3. ModeRun pause cancellation preserves "paused" instead of permanently stopping
+    expect(
+      resolvePostTurnModeRunAction({
+        status: "cancelled",
+        assistantText: "",
+        currentState: "paused",
+      }),
+    ).toBe("none");
+    expect(
+      resolvePostTurnModeRunAction({
+        status: "cancelled",
+        assistantText: "",
+        currentState: "running",
+      }),
+    ).toBe("stop");
+
+    // 4. LAN WebUI /api/pair enforces brute-force rate limit (HTTP 429 after 5 bad tries)
+    const srv = new LanWebUiServer({
+      listSessions: async () => [],
+      getSessionTranscript: async () => ({
+        session: null,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        isRunning: false,
+      }),
+      sendPrompt: async () => ({ turnId: "t1" }),
+      cancelTurn: async () => {},
+      respondPermission: async () => {},
+      respondAsk: async () => {},
+    });
+    activeServers.push(srv);
+    const st = await srv.start(0);
+    for (let i = 0; i < 5; i += 1) {
+      const bad = await fetch(`http://127.0.0.1:${st.port}/api/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: "000000" }),
+      });
+      expect(bad.status).toBe(401);
+    }
+    const throttled = await fetch(`http://127.0.0.1:${st.port}/api/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: st.pairingCode }),
+    });
+    expect(throttled.status).toBe(429);
   });
 });

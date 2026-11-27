@@ -180,7 +180,7 @@ export function CommandPalette() {
               label: t("cmdModeAgent"),
               icon: Bot,
               run: () => {
-                void updateSession({ id: activeSession.id, mode: "agent" });
+                void updateSession({ id: activeSession.id, mode: "agent", customModeId: null });
                 showToast(t("switchedMode", { mode: t("modeAgent") }), "info");
               },
             },
@@ -190,7 +190,7 @@ export function CommandPalette() {
               label: t("cmdModePlan"),
               icon: Compass,
               run: () => {
-                void updateSession({ id: activeSession.id, mode: "plan" });
+                void updateSession({ id: activeSession.id, mode: "plan", customModeId: null });
                 showToast(t("switchedMode", { mode: t("modePlan") }), "info");
               },
             },
@@ -200,7 +200,7 @@ export function CommandPalette() {
               label: t("cmdModeGoal"),
               icon: Target,
               run: () => {
-                void updateSession({ id: activeSession.id, mode: "goal" });
+                void updateSession({ id: activeSession.id, mode: "goal", customModeId: null });
                 showToast(t("switchedMode", { mode: t("modeGoal") }), "info");
               },
             },
@@ -227,7 +227,10 @@ export function CommandPalette() {
         label: t("cmdToggleWorkPanel"),
         shortcut: sc("toggleWorkPanel"),
         icon: PanelRight,
-        run: () => setWorkPanelOpen(!workPanelOpen),
+        run: () => {
+          if (!workPanelOpen) useAppStore.setState({ mainView: "chat" });
+          setWorkPanelOpen(!workPanelOpen);
+        },
       },
       {
         id: "cmd-toggle-sidebar",

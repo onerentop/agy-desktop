@@ -29,9 +29,12 @@ export function CloneRepoDialog() {
     if (!open) return;
     setError(null);
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape" && !cloning) {
+      if (ev.key === "Escape") {
         ev.preventDefault();
-        setCloneModalOpen(false);
+        ev.stopPropagation();
+        if (!cloning) {
+          setCloneModalOpen(false);
+        }
       }
     };
     window.addEventListener("keydown", onKey, true);

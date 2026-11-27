@@ -67,6 +67,14 @@ export function escapeRemoteShellPath(rawPath: string): string {
   if (!trimmed) {
     throw new Error("Remote path is required");
   }
+  if (trimmed === "~") {
+    return '"$HOME"';
+  }
+  if (trimmed.startsWith("~/")) {
+    const rest = trimmed.slice(2);
+    if (!rest) return '"$HOME"';
+    return `"$HOME"/'${rest.replace(/'/g, "'\\''")}'`;
+  }
   return `'${trimmed.replace(/'/g, "'\\''")}'`;
 }
 
@@ -139,8 +147,13 @@ function createTempAskpassScript(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ssh-askpass-"));
   if (process.platform === "win32") {
     const scriptPath = path.join(dir, "askpass.cmd");
-    // Print password from env var without writing the secret itself to disk
-    fs.writeFileSync(scriptPath, "@echo off\r\necho %AGY_SSH_ASKPASS_SECRET%\r\n", "utf8");
+    // Use PowerShell to read $env:AGY_SSH_ASKPASS_SECRET directly so cmd.exe never expands
+    // %VAR% or interprets shell metacharacters (&, |, <, >, ^, %) inside passwords.
+    fs.writeFileSync(
+      scriptPath,
+      '@echo off\r\npowershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "[Console]::Out.WriteLine($env:AGY_SSH_ASKPASS_SECRET)"\r\n',
+      "utf8",
+    );
     return scriptPath;
   }
   const scriptPath = path.join(dir, "askpass.sh");
@@ -260,8 +273,10 @@ export class RemoteSshService {
       authKind: input.authKind,
       identityFile: input.identityFile?.trim() || null,
     });
-    if (input.password?.trim()) {
-      this.secrets.set(`${SSH_PASSWORD_SECRET_PREFIX}${created.id}`, input.password.trim());
+    if (input.password && input.password.length > 0) {
+      this.secrets.set(`${SSH_PASSWORD_SECRET_PREFIX}${created.id}`, input.password, {
+        preserveWhitespace: true,
+      });
     }
     return this.hydrateHost(created);
   }
@@ -297,8 +312,10 @@ export class RemoteSshService {
     });
     if (input.clearPassword) {
       this.secrets.delete(`${SSH_PASSWORD_SECRET_PREFIX}${input.id}`);
-    } else if (input.password?.trim()) {
-      this.secrets.set(`${SSH_PASSWORD_SECRET_PREFIX}${input.id}`, input.password.trim());
+    } else if (input.password && input.password.length > 0) {
+      this.secrets.set(`${SSH_PASSWORD_SECRET_PREFIX}${input.id}`, input.password, {
+        preserveWhitespace: true,
+      });
     }
     return this.hydrateHost(updated);
   }
@@ -311,7 +328,7 @@ export class RemoteSshService {
   private resolvePasswordForHost(record: RemoteHost): string | null {
     if (record.authKind !== "password") return null;
     const secret = this.secrets.get(`${SSH_PASSWORD_SECRET_PREFIX}${record.id}`);
-    if (!secret?.trim()) {
+    if (!secret) {
       throw new Error(
         `SSH host "${record.name}" uses password auth, but no password is saved. Save a password in Settings → Remote SSH.`,
       );
@@ -434,8 +451,14 @@ export class RemoteSshService {
       command: `head -c ${maxBytes + 1} -- ${escaped}`,
       timeoutMs: 15_000,
     });
-    const truncated = Buffer.byteLength(stdout, "utf8") > maxBytes;
-    const content = truncated ? stdout.slice(0, maxBytes) : stdout;
+    const buf = Buffer.from(stdout, "utf8");
+    const truncated = buf.length > maxBytes;
+    const content = truncated
+      ? buf
+          .subarray(0, maxBytes)
+          .toString("utf8")
+          .replace(/\uFFFD$/, "")
+      : stdout;
     return { content, truncated };
   }
 

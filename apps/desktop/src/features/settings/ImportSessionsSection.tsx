@@ -53,8 +53,8 @@ export function ImportSessionsSection() {
   );
 
   const selectedItems = useMemo(
-    () => scanned.filter((item) => !item.alreadyImported && selectedPaths[item.filePath]),
-    [scanned, selectedPaths],
+    () => filtered.filter((item) => !item.alreadyImported && selectedPaths[item.filePath]),
+    [filtered, selectedPaths],
   );
 
   const handleImportSelected = async () => {

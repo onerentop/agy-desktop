@@ -59,7 +59,7 @@ export function ComputerUseSection() {
         customBlockedProcesses: list,
       });
       await refreshComputerPolicy();
-      showToast(t("save"), "success");
+      showToast(t("saved", { defaultValue: "Saved" }), "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
@@ -72,7 +72,7 @@ export function ComputerUseSection() {
     try {
       await window.agyDesktop.computer.requestGrant({ sessionId: activeSessionId });
       await refreshComputerPolicy();
-      showToast(t("computerGrantBtn"), "success");
+      showToast(t("computerGrantActive"), "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
@@ -86,6 +86,8 @@ export function ComputerUseSection() {
       await window.agyDesktop.computer.emergencyStop();
       await refreshComputerPolicy();
       showToast(t("computerEmergencyStoppedToast"), "info");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setBusy(false);
     }

@@ -119,6 +119,10 @@ export function LiveVoicePill() {
             if (sent?.turnId) {
               pendingTurnIdRef.current = sent.turnId;
             }
+            // If session was already running when queued, ensure wasRunning triggers on completion
+            if (sent?.queued) {
+              prevRunningRef.current = true;
+            }
           })
           .catch((err) => {
             pendingTurnIdRef.current = null;
@@ -138,6 +142,10 @@ export function LiveVoicePill() {
         : rawMsg;
       setStatusNote(msg);
       showToast(msg, "error");
+      // Always restart microphone capture after a transcription error so Send Now never wedges dead
+      if (openRef.current && phaseRef.current === "listening") {
+        startListeningRef.current();
+      }
     } finally {
       committingRef.current = false;
       setTranscribing(false);
@@ -219,6 +227,28 @@ export function LiveVoicePill() {
     stopSpeaking,
     t,
   ]);
+
+  // Close pill if voice is disabled in Settings or user presses Escape
+  useEffect(() => {
+    if (!open) return;
+    if (!voiceCfg.enabled) {
+      stopListening();
+      stopSpeaking();
+      setLiveVoiceOpen(false);
+      return;
+    }
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        stopListening();
+        stopSpeaking();
+        setVoiceState((prev) => transitionLiveVoice(prev, { type: "hangup" }));
+        setLiveVoiceOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, voiceCfg.enabled, setLiveVoiceOpen, stopListening, stopSpeaking]);
 
   // Manage mic lifecycle according to voice phase
   useEffect(() => {

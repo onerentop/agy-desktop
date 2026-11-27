@@ -72,20 +72,53 @@ function findOnPath(exeNames: string[]): string | null {
   return null;
 }
 
+const BINARY_RESOLVE_CACHE_TTL_MS = 30_000;
+let cachedBinaryResolve: {
+  overrideKey: string;
+  pathEnv: string;
+  checkedAt: number;
+  result: { found: boolean; path: string | null; source: "override" | "path" | "default" | null };
+} | null = null;
+
+export function clearAgyBinaryCache(): void {
+  cachedBinaryResolve = null;
+}
+
 export function resolveAgyBinary(overridePath?: string | null): {
   found: boolean;
   path: string | null;
   source: "override" | "path" | "default" | null;
 } {
-  const trimmed = overridePath?.trim();
+  const trimmed = overridePath?.trim() ?? "";
+  const pathEnv = process.env.PATH ?? process.env.Path ?? "";
+  const now = Date.now();
+  if (
+    cachedBinaryResolve &&
+    cachedBinaryResolve.overrideKey === trimmed &&
+    cachedBinaryResolve.pathEnv === pathEnv &&
+    now - cachedBinaryResolve.checkedAt < BINARY_RESOLVE_CACHE_TTL_MS &&
+    (!cachedBinaryResolve.result.path || fs.existsSync(cachedBinaryResolve.result.path))
+  ) {
+    return cachedBinaryResolve.result;
+  }
+
+  const finish = (result: {
+    found: boolean;
+    path: string | null;
+    source: "override" | "path" | "default" | null;
+  }) => {
+    cachedBinaryResolve = { overrideKey: trimmed, pathEnv, checkedAt: now, result };
+    return result;
+  };
+
   if (trimmed && fs.existsSync(trimmed)) {
-    return { found: true, path: trimmed, source: "override" };
+    return finish({ found: true, path: trimmed, source: "override" });
   }
 
   const exeNames = process.platform === "win32" ? ["agy.EXE", "agy.exe", "agy.cmd"] : ["agy"];
   const onPath = findOnPath(exeNames);
   if (onPath) {
-    return { found: true, path: onPath, source: "path" };
+    return finish({ found: true, path: onPath, source: "path" });
   }
 
   const defaults =
@@ -106,11 +139,22 @@ export function resolveAgyBinary(overridePath?: string | null): {
 
   for (const candidate of defaults) {
     if (fs.existsSync(candidate)) {
-      return { found: true, path: candidate, source: "default" };
+      return finish({ found: true, path: candidate, source: "default" });
     }
   }
 
-  return { found: false, path: null, source: null };
+  return finish({ found: false, path: null, source: null });
+}
+
+export function resolveAgySpawnSpec(
+  binaryPath: string,
+  args: string[],
+): { command: string; args: string[] } {
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(binaryPath)) {
+    const comspec = process.env.ComSpec || "cmd.exe";
+    return { command: comspec, args: ["/d", "/c", binaryPath, ...args] };
+  }
+  return { command: binaryPath, args };
 }
 
 /**
@@ -134,7 +178,8 @@ export async function probeAgyBinaryStatus(overridePath?: string | null): Promis
   }
 
   try {
-    const { stdout } = await execFileAsync(resolved.path, ["--version"], {
+    const spec = resolveAgySpawnSpec(resolved.path, ["--version"]);
+    const { stdout } = await execFileAsync(spec.command, spec.args, {
       timeout: 30_000,
       windowsHide: true,
     });

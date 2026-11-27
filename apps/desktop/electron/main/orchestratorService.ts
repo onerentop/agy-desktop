@@ -41,6 +41,7 @@ export class OrchestratorService {
   private readonly emitEvent: (event: AcpNormalizedEvent) => void;
   private readonly workerSubagentBySession = new Map<string, CustomSubagent>();
   private readonly runningWorkers = new Set<string>();
+  private pendingReservations = 0;
 
   constructor(options: {
     host: RustHostClient;
@@ -65,7 +66,7 @@ export class OrchestratorService {
 
     const cfg = await this.agent.getConfig();
     const budget = checkConcurrencyBudget({
-      activeCount: this.runningWorkers.size,
+      activeCount: this.runningWorkers.size + this.pendingReservations,
       requestedCount: validSpecs.length,
       maxAllowed: cfg.maxConcurrentWorkers,
       resourceLabel: "Parallel worker",
@@ -73,26 +74,31 @@ export class OrchestratorService {
     if (!budget.ok) {
       throw new Error(budget.error);
     }
-
-    const allSubagents = await this.host.call("subagent.list", {}).catch(() => []);
-    const subagentById = new Map(allSubagents.map((s) => [s.id, s]));
+    this.pendingReservations += validSpecs.length;
 
     const created: Array<{ session: Session; subagent: CustomSubagent | null }> = [];
-    for (const spec of validSpecs) {
-      const subagent = spec.subagentId ? (subagentById.get(spec.subagentId) ?? null) : null;
-      const role = spec.role.trim() || subagent?.name || "Worker";
-      const session = await this.host.call("orchestrator.spawnWorker", {
-        parentSessionId: input.parentSessionId,
-        role,
-        task: spec.task.trim(),
-        mode: "agent",
-        permissionMode: spec.permissionMode ?? subagent?.permissionMode ?? undefined,
-        modelId: spec.modelId ?? subagent?.model ?? undefined,
-      });
-      if (subagent) {
-        this.workerSubagentBySession.set(session.id, subagent);
+    try {
+      const allSubagents = await this.host.call("subagent.list", {}).catch(() => []);
+      const subagentById = new Map(allSubagents.map((s) => [s.id, s]));
+
+      for (const spec of validSpecs) {
+        const subagent = spec.subagentId ? (subagentById.get(spec.subagentId) ?? null) : null;
+        const role = spec.role.trim() || subagent?.name || "Worker";
+        const session = await this.host.call("orchestrator.spawnWorker", {
+          parentSessionId: input.parentSessionId,
+          role,
+          task: spec.task.trim(),
+          mode: "agent",
+          permissionMode: spec.permissionMode ?? subagent?.permissionMode ?? undefined,
+          modelId: spec.modelId ?? subagent?.model ?? undefined,
+        });
+        if (subagent) {
+          this.workerSubagentBySession.set(session.id, subagent);
+        }
+        created.push({ session, subagent });
       }
-      created.push({ session, subagent });
+    } finally {
+      this.pendingReservations = Math.max(0, this.pendingReservations - validSpecs.length);
     }
 
     this.emitEvent({ type: "workers_updated", parentSessionId: input.parentSessionId });

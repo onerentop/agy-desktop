@@ -21,6 +21,8 @@ export class SchedulerService {
   private readonly emitEvent: (event: AcpNormalizedEvent) => void;
   private readonly logger?: DiagnosticsLogger;
   private readonly runningTaskIds = new Set<string>();
+  private readonly activeSessionByTaskId = new Map<string, string>();
+  private ticking = false;
   private timer: NodeJS.Timeout | null = null;
 
   constructor(options: {
@@ -47,6 +49,9 @@ export class SchedulerService {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
+    }
+    for (const sessionId of this.activeSessionByTaskId.values()) {
+      void this.agent.cancelTurn(sessionId).catch(() => {});
     }
   }
 
@@ -213,23 +218,19 @@ export class SchedulerService {
   }
 
   async deleteTask(id: string): Promise<void> {
+    const activeSessionId = this.activeSessionByTaskId.get(id);
+    if (activeSessionId) {
+      await this.agent.cancelTurn(activeSessionId).catch(() => {});
+    }
     await this.host.call("schedule.delete", { id });
     this.emitEvent({ type: "scheduled_updated", taskId: id });
   }
 
-  private hasLoggedStartup = false;
-
   async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
     try {
       const tasks = await this.host.call("schedule.list", {});
-      if (!this.hasLoggedStartup) {
-        this.hasLoggedStartup = true;
-        this.logger?.log(
-          "scheduler",
-          "info",
-          `Reconciling ${tasks.length} scheduled task(s) on startup`,
-        );
-      }
       const now = Date.now();
       for (const task of tasks) {
         if (!task.enabled || task.scheduleKind === "manual") continue;
@@ -251,6 +252,8 @@ export class SchedulerService {
       }
     } catch {
       // Non-fatal background ticker error
+    } finally {
+      this.ticking = false;
     }
   }
 
@@ -258,129 +261,141 @@ export class SchedulerService {
     taskId: string,
     triggerKind: "schedule" | "manual",
   ): Promise<ScheduledTriggerResult> {
-    const task = await this.host.call("schedule.get", { id: taskId });
-    if (!task) {
-      return {
-        ok: false,
-        errorCode: "TASK_NOT_FOUND",
-        errorMessage: `Scheduled task not found: ${taskId}`,
-      };
-    }
-
-    // Strict unattended safety guard: plan/goal require interactive approvals
-    const modeCheck = validateScheduledExecutionMode(task.sessionMode);
-    if (!modeCheck.ok) {
-      const rejectedRun = await this.host.call("schedule.createRun", {
-        taskId: task.id,
-        sessionId: null,
-        triggerKind,
-        status: "rejected",
-        errorCode: modeCheck.errorCode ?? null,
-        errorMessage: modeCheck.errorMessage ?? null,
-      });
-      this.emitEvent({ type: "scheduled_updated", taskId: task.id });
-      return {
-        ok: false,
-        errorCode: modeCheck.errorCode,
-        errorMessage: modeCheck.errorMessage,
-        run: rejectedRun,
-      };
-    }
-
-    if (this.runningTaskIds.has(task.id)) {
+    if (this.runningTaskIds.has(taskId)) {
       return {
         ok: false,
         errorCode: "TASK_ALREADY_RUNNING",
         errorMessage: "This scheduled task is already running.",
       };
     }
+    // Synchronously reserve before any awaits to prevent overlapping double-triggers
+    this.runningTaskIds.add(taskId);
 
-    // Resolve or create scheduled session according to sessionStrategy
-    let sessionId: string | null = null;
-    if (task.sessionStrategy === "reuse" && task.boundSessionId) {
-      const existingSession = await this.host
-        .call("session.get", { id: task.boundSessionId })
-        .catch(() => null);
-      if (existingSession) {
-        sessionId = existingSession.id;
-        await this.host
-          .call("session.update", {
-            id: existingSession.id,
-            mode: task.sessionMode,
-            permissionMode: task.permissionMode,
-            modelId: task.modelId,
-            thoughtLevel: task.thoughtLevel,
-          })
-          .catch(() => {});
+    let handedOff = false;
+    try {
+      const task = await this.host.call("schedule.get", { id: taskId });
+      if (!task) {
+        return {
+          ok: false,
+          errorCode: "TASK_NOT_FOUND",
+          errorMessage: `Scheduled task not found: ${taskId}`,
+        };
       }
-    }
 
-    if (!sessionId) {
-      const createdSession = await this.host.call("session.create", {
-        projectId: task.projectId,
-        title: `[Scheduled] ${task.name}`,
-        mode: task.sessionMode,
-        permissionMode: task.permissionMode,
-        modelId: task.modelId,
-        thoughtLevel: task.thoughtLevel,
-        isScheduled: true,
-        scheduledTaskId: task.id,
-      });
-      sessionId = createdSession.id;
-      if (task.sessionStrategy === "reuse") {
-        await this.host.call("schedule.update", {
-          id: task.id,
-          boundSessionId: sessionId,
+      // Strict unattended safety guard: plan/goal require interactive approvals
+      const modeCheck = validateScheduledExecutionMode(task.sessionMode);
+      if (!modeCheck.ok) {
+        const rejectedRun = await this.host.call("schedule.createRun", {
+          taskId: task.id,
+          sessionId: null,
+          triggerKind,
+          status: "rejected",
+          errorCode: modeCheck.errorCode ?? null,
+          errorMessage: modeCheck.errorMessage ?? null,
         });
+        this.emitEvent({ type: "scheduled_updated", taskId: task.id });
+        return {
+          ok: false,
+          errorCode: modeCheck.errorCode,
+          errorMessage: modeCheck.errorMessage,
+          run: rejectedRun,
+        };
       }
-    }
 
-    const run = await this.host.call("schedule.createRun", {
-      taskId: task.id,
-      sessionId,
-      triggerKind,
-      status: "running",
-    });
+      // Resolve or create scheduled session according to sessionStrategy
+      let sessionId: string | null = null;
+      if (task.sessionStrategy === "reuse" && task.boundSessionId) {
+        const existingSession = await this.host
+          .call("session.get", { id: task.boundSessionId })
+          .catch(() => null);
+        if (existingSession && !existingSession.archived) {
+          sessionId = existingSession.id;
+          await this.host
+            .call("session.update", {
+              id: existingSession.id,
+              mode: task.sessionMode,
+              permissionMode: task.permissionMode,
+              modelId: task.modelId,
+              thoughtLevel: task.thoughtLevel,
+            })
+            .catch(() => {});
+        }
+      }
 
-    this.runningTaskIds.add(task.id);
-    this.emitEvent({ type: "scheduled_updated", taskId: task.id });
-
-    // Execute turn in background and record final status in SQLite
-    void (async () => {
-      try {
-        const result = await this.agent.runTurnAndWait({
-          sessionId,
-          text: task.prompt,
+      if (!sessionId) {
+        const createdSession = await this.host.call("session.create", {
+          projectId: task.projectId,
+          title: `[Scheduled] ${task.name}`,
+          mode: task.sessionMode,
+          permissionMode: task.permissionMode,
+          modelId: task.modelId,
+          thoughtLevel: task.thoughtLevel,
+          isScheduled: true,
+          scheduledTaskId: task.id,
         });
-        if (result.status === "completed") {
-          await this.host.call("schedule.finishRun", {
-            runId: run.id,
-            status: "completed",
-          });
-        } else {
-          await this.host.call("schedule.finishRun", {
-            runId: run.id,
-            status: "failed",
-            errorCode: result.status === "cancelled" ? "TURN_CANCELLED" : "TURN_ERROR",
-            errorMessage: result.error ?? `Turn ended with status '${result.status}'`,
+        sessionId = createdSession.id;
+        if (task.sessionStrategy === "reuse") {
+          await this.host.call("schedule.update", {
+            id: task.id,
+            boundSessionId: sessionId,
           });
         }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        await this.host
-          .call("schedule.finishRun", {
-            runId: run.id,
-            status: "failed",
-            errorCode: "EXECUTION_FAILED",
-            errorMessage: message,
-          })
-          .catch(() => {});
-      } finally {
-        this.runningTaskIds.delete(task.id);
-        this.emitEvent({ type: "scheduled_updated", taskId: task.id });
       }
-    })();
 
-    return { ok: true, run };
+      const run = await this.host.call("schedule.createRun", {
+        taskId: task.id,
+        sessionId,
+        triggerKind,
+        status: "running",
+      });
+
+      this.activeSessionByTaskId.set(task.id, sessionId);
+      this.emitEvent({ type: "scheduled_updated", taskId: task.id });
+      handedOff = true;
+
+      // Execute turn in background and record final status in SQLite
+      const targetSessionId = sessionId;
+      void (async () => {
+        try {
+          const result = await this.agent.runTurnAndWait({
+            sessionId: targetSessionId,
+            text: task.prompt,
+          });
+          if (result.status === "completed") {
+            await this.host.call("schedule.finishRun", {
+              runId: run.id,
+              status: "completed",
+            });
+          } else {
+            await this.host.call("schedule.finishRun", {
+              runId: run.id,
+              status: "failed",
+              errorCode: result.status === "cancelled" ? "TURN_CANCELLED" : "TURN_ERROR",
+              errorMessage: result.error ?? `Turn ended with status '${result.status}'`,
+            });
+          }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          await this.host
+            .call("schedule.finishRun", {
+              runId: run.id,
+              status: "failed",
+              errorCode: "EXECUTION_FAILED",
+              errorMessage: message,
+            })
+            .catch(() => {});
+        } finally {
+          this.runningTaskIds.delete(task.id);
+          this.activeSessionByTaskId.delete(task.id);
+          this.emitEvent({ type: "scheduled_updated", taskId: task.id });
+        }
+      })();
+
+      return { ok: true, run };
+    } finally {
+      if (!handedOff) {
+        this.runningTaskIds.delete(taskId);
+      }
+    }
   }
 }

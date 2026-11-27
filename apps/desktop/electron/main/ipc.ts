@@ -300,6 +300,9 @@ export function registerIpcHandlers(deps: {
     if (patch.locale !== undefined) {
       void onRefreshTray();
     }
+    if (patch.agyBinaryOverride !== undefined) {
+      void agent.invalidateRuntimes().catch(() => {});
+    }
     if (patch.systemPrompt !== undefined) {
       // Invalidate idle runtimes asynchronously so UI toggles respond instantly
       void agent.invalidateRuntimes().catch(() => {});
@@ -491,8 +494,26 @@ export function registerIpcHandlers(deps: {
     host.call("project.openOrCreate", { rootPath, name }),
   );
   ipcMain.handle("projects:revealInFolder", async (_ev, rootPath: string) => {
-    if (rootPath && fs.existsSync(rootPath)) {
-      await shell.openPath(rootPath);
+    if (!rootPath) return;
+    let resolved = rootPath.trim();
+    if (/^file:\/\//i.test(resolved)) {
+      try {
+        resolved = fileURLToPath(resolved);
+      } catch {
+        return;
+      }
+    }
+    if (!resolved || !fs.existsSync(resolved)) return;
+    try {
+      const stat = fs.statSync(resolved);
+      if (stat.isDirectory()) {
+        await shell.openPath(resolved);
+      } else {
+        // Never execute arbitrary files via shell.openPath; reveal in OS file manager instead
+        shell.showItemInFolder(resolved);
+      }
+    } catch {
+      // ignore unreadable target
     }
   });
   ipcMain.handle(
@@ -1058,6 +1079,9 @@ export function registerIpcHandlers(deps: {
 
   // Agent
   ipcMain.handle("agent:sendPrompt", (_ev, input: SendPromptInput) => agent.sendPrompt(input));
+  ipcMain.handle("agent:preattachSession", (_ev, sessionId: string) => {
+    agent.schedulePreattachSession(sessionId);
+  });
   ipcMain.handle("agent:removeQueuedPrompt", (_ev, sessionId: string, queueItemId: string) => {
     agent.removeQueuedPrompt(sessionId, queueItemId);
   });
@@ -1138,9 +1162,9 @@ export function registerIpcHandlers(deps: {
             : input.mimeType === "image/gif"
               ? ".gif"
               : ".png";
-      const fileName =
-        input.name?.replace(/[^a-zA-Z0-9._-]/g, "_") ||
-        `paste-${Date.now()}-${crypto.randomBytes(3).toString("hex")}${ext}`;
+      const uniquePrefix = `paste-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+      const sanitizedBase = input.name?.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "");
+      const fileName = sanitizedBase ? `${uniquePrefix}-${sanitizedBase}` : `${uniquePrefix}${ext}`;
       const filePath = path.join(pasteDir, fileName);
       const buf = Buffer.from(input.dataBase64, "base64");
       fs.writeFileSync(filePath, buf);
@@ -1279,8 +1303,15 @@ export function registerIpcHandlers(deps: {
     (_ev, input: { id: string; maxTurns?: number | null; maxTokens?: number | null }) =>
       host.call("modeRun.updateBudget", input),
   );
-  ipcMain.handle("modeRun:finish", (_ev, id: string, completionReport: Record<string, unknown>) =>
-    host.call("modeRun.finish", { id, completionReport }),
+  ipcMain.handle(
+    "modeRun:finish",
+    async (_ev, id: string, completionReport: Record<string, unknown>) => {
+      const updated = await host.call("modeRun.finish", { id, completionReport });
+      if (agent.isSessionRunning(updated.sessionId)) {
+        await agent.cancelTurn(updated.sessionId).catch(() => {});
+      }
+      return updated;
+    },
   );
 
   ipcMain.handle("todos:list", (_ev, sessionId: string) => host.call("todo.list", { sessionId }));
@@ -1292,7 +1323,14 @@ export function registerIpcHandlers(deps: {
       todos: Array<{
         id?: string;
         content: string;
-        status?: "pending" | "in_progress" | "completed" | "cancelled";
+        status?:
+          | "pending"
+          | "in_progress"
+          | "completed"
+          | "cancelled"
+          | "done"
+          | "skipped"
+          | "failed";
         priority?: "high" | "medium" | "low";
       }>,
     ) => host.call("todo.replace", { sessionId, todos }),
@@ -1750,19 +1788,21 @@ export function registerIpcHandlers(deps: {
         "Cannot relocate application data while one or more agent sessions are running.",
       );
     }
+    await host
+      .call("audit.record", {
+        category: "storage",
+        action: "storage.relocate",
+        summary: `Relocating application data directory to ${targetDir}`,
+        detail: { from: activeDataDir, to: targetDir },
+        severity: "warn",
+      })
+      .catch(() => {});
     await host.call("db.checkpoint", {}).catch(() => {});
     const res = relocateDataDir({
       defaultDataDir,
       currentDataDir: activeDataDir,
       targetDir,
     });
-    recordAudit(
-      "storage",
-      "storage.relocate",
-      `Relocated application data directory to ${res.newDataDir}`,
-      { from: activeDataDir, to: res.newDataDir },
-      "warn",
-    );
     diagnosticsLogger.log("main", "info", `Data directory relocated to ${res.newDataDir}`);
     return res;
   });
@@ -1781,7 +1821,7 @@ export function registerIpcHandlers(deps: {
   });
   ipcMain.handle("storage:relaunch", () => {
     app.relaunch();
-    app.exit(0);
+    app.quit();
   });
 
   // --- Batch 8: Security Audit Log (B8-AUDIT-1) ---

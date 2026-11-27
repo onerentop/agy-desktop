@@ -57,375 +57,409 @@ function showAndFocusMainWindow(): void {
   mainWindow.focus();
 }
 
-app.whenReady().then(async () => {
-  const defaultUserDataDir = app.getPath("userData");
-  const { dataDir: userDataDir } = readEffectiveDataDir(defaultUserDataDir);
-  const dbPath = path.join(userDataDir, "data", "agy-desktop.sqlite");
-  const diagnosticsLogger = new DiagnosticsLogger(userDataDir);
-  diagnosticsLogger.log("main", "info", `AGY Desktop starting (dataDir=${userDataDir})`);
+app
+  .whenReady()
+  .then(async () => {
+    const defaultUserDataDir = app.getPath("userData");
+    const { dataDir: userDataDir } = readEffectiveDataDir(defaultUserDataDir);
+    const dbPath = path.join(userDataDir, "data", "agy-desktop.sqlite");
+    const diagnosticsLogger = new DiagnosticsLogger(userDataDir);
+    diagnosticsLogger.log("main", "info", `AGY Desktop starting (dataDir=${userDataDir})`);
 
-  process.on("uncaughtException", (err) => {
-    diagnosticsLogger.log("main", "error", `Uncaught exception: ${err.stack ?? err.message}`);
-  });
-  process.on("unhandledRejection", (reason) => {
-    const msg = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
-    diagnosticsLogger.log("main", "error", `Unhandled rejection: ${msg}`);
-  });
-
-  hostClient = new RustHostClient({
-    dbPath,
-    onStderr: (text) => {
-      diagnosticsLogger.log("host", "warn", text);
-    },
-  });
-  hostClient.start();
-
-  const secrets = new SecretStore(userDataDir);
-  const extensions = new ExtensionsService({
-    userDataDir,
-    host: hostClient,
-  });
-
-  const emitEvent = (event: AcpNormalizedEvent) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("agent:event", event);
-    }
-    lanWebUiServer?.broadcastEvent(event);
-  };
-
-  const syncTaskbarBadge = async () => {
-    if (!hostClient) return;
-    try {
-      const unread = await hostClient.call("notification.list", {
-        unreadOnly: true,
-        limit: 100,
-      });
-      applyTaskbarUnreadBadge(mainWindow, unread.length);
-    } catch {
-      // Non-fatal badge refresh
-    }
-  };
-
-  const notificationService = new NotificationService({
-    host: hostClient,
-    getWindow: () => mainWindow,
-    onShowWindow: showAndFocusMainWindow,
-    emitEvent,
-    onUnreadChanged: () => {
-      void syncTaskbarBadge();
-    },
-  });
-
-  const refreshTray = async () => {
-    if (!trayService || !hostClient || !agentBridge) return;
-    try {
-      const [cfg, allSessions] = await Promise.all([
-        agentBridge.getConfig(),
-        hostClient.call("session.list", { includeArchived: false }),
-      ]);
-      const runningIds = new Set(agentBridge.listActiveSessionIds());
-      const runningSessions = allSessions
-        .filter((s) => runningIds.has(s.id))
-        .map((s) => ({ id: s.id, title: s.title }));
-      const pinnedSessions = allSessions
-        .filter((s) => s.pinned && !s.isScheduled && !s.parentSessionId)
-        .map((s) => ({ id: s.id, title: s.title }));
-      trayService.refreshMenu({
-        locale: cfg.locale,
-        runningSessions,
-        pinnedSessions,
-      });
-    } catch {
-      // Non-fatal tray refresh
-    }
-  };
-
-  previewManager = new PreviewViewManager(
-    () => mainWindow,
-    (state) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("preview:state", state);
-      }
-    },
-  );
-
-  builtInBrowserMcp = new BuiltInBrowserMcpServer({
-    browser: previewManager,
-    screenshotsDir: path.join(userDataDir, "browser-screenshots"),
-    onRevealPreview: () => {
-      emitEvent({ type: "open_work_panel", tab: "preview" });
-    },
-    logger: diagnosticsLogger,
-  });
-  await builtInBrowserMcp.start().catch((err) => {
-    diagnosticsLogger.log(
-      "main",
-      "warn",
-      `Failed to start Built-in Browser MCP server: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  });
-
-  agentBridge = new AgentBridge({
-    userDataDir,
-    host: hostClient,
-    secrets,
-    extensions,
-    emitEvent,
-    onNotify: (input) => {
-      void notificationService.notify(input);
-    },
-    onRunningChanged: () => {
-      void refreshTray();
-    },
-    getBuiltInMcpServers: (sessionId) => {
-      const server = builtInBrowserMcp?.getAcpMcpServerInput(sessionId);
-      return server ? [server] : [];
-    },
-    onSessionClosed: (sessionId) => {
-      builtInBrowserMcp?.revokeSessionToken(sessionId);
-    },
-    logger: diagnosticsLogger,
-  });
-
-  const activeHostRef = hostClient;
-  const activeAgentRef = agentBridge;
-  const sessionOrchestrationMcp = new SessionOrchestrationMcpService({
-    getConfig: () => activeAgentRef.getConfig(),
-    getSession: (id) => activeHostRef.call("session.get", { id }),
-    listSessions: (input) => activeHostRef.call("session.list", input),
-    createSession: (input) => activeHostRef.call("session.create", input),
-    spawnWorkerSession: (input) => activeHostRef.call("orchestrator.spawnWorker", input),
-    updateWorkerStatus: (input) => activeHostRef.call("orchestrator.updateWorkerStatus", input),
-    updateSessionTitle: (id, title) =>
-      activeHostRef.call("session.update", { id, title, titleSource: "user" }),
-    listProjects: () => activeHostRef.call("project.list", { includeArchived: true }),
-    createWorktreeSession: (input) => activeHostRef.call("worktree.create", input),
-    listTranscript: (sessionId) => activeHostRef.call("transcript.list", { sessionId }),
-    sendPrompt: (input) => activeAgentRef.sendPrompt(input),
-    runTurnAndWait: (input) => activeAgentRef.runTurnAndWait(input),
-    cancelTurn: (sessionId) => activeAgentRef.cancelTurn(sessionId),
-    isSessionRunning: (sessionId) => activeAgentRef.isSessionRunning(sessionId),
-    waitForSessionIdle: (sessionId, timeoutMs) =>
-      activeAgentRef.waitForSessionIdle(sessionId, timeoutMs),
-    emitEvent,
-  });
-  builtInBrowserMcp.setSessionOrchestration(sessionOrchestrationMcp);
-
-  schedulerService = new SchedulerService({
-    host: hostClient,
-    agent: agentBridge,
-    emitEvent,
-    logger: diagnosticsLogger,
-  });
-
-  const vaultSync = new VaultSyncService({
-    host: hostClient,
-    agent: agentBridge,
-    extensions,
-    secrets,
-  });
-
-  const orchestrator = new OrchestratorService({
-    host: hostClient,
-    agent: agentBridge,
-    emitEvent,
-  });
-
-  powerService = new PowerService();
-
-  trayService = new TrayService({
-    onShowWindow: showAndFocusMainWindow,
-    onSelectSession: (sessionId) => {
-      emitEvent({ type: "navigate_session", sessionId });
-    },
-    onQuit: () => {
-      isForceQuitting = true;
-      app.quit();
-    },
-  });
-
-  const localApps = new LocalAppsService();
-  const activeHost = hostClient;
-  const activeAgent = agentBridge;
-
-  const voiceService = new VoiceService({
-    secrets,
-    getConfig: () => activeAgent.getConfig(),
-    userDataDir,
-    onModelProgress: (ev) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("voice:modelProgress", ev);
-      }
-    },
-  });
-  voiceServiceInstance = voiceService;
-  const remoteSsh = new RemoteSshService({
-    host: activeHost,
-    secrets,
-  });
-  const computerUse = new ComputerUseService({
-    host: activeHost,
-    settingsFilePath: path.join(userDataDir, "data", "computer-use-settings.json"),
-  });
-  await computerUse.hydratePersistedSettings().catch(() => {});
-  builtInBrowserMcp.setComputerUse(computerUse);
-  builtInBrowserMcp.setRemoteSsh(remoteSsh);
-  lanWebUiServer = new LanWebUiServer({
-    devicesFilePath: path.join(userDataDir, "data", "lan-paired-devices.json"),
-    listSessions: () => activeHost.call("session.list", { includeArchived: false }),
-    getSessionTranscript: async (sessionId) => {
-      const [session, blocks] = await Promise.all([
-        activeHost.call("session.get", { id: sessionId }),
-        activeHost.call("transcript.list", { sessionId }),
-      ]);
-      const activeIds = new Set(activeAgent.listActiveSessionIds());
-      return {
-        session,
-        blocks,
-        pendingPermissions: activeAgent.getPendingPermissionsForSession(sessionId),
-        pendingAsks: activeAgent.getPendingAsksForSession(sessionId),
-        isRunning: activeIds.has(sessionId),
-      };
-    },
-    sendPrompt: (sessionId, text) => activeAgent.sendPrompt({ sessionId, text }),
-    cancelTurn: (sessionId) => activeAgent.cancelTurn(sessionId),
-    respondPermission: (input) => activeAgent.respondPermission(input),
-    respondAsk: (input) => activeAgent.respondAsk(input),
-    onAudit: (action, summary, detail, severity) => {
-      void activeHost
-        .call("audit.record", {
-          category: "lan",
-          action,
-          summary,
-          detail: detail ?? {},
-          severity: severity ?? "info",
-        })
-        .catch(() => {});
-    },
-  });
-
-  launcherService = new LauncherService({
-    onExecuteAction: (action: LauncherAction) => {
-      if (action.kind === "launch_local_app") {
-        void localApps.launchApp(action.appId).catch(() => {});
-        return;
-      }
-      showAndFocusMainWindow();
-      emitEvent({ type: "launcher_action", action });
-    },
-  });
-
-  const onRespondCloseRequest = async (input: {
-    action: "tray" | "quit" | "cancel";
-    remember?: boolean;
-    behavior?: CloseBehavior;
-  }) => {
-    if (input.remember && (input.action === "tray" || input.action === "quit")) {
-      await agentBridge?.updateConfig({ closeBehavior: input.behavior ?? input.action });
-    }
-    if (input.action === "tray") {
-      mainWindow?.hide();
-    } else if (input.action === "quit") {
-      isForceQuitting = true;
-      app.quit();
-    }
-  };
-
-  registerIpcHandlers({
-    getWindow: () => mainWindow,
-    host: hostClient,
-    agent: agentBridge,
-    extensions,
-    scheduler: schedulerService,
-    orchestrator,
-    preview: previewManager,
-    launcher: launcherService,
-    localApps,
-    power: powerService,
-    vaultSync,
-    lanWebUi: lanWebUiServer,
-    voiceService,
-    remoteSsh,
-    computerUse,
-    diagnosticsLogger,
-    defaultDataDir: defaultUserDataDir,
-    activeDataDir: userDataDir,
-    onRespondCloseRequest,
-    onRefreshTray: refreshTray,
-    onSyncTaskbarBadge: syncTaskbarBadge,
-  });
-
-  schedulerService.start();
-
-  const cfg = await agentBridge.getConfig().catch(() => null);
-  if (cfg?.networkProxy) {
-    await applyElectronProxy(cfg.networkProxy).catch((err) => {
-      diagnosticsLogger.log(
-        "main",
-        "warn",
-        `Failed to apply startup proxy: ${err instanceof Error ? err.message : String(err)}`,
-      );
+    process.on("uncaughtException", (err) => {
+      diagnosticsLogger.log("main", "error", `Uncaught exception: ${err.stack ?? err.message}`);
     });
-  }
-  const attachMainWindow = () => {
-    const win = createMainWindow(cfg?.theme ?? "dark", {
-      savedBounds: cfg?.windowBounds ?? null,
-      onBoundsChange: (bounds) => {
-        void agentBridge?.updateConfig({ windowBounds: bounds }).catch(() => {});
+    process.on("unhandledRejection", (reason) => {
+      const msg = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
+      diagnosticsLogger.log("main", "error", `Unhandled rejection: ${msg}`);
+    });
+
+    hostClient = new RustHostClient({
+      dbPath,
+      onStderr: (text) => {
+        diagnosticsLogger.log("host", "warn", text);
       },
     });
-    win.on("close", (ev) => {
-      if (isForceQuitting) return;
-      ev.preventDefault();
-      void (async () => {
-        const latest = await agentBridge?.getConfig().catch(() => null);
-        const behavior: CloseBehavior = latest?.closeBehavior ?? "ask";
-        if (behavior === "tray") {
-          win.hide();
-        } else if (behavior === "quit") {
-          isForceQuitting = true;
-          app.quit();
-        } else {
-          emitEvent({ type: "close_requested" });
-        }
-      })();
+    hostClient.start();
+
+    const secrets = new SecretStore(userDataDir);
+    const extensions = new ExtensionsService({
+      userDataDir,
+      host: hostClient,
     });
-    return win;
-  };
 
-  mainWindow = attachMainWindow();
+    const emitEvent = (event: AcpNormalizedEvent) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("agent:event", event);
+      }
+      lanWebUiServer?.broadcastEvent(event);
+    };
 
-  // Silently pre-warm a standby ACP process in the background so the first prompt skips ~3s cold start
-  void agentBridge.prewarm().catch(() => {});
+    const syncTaskbarBadge = async () => {
+      if (!hostClient) return;
+      try {
+        const unread = await hostClient.call("notification.list", {
+          unreadOnly: true,
+          limit: 100,
+        });
+        applyTaskbarUnreadBadge(mainWindow, unread.length);
+      } catch {
+        // Non-fatal badge refresh
+      }
+    };
 
-  trayService.init(cfg?.locale ?? "zh-CN");
-  void refreshTray();
-  void syncTaskbarBadge();
+    const notificationService = new NotificationService({
+      host: hostClient,
+      getWindow: () => mainWindow,
+      onShowWindow: showAndFocusMainWindow,
+      emitEvent,
+      onUnreadChanged: () => {
+        void syncTaskbarBadge();
+      },
+    });
 
-  if (cfg?.lanWebUi?.enabled) {
-    void lanWebUiServer.start(cfg.lanWebUi.port).catch((err) => {
+    const refreshTray = async () => {
+      if (!trayService || !hostClient || !agentBridge) return;
+      try {
+        const [cfg, allSessions] = await Promise.all([
+          agentBridge.getConfig(),
+          hostClient.call("session.list", { includeArchived: false }),
+        ]);
+        const runningIds = new Set(agentBridge.listActiveSessionIds());
+        const runningSessions = allSessions
+          .filter((s) => runningIds.has(s.id))
+          .map((s) => ({ id: s.id, title: s.title }));
+        const pinnedSessions = allSessions
+          .filter((s) => s.pinned && !s.isScheduled && !s.parentSessionId)
+          .map((s) => ({ id: s.id, title: s.title }));
+        trayService.refreshMenu({
+          locale: cfg.locale,
+          runningSessions,
+          pinnedSessions,
+        });
+      } catch {
+        // Non-fatal tray refresh
+      }
+    };
+
+    previewManager = new PreviewViewManager(
+      () => mainWindow,
+      (state) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("preview:state", state);
+        }
+      },
+    );
+
+    builtInBrowserMcp = new BuiltInBrowserMcpServer({
+      browser: previewManager,
+      screenshotsDir: path.join(userDataDir, "browser-screenshots"),
+      onRevealPreview: () => {
+        emitEvent({ type: "open_work_panel", tab: "preview" });
+      },
+      logger: diagnosticsLogger,
+    });
+    await builtInBrowserMcp.start().catch((err) => {
       diagnosticsLogger.log(
         "main",
         "warn",
-        `Failed to auto-start LAN WebUI: ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to start Built-in Browser MCP server: ${err instanceof Error ? err.message : String(err)}`,
       );
     });
-  }
 
-  powerService.apply({
-    keepAwake: cfg?.keepAwake ?? false,
-    preventScreenSleep: cfg?.preventScreenSleep ?? false,
-  });
-  launcherService.registerShortcut(cfg?.keybindings?.launcher);
+    agentBridge = new AgentBridge({
+      userDataDir,
+      host: hostClient,
+      secrets,
+      extensions,
+      emitEvent,
+      onNotify: (input) => {
+        void notificationService.notify(input);
+      },
+      onRunningChanged: () => {
+        void refreshTray();
+      },
+      getBuiltInMcpServers: (sessionId) => {
+        const server = builtInBrowserMcp?.getAcpMcpServerInput(sessionId);
+        return server ? [server] : [];
+      },
+      onSessionClosed: (sessionId) => {
+        builtInBrowserMcp?.revokeSessionToken(sessionId);
+      },
+      logger: diagnosticsLogger,
+    });
 
-  app.on("activate", () => {
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      mainWindow = attachMainWindow();
-    } else {
-      showAndFocusMainWindow();
+    const activeHostRef = hostClient;
+    const activeAgentRef = agentBridge;
+    const sessionOrchestrationMcp = new SessionOrchestrationMcpService({
+      getConfig: () => activeAgentRef.getConfig(),
+      getSession: (id) => activeHostRef.call("session.get", { id }),
+      listSessions: (input) => activeHostRef.call("session.list", input),
+      createSession: (input) => activeHostRef.call("session.create", input),
+      spawnWorkerSession: (input) => activeHostRef.call("orchestrator.spawnWorker", input),
+      updateWorkerStatus: (input) => activeHostRef.call("orchestrator.updateWorkerStatus", input),
+      updateSessionTitle: (id, title) =>
+        activeHostRef.call("session.update", { id, title, titleSource: "user" }),
+      listProjects: () => activeHostRef.call("project.list", { includeArchived: true }),
+      createWorktreeSession: (input) => activeHostRef.call("worktree.create", input),
+      listTranscript: (sessionId) => activeHostRef.call("transcript.list", { sessionId }),
+      sendPrompt: (input) => activeAgentRef.sendPrompt(input),
+      runTurnAndWait: (input) => activeAgentRef.runTurnAndWait(input),
+      cancelTurn: (sessionId) => activeAgentRef.cancelTurn(sessionId),
+      isSessionRunning: (sessionId) => activeAgentRef.isSessionRunning(sessionId),
+      waitForSessionIdle: (sessionId, timeoutMs) =>
+        activeAgentRef.waitForSessionIdle(sessionId, timeoutMs),
+      emitEvent,
+    });
+    builtInBrowserMcp.setSessionOrchestration(sessionOrchestrationMcp);
+
+    schedulerService = new SchedulerService({
+      host: hostClient,
+      agent: agentBridge,
+      emitEvent,
+      logger: diagnosticsLogger,
+    });
+
+    const vaultSync = new VaultSyncService({
+      host: hostClient,
+      agent: agentBridge,
+      extensions,
+      secrets,
+    });
+
+    const orchestrator = new OrchestratorService({
+      host: hostClient,
+      agent: agentBridge,
+      emitEvent,
+    });
+
+    powerService = new PowerService();
+
+    trayService = new TrayService({
+      onShowWindow: showAndFocusMainWindow,
+      onSelectSession: (sessionId) => {
+        emitEvent({ type: "navigate_session", sessionId });
+      },
+      onQuit: () => {
+        isForceQuitting = true;
+        app.quit();
+      },
+    });
+
+    const localApps = new LocalAppsService();
+    const activeHost = hostClient;
+    const activeAgent = agentBridge;
+
+    const voiceService = new VoiceService({
+      secrets,
+      getConfig: () => activeAgent.getConfig(),
+      userDataDir,
+      onModelProgress: (ev) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("voice:modelProgress", ev);
+        }
+      },
+    });
+    voiceServiceInstance = voiceService;
+    const remoteSsh = new RemoteSshService({
+      host: activeHost,
+      secrets,
+    });
+    const computerUse = new ComputerUseService({
+      host: activeHost,
+      settingsFilePath: path.join(userDataDir, "data", "computer-use-settings.json"),
+    });
+    await computerUse.hydratePersistedSettings().catch(() => {});
+    hostClient.setOnRespawn(() => {
+      void computerUse.hydratePersistedSettings().catch(() => {});
+    });
+    builtInBrowserMcp.setComputerUse(computerUse);
+    builtInBrowserMcp.setRemoteSsh(remoteSsh);
+    builtInBrowserMcp.setAuditRecorder((input) => {
+      void activeHost
+        .call("audit.record", {
+          category: input.category,
+          action: input.action,
+          sessionId: input.sessionId ?? null,
+          summary: input.summary,
+          detail: input.detail ?? {},
+          severity: input.severity ?? "info",
+        })
+        .catch(() => {});
+    });
+    lanWebUiServer = new LanWebUiServer({
+      devicesFilePath: path.join(userDataDir, "data", "lan-paired-devices.json"),
+      listSessions: () => activeHost.call("session.list", { includeArchived: false }),
+      getSessionTranscript: async (sessionId) => {
+        const [session, blocks] = await Promise.all([
+          activeHost.call("session.get", { id: sessionId }),
+          activeHost.call("transcript.list", { sessionId }),
+        ]);
+        const activeIds = new Set(activeAgent.listActiveSessionIds());
+        return {
+          session,
+          blocks,
+          pendingPermissions: activeAgent.getPendingPermissionsForSession(sessionId),
+          pendingAsks: activeAgent.getPendingAsksForSession(sessionId),
+          isRunning: activeIds.has(sessionId),
+        };
+      },
+      sendPrompt: (sessionId, text) => activeAgent.sendPrompt({ sessionId, text }),
+      cancelTurn: (sessionId) => activeAgent.cancelTurn(sessionId),
+      respondPermission: (input) => activeAgent.respondPermission(input),
+      respondAsk: (input) => activeAgent.respondAsk(input),
+      onAudit: (action, summary, detail, severity) => {
+        void activeHost
+          .call("audit.record", {
+            category: "lan",
+            action,
+            summary,
+            detail: detail ?? {},
+            severity: severity ?? "info",
+          })
+          .catch(() => {});
+      },
+    });
+
+    launcherService = new LauncherService({
+      onExecuteAction: (action: LauncherAction) => {
+        if (action.kind === "launch_local_app") {
+          void localApps.launchApp(action.appId).catch(() => {});
+          return;
+        }
+        showAndFocusMainWindow();
+        emitEvent({ type: "launcher_action", action });
+      },
+    });
+
+    const onRespondCloseRequest = async (input: {
+      action: "tray" | "quit" | "cancel";
+      remember?: boolean;
+      behavior?: CloseBehavior;
+    }) => {
+      if (input.remember && (input.action === "tray" || input.action === "quit")) {
+        await agentBridge?.updateConfig({ closeBehavior: input.behavior ?? input.action });
+      }
+      if (input.action === "tray") {
+        mainWindow?.hide();
+      } else if (input.action === "quit") {
+        isForceQuitting = true;
+        app.quit();
+      }
+    };
+
+    registerIpcHandlers({
+      getWindow: () => mainWindow,
+      host: hostClient,
+      agent: agentBridge,
+      extensions,
+      scheduler: schedulerService,
+      orchestrator,
+      preview: previewManager,
+      launcher: launcherService,
+      localApps,
+      power: powerService,
+      vaultSync,
+      lanWebUi: lanWebUiServer,
+      voiceService,
+      remoteSsh,
+      computerUse,
+      diagnosticsLogger,
+      defaultDataDir: defaultUserDataDir,
+      activeDataDir: userDataDir,
+      onRespondCloseRequest,
+      onRefreshTray: refreshTray,
+      onSyncTaskbarBadge: syncTaskbarBadge,
+    });
+
+    schedulerService.start();
+
+    const cfg = await agentBridge.getConfig().catch(() => null);
+    if (cfg?.networkProxy) {
+      await applyElectronProxy(cfg.networkProxy).catch((err) => {
+        diagnosticsLogger.log(
+          "main",
+          "warn",
+          `Failed to apply startup proxy: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
     }
+
+    // Start pre-warming standby ACP processes IMMEDIATELY after proxy setup so OAuth
+    // handshakes overlap with BrowserWindow creation and renderer hydration.
+    void agentBridge.prewarm().catch(() => {});
+
+    const attachMainWindow = (themeOverride?: "dark" | "light" | "system") => {
+      const win = createMainWindow(themeOverride ?? cfg?.theme ?? "dark", {
+        savedBounds: cfg?.windowBounds ?? null,
+        onBoundsChange: (bounds) => {
+          void agentBridge?.updateConfig({ windowBounds: bounds }).catch(() => {});
+        },
+      });
+      win.on("close", (ev) => {
+        if (isForceQuitting) return;
+        ev.preventDefault();
+        void (async () => {
+          const latest = await agentBridge?.getConfig().catch(() => null);
+          const behavior: CloseBehavior = latest?.closeBehavior ?? "ask";
+          if (behavior === "tray") {
+            win.hide();
+          } else if (behavior === "quit") {
+            isForceQuitting = true;
+            app.quit();
+          } else {
+            emitEvent({ type: "close_requested" });
+          }
+        })();
+      });
+      return win;
+    };
+
+    mainWindow = attachMainWindow();
+
+    trayService.init(cfg?.locale ?? "zh-CN");
+    void refreshTray();
+    void syncTaskbarBadge();
+
+    if (cfg?.lanWebUi?.enabled) {
+      void lanWebUiServer.start(cfg.lanWebUi.port).catch((err) => {
+        diagnosticsLogger.log(
+          "main",
+          "warn",
+          `Failed to auto-start LAN WebUI: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+    }
+
+    powerService.apply({
+      keepAwake: cfg?.keepAwake ?? false,
+      preventScreenSleep: cfg?.preventScreenSleep ?? false,
+    });
+    launcherService.registerShortcut(cfg?.keybindings?.launcher);
+
+    app.on("activate", () => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        void agentBridge
+          ?.getConfig()
+          .then((latest) => {
+            if (!mainWindow || mainWindow.isDestroyed()) {
+              mainWindow = attachMainWindow(latest.theme);
+            }
+          })
+          .catch(() => {
+            if (!mainWindow || mainWindow.isDestroyed()) {
+              mainWindow = attachMainWindow();
+            }
+          });
+      } else {
+        showAndFocusMainWindow();
+      }
+    });
+  })
+  .catch((err) => {
+    console.error("[main] Fatal startup error:", err);
+    app.quit();
   });
-});
 
 let shuttingDown = false;
 app.on("before-quit", (event) => {
@@ -434,17 +468,25 @@ app.on("before-quit", (event) => {
   shuttingDown = true;
   event.preventDefault();
   void (async () => {
+    const safeRun = async (fn: () => unknown) => {
+      try {
+        await fn();
+      } catch (err) {
+        console.error("[main] Shutdown step failed:", err);
+      }
+    };
     try {
-      schedulerService?.stop();
-      await builtInBrowserMcp?.stop();
-      await lanWebUiServer?.stop();
-      previewManager?.destroy();
-      launcherService?.destroy();
-      trayService?.destroy();
-      powerService?.dispose();
-      voiceServiceInstance?.dispose();
-      await agentBridge?.shutdown();
-      await hostClient?.stop();
+      await safeRun(() => schedulerService?.stop());
+      // Shut down agentBridge BEFORE HTTP servers so agy acp keep-alive sockets close first
+      await safeRun(() => agentBridge?.shutdown());
+      await safeRun(() => builtInBrowserMcp?.stop());
+      await safeRun(() => lanWebUiServer?.stop());
+      await safeRun(() => previewManager?.destroy());
+      await safeRun(() => launcherService?.destroy());
+      await safeRun(() => trayService?.destroy());
+      await safeRun(() => powerService?.dispose());
+      await safeRun(() => voiceServiceInstance?.dispose());
+      await safeRun(() => hostClient?.stop());
     } finally {
       app.exit(0);
     }

@@ -609,6 +609,32 @@ export class BuiltInBrowserMcpServer {
     return { port: address.port, url };
   }
 
+  private auditRecorder:
+    | ((input: {
+        category: string;
+        action: string;
+        sessionId?: string | null;
+        summary: string;
+        detail?: Record<string, unknown>;
+        severity?: "info" | "warn" | "error";
+      }) => void)
+    | null = null;
+
+  setAuditRecorder(
+    recorder:
+      | ((input: {
+          category: string;
+          action: string;
+          sessionId?: string | null;
+          summary: string;
+          detail?: Record<string, unknown>;
+          severity?: "info" | "warn" | "error";
+        }) => void)
+      | null,
+  ): void {
+    this.auditRecorder = recorder;
+  }
+
   async stop(): Promise<void> {
     this.sessionTokens.clear();
     const srv = this.server;
@@ -616,7 +642,17 @@ export class BuiltInBrowserMcpServer {
     this.port = null;
     if (!srv) return;
     await new Promise<void>((resolve) => {
-      srv.close(() => resolve());
+      const timer = setTimeout(() => resolve(), 1_500);
+      timer.unref?.();
+      try {
+        (srv as http.Server & { closeAllConnections?: () => void }).closeAllConnections?.();
+      } catch {
+        // ignore
+      }
+      srv.close(() => {
+        clearTimeout(timer);
+        resolve();
+      });
     });
   }
 
@@ -674,7 +710,16 @@ export class BuiltInBrowserMcpServer {
     let parsed: JsonRpcRequest;
     try {
       const raw = await readJsonBody(req);
-      parsed = JSON.parse(raw) as JsonRpcRequest;
+      const decoded = JSON.parse(raw) as unknown;
+      if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+        this.sendJson(res, 400, {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: "Invalid Request" },
+        });
+        return;
+      }
+      parsed = decoded as JsonRpcRequest;
     } catch {
       this.sendJson(res, 400, {
         jsonrpc: "2.0",
@@ -685,12 +730,21 @@ export class BuiltInBrowserMcpServer {
     }
 
     const id = parsed.id;
-    const isNotification = id === undefined || id === null;
-    const method = parsed.method ?? "";
+    const isNotification = !Object.hasOwn(parsed, "id") || id === undefined;
+    const method = typeof parsed.method === "string" ? parsed.method : "";
 
     if (isNotification) {
       res.writeHead(202);
       res.end();
+      return;
+    }
+
+    if (id === null || (typeof id !== "string" && typeof id !== "number")) {
+      this.sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: "Invalid Request id" },
+      });
       return;
     }
 
@@ -722,9 +776,23 @@ export class BuiltInBrowserMcpServer {
         return {};
       case "initialize": {
         const clientVersion = asString(params.protocolVersion)?.trim();
-        const extraInstructions = this.sessionOrchestration
-          ? " Cross-session orchestration is also enabled: use delegate_task/task_status/task_cancel to run parallel child worker sessions (with automatic parent wake-up on completion) and session_list/session_read/session_send/session_wait/session_launch/session_interrupt to inspect and coordinate other desktop sessions."
-          : "";
+        const extraParts: string[] = [];
+        if (this.sessionOrchestration) {
+          extraParts.push(
+            "Cross-session orchestration is enabled: use delegate_task/task_status/task_cancel to run parallel child worker sessions (with automatic parent wake-up on completion) and session_list/session_read/session_send/session_wait/session_launch/session_interrupt to inspect and coordinate other desktop sessions.",
+          );
+        }
+        if (this.computerUse) {
+          extraParts.push(
+            "Guarded Computer Use tools (computer_status/computer_list_sources/computer_screenshot/computer_open_url/computer_focus_window) are available when enabled with an active user lease.",
+          );
+        }
+        if (this.remoteSsh) {
+          extraParts.push(
+            "Remote SSH workspace tools (ssh_list_hosts/ssh_list_dir/ssh_read_file/ssh_exec) are available for configured SSH hosts.",
+          );
+        }
+        const extraInstructions = extraParts.length > 0 ? ` ${extraParts.join(" ")}` : "";
         return {
           protocolVersion: clientVersion || "2025-03-26",
           capabilities: {
@@ -759,7 +827,7 @@ export class BuiltInBrowserMcpServer {
           return await this.handleComputerUseToolCall(name, args, callerSessionId);
         }
         if (this.remoteSsh && name.startsWith("ssh_")) {
-          return await this.handleRemoteSshToolCall(name, args);
+          return await this.handleRemoteSshToolCall(name, args, callerSessionId);
         }
         return await this.handleToolCall(name, args);
       }
@@ -896,6 +964,7 @@ export class BuiltInBrowserMcpServer {
   private async handleRemoteSshToolCall(
     name: string,
     args: Record<string, unknown>,
+    callerSessionId: string | null,
   ): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
     const ssh = this.remoteSsh;
     if (!ssh) {
@@ -914,7 +983,16 @@ export class BuiltInBrowserMcpServer {
         if (!hostId) {
           return { content: [{ type: "text", text: "'hostId' is required." }], isError: true };
         }
-        const entries = await ssh.listRemoteDirs(hostId, asString(args.remotePath) ?? "~");
+        const remotePath = asString(args.remotePath) ?? "~";
+        const entries = await ssh.listRemoteDirs(hostId, remotePath);
+        this.auditRecorder?.({
+          category: "remote_ssh",
+          action: "ssh.list_dir",
+          sessionId: callerSessionId,
+          summary: `Listed remote directory ${remotePath} on host ${hostId}`,
+          detail: { hostId, remotePath, entryCount: entries.length },
+          severity: "info",
+        });
         return { content: [{ type: "text", text: JSON.stringify(entries, null, 2) }] };
       }
       if (name === "ssh_read_file") {
@@ -931,9 +1009,20 @@ export class BuiltInBrowserMcpServer {
           filePath,
           maxBytes: asNumber(args.maxBytes),
         });
+        this.auditRecorder?.({
+          category: "remote_ssh",
+          action: "ssh.read_file",
+          sessionId: callerSessionId,
+          summary: `Read remote file ${filePath} on host ${hostId}`,
+          detail: { hostId, filePath, truncated: res.truncated },
+          severity: "info",
+        });
         return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
       }
       if (name === "ssh_exec") {
+        if (callerSessionId && this.sessionOrchestration) {
+          await this.sessionOrchestration.assertCallerCanExecRemote(callerSessionId);
+        }
         const hostId = asString(args.hostId)?.trim();
         const command = asString(args.command)?.trim();
         if (!hostId || !command) {
@@ -942,11 +1031,20 @@ export class BuiltInBrowserMcpServer {
             isError: true,
           };
         }
+        const cwd = asString(args.cwd);
         const res = await ssh.execRemoteCommand({
           hostId,
           command,
-          cwd: asString(args.cwd),
+          cwd,
           timeoutMs: asNumber(args.timeoutMs),
+        });
+        this.auditRecorder?.({
+          category: "remote_ssh",
+          action: "ssh.exec",
+          sessionId: callerSessionId,
+          summary: `Executed remote SSH command on host ${hostId}`,
+          detail: { hostId, cwd: cwd ?? null, commandPreview: command.slice(0, 160) },
+          severity: "warn",
         });
         return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
       }
@@ -982,12 +1080,12 @@ export class BuiltInBrowserMcpServer {
           };
         }
         case "browser_open": {
+          await this.revealAndWaitIfNeeded();
           const tab = await this.browser.openForAutomation({
             url: asString(args.url),
             newTab: asBoolean(args.newTab),
             timeoutMs: asNumber(args.timeoutMs),
           });
-          this.onRevealPreview?.();
           return {
             content: [{ type: "text", text: JSON.stringify(tab, null, 2) }],
           };
@@ -1000,12 +1098,12 @@ export class BuiltInBrowserMcpServer {
               isError: true,
             };
           }
+          await this.revealAndWaitIfNeeded();
           const tab = await this.browser.navigateAndWait({
             url,
             tabId: asString(args.tabId),
             timeoutMs: asNumber(args.timeoutMs),
           });
-          this.onRevealPreview?.();
           return {
             content: [{ type: "text", text: JSON.stringify(tab, null, 2) }],
           };

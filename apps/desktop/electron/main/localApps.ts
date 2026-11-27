@@ -122,7 +122,7 @@ function probeWindowsApps(): ResolvedLocalApp[] {
     firstExistingPath([
       path.join(localAppData, "Programs", "Microsoft VS Code", "Code.exe"),
       path.join(programFiles, "Microsoft VS Code", "Code.exe"),
-      findInPath(["code.cmd", "code.exe"]),
+      findInPath(["code.exe", "code.cmd"]),
     ]),
     "positional",
   );
@@ -134,7 +134,7 @@ function probeWindowsApps(): ResolvedLocalApp[] {
     firstExistingPath([
       path.join(localAppData, "Programs", "cursor", "Cursor.exe"),
       path.join(localAppData, "Programs", "Cursor", "Cursor.exe"),
-      findInPath(["cursor.cmd", "cursor.exe"]),
+      findInPath(["cursor.exe", "cursor.cmd"]),
     ]),
     "positional",
   );
@@ -145,7 +145,7 @@ function probeWindowsApps(): ResolvedLocalApp[] {
     "ide",
     firstExistingPath([
       path.join(localAppData, "Programs", "Windsurf", "Windsurf.exe"),
-      findInPath(["windsurf.cmd", "windsurf.exe"]),
+      findInPath(["windsurf.exe", "windsurf.cmd"]),
     ]),
     "positional",
   );
@@ -380,6 +380,52 @@ export class LocalAppsService {
     return entry;
   }
 
+  private spawnDetachedSafe(execPath: string, args: string[], cwd?: string): void {
+    const isWinBatch = process.platform === "win32" && /\.(cmd|bat)$/i.test(execPath);
+    if (isWinBatch) {
+      // Launch Windows .cmd/.bat shims via PowerShell Start-Process reading arguments from
+      // environment variables so cmd.exe never parses workspace paths with spaces or &, |, ^, %.
+      const child = spawn(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-WindowStyle",
+          "Hidden",
+          "-Command",
+          "$a = ConvertFrom-Json $env:AGY_APP_ARGS_JSON; if ($a -and $a.Count -gt 0) { & $env:AGY_APP_EXEC @a } else { & $env:AGY_APP_EXEC }",
+        ],
+        {
+          cwd,
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+          env: {
+            ...process.env,
+            AGY_APP_EXEC: execPath,
+            AGY_APP_ARGS_JSON: JSON.stringify(args),
+          },
+        },
+      );
+      child.on("error", (err) => {
+        console.error(`[localApps] failed to launch ${execPath}:`, err);
+      });
+      child.unref();
+      return;
+    }
+
+    const child = spawn(execPath, args, {
+      cwd,
+      detached: true,
+      stdio: "ignore",
+      windowsHide: false,
+    });
+    child.on("error", (err) => {
+      console.error(`[localApps] failed to launch ${execPath}:`, err);
+    });
+    child.unref();
+  }
+
   async openWorkspace(appId: string, workspacePath: string): Promise<void> {
     const app = this.resolveWhitelistedApp(appId);
     const targetDir = path.resolve(workspacePath);
@@ -388,7 +434,8 @@ export class LocalAppsService {
     }
 
     if (app.launchKind === "explorer") {
-      await shell.openPath(targetDir);
+      const errMsg = await shell.openPath(targetDir);
+      if (errMsg) throw new Error(errMsg);
       return;
     }
     if (app.launchKind === "mac-app") {
@@ -396,28 +443,26 @@ export class LocalAppsService {
         detached: true,
         stdio: "ignore",
       });
+      child.on("error", (err) => {
+        console.error(`[localApps] failed to open ${app.execPath}:`, err);
+      });
       child.unref();
       return;
     }
     const args = buildWorkspaceLaunchArgs(app.workspaceArgMode, targetDir);
-    const child = spawn(app.execPath, args, {
-      cwd: targetDir,
-      detached: true,
-      stdio: "ignore",
-      windowsHide: false,
-      shell: process.platform === "win32" && app.execPath.toLowerCase().endsWith(".cmd"),
-    });
-    child.unref();
+    this.spawnDetachedSafe(app.execPath, args, targetDir);
   }
 
   async launchApp(appId: string): Promise<void> {
     const app = this.resolveWhitelistedApp(appId);
     if (app.launchKind === "shortcut") {
-      await shell.openPath(app.execPath);
+      const errMsg = await shell.openPath(app.execPath);
+      if (errMsg) throw new Error(errMsg);
       return;
     }
     if (app.launchKind === "explorer") {
-      await shell.openPath(os.homedir());
+      const errMsg = await shell.openPath(os.homedir());
+      if (errMsg) throw new Error(errMsg);
       return;
     }
     if (app.launchKind === "mac-app") {
@@ -425,15 +470,12 @@ export class LocalAppsService {
         detached: true,
         stdio: "ignore",
       });
+      child.on("error", (err) => {
+        console.error(`[localApps] failed to open ${app.execPath}:`, err);
+      });
       child.unref();
       return;
     }
-    const child = spawn(app.execPath, [], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: false,
-      shell: process.platform === "win32" && app.execPath.toLowerCase().endsWith(".cmd"),
-    });
-    child.unref();
+    this.spawnDetachedSafe(app.execPath, []);
   }
 }
