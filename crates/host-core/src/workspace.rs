@@ -161,6 +161,18 @@ pub fn read_text(
     })
 }
 
+pub fn write_text(project_path: &str, rel_path: &str, content: &str) -> Result<usize> {
+    let resolved = resolve_jailed_path(project_path, rel_path)?;
+    if let Some(parent) = resolved.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create parent directory {}", parent.display()))?;
+    }
+    let bytes = content.as_bytes();
+    fs::write(&resolved, bytes)
+        .with_context(|| format!("failed to write file {}", resolved.display()))?;
+    Ok(bytes.len())
+}
+
 pub fn search_names(project_path: &str, query: &str, limit: usize) -> Result<Vec<String>> {
     let root = strip_win_verbatim(
         fs::canonicalize(project_path)
@@ -232,5 +244,13 @@ mod tests {
 
         let hits = search_names(&root, "hello", 10).expect("search");
         assert_eq!(hits, vec!["src/hello.ts".to_string()]);
+
+        let written = write_text(&root, ".agy/instructions.md", "# Rules\nBe careful.\n")
+            .expect("write inside workspace");
+        assert!(written > 0);
+        let reread = read_text(&root, ".agy/instructions.md", None).expect("reread");
+        assert!(reread.content.contains("Be careful."));
+
+        assert!(write_text(&root, "../escape.md", "nope").is_err());
     }
 }

@@ -1,4 +1,11 @@
-import type { AttachmentInput, ModelOption, SlashCommand, TodoStep } from "./domain.ts";
+import type {
+  AppNotification,
+  AttachmentInput,
+  LauncherAction,
+  ModelOption,
+  SlashCommand,
+  TodoStep,
+} from "./domain.ts";
 
 export interface PermissionOptionItem {
   optionId: string;
@@ -94,4 +101,10 @@ export type AcpNormalizedEvent =
       error?: string;
     }
   | { type: "queue_updated"; sessionId: string; queue: QueuedPromptItem[] }
+  | { type: "scheduled_updated"; taskId?: string }
+  | { type: "workers_updated"; parentSessionId: string }
+  | { type: "notification_created"; notification: AppNotification }
+  | { type: "navigate_session"; sessionId: string; blockId?: string }
+  | { type: "close_requested" }
+  | { type: "launcher_action"; action: LauncherAction }
   | { type: "error"; sessionId: string; message: string; code?: string };

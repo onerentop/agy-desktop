@@ -6,20 +6,52 @@ import type {
 } from "./acp-events.ts";
 import type {
   AppConfig,
+  AppNotification,
   AttachmentInput,
   AuthMethod,
+  AuthProfile,
+  CloseBehavior,
+  ContextCheckpoint,
+  CustomSubagent,
   FileTreeNode,
+  ImportSourceKind,
+  InstalledPlugin,
+  InstructionsSnapshot,
+  LauncherAction,
+  LauncherStatus,
+  McpScope,
+  McpServer,
+  McpTestResult,
+  McpTransport,
   ModelOption,
   PermissionMode,
   PlanApproval,
   Project,
+  ProjectMemory,
+  QuotaStatus,
   ReviewSnapshot,
+  ScannedExternalSession,
+  ScheduledRun,
+  ScheduledTask,
+  ScheduledTriggerResult,
+  ScheduleKind,
   Session,
+  SessionImportSummary,
   SessionMode,
+  SessionStrategy,
+  SkillEntry,
   SlashCommand,
   ThemeMode,
+  TokenUsageStats,
   TranscriptBlock,
+  TranscriptSearchHit,
   Turn,
+  WorktreeCleanupResult,
+  WorktreeInfo,
+  WorktreeMergeResult,
+  WorktreeProbeResult,
+  WorktreeStatus,
+  WorktreeSyncResult,
 } from "./domain.ts";
 import type {
   HostPingResult,
@@ -34,6 +66,9 @@ export interface AgyBinaryStatus {
   source: "override" | "path" | "default" | null;
   version: string | null;
   compatible: boolean;
+  minSupportedVersion: string;
+  recommendedVersion: string;
+  versionStatus: "missing" | "outdated" | "compatible" | "recommended";
   warning?: string;
 }
 
@@ -42,6 +77,12 @@ export interface AuthStatus {
   authenticated: boolean;
   hasApiKey: boolean;
   hasOAuthToken: boolean;
+  activeProfileId: string;
+  activeProfileName: string;
+  activeProfileSlug: string;
+  vertexProject: string | null;
+  vertexLocation: string | null;
+  vertexCredentialsPath: string | null;
   profileDir: string;
   pendingAuthUrl: string | null;
   loginInProgress: boolean;
@@ -82,24 +123,196 @@ export interface AgyDesktopApi {
   auth: {
     getBinaryStatus: () => Promise<AgyBinaryStatus>;
     getStatus: () => Promise<AuthStatus>;
-    startOAuthLogin: () => Promise<{ authUrl: string }>;
+    getQuotaStatus: () => Promise<QuotaStatus>;
+    startOAuthLogin: (mode?: "oauth-personal" | "oauth-business") => Promise<{ authUrl: string }>;
     submitOAuthCode: (codeOrUrl: string) => Promise<{ ok: boolean; error?: string }>;
     cancelOAuthLogin: () => Promise<void>;
     saveApiKey: (apiKey: string) => Promise<{ ok: true }>;
+    saveVertexConfig: (input: {
+      vertexProject: string;
+      vertexLocation: string;
+      vertexCredentialsPath?: string | null;
+    }) => Promise<AuthProfile>;
+    pickCredentialsFile: () => Promise<string | null>;
     logout: () => Promise<{ ok: true }>;
     refreshModels: () => Promise<{ models: ModelOption[]; commands: SlashCommand[] }>;
+  };
+  profiles: {
+    list: () => Promise<AuthProfile[]>;
+    create: (input: {
+      name: string;
+      authMethod: AuthMethod;
+      vertexProject?: string | null;
+      vertexLocation?: string | null;
+      vertexCredentialsPath?: string | null;
+    }) => Promise<AuthProfile>;
+    update: (input: {
+      id: string;
+      name?: string;
+      authMethod?: AuthMethod;
+      vertexProject?: string | null;
+      vertexLocation?: string | null;
+      vertexCredentialsPath?: string | null;
+    }) => Promise<AuthProfile>;
+    activate: (id: string) => Promise<AuthProfile>;
+    delete: (id: string) => Promise<void>;
+  };
+  stats: {
+    tokenUsage: (days?: number) => Promise<TokenUsageStats>;
+  };
+  context: {
+    listCheckpoints: (sessionId: string) => Promise<ContextCheckpoint[]>;
+    compact: (sessionId: string) => Promise<{
+      checkpoint: ContextCheckpoint;
+      block: TranscriptBlock;
+    }>;
+  };
+  orchestrator: {
+    listWorkers: (parentSessionId: string) => Promise<Session[]>;
+    spawnWorkers: (input: {
+      parentSessionId: string;
+      workers: Array<{
+        role: string;
+        task: string;
+        subagentId?: string | null;
+        modelId?: string | null;
+        permissionMode?: PermissionMode;
+      }>;
+    }) => Promise<Session[]>;
+    stopWorker: (workerSessionId: string) => Promise<void>;
+    rerunWorker: (workerSessionId: string) => Promise<void>;
+    summarizeToParent: (input: {
+      parentSessionId: string;
+      workerSessionIds?: string[];
+      sendPromptToParent?: boolean;
+    }) => Promise<{ summaryMarkdown: string; workerCount: number; block: TranscriptBlock }>;
   };
   projects: {
     list: (includeArchived?: boolean) => Promise<Project[]>;
     pickAndOpen: () => Promise<Project | null>;
-    openPath: (rootPath: string) => Promise<Project>;
+    pickDirectory: () => Promise<string | null>;
+    openPath: (rootPath: string, name?: string) => Promise<Project>;
     revealInFolder: (rootPath: string) => Promise<void>;
     update: (input: {
       id: string;
       name?: string;
       pinned?: boolean;
       archived?: boolean;
+      instructionsEnabled?: boolean;
     }) => Promise<Project>;
+    addRoot: (projectId: string, rootPath: string) => Promise<Project>;
+    removeRoot: (projectId: string, rootId: string) => Promise<Project>;
+    setPrimaryRoot: (projectId: string, rootId: string) => Promise<Project>;
+    getInstructions: (
+      projectId: string | null,
+      preferredFile?: "AGENTS.md" | ".agy/instructions.md",
+    ) => Promise<InstructionsSnapshot>;
+    saveInstructions: (input: {
+      scope: "global" | "project";
+      projectId?: string | null;
+      projectFile?: "AGENTS.md" | ".agy/instructions.md";
+      content: string;
+    }) => Promise<InstructionsSnapshot>;
+  };
+  memories: {
+    list: (projectId: string) => Promise<ProjectMemory[]>;
+    create: (input: {
+      projectId: string;
+      title: string;
+      content: string;
+      enabled?: boolean;
+    }) => Promise<ProjectMemory>;
+    update: (input: {
+      id: string;
+      title?: string;
+      content?: string;
+      enabled?: boolean;
+    }) => Promise<ProjectMemory>;
+    delete: (id: string) => Promise<void>;
+  };
+  mcp: {
+    list: (projectId?: string) => Promise<McpServer[]>;
+    create: (input: {
+      name: string;
+      scope: McpScope;
+      projectId?: string | null;
+      transport: McpTransport;
+      command?: string | null;
+      args?: string[];
+      env?: Record<string, string>;
+      url?: string | null;
+      headers?: Record<string, string>;
+      enabled?: boolean;
+    }) => Promise<McpServer>;
+    update: (input: {
+      id: string;
+      name?: string;
+      scope?: McpScope;
+      projectId?: string | null;
+      transport?: McpTransport;
+      command?: string | null;
+      args?: string[];
+      env?: Record<string, string>;
+      url?: string | null;
+      headers?: Record<string, string>;
+      enabled?: boolean;
+    }) => Promise<McpServer>;
+    toggle: (id: string, enabled: boolean) => Promise<McpServer>;
+    delete: (id: string) => Promise<void>;
+    test: (id: string) => Promise<McpTestResult>;
+  };
+  skills: {
+    list: (projectPath?: string | null) => Promise<SkillEntry[]>;
+    toggle: (skillKey: string, enabled: boolean) => Promise<void>;
+    save: (input: {
+      scope: "global" | "project";
+      projectPath?: string | null;
+      filePath: string;
+      relPath?: string | null;
+      content: string;
+    }) => Promise<void>;
+    create: (input: {
+      scope: "global" | "project";
+      projectPath?: string | null;
+      name: string;
+      description: string;
+      body: string;
+    }) => Promise<SkillEntry>;
+    importFolder: (
+      scope: "global" | "project",
+      projectPath?: string | null,
+    ) => Promise<SkillEntry | null>;
+  };
+  subagents: {
+    list: () => Promise<CustomSubagent[]>;
+    create: (input: {
+      slug: string;
+      name: string;
+      description?: string;
+      systemPrompt?: string;
+      model?: string | null;
+      permissionMode?: PermissionMode | null;
+      enabled?: boolean;
+    }) => Promise<CustomSubagent>;
+    update: (input: {
+      id: string;
+      slug?: string;
+      name?: string;
+      description?: string;
+      systemPrompt?: string;
+      model?: string | null;
+      permissionMode?: PermissionMode | null;
+      enabled?: boolean;
+    }) => Promise<CustomSubagent>;
+    toggle: (id: string, enabled: boolean) => Promise<CustomSubagent>;
+    delete: (id: string) => Promise<void>;
+  };
+  plugins: {
+    list: () => Promise<InstalledPlugin[]>;
+    toggle: (pluginId: string, enabled: boolean) => Promise<InstalledPlugin[]>;
+    importFolder: () => Promise<InstalledPlugin | null>;
+    createSample: () => Promise<InstalledPlugin>;
+    uninstall: (pluginId: string) => Promise<InstalledPlugin[]>;
   };
   sessions: {
     list: (projectId?: string | null, includeArchived?: boolean) => Promise<Session[]>;
@@ -123,6 +336,21 @@ export interface AgyDesktopApi {
     }) => Promise<Session>;
     delete: (id: string) => Promise<void>;
     fork: (id: string, title?: string) => Promise<Session>;
+    branchAndTruncate: (input: {
+      sessionId: string;
+      fromBlockId?: string | null;
+      fromTurnId?: string | null;
+      branchTitle?: string | null;
+    }) => Promise<{ session: Session; branch: Session }>;
+    exportSession: (
+      sessionId: string,
+      format: "markdown" | "json",
+    ) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean }>;
+    scanImportSources: () => Promise<ScannedExternalSession[]>;
+    importSessions: (
+      items: Array<{ source: ImportSourceKind; filePath: string; externalId?: string }>,
+    ) => Promise<SessionImportSummary>;
+    importFile: (source?: ImportSourceKind | "auto") => Promise<SessionImportSummary | null>;
     getTranscript: (sessionId: string) => Promise<{
       turns: Turn[];
       blocks: TranscriptBlock[];
@@ -131,6 +359,30 @@ export interface AgyDesktopApi {
       pendingAsks: PendingAskRequest[];
       queuedPrompts: QueuedPromptItem[];
     }>;
+  };
+  search: {
+    transcripts: (
+      query: string,
+      projectId?: string | null,
+      limit?: number,
+    ) => Promise<TranscriptSearchHit[]>;
+  };
+  notifications: {
+    list: (unreadOnly?: boolean, limit?: number) => Promise<AppNotification[]>;
+    markRead: (id: string) => Promise<AppNotification>;
+    markAllRead: () => Promise<{ ok: true; updatedCount: number }>;
+    clear: () => Promise<{ ok: true; removedCount: number }>;
+  };
+  native: {
+    respondCloseRequest: (input: {
+      action: "tray" | "quit" | "cancel";
+      remember?: boolean;
+      behavior?: CloseBehavior;
+    }) => Promise<void>;
+    getLauncherStatus: () => Promise<LauncherStatus>;
+    launcherExecute: (action: LauncherAction) => Promise<void>;
+    launcherHide: () => Promise<void>;
+    refreshTray: () => Promise<void>;
   };
   agent: {
     sendPrompt: (input: SendPromptInput) => Promise<{ turnId: string; queued?: boolean }>;
@@ -191,5 +443,92 @@ export interface AgyDesktopApi {
     reload: () => Promise<void>;
     openExternal: (url: string) => Promise<void>;
     onStateChange: (listener: (state: PreviewState) => void) => () => void;
+  };
+  scheduled: {
+    list: () => Promise<ScheduledTask[]>;
+    create: (input: {
+      name: string;
+      projectId?: string | null;
+      prompt: string;
+      scheduleKind: ScheduleKind;
+      intervalMinutes?: number | null;
+      timeOfDay?: string | null;
+      weekdays?: number[];
+      cronExpr?: string | null;
+      sessionMode?: SessionMode;
+      permissionMode?: PermissionMode;
+      modelId?: string | null;
+      thoughtLevel?: string | null;
+      sessionStrategy?: SessionStrategy;
+      enabled?: boolean;
+    }) => Promise<ScheduledTask>;
+    update: (input: {
+      id: string;
+      name?: string;
+      projectId?: string | null;
+      prompt?: string;
+      scheduleKind?: ScheduleKind;
+      intervalMinutes?: number | null;
+      timeOfDay?: string | null;
+      weekdays?: number[];
+      cronExpr?: string | null;
+      sessionMode?: SessionMode;
+      permissionMode?: PermissionMode;
+      modelId?: string | null;
+      thoughtLevel?: string | null;
+      sessionStrategy?: SessionStrategy;
+      enabled?: boolean;
+    }) => Promise<ScheduledTask>;
+    delete: (id: string) => Promise<void>;
+    listRuns: (taskId: string, limit?: number) => Promise<ScheduledRun[]>;
+    runNow: (taskId: string) => Promise<ScheduledTriggerResult>;
+    previewNextRun: (input: {
+      scheduleKind: ScheduleKind;
+      intervalMinutes?: number | null;
+      timeOfDay?: string | null;
+      weekdays?: number[];
+      cronExpr?: string | null;
+      enabled?: boolean;
+    }) => Promise<{ ok: boolean; nextRunAt: number | null; error?: string }>;
+  };
+  worktree: {
+    probe: (projectPath: string) => Promise<WorktreeProbeResult>;
+    create: (input: {
+      projectId: string;
+      projectPath: string;
+      sessionTitle?: string;
+      baseBranch?: string | null;
+      mode?: SessionMode;
+      permissionMode?: PermissionMode;
+      modelId?: string | null;
+      thoughtLevel?: string | null;
+    }) => Promise<{ session: Session; isDirty: boolean }>;
+    list: (projectPath: string) => Promise<WorktreeInfo[]>;
+    status: (
+      projectPath: string,
+      worktreePath: string,
+      baseBranch: string,
+    ) => Promise<WorktreeStatus>;
+    sync: (
+      projectPath: string,
+      worktreePath: string,
+      baseBranch: string,
+    ) => Promise<WorktreeSyncResult>;
+    merge: (input: {
+      projectPath: string;
+      worktreePath: string;
+      branch: string;
+      baseBranch: string;
+      previewOnly?: boolean;
+      sessionId?: string | null;
+    }) => Promise<WorktreeMergeResult>;
+    cleanup: (input: {
+      projectPath: string;
+      worktreePath: string;
+      branch: string;
+      sessionId?: string | null;
+      force?: boolean;
+    }) => Promise<WorktreeCleanupResult>;
+    openFolder: (worktreePath: string) => Promise<void>;
   };
 }
