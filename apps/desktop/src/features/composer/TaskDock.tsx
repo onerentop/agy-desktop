@@ -1,4 +1,9 @@
-import type { BackgroundTaskOutput } from "@agy-desktop/shared";
+import type {
+  BackgroundTaskOutput,
+  BackgroundTaskSummary,
+  SessionTodo,
+  TodoStep,
+} from "@agy-desktop/shared";
 import {
   CheckCircle2,
   ChevronDown,
@@ -17,6 +22,10 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 
+const EMPTY_TODOS: SessionTodo[] = [];
+const EMPTY_LIVE_STEPS: TodoStep[] = [];
+const EMPTY_BG_TASKS: BackgroundTaskSummary[] = [];
+
 export function TaskDock({
   sessionId,
   workspacePath,
@@ -27,9 +36,9 @@ export function TaskDock({
   maxWidth: number;
 }) {
   const { t } = useTranslation();
-  const persistedTodos = useAppStore((s) => s.todosBySession[sessionId] ?? []);
-  const liveSteps = useAppStore((s) => s.todoStepsBySession[sessionId] ?? []);
-  const bgTasks = useAppStore((s) => s.bgTasksBySession[sessionId] ?? []);
+  const persistedTodos = useAppStore((s) => s.todosBySession[sessionId]) ?? EMPTY_TODOS;
+  const liveSteps = useAppStore((s) => s.todoStepsBySession[sessionId]) ?? EMPTY_LIVE_STEPS;
+  const bgTasks = useAppStore((s) => s.bgTasksBySession[sessionId]) ?? EMPTY_BG_TASKS;
   const refreshTodos = useAppStore((s) => s.refreshTodos);
   const refreshBgTasks = useAppStore((s) => s.refreshBgTasks);
   const showToast = useAppStore((s) => s.showToast);

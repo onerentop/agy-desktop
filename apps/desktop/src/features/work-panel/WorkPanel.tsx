@@ -5,6 +5,7 @@ import type {
   ProjectRoot,
   ReviewSnapshot,
   Session,
+  SessionArtifact,
   Turn,
   WorkingTreeDiffEntry,
 } from "@agy-desktop/shared";
@@ -699,12 +700,14 @@ function ReviewTab({
   );
 }
 
+const EMPTY_ARTIFACTS: SessionArtifact[] = [];
+
 function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: ProjectRoot[] }) {
   const { t } = useTranslation();
   const activeSessionId = useAppStore((s) => s.activeSessionId);
-  const artifacts = useAppStore((s) =>
-    activeSessionId ? (s.artifactsBySession[activeSessionId] ?? []) : [],
-  );
+  const artifacts =
+    useAppStore((s) => (activeSessionId ? s.artifactsBySession[activeSessionId] : undefined)) ??
+    EMPTY_ARTIFACTS;
   const insertComposerText = useAppStore((s) => s.insertComposerText);
   const selectedFile = useAppStore((s) => s.workPanelSelectedFile);
   const setSelectedFile = useAppStore((s) => s.setWorkPanelSelectedFile);
