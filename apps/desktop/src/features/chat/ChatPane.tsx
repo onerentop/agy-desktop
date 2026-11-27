@@ -37,7 +37,11 @@ import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
 import { RadialMenu } from "./RadialMenu.tsx";
 import { ActiveSubagentsStrip, extractInlineSubagentMention } from "./SubagentChatCard.tsx";
 import { TurnProcessDisclosure } from "./TurnProcessDisclosure.tsx";
-import { buildProcessEntries, projectTranscriptSegments } from "./turnProcessModel.ts";
+import {
+  buildProcessEntries,
+  filterSupersededLiveBlocks,
+  projectTranscriptSegments,
+} from "./turnProcessModel.ts";
 
 function formatDuration(startedAt: number, endedAt: number | null): string {
   if (!endedAt || endedAt <= startedAt) return "";
@@ -381,16 +385,6 @@ export function ChatPane() {
     return result;
   }, [blocks, turnById]);
 
-  const transcriptSegments = useMemo(
-    () =>
-      projectTranscriptSegments(blocks, {
-        projectPath: effectiveWorkspacePath,
-        turnById,
-        showThinking: config.showThinking,
-      }),
-    [blocks, effectiveWorkspacePath, turnById, config.showThinking],
-  );
-
   const liveProcess = useMemo(() => {
     if (!isRunning || !streamTimeline || streamTimeline.length === 0) return null;
     const built = buildProcessEntries(streamTimeline, {
@@ -400,6 +394,34 @@ export function ChatPane() {
     });
     return built.entries.length > 0 ? built : null;
   }, [isRunning, config.showThinking, streamTimeline, effectiveWorkspacePath]);
+
+  const activeRunningTurnId = useMemo(() => {
+    if (!isRunning) return null;
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      if (turns[i]?.status === "running") return turns[i]?.id ?? null;
+    }
+    return null;
+  }, [isRunning, turns]);
+
+  const visibleBlocks = useMemo(
+    () =>
+      filterSupersededLiveBlocks(blocks, {
+        activeRunningTurnId,
+        hasLiveProcess: Boolean(liveProcess),
+        hasLiveText: Boolean(streamText),
+      }),
+    [blocks, activeRunningTurnId, liveProcess, streamText],
+  );
+
+  const transcriptSegments = useMemo(
+    () =>
+      projectTranscriptSegments(visibleBlocks, {
+        projectPath: effectiveWorkspacePath,
+        turnById,
+        showThinking: config.showThinking,
+      }),
+    [visibleBlocks, effectiveWorkspacePath, turnById, config.showThinking],
+  );
 
   const scrollToBottom = useCallback((smooth = true) => {
     const el = scrollRef.current;
@@ -740,6 +762,7 @@ export function ChatPane() {
                           forceReveal={hasHighlighted}
                           projectPath={effectiveWorkspacePath}
                           autoCollapseThinking={config.autoCollapseThinking}
+                          startedAt={turn?.startedAt}
                           durationLabel={
                             turn ? formatDuration(turn.startedAt, turn.endedAt) : undefined
                           }

@@ -2,6 +2,7 @@ import type { TranscriptBlock, Turn } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
 import {
   extractUniqueRelativePaths,
+  filterSupersededLiveBlocks,
   normalizeToolPath,
   projectTranscriptSegments,
   toProjectRelativePath,
@@ -236,5 +237,57 @@ describe("Turn process presentation & deduplication", () => {
       expect(proc.entries[2]?.kind === "thinking" && proc.entries[2].text).toContain("Step 2");
       expect(proc.entries[5]?.kind === "thinking" && proc.entries[5].text).toContain("Step 3");
     }
+  });
+
+  it("suppresses persisted process/text blocks of the active running turn when liveProcess is rendered", () => {
+    const mk = (
+      id: string,
+      turnId: string,
+      role: TranscriptBlock["role"],
+      kind: TranscriptBlock["kind"],
+    ): TranscriptBlock => ({
+      id,
+      sessionId: "s1",
+      turnId,
+      seq: 1,
+      role,
+      kind,
+      payload: { text: id },
+      createdAt: 1000,
+    });
+
+    const blocks: TranscriptBlock[] = [
+      mk("u1", "t1", "user", "text"),
+      mk("th1", "t1", "assistant", "thinking"),
+      mk("tc1", "t1", "assistant", "tool_call"),
+      mk("a1", "t1", "assistant", "text"),
+      mk("u2", "t2", "user", "text"),
+      mk("th2", "t2", "assistant", "thinking"),
+      mk("tc2", "t2", "assistant", "tool_call"),
+      mk("perm2", "t2", "system", "permission"),
+      mk("a2", "t2", "assistant", "text"),
+    ];
+
+    const filtered = filterSupersededLiveBlocks(blocks, {
+      activeRunningTurnId: "t2",
+      hasLiveProcess: true,
+      hasLiveText: false,
+    });
+    expect(filtered.map((b) => b.id)).toEqual(["u1", "th1", "tc1", "a1", "u2", "a2"]);
+
+    const filteredAll = filterSupersededLiveBlocks(blocks, {
+      activeRunningTurnId: "t2",
+      hasLiveProcess: true,
+      hasLiveText: true,
+    });
+    expect(filteredAll.map((b) => b.id)).toEqual(["u1", "th1", "tc1", "a1", "u2"]);
+
+    // When live overlay is absent (e.g., after cold reload), persisted blocks remain intact
+    const kept = filterSupersededLiveBlocks(blocks, {
+      activeRunningTurnId: "t2",
+      hasLiveProcess: false,
+      hasLiveText: false,
+    });
+    expect(kept).toHaveLength(blocks.length);
   });
 });

@@ -369,6 +369,32 @@ function isProcessBlock(block: TranscriptBlock): boolean {
 }
 
 /**
+ * Filters out already-persisted blocks belonging to the currently streaming turn when the live
+ * stream overlay (`liveProcess` / `streamText`) is actively rendering them. Prevents duplicate
+ * "正在执行" process blocks when navigating into an already-running session mid-turn.
+ */
+export function filterSupersededLiveBlocks(
+  blocks: TranscriptBlock[],
+  options: {
+    activeRunningTurnId: string | null;
+    hasLiveProcess: boolean;
+    hasLiveText: boolean;
+  },
+): TranscriptBlock[] {
+  const { activeRunningTurnId, hasLiveProcess, hasLiveText } = options;
+  if (!activeRunningTurnId || (!hasLiveProcess && !hasLiveText)) {
+    return blocks;
+  }
+  return blocks.filter((b) => {
+    if (b.turnId !== activeRunningTurnId) return true;
+    if (b.role === "user") return true;
+    if (hasLiveProcess && isProcessBlock(b)) return false;
+    if (hasLiveText && b.role === "assistant" && b.kind === "text") return false;
+    return true;
+  });
+}
+
+/**
  * Projects flat transcript blocks into render segments where contiguous assistant process blocks
  * (`thinking`, `tool_call`, `permission`, `ask`) in the same turn are folded into one collapsible
  * `TurnProcessSegment`, leaving user prompts, assistant answers, errors, and compaction dividers
