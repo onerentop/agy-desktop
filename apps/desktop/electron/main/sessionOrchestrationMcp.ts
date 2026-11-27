@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type {
   AcpNormalizedEvent,
   AppConfig,
+  CustomSubagent,
   PermissionMode,
   Project,
   Session,
@@ -151,10 +152,14 @@ export interface SessionOrchestrationDeps {
     text: string;
     steer?: boolean;
   }) => Promise<{ turnId: string; queued?: boolean }>;
-  runTurnAndWait: (input: {
-    sessionId: string;
-    text: string;
-  }) => Promise<{ turnId: string; status: "completed" | "cancelled" | "error"; error?: string }>;
+  listSubagents?: (projectPath?: string | null) => Promise<CustomSubagent[]>;
+  runTurnAndWait: (
+    input: {
+      sessionId: string;
+      text: string;
+    },
+    opts?: { overrideSubagent?: CustomSubagent | null },
+  ) => Promise<{ turnId: string; status: "completed" | "cancelled" | "error"; error?: string }>;
   cancelTurn: (sessionId: string) => Promise<void>;
   isSessionRunning: (sessionId: string) => boolean;
   waitForSessionIdle: (
@@ -168,6 +173,10 @@ interface DelegatedTaskRecord {
   taskId: string;
   parentSessionId: string;
   childSessionId: string;
+  subagentSlug: string | null;
+  subagentName: string | null;
+  subagentTools: string[];
+  modelId: string | null;
   role: string;
   title: string;
   task: string;
@@ -222,6 +231,11 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
       type: "object",
       required: ["task"],
       properties: {
+        subagent: {
+          type: "string",
+          description:
+            "Optional subagent slug from [AVAILABLE SUBAGENTS] (e.g. 'fixer', 'ui-designer', 'code-reviewer', 'explorer', 'test-runner', 'debugger'). Automatically applies that subagent's system prompt, preferred model, and tool scope.",
+        },
         task: { type: "string", description: "Self-contained instructions for the child session." },
         title: {
           type: "string",
@@ -658,11 +672,47 @@ export class SessionOrchestrationMcpService {
     // Synchronously reserve a slot before async DB/worktree creation to eliminate TOCTOU races
     this.pendingReservations += 1;
 
+    const projects = caller.projectId ? await this.deps.listProjects().catch(() => []) : [];
+    const callerProject = caller.projectId
+      ? (projects.find((p) => p.id === caller.projectId) ?? null)
+      : null;
+    const effectiveProjectPath = caller.worktreePath ?? callerProject?.rootPath ?? null;
+
+    const requestedSubagent = asString(args.subagent)?.trim();
+    let matchedSubagent: CustomSubagent | null = null;
+    if (requestedSubagent && this.deps.listSubagents) {
+      const allSubs = await this.deps.listSubagents(effectiveProjectPath).catch(() => []);
+      const needle = requestedSubagent.toLowerCase();
+      const scopeRank = (scope?: CustomSubagent["scope"]) =>
+        scope === "project" ? 3 : scope === "global" ? 2 : 1;
+      const matches = allSubs
+        .filter(
+          (s) =>
+            s.enabled &&
+            (s.slug.toLowerCase() === needle ||
+              s.id.toLowerCase() === needle ||
+              s.name.toLowerCase() === needle),
+        )
+        .sort((a, b) => scopeRank(b.scope) - scopeRank(a.scope));
+      matchedSubagent = matches[0] ?? null;
+    }
+
+    const explicitPerm = asPermissionMode(args.permissionMode);
+    const subagentClampedPerm =
+      !explicitPerm && matchedSubagent?.permissionMode
+        ? PERMISSION_MODE_RANK[matchedSubagent.permissionMode] <=
+          PERMISSION_MODE_RANK[caller.permissionMode]
+          ? matchedSubagent.permissionMode
+          : caller.permissionMode
+        : undefined;
+
     const { permissionMode, mode } = resolveDelegatedModes(caller, {
-      permissionMode: asPermissionMode(args.permissionMode),
+      permissionMode: explicitPerm ?? subagentClampedPerm,
     });
 
-    const role = asString(args.role)?.trim() || "Worker";
+    const role =
+      asString(args.role)?.trim() ||
+      (matchedSubagent ? `${matchedSubagent.name} (${matchedSubagent.slug})` : "Worker");
     const explicitTitle = asString(args.title)?.trim();
     const derivedTaskTitle =
       task
@@ -673,8 +723,11 @@ export class SessionOrchestrationMcpService {
         .replace(/[`*_~]+/g, "")
         .slice(0, 36)
         .trim() || role;
-    const title = explicitTitle || derivedTaskTitle;
-    const modelId = asString(args.modelId)?.trim() || caller.modelId || null;
+    const title =
+      explicitTitle ||
+      (matchedSubagent ? `${matchedSubagent.name} · ${derivedTaskTitle}` : derivedTaskTitle);
+    const modelId =
+      asString(args.modelId)?.trim() || matchedSubagent?.model || caller.modelId || null;
     const isolation = args.isolation === "worktree" ? "worktree" : "shared";
     const waitMode = args.mode === "wait" ? "wait" : "async";
     const timeoutMs = clampTimeout(asNumber(args.timeoutMs));
@@ -690,8 +743,7 @@ export class SessionOrchestrationMcpService {
             "Worktree isolation requires the caller session to belong to a Git project.",
           );
         }
-        const projects = await this.deps.listProjects();
-        const proj = projects.find((p) => p.id === caller.projectId);
+        const proj = callerProject;
         if (!proj) {
           throw new Error(`Project not found for worktree isolation: ${caller.projectId}`);
         }
@@ -730,6 +782,10 @@ export class SessionOrchestrationMcpService {
       taskId,
       parentSessionId: caller.id,
       childSessionId: childSession.id,
+      subagentSlug: matchedSubagent?.slug ?? requestedSubagent?.toLowerCase() ?? null,
+      subagentName: matchedSubagent?.name ?? null,
+      subagentTools: matchedSubagent?.tools ? [...matchedSubagent.tools] : [],
+      modelId,
       role,
       title: childSession.title || title,
       task,
@@ -766,10 +822,13 @@ export class SessionOrchestrationMcpService {
           .catch(() => {});
       }
       try {
-        const res = await this.deps.runTurnAndWait({
-          sessionId: childSession.id,
-          text: task,
-        });
+        const res = await this.deps.runTurnAndWait(
+          {
+            sessionId: childSession.id,
+            text: task,
+          },
+          matchedSubagent ? { overrideSubagent: matchedSubagent } : undefined,
+        );
         if (!this.cancelledTaskIds.has(taskId)) {
           const blocks = await this.deps.listTranscript(childSession.id).catch(() => []);
           const summary = extractLatestAssistantReply(blocks);
@@ -843,6 +902,10 @@ export class SessionOrchestrationMcpService {
       taskId: record.taskId,
       childSessionId: record.childSessionId,
       parentSessionId: record.parentSessionId,
+      ...(record.subagentSlug ? { subagentSlug: record.subagentSlug } : {}),
+      ...(record.subagentName ? { subagentName: record.subagentName } : {}),
+      ...(record.subagentTools.length > 0 ? { subagentTools: record.subagentTools } : {}),
+      ...(record.modelId ? { modelId: record.modelId } : {}),
       role: record.role,
       title: record.title,
       isolation: record.isolation,

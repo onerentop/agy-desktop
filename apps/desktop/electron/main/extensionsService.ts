@@ -4,16 +4,24 @@ import os from "node:os";
 import path from "node:path";
 import type { AcpMcpServerInput } from "@agy-desktop/antigravity-acp";
 import {
+  type CustomSubagent,
   type InstalledPlugin,
   type InstructionsSnapshot,
   type McpServer,
   type McpTestResult,
+  type PermissionMode,
   type PluginCatalogEntry,
   type PluginManifest,
   PluginManifestSchema,
   type PluginReview,
   type SkillEntry,
 } from "@agy-desktop/shared";
+import {
+  inferToolsFromPermission,
+  materializeBuiltInSubagents,
+  parseSubagentMarkdown,
+  sanitizeSubagentModel,
+} from "./builtinSubagents.ts";
 import type { RustHostClient } from "./hostClient.ts";
 import { listPluginCatalog, materializeCatalogPlugin } from "./pluginCatalog.ts";
 import { extractZipSafely } from "./zipInstall.ts";
@@ -958,6 +966,315 @@ export class ExtensionsService {
       content: input.content,
     });
     return await this.getInstructions(proj.id, relPath);
+  }
+
+  // --- Subagents (Built-in + SQLite Custom + ~/.agents/subagents & Project Markdown) ---
+
+  getGlobalSubagentDirs(): string[] {
+    const home = os.homedir();
+    return [path.join(home, ".agents", "subagents"), path.join(home, ".gemini", "subagents")];
+  }
+
+  private async readSubagentConfigMeta(): Promise<{
+    disabledIds: Set<string>;
+    toolsById: Record<string, string[]>;
+    modelsById: Record<string, string | null>;
+    knownModelIds: Set<string>;
+  }> {
+    const cfg = await this.host
+      .call("config.getAll", {})
+      .catch(() => ({}) as Record<string, unknown>);
+    const rawDisabled = Array.isArray(cfg.disabledSubagentIds) ? cfg.disabledSubagentIds : [];
+    const rawTools =
+      cfg.subagentToolsById && typeof cfg.subagentToolsById === "object"
+        ? (cfg.subagentToolsById as Record<string, string[]>)
+        : {};
+    const rawModels =
+      cfg.subagentModelsById && typeof cfg.subagentModelsById === "object"
+        ? (cfg.subagentModelsById as Record<string, string | null>)
+        : {};
+    const knownModelIds = new Set<string>();
+    if (Array.isArray(cfg.cachedModels)) {
+      for (const m of cfg.cachedModels) {
+        if (m && typeof m === "object" && typeof (m as { id?: unknown }).id === "string") {
+          knownModelIds.add((m as { id: string }).id);
+        }
+      }
+    }
+    return {
+      disabledIds: new Set(rawDisabled.filter((x): x is string => typeof x === "string")),
+      toolsById: { ...rawTools },
+      modelsById: { ...rawModels },
+      knownModelIds,
+    };
+  }
+
+  async listSubagents(projectPath?: string | null): Promise<CustomSubagent[]> {
+    const [meta, dbRows] = await Promise.all([
+      this.readSubagentConfigMeta(),
+      this.host.call("subagent.list", {}).catch(() => []),
+    ]);
+
+    const builtIns = materializeBuiltInSubagents(meta.disabledIds).map((sub) => {
+      const override = meta.modelsById[sub.id];
+      return {
+        ...sub,
+        model: override ? sanitizeSubagentModel(override, meta.knownModelIds) : null,
+      };
+    });
+
+    const dbSubagents: CustomSubagent[] = dbRows.map((row) => {
+      const savedTools = meta.toolsById[row.id];
+      return {
+        ...row,
+        model: sanitizeSubagentModel(row.model, meta.knownModelIds),
+        scope: "global",
+        tools:
+          savedTools && savedTools.length > 0
+            ? savedTools
+            : inferToolsFromPermission(row.permissionMode),
+        sourcePath: null,
+        readonly: false,
+      };
+    });
+
+    const fsGlobal: CustomSubagent[] = [];
+    const fsProject: CustomSubagent[] = [];
+    const seenFiles = new Set<string>();
+
+    const scanDir = (dir: string, scope: "global" | "project", target: CustomSubagent[]) => {
+      if (!fs.existsSync(dir)) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".md")) continue;
+        const fullPath = path.resolve(dir, entry.name);
+        const dedupeKey = process.platform === "win32" ? fullPath.toLowerCase() : fullPath;
+        if (seenFiles.has(dedupeKey)) continue;
+        seenFiles.add(dedupeKey);
+
+        try {
+          const raw = fs.readFileSync(fullPath, "utf8");
+          const stat = fs.statSync(fullPath);
+          const fallbackSlug = slugifyName(entry.name.replace(/\.md$/i, ""));
+          const parsed = parseSubagentMarkdown(raw, fallbackSlug);
+          const id = `fs:${scope}:${fullPath}`;
+          const hasExplicitOverride = Object.hasOwn(meta.modelsById, id);
+          const effectiveModel = hasExplicitOverride
+            ? sanitizeSubagentModel(meta.modelsById[id], meta.knownModelIds)
+            : sanitizeSubagentModel(parsed.model, meta.knownModelIds);
+          target.push({
+            id,
+            slug: parsed.slug,
+            name: parsed.name,
+            description: parsed.description,
+            systemPrompt: parsed.systemPrompt,
+            model: effectiveModel,
+            permissionMode: parsed.permissionMode,
+            enabled: !meta.disabledIds.has(id),
+            scope,
+            tools: parsed.tools,
+            sourcePath: fullPath,
+            readonly: true,
+            createdAt: Math.round(stat.birthtimeMs || stat.mtimeMs),
+            updatedAt: Math.round(stat.mtimeMs),
+          });
+        } catch {
+          // ignore unreadable subagent markdown file
+        }
+      }
+    };
+
+    for (const dir of this.getGlobalSubagentDirs()) {
+      scanDir(dir, "global", fsGlobal);
+    }
+    if (projectPath) {
+      for (const rel of [".agents/subagents", ".agent/subagents"]) {
+        scanDir(path.join(projectPath, rel), "project", fsProject);
+      }
+    }
+
+    fsGlobal.sort((a, b) => a.name.localeCompare(b.name));
+    fsProject.sort((a, b) => a.name.localeCompare(b.name));
+
+    return [...builtIns, ...dbSubagents, ...fsGlobal, ...fsProject];
+  }
+
+  async createSubagent(input: {
+    slug: string;
+    name: string;
+    description?: string;
+    systemPrompt?: string;
+    model?: string | null;
+    permissionMode?: PermissionMode | null;
+    tools?: string[];
+    enabled?: boolean;
+  }): Promise<CustomSubagent> {
+    const created = await this.host.call("subagent.create", {
+      slug: input.slug,
+      name: input.name,
+      description: input.description,
+      systemPrompt: input.systemPrompt,
+      model: input.model,
+      permissionMode: input.permissionMode,
+      enabled: input.enabled,
+    });
+    const tools =
+      input.tools && input.tools.length > 0
+        ? [...new Set(input.tools.map((t) => t.trim()).filter(Boolean))]
+        : inferToolsFromPermission(created.permissionMode);
+    if (input.tools) {
+      const meta = await this.readSubagentConfigMeta();
+      meta.toolsById[created.id] = tools;
+      await this.host.call("config.set", {
+        key: "subagentToolsById",
+        value: meta.toolsById,
+      });
+    }
+    return {
+      ...created,
+      scope: "global",
+      tools,
+      sourcePath: null,
+      readonly: false,
+    };
+  }
+
+  async updateSubagent(input: {
+    id: string;
+    slug?: string;
+    name?: string;
+    description?: string;
+    systemPrompt?: string;
+    model?: string | null;
+    permissionMode?: PermissionMode | null;
+    tools?: string[];
+    enabled?: boolean;
+  }): Promise<CustomSubagent> {
+    if (input.id.startsWith("builtin:") || input.id.startsWith("fs:")) {
+      throw new Error("Built-in or file-based subagents are read-only; duplicate to customize.");
+    }
+    const updated = await this.host.call("subagent.update", {
+      id: input.id,
+      slug: input.slug,
+      name: input.name,
+      description: input.description,
+      systemPrompt: input.systemPrompt,
+      model: input.model,
+      permissionMode: input.permissionMode,
+      enabled: input.enabled,
+    });
+    const meta = await this.readSubagentConfigMeta();
+    let tools = meta.toolsById[updated.id] ?? inferToolsFromPermission(updated.permissionMode);
+    if (input.tools !== undefined) {
+      tools =
+        input.tools.length > 0
+          ? [...new Set(input.tools.map((t) => t.trim()).filter(Boolean))]
+          : inferToolsFromPermission(updated.permissionMode);
+      meta.toolsById[updated.id] = tools;
+      await this.host.call("config.set", {
+        key: "subagentToolsById",
+        value: meta.toolsById,
+      });
+    }
+    return {
+      ...updated,
+      scope: "global",
+      tools,
+      sourcePath: null,
+      readonly: false,
+    };
+  }
+
+  async toggleSubagent(
+    id: string,
+    enabled: boolean,
+    projectPath?: string | null,
+  ): Promise<CustomSubagent> {
+    if (id.startsWith("builtin:") || id.startsWith("fs:")) {
+      const meta = await this.readSubagentConfigMeta();
+      if (enabled) {
+        meta.disabledIds.delete(id);
+      } else {
+        meta.disabledIds.add(id);
+      }
+      await this.host.call("config.set", {
+        key: "disabledSubagentIds",
+        value: Array.from(meta.disabledIds),
+      });
+      const all = await this.listSubagents(projectPath);
+      const found = all.find((s) => s.id === id);
+      if (!found) {
+        throw new Error(`Subagent not found: ${id}`);
+      }
+      return found;
+    }
+    const updated = await this.host.call("subagent.toggle", { id, enabled });
+    const meta = await this.readSubagentConfigMeta();
+    return {
+      ...updated,
+      scope: "global",
+      tools: meta.toolsById[updated.id] ?? inferToolsFromPermission(updated.permissionMode),
+      sourcePath: null,
+      readonly: false,
+    };
+  }
+
+  async setSubagentModel(
+    id: string,
+    model: string | null,
+    projectPath?: string | null,
+  ): Promise<CustomSubagent> {
+    const cleanModel = model?.trim() || null;
+    if (id.startsWith("builtin:") || id.startsWith("fs:")) {
+      const meta = await this.readSubagentConfigMeta();
+      if (cleanModel) {
+        meta.modelsById[id] = cleanModel;
+      } else {
+        meta.modelsById[id] = null;
+      }
+      await this.host.call("config.set", {
+        key: "subagentModelsById",
+        value: meta.modelsById,
+      });
+      const all = await this.listSubagents(projectPath);
+      const found = all.find((s) => s.id === id);
+      if (!found) {
+        throw new Error(`Subagent not found: ${id}`);
+      }
+      return found;
+    }
+    const updated = await this.host.call("subagent.update", {
+      id,
+      model: cleanModel,
+    });
+    const meta = await this.readSubagentConfigMeta();
+    return {
+      ...updated,
+      scope: "global",
+      tools: meta.toolsById[updated.id] ?? inferToolsFromPermission(updated.permissionMode),
+      sourcePath: null,
+      readonly: false,
+    };
+  }
+
+  async deleteSubagent(id: string): Promise<void> {
+    if (id.startsWith("builtin:") || id.startsWith("fs:")) {
+      throw new Error("Built-in or file-based subagents cannot be deleted; disable them instead.");
+    }
+    await this.host.call("subagent.delete", { id });
+    const meta = await this.readSubagentConfigMeta();
+    if (id in meta.toolsById) {
+      delete meta.toolsById[id];
+      await this.host.call("config.set", {
+        key: "subagentToolsById",
+        value: meta.toolsById,
+      });
+    }
   }
 
   // --- Merged Effective MCP Servers for ACP ---

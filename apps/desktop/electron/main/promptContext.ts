@@ -470,13 +470,22 @@ export function parseInvokedSkill(text: string): { skillName: string; restText: 
 
 export function parseInvokedSubagent(text: string): { slug: string; cleanedText: string } | null {
   const match = /(?:^|\s)@agent:([a-zA-Z0-9_-]+)/i.exec(text);
-  if (!match?.[1]) return null;
-  const slug = match[1].toLowerCase();
-  const escaped = match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const cleanedText = text
-    .replace(new RegExp(`@agent:${escaped}(?![a-zA-Z0-9_-])`, "i"), "")
-    .trim();
-  return { slug, cleanedText };
+  if (match?.[1]) {
+    const slug = match[1].toLowerCase();
+    const escaped = match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const cleanedText = text
+      .replace(new RegExp(`@agent:${escaped}(?![a-zA-Z0-9_-])`, "i"), "")
+      .trim();
+    return { slug, cleanedText };
+  }
+  const taskMatch = /(?:^|\s)Task\(([a-zA-Z0-9_-]+)\)/i.exec(text);
+  if (taskMatch?.[1]) {
+    const slug = taskMatch[1].toLowerCase();
+    const escaped = taskMatch[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const cleanedText = text.replace(new RegExp(`Task\\(${escaped}\\)`, "i"), "").trim();
+    return { slug, cleanedText };
+  }
+  return null;
 }
 
 export function formatMemoriesWithBudget(
@@ -525,6 +534,7 @@ export interface BuildEffectivePromptInput {
   maxMemoryChars?: number;
   activeSkill?: SkillEntry | null;
   activeSubagent?: CustomSubagent | null;
+  availableSubagents?: CustomSubagent[];
   activeCustomMode?: CustomMode | null;
   referencedSnippets?: string;
   fastMode?: boolean;
@@ -571,6 +581,39 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
     if (memoryBlock) {
       sections.push(`[PROJECT MEMORY]\n${memoryBlock}`);
     }
+
+    if (!input.activeSubagent && input.availableSubagents && input.availableSubagents.length > 0) {
+      // Deduplicate by slug (project > global > builtin) so each Task(<slug>) maps cleanly
+      const scopeRank = (scope?: CustomSubagent["scope"]) =>
+        scope === "project" ? 3 : scope === "global" ? 2 : 1;
+      const bySlug = new Map<string, CustomSubagent>();
+      for (const sub of input.availableSubagents) {
+        if (!sub.enabled) continue;
+        const key = sub.slug.toLowerCase();
+        const existing = bySlug.get(key);
+        if (!existing || scopeRank(sub.scope) >= scopeRank(existing.scope)) {
+          bySlug.set(key, sub);
+        }
+      }
+      if (bySlug.size > 0) {
+        const rosterLines = [...bySlug.values()].slice(0, 16).map((sub) => {
+          const toolsText =
+            sub.tools && sub.tools.length > 0 ? ` [Tools: ${sub.tools.join(", ")}]` : "";
+          const desc = sub.description
+            ? ` — ${sub.description.replace(/\s+/g, " ").slice(0, 140)}`
+            : "";
+          return `- \`${sub.slug}\` (${sub.name})${toolsText}${desc}`;
+        });
+        sections.push(
+          [
+            "[AVAILABLE SUBAGENTS]",
+            'You can delegate focused subtasks to any of these enabled subagents by calling the MCP tool `delegate_task` with `subagent: "<slug>"` (each delegated subagent runs in an isolated child session with its own system prompt, configured model, and live in-chat subagent card):',
+            ...rosterLines,
+            "When the user asks to use a specific subagent (or a task clearly benefits from specialized or parallel delegation such as code review, UI design, test execution, or multi-file fixing), call `delegate_task` with `subagent` set to the matching slug.",
+          ].join("\n"),
+        );
+      }
+    }
   }
 
   if (input.activeSkill?.enabled) {
@@ -585,10 +628,14 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
   }
 
   if (input.activeSubagent?.enabled) {
+    const toolLine =
+      input.activeSubagent.tools && input.activeSubagent.tools.length > 0
+        ? `Tools: ${input.activeSubagent.tools.join(", ")}\n`
+        : "";
     sections.push(
       `[CUSTOM SUBAGENT PERSONA: ${input.activeSubagent.name} (@agent:${input.activeSubagent.slug})]\n${
         input.activeSubagent.description ? `Role: ${input.activeSubagent.description}\n` : ""
-      }${sanitizePromptText(input.activeSubagent.systemPrompt)}`,
+      }${toolLine}${sanitizePromptText(input.activeSubagent.systemPrompt)}`,
     );
   }
 

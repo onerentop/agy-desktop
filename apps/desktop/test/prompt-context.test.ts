@@ -1,6 +1,11 @@
 import type { CustomSubagent, ProjectMemory, SkillEntry } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
 import {
+  materializeBuiltInSubagents,
+  parseSubagentMarkdown,
+  sanitizeSubagentModel,
+} from "../electron/main/builtinSubagents.ts";
+import {
   buildEffectivePrompt,
   formatMemoriesWithBudget,
   parseInvokedSkill,
@@ -156,5 +161,71 @@ describe("Batch 2 prompt context assembly (instructions, memory, skills, subagen
       showFollowUpSuggestions: false,
     });
     expect(withoutFollowUps).not.toContain("[FOLLOW-UP SUGGESTIONS]");
+  });
+
+  it("materializes built-in subagents, parses markdown subagents, and supports Task(<slug>) invocation", () => {
+    const builtIns = materializeBuiltInSubagents(new Set(["builtin:ui-designer"]));
+    expect(builtIns.map((b) => b.slug)).toEqual([
+      "fixer",
+      "ui-designer",
+      "code-reviewer",
+      "explorer",
+      "test-runner",
+      "debugger",
+    ]);
+    expect(builtIns.find((b) => b.slug === "fixer")?.enabled).toBe(true);
+    expect(builtIns.find((b) => b.slug === "ui-designer")?.enabled).toBe(false);
+    expect(builtIns.find((b) => b.slug === "fixer")?.tools).toContain("Edit");
+
+    const parsedTask = parseInvokedSubagent("Task(code-reviewer) Audit the auth middleware");
+    expect(parsedTask).toEqual({
+      slug: "code-reviewer",
+      cleanedText: "Audit the auth middleware",
+    });
+
+    const parsedMd = parseSubagentMarkdown(
+      `---
+name: perf-auditor
+description: Profile hot paths and bundle size
+tools: [Read, Glob, Grep, Bash]
+permissionMode: ask
+---
+Measure before optimizing and cite exact file/line numbers.`,
+      "perf-auditor",
+    );
+    expect(parsedMd).toMatchObject({
+      slug: "perf-auditor",
+      name: "perf-auditor",
+      description: "Profile hot paths and bundle size",
+      tools: ["Read", "Glob", "Grep", "Bash"],
+      permissionMode: "ask",
+    });
+    expect(parsedMd.systemPrompt).toContain("Measure before optimizing");
+
+    const reviewer = builtIns.find((b) => b.slug === "code-reviewer");
+    expect(reviewer).toBeDefined();
+    const promptWithTools = buildEffectivePrompt({
+      userText: "Review diff",
+      sessionMode: "agent",
+      activeSubagent: reviewer ?? null,
+    });
+    expect(promptWithTools).toContain("Tools: Read, Glob, Grep");
+
+    const knownModels = new Set(["gemini-4-neon", "claude-sonnet-5-5"]);
+    expect(sanitizeSubagentModel("deepseek/deepseek-v4.1-flash", knownModels)).toBeNull();
+    expect(sanitizeSubagentModel("deepseek/deepseek-v4.1-flash", new Set())).toBeNull();
+    expect(sanitizeSubagentModel("gemini-4-neon", knownModels)).toBe("gemini-4-neon");
+    expect(sanitizeSubagentModel("CLAUDE-SONNET-5-5", knownModels)).toBe("claude-sonnet-5-5");
+
+    // Parent turns automatically receive [AVAILABLE SUBAGENTS] roster for enabled subagents
+    const rosterPrompt = buildEffectivePrompt({
+      userText: "帮我优化设置页并做代码审查",
+      sessionMode: "agent",
+      availableSubagents: builtIns,
+    });
+    expect(rosterPrompt).toContain("[AVAILABLE SUBAGENTS]");
+    expect(rosterPrompt).toContain("`fixer` (修复者)");
+    expect(rosterPrompt).toContain("`code-reviewer` (代码审查员)");
+    expect(rosterPrompt).not.toContain("`ui-designer`");
   });
 });

@@ -1595,8 +1595,8 @@ export class AgentBridge {
           const skillsPromise = skillMatch
             ? this.extensions.listSkills(effectiveWorkspacePath).catch(() => [])
             : Promise.resolve([]);
-          const subagentsPromise = subMatch
-            ? this.host.call("subagent.list", {}).catch(() => [])
+          const subagentsPromise = !opts?.overrideSubagent
+            ? this.extensions.listSubagents(effectiveWorkspacePath).catch(() => [])
             : Promise.resolve([]);
 
           const [userMcpServers, activeProfile] = await Promise.all([
@@ -1690,8 +1690,12 @@ export class AgentBridge {
 
           let activeSubagent: CustomSubagent | null = opts?.overrideSubagent ?? null;
           if (!activeSubagent && subMatch) {
-            activeSubagent =
-              allSubs.find((a) => a.enabled && a.slug.toLowerCase() === subMatch.slug) ?? null;
+            const scopeRank = (scope?: CustomSubagent["scope"]) =>
+              scope === "project" ? 3 : scope === "global" ? 2 : 1;
+            const matchingSubs = allSubs
+              .filter((a) => a.enabled && a.slug.toLowerCase() === subMatch.slug)
+              .sort((a, b) => scopeRank(b.scope) - scopeRank(a.scope));
+            activeSubagent = matchingSubs[0] ?? null;
             if (activeSubagent && subMatch.cleanedText) {
               workingText = subMatch.cleanedText;
             }
@@ -1759,6 +1763,7 @@ export class AgentBridge {
             memories,
             activeSkill,
             activeSubagent,
+            availableSubagents: allSubs,
             activeCustomMode,
             referencedSnippets,
             fastMode: session.fastMode,

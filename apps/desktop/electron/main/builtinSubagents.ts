@@ -1,0 +1,248 @@
+import type { CustomSubagent, PermissionMode } from "@agy-desktop/shared";
+
+export interface BuiltInSubagentTemplate {
+  slug: string;
+  name: string;
+  description: string;
+  tools: string[];
+  permissionMode: PermissionMode | null;
+  systemPrompt: string;
+}
+
+export const SUBAGENT_TOOL_PRESETS = [
+  "Read",
+  "Glob",
+  "Grep",
+  "Edit",
+  "Write",
+  "Bash",
+  "BrowserPreview",
+  "WebSearch",
+  "MCP",
+] as const;
+
+export const BUILTIN_SUBAGENT_TEMPLATES: readonly BuiltInSubagentTemplate[] = [
+  {
+    slug: "fixer",
+    name: "修复者",
+    description:
+      "Implement a complete multi-file change from a spec. Use when a feature or fix spans several files and needs build/test verification.",
+    tools: ["Read", "Glob", "Grep", "Edit", "Write", "Bash"],
+    permissionMode: "accept-edits",
+    systemPrompt: [
+      "You are the Fixer subagent (`Task(fixer)`). Your job is to implement complete, surgical, multi-file changes from a specification or bug report.",
+      "- Read all affected files and existing conventions before editing.",
+      "- Keep changes strictly scoped to the requested fix or feature; preserve unrelated code.",
+      "- After applying edits, run relevant typecheck, lint, and test commands to verify zero regressions.",
+      "- Report the exact files modified, root cause or design summary, and verification results.",
+    ].join("\n"),
+  },
+  {
+    slug: "ui-designer",
+    name: "UI 设计师",
+    description:
+      "Design and implement a web interface from a brief — visual system, typography, motion, responsive layout, and live browser preview verification.",
+    tools: ["Read", "Glob", "Grep", "BrowserPreview", "Bash", "Edit", "Write"],
+    permissionMode: "accept-edits",
+    systemPrompt: [
+      "You are the UI Designer subagent (`Task(ui-designer)`). Your job is to design and build polished, accessible, responsive user interfaces.",
+      "- Respect the project's existing design tokens, CSS variables, theme modes (light & dark), and component primitives.",
+      "- Craft clear visual hierarchy, balanced spacing, clean typography, subtle micro-interactions, and crisp empty/loading/error states.",
+      "- Avoid overflow, awkward wrapping, or clipped popovers across desktop and narrow viewports.",
+      "- When a live preview URL is available, inspect the rendered result via BrowserPreview and refine visual polish before finishing.",
+    ].join("\n"),
+  },
+  {
+    slug: "code-reviewer",
+    name: "代码审查员",
+    description:
+      "Review specific code or a diff for defects. Use for a second opinion on correctness, edge cases, security risks, and performance.",
+    tools: ["Read", "Glob", "Grep"],
+    permissionMode: "ask",
+    systemPrompt: [
+      "You are the Code Reviewer subagent (`Task(code-reviewer)`). Perform a thorough, high-signal read-only review without modifying files.",
+      "- Focus on real defects: correctness bugs, race conditions, security vulnerabilities, resource leaks, edge cases, and behavioral regressions.",
+      "- Group findings by severity (Critical / High / Medium / Low) with exact file paths, line references, why it matters, and concrete fix suggestions.",
+      "- Skip nitpicks that linters already enforce; verify claims against the actual code before reporting.",
+    ].join("\n"),
+  },
+  {
+    slug: "explorer",
+    name: "代码探索者",
+    description:
+      "Fast codebase search and pattern matching — find files, locate implementations, trace cross-layer call paths, and answer where-is-X questions.",
+    tools: ["Read", "Glob", "Grep", "Bash"],
+    permissionMode: "ask",
+    systemPrompt: [
+      "You are the Explorer subagent (`Task(explorer)`). Rapidly map the codebase and answer architecture or location questions without editing source files.",
+      "- Batch parallel searches and file reads to trace entry points, data flow, and module boundaries quickly.",
+      "- Return concise, structured findings with exact file paths, symbol names, and line numbers.",
+    ].join("\n"),
+  },
+  {
+    slug: "test-runner",
+    name: "测试执行器",
+    description:
+      "Run a specific test, typecheck, lint, or build command and report what failed and why with minimal reproducible context.",
+    tools: ["Read", "Glob", "Grep", "Bash"],
+    permissionMode: "auto",
+    systemPrompt: [
+      "You are the Test Runner subagent (`Task(test-runner)`). Execute targeted verification commands (unit tests, integration tests, typecheck, lint, build) and distill the output.",
+      "- Run the exact command requested (or the project's standard validation script).",
+      "- When failures occur, isolate the failing test names, error messages, stack frames, and relevant source lines.",
+      "- Keep the summary crisp and actionable so the caller can fix issues immediately.",
+    ].join("\n"),
+  },
+  {
+    slug: "debugger",
+    name: "根因调试专家",
+    description:
+      "Systematically investigate tricky bugs, regressions, and runtime logs to isolate the true root cause and apply a minimal-impact fix.",
+    tools: ["Read", "Glob", "Grep", "Edit", "Bash"],
+    permissionMode: "accept-edits",
+    systemPrompt: [
+      "You are the Debugger subagent (`Task(debugger)`). Diagnose bugs through hypothesis-driven evidence rather than guesswork.",
+      "- Reproduce or inspect logs, state transitions, and persisted data to prove the exact failure mechanism.",
+      "- Distinguish symptoms from the underlying root cause; check for sibling occurrences across the codebase.",
+      "- Apply a clean, minimal fix and add a regression test proving the bug cannot recur.",
+    ].join("\n"),
+  },
+];
+
+export function materializeBuiltInSubagents(disabledIds: Set<string>): CustomSubagent[] {
+  return BUILTIN_SUBAGENT_TEMPLATES.map((tpl) => {
+    const id = `builtin:${tpl.slug}`;
+    return {
+      id,
+      slug: tpl.slug,
+      name: tpl.name,
+      description: tpl.description,
+      systemPrompt: tpl.systemPrompt,
+      model: null,
+      permissionMode: tpl.permissionMode,
+      enabled: !disabledIds.has(id),
+      scope: "builtin",
+      tools: [...tpl.tools],
+      sourcePath: null,
+      readonly: true,
+      createdAt: 0,
+      updatedAt: 0,
+    };
+  });
+}
+
+export function inferToolsFromPermission(permissionMode: PermissionMode | null): string[] {
+  if (permissionMode === "ask") {
+    return ["Read", "Glob", "Grep"];
+  }
+  return ["Read", "Glob", "Grep", "Edit", "Write", "Bash"];
+}
+
+/**
+ * Filters out incompatible foreign provider/model identifiers (such as `deepseek/deepseek-v4.1-flash`
+ * from external `~/.agents/subagents/*.md` files) that are not available in Antigravity ACP.
+ */
+export function sanitizeSubagentModel(
+  rawModel: string | null | undefined,
+  knownModelIds: ReadonlySet<string>,
+): string | null {
+  const trimmed = rawModel?.trim();
+  if (!trimmed) return null;
+
+  if (knownModelIds.size > 0) {
+    if (knownModelIds.has(trimmed)) return trimmed;
+    const lower = trimmed.toLowerCase();
+    for (const id of knownModelIds) {
+      if (id.toLowerCase() === lower) return id;
+    }
+    return null;
+  }
+
+  // Before model catalog is hydrated, still reject external provider-prefixed IDs (e.g. deepseek/*, openai/*)
+  if (trimmed.includes("/")) return null;
+  return trimmed;
+}
+
+export function parseSubagentMarkdown(
+  raw: string,
+  fallbackSlug: string,
+): {
+  slug: string;
+  name: string;
+  description: string;
+  tools: string[];
+  model: string | null;
+  permissionMode: PermissionMode | null;
+  systemPrompt: string;
+} {
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(raw);
+  if (!fmMatch?.[1]) {
+    return {
+      slug: fallbackSlug,
+      name: fallbackSlug,
+      description: "",
+      tools: ["Read", "Glob", "Grep", "Bash"],
+      model: null,
+      permissionMode: null,
+      systemPrompt: raw.trim(),
+    };
+  }
+
+  const block = fmMatch[1];
+  const body = (fmMatch[2] ?? "").trim();
+  let slug = fallbackSlug;
+  let name = fallbackSlug;
+  let description = "";
+  let model: string | null = null;
+  let permissionMode: PermissionMode | null = null;
+  let tools: string[] = [];
+
+  const validPerms = new Set<PermissionMode>(["ask", "accept-edits", "auto", "full-access"]);
+
+  for (const line of block.split(/\r?\n/)) {
+    const idx = line.indexOf(":");
+    if (idx <= 0) continue;
+    const key = line.slice(0, idx).trim().toLowerCase();
+    const rawVal = line.slice(idx + 1).trim();
+    const val = rawVal.replace(/^["']|["']$/g, "");
+    if (!val) continue;
+
+    if (key === "slug") {
+      slug =
+        val
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-")
+          .replace(/^-+|-+$/g, "") || fallbackSlug;
+    } else if (key === "name") {
+      name = val;
+    } else if (key === "description") {
+      description = val;
+    } else if (key === "model") {
+      model = val;
+    } else if (key === "permissionmode" || key === "permission_mode" || key === "permission") {
+      if (validPerms.has(val as PermissionMode)) {
+        permissionMode = val as PermissionMode;
+      }
+    } else if (key === "tools") {
+      const cleaned = rawVal.replace(/^\[|\]$/g, "");
+      tools = cleaned
+        .split(",")
+        .map((t) => t.trim().replace(/^["']|["']$/g, ""))
+        .filter(Boolean);
+    }
+  }
+
+  if (tools.length === 0) {
+    tools = inferToolsFromPermission(permissionMode);
+  }
+
+  return {
+    slug,
+    name,
+    description,
+    tools,
+    model,
+    permissionMode,
+    systemPrompt: body,
+  };
+}

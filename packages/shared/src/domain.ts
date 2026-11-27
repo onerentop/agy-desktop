@@ -110,6 +110,9 @@ export const SkillEntrySchema = z.object({
 });
 export type SkillEntry = z.infer<typeof SkillEntrySchema>;
 
+export const SubagentScopeSchema = z.enum(["builtin", "global", "project"]);
+export type SubagentScope = z.infer<typeof SubagentScopeSchema>;
+
 export const CustomSubagentSchema = z.object({
   id: z.string(),
   slug: z.string(),
@@ -119,6 +122,10 @@ export const CustomSubagentSchema = z.object({
   model: z.string().nullable(),
   permissionMode: PermissionModeSchema.nullable(),
   enabled: z.boolean(),
+  scope: SubagentScopeSchema.optional(),
+  tools: z.array(z.string()).optional(),
+  sourcePath: z.string().nullable().optional(),
+  readonly: z.boolean().optional(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 });
@@ -1265,6 +1272,9 @@ export const AppConfigSchema = z.object({
   chatMaxWidth: z.number().int().min(640).max(1080).default(760),
   enableRadialMenu: z.boolean().default(false),
   showFollowUpSuggestions: z.boolean().default(true),
+  disabledSubagentIds: z.array(z.string()).default([]),
+  subagentToolsById: z.record(z.string(), z.array(z.string())).default({}),
+  subagentModelsById: z.record(z.string(), z.string().nullable()).default({}),
   clipboardHistory: z.array(z.string()).default([]),
   onboardingCompleted: z.boolean().default(false),
   networkProxy: NetworkProxyConfigSchema.default({

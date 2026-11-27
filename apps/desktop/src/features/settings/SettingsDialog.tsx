@@ -32,6 +32,7 @@ import {
   Shield,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Wifi,
   X,
   Zap,
@@ -52,6 +53,7 @@ import { NetworkProxySection } from "./NetworkProxySection.tsx";
 import { RemoteHostsSection } from "./RemoteHostsSection.tsx";
 import { ShortcutsSection } from "./ShortcutsSection.tsx";
 import { StorageSection } from "./StorageSection.tsx";
+import { SubagentsSection } from "./SubagentsSection.tsx";
 import { SystemPromptSection } from "./SystemPromptSection.tsx";
 import { VoiceSection } from "./VoiceSection.tsx";
 
@@ -101,6 +103,14 @@ const NAV_ITEMS: NavItemDef[] = [
     labelKey: "tabBehavior",
     keywords: "default mode agent plan goal permission ask auto full-access 默认 模式 权限",
     icon: Sliders,
+  },
+  {
+    id: "subagents",
+    group: "agent",
+    labelKey: "tabSubagents",
+    keywords:
+      "subagent agent task fixer ui designer code reviewer explorer test runner debugger 子智能体 智能体 代理 内置",
+    icon: Sparkles,
   },
   {
     id: "modes",
@@ -667,6 +677,9 @@ export function SettingsDialog() {
                 />
               </div>
             )}
+
+            {/* SUBAGENTS */}
+            {activeSection === "subagents" && <SubagentsSection />}
 
             {/* CUSTOM MODES */}
             {activeSection === "modes" && <ModesSection />}

@@ -61,6 +61,7 @@ export type SettingsSectionId =
   | "voice"
   | "shortcuts"
   | "behavior"
+  | "subagents"
   | "modes"
   | "computer-use"
   | "instructions"
@@ -416,6 +417,9 @@ const DEFAULT_CONFIG: AppConfig = {
   chatMaxWidth: 760,
   enableRadialMenu: false,
   showFollowUpSuggestions: true,
+  disabledSubagentIds: [],
+  subagentToolsById: {},
+  subagentModelsById: {},
   clipboardHistory: [],
   onboardingCompleted: false,
   networkProxy: {
@@ -720,7 +724,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       await Promise.all([
         window.agyDesktop.mcp.list().catch(() => []),
         window.agyDesktop.skills.list(effectivePath).catch(() => []),
-        window.agyDesktop.subagents.list().catch(() => []),
+        window.agyDesktop.subagents.list(effectivePath).catch(() => []),
         window.agyDesktop.plugins.list().catch(() => []),
         window.agyDesktop.plugins.listCatalog().catch(() => []),
         window.agyDesktop.plugins.listReviews().catch(() => []),

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CompactSubagentCard, isSubagentDelegationTool } from "./SubagentChatCard.tsx";
 import type {
   NormalizedProcessTool,
   ProcessEntry,
@@ -327,8 +328,13 @@ export function TurnProcessDisclosure({
 }) {
   const { t } = useTranslation();
   const processStillWorking = isActive && !hasAnswerText;
+  const hasSubagentDelegation = useMemo(
+    () =>
+      entries.some((entry) => entry.kind === "tool" && isSubagentDelegationTool(entry.item.tool)),
+    [entries],
+  );
   const keepExpandedForThinking = !autoCollapseThinking && summary.thinkingCount > 0;
-  const defaultOpen = processStillWorking || keepExpandedForThinking;
+  const defaultOpen = processStillWorking || keepExpandedForThinking || hasSubagentDelegation;
   // Active processes start open with a capped compact height; settled turns fold cleanly when autoCollapseThinking is on.
   const [open, setOpen] = useState(defaultOpen || forceReveal);
   const userChoiceRef = useRef<boolean | null>(null);
@@ -483,6 +489,9 @@ export function TurnProcessDisclosure({
                 );
               }
               if (entry.kind === "tool") {
+                if (isSubagentDelegationTool(entry.item.tool)) {
+                  return <CompactSubagentCard key={entry.id} tool={entry.item.tool} />;
+                }
                 return (
                   <CompactToolRow
                     key={entry.id}

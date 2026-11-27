@@ -262,21 +262,35 @@ export function Composer({
     const atMatch = /@([^\s@]*)$/.exec(text);
     if (atMatch && !fileDismissed) {
       const query = (atMatch[1] ?? "").toLowerCase();
-      const subHits = subagents
+      const scopeRank = (scope?: string) => (scope === "project" ? 3 : scope === "global" ? 2 : 1);
+      const dedupedSubs = new Map<string, (typeof subagents)[number]>();
+      for (const sub of subagents) {
+        if (!sub.enabled) continue;
+        const key = sub.slug.toLowerCase();
+        const prev = dedupedSubs.get(key);
+        if (!prev || scopeRank(sub.scope) >= scopeRank(prev.scope)) {
+          dedupedSubs.set(key, sub);
+        }
+      }
+      const subHits = [...dedupedSubs.values()]
         .filter(
           (sub) =>
-            sub.enabled &&
-            (`agent:${sub.slug}`.toLowerCase().includes(query) ||
-              sub.slug.toLowerCase().includes(query) ||
-              sub.name.toLowerCase().includes(query)),
+            `agent:${sub.slug}`.toLowerCase().includes(query) ||
+            sub.slug.toLowerCase().includes(query) ||
+            sub.name.toLowerCase().includes(query),
         )
-        .slice(0, 6)
-        .map((sub) => ({
-          value: `agent:${sub.slug}`,
-          label: `@agent:${sub.slug}`,
-          description: sub.name,
-          group: "subagents" as const,
-        }));
+        .slice(0, 8)
+        .map((sub) => {
+          const modelName = sub.model
+            ? (models.find((m) => m.id === sub.model)?.name ?? sub.model)
+            : null;
+          return {
+            value: `agent:${sub.slug}`,
+            label: `@agent:${sub.slug}`,
+            description: modelName ? `${sub.name} · ${modelName}` : sub.name,
+            group: "subagents" as const,
+          };
+        });
 
       if (!projectPath) {
         setAtMatches(subHits);
@@ -313,6 +327,7 @@ export function Composer({
     mergedCommands,
     skills,
     subagents,
+    models,
     projectPath,
     slashDismissed,
     fileDismissed,

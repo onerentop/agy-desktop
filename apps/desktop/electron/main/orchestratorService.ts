@@ -39,6 +39,7 @@ export class OrchestratorService {
   private readonly host: RustHostClient;
   private readonly agent: AgentBridge;
   private readonly emitEvent: (event: AcpNormalizedEvent) => void;
+  private readonly listSubagentsFn?: (projectPath?: string | null) => Promise<CustomSubagent[]>;
   private readonly workerSubagentBySession = new Map<string, CustomSubagent>();
   private readonly runningWorkers = new Set<string>();
   private pendingReservations = 0;
@@ -47,10 +48,12 @@ export class OrchestratorService {
     host: RustHostClient;
     agent: AgentBridge;
     emitEvent: (event: AcpNormalizedEvent) => void;
+    listSubagents?: (projectPath?: string | null) => Promise<CustomSubagent[]>;
   }) {
     this.host = options.host;
     this.agent = options.agent;
     this.emitEvent = options.emitEvent;
+    this.listSubagentsFn = options.listSubagents;
   }
 
   async listWorkers(parentSessionId: string): Promise<Session[]> {
@@ -78,7 +81,9 @@ export class OrchestratorService {
 
     const created: Array<{ session: Session; subagent: CustomSubagent | null }> = [];
     try {
-      const allSubagents = await this.host.call("subagent.list", {}).catch(() => []);
+      const allSubagents = this.listSubagentsFn
+        ? await this.listSubagentsFn().catch(() => [])
+        : await this.host.call("subagent.list", {}).catch(() => []);
       const subagentById = new Map(allSubagents.map((s) => [s.id, s]));
 
       for (const spec of validSpecs) {

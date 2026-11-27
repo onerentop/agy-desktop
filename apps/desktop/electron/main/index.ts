@@ -201,10 +201,11 @@ app
       updateSessionTitle: (id, title) =>
         activeHostRef.call("session.update", { id, title, titleSource: "user" }),
       listProjects: () => activeHostRef.call("project.list", { includeArchived: true }),
+      listSubagents: (projectPath) => extensions.listSubagents(projectPath),
       createWorktreeSession: (input) => activeHostRef.call("worktree.create", input),
       listTranscript: (sessionId) => activeHostRef.call("transcript.list", { sessionId }),
       sendPrompt: (input) => activeAgentRef.sendPrompt(input),
-      runTurnAndWait: (input) => activeAgentRef.runTurnAndWait(input),
+      runTurnAndWait: (input, opts) => activeAgentRef.runTurnAndWait(input, opts),
       cancelTurn: (sessionId) => activeAgentRef.cancelTurn(sessionId),
       isSessionRunning: (sessionId) => activeAgentRef.isSessionRunning(sessionId),
       waitForSessionIdle: (sessionId, timeoutMs) =>
@@ -231,6 +232,7 @@ app
       host: hostClient,
       agent: agentBridge,
       emitEvent,
+      listSubagents: (projectPath) => extensions.listSubagents(projectPath),
     });
 
     powerService = new PowerService();

@@ -415,4 +415,108 @@ describe("Cross-session orchestration MCP (T3-Code-inspired)", () => {
       roleBadge: "backend",
     });
   });
+
+  it("delegates with a named subagent profile applying its model, tools, and system prompt override", async () => {
+    const parent = makeSession({
+      id: "parent-sub",
+      permissionMode: "full-access",
+      modelId: "gemini-4-neon",
+    });
+    const sessions = new Map<string, Session>([[parent.id, parent]]);
+    const capturedOverrides: Array<{
+      sessionId: string;
+      slug: string | null;
+      modelId: string | null;
+    }> = [];
+
+    const service = new SessionOrchestrationMcpService({
+      getConfig: async () => ({ maxConcurrentWorkers: 4 }) as unknown as AppConfig,
+      getSession: async (id) => sessions.get(id) ?? null,
+      listSessions: async () => [...sessions.values()],
+      createSession: async (input) => makeSession({ id: "c", projectId: input.projectId }),
+      spawnWorkerSession: async (input) => {
+        const s = makeSession({
+          id: "worker-sub-1",
+          parentSessionId: input.parentSessionId,
+          workerRole: input.role,
+          workerTask: input.task,
+          permissionMode: input.permissionMode ?? "ask",
+          modelId: input.modelId ?? null,
+        });
+        sessions.set(s.id, s);
+        return s;
+      },
+      updateWorkerStatus: async () => {},
+      listProjects: async () => [],
+      listSubagents: async () => [
+        {
+          id: "builtin:code-reviewer",
+          slug: "code-reviewer",
+          name: "代码审查员",
+          description: "Read-only code review",
+          systemPrompt: "Review strictly without editing files.",
+          model: "claude-sonnet-5-5",
+          permissionMode: "ask",
+          enabled: true,
+          scope: "builtin",
+          tools: ["Read", "Glob", "Grep"],
+          sourcePath: null,
+          readonly: true,
+          createdAt: 0,
+          updatedAt: 0,
+        },
+      ],
+      listTranscript: async () => [
+        {
+          id: "b1",
+          sessionId: "worker-sub-1",
+          turnId: "t1",
+          seq: 1,
+          role: "assistant",
+          kind: "text",
+          payload: { text: "No critical bugs found." },
+          createdAt: Date.now(),
+        },
+      ],
+      sendPrompt: async () => ({ turnId: "t-wake" }),
+      runTurnAndWait: async (input, opts) => {
+        const s = sessions.get(input.sessionId);
+        capturedOverrides.push({
+          sessionId: input.sessionId,
+          slug: opts?.overrideSubagent?.slug ?? null,
+          modelId: s?.modelId ?? null,
+        });
+        return { turnId: "t1", status: "completed" };
+      },
+      cancelTurn: async () => {},
+      isSessionRunning: () => false,
+      waitForSessionIdle: async () => ({ settled: true }),
+      emitEvent: () => {},
+    });
+
+    const out = await service.handleToolCall(
+      "delegate_task",
+      {
+        subagent: "code-reviewer",
+        task: "Review apps/desktop/electron/main/ipc.ts",
+        mode: "wait",
+      },
+      parent.id,
+    );
+    expect(out.isError).toBeUndefined();
+    const payload = JSON.parse(out.content[0]?.text ?? "{}") as Record<string, unknown>;
+    expect(payload.subagentSlug).toBe("code-reviewer");
+    expect(payload.subagentName).toBe("代码审查员");
+    expect(payload.subagentTools).toEqual(["Read", "Glob", "Grep"]);
+    expect(payload.modelId).toBe("claude-sonnet-5-5");
+    expect(payload.status).toBe("completed");
+    expect(payload.summary).toBe("No critical bugs found.");
+    expect(capturedOverrides).toEqual([
+      {
+        sessionId: "worker-sub-1",
+        slug: "code-reviewer",
+        modelId: "claude-sonnet-5-5",
+      },
+    ]);
+  });
 });

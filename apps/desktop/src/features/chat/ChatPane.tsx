@@ -35,6 +35,7 @@ import { ConversationWidthHandles } from "./ConversationWidthHandles.tsx";
 import { ImageAttachmentThumb } from "./ImageAttachmentThumb.tsx";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
 import { RadialMenu } from "./RadialMenu.tsx";
+import { ActiveSubagentsStrip, extractInlineSubagentMention } from "./SubagentChatCard.tsx";
 import { TurnProcessDisclosure } from "./TurnProcessDisclosure.tsx";
 import { buildProcessEntries, projectTranscriptSegments } from "./turnProcessModel.ts";
 
@@ -261,6 +262,8 @@ export function ChatPane() {
   const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
   const showToast = useAppStore((s) => s.showToast);
   const scheduledTasks = useAppStore((s) => s.scheduledTasks);
+  const subagents = useAppStore((s) => s.subagents);
+  const models = useAppStore((s) => s.models);
   const openScheduled = useAppStore((s) => s.openScheduled);
   const workersByParent = useAppStore((s) => s.workersByParent);
   const selectSession = useAppStore((s) => s.selectSession);
@@ -855,47 +858,74 @@ export function ChatPane() {
                           </div>
                         ) : (
                           <>
-                            <div className="selectable-content max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-2.5 text-[14px] whitespace-pre-wrap text-[var(--text-primary)]">
-                              {steered && (
-                                <span className="mr-1.5 inline-block rounded bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
-                                  {t("steeredBadge")}
-                                </span>
-                              )}
-                              {Array.isArray(payload.attachments) &&
-                                payload.attachments.length > 0 && (
-                                  <div className="mb-2 flex flex-wrap items-start gap-2">
-                                    {(
-                                      payload.attachments as Array<{
-                                        name?: string;
-                                        type?: string;
-                                        path?: string;
-                                        mimeType?: string;
-                                      }>
-                                    ).map((att) =>
-                                      att.type === "image" ? (
-                                        <ImageAttachmentThumb
-                                          key={`img:${att.path ?? att.name ?? ""}`}
-                                          attachment={att}
-                                          workspacePath={effectiveWorkspacePath}
-                                          variant="bubble"
-                                        />
-                                      ) : (
-                                        <span
-                                          key={`${att.type ?? "file"}:${att.path ?? att.name ?? ""}`}
-                                          title={att.path || att.name}
-                                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
-                                        >
-                                          <span>📎</span>
-                                          <span className="max-w-[180px] truncate">
-                                            {att.name || att.path || "attachment"}
-                                          </span>
+                            {(() => {
+                              const modelCatalog = models.length > 0 ? models : config.cachedModels;
+                              const inlineSub = extractInlineSubagentMention(
+                                text,
+                                subagents,
+                                modelCatalog,
+                              );
+                              const displayUserText = inlineSub?.cleanedText || text;
+                              return (
+                                <div className="selectable-content max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-2.5 text-[14px] whitespace-pre-wrap text-[var(--text-primary)]">
+                                  {inlineSub && (
+                                    <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                                      <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
+                                        <Bot className="h-3 w-3 shrink-0" />
+                                        <span>{inlineSub.name}</span>
+                                        <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                          Task({inlineSub.slug})
                                         </span>
-                                      ),
+                                        {inlineSub.modelName && (
+                                          <span className="text-[10px] text-[var(--text-secondary)]">
+                                            · {inlineSub.modelName}
+                                          </span>
+                                        )}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {steered && (
+                                    <span className="mr-1.5 inline-block rounded bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
+                                      {t("steeredBadge")}
+                                    </span>
+                                  )}
+                                  {Array.isArray(payload.attachments) &&
+                                    payload.attachments.length > 0 && (
+                                      <div className="mb-2 flex flex-wrap items-start gap-2">
+                                        {(
+                                          payload.attachments as Array<{
+                                            name?: string;
+                                            type?: string;
+                                            path?: string;
+                                            mimeType?: string;
+                                          }>
+                                        ).map((att) =>
+                                          att.type === "image" ? (
+                                            <ImageAttachmentThumb
+                                              key={`img:${att.path ?? att.name ?? ""}`}
+                                              attachment={att}
+                                              workspacePath={effectiveWorkspacePath}
+                                              variant="bubble"
+                                            />
+                                          ) : (
+                                            <span
+                                              key={`${att.type ?? "file"}:${att.path ?? att.name ?? ""}`}
+                                              title={att.path || att.name}
+                                              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                                            >
+                                              <span>📎</span>
+                                              <span className="max-w-[180px] truncate">
+                                                {att.name || att.path || "attachment"}
+                                              </span>
+                                            </span>
+                                          ),
+                                        )}
+                                      </div>
                                     )}
-                                  </div>
-                                )}
-                              {text}
-                            </div>
+                                  {displayUserText}
+                                </div>
+                              );
+                            })()}
                             <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
                               <button
                                 type="button"
@@ -1137,6 +1167,11 @@ export function ChatPane() {
           onRespond={(reqId, optionIds, customAnswer) =>
             void respondAsk(activeSession.id, reqId, optionIds, customAnswer)
           }
+        />
+        <ActiveSubagentsStrip
+          workers={derivedWorkers}
+          maxWidth={liveChatWidth}
+          onSelectWorker={(workerId) => void selectSession(workerId)}
         />
         <TaskDock
           sessionId={activeSession.id}

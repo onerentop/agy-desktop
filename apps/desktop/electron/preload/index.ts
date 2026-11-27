@@ -95,10 +95,13 @@ const agyDesktop: AgyDesktopApi = {
       ipcRenderer.invoke("skills:importFolder", scope, projectPath),
   },
   subagents: {
-    list: () => ipcRenderer.invoke("subagents:list"),
+    list: (projectPath) => ipcRenderer.invoke("subagents:list", projectPath),
     create: (input) => ipcRenderer.invoke("subagents:create", input),
     update: (input) => ipcRenderer.invoke("subagents:update", input),
-    toggle: (id, enabled) => ipcRenderer.invoke("subagents:toggle", id, enabled),
+    toggle: (id, enabled, projectPath) =>
+      ipcRenderer.invoke("subagents:toggle", id, enabled, projectPath),
+    setModel: (id, model, projectPath) =>
+      ipcRenderer.invoke("subagents:setModel", id, model, projectPath),
     delete: (id) => ipcRenderer.invoke("subagents:delete", id),
   },
   plugins: {

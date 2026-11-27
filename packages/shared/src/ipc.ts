@@ -341,7 +341,7 @@ export interface AgyDesktopApi {
     ) => Promise<SkillEntry | null>;
   };
   subagents: {
-    list: () => Promise<CustomSubagent[]>;
+    list: (projectPath?: string | null) => Promise<CustomSubagent[]>;
     create: (input: {
       slug: string;
       name: string;
@@ -349,6 +349,7 @@ export interface AgyDesktopApi {
       systemPrompt?: string;
       model?: string | null;
       permissionMode?: PermissionMode | null;
+      tools?: string[];
       enabled?: boolean;
     }) => Promise<CustomSubagent>;
     update: (input: {
@@ -359,9 +360,15 @@ export interface AgyDesktopApi {
       systemPrompt?: string;
       model?: string | null;
       permissionMode?: PermissionMode | null;
+      tools?: string[];
       enabled?: boolean;
     }) => Promise<CustomSubagent>;
-    toggle: (id: string, enabled: boolean) => Promise<CustomSubagent>;
+    toggle: (id: string, enabled: boolean, projectPath?: string | null) => Promise<CustomSubagent>;
+    setModel: (
+      id: string,
+      model: string | null,
+      projectPath?: string | null,
+    ) => Promise<CustomSubagent>;
     delete: (id: string) => Promise<void>;
   };
   plugins: {

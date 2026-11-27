@@ -727,8 +727,10 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  // Custom Subagents
-  ipcMain.handle("subagents:list", () => host.call("subagent.list", {}));
+  // Subagents (built-in + SQLite custom + ~/.agents/subagents & project markdown)
+  ipcMain.handle("subagents:list", (_ev, projectPath?: string | null) =>
+    extensions.listSubagents(projectPath),
+  );
   ipcMain.handle(
     "subagents:create",
     (
@@ -740,9 +742,10 @@ export function registerIpcHandlers(deps: {
         systemPrompt?: string;
         model?: string | null;
         permissionMode?: PermissionMode | null;
+        tools?: string[];
         enabled?: boolean;
       },
-    ) => host.call("subagent.create", input),
+    ) => extensions.createSubagent(input),
   );
   ipcMain.handle(
     "subagents:update",
@@ -756,15 +759,23 @@ export function registerIpcHandlers(deps: {
         systemPrompt?: string;
         model?: string | null;
         permissionMode?: PermissionMode | null;
+        tools?: string[];
         enabled?: boolean;
       },
-    ) => host.call("subagent.update", input),
+    ) => extensions.updateSubagent(input),
   );
-  ipcMain.handle("subagents:toggle", (_ev, id: string, enabled: boolean) =>
-    host.call("subagent.toggle", { id, enabled }),
+  ipcMain.handle(
+    "subagents:toggle",
+    (_ev, id: string, enabled: boolean, projectPath?: string | null) =>
+      extensions.toggleSubagent(id, enabled, projectPath),
+  );
+  ipcMain.handle(
+    "subagents:setModel",
+    (_ev, id: string, model: string | null, projectPath?: string | null) =>
+      extensions.setSubagentModel(id, model, projectPath),
   );
   ipcMain.handle("subagents:delete", async (_ev, id: string) => {
-    await host.call("subagent.delete", { id });
+    await extensions.deleteSubagent(id);
   });
 
   // Local Plugins
