@@ -79,6 +79,7 @@ import type {
   VaultPreviewSummary,
   VoiceLocalModelState,
   VoiceModelProgressEvent,
+  WorkerMetricsSummary,
   WorktreeCleanupResult,
   WorktreeInfo,
   WorktreeMergeResult,
@@ -219,6 +220,7 @@ export interface AgyDesktopApi {
   };
   orchestrator: {
     listWorkers: (parentSessionId: string) => Promise<Session[]>;
+    getWorkerMetrics: (parentSessionId: string) => Promise<WorkerMetricsSummary[]>;
     spawnWorkers: (input: {
       parentSessionId: string;
       workers: Array<{

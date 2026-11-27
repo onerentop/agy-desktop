@@ -41,6 +41,7 @@ import {
   type TodoStep,
   type TranscriptBlock,
   type Turn,
+  type WorkerMetricsSummary,
   type WorktreeStatus,
 } from "@agy-desktop/shared";
 import { create } from "zustand";
@@ -191,6 +192,7 @@ interface AppState {
 
   // Orchestrator, Profiles, Quota & Context Checkpoints (Batch 4)
   workersByParent: Record<string, Session[]>;
+  workerMetricsByParent: Record<string, WorkerMetricsSummary[]>;
   contextCheckpoints: ContextCheckpoint[];
   authProfiles: AuthProfile[];
   quotaStatus: QuotaStatus | null;
@@ -612,6 +614,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   worktreeDeleteModalSessionId: null,
 
   workersByParent: {},
+  workerMetricsByParent: {},
   contextCheckpoints: [],
   authProfiles: [],
   quotaStatus: null,
@@ -982,11 +985,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshWorkers: async (parentSessionId) => {
-    const workers = await window.agyDesktop.orchestrator
-      .listWorkers(parentSessionId)
-      .catch(() => []);
+    const [workers, metrics] = await Promise.all([
+      window.agyDesktop.orchestrator.listWorkers(parentSessionId).catch(() => []),
+      window.agyDesktop.orchestrator.getWorkerMetrics(parentSessionId).catch(() => []),
+    ]);
     set((s) => ({
       workersByParent: { ...s.workersByParent, [parentSessionId]: workers },
+      workerMetricsByParent: { ...s.workerMetricsByParent, [parentSessionId]: metrics },
     }));
   },
 

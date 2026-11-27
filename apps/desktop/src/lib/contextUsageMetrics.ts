@@ -1,4 +1,4 @@
-import type { TranscriptBlock, Turn } from "@agy-desktop/shared";
+import type { TranscriptBlock, Turn, WorkerMetricsSummary } from "@agy-desktop/shared";
 import type { LiveToolCall } from "../stores/appStore.ts";
 
 export interface SessionTelemetry {
@@ -142,6 +142,30 @@ export function calculateCacheHitRate(
   return Math.round((cachedReadTokens / denom) * 100);
 }
 
+export function mergeTimeIntervalsMs(intervals: Array<[number, number]>): number {
+  const valid = intervals
+    .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && end > start)
+    .sort((a, b) => a[0] - b[0]);
+  const first = valid[0];
+  if (!first) return 0;
+  let total = 0;
+  let [curStart, curEnd] = first;
+  for (let i = 1; i < valid.length; i += 1) {
+    const next = valid[i];
+    if (!next) continue;
+    const [s, e] = next;
+    if (s <= curEnd) {
+      if (e > curEnd) curEnd = e;
+    } else {
+      total += curEnd - curStart;
+      curStart = s;
+      curEnd = e;
+    }
+  }
+  total += curEnd - curStart;
+  return total;
+}
+
 export interface ComputedContextInspectorView {
   contextWindow: number;
   contextWindowEstimated: boolean;
@@ -171,6 +195,11 @@ export interface ComputedContextInspectorView {
   toolKindCount: number;
   toolCallCount: number;
   toolContextTokens: number;
+  subagentCount: number;
+  subagentTotalSteps: number;
+  subagentDurationMs: number;
+  subagentDurationPct: number | null;
+  subagentTotalTokens: number;
 }
 
 function formatCost(amount?: number, currency?: string, estimated = false): string {
@@ -238,9 +267,27 @@ export function computeContextInspectorView(input: {
   telemetry: SessionTelemetry | undefined;
   modelId: string | null | undefined;
   nowMs: number;
+  workerMetrics?: WorkerMetricsSummary[];
+  activeWorkerLiveMeta?: Array<{
+    sessionId: string;
+    startedAt: number | null;
+    liveStepCount: number;
+    running: boolean;
+  }>;
 }): ComputedContextInspectorView {
-  const { blocks, turns, liveText, liveThinking, liveTools, isRunning, telemetry, modelId, nowMs } =
-    input;
+  const {
+    blocks,
+    turns,
+    liveText,
+    liveThinking,
+    liveTools,
+    isRunning,
+    telemetry,
+    modelId,
+    nowMs,
+    workerMetrics = [],
+    activeWorkerLiveMeta = [],
+  } = input;
 
   const inferredWin = inferContextWindowForModel(modelId);
   const contextWindow =
@@ -420,7 +467,68 @@ export function computeContextInspectorView(input: {
   const toolCallMs = (telemetry?.totalToolCallMs ?? 0) + activeToolMs;
 
   const trackedBreakdownMs = networkRequestMs + modelResponseMs + toolCallMs;
-  const sessionTotalMs = Math.max(persistedDurationMs + activeTurnElapsed, trackedBreakdownMs);
+
+  // Roll up child subagent intervals (union-merged so parallel workers aren't double-counted),
+  // step counts, token usage, and estimated cost into the parent session summary.
+  const liveWorkerMap = new Map(activeWorkerLiveMeta.map((w) => [w.sessionId, w]));
+  const parentIntervals: Array<[number, number]> = [];
+  for (const tr of turns) {
+    if (tr.endedAt && tr.endedAt > tr.startedAt) {
+      parentIntervals.push([tr.startedAt, tr.endedAt]);
+    }
+  }
+  if (isRunning && activeStart && nowMs > activeStart) {
+    parentIntervals.push([activeStart, nowMs]);
+  }
+
+  const childIntervals: Array<[number, number]> = [];
+  let subagentTotalSteps = 0;
+  let subagentTotalTokens = 0;
+  let subagentCostUsd = 0;
+  let subagentFallbackDurationMs = 0;
+  const countedWorkerIds = new Set<string>();
+
+  for (const wm of workerMetrics) {
+    countedWorkerIds.add(wm.sessionId);
+    const live = liveWorkerMap.get(wm.sessionId);
+    subagentTotalSteps += Math.max(wm.stepCount, live?.liveStepCount ?? 0);
+    subagentTotalTokens += wm.totalTokens;
+    subagentCostUsd += estimateApiCostUsd(
+      wm.modelId ?? modelId,
+      wm.inputTokens,
+      wm.outputTokens,
+      wm.thinkingTokens,
+      0,
+    );
+    const wStart = wm.startedAt ?? live?.startedAt ?? null;
+    if (wStart && wm.endedAt && wm.endedAt > wStart && !live?.running) {
+      childIntervals.push([wStart, wm.endedAt]);
+    } else if (wStart && live?.running && nowMs > wStart) {
+      childIntervals.push([wStart, nowMs]);
+    } else if (wm.durationMs > 0) {
+      subagentFallbackDurationMs += wm.durationMs;
+    }
+  }
+  for (const live of activeWorkerLiveMeta) {
+    if (countedWorkerIds.has(live.sessionId)) continue;
+    countedWorkerIds.add(live.sessionId);
+    subagentTotalSteps += live.liveStepCount;
+    if (live.running && live.startedAt && nowMs > live.startedAt) {
+      childIntervals.push([live.startedAt, nowMs]);
+    }
+  }
+
+  const subagentCount = countedWorkerIds.size;
+  const subagentDurationMs =
+    childIntervals.length > 0 ? mergeTimeIntervalsMs(childIntervals) : subagentFallbackDurationMs;
+  const mergedWallClockMs = mergeTimeIntervalsMs([...parentIntervals, ...childIntervals]);
+  const sessionTotalMs = Math.max(
+    mergedWallClockMs,
+    persistedDurationMs +
+      activeTurnElapsed +
+      (childIntervals.length === 0 ? subagentFallbackDurationMs : 0),
+    trackedBreakdownMs,
+  );
 
   const pctOf = (part: number) =>
     sessionTotalMs > 0 && part > 0
@@ -485,7 +593,7 @@ export function computeContextInspectorView(input: {
       0,
     );
   }
-  const estSessionCostUsd = priorTurnsCostUsd + estTurnCostUsd;
+  const estSessionCostUsd = priorTurnsCostUsd + estTurnCostUsd + subagentCostUsd;
 
   const hasReportedTurnCost =
     telemetry?.lastTurnCostAmount !== undefined && telemetry.lastTurnCostAmount > 0;
@@ -525,5 +633,10 @@ export function computeContextInspectorView(input: {
     toolKindCount: toolKinds.size,
     toolCallCount,
     toolContextTokens: estToolContextTokens,
+    subagentCount,
+    subagentTotalSteps,
+    subagentDurationMs,
+    subagentDurationPct: pctOf(subagentDurationMs),
+    subagentTotalTokens,
   };
 }

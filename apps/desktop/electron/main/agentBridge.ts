@@ -48,6 +48,7 @@ import {
   type TranscriptBlock,
 } from "@agy-desktop/shared";
 import { clipboard, shell } from "electron";
+import { evaluateSubagentToolPolicy } from "./builtinSubagents.ts";
 import { buildCompactionSummary } from "./compaction.ts";
 import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
@@ -105,6 +106,7 @@ interface TurnAccumulator {
   planApprovalId: string | null;
   modeRunId: string | null;
   overridePermissionMode: PermissionMode | null;
+  activeSubagentTools: string[] | null;
   textBlockId: string | null;
   textContent: string;
   thinkingBlockId: string | null;
@@ -1533,6 +1535,9 @@ export class AgentBridge {
         modeRunId,
         overridePermissionMode:
           opts?.overrideSubagent?.permissionMode ?? activeCustomMode?.permissionMode ?? null,
+        activeSubagentTools: opts?.overrideSubagent?.tools
+          ? [...opts.overrideSubagent.tools]
+          : null,
         textBlockId: null,
         textContent: "",
         thinkingBlockId: null,
@@ -1702,6 +1707,9 @@ export class AgentBridge {
           }
           if (activeSubagent?.permissionMode) {
             acc.overridePermissionMode = activeSubagent.permissionMode;
+          }
+          if (activeSubagent?.tools && activeSubagent.tools.length > 0) {
+            acc.activeSubagentTools = [...activeSubagent.tools];
           }
 
           // Apply model / thought level ONLY when different from the runtime's active selection
@@ -2144,7 +2152,20 @@ export class AgentBridge {
         rawInput?: Record<string, unknown>;
       }) => {
         const res = await this.host.call("permission.evaluate", input);
-        const turnOverride = this.activeTurns.get(input.sessionId)?.overridePermissionMode;
+        const activeTurn = this.activeTurns.get(input.sessionId);
+        const subagentPolicy = evaluateSubagentToolPolicy(
+          input.toolKind,
+          input.toolTitle,
+          activeTurn?.activeSubagentTools ?? undefined,
+        );
+        if (subagentPolicy) {
+          return {
+            ...res,
+            decision: subagentPolicy.decision,
+            reason: subagentPolicy.reason,
+          };
+        }
+        const turnOverride = activeTurn?.overridePermissionMode;
         if (turnOverride === "ask" && res.decision === "allow") {
           return {
             ...res,

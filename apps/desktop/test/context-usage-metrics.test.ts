@@ -7,6 +7,7 @@ import {
   estimateApiCostUsd,
   formatCompactTokens,
   formatDurationCompact,
+  mergeTimeIntervalsMs,
 } from "../src/lib/contextUsageMetrics.ts";
 
 describe("Context usage inspector & live token throughput metrics", () => {
@@ -340,5 +341,79 @@ describe("Context usage inspector & live token throughput metrics", () => {
     });
     expect(compactedView.inputTokens).toBeLessThan(1_000);
     expect(compactedView.usedTokens).toBeLessThan(1_000);
+  });
+
+  it("merges overlapping parent and parallel child subagent durations and rolls up subagent steps/tokens/cost", () => {
+    expect(
+      mergeTimeIntervalsMs([
+        [1_000, 5_000],
+        [4_000, 64_000],
+        [4_000, 44_000],
+      ]),
+    ).toBe(63_000);
+
+    const view = computeContextInspectorView({
+      blocks: [],
+      turns: [
+        {
+          id: "p1",
+          sessionId: "parent-1",
+          seq: 1,
+          status: "completed",
+          preTreeOid: null,
+          postTreeOid: null,
+          inputTokens: 10_000,
+          outputTokens: 500,
+          thinkingTokens: 200,
+          startedAt: 10_000,
+          endedAt: 15_000, // 5s parent dispatch
+        },
+      ],
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: false,
+      telemetry: createEmptySessionTelemetry(),
+      modelId: "gemini-4-neon",
+      nowMs: 120_000,
+      workerMetrics: [
+        {
+          sessionId: "w1",
+          parentSessionId: "parent-1",
+          stepCount: 6,
+          durationMs: 60_000,
+          startedAt: 12_000,
+          endedAt: 72_000, // overlaps parent [10s..15s] and w2 [12s..52s]
+          inputTokens: 20_000,
+          outputTokens: 1_500,
+          thinkingTokens: 500,
+          totalTokens: 22_000,
+          modelId: "gemini-4-neon",
+          recentSteps: [],
+        },
+        {
+          sessionId: "w2",
+          parentSessionId: "parent-1",
+          stepCount: 4,
+          durationMs: 40_000,
+          startedAt: 12_000,
+          endedAt: 52_000,
+          inputTokens: 15_000,
+          outputTokens: 1_000,
+          thinkingTokens: 300,
+          totalTokens: 16_300,
+          modelId: "claude-sonnet-5-5",
+          recentSteps: [],
+        },
+      ],
+    });
+
+    // Union of [10s..15s], [12s..72s], [12s..52s] => [10s..72s] = 62s (NOT 5s, and NOT 105s!)
+    expect(view.sessionTotalMs).toBe(62_000);
+    expect(view.subagentDurationMs).toBe(60_000);
+    expect(view.subagentCount).toBe(2);
+    expect(view.subagentTotalSteps).toBe(10);
+    expect(view.subagentTotalTokens).toBe(38_300);
+    expect(view.sessionCostLabel).not.toBe(view.turnCostLabel);
   });
 });

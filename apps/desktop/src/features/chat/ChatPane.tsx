@@ -35,7 +35,12 @@ import { ConversationWidthHandles } from "./ConversationWidthHandles.tsx";
 import { ImageAttachmentThumb } from "./ImageAttachmentThumb.tsx";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
 import { RadialMenu } from "./RadialMenu.tsx";
-import { ActiveSubagentsStrip, extractInlineSubagentMention } from "./SubagentChatCard.tsx";
+import {
+  ActiveSubagentsStrip,
+  DelegatedWakeupBar,
+  extractInlineSubagentMention,
+  parseDelegatedWakeupMessage,
+} from "./SubagentChatCard.tsx";
 import { TurnProcessDisclosure } from "./TurnProcessDisclosure.tsx";
 import {
   buildProcessEntries,
@@ -333,7 +338,12 @@ export function ChatPane() {
   const hasBlockingInteraction = permissionQueue.length > 0 || askQueue.length > 0;
 
   const userBlocks = useMemo(
-    () => blocks.filter((b) => b.role === "user" && b.kind === "text"),
+    () =>
+      blocks.filter((b) => {
+        if (b.role !== "user" || b.kind !== "text") return false;
+        const p = b.payload as Record<string, unknown>;
+        return !(typeof p.text === "string" && parseDelegatedWakeupMessage(p.text));
+      }),
     [blocks],
   );
 
@@ -803,6 +813,13 @@ export function ChatPane() {
 
                   if (block.role === "user" && block.kind === "text") {
                     const text = typeof payload.text === "string" ? payload.text : "";
+                    if (parseDelegatedWakeupMessage(text)) {
+                      return (
+                        <div key={block.id} ref={setBlockRef} className={highlightClass}>
+                          <DelegatedWakeupBar text={text} />
+                        </div>
+                      );
+                    }
                     const steered = Boolean(payload.steered);
                     const isEditingHere = editingBlockId === block.id;
                     return (
@@ -1192,6 +1209,7 @@ export function ChatPane() {
           }
         />
         <ActiveSubagentsStrip
+          parentSessionId={activeSession.id}
           workers={derivedWorkers}
           maxWidth={liveChatWidth}
           onSelectWorker={(workerId) => void selectSession(workerId)}

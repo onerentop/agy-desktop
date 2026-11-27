@@ -203,6 +203,24 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
   );
   const projectItems = useMemo(() => filtered.filter((s) => s.scope === "project"), [filtered]);
 
+  // Identify the winning enabled scope per slug (project > global > builtin) so shadowed cards
+  // display a clear indicator instead of silently losing precedence.
+  const activeScopeBySlug = useMemo(() => {
+    const scopeRank = (scope?: CustomSubagent["scope"]) =>
+      scope === "project" ? 3 : scope === "global" ? 2 : 1;
+    const map = new Map<string, { id: string; scope: "builtin" | "global" | "project" }>();
+    for (const s of subagents) {
+      if (!s.enabled) continue;
+      const key = s.slug.toLowerCase();
+      const scope = s.scope ?? "global";
+      const prev = map.get(key);
+      if (!prev || scopeRank(scope) >= scopeRank(prev.scope)) {
+        map.set(key, { id: s.id, scope });
+      }
+    }
+    return map;
+  }, [subagents]);
+
   const openEditor = (target: CustomSubagent | "new") => {
     setViewingId(null);
     setMenuId(null);
@@ -387,6 +405,9 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
       : isProject
         ? t("subagentBadgeProject")
         : t("subagentBadgeGlobal");
+    const activeWinner = activeScopeBySlug.get(sub.slug.toLowerCase());
+    const shadowedByScope =
+      sub.enabled && activeWinner && activeWinner.id !== sub.id ? activeWinner.scope : null;
     const activeModelLabel = sub.model
       ? (modelNameById.get(sub.model) ?? sub.model)
       : t("subagentModelInheritShort");
@@ -415,6 +436,16 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
               <span className="rounded-md bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
                 {scopeLabel}
               </span>
+              {shadowedByScope && (
+                <span
+                  title={t("subagentShadowedHint")}
+                  className="rounded-md bg-[var(--status-warning)]/15 px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--status-warning)]"
+                >
+                  {shadowedByScope === "project"
+                    ? t("subagentShadowedByProject")
+                    : t("subagentShadowedByGlobal")}
+                </span>
+              )}
             </div>
 
             <div className="mt-0.5 font-mono text-[11.5px] text-[var(--text-muted)]">

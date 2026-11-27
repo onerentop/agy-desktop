@@ -1,3 +1,4 @@
+import type { Session, WorkerMetricsSummary } from "@agy-desktop/shared";
 import { Minimize2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -9,6 +10,8 @@ import {
 import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
 
 const EMPTY_LIVE_TOOLS: LiveToolCall[] = [];
+const EMPTY_WORKERS: Session[] = [];
+const EMPTY_WORKER_METRICS: WorkerMetricsSummary[] = [];
 
 export function ContextUsagePopover({
   sessionId,
@@ -33,19 +36,41 @@ export function ContextUsagePopover({
   const liveThinking = useAppStore((s) => s.streamingThinkingBySession[sessionId]) ?? "";
   const liveTools = useAppStore((s) => s.streamingToolsBySession[sessionId]) ?? EMPTY_LIVE_TOOLS;
   const telemetry = useAppStore((s) => s.telemetryBySession[sessionId]);
+  const workers = useAppStore((s) => s.workersByParent[sessionId]) ?? EMPTY_WORKERS;
+  const workerMetrics =
+    useAppStore((s) => s.workerMetricsByParent[sessionId]) ?? EMPTY_WORKER_METRICS;
+  const runningSessions = useAppStore((s) => s.runningSessions);
+  const turnStartedAtBySession = useAppStore((s) => s.turnStartedAtBySession);
+  const streamingToolsBySession = useAppStore((s) => s.streamingToolsBySession);
+
+  const anyWorkerRunning = useMemo(
+    () => workers.some((w) => runningSessions[w.id] === true || w.workerStatus === "running"),
+    [workers, runningSessions],
+  );
 
   // Default to Remaining view (matching PI-Desktop's "剩余 943.5K tokens  94%"), clickable to flip
   const [showUsedMode, setShowUsedMode] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Tick smoothly every 250ms while running (for live tokens/s speed), or 1s while open
+  // Tick smoothly every 250ms while running (for live tokens/s speed), or 1s while open/workers active
   useEffect(() => {
-    if (!isRunning && !open) return;
+    if (!isRunning && !open && !anyWorkerRunning) return;
     setNowMs(Date.now());
     const interval = window.setInterval(() => setNowMs(Date.now()), isRunning ? 250 : 1000);
     return () => window.clearInterval(interval);
-  }, [isRunning, open]);
+  }, [isRunning, open, anyWorkerRunning]);
+
+  const activeWorkerLiveMeta = useMemo(
+    () =>
+      workers.map((w) => ({
+        sessionId: w.id,
+        startedAt: turnStartedAtBySession[w.id] ?? w.createdAt ?? null,
+        liveStepCount: streamingToolsBySession[w.id]?.length ?? 0,
+        running: runningSessions[w.id] === true || w.workerStatus === "running",
+      })),
+    [workers, turnStartedAtBySession, streamingToolsBySession, runningSessions],
+  );
 
   const view = useMemo(
     () =>
@@ -59,8 +84,22 @@ export function ContextUsagePopover({
         telemetry,
         modelId,
         nowMs,
+        workerMetrics,
+        activeWorkerLiveMeta,
       }),
-    [blocks, turns, liveText, liveThinking, liveTools, isRunning, telemetry, modelId, nowMs],
+    [
+      blocks,
+      turns,
+      liveText,
+      liveThinking,
+      liveTools,
+      isRunning,
+      telemetry,
+      modelId,
+      nowMs,
+      workerMetrics,
+      activeWorkerLiveMeta,
+    ],
   );
 
   const ringRadius = 7;
@@ -246,6 +285,14 @@ export function ContextUsagePopover({
                   {formatPhaseTiming(view.toolCallMs, view.toolCallPct)}
                 </span>
               </div>
+              {view.subagentCount > 0 && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--text-muted)]">{t("contextSubagentTime")}</span>
+                  <span className="font-mono text-[var(--text-secondary)]">
+                    {formatPhaseTiming(view.subagentDurationMs, view.subagentDurationPct)}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -293,6 +340,21 @@ export function ContextUsagePopover({
                   : t("contextNoToolsUsed")}
               </span>
             </div>
+
+            {view.subagentCount > 0 && (
+              <div className="flex items-center justify-between gap-3">
+                <span className="shrink-0 text-[var(--text-muted)]">
+                  {t("contextSubagentsLabel")}
+                </span>
+                <span className="text-right font-mono text-[var(--text-primary)]">
+                  {t("contextSubagentsSummary", {
+                    count: view.subagentCount,
+                    steps: view.subagentTotalSteps,
+                    tokens: formatCompactTokens(view.subagentTotalTokens),
+                  })}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Latest Compaction & Compact Action */}

@@ -440,6 +440,85 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("orchestrator:listWorkers", (_ev, parentSessionId: string) =>
     orchestrator.listWorkers(parentSessionId),
   );
+  ipcMain.handle("orchestrator:getWorkerMetrics", async (_ev, parentSessionId: string) => {
+    const workers = await orchestrator.listWorkers(parentSessionId).catch(() => []);
+    if (workers.length === 0) return [];
+    const results = await Promise.all(
+      workers.map(async (w) => {
+        const [turns, blocks] = await Promise.all([
+          host.call("turn.list", { sessionId: w.id }).catch(() => []),
+          host.call("transcript.list", { sessionId: w.id }).catch(() => []),
+        ]);
+        let startedAt: number | null = null;
+        let endedAt: number | null = null;
+        let durationMs = 0;
+        let inputTokens = 0;
+        let outputTokens = 0;
+        let thinkingTokens = 0;
+        let hasRunningTurn = false;
+        for (const tr of turns) {
+          if (startedAt === null || tr.startedAt < startedAt) startedAt = tr.startedAt;
+          if (tr.status === "running") {
+            hasRunningTurn = true;
+          } else if (tr.endedAt && tr.endedAt > tr.startedAt) {
+            durationMs += tr.endedAt - tr.startedAt;
+            if (endedAt === null || tr.endedAt > endedAt) endedAt = tr.endedAt;
+          }
+          inputTokens += tr.inputTokens;
+          outputTokens += tr.outputTokens;
+          thinkingTokens += tr.thinkingTokens;
+        }
+        if (hasRunningTurn) {
+          endedAt = null;
+        }
+        const stepsByCallId = new Map<
+          string,
+          {
+            toolCallId: string;
+            title: string;
+            kind: string;
+            status: "pending" | "in_progress" | "completed" | "failed";
+          }
+        >();
+        for (const b of blocks) {
+          if (b.kind !== "tool_call") continue;
+          const p = b.payload as Record<string, unknown>;
+          const toolCallId = typeof p.toolCallId === "string" && p.toolCallId ? p.toolCallId : b.id;
+          const rawStatus = typeof p.status === "string" ? p.status : "completed";
+          const status: "pending" | "in_progress" | "completed" | "failed" =
+            rawStatus === "failed" || rawStatus === "in_progress" || rawStatus === "pending"
+              ? rawStatus
+              : "completed";
+          const settledStatus =
+            !hasRunningTurn && (status === "in_progress" || status === "pending")
+              ? "completed"
+              : status;
+          stepsByCallId.set(toolCallId, {
+            toolCallId,
+            title: typeof p.title === "string" ? p.title : "Tool",
+            kind: typeof p.kind === "string" ? p.kind : "other",
+            status: settledStatus,
+          });
+        }
+        const allSteps = [...stepsByCallId.values()];
+        return {
+          sessionId: w.id,
+          parentSessionId,
+          stepCount: allSteps.length,
+          durationMs,
+          startedAt,
+          endedAt,
+          inputTokens,
+          outputTokens,
+          thinkingTokens,
+          totalTokens: inputTokens + outputTokens + thinkingTokens,
+          modelId: w.modelId,
+          recentSteps: allSteps.slice(-30),
+        };
+      }),
+    );
+    return results;
+  });
   ipcMain.handle(
     "orchestrator:spawnWorkers",
     (

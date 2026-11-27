@@ -912,6 +912,11 @@ export class SessionOrchestrationMcpService {
       ...(record.worktreePath ? { worktreePath: record.worktreePath } : {}),
       status: record.status,
       workState: running ? "working" : "result_available",
+      startedAt: record.startedAt,
+      ...(record.finishedAt ? { finishedAt: record.finishedAt } : {}),
+      ...(record.finishedAt
+        ? { durationMs: Math.max(0, record.finishedAt - record.startedAt) }
+        : {}),
       summary: record.summary,
       error: record.error,
       waitTimedOut,

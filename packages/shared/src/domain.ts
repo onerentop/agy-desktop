@@ -131,6 +131,28 @@ export const CustomSubagentSchema = z.object({
 });
 export type CustomSubagent = z.infer<typeof CustomSubagentSchema>;
 
+export interface WorkerStepPreview {
+  toolCallId: string;
+  title: string;
+  kind: string;
+  status: "pending" | "in_progress" | "completed" | "failed";
+}
+
+export interface WorkerMetricsSummary {
+  sessionId: string;
+  parentSessionId: string;
+  stepCount: number;
+  durationMs: number;
+  startedAt: number | null;
+  endedAt: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  totalTokens: number;
+  modelId: string | null;
+  recentSteps: WorkerStepPreview[];
+}
+
 export const ProjectMemorySchema = z.object({
   id: z.string(),
   projectId: z.string(),

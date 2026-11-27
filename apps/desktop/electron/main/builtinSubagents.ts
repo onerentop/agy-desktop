@@ -163,6 +163,86 @@ export function sanitizeSubagentModel(
   return trimmed;
 }
 
+/**
+ * Maps an ACP tool kind/title onto a canonical subagent capability tag and enforces
+ * `activeSubagent.tools` at runtime so read-only subagents (e.g. `code-reviewer`)
+ * cannot mutate files or execute shell commands and never stall on read-only approvals.
+ */
+export function evaluateSubagentToolPolicy(
+  toolKind: string,
+  toolTitle: string,
+  allowedTools: readonly string[] | undefined,
+): { decision: "allow" | "deny"; reason: string } | null {
+  if (!allowedTools || allowedTools.length === 0) return null;
+  const allowSet = new Set(allowedTools.map((t) => t.trim().toLowerCase()));
+  const k = toolKind.toLowerCase();
+  const title = toolTitle.toLowerCase();
+  const combined = `${k} ${title}`;
+
+  // Browser preview tools
+  if (/browser_|browserpreview/.test(combined)) {
+    if (!allowSet.has("browserpreview") && !allowSet.has("mcp")) {
+      return {
+        decision: "deny",
+        reason: `Subagent tool allowlist [${allowedTools.join(", ")}] does not allow BrowserPreview`,
+      };
+    }
+    return null;
+  }
+
+  // Shell execution tools
+  if (
+    k === "execute" ||
+    k === "command" ||
+    k === "shell" ||
+    k === "bash" ||
+    /\b(run_command|execute|shell|terminal|bash|powershell)\b/.test(combined)
+  ) {
+    if (!allowSet.has("bash")) {
+      return {
+        decision: "deny",
+        reason: `Subagent tool allowlist [${allowedTools.join(", ")}] does not allow Bash / shell execution`,
+      };
+    }
+    return null;
+  }
+
+  // File write / edit / delete tools
+  if (
+    k === "edit" ||
+    k === "write" ||
+    k === "delete" ||
+    k === "move" ||
+    /\b(edit_file|write_file|delete_file|patch|create_file|write|edit)\b/.test(k)
+  ) {
+    if (!allowSet.has("edit") && !allowSet.has("write")) {
+      return {
+        decision: "deny",
+        reason: `Subagent tool allowlist [${allowedTools.join(", ")}] does not allow file modifications (Edit/Write)`,
+      };
+    }
+    return null;
+  }
+
+  // Read-only file & search tools: auto-allow when explicitly permitted so read-only
+  // subagents running in background child sessions do not hang waiting for `ask` approvals.
+  if (
+    k === "read" ||
+    k === "search" ||
+    /\b(read_file|view_file|grep|glob|find|list_dir|search)\b/.test(combined) ||
+    /^file\s+/i.test(toolTitle)
+  ) {
+    if (allowSet.has("read") || allowSet.has("glob") || allowSet.has("grep")) {
+      return {
+        decision: "allow",
+        reason: "Permitted by active subagent read-only tool allowlist",
+      };
+    }
+  }
+
+  return null;
+}
+
 export function parseSubagentMarkdown(
   raw: string,
   fallbackSlug: string,

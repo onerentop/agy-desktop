@@ -1,7 +1,9 @@
 import type { CustomSubagent, Session } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
+import { evaluateSubagentToolPolicy } from "../electron/main/builtinSubagents.ts";
 import {
   extractInlineSubagentMention,
+  parseDelegatedWakeupMessage,
   parseSubagentDelegation,
   resolveEffectiveSubagentStatus,
 } from "../src/features/chat/SubagentChatCard.tsx";
@@ -186,5 +188,31 @@ describe("SubagentsSection slug helpers", () => {
     for (const slug of slugs) {
       expect(slug).toMatch(/^code-reviewer-custom-[a-z0-9]{6}$/);
     }
+  });
+
+  it("parses internal delegated task wake-up messages into compact summaries", () => {
+    const wakeup = parseDelegatedWakeupMessage(
+      "[DELEGATED TASKS SETTLED — 2 completed]\nThe delegated child session(s) you launched have finished.\n\n### 代码探索者 (梳理架构) — status: completed [taskId=t1]\nDone\n\n### 代码审查员 (只读审查) — status: completed [taskId=t2]\nLGTM",
+    );
+    expect(wakeup).not.toBeNull();
+    expect(wakeup?.count).toBe(2);
+    expect(wakeup?.titles).toEqual(["代码探索者 (梳理架构)", "代码审查员 (只读审查)"]);
+    expect(parseDelegatedWakeupMessage("Normal user prompt")).toBeNull();
+  });
+
+  it("enforces subagent tool allowlists at runtime (denies Bash/Edit for read-only reviewers, auto-allows Read)", () => {
+    const readOnlyTools = ["Read", "Glob", "Grep"];
+    expect(evaluateSubagentToolPolicy("execute", "rm -rf /tmp/x", readOnlyTools)?.decision).toBe(
+      "deny",
+    );
+    expect(evaluateSubagentToolPolicy("edit", "edit_file foo.ts", readOnlyTools)?.decision).toBe(
+      "deny",
+    );
+    expect(evaluateSubagentToolPolicy("read", "read_file foo.ts", readOnlyTools)?.decision).toBe(
+      "allow",
+    );
+    expect(
+      evaluateSubagentToolPolicy("execute", "pnpm test", ["Read", "Glob", "Grep", "Bash"]),
+    ).toBeNull();
   });
 });

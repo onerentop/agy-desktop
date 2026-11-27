@@ -1,16 +1,31 @@
-import type { CustomSubagent, ModelOption, Session } from "@agy-desktop/shared";
+import type {
+  CustomSubagent,
+  ModelOption,
+  Session,
+  WorkerMetricsSummary,
+  WorkerStepPreview,
+} from "@agy-desktop/shared";
 import {
+  AlertCircle,
   Bot,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   ExternalLink,
+  Layers,
   Loader2,
   Sparkles,
+  Square,
   XCircle,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  formatCompactTokens,
+  formatDurationCompact,
+  mergeTimeIntervalsMs,
+} from "../../lib/contextUsageMetrics.ts";
 import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
 
 export interface ParsedSubagentDelegation {
@@ -24,6 +39,9 @@ export interface ParsedSubagentDelegation {
   title: string;
   task: string;
   status: "running" | "completed" | "failed" | "cancelled";
+  startedAt: number | null;
+  finishedAt: number | null;
+  durationMs: number | null;
   summary: string | null;
   error: string | null;
 }
@@ -64,6 +82,7 @@ export function parseSubagentDelegation(
 ): ParsedSubagentDelegation {
   const rawIn = tool.rawInput ?? {};
   const outObj = tryParseJsonObject(tool.output);
+  const plainOutput = !outObj && typeof tool.output === "string" ? tool.output.trim() : "";
 
   const rawSlug =
     (typeof outObj?.subagentSlug === "string" && outObj.subagentSlug) ||
@@ -119,19 +138,15 @@ export function parseSubagentDelegation(
     status = "completed";
   }
 
-  const rawOutputText =
-    !outObj && typeof tool.output === "string" ? tool.output.trim() || null : null;
-  const parsedError =
-    typeof outObj?.error === "string" && outObj.error.trim()
-      ? outObj.error
-      : status === "failed"
-        ? rawOutputText
-        : null;
-  const parsedSummary =
-    typeof outObj?.summary === "string" && outObj.summary.trim()
-      ? outObj.summary
-      : status !== "failed"
-        ? rawOutputText
+  const parsedSummary = typeof outObj?.summary === "string" ? outObj.summary : null;
+  const parsedError = typeof outObj?.error === "string" ? outObj.error : null;
+  const startedAt = typeof outObj?.startedAt === "number" ? outObj.startedAt : null;
+  const finishedAt = typeof outObj?.finishedAt === "number" ? outObj.finishedAt : null;
+  const durationMs =
+    typeof outObj?.durationMs === "number"
+      ? outObj.durationMs
+      : startedAt && finishedAt && finishedAt > startedAt
+        ? finishedAt - startedAt
         : null;
 
   return {
@@ -145,8 +160,11 @@ export function parseSubagentDelegation(
     title,
     task,
     status,
-    summary: parsedSummary,
-    error: parsedError,
+    startedAt,
+    finishedAt,
+    durationMs,
+    summary: parsedSummary ?? (status !== "failed" && plainOutput ? plainOutput : null),
+    error: parsedError ?? (status === "failed" && plainOutput ? plainOutput : null),
   };
 }
 
@@ -155,13 +173,16 @@ export function resolveEffectiveSubagentStatus(params: {
   parsed: Pick<ParsedSubagentDelegation, "childSessionId" | "status" | "error">;
   childSession: Pick<Session, "workerStatus" | "archived"> | null;
   childRunning: boolean;
-}): ParsedSubagentDelegation["status"] {
+}): "running" | "completed" | "failed" | "cancelled" {
   const { toolStatus, parsed, childSession, childRunning } = params;
   if (childRunning) return "running";
   if (childSession?.workerStatus === "completed") return "completed";
   if (childSession?.workerStatus === "failed") return "failed";
   if (childSession?.workerStatus === "cancelled") return "cancelled";
-  if (childSession && !childSession.archived && childSession.workerStatus === "running") {
+  if (childSession?.workerStatus === "running") {
+    if (childSession.archived) {
+      return parsed.error ? "failed" : "completed";
+    }
     return "running";
   }
   if (
@@ -170,12 +191,66 @@ export function resolveEffectiveSubagentStatus(params: {
     toolStatus === "completed" &&
     (!childSession ||
       childSession.archived ||
-      childSession.workerStatus === null ||
-      childSession.workerStatus === "idle")
+      childSession.workerStatus === "idle" ||
+      childSession.workerStatus == null)
   ) {
     return parsed.error ? "failed" : "completed";
   }
   return parsed.status;
+}
+
+export function parseDelegatedWakeupMessage(text: string): {
+  count: number;
+  titles: string[];
+  rawText: string;
+} | null {
+  const trimmed = text.trim();
+  const headerMatch = /^\[DELEGATED TASKS SETTLED\s*[—-]\s*(\d+)\s+completed\]/i.exec(trimmed);
+  if (!headerMatch) return null;
+  const count = Number.parseInt(headerMatch[1] ?? "1", 10) || 1;
+  const titles: string[] = [];
+  for (const line of trimmed.split(/\r?\n/)) {
+    const m = /^###\s+(.+?)\s+[—-]\s+status:/i.exec(line.trim());
+    if (m?.[1]) titles.push(m[1].trim());
+  }
+  return { count, titles, rawText: trimmed };
+}
+
+export function DelegatedWakeupBar({ text }: { text: string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const parsed = useMemo(() => parseDelegatedWakeupMessage(text), [text]);
+  if (!parsed) return null;
+
+  return (
+    <div className="my-1 flex flex-col items-center">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+      >
+        <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
+        <span className="font-medium text-[var(--text-primary)]">
+          {t("subagentWakeupSummary", { count: parsed.count })}
+        </span>
+        {parsed.titles.length > 0 && (
+          <span className="hidden max-w-[280px] truncate text-[11px] text-[var(--text-muted)] sm:inline">
+            · {parsed.titles.join(" / ")}
+          </span>
+        )}
+        {open ? (
+          <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+        ) : (
+          <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+        )}
+      </button>
+      {open && (
+        <pre className="selectable-content mt-1.5 max-h-64 w-full overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+          {parsed.rawText}
+        </pre>
+      )}
+    </div>
+  );
 }
 
 export function extractInlineSubagentMention(
@@ -222,9 +297,13 @@ export function extractInlineSubagentMention(
   };
 }
 
+const EMPTY_LIVE_TOOLS: LiveToolCall[] = [];
+
 export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const subagents = useAppStore((s) => s.subagents);
   const parsed = useMemo(() => parseSubagentDelegation(tool, subagents), [tool, subagents]);
@@ -245,18 +324,35 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
     return null;
   });
 
+  const workerMetric: WorkerMetricsSummary | null = useAppStore((s) => {
+    if (!childId) return null;
+    for (const list of Object.values(s.workerMetricsByParent)) {
+      const hit = list.find((m) => m.sessionId === childId);
+      if (hit) return hit;
+    }
+    return null;
+  });
+
   const childRunning = useAppStore((s) => (childId ? s.runningSessions[childId] === true : false));
+  const childStartedAt = useAppStore((s) =>
+    childId ? (s.turnStartedAtBySession[childId] ?? null) : null,
+  );
+  const childPendingApprovalCount = useAppStore((s) => {
+    if (!childId) return 0;
+    return (
+      (s.pendingPermissionsBySession[childId]?.length ?? 0) +
+      (s.pendingAsksBySession[childId]?.length ?? 0)
+    );
+  });
   const hasLiveText = useAppStore((s) =>
     childId ? Boolean(s.streamingTextBySession[childId]) : false,
   );
   const liveText = useAppStore((s) =>
     expanded && childId ? (s.streamingTextBySession[childId] ?? "") : "",
   );
-  const liveLatestTool = useAppStore((s) => {
-    if (!childId) return null;
-    const list = s.streamingToolsBySession[childId];
-    return list && list.length > 0 ? list[list.length - 1] : null;
-  });
+  const childLiveTools = useAppStore((s) =>
+    childId ? (s.streamingToolsBySession[childId] ?? EMPTY_LIVE_TOOLS) : EMPTY_LIVE_TOOLS,
+  );
 
   const effectiveStatus = resolveEffectiveSubagentStatus({
     toolStatus: tool.status,
@@ -265,18 +361,75 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
     childRunning,
   });
 
-  const effectiveModelId = childSession?.modelId ?? parsed.modelId;
+  useEffect(() => {
+    if (effectiveStatus !== "running") return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [effectiveStatus]);
+
+  const effectiveStartAt =
+    childStartedAt ??
+    workerMetric?.startedAt ??
+    parsed.startedAt ??
+    childSession?.createdAt ??
+    null;
+  const effectiveDurationMs =
+    effectiveStatus === "running"
+      ? effectiveStartAt
+        ? Math.max(0, nowMs - effectiveStartAt)
+        : 0
+      : (workerMetric?.durationMs ?? parsed.durationMs ?? 0);
+
+  const stepItems: WorkerStepPreview[] = useMemo(() => {
+    if (childLiveTools.length > 0) {
+      return childLiveTools.map((lt) => ({
+        toolCallId: lt.toolCallId,
+        title: lt.title,
+        kind: lt.kind,
+        status: lt.status,
+      }));
+    }
+    return workerMetric?.recentSteps ?? [];
+  }, [childLiveTools, workerMetric]);
+
+  const stepCount = Math.max(childLiveTools.length, workerMetric?.stepCount ?? 0);
+  const liveLatestTool =
+    childLiveTools.length > 0 ? childLiveTools[childLiveTools.length - 1] : null;
+  const totalTokens = workerMetric?.totalTokens ?? 0;
+
+  const effectiveModelId = childSession?.modelId ?? workerMetric?.modelId ?? parsed.modelId;
   const modelCatalog = models.length > 0 ? models : cachedModels;
   const effectiveModelName = effectiveModelId
     ? (modelCatalog.find((m) => m.id === effectiveModelId)?.name ?? effectiveModelId)
     : null;
 
   const effectiveSummary = childSession?.workerSummary ?? parsed.summary ?? parsed.error;
-  const hasDetails = Boolean(parsed.task || effectiveSummary || hasLiveText || liveLatestTool);
+  const hasDetails = Boolean(
+    parsed.task || effectiveSummary || hasLiveText || stepItems.length > 0,
+  );
   const headingName = parsed.subagentName ?? parsed.role ?? parsed.title;
 
+  const handleStopChild = async () => {
+    if (!childId || stopping) return;
+    setStopping(true);
+    try {
+      await window.agyDesktop.orchestrator.stopWorker(childId);
+    } catch {
+      await window.agyDesktop.agent.cancelTurn(childId).catch(() => {});
+    } finally {
+      setStopping(false);
+    }
+  };
+
   return (
-    <div className="my-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-2 text-[11.5px] transition-colors hover:border-[var(--border-strong)]">
+    <div
+      className={`my-1 rounded-xl border bg-[var(--ds-tile)] px-3 py-2 text-[11.5px] transition-colors ${
+        childPendingApprovalCount > 0
+          ? "border-[var(--status-warning)]/60"
+          : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
+      }`}
+    >
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -329,13 +482,40 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
                         : t("processCancelled")}
                 </span>
               </span>
+
+              {stepCount > 0 && (
+                <span className="inline-flex items-center gap-0.5 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                  <Layers className="h-2.5 w-2.5 opacity-70" />
+                  <span>{t("subagentStepCount", { count: stepCount })}</span>
+                </span>
+              )}
+
+              {effectiveDurationMs > 0 && (
+                <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                  <Clock className="h-2.5 w-2.5 opacity-70" />
+                  <span>{formatDurationCompact(effectiveDurationMs)}</span>
+                </span>
+              )}
+
+              {totalTokens > 0 && (
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                  {formatCompactTokens(totalTokens)} tok
+                </span>
+              )}
+
+              {childPendingApprovalCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-warning)]/20 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-warning)]">
+                  <AlertCircle className="h-2.5 w-2.5" />
+                  <span>{t("subagentNeedsApproval")}</span>
+                </span>
+              )}
             </div>
 
             <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
               {effectiveStatus === "running" && liveLatestTool
                 ? `${liveLatestTool.title}`
                 : effectiveStatus === "failed" && parsed.error
-                  ? parsed.error
+                  ? parsed.error.replace(/\s+/g, " ").slice(0, 120)
                   : parsed.title !== headingName
                     ? parsed.title
                     : parsed.task.replace(/\s+/g, " ").slice(0, 110)}
@@ -344,15 +524,35 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
         </button>
 
         <div className="flex shrink-0 items-center gap-1">
-          {parsed.childSessionId && (
+          {effectiveStatus === "running" && childId && (
+            <button
+              type="button"
+              disabled={stopping}
+              title={t("stop")}
+              onClick={() => void handleStopChild()}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-2 py-1 text-[10.5px] font-medium text-[var(--status-error)] hover:bg-[var(--status-error)]/20 disabled:opacity-40"
+            >
+              <Square className="h-2.5 w-2.5 fill-current" />
+              <span>{t("stop")}</span>
+            </button>
+          )}
+          {childId && (
             <button
               type="button"
               onClick={() => {
-                if (parsed.childSessionId) void selectSession(parsed.childSessionId);
+                void selectSession(childId);
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-medium ${
+                childPendingApprovalCount > 0
+                  ? "border-[var(--status-warning)]/60 bg-[var(--status-warning)]/15 text-[var(--status-warning)] hover:bg-[var(--status-warning)]/25"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              }`}
             >
-              <span>{t("subagentOpenChild")}</span>
+              <span>
+                {childPendingApprovalCount > 0
+                  ? t("subagentHandleApproval")
+                  : t("subagentOpenChild")}
+              </span>
               <ExternalLink className="h-2.5 w-2.5" />
             </button>
           )}
@@ -374,6 +574,34 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
 
       {expanded && hasDetails && (
         <div className="mt-2 space-y-1.5 border-t border-[var(--border-subtle)] pt-2 text-[11px]">
+          {stepItems.length > 0 && (
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+              <div className="mb-1 flex items-center justify-between text-[10.5px] font-medium text-[var(--text-muted)]">
+                <span>{t("subagentStepsHeader", { count: stepCount })}</span>
+                {effectiveDurationMs > 0 && (
+                  <span className="font-mono">{formatDurationCompact(effectiveDurationMs)}</span>
+                )}
+              </div>
+              <div className="max-h-36 space-y-0.5 overflow-y-auto">
+                {stepItems.map((st) => (
+                  <div
+                    key={st.toolCallId}
+                    className="flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
+                  >
+                    {st.status === "completed" ? (
+                      <CheckCircle2 className="h-2.5 w-2.5 shrink-0 text-[var(--status-success)]" />
+                    ) : st.status === "failed" ? (
+                      <XCircle className="h-2.5 w-2.5 shrink-0 text-[var(--status-error)]" />
+                    ) : (
+                      <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-[var(--status-running)]" />
+                    )}
+                    <span className="truncate">{st.title.replace(/\s+/g, " ")}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {parsed.task && (
             <div className="selectable-content rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 text-[var(--text-secondary)]">
               <span className="mr-1.5 font-medium text-[var(--text-muted)]">
@@ -398,38 +626,68 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
   );
 }
 
-const EMPTY_SESSIONS: Session[] = [];
+const EMPTY_WORKER_METRICS: WorkerMetricsSummary[] = [];
 
 function ActiveSubagentsStripInner({
+  parentSessionId,
   workers,
   maxWidth,
   onSelectWorker,
 }: {
+  parentSessionId: string;
   workers: Session[];
   maxWidth: number;
   onSelectWorker: (sessionId: string) => void;
 }) {
   const { t } = useTranslation();
-  const runningWorkerKey = useAppStore((s) => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const models = useAppStore((s) => s.models);
+  const cachedModels = useAppStore((s) => s.config.cachedModels);
+  const workerMetrics =
+    useAppStore((s) => s.workerMetricsByParent[parentSessionId]) ?? EMPTY_WORKER_METRICS;
+  const turnStartedAtBySession = useAppStore((s) => s.turnStartedAtBySession);
+  const streamingToolsBySession = useAppStore((s) => s.streamingToolsBySession);
+  const pendingPermissionsBySession = useAppStore((s) => s.pendingPermissionsBySession);
+  const pendingAsksBySession = useAppStore((s) => s.pendingAsksBySession);
+
+  const runningWorkerIdsKey = useAppStore((s) => {
     let key = "";
     for (const w of workers) {
       if (s.runningSessions[w.id] === true || w.workerStatus === "running") {
-        key += `${w.id}\0`;
+        key += key ? `,${w.id}` : w.id;
       }
     }
     return key;
   });
-  const models = useAppStore((s) => s.models);
-  const cachedModels = useAppStore((s) => s.config.cachedModels);
-  const modelCatalog = models.length > 0 ? models : cachedModels;
 
   const runningWorkers = useMemo(() => {
-    if (!runningWorkerKey) return EMPTY_SESSIONS;
-    const runningSet = new Set(runningWorkerKey.split("\0").filter(Boolean));
-    return workers.filter((w) => runningSet.has(w.id));
-  }, [workers, runningWorkerKey]);
+    if (!runningWorkerIdsKey) return [];
+    const activeIds = new Set(runningWorkerIdsKey.split(","));
+    return workers.filter((w) => activeIds.has(w.id));
+  }, [workers, runningWorkerIdsKey]);
+
+  useEffect(() => {
+    if (runningWorkers.length === 0) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [runningWorkers.length]);
 
   if (runningWorkers.length === 0) return null;
+
+  const modelCatalog = models.length > 0 ? models : cachedModels;
+  const metricById = new Map(workerMetrics.map((m) => [m.sessionId, m]));
+
+  let totalRunningSteps = 0;
+  const intervals: Array<[number, number]> = [];
+  for (const w of runningWorkers) {
+    const m = metricById.get(w.id);
+    const liveCount = streamingToolsBySession[w.id]?.length ?? 0;
+    totalRunningSteps += Math.max(liveCount, m?.stepCount ?? 0);
+    const start = turnStartedAtBySession[w.id] ?? m?.startedAt ?? w.createdAt;
+    if (start && nowMs > start) intervals.push([start, nowMs]);
+  }
+  const activeWallMs = mergeTimeIntervalsMs(intervals);
 
   return (
     <div
@@ -439,28 +697,79 @@ function ActiveSubagentsStripInner({
       <span className="inline-flex items-center gap-1.5 font-medium text-[var(--status-running)]">
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
         <span>{t("subagentActiveBanner", { count: runningWorkers.length })}</span>
+        {totalRunningSteps > 0 && (
+          <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+            · {t("subagentStepCount", { count: totalRunningSteps })}
+          </span>
+        )}
+        {activeWallMs > 0 && (
+          <span className="font-mono text-[11px] text-[var(--text-muted)]">
+            · {formatDurationCompact(activeWallMs)}
+          </span>
+        )}
       </span>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
         {runningWorkers.map((w) => {
           const modelLabel = w.modelId
             ? (modelCatalog.find((m) => m.id === w.modelId)?.name ?? w.modelId)
             : null;
+          const m = metricById.get(w.id);
+          const steps = Math.max(streamingToolsBySession[w.id]?.length ?? 0, m?.stepCount ?? 0);
+          const start = turnStartedAtBySession[w.id] ?? m?.startedAt ?? w.createdAt;
+          const durMs = start ? Math.max(0, nowMs - start) : 0;
+          const needsApproval =
+            (pendingPermissionsBySession[w.id]?.length ?? 0) +
+              (pendingAsksBySession[w.id]?.length ?? 0) >
+            0;
+
           return (
-            <button
+            <div
               key={w.id}
-              type="button"
-              onClick={() => onSelectWorker(w.id)}
-              className="inline-flex max-w-[240px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+              className={`inline-flex max-w-[300px] items-center gap-1 rounded-lg border bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] ${
+                needsApproval
+                  ? "border-[var(--status-warning)]/60"
+                  : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
+              }`}
             >
-              <Bot className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
-              <span className="truncate font-medium">{w.workerRole || w.title}</span>
-              {modelLabel && (
-                <span className="truncate text-[10px] text-[var(--text-muted)]">
-                  · {modelLabel}
-                </span>
-              )}
-              <ExternalLink className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
-            </button>
+              <button
+                type="button"
+                onClick={() => onSelectWorker(w.id)}
+                className="flex min-w-0 items-center gap-1.5"
+              >
+                <Bot className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+                <span className="truncate font-medium">{w.workerRole || w.title}</span>
+                {steps > 0 && (
+                  <span className="shrink-0 font-mono text-[10px] text-[var(--text-secondary)]">
+                    {t("subagentStepCount", { count: steps })}
+                  </span>
+                )}
+                {durMs > 0 && (
+                  <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                    {formatDurationCompact(durMs)}
+                  </span>
+                )}
+                {needsApproval ? (
+                  <AlertCircle className="h-3 w-3 shrink-0 text-[var(--status-warning)]" />
+                ) : (
+                  modelLabel && (
+                    <span className="hidden truncate text-[10px] text-[var(--text-muted)] sm:inline">
+                      · {modelLabel}
+                    </span>
+                  )
+                )}
+                <ExternalLink className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
+              </button>
+              <button
+                type="button"
+                title={t("stop")}
+                onClick={() => {
+                  void window.agyDesktop.orchestrator.stopWorker(w.id).catch(() => {});
+                }}
+                className="ml-0.5 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--status-error)]/15 hover:text-[var(--status-error)]"
+              >
+                <Square className="h-2.5 w-2.5 fill-current" />
+              </button>
+            </div>
           );
         })}
       </div>
@@ -469,10 +778,12 @@ function ActiveSubagentsStripInner({
 }
 
 export function ActiveSubagentsStrip({
+  parentSessionId,
   workers,
   maxWidth,
   onSelectWorker,
 }: {
+  parentSessionId: string;
   workers: Session[];
   maxWidth: number;
   onSelectWorker: (sessionId: string) => void;
@@ -480,6 +791,7 @@ export function ActiveSubagentsStrip({
   if (workers.length === 0) return null;
   return (
     <ActiveSubagentsStripInner
+      parentSessionId={parentSessionId}
       workers={workers}
       maxWidth={maxWidth}
       onSelectWorker={onSelectWorker}

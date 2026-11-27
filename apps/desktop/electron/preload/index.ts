@@ -48,6 +48,8 @@ const agyDesktop: AgyDesktopApi = {
   orchestrator: {
     listWorkers: (parentSessionId) =>
       ipcRenderer.invoke("orchestrator:listWorkers", parentSessionId),
+    getWorkerMetrics: (parentSessionId) =>
+      ipcRenderer.invoke("orchestrator:getWorkerMetrics", parentSessionId),
     spawnWorkers: (input) => ipcRenderer.invoke("orchestrator:spawnWorkers", input),
     stopWorker: (workerSessionId) => ipcRenderer.invoke("orchestrator:stopWorker", workerSessionId),
     rerunWorker: (workerSessionId) =>
