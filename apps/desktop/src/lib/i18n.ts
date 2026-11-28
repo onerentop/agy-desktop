@@ -712,6 +712,13 @@ const resources = {
       contextToolContext: "工具上下文",
       contextToolContextSummary: "{{kinds}} 种工具 · {{calls}} 次调用 · 约 {{tokens}} tokens",
       contextNoToolsUsed: "暂无工具调用",
+      contextCompactHint:
+        "当前上下文已占用 {{percent}}%（{{used}} / {{window}}），压缩历史可显著降低响应延迟",
+      contextCompactNow: "一键压缩提速",
+      contextCompacting: "正在压缩…",
+      transcriptCollapsedBanner: "已折叠更早的 {{count}} 条历史记录以节省内存",
+      transcriptLoadEarlier: "加载更早 {{count}} 条",
+      transcriptShowAll: "全部展开",
       sysPromptTitle: "系统提示词追加与上下文优化",
       sysPromptSubtitle:
         "在 Antigravity 原生底座之上追加额外系统指令，并控制上下文去重与首轮注入策略。",
@@ -2006,6 +2013,13 @@ const resources = {
       contextToolContext: "Tool Context",
       contextToolContextSummary: "{{kinds}} tools · {{calls}} calls · ~{{tokens}} tokens",
       contextNoToolsUsed: "No tools used",
+      contextCompactHint:
+        "Context is {{percent}}% full ({{used}} / {{window}}) — compact history to keep replies fast",
+      contextCompactNow: "Compact Now",
+      contextCompacting: "Compacting…",
+      transcriptCollapsedBanner: "{{count}} earlier messages collapsed to save memory",
+      transcriptLoadEarlier: "Load {{count}} earlier",
+      transcriptShowAll: "Show all",
       sysPromptTitle: "System Prompt Append & Context Optimization",
       sysPromptSubtitle:
         "Appends extra system instructions on top of Antigravity's native base and controls rule deduplication and first-turn context injection.",

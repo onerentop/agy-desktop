@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
   FolderGit2,
   FolderPlus,
@@ -18,8 +19,15 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { formatCompactTokens } from "../../lib/contextUsageMetrics.ts";
+import {
+  computeTranscriptWindow,
+  DEFAULT_VISIBLE_TRANSCRIPT_SEGMENTS,
+  evaluateCompactionSuggestion,
+  TRANSCRIPT_WINDOW_STEP,
+} from "../../lib/markdownStreaming.ts";
 import { stripProtocolMarkers } from "../../lib/protocolMarkers.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import {
@@ -259,6 +267,7 @@ export function ChatPane() {
   const runtimeStatusBySession = useAppStore((s) => s.runtimeStatusBySession);
   const streamingTextBySession = useAppStore((s) => s.streamingTextBySession);
   const streamingTimelineBySession = useAppStore((s) => s.streamingTimelineBySession);
+  const telemetryBySession = useAppStore((s) => s.telemetryBySession);
   const pendingPermissionsBySession = useAppStore((s) => s.pendingPermissionsBySession);
   const pendingAsksBySession = useAppStore((s) => s.pendingAsksBySession);
 
@@ -306,9 +315,21 @@ export function ChatPane() {
     preview: string;
   } | null>(null);
   const [dismissedErrorIds, setDismissedErrorIds] = useState<Record<string, boolean>>({});
+  const [dismissedCompactBySession, setDismissedCompactBySession] = useState<
+    Record<string, boolean>
+  >({});
+  const [compactingNow, setCompactingNow] = useState(false);
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [submittingEdit, setSubmittingEdit] = useState(false);
+  const [visibleSegmentLimit, setVisibleSegmentLimit] = useState(
+    DEFAULT_VISIBLE_TRANSCRIPT_SEGMENTS,
+  );
+  const [pendingScrollTarget, setPendingScrollTarget] = useState<{
+    kind: "user" | "block";
+    id: string;
+  } | null>(null);
+  const pendingScrollAdjustRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
   const activeProject = activeSession?.projectId
@@ -427,14 +448,17 @@ export function ChatPane() {
     effectiveWorkspacePath,
   ]);
 
+  const hasLiveProcess = Boolean(liveProcess);
+  const hasLiveText = streamText.length > 0;
+
   const visibleBlocks = useMemo(
     () =>
       filterSupersededLiveBlocks(blocks, {
         activeRunningTurnId,
-        hasLiveProcess: Boolean(liveProcess),
-        hasLiveText: Boolean(streamText),
+        hasLiveProcess,
+        hasLiveText,
       }),
-    [blocks, activeRunningTurnId, liveProcess, streamText],
+    [blocks, activeRunningTurnId, hasLiveProcess, hasLiveText],
   );
 
   const transcriptSegments = useMemo(
@@ -446,6 +470,57 @@ export function ChatPane() {
       }),
     [visibleBlocks, effectiveWorkspacePath, turnById, config.showThinking],
   );
+
+  const findSegmentIndexForBlockId = useCallback(
+    (targetBlockId: string): number =>
+      transcriptSegments.findIndex((seg) =>
+        seg.type === "process"
+          ? seg.blockIds.includes(targetBlockId)
+          : seg.block.id === targetBlockId,
+      ),
+    [transcriptSegments],
+  );
+
+  const forcedSegmentIndex = useMemo(() => {
+    const targetId = pendingScrollTarget?.id ?? highlightBlockId;
+    if (!targetId) return null;
+    const idx = findSegmentIndexForBlockId(targetId);
+    return idx >= 0 ? idx : null;
+  }, [pendingScrollTarget, highlightBlockId, findSegmentIndexForBlockId]);
+
+  const transcriptWindow = useMemo(
+    () => computeTranscriptWindow(transcriptSegments, visibleSegmentLimit, forcedSegmentIndex),
+    [transcriptSegments, visibleSegmentLimit, forcedSegmentIndex],
+  );
+
+  const expandOlderSegments = useCallback(
+    (showAll = false) => {
+      const el = scrollRef.current;
+      if (el) {
+        isPinnedRef.current = false;
+        pendingScrollAdjustRef.current = {
+          prevHeight: el.scrollHeight,
+          prevTop: el.scrollTop,
+        };
+      }
+      setVisibleSegmentLimit((prev) =>
+        showAll ? Math.max(prev, transcriptSegments.length) : prev + TRANSCRIPT_WINDOW_STEP,
+      );
+    },
+    [transcriptSegments.length],
+  );
+
+  useLayoutEffect(() => {
+    const adjust = pendingScrollAdjustRef.current;
+    if (!adjust || transcriptWindow.startIndex < 0) return;
+    pendingScrollAdjustRef.current = null;
+    const el = scrollRef.current;
+    if (!el) return;
+    const delta = el.scrollHeight - adjust.prevHeight;
+    if (delta > 0) {
+      el.scrollTop = adjust.prevTop + delta;
+    }
+  }, [transcriptWindow.startIndex]);
 
   const scrollToBottom = useCallback((smooth = true) => {
     const el = scrollRef.current;
@@ -501,19 +576,45 @@ export function ChatPane() {
       setDismissedErrorIds({});
       setEditingBlockId(null);
       setEditDraft("");
+      setVisibleSegmentLimit(DEFAULT_VISIBLE_TRANSCRIPT_SEGMENTS);
+      setPendingScrollTarget(null);
+      pendingScrollAdjustRef.current = null;
     }
   }, [activeSessionId]);
 
   useEffect(() => {
     if (!highlightBlockId) return;
-    if (!blocks.some((b) => b.id === highlightBlockId)) return;
+    const segIdx = findSegmentIndexForBlockId(highlightBlockId);
+    if (segIdx < 0) return;
+    const needed = transcriptSegments.length - Math.max(0, segIdx - 2);
+    if (needed > visibleSegmentLimit) {
+      setVisibleSegmentLimit(needed);
+      return;
+    }
     const node = blockRefs.current.get(highlightBlockId);
     if (node) {
       isPinnedRef.current = false;
       const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
       node.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
     }
-  }, [highlightBlockId, blocks]);
+  }, [
+    highlightBlockId,
+    findSegmentIndexForBlockId,
+    transcriptSegments.length,
+    visibleSegmentLimit,
+  ]);
+
+  useEffect(() => {
+    if (!pendingScrollTarget || transcriptWindow.startIndex < 0) return;
+    const refMap =
+      pendingScrollTarget.kind === "user" ? userMessageRefs.current : blockRefs.current;
+    const node = refMap.get(pendingScrollTarget.id);
+    if (!node) return;
+    isPinnedRef.current = false;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    node.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
+    setPendingScrollTarget(null);
+  }, [pendingScrollTarget, transcriptWindow.startIndex]);
 
   useEffect(() => {
     if (userBlocks.length > 0 && !highlightBlockId) {
@@ -765,10 +866,21 @@ export function ChatPane() {
                     onClick={() => {
                       const reduced =
                         window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-                      userMessageRefs.current.get(b.id)?.scrollIntoView({
-                        behavior: reduced ? "auto" : "smooth",
-                        block: "center",
-                      });
+                      const existing = userMessageRefs.current.get(b.id);
+                      if (existing) {
+                        isPinnedRef.current = false;
+                        existing.scrollIntoView({
+                          behavior: reduced ? "auto" : "smooth",
+                          block: "center",
+                        });
+                        return;
+                      }
+                      const segIdx = findSegmentIndexForBlockId(b.id);
+                      if (segIdx >= 0) {
+                        const needed = transcriptSegments.length - Math.max(0, segIdx - 2);
+                        setVisibleSegmentLimit((prev) => Math.max(prev, needed));
+                        setPendingScrollTarget({ kind: "user", id: b.id });
+                      }
                     }}
                     className={`h-1.5 shrink-0 rounded-full transition-all ${
                       isCurrent
@@ -836,7 +948,35 @@ export function ChatPane() {
               </div>
             ) : (
               <div className="flex flex-col gap-3">
-                {transcriptSegments.map((segment) => {
+                {transcriptWindow.hiddenCount > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/80 px-3.5 py-2 text-xs text-[var(--text-secondary)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                      <span>
+                        {t("transcriptCollapsedBanner", { count: transcriptWindow.hiddenCount })}
+                      </span>
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => expandOlderSegments(false)}
+                        className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        {t("transcriptLoadEarlier", {
+                          count: Math.min(TRANSCRIPT_WINDOW_STEP, transcriptWindow.hiddenCount),
+                        })}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => expandOlderSegments(true)}
+                        className="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        {t("transcriptShowAll")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {transcriptWindow.visibleSegments.map((segment) => {
                   if (segment.type === "process") {
                     const turn = segment.turnId ? turnById.get(segment.turnId) : undefined;
                     const turnFooter = turnFooterByLastBlockId.get(segment.lastBlockId);
@@ -1174,7 +1314,11 @@ export function ChatPane() {
                       );
                     }
                     return (
-                      <div key={block.id} ref={setBlockRef} className={`group ${highlightClass}`}>
+                      <div
+                        key={block.id}
+                        ref={setBlockRef}
+                        className={`group ${highlightClass ? highlightClass : "agy-transcript-item"}`}
+                      >
                         <MarkdownRenderer content={text} />
                         {turnFooter ? (
                           <TurnMetaFooter
@@ -1224,7 +1368,7 @@ export function ChatPane() {
                         onOpenFile={openFileInWorkPanel}
                       />
                     )}
-                    {streamText && <MarkdownRenderer content={streamText} />}
+                    {streamText && <MarkdownRenderer content={streamText} streaming />}
                     {!hasBlockingInteraction && !liveProcess && (
                       <LiveWorkingRow startedAt={turnStartedAt} runtimeStatus={runtimeStatus} />
                     )}
@@ -1283,6 +1427,60 @@ export function ChatPane() {
           workspacePath={effectiveWorkspacePath}
           maxWidth={liveChatWidth}
         />
+        {(() => {
+          const tel = telemetryBySession[activeSession.id];
+          const suggestion = evaluateCompactionSuggestion({
+            contextUsed: tel?.contextUsed,
+            contextWindow: tel?.contextWindow,
+            isRunning,
+            dismissed: dismissedCompactBySession[activeSession.id],
+          });
+          if (!suggestion.shouldSuggest) return null;
+          return (
+            <div
+              className="mx-auto mb-1.5 flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)]"
+              style={{ maxWidth: liveChatWidth }}
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Minimize2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-running)]" />
+                <span className="truncate">
+                  {t("contextCompactHint", {
+                    percent: suggestion.percent,
+                    used: formatCompactTokens(suggestion.usedTokens),
+                    window: formatCompactTokens(suggestion.windowTokens),
+                  })}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  disabled={compactingNow}
+                  onClick={() => {
+                    setCompactingNow(true);
+                    void compactSession(activeSession.id).finally(() => setCompactingNow(false));
+                  }}
+                  className="rounded-md bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+                >
+                  {compactingNow ? t("contextCompacting") : t("contextCompactNow")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDismissedCompactBySession((prev) => ({
+                      ...prev,
+                      [activeSession.id]: true,
+                    }))
+                  }
+                  title={t("dismiss")}
+                  aria-label={t("dismiss")}
+                  className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          );
+        })()}
         <Composer
           session={activeSession}
           projectPath={effectiveWorkspacePath}

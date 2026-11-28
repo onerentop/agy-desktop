@@ -1,13 +1,13 @@
 import { Check, Copy, Download, FolderOpen, ImageOff, Maximize2, X } from "lucide-react";
-import mermaid from "mermaid";
-import { memo, useEffect, useId, useState } from "react";
+import { memo, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import { codeToHtml } from "shiki";
 import { isGenUiLanguage } from "../../lib/genUiUtils.ts";
+import { highlightCodeLazy, renderMermaidLazy } from "../../lib/lazyHighlight.ts";
+import { splitStableMarkdownBlocks } from "../../lib/markdownStreaming.ts";
 import {
   markdownUrlTransform,
   normalizeCjkAutolinks,
@@ -125,6 +125,8 @@ function MarkdownImage({
           <img
             src={resolvedSrc}
             alt={alt ?? ""}
+            loading="lazy"
+            decoding="async"
             onError={() => setLoadError("Failed to load image")}
             className="block max-h-[460px] max-w-full object-contain"
           />
@@ -206,17 +208,11 @@ function MermaidBlock({ code, isDark }: { code: string; isDark: boolean }) {
 
   useEffect(() => {
     let active = true;
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: "strict",
-      theme: isDark ? "dark" : "default",
-    });
     const renderId = `mmd_${id}_${isDark ? "d" : "l"}_${Date.now()}`;
-    mermaid
-      .render(renderId, code)
-      .then((res) => {
+    renderMermaidLazy(renderId, code, isDark)
+      .then((renderedSvg) => {
         if (active) {
-          setSvg(res.svg);
+          setSvg(renderedSvg);
           setError(null);
         }
       })
@@ -346,21 +342,24 @@ function CodeBlock({
   language,
   code,
   isDark,
+  deferHighlight = false,
 }: {
   language: string;
   code: string;
   isDark: boolean;
+  deferHighlight?: boolean;
 }) {
   const { t } = useTranslation();
   const [html, setHtml] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
+    if (deferHighlight) {
+      setHtml(null);
+      return;
+    }
     let active = true;
-    codeToHtml(code, {
-      lang: language || "text",
-      theme: isDark ? "github-dark-default" : "github-light-default",
-    })
+    highlightCodeLazy(code, language || "text", isDark)
       .then((rendered) => {
         if (active) setHtml(rendered);
       })
@@ -370,7 +369,7 @@ function CodeBlock({
     return () => {
       active = false;
     };
-  }, [code, language, isDark]);
+  }, [code, language, isDark, deferHighlight]);
 
   const onCopy = () => {
     void navigator.clipboard.writeText(code);
@@ -424,10 +423,7 @@ export function ShikiCodeView({
 
   useEffect(() => {
     let active = true;
-    codeToHtml(code, {
-      lang: language || "text",
-      theme: isDark ? "github-dark-default" : "github-light-default",
-    })
+    highlightCodeLazy(code, language || "text", isDark)
       .then((rendered) => {
         if (active) setHtml(rendered);
       })
@@ -471,7 +467,106 @@ export function ShikiCodeView({
   );
 }
 
-export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: { content: string }) {
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS = [rehypeKatex];
+
+const MarkdownChunk = memo(function MarkdownChunk({
+  content,
+  isDark,
+  activeWorkspacePath,
+  deferHighlight = false,
+}: {
+  content: string;
+  isDark: boolean;
+  activeWorkspacePath: string | null;
+  deferHighlight?: boolean;
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      urlTransform={(url, key) => markdownUrlTransform(url, key)}
+      components={{
+        img({ src, alt }) {
+          return <MarkdownImage src={src} alt={alt} workspacePath={activeWorkspacePath} />;
+        },
+        a({ href, children, ...props }) {
+          return (
+            <a
+              {...props}
+              href={href}
+              rel="noopener noreferrer"
+              onClick={(ev) => {
+                ev.preventDefault();
+                const rawTarget = href?.trim();
+                if (!rawTarget) return;
+                if (/^(https?:\/\/|mailto:)/i.test(rawTarget)) {
+                  const cleanTarget = /^https?:\/\//i.test(rawTarget)
+                    ? sanitizeExternalHref(rawTarget)
+                    : rawTarget;
+                  if (cleanTarget) {
+                    void window.agyDesktop.preview.openExternal(cleanTarget);
+                  }
+                } else if (/^file:\/\//i.test(rawTarget)) {
+                  void window.agyDesktop.projects.revealInFolder(rawTarget.replace(/#.*$/, ""));
+                } else if (WINDOWS_DRIVE_PATH_RE.test(rawTarget)) {
+                  void window.agyDesktop.projects.revealInFolder(rawTarget.replace(/#.*$/, ""));
+                } else if (
+                  activeWorkspacePath &&
+                  !rawTarget.startsWith("#") &&
+                  !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawTarget)
+                ) {
+                  const cleanRel = rawTarget.replace(/#.*$/, "").replace(/^\.\//, "");
+                  if (cleanRel && !cleanRel.split(/[/\\]/).includes("..")) {
+                    const sep = activeWorkspacePath.includes("\\") ? "\\" : "/";
+                    const base = activeWorkspacePath.replace(/[/\\]+$/, "");
+                    const joined = `${base}${sep}${cleanRel.replace(/[/\\]+/g, sep)}`;
+                    void window.agyDesktop.projects.revealInFolder(joined);
+                  }
+                }
+              }}
+              className="cursor-pointer underline decoration-[var(--border-strong)] underline-offset-2 hover:decoration-current"
+            >
+              {children}
+            </a>
+          );
+        },
+        code({ className, children, ...props }) {
+          const match = /language-([\w:-]+)/.exec(className ?? "");
+          const raw = String(children).replace(/\n$/, "");
+          const isBlock = Boolean(match) || raw.includes("\n");
+          if (!isBlock) {
+            return (
+              <code className={className} {...props}>
+                {children}
+              </code>
+            );
+          }
+          const lang = match?.[1] ?? "text";
+          if (lang === "mermaid") {
+            return <MermaidBlock code={raw} isDark={isDark} />;
+          }
+          if (isGenUiLanguage(lang)) {
+            return <GenUiCard code={raw} language={lang} isDark={isDark} />;
+          }
+          return (
+            <CodeBlock language={lang} code={raw} isDark={isDark} deferHighlight={deferHighlight} />
+          );
+        },
+      }}
+    >
+      {content}
+    </ReactMarkdown>
+  );
+});
+
+export const MarkdownRenderer = memo(function MarkdownRenderer({
+  content,
+  streaming = false,
+}: {
+  content: string;
+  streaming?: boolean;
+}) {
   const isDark = useAppStore((s) => s.resolvedIsDark);
   const activeWorkspacePath = useAppStore((s) => {
     const sess = s.sessions.find((x) => x.id === s.activeSessionId);
@@ -480,83 +575,37 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: { co
     if (!sess.projectId) return null;
     return s.allProjects.find((p) => p.id === sess.projectId)?.rootPath ?? null;
   });
-  const displayContent = normalizeCjkAutolinks(stripProtocolMarkers(content));
+  const displayContent = useMemo(
+    () => normalizeCjkAutolinks(stripProtocolMarkers(content)),
+    [content],
+  );
+  const streamChunks = useMemo(
+    () => (streaming ? splitStableMarkdownBlocks(displayContent) : null),
+    [streaming, displayContent],
+  );
 
   return (
     <div className="agy-prose selectable-content">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex]}
-        urlTransform={(url, key) => markdownUrlTransform(url, key)}
-        components={{
-          img({ src, alt }) {
-            return <MarkdownImage src={src} alt={alt} workspacePath={activeWorkspacePath} />;
-          },
-          a({ href, children, ...props }) {
-            return (
-              <a
-                {...props}
-                href={href}
-                rel="noopener noreferrer"
-                onClick={(ev) => {
-                  ev.preventDefault();
-                  const rawTarget = href?.trim();
-                  if (!rawTarget) return;
-                  if (/^(https?:\/\/|mailto:)/i.test(rawTarget)) {
-                    const cleanTarget = /^https?:\/\//i.test(rawTarget)
-                      ? sanitizeExternalHref(rawTarget)
-                      : rawTarget;
-                    if (cleanTarget) {
-                      void window.agyDesktop.preview.openExternal(cleanTarget);
-                    }
-                  } else if (/^file:\/\//i.test(rawTarget)) {
-                    void window.agyDesktop.projects.revealInFolder(rawTarget.replace(/#.*$/, ""));
-                  } else if (WINDOWS_DRIVE_PATH_RE.test(rawTarget)) {
-                    void window.agyDesktop.projects.revealInFolder(rawTarget.replace(/#.*$/, ""));
-                  } else if (
-                    activeWorkspacePath &&
-                    !rawTarget.startsWith("#") &&
-                    !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawTarget)
-                  ) {
-                    const cleanRel = rawTarget.replace(/#.*$/, "").replace(/^\.\//, "");
-                    if (cleanRel && !cleanRel.split(/[/\\]/).includes("..")) {
-                      const sep = activeWorkspacePath.includes("\\") ? "\\" : "/";
-                      const base = activeWorkspacePath.replace(/[/\\]+$/, "");
-                      const joined = `${base}${sep}${cleanRel.replace(/[/\\]+/g, sep)}`;
-                      void window.agyDesktop.projects.revealInFolder(joined);
-                    }
-                  }
-                }}
-                className="cursor-pointer underline decoration-[var(--border-strong)] underline-offset-2 hover:decoration-current"
-              >
-                {children}
-              </a>
-            );
-          },
-          code({ className, children, ...props }) {
-            const match = /language-([\w:-]+)/.exec(className ?? "");
-            const raw = String(children).replace(/\n$/, "");
-            const isBlock = Boolean(match) || raw.includes("\n");
-            if (!isBlock) {
-              return (
-                <code className={className} {...props}>
-                  {children}
-                </code>
-              );
-            }
-            const lang = match?.[1] ?? "text";
-            if (lang === "mermaid") {
-              return <MermaidBlock code={raw} isDark={isDark} />;
-            }
-            if (isGenUiLanguage(lang)) {
-              return <GenUiCard code={raw} language={lang} isDark={isDark} />;
-            }
-            return <CodeBlock language={lang} code={raw} isDark={isDark} />;
-          },
-        }}
-      >
-        {displayContent}
-      </ReactMarkdown>
+      {streamChunks ? (
+        streamChunks.map((chunk, idx) => (
+          <MarkdownChunk
+            // Index key is stable for append-only streaming blocks: completed chunks [0..n-2]
+            // keep identical string content and skip re-parsing via React.memo.
+            // biome-ignore lint/suspicious/noArrayIndexKey: append-only streaming block cache
+            key={idx}
+            content={chunk}
+            isDark={isDark}
+            activeWorkspacePath={activeWorkspacePath}
+            deferHighlight={idx === streamChunks.length - 1}
+          />
+        ))
+      ) : (
+        <MarkdownChunk
+          content={displayContent}
+          isDark={isDark}
+          activeWorkspacePath={activeWorkspacePath}
+        />
+      )}
     </div>
   );
 });

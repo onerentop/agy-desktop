@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 
-const MAX_CACHE_ENTRIES = 120;
+const MAX_CACHE_ENTRIES = 32;
 const imageDataUrlCache = new Map<string, { dataUrl: string; resolvedPath: string | null }>();
 
 function getCachedImage(key: string) {
@@ -175,6 +175,8 @@ export function ImageAttachmentThumb({
             <img
               src={dataUrl}
               alt={label}
+              loading="lazy"
+              decoding="async"
               onError={() => setFailed(true)}
               className="block max-h-[220px] max-w-[300px] object-contain"
             />
