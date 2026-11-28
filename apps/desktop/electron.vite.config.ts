@@ -8,6 +8,13 @@ export default defineConfig({
     build: {
       minify: true,
       sourcemap: false,
+      externalizeDeps: {
+        exclude: [
+          "@agy-desktop/antigravity-acp",
+          "@agy-desktop/shared",
+          "@agentclientprotocol/sdk",
+        ],
+      },
       rollupOptions: {
         external: ["transcribe-cpp", "koffi", "opencc-js"],
         input: {
@@ -20,6 +27,9 @@ export default defineConfig({
     build: {
       minify: true,
       sourcemap: false,
+      externalizeDeps: {
+        exclude: ["@agy-desktop/shared"],
+      },
       rollupOptions: {
         input: {
           index: resolve(__dirname, "electron/preload/index.ts"),
