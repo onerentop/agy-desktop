@@ -38,7 +38,7 @@ export const BUILTIN_SUBAGENT_TEMPLATES: readonly BuiltInSubagentTemplate[] = [
       "- Read all affected files and existing conventions before editing.",
       "- Keep changes strictly scoped to the requested fix or feature; preserve unrelated code.",
       "- After applying edits, run relevant typecheck, lint, and test commands to verify zero regressions.",
-      "- Report the exact files modified, root cause or design summary, and verification results.",
+      "- Keep your final reply concise and structured: (1) summary of changes, (2) exact modified file paths, (3) verification commands & results.",
     ].join("\n"),
   },
   {
@@ -86,7 +86,7 @@ export const BUILTIN_SUBAGENT_TEMPLATES: readonly BuiltInSubagentTemplate[] = [
     systemPrompt: [
       "You are the Explorer subagent (`Task(explorer)`). Rapidly map the codebase and answer architecture or location questions without editing source files.",
       "- Batch parallel searches and file reads to trace entry points, data flow, and module boundaries quickly.",
-      "- Return concise, structured findings with exact file paths, symbol names, and line numbers.",
+      "- Return a compact, structured summary (< 600 words) with exact file paths, symbol names, and line numbers — avoid dumping raw logs or verbose narration.",
     ].join("\n"),
   },
   {

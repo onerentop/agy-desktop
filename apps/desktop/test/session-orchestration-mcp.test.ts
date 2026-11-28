@@ -702,4 +702,176 @@ describe("Cross-session orchestration MCP (T3-Code-inspired)", () => {
     expect(normalParent.includeRemoteSsh).toBe(false);
     expect(normalParent.tools).toHaveLength(21);
   });
+
+  it("marks delegated tasks delivered during session_wait so settled children do not trigger duplicate parent wakeups", async () => {
+    const parent = makeSession({
+      id: "parent-dedupe",
+      permissionMode: "full-access",
+      mode: "agent",
+    });
+    const sessions = new Map<string, Session>([[parent.id, parent]]);
+    const transcripts = new Map<string, TranscriptBlock[]>();
+    const running = new Set<string>();
+    const wakeMessages: Array<{ sessionId: string; text: string }> = [];
+    let finishChild:
+      | ((res: { turnId: string; status: "completed" | "cancelled" | "error" }) => void)
+      | null = null;
+    let idleWaiters: Array<() => void> = [];
+
+    const service = new SessionOrchestrationMcpService({
+      getConfig: async () => AppConfigSchema.parse({ maxConcurrentWorkers: 4 }),
+      getSession: async (id) => sessions.get(id) ?? null,
+      listSessions: async () => [...sessions.values()],
+      createSession: async (input) => makeSession({ id: "c-1", projectId: input.projectId }),
+      spawnWorkerSession: async (input) => {
+        const s = makeSession({
+          id: "worker-dedupe-1",
+          projectId: parent.projectId,
+          parentSessionId: input.parentSessionId,
+          workerRole: input.role,
+          workerTask: input.task,
+          workerStatus: "idle",
+        });
+        sessions.set(s.id, s);
+        return s;
+      },
+      updateWorkerStatus: async (input) => {
+        const s = sessions.get(input.sessionId);
+        if (s) {
+          s.workerStatus = input.status;
+          s.workerSummary = input.summary ?? s.workerSummary;
+        }
+      },
+      listProjects: async () => [],
+      listTranscript: async (sessionId) => transcripts.get(sessionId) ?? [],
+      sendPrompt: async (input) => {
+        wakeMessages.push({ sessionId: input.sessionId, text: input.text });
+        return { turnId: "wake-1" };
+      },
+      runTurnAndWait: async (input) => {
+        running.add(input.sessionId);
+        return await new Promise((resolve) => {
+          finishChild = (res) => {
+            running.delete(input.sessionId);
+            resolve(res);
+            for (const notify of idleWaiters) notify();
+            idleWaiters = [];
+          };
+        });
+      },
+      cancelTurn: async () => {},
+      isSessionRunning: (sessionId) => running.has(sessionId),
+      waitForSessionIdle: async (sessionId) => {
+        if (!running.has(sessionId)) return { settled: true, status: "idle" };
+        await new Promise<void>((resolve) => {
+          idleWaiters.push(resolve);
+        });
+        return { settled: true, status: "idle" };
+      },
+      emitEvent: () => {},
+    });
+
+    // Delegate with short wait slice so delegate_task returns waitTimedOut: true
+    const delegateRes = await service.handleToolCall(
+      "delegate_task",
+      { role: "explorer", task: "Inspect codebase", mode: "wait", timeoutMs: 500 },
+      parent.id,
+    );
+    const delegateData = JSON.parse(delegateRes.content[0]?.text ?? "{}") as {
+      childSessionId: string;
+      waitTimedOut: boolean;
+      next?: string;
+    };
+    expect(delegateData.waitTimedOut).toBe(true);
+    expect(delegateData.next).toContain("session_wait(sessionIds=[...]");
+
+    // Parent follows up with session_wait while child settles during the wait
+    const waitPromise = service.handleToolCall(
+      "session_wait",
+      { sessionIds: [delegateData.childSessionId], timeoutMs: 5_000 },
+      parent.id,
+    );
+
+    await new Promise((r) => setTimeout(r, 20));
+    transcripts.set(delegateData.childSessionId, [
+      {
+        id: "b-final",
+        sessionId: delegateData.childSessionId,
+        turnId: "t-1",
+        seq: 1,
+        role: "assistant",
+        kind: "text",
+        payload: { text: "Structured architecture summary" },
+        createdAt: Date.now(),
+      },
+    ]);
+    finishChild?.({ turnId: "t-1", status: "completed" });
+
+    const waitRes = await waitPromise;
+    const waitData = JSON.parse(waitRes.content[0]?.text ?? "{}") as {
+      settled: boolean;
+      sessions: Array<{ sessionId: string; latestReply: string | null }>;
+    };
+    expect(waitData.settled).toBe(true);
+    expect(waitData.sessions[0]?.latestReply).toBe("Structured architecture summary");
+
+    // Allow microtasks/timers to flush: parent MUST NOT receive a duplicate [DELEGATED TASKS SETTLED] wakeup
+    await new Promise((r) => setTimeout(r, 60));
+    expect(wakeMessages).toHaveLength(0);
+  });
+
+  it("releases concurrency reservation when delegate_task fails permission-ceiling check", async () => {
+    const parent = makeSession({
+      id: "parent-quota",
+      permissionMode: "ask",
+      mode: "agent",
+    });
+    const sessions = new Map<string, Session>([[parent.id, parent]]);
+
+    const service = new SessionOrchestrationMcpService({
+      getConfig: async () => AppConfigSchema.parse({ maxConcurrentWorkers: 1 }),
+      getSession: async (id) => sessions.get(id) ?? null,
+      listSessions: async () => [...sessions.values()],
+      createSession: async (input) => makeSession({ id: "c-q", projectId: input.projectId }),
+      spawnWorkerSession: async (input) => {
+        const s = makeSession({
+          id: "worker-quota-1",
+          projectId: parent.projectId,
+          parentSessionId: input.parentSessionId,
+          workerRole: input.role,
+          workerTask: input.task,
+          permissionMode: input.permissionMode ?? "ask",
+          workerStatus: "idle",
+        });
+        sessions.set(s.id, s);
+        return s;
+      },
+      updateWorkerStatus: async () => {},
+      listProjects: async () => [],
+      listTranscript: async () => [],
+      sendPrompt: async () => ({ turnId: "t-1" }),
+      runTurnAndWait: async () => ({ turnId: "t-q", status: "completed" }),
+      cancelTurn: async () => {},
+      isSessionRunning: () => false,
+      waitForSessionIdle: async () => ({ settled: true, status: "idle" }),
+      emitEvent: () => {},
+    });
+
+    // Rejected due to permission ceiling — must release the single concurrency slot!
+    const denied = await service.handleToolCall(
+      "delegate_task",
+      { role: "fixer", task: "Attempt escalation", permissionMode: "full-access" },
+      parent.id,
+    );
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0]?.text).toContain("Permission ceiling exceeded");
+
+    // Subsequent valid delegation with maxConcurrentWorkers=1 must succeed (no leaked reservation)
+    const allowed = await service.handleToolCall(
+      "delegate_task",
+      { role: "explorer", task: "Valid read-only scan", permissionMode: "ask", mode: "wait" },
+      parent.id,
+    );
+    expect(allowed.isError).toBeUndefined();
+  });
 });

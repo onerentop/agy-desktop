@@ -409,7 +409,7 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
   {
     name: "session_wait",
     description:
-      "Wait for one or more target sessions to finish their current running turn (up to 45s per call). Idle sessions return immediately along with their latest assistant reply.",
+      "Wait for one or more target sessions to finish their current running turn (up to 170s per call). Pass sessionIds=[...] to wait for multiple parallel subagents in one call. Idle sessions return immediately along with their latest assistant reply, and settled delegated child tasks are marked delivered so they will not trigger duplicate wake-ups.",
     inputSchema: {
       type: "object",
       properties: {
@@ -417,11 +417,11 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
         sessionIds: {
           type: "array",
           items: { type: "string" },
-          description: "Multiple target session IDs to wait for concurrently.",
+          description: "Multiple target session IDs to wait for concurrently in a single call.",
         },
         timeoutMs: {
           type: "number",
-          description: "Wait timeout in milliseconds (500..45000, default 30000).",
+          description: "Wait timeout in milliseconds (500..170000, default 30000).",
         },
       },
       additionalProperties: false,
@@ -729,87 +729,106 @@ export class SessionOrchestrationMcpService {
     if (!budget.ok) {
       throw new Error(budget.error);
     }
-    // Synchronously reserve a slot before async DB/worktree creation to eliminate TOCTOU races
+    // Synchronously reserve a slot before any async/throwing validation to eliminate TOCTOU races
+    // and ensure every failure path releases the reservation cleanly.
     this.pendingReservations += 1;
+    let reservationReleased = false;
+    const releaseReservation = () => {
+      if (!reservationReleased) {
+        reservationReleased = true;
+        this.pendingReservations = Math.max(0, this.pendingReservations - 1);
+      }
+    };
 
-    const projects = caller.projectId ? await this.deps.listProjects().catch(() => []) : [];
-    const callerProject = caller.projectId
-      ? (projects.find((p) => p.id === caller.projectId) ?? null)
-      : null;
-    const effectiveProjectPath = caller.worktreePath ?? callerProject?.rootPath ?? null;
-
-    const requestedSubagent = asString(args.subagent)?.trim();
     let matchedSubagent: CustomSubagent | null = null;
-    if (requestedSubagent && this.deps.listSubagents) {
-      const allSubs = await this.deps.listSubagents(effectiveProjectPath).catch(() => []);
-      const needle = requestedSubagent.toLowerCase();
-      const scopeRank = (scope?: CustomSubagent["scope"]) =>
-        scope === "project" ? 3 : scope === "global" ? 2 : 1;
-      const matches = allSubs
-        .filter(
-          (s) =>
-            s.enabled &&
-            (s.slug.toLowerCase() === needle ||
-              s.id.toLowerCase() === needle ||
-              s.name.toLowerCase() === needle),
-        )
-        .sort((a, b) => scopeRank(b.scope) - scopeRank(a.scope));
-      matchedSubagent = matches[0] ?? null;
-    }
-
-    const explicitPerm = asPermissionMode(args.permissionMode);
-    const subagentClampedPerm =
-      !explicitPerm && matchedSubagent?.permissionMode
-        ? PERMISSION_MODE_RANK[matchedSubagent.permissionMode] <=
-          PERMISSION_MODE_RANK[caller.permissionMode]
-          ? matchedSubagent.permissionMode
-          : caller.permissionMode
-        : undefined;
-
-    const { permissionMode, mode } = resolveDelegatedModes(caller, {
-      permissionMode: explicitPerm ?? subagentClampedPerm,
-    });
-
-    const role =
-      asString(args.role)?.trim() ||
-      (matchedSubagent ? `${matchedSubagent.name} (${matchedSubagent.slug})` : "Worker");
-    const explicitTitle = asString(args.title)?.trim();
-    const derivedTaskTitle =
-      task
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .find((l) => l.length > 0)
-        ?.replace(/^#+\s*/, "")
-        .replace(/[`*_~]+/g, "")
-        .slice(0, 36)
-        .trim() || role;
-    const title =
-      explicitTitle ||
-      (matchedSubagent ? `${matchedSubagent.name} · ${derivedTaskTitle}` : derivedTaskTitle);
-    const executionSpec = resolveSubagentExecutionSpec({
-      explicitModelId: asString(args.modelId)?.trim() || null,
-      subagent: matchedSubagent,
-      catalogModels: cfg.cachedModels,
-      fallbackModelId: caller.modelId,
-      fallbackThoughtLevel: caller.thoughtLevel ?? cfg.defaultThoughtLevel,
-    });
-    const modelId = executionSpec.modelId;
-    const effectiveSubagentOverride: CustomSubagent | null = matchedSubagent
-      ? {
-          ...matchedSubagent,
-          model: modelId,
-          thoughtLevel: executionSpec.thoughtLevel ?? matchedSubagent.thoughtLevel ?? null,
-        }
-      : null;
-    const isolation = args.isolation === "worktree" ? "worktree" : "shared";
-    const waitMode = args.mode === "async" ? "async" : "wait";
-    const timeoutMs = clampDelegateTimeout(asNumber(args.timeoutMs));
-
+    let permissionMode: PermissionMode;
+    let mode: SessionMode;
+    let role: string;
+    let title: string;
+    let modelId: string | null;
+    let effectiveSubagentOverride: CustomSubagent | null;
+    let isolation: "shared" | "worktree";
+    let waitMode: "wait" | "async";
+    let timeoutMs: number;
     let childSession: Session;
     let worktreePath: string | null = null;
     let isWorkerRecord = false;
+    const requestedSubagent = asString(args.subagent)?.trim();
 
     try {
+      const projects = caller.projectId ? await this.deps.listProjects().catch(() => []) : [];
+      const callerProject = caller.projectId
+        ? (projects.find((p) => p.id === caller.projectId) ?? null)
+        : null;
+      const effectiveProjectPath = caller.worktreePath ?? callerProject?.rootPath ?? null;
+
+      if (requestedSubagent && this.deps.listSubagents) {
+        const allSubs = await this.deps.listSubagents(effectiveProjectPath).catch(() => []);
+        const needle = requestedSubagent.toLowerCase();
+        const scopeRank = (scope?: CustomSubagent["scope"]) =>
+          scope === "project" ? 3 : scope === "global" ? 2 : 1;
+        const matches = allSubs
+          .filter(
+            (s) =>
+              s.enabled &&
+              (s.slug.toLowerCase() === needle ||
+                s.id.toLowerCase() === needle ||
+                s.name.toLowerCase() === needle),
+          )
+          .sort((a, b) => scopeRank(b.scope) - scopeRank(a.scope));
+        matchedSubagent = matches[0] ?? null;
+      }
+
+      const explicitPerm = asPermissionMode(args.permissionMode);
+      const subagentClampedPerm =
+        !explicitPerm && matchedSubagent?.permissionMode
+          ? PERMISSION_MODE_RANK[matchedSubagent.permissionMode] <=
+            PERMISSION_MODE_RANK[caller.permissionMode]
+            ? matchedSubagent.permissionMode
+            : caller.permissionMode
+          : undefined;
+
+      const resolvedModes = resolveDelegatedModes(caller, {
+        permissionMode: explicitPerm ?? subagentClampedPerm,
+      });
+      permissionMode = resolvedModes.permissionMode;
+      mode = resolvedModes.mode;
+
+      role =
+        asString(args.role)?.trim() ||
+        (matchedSubagent ? `${matchedSubagent.name} (${matchedSubagent.slug})` : "Worker");
+      const explicitTitle = asString(args.title)?.trim();
+      const derivedTaskTitle =
+        task
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => l.length > 0)
+          ?.replace(/^#+\s*/, "")
+          .replace(/[`*_~]+/g, "")
+          .slice(0, 36)
+          .trim() || role;
+      title =
+        explicitTitle ||
+        (matchedSubagent ? `${matchedSubagent.name} · ${derivedTaskTitle}` : derivedTaskTitle);
+      const executionSpec = resolveSubagentExecutionSpec({
+        explicitModelId: asString(args.modelId)?.trim() || null,
+        subagent: matchedSubagent,
+        catalogModels: cfg.cachedModels,
+        fallbackModelId: caller.modelId,
+        fallbackThoughtLevel: caller.thoughtLevel ?? cfg.defaultThoughtLevel,
+      });
+      modelId = executionSpec.modelId;
+      effectiveSubagentOverride = matchedSubagent
+        ? {
+            ...matchedSubagent,
+            model: modelId,
+            thoughtLevel: executionSpec.thoughtLevel ?? matchedSubagent.thoughtLevel ?? null,
+          }
+        : null;
+      isolation = args.isolation === "worktree" ? "worktree" : "shared";
+      waitMode = args.mode === "async" ? "async" : "wait";
+      timeoutMs = clampDelegateTimeout(asNumber(args.timeoutMs));
+
       if (isolation === "worktree") {
         if (!caller.projectId || !this.deps.createWorktreeSession) {
           throw new Error(
@@ -847,7 +866,7 @@ export class SessionOrchestrationMcpService {
         isWorkerRecord = true;
       }
     } catch (err) {
-      this.pendingReservations = Math.max(0, this.pendingReservations - 1);
+      releaseReservation();
       throw err;
     }
 
@@ -877,7 +896,7 @@ export class SessionOrchestrationMcpService {
     this.tasksById.set(taskId, record);
     this.taskIdByChildSession.set(childSession.id, taskId);
     this.delegationDepthBySession.set(childSession.id, depth + 1);
-    this.pendingReservations = Math.max(0, this.pendingReservations - 1);
+    releaseReservation();
 
     if (waitMode === "wait") {
       this.syncWaitTaskIds.add(taskId);
@@ -1014,7 +1033,7 @@ export class SessionOrchestrationMcpService {
       ...(running
         ? {
             next: waitTimedOut
-              ? `Child subagent is still running after the wait slice. Do NOT proceed as if it finished — call session_wait(sessionId="${record.childSessionId}", timeoutMs=150000) to keep waiting until it settles.`
+              ? `Child subagent is still running after the wait slice. Do NOT proceed as if it finished — call session_wait(sessionIds=[...], timeoutMs=150000) (batching all still-running childSessionIds together, including "${record.childSessionId}") to keep waiting until they settle.`
               : RUNNING_DELEGATED_TASK_NEXT,
           }
         : {}),
@@ -1318,40 +1337,86 @@ export class SessionOrchestrationMcpService {
     const timeoutMs = clampTimeout(asNumber(args.timeoutMs));
     const targetList = [...ids];
 
-    const results = await Promise.all(
-      targetList.map(async (id) => {
-        const sess = await this.deps.getSession(id);
-        if (!sess) {
+    // Hold caller-owned delegated tasks in syncWaitTaskIds while session_wait is actively waiting
+    // so maybeAutoWakeParent does not race ahead and inject a duplicate [DELEGATED TASKS SETTLED] message.
+    const heldSyncTaskIds: string[] = [];
+    for (const id of targetList) {
+      const mappedTaskId = this.taskIdByChildSession.get(id);
+      if (!mappedTaskId) continue;
+      const rec = this.tasksById.get(mappedTaskId);
+      if (rec && rec.parentSessionId === caller.id && !this.syncWaitTaskIds.has(mappedTaskId)) {
+        this.syncWaitTaskIds.add(mappedTaskId);
+        heldSyncTaskIds.push(mappedTaskId);
+      }
+    }
+
+    let results: Array<Record<string, unknown>>;
+    try {
+      results = await Promise.all(
+        targetList.map(async (id) => {
+          const sess = await this.deps.getSession(id);
+          if (!sess) {
+            return {
+              sessionId: id,
+              found: false,
+              settled: true,
+              isRunning: false,
+              error: "Session not found",
+            };
+          }
+          const waitRes = await this.deps.waitForSessionIdle(id, timeoutMs);
+          const mappedTaskId = this.taskIdByChildSession.get(id);
+          const mappedRecord = mappedTaskId ? this.tasksById.get(mappedTaskId) : undefined;
+          // If the child session settled during this wait, allow its completionPromise finalizer
+          // a microtask tick to populate record.summary/status, and mark it delivered to parent.
+          if (waitRes.settled && mappedRecord && mappedRecord.parentSessionId === caller.id) {
+            if (mappedRecord.status === "running") {
+              await Promise.race([
+                mappedRecord.completionPromise,
+                new Promise((resolve) => setTimeout(resolve, 100)),
+              ]);
+            }
+            mappedRecord.deliveredToParent = true;
+          }
+
+          const blocks = await this.deps.listTranscript(id).catch(() => []);
+          const latestReply =
+            extractLatestAssistantReply(blocks) ??
+            (waitRes.settled && mappedRecord?.summary ? mappedRecord.summary : null);
+          const clippedReply =
+            latestReply && latestReply.length > 4_000
+              ? `${latestReply.slice(0, 4_000)}...[truncated]`
+              : latestReply;
+
           return {
-            sessionId: id,
-            found: false,
-            settled: true,
-            isRunning: false,
-            error: "Session not found",
+            sessionId: sess.id,
+            title: sess.title,
+            found: true,
+            settled: waitRes.settled,
+            isRunning: this.deps.isSessionRunning(id),
+            status: waitRes.status ?? (this.deps.isSessionRunning(id) ? "running" : "idle"),
+            latestReply: clippedReply,
+            ...(mappedRecord ? { taskId: mappedRecord.taskId } : {}),
+            ...(waitRes.error ? { error: waitRes.error } : {}),
           };
+        }),
+      );
+    } finally {
+      let hasUndeliveredSettled = false;
+      for (const taskId of heldSyncTaskIds) {
+        this.syncWaitTaskIds.delete(taskId);
+        const rec = this.tasksById.get(taskId);
+        if (rec && rec.status !== "running" && !rec.deliveredToParent) {
+          hasUndeliveredSettled = true;
         }
-        const waitRes = await this.deps.waitForSessionIdle(id, timeoutMs);
-        const blocks = await this.deps.listTranscript(id).catch(() => []);
-        const latestReply = extractLatestAssistantReply(blocks);
-        const clippedReply =
-          latestReply && latestReply.length > 4_000
-            ? `${latestReply.slice(0, 4_000)}...[truncated]`
-            : latestReply;
+      }
+      if (hasUndeliveredSettled) {
+        this.maybeAutoWakeParent(caller.id);
+      }
+      this.pruneOldCompletedTasks();
+    }
 
-        return {
-          sessionId: sess.id,
-          title: sess.title,
-          found: true,
-          settled: waitRes.settled,
-          isRunning: this.deps.isSessionRunning(id),
-          status: waitRes.status ?? (this.deps.isSessionRunning(id) ? "running" : "idle"),
-          latestReply: clippedReply,
-          ...(waitRes.error ? { error: waitRes.error } : {}),
-        };
-      }),
-    );
-
-    const allSettled = results.every((r) => r.settled);
+    const allSettled = results.every((r) => Boolean(r.settled));
     return {
       settled: allSettled,
       timedOut: !allSettled,
