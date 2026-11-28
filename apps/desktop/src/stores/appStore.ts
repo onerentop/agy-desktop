@@ -460,12 +460,12 @@ const DEFAULT_CONFIG: AppConfig = {
     port: 39393,
   },
   systemPrompt: {
-    preset: "pi-default",
+    preset: "antigravity-native",
     customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
-    stripDefaultCustomizations: true,
+    stripDefaultCustomizations: false,
     dedupeWorkspaceRules: true,
     injectContextFirstTurnOnly: true,
-    respectPiSystemFiles: true,
+    respectPiSystemFiles: false,
   },
 };
 

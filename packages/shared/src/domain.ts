@@ -1246,27 +1246,25 @@ export interface ComputerActionResult {
 }
 
 export const PI_DEFAULT_SYSTEM_PROMPT = [
-  "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
-  "<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>",
-  "<rules>\n- Use bash or PowerShell for file operations like listing, searching, and finding files\n- Use read to examine files instead of cat or sed.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edit's old text must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n- 优先在单轮并行发起独立的只读、搜索或子智能体调用，并在单条 shell 命令中合并连续检查步骤，减少多轮往返与重复启动 shell 的开销\n- 思考过程（thinking/reasoning）和所有回复都必须使用简体中文（代码、文件路径、命令、符号标识符与专有名词保留原文）\n</rules>",
+  "You are a coding assistant running inside AGY Desktop. Help users inspect files, run commands, and modify code efficiently.",
+  "<rules>\n- Read relevant code and callers before editing; prefer targeted edits over full rewrites and batch edits to the same file when possible.\n- Batch independent read-only, search, or subagent calls in parallel in one turn, and chain sequential shell checks in one command to reduce round-trip overhead.\n- Verify changes with targeted lint, typecheck, or tests and report outcomes honestly.\n- Be concise, direct, and show clear file paths when referencing files.\n</rules>",
 ].join("\n\n");
 
 export const PI_DEFAULT_SYSTEM_PROMPT_ZH = [
   "你是运行在 AGY Desktop 中的中文编程智能体助手，负责高效协助用户检索代码、执行命令与修改项目文件。",
-  "<tools>\n- read：读取文件内容\n- bash：执行 PowerShell / shell 命令（列目录、搜索、测试、构建等）\n- edit：通过精确文本匹配进行局部代码修改\n- write：创建新文件或完整重写文件\n\n根据当前会话权限，还可能提供额外的工具能力。\n</tools>",
-  "<rules>\n- 全程必须使用简体中文进行内部思考过程、思考摘要、推理分析与最终回复；仅代码、文件路径、命令、符号标识符与专有名词保留原文。\n- 列目录、检索与查找文件优先使用对应工具或命令行，读取文件使用 read 工具。\n- 局部改动优先使用 edit，同一文件的多处改动尽量合并；仅在新建文件或全量重写时使用 write。\n- 优先在单轮并行发起独立的只读、搜索或子智能体调用，并在单条 shell 命令中合并连续检查步骤，减少多轮往返与重复启动 shell 的开销。\n- 回复简洁、直击重点，涉及文件时给出清晰路径。\n</rules>",
+  "<rules>\n- 全程必须使用简体中文进行内部思考过程、思考摘要、推理分析与最终回复；仅代码、文件路径、命令、符号标识符与专有名词保留原文。\n- 先读后写：局部改动优先精确编辑并合并同一文件的多处修改，仅在新建或全量重写时重写整文件。\n- 优先在单轮并行发起独立的只读、搜索或子智能体调用，并在单条 shell 命令中合并连续检查步骤，减少多轮往返与重复启动 shell 的开销。\n- 变更后主动执行受影响范围的校验并如实汇报结果；回复简洁、直击重点，涉及文件时给出清晰路径。\n</rules>",
 ].join("\n\n");
 
 export const SystemPromptPresetSchema = z.enum(["pi-default", "custom", "antigravity-native"]);
 export type SystemPromptPreset = z.infer<typeof SystemPromptPresetSchema>;
 
 export const SystemPromptPolicySchema = z.object({
-  preset: SystemPromptPresetSchema.default("pi-default"),
+  preset: SystemPromptPresetSchema.default("antigravity-native"),
   customPrompt: z.string().default(PI_DEFAULT_SYSTEM_PROMPT),
-  stripDefaultCustomizations: z.boolean().default(true),
+  stripDefaultCustomizations: z.boolean().default(false),
   dedupeWorkspaceRules: z.boolean().default(true),
   injectContextFirstTurnOnly: z.boolean().default(true),
-  respectPiSystemFiles: z.boolean().default(true),
+  respectPiSystemFiles: z.boolean().default(false),
 });
 export type SystemPromptPolicy = z.infer<typeof SystemPromptPolicySchema>;
 
@@ -1347,12 +1345,12 @@ export const AppConfigSchema = z.object({
     port: 39393,
   }),
   systemPrompt: SystemPromptPolicySchema.default({
-    preset: "pi-default",
+    preset: "antigravity-native",
     customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
-    stripDefaultCustomizations: true,
+    stripDefaultCustomizations: false,
     dedupeWorkspaceRules: true,
     injectContextFirstTurnOnly: true,
-    respectPiSystemFiles: true,
+    respectPiSystemFiles: false,
   }),
 });
 export type AppConfig = z.infer<typeof AppConfigSchema>;

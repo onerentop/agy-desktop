@@ -464,7 +464,12 @@ export class AgentBridge {
     const userMcpServers =
       params.userMcpServers ?? (await this.getCachedUserMcpServers(params.projectId));
     const profileDir = this.resolveProfileDir(params.activeProfile.slug);
-    const sysPromptSpec = resolveEffectiveSystemPrompt(params.cfg.systemPrompt, params.cwd);
+    const sysPromptSpec = resolveEffectiveSystemPrompt(
+      params.cfg.systemPrompt,
+      params.cwd,
+      undefined,
+      params.cfg.locale,
+    );
     const projectKey = this.computeProjectStandbyKey(
       params.cwd,
       params.additionalDirs,
@@ -540,7 +545,12 @@ export class AgentBridge {
       const profileDir = this.resolveProfileDir(activeProfile.slug);
       this.ensureManagedAgentFilesCleaned(profileDir);
 
-      const sysPromptSpec = resolveEffectiveSystemPrompt(cfg.systemPrompt, null);
+      const sysPromptSpec = resolveEffectiveSystemPrompt(
+        cfg.systemPrompt,
+        null,
+        undefined,
+        cfg.locale,
+      );
       await this.pool.prewarmStandby({
         binaryPath: resolved.path,
         profile: profileDir,
@@ -661,7 +671,12 @@ export class AgentBridge {
       ...builtInMcpServers.filter((s) => !existingMcpNames.has(s.name.trim().toLowerCase())),
     ];
     const profileDir = this.resolveProfileDir(activeProfile.slug);
-    const sysPromptSpec = resolveEffectiveSystemPrompt(cfg.systemPrompt, effectiveWorkspacePath);
+    const sysPromptSpec = resolveEffectiveSystemPrompt(
+      cfg.systemPrompt,
+      effectiveWorkspacePath,
+      undefined,
+      cfg.locale,
+    );
     const canClaimProjectStandby =
       !session.acpSessionId && !session.parentSessionId && Boolean(this.onRebindPrewarmSession);
     const projectStandbyKey = canClaimProjectStandby
@@ -1405,7 +1420,12 @@ export class AgentBridge {
     }
     const probeSessionId = `__model-probe__-${crypto.randomUUID().slice(0, 8)}`;
     const tempCwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-probe-"));
-    const sysPromptSpec = resolveEffectiveSystemPrompt(cfg.systemPrompt, null);
+    const sysPromptSpec = resolveEffectiveSystemPrompt(
+      cfg.systemPrompt,
+      null,
+      undefined,
+      cfg.locale,
+    );
     let probedAcpSessionId: string | null = null;
     try {
       const { started } = await this.pool.ensureStarted({
@@ -1898,6 +1918,8 @@ export class AgentBridge {
           const sysPromptSpec = resolveEffectiveSystemPrompt(
             cfg.systemPrompt,
             effectiveWorkspacePath,
+            undefined,
+            cfg.locale,
           );
           // Clean up any legacy managed agent manifests once per profile (avoids sync fs I/O on every turn).
           this.ensureManagedAgentFilesCleaned(profileDir);

@@ -118,18 +118,29 @@ export interface ResolvedSystemPromptSpec {
   source: "pi-default" | "custom" | "pi-file" | "antigravity-native";
 }
 
+/**
+ * Detects legacy persisted default system prompts that contained the third-party
+ * "running inside pi, a coding agent harness" signature, which triggers faux HTTP 429
+ * (`RESOURCE_EXHAUSTED`) responses on Antigravity's Cloud Code gateway.
+ */
+const LEGACY_BLOCKED_HARNESS_PATTERN = /running inside pi,\s*a coding agent harness/i;
+
 export function resolveEffectiveSystemPrompt(
   policy: SystemPromptPolicy | undefined,
   workspaceRoot: string | null | undefined,
   overrideDirs?: { project?: string; global?: string },
+  preferredLocale?: "zh-CN" | "en-US" | null,
 ): ResolvedSystemPromptSpec {
+  const localizedDefault =
+    preferredLocale === "zh-CN" ? PI_DEFAULT_SYSTEM_PROMPT_ZH : PI_DEFAULT_SYSTEM_PROMPT;
+
   const effectivePolicy: SystemPromptPolicy = policy ?? {
-    preset: "pi-default",
-    customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
-    stripDefaultCustomizations: true,
+    preset: "antigravity-native",
+    customPrompt: localizedDefault,
+    stripDefaultCustomizations: false,
     dedupeWorkspaceRules: true,
     injectContextFirstTurnOnly: true,
-    respectPiSystemFiles: true,
+    respectPiSystemFiles: false,
   };
 
   const includeDefaultCustomizations = !effectivePolicy.stripDefaultCustomizations;
@@ -147,10 +158,16 @@ export function resolveEffectiveSystemPrompt(
     ? loadPiSystemPromptFiles(workspaceRoot, overrideDirs)
     : {};
 
+  const trimmedCustom = effectivePolicy.customPrompt.trim();
+  const migratedCustom =
+    trimmedCustom.length > 0 && LEGACY_BLOCKED_HARNESS_PATTERN.test(trimmedCustom)
+      ? trimmedCustom.replace(LEGACY_BLOCKED_HARNESS_PATTERN, "running inside AGY Desktop")
+      : trimmedCustom;
+
   let baseBody =
-    effectivePolicy.preset === "custom" && effectivePolicy.customPrompt.trim().length > 0
-      ? effectivePolicy.customPrompt
-      : PI_DEFAULT_SYSTEM_PROMPT;
+    effectivePolicy.preset === "custom" && migratedCustom.length > 0
+      ? migratedCustom
+      : localizedDefault;
   let source: ResolvedSystemPromptSpec["source"] =
     effectivePolicy.preset === "custom" ? "custom" : "pi-default";
 
@@ -168,7 +185,7 @@ export function resolveEffectiveSystemPrompt(
   return {
     agentName: effectivePolicy.preset === "custom" ? "agy-custom" : "pi-default",
     includeDefaultCustomizations,
-    systemPromptBody: systemPromptBody || PI_DEFAULT_SYSTEM_PROMPT,
+    systemPromptBody: systemPromptBody || localizedDefault,
     source,
   };
 }

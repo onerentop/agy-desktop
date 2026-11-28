@@ -23,34 +23,74 @@ describe("System prompt cleansing & default PI replacement", () => {
     expect(cleaned).toContain("Hello World");
   });
 
-  it("defaults to PI-Desktop system prompt with --include-default-customizations=false and respects .pi/SYSTEM.md precedence", () => {
+  it("defaults to Antigravity Native and supports concise append presets with .pi/SYSTEM.md precedence", () => {
     const emptyDirs = {
       project: path.join(os.tmpdir(), `agy-no-pi-proj-${Date.now()}`),
       global: path.join(os.tmpdir(), `agy-no-pi-global-${Date.now()}`),
     };
     const def = resolveEffectiveSystemPrompt(undefined, null, emptyDirs);
-    expect(def.agentName).toBe("pi-default");
-    expect(def.includeDefaultCustomizations).toBe(false);
-    expect(def.source).toBe("pi-default");
-    expect(def.systemPromptBody).toContain("running inside pi, a coding agent harness");
-    expect(def.systemPromptBody).toContain("<tools>");
-    expect(def.systemPromptBody).toContain("<rules>");
+    expect(def.agentName).toBeNull();
+    expect(def.includeDefaultCustomizations).toBe(true);
+    expect(def.source).toBe("antigravity-native");
+    expect(def.systemPromptBody).toBeNull();
 
-    const native = resolveEffectiveSystemPrompt(
+    const piEn = resolveEffectiveSystemPrompt(
       {
-        preset: "antigravity-native",
+        preset: "pi-default",
         customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
-        stripDefaultCustomizations: false,
+        stripDefaultCustomizations: true,
         dedupeWorkspaceRules: true,
         injectContextFirstTurnOnly: true,
         respectPiSystemFiles: true,
       },
       null,
       emptyDirs,
+      "en-US",
     );
-    expect(native.agentName).toBeNull();
-    expect(native.includeDefaultCustomizations).toBe(true);
-    expect(native.systemPromptBody).toBeNull();
+    expect(piEn.agentName).toBe("pi-default");
+    expect(piEn.includeDefaultCustomizations).toBe(false);
+    expect(piEn.source).toBe("pi-default");
+    expect(piEn.systemPromptBody).toContain("running inside AGY Desktop");
+    expect(piEn.systemPromptBody).not.toMatch(/running inside pi,\s*a coding agent harness/i);
+    expect(piEn.systemPromptBody).not.toContain("<tools>");
+    expect(piEn.systemPromptBody).toContain("<rules>");
+
+    const piZh = resolveEffectiveSystemPrompt(
+      {
+        preset: "pi-default",
+        customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
+        stripDefaultCustomizations: false,
+        dedupeWorkspaceRules: true,
+        injectContextFirstTurnOnly: true,
+        respectPiSystemFiles: false,
+      },
+      null,
+      emptyDirs,
+      "zh-CN",
+    );
+    expect(piZh.systemPromptBody).toContain("AGY Desktop 中的中文编程智能体助手");
+    expect(piZh.systemPromptBody).not.toContain("<tools>");
+    expect(piZh.systemPromptBody).not.toMatch(/running inside pi,\s*a coding agent harness/i);
+
+    // Legacy persisted custom prompts containing the blocked gateway signature are auto-migrated
+    const migratedLegacy = resolveEffectiveSystemPrompt(
+      {
+        preset: "custom",
+        customPrompt:
+          "You are a coding assistant running inside pi, a coding agent harness. Custom rule.",
+        stripDefaultCustomizations: false,
+        dedupeWorkspaceRules: true,
+        injectContextFirstTurnOnly: true,
+        respectPiSystemFiles: false,
+      },
+      null,
+      emptyDirs,
+      "en-US",
+    );
+    expect(migratedLegacy.systemPromptBody).toContain("running inside AGY Desktop");
+    expect(migratedLegacy.systemPromptBody).not.toMatch(
+      /running inside pi,\s*a coding agent harness/i,
+    );
 
     // Verify project .pi/SYSTEM.md overrides global and APPEND_SYSTEM.md appends cleanly
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-pi-sys-"));
@@ -63,10 +103,21 @@ describe("System prompt cleansing & default PI replacement", () => {
       fs.writeFileSync(path.join(projPi, "SYSTEM.md"), "Project Persona<!-- noise -->", "utf8");
       fs.writeFileSync(path.join(globPi, "APPEND_SYSTEM.md"), "Extra Append Rule", "utf8");
 
-      const resolved = resolveEffectiveSystemPrompt(undefined, null, {
-        project: projPi,
-        global: globPi,
-      });
+      const resolved = resolveEffectiveSystemPrompt(
+        {
+          preset: "pi-default",
+          customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
+          stripDefaultCustomizations: false,
+          dedupeWorkspaceRules: true,
+          injectContextFirstTurnOnly: true,
+          respectPiSystemFiles: true,
+        },
+        null,
+        {
+          project: projPi,
+          global: globPi,
+        },
+      );
       expect(resolved.source).toBe("pi-file");
       expect(resolved.systemPromptBody).toBe("Project Persona\n\nExtra Append Rule");
     } finally {
@@ -86,7 +137,7 @@ describe("System prompt cleansing & default PI replacement", () => {
       skipStaticContext: false,
     });
     expect(firstTurnDeduped).toContain("[SYSTEM INSTRUCTIONS]");
-    expect(firstTurnDeduped).toContain("running inside pi, a coding agent harness");
+    expect(firstTurnDeduped).toContain("running inside AGY Desktop");
     expect(firstTurnDeduped).not.toContain("strip me");
     expect(firstTurnDeduped).toContain("[GLOBAL INSTRUCTIONS]");
     expect(firstTurnDeduped).not.toContain("[PROJECT INSTRUCTIONS]");

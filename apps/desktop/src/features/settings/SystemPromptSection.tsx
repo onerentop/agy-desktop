@@ -11,12 +11,12 @@ import { estimateTextTokens } from "../../lib/contextUsageMetrics.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 
 const DEFAULT_POLICY: SystemPromptPolicy = {
-  preset: "pi-default",
+  preset: "antigravity-native",
   customPrompt: PI_DEFAULT_SYSTEM_PROMPT,
-  stripDefaultCustomizations: true,
+  stripDefaultCustomizations: false,
   dedupeWorkspaceRules: true,
   injectContextFirstTurnOnly: true,
-  respectPiSystemFiles: true,
+  respectPiSystemFiles: false,
 };
 
 export function SystemPromptSection() {
@@ -64,6 +64,11 @@ export function SystemPromptSection() {
 
   const presets: Array<{ id: SystemPromptPreset; titleKey: string; descKey: string }> = [
     {
+      id: "antigravity-native",
+      titleKey: "sysPromptPresetNative",
+      descKey: "sysPromptPresetNativeDesc",
+    },
+    {
       id: "pi-default",
       titleKey: "sysPromptPresetPi",
       descKey: "sysPromptPresetPiDesc",
@@ -72,11 +77,6 @@ export function SystemPromptSection() {
       id: "custom",
       titleKey: "sysPromptPresetCustom",
       descKey: "sysPromptPresetCustomDesc",
-    },
-    {
-      id: "antigravity-native",
-      titleKey: "sysPromptPresetNative",
-      descKey: "sysPromptPresetNativeDesc",
     },
   ];
 
@@ -115,7 +115,6 @@ export function SystemPromptSection() {
                   void patchPolicy(
                     {
                       preset: "pi-default",
-                      stripDefaultCustomizations: true,
                     },
                     t("sysPromptSavedToast"),
                   );
@@ -226,12 +225,19 @@ export function SystemPromptSection() {
           ] as Array<[keyof SystemPromptPolicy, string, string]>
         ).map(([field, labelKey, descKey]) => {
           const checked = Boolean(policy[field]);
+          const disabledInNative =
+            field === "respectPiSystemFiles" && policy.preset === "antigravity-native";
           return (
             <button
               key={field}
               type="button"
+              disabled={disabledInNative}
               onClick={() => void patchPolicy({ [field]: !checked }, t("sysPromptSavedToast"))}
-              className="flex items-start justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-left transition-colors hover:border-[var(--border-strong)]"
+              className={`flex items-start justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-left transition-colors ${
+                disabledInNative
+                  ? "cursor-not-allowed opacity-50"
+                  : "hover:border-[var(--border-strong)]"
+              }`}
             >
               <div className="min-w-0">
                 <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
