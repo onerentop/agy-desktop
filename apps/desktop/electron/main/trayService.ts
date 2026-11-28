@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import zlib from "node:zlib";
 import { Menu, type MenuItemConstructorOptions, nativeImage, Tray } from "electron";
 
@@ -82,6 +84,24 @@ function buildTrayIconPng(): Buffer {
   ]);
 }
 
+function loadAppTrayIcon(): Electron.NativeImage {
+  const candidates = [
+    path.join(__dirname, "../renderer/tray-icon.png"),
+    path.resolve(__dirname, "../../public/tray-icon.png"),
+    path.join(__dirname, "../renderer/icon.png"),
+    path.resolve(__dirname, "../../public/icon.png"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      const img = nativeImage.createFromPath(candidate);
+      if (!img.isEmpty()) {
+        return process.platform === "darwin" ? img.resize({ width: 18, height: 18 }) : img;
+      }
+    }
+  }
+  return nativeImage.createFromBuffer(buildTrayIconPng());
+}
+
 export interface TraySessionLink {
   id: string;
   title: string;
@@ -106,7 +126,7 @@ export class TrayService {
   init(locale: "zh-CN" | "en-US" = "zh-CN"): void {
     if (this.tray) return;
     try {
-      const icon = nativeImage.createFromBuffer(buildTrayIconPng());
+      const icon = loadAppTrayIcon();
       this.tray = new Tray(icon);
       this.tray.setToolTip("AGY Desktop");
       this.tray.on("click", () => this.onShowWindow());

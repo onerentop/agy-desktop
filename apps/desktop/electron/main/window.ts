@@ -1,6 +1,22 @@
+import fs from "node:fs";
 import path from "node:path";
 import type { ThemeMode, WindowBounds } from "@agy-desktop/shared";
-import { BrowserWindow, Menu, nativeTheme, screen, shell } from "electron";
+import { BrowserWindow, Menu, nativeImage, nativeTheme, screen, shell } from "electron";
+
+function resolveAppIcon(): Electron.NativeImage | undefined {
+  const candidates = [
+    path.join(__dirname, "../renderer/icon.png"),
+    path.resolve(__dirname, "../../public/icon.png"),
+    path.resolve(__dirname, "../../build/icon.png"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      const img = nativeImage.createFromPath(candidate);
+      if (!img.isEmpty()) return img;
+    }
+  }
+  return undefined;
+}
 
 export function resolveTitleBarOverlay(theme: ThemeMode): {
   color: string;
@@ -78,8 +94,11 @@ export function createMainWindow(
   const isDark = theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors);
   const safeBounds = resolveSafeWindowBounds(opts?.savedBounds);
 
+  const appIcon = resolveAppIcon();
+
   const win = new BrowserWindow({
     show: false,
+    ...(appIcon ? { icon: appIcon } : {}),
     width: safeBounds.width,
     height: safeBounds.height,
     ...(safeBounds.x !== undefined && safeBounds.y !== undefined

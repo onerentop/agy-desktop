@@ -45,6 +45,7 @@ electronFuses:
   onlyLoadAppFromAsar: true
 
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch:
@@ -65,6 +66,7 @@ mac:
   artifactName: "${productName}-${version}-${os}-${arch}.${ext}"
 
 linux:
+  icon: build/icon.png
   category: Development
   target:
     - AppImage
