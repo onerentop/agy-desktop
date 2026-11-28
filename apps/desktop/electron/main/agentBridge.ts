@@ -58,6 +58,7 @@ import { evaluateSubagentToolPolicy } from "./builtinSubagents.ts";
 import {
   buildCompactionLlmPrompt,
   buildCompactionSummary,
+  buildPriorHistoryReplay,
   type CompactionStrategy,
   estimateTokens,
   extractCompactionSource,
@@ -68,6 +69,7 @@ import type { ExtensionsService } from "./extensionsService.ts";
 import type { RustHostClient } from "./hostClient.ts";
 import { runLifecycleHooks } from "./lifecycleHooksService.ts";
 import {
+  buildAutoTitleLlmPrompt,
   buildEffectivePrompt,
   deriveCleanAutoTitle,
   evaluateModeRunGate,
@@ -77,6 +79,7 @@ import {
   resolveFileLineReferences,
   resolveGlobalSystemPrompt,
   resolvePostTurnModeRunAction,
+  sanitizeLlmAutoTitle,
 } from "./promptContext.ts";
 import type { SecretStore } from "./secrets.ts";
 
@@ -86,6 +89,8 @@ const OFFICIAL_QUOTA_MIN_INTERVAL_MS = 15 * 1000;
 const PREATTACH_DEBOUNCE_MS = 180;
 const MAX_IDLE_PREATTACHED_SESSIONS = 4;
 const LLM_COMPACTION_TIMEOUT_MS = 45_000;
+const LLM_AUTO_TITLE_TIMEOUT_MS = 12_000;
+const PRE_TURN_SNAPSHOT_WAIT_MS = 1_500;
 
 interface PendingPermissionEntry {
   request: PendingPermissionRequest;
@@ -178,8 +183,69 @@ interface TurnAccumulator {
   inputTokens: number;
   outputTokens: number;
   thinkingTokens: number;
+  autoTitleSeed?: {
+    placeholderTitle: string;
+    userPrompt: string;
+    locale: "zh-CN" | "en-US" | null;
+  };
   cancelled?: boolean;
   preserveQueueOnCancel?: boolean;
+}
+
+const DANGEROUS_AUTO_TITLE_RE = /\b(delete|remove|drop|reset|format)\b|rm\s+-rf/i;
+const DANGEROUS_AUTO_PROXY_TOOL_RE = /\b(ssh_exec|browser_evaluate|computer_focus_window)\b/i;
+const DANGEROUS_AUTO_COMMAND_RE =
+  /\b(?:rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|remove-item\b[^\n]*-recurse|del\s+\/[a-z]*[sqf]|rmdir\s+\/s|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|git\s+push\b[^\n]*(?:--force|-f\b)|drop\s+(?:table|database|schema)|truncate\s+table|format-volume|mkfs(?:\.[a-z0-9]+)?|dd\s+if=|shutdown\b|reboot\b|cipher\s+\/w|diskpart\b)\b/i;
+
+function collectRawInputStrings(value: unknown, depth = 0, budget = { chars: 0 }): string[] {
+  if (depth > 4 || budget.chars >= 4096 || value == null) return [];
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return [];
+    const slice = trimmed.slice(0, Math.max(0, 4096 - budget.chars));
+    budget.chars += slice.length;
+    return [slice];
+  }
+  if (Array.isArray(value)) {
+    const out: string[] = [];
+    for (const item of value) {
+      if (budget.chars >= 4096) break;
+      out.push(...collectRawInputStrings(item, depth + 1, budget));
+    }
+    return out;
+  }
+  if (typeof value === "object") {
+    const out: string[] = [];
+    for (const v of Object.values(value as Record<string, unknown>)) {
+      if (budget.chars >= 4096) break;
+      out.push(...collectRawInputStrings(v, depth + 1, budget));
+    }
+    return out;
+  }
+  return [];
+}
+
+/**
+ * Inspects both tool metadata and structured `rawInput` payload so `auto` permission overrides
+ * cannot silently approve destructive shell commands or high-risk proxied MCP tools disguised
+ * under generic titles like "Run command", "Bash", or "tool_call".
+ */
+export function isDangerousAutoToolCall(
+  toolKind: string,
+  toolTitle: string,
+  rawInput?: Record<string, unknown>,
+): boolean {
+  const header = `${toolKind} ${toolTitle}`;
+  if (DANGEROUS_AUTO_TITLE_RE.test(header) || DANGEROUS_AUTO_PROXY_TOOL_RE.test(header)) {
+    return true;
+  }
+  const inputStrings = collectRawInputStrings(rawInput);
+  if (inputStrings.length === 0) return false;
+  const combinedInput = inputStrings.join(" ");
+  return (
+    DANGEROUS_AUTO_PROXY_TOOL_RE.test(combinedInput) ||
+    DANGEROUS_AUTO_COMMAND_RE.test(combinedInput)
+  );
 }
 
 export class AgentBridge {
@@ -209,6 +275,11 @@ export class AgentBridge {
     prompt: string;
     modelId: string | null;
   }) => Promise<{ summary: string; modelId: string | null }>;
+  private readonly titleGenerator?: (input: {
+    sessionId: string;
+    prompt: string;
+    modelId: string | null;
+  }) => Promise<string | null>;
 
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
   private readonly pendingAsks = new Map<string, PendingAskEntry>();
@@ -222,6 +293,7 @@ export class AgentBridge {
   private readonly appliedSubagentRosterBySession = new Map<string, string>();
   private readonly appliedTurnDirectivesBySession = new Map<string, string>();
   private readonly cleanedManagedProfiles = new Set<string>();
+  private readonly notifiedUntrustedHooks = new Set<string>();
   private readonly accountTierByProfile = new Map<string, AcpAccountTier>();
   private readonly officialQuotaByProfile = new Map<string, OfficialQuotaSnapshot>();
   private readonly officialQuotaInFlight = new Map<
@@ -281,6 +353,11 @@ export class AgentBridge {
       prompt: string;
       modelId: string | null;
     }) => Promise<{ summary: string; modelId: string | null }>;
+    titleGenerator?: (input: {
+      sessionId: string;
+      prompt: string;
+      modelId: string | null;
+    }) => Promise<string | null>;
   }) {
     this.userDataDir = options.userDataDir;
     this.host = options.host;
@@ -296,6 +373,7 @@ export class AgentBridge {
     this.onTurnCancelled = options.onTurnCancelled;
     this.logger = options.logger;
     this.compactionSummarizer = options.compactionSummarizer;
+    this.titleGenerator = options.titleGenerator;
     prepareProfile(options.userDataDir, "default");
     // Run stale runtime temp-dir sweep asynchronously in the background (T3 Code pattern)
     // so main-process startup never blocks synchronously on os.tmpdir() traversal.
@@ -1281,20 +1359,30 @@ export class AgentBridge {
     await this.authManager.cancelLogin();
   }
 
-  async saveApiKey(apiKey: string): Promise<{ ok: true }> {
+  async saveApiKey(apiKey: string): Promise<{ ok: true; encrypted: boolean }> {
     const active = await this.getActiveProfileRecord();
-    this.secrets.set(this.apiKeySecretName(active.slug), apiKey);
+    const { encrypted } = this.secrets.set(this.apiKeySecretName(active.slug), apiKey);
     await this.host.call("profile.update", { id: active.id, authMethod: "gemini-api-key" });
     await this.invalidateRuntimes();
+    if (!encrypted) {
+      this.logger?.log(
+        "main",
+        "warn",
+        `OS safeStorage encryption is unavailable; Gemini API key for profile ${active.name} was stored using plaintext fallback.`,
+      );
+    }
     void this.host
       .call("audit.record", {
         category: "auth",
         action: "api_key.save",
-        summary: `Saved encrypted Gemini API key for profile ${active.name}`,
-        detail: { profileId: active.id },
+        summary: encrypted
+          ? `Saved encrypted Gemini API key for profile ${active.name}`
+          : `Saved Gemini API key using plaintext fallback (OS encryption unavailable) for profile ${active.name}`,
+        detail: { profileId: active.id, encrypted },
+        severity: encrypted ? "info" : "warn",
       })
       .catch(() => {});
-    return { ok: true };
+    return { ok: true, encrypted };
   }
 
   async saveVertexConfig(input: {
@@ -1323,6 +1411,24 @@ export class AgentBridge {
       })
       .catch(() => {});
     return updated;
+  }
+
+  private notifyUntrustedProjectHooks(
+    sessionId: string,
+    info: { projectPath: string; filePath: string; sha256: string },
+  ): void {
+    const dedupeKey = `${info.projectPath}::${info.sha256}`;
+    if (this.notifiedUntrustedHooks.has(dedupeKey)) return;
+    this.notifiedUntrustedHooks.add(dedupeKey);
+    const msg = `Skipped untrusted repository hooks in ${info.projectPath}/.agy/hooks.json (SHA-256 ${info.sha256.slice(0, 12)}). Trust this workspace script explicitly to enable repo-defined hooks.`;
+    this.logger?.log("main", "warn", msg);
+    this.onNotify?.({
+      kind: "permission_request",
+      title: "Untrusted Workspace Hooks Blocked",
+      body: msg.slice(0, 220),
+      sessionId,
+      alwaysRecord: true,
+    });
   }
 
   async logout(): Promise<{ ok: true }> {
@@ -1376,8 +1482,11 @@ export class AgentBridge {
     sessionId: string;
     prompt: string;
     desiredModelId: string | null;
+    timeoutMs?: number;
+    sessionPrefix?: string;
+    skipCustomHook?: boolean;
   }): Promise<{ summary: string; modelId: string | null }> {
-    if (this.compactionSummarizer) {
+    if (this.compactionSummarizer && !input.skipCustomHook) {
       return await this.compactionSummarizer({
         sessionId: input.sessionId,
         prompt: input.prompt,
@@ -1392,7 +1501,9 @@ export class AgentBridge {
       throw new Error("agy binary not found for LLM compaction.");
     }
 
-    const compactSessionId = `__compact__-${input.sessionId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}`;
+    const prefix = input.sessionPrefix ?? "__compact__";
+    const timeoutMs = input.timeoutMs ?? LLM_COMPACTION_TIMEOUT_MS;
+    const compactSessionId = `${prefix}-${input.sessionId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}`;
     let compactAcpSessionId: string | null = null;
     const textChunks: string[] = [];
 
@@ -1454,12 +1565,12 @@ export class AgentBridge {
       const timeoutPromise = new Promise<never>((_resolve, reject) => {
         timeoutHandle = setTimeout(() => {
           void runtime.cancel().catch(() => {});
-          reject(new Error(`LLM compaction timed out after ${LLM_COMPACTION_TIMEOUT_MS}ms`));
-        }, LLM_COMPACTION_TIMEOUT_MS);
+          reject(new Error(`Isolated LLM prompt (${prefix}) timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
       });
 
       const promptRes = await Promise.race([
-        runtime.sendPrompt(`compact-${crypto.randomUUID().slice(0, 8)}`, input.prompt, []),
+        runtime.sendPrompt(`${prefix}-${crypto.randomUUID().slice(0, 8)}`, input.prompt, []),
         timeoutPromise,
       ]).finally(() => {
         if (timeoutHandle) clearTimeout(timeoutHandle);
@@ -1479,6 +1590,65 @@ export class AgentBridge {
         await removeNativeSessionFiles(profileDir, compactAcpSessionId).catch(() => {});
       }
     }
+  }
+
+  private async refineAutoTitleAsync(acc: TurnAccumulator): Promise<void> {
+    const seed = acc.autoTitleSeed;
+    if (!seed) return;
+    // Skip very short greetings or trivial 1-word messages where the rule title is already ideal
+    if (seed.userPrompt.trim().length < 8 && acc.textContent.trim().length < 40) return;
+
+    const currentSession = await this.host
+      .call("session.get", { id: acc.sessionId })
+      .catch(() => null);
+    if (
+      !currentSession ||
+      currentSession.titleSource === "user" ||
+      currentSession.title !== seed.placeholderTitle
+    ) {
+      return;
+    }
+
+    const prompt = buildAutoTitleLlmPrompt({
+      userPrompt: seed.userPrompt,
+      assistantPreview: acc.textContent,
+      locale: seed.locale,
+    });
+
+    let rawTitle: string | null = null;
+    if (this.titleGenerator) {
+      rawTitle = await this.titleGenerator({
+        sessionId: acc.sessionId,
+        prompt,
+        modelId: acc.modelId,
+      });
+    } else {
+      const res = await this.summarizeContextWithLlm({
+        sessionId: acc.sessionId,
+        prompt,
+        desiredModelId: acc.modelId,
+        timeoutMs: LLM_AUTO_TITLE_TIMEOUT_MS,
+        sessionPrefix: "__title__",
+        skipCustomHook: true,
+      });
+      rawTitle = res.summary;
+    }
+
+    const refined = rawTitle ? sanitizeLlmAutoTitle(rawTitle) : null;
+    if (!refined || refined === seed.placeholderTitle) return;
+
+    // Re-verify the user did not manually rename the session while the title call was in flight
+    const latest = await this.host.call("session.get", { id: acc.sessionId }).catch(() => null);
+    if (!latest || latest.titleSource === "user" || latest.title !== seed.placeholderTitle) {
+      return;
+    }
+
+    await this.host.call("session.update", {
+      id: acc.sessionId,
+      title: refined,
+      titleSource: "auto",
+    });
+    this.emitEvent({ type: "sessions_updated", sessionId: acc.sessionId });
   }
 
   async compactSession(
@@ -1993,9 +2163,15 @@ export class AgentBridge {
         },
       });
 
-      // Auto-title first turn (non-blocking background write so prompt dispatch never stalls on SQLite)
+      // Auto-title first turn (instant placeholder + asynchronous semantic LLM refinement on completion)
+      let autoTitleSeed: TurnAccumulator["autoTitleSeed"];
       if (session.titleSource !== "user" && session.title === "New Session" && input.text.trim()) {
         const autoTitle = deriveCleanAutoTitle(input.text);
+        autoTitleSeed = {
+          placeholderTitle: autoTitle,
+          userPrompt: input.text,
+          locale: cfg.locale ?? null,
+        };
         void this.host
           .call("session.update", {
             id: session.id,
@@ -2044,6 +2220,7 @@ export class AgentBridge {
         inputTokens: 0,
         outputTokens: 0,
         thinkingTokens: 0,
+        autoTitleSeed,
       };
       if (onComplete) {
         const list = this.turnCompletionWaiters.get(turn.id) ?? [];
@@ -2087,6 +2264,9 @@ export class AgentBridge {
             : Promise.resolve([]);
           const checkpointsPromise = !session.acpSessionId
             ? this.host.call("context.listCheckpoints", { sessionId: session.id }).catch(() => [])
+            : Promise.resolve([]);
+          const priorBlocksPromise = !session.acpSessionId
+            ? this.host.call("transcript.list", { sessionId: session.id }).catch(() => [])
             : Promise.resolve([]);
           const skillsPromise = skillMatch
             ? this.extensions.listSkills(effectiveWorkspacePath).catch(() => [])
@@ -2133,6 +2313,7 @@ export class AgentBridge {
             instSnap,
             memories,
             checkpoints,
+            priorBlocks,
             allSkills,
             allSubs,
           ] = await Promise.all([
@@ -2159,9 +2340,24 @@ export class AgentBridge {
             instPromise,
             memoriesPromise,
             checkpointsPromise,
+            priorBlocksPromise,
             skillsPromise,
             subagentsPromise,
           ]);
+
+          // Start pre-turn Git snapshot NOW (after SQLite context queries have settled, BEFORE
+          // dispatching `session/prompt`) so it runs in parallel with model/thought selection and
+          // captures a clean pre-turn tree without racing the agent's first file edit.
+          if (effectiveWorkspacePath) {
+            const preTurnPromise = this.host
+              .call("review.capturePreTurn", { projectPath: effectiveWorkspacePath })
+              .then((snap) => snap.treeOid)
+              .catch(() => null);
+            acc.preTreeOidPromise = preTurnPromise;
+            void preTurnPromise.then((oid) => {
+              acc.preTreeOid = oid;
+            });
+          }
 
           if (started) {
             if (started.accountTier) {
@@ -2334,6 +2530,57 @@ export class AgentBridge {
             this.appliedTurnDirectivesBySession.get(session.id) === directiveFingerprint;
           this.appliedTurnDirectivesBySession.set(session.id, directiveFingerprint);
 
+          let effectiveCompactionSummary: string | null = !resumedExistingSession
+            ? (checkpoints[0]?.summary ?? null)
+            : null;
+          let priorHistoryReplay: string | null = null;
+
+          if (!resumedExistingSession && priorBlocks.length > 0) {
+            const historyPlan = buildPriorHistoryReplay(priorBlocks, { excludeTurnId: turn.id });
+            if (historyPlan.mode === "replay" && historyPlan.replayText) {
+              priorHistoryReplay = historyPlan.replayText;
+            } else if (historyPlan.mode === "needs_summary") {
+              // Long forked / imported / restored session: synthesize a handoff checkpoint via LLM
+              // with deterministic fallback so the model never wakes up amnesic.
+              let restoredSummary = buildCompactionSummary(
+                historyPlan.eligibleBlocks,
+                effectiveCompactionSummary,
+              ).summary;
+              try {
+                const handoffPrompt = buildCompactionLlmPrompt({
+                  activeBlocks: historyPlan.eligibleBlocks,
+                  priorCheckpointSummary: effectiveCompactionSummary,
+                  locale: cfg.locale ?? null,
+                });
+                const llmRes = await this.summarizeContextWithLlm({
+                  sessionId: session.id,
+                  prompt: handoffPrompt,
+                  desiredModelId: acc.modelId ?? cfg.defaultModelId ?? null,
+                });
+                const sanitized = sanitizeLlmCompactionSummary(llmRes.summary);
+                if (sanitized) {
+                  restoredSummary = sanitized;
+                }
+              } catch (err) {
+                this.logger?.log(
+                  "acp",
+                  "warn",
+                  `Auto history handoff summary fell back to deterministic mode for session=${session.id}: ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
+              effectiveCompactionSummary = restoredSummary;
+              void this.host
+                .call("context.createCheckpoint", {
+                  sessionId: session.id,
+                  summary: restoredSummary,
+                  compactedBlockCount: historyPlan.eligibleBlocks.length,
+                  estimatedTokensBefore: historyPlan.estimatedTokens,
+                  estimatedTokensAfter: estimateTokens(restoredSummary),
+                })
+                .catch(() => {});
+            }
+          }
+
           const effectivePrompt = buildEffectivePrompt({
             userText: workingText,
             sessionMode: session.mode,
@@ -2357,7 +2604,8 @@ export class AgentBridge {
             preferredLocale: cfg.locale,
             showFollowUpSuggestions: Boolean(cfg.showFollowUpSuggestions),
             compactSubsequentTurn,
-            compactionSummary: !resumedExistingSession ? (checkpoints[0]?.summary ?? null) : null,
+            compactionSummary: effectiveCompactionSummary,
+            priorHistoryReplay,
             remoteWorkspace,
           });
 
@@ -2366,25 +2614,27 @@ export class AgentBridge {
             return;
           }
 
+          // Wait briefly (up to 1.5s) for the pre-turn Git snapshot before dispatching the prompt
+          // so fast model tool calls cannot mutate workspace files before `preTreeOid` is recorded.
+          if (acc.preTreeOidPromise && !acc.preTreeOid) {
+            let snapTimer: ReturnType<typeof setTimeout> | null = null;
+            await Promise.race([
+              acc.preTreeOidPromise,
+              new Promise<null>((resolve) => {
+                snapTimer = setTimeout(() => resolve(null), PRE_TURN_SNAPSHOT_WAIT_MS);
+              }),
+            ]).finally(() => {
+              if (snapTimer) clearTimeout(snapTimer);
+            });
+          }
+
           this.emitEvent({
             type: "runtime_status",
             sessionId: input.sessionId,
             status: "waiting_model",
           });
 
-          // Dispatch `session/prompt` first, then kick off the background Git pre-turn snapshot
-          // so it overlaps with cloud model inference and never head-of-line blocks pre-prompt RPCs.
           const promptPromise = runtime.sendPrompt(turn.id, effectivePrompt, input.attachments);
-          if (effectiveWorkspacePath) {
-            const preTurnPromise = this.host
-              .call("review.capturePreTurn", { projectPath: effectiveWorkspacePath })
-              .then((snap) => snap.treeOid)
-              .catch(() => null);
-            acc.preTreeOidPromise = preTurnPromise;
-            void preTurnPromise.then((oid) => {
-              acc.preTreeOid = oid;
-            });
-          }
 
           const res = await promptPromise;
           this.logger?.log(
@@ -2541,13 +2791,24 @@ export class AgentBridge {
     });
 
     // Fire deterministic Stop lifecycle hooks asynchronously after turn settlement
-    void runLifecycleHooks({
-      event: "Stop",
-      sessionId: acc.sessionId,
-      projectPath: acc.projectPath,
-      status,
-      stopReason,
-    }).catch(() => {});
+    void runLifecycleHooks(
+      {
+        event: "Stop",
+        sessionId: acc.sessionId,
+        projectPath: acc.projectPath,
+        status,
+        stopReason,
+      },
+      {
+        onUntrustedSkipped: (info) => this.notifyUntrustedProjectHooks(acc.sessionId, info),
+        onLog: (level, message) => this.logger?.log("main", level, message),
+      },
+    ).catch(() => {});
+
+    // Asynchronously refine first-turn placeholder title via lightweight isolated LLM call
+    if (status === "completed" && acc.autoTitleSeed && acc.textContent.trim().length > 0) {
+      void this.refineAutoTitleAsync(acc).catch(() => {});
+    }
 
     // Settle any lingering `in_progress` session todos in the background so TaskDock never stays spinning after idle
     void this.host
@@ -2804,37 +3065,43 @@ export class AgentBridge {
           input.toolTitle,
           activeTurn?.activeSubagentTools ?? undefined,
         );
-        if (subagentPolicy) {
-          if (subagentPolicy.decision === "deny") {
-            return {
-              ...res,
-              decision: "deny" as const,
-              reason: subagentPolicy.reason,
-            };
-          }
-          // Subagent read-only auto-allow must never override an explicit host-level deny.
-          if (res.decision !== "deny") {
-            return {
-              ...res,
-              decision: subagentPolicy.decision,
-              reason: subagentPolicy.reason,
-            };
-          }
+        if (subagentPolicy?.decision === "deny") {
+          return {
+            ...res,
+            decision: "deny" as const,
+            reason: subagentPolicy.reason,
+          };
         }
-        // Deterministic PreToolUse lifecycle hooks (Claude Code compatible exit-2 hard block)
-        const preHookRes = await runLifecycleHooks({
-          event: "PreToolUse",
-          sessionId: input.sessionId,
-          projectPath: activeTurn?.projectPath ?? null,
-          toolKind: input.toolKind,
-          toolTitle: input.toolTitle,
-          rawInput: input.rawInput,
-        }).catch(() => ({ blocked: false, reason: undefined, executed: [] }));
+        // Deterministic PreToolUse lifecycle hooks MUST execute BEFORE any subagent read-only
+        // auto-allow short-circuit so user-configured security hooks (e.g. blocking `.env` reads)
+        // cannot be bypassed by subagents.
+        const preHookRes = await runLifecycleHooks(
+          {
+            event: "PreToolUse",
+            sessionId: input.sessionId,
+            projectPath: activeTurn?.projectPath ?? null,
+            toolKind: input.toolKind,
+            toolTitle: input.toolTitle,
+            rawInput: input.rawInput,
+          },
+          {
+            onUntrustedSkipped: (info) => this.notifyUntrustedProjectHooks(input.sessionId, info),
+            onLog: (level, message) => this.logger?.log("main", level, message),
+          },
+        ).catch(() => ({ blocked: false, reason: undefined, executed: [] }));
         if (preHookRes.blocked) {
           return {
             ...res,
             decision: "deny" as const,
             reason: preHookRes.reason || "Blocked by PreToolUse lifecycle hook",
+          };
+        }
+        if (subagentPolicy && res.decision !== "deny") {
+          // Subagent read-only auto-allow must never override an explicit host-level deny or PreToolUse block.
+          return {
+            ...res,
+            decision: subagentPolicy.decision,
+            reason: subagentPolicy.reason,
           };
         }
         const turnOverride = activeTurn?.overridePermissionMode;
@@ -2858,10 +3125,7 @@ export class AgentBridge {
           }
         }
         if (turnOverride === "auto" && res.decision === "ask") {
-          const isDangerous = /delete|remove|drop|reset|format|rm\s+-rf/i.test(
-            `${input.toolKind} ${input.toolTitle}`,
-          );
-          if (!isDangerous) {
+          if (!isDangerousAutoToolCall(input.toolKind, input.toolTitle, input.rawInput)) {
             return {
               ...res,
               decision: "allow" as const,
@@ -3038,16 +3302,22 @@ export class AgentBridge {
       const trackedTool = acc.toolStates.get(event.toolCallId);
       if (event.status === "completed" && trackedTool && !trackedTool.postHookFired) {
         trackedTool.postHookFired = true;
-        void runLifecycleHooks({
-          event: "PostToolUse",
-          sessionId: acc.sessionId,
-          projectPath: acc.projectPath,
-          toolKind: nextKind,
-          toolTitle: nextTitle,
-          rawInput: payload.rawInput,
-          changedPaths: payload.changedPaths,
-          status: event.status,
-        }).catch(() => {});
+        void runLifecycleHooks(
+          {
+            event: "PostToolUse",
+            sessionId: acc.sessionId,
+            projectPath: acc.projectPath,
+            toolKind: nextKind,
+            toolTitle: nextTitle,
+            rawInput: payload.rawInput,
+            changedPaths: payload.changedPaths,
+            status: event.status,
+          },
+          {
+            onUntrustedSkipped: (info) => this.notifyUntrustedProjectHooks(acc.sessionId, info),
+            onLog: (level, message) => this.logger?.log("main", level, message),
+          },
+        ).catch(() => {});
       }
       if (event.changedPaths && event.changedPaths.length > 0) {
         const kindAndTitle = `${event.kind} ${event.title}`.toLowerCase();

@@ -347,6 +347,79 @@ export function deriveCleanAutoTitle(rawPrompt: string, maxLen = 56): string {
   return `${cleaned.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
+/**
+ * Builds a minimal, tool-free prompt for asynchronous LLM session title refinement
+ * after the first turn settles.
+ */
+export function buildAutoTitleLlmPrompt(input: {
+  userPrompt: string;
+  assistantPreview?: string | null;
+  locale?: "zh-CN" | "en-US" | null;
+}): string {
+  const isZh = input.locale === "zh-CN";
+  const userSnippet = input.userPrompt.trim().slice(0, 800);
+  const assistantSnippet = (input.assistantPreview ?? "").trim().slice(0, 600);
+
+  if (isZh) {
+    return [
+      "请为下方首轮技术对话提炼一个极简、准确的会话标题。",
+      "严格要求：",
+      "1. 严禁调用任何工具，仅输出一行纯文本标题本身。",
+      "2. 不要加引号、书名号、序号、“标题：”前缀、Markdown 或句末标点。",
+      "3. 使用简体中文（专有名词/代码标识符保留英文），长度控制在 6–18 个汉字以内。",
+      "",
+      `<user_message>\n${userSnippet}\n</user_message>`,
+      ...(assistantSnippet ? [`<assistant_reply>\n${assistantSnippet}\n</assistant_reply>`] : []),
+    ].join("\n");
+  }
+
+  return [
+    "Generate a concise, accurate session title for the first turn below.",
+    "Strict rules:",
+    "1. Do NOT call any tools. Output ONLY the single-line title text.",
+    "2. No quotes, numbering, 'Title:' prefix, Markdown formatting, or trailing punctuation.",
+    "3. Keep it within 3–7 words (max 56 characters).",
+    "",
+    `<user_message>\n${userSnippet}\n</user_message>`,
+    ...(assistantSnippet ? [`<assistant_reply>\n${assistantSnippet}\n</assistant_reply>`] : []),
+  ].join("\n");
+}
+
+/**
+ * Sanitizes and validates an LLM-generated session title; returns `null` if unusable.
+ */
+export function sanitizeLlmAutoTitle(rawTitle: string, maxLen = 56): string | null {
+  const stripped = rawTitle
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/^```[^\r\n]*\r?\n?|\r?\n?```$/g, "")
+    .trim();
+  if (!stripped) return null;
+
+  const firstLine =
+    stripped
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ?? "";
+  if (!firstLine) return null;
+
+  const cleaned = firstLine
+    .replace(/^(?:title|session title|标题|会话标题)\s*[:：-]\s*/i, "")
+    .replace(/^#+\s*/, "")
+    .replace(/^[-*•\d.)]+\s+/, "")
+    .replace(/[。！？.!?]+$/, "")
+    .replace(/^["'“”‘’「」《》【】`*_~]+|["'“”‘’「」《》【】`*_~]+$/g, "")
+    .replace(/[。！？.!?]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (cleaned.length < 2) return null;
+  if (/^(?:new session|untitled|session|sorry|i cannot|抱歉|无法)/i.test(cleaned)) {
+    return null;
+  }
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
 function isInsideWorkspace(workspaceReal: string, targetReal: string): boolean {
   const rel = path.relative(workspaceReal, targetReal);
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
@@ -540,18 +613,84 @@ export function parseInvokedSubagent(text: string): { slug: string; cleanedText:
   return null;
 }
 
+function extractRelevanceTokens(text: string): string[] {
+  const normalized = text.toLowerCase();
+  const tokens: string[] = [];
+  // Latin / identifier / path segments
+  const words = normalized.match(/[a-z0-9_./-]{2,}/g) ?? [];
+  for (const w of words) {
+    tokens.push(w);
+    if (w.includes("/") || w.includes(".") || w.includes("-") || w.includes("_")) {
+      for (const part of w.split(/[/._-]+/)) {
+        if (part.length >= 2) tokens.push(part);
+      }
+    }
+  }
+  // CJK unigrams + bigrams for Chinese/Japanese/Korean relevance matching
+  const cjkRuns = normalized.match(/[\u4e00-\u9fff\u3400-\u4dbf]+/g) ?? [];
+  for (const run of cjkRuns) {
+    for (let i = 0; i < run.length; i += 1) {
+      const ch = run[i];
+      if (ch) tokens.push(ch);
+      if (i + 1 < run.length) {
+        tokens.push(run.slice(i, i + 2));
+      }
+    }
+  }
+  return tokens;
+}
+
 export function formatMemoriesWithBudget(
   memories: ProjectMemory[],
   maxChars = DEFAULT_MAX_MEMORY_CHARS,
+  queryText?: string | null,
 ): string {
   const enabled = memories.filter((m) => m.enabled && (m.title.trim() || m.content.trim()));
   if (enabled.length === 0 || maxChars <= 0) return "";
+
+  let ordered = enabled;
+  const queryTokens = queryText?.trim() ? [...new Set(extractRelevanceTokens(queryText))] : [];
+  if (queryTokens.length > 0 && enabled.length > 1) {
+    const docTokenSets = enabled.map((mem) => ({
+      titleTokens: new Set(extractRelevanceTokens(mem.title)),
+      bodyTokens: new Set(extractRelevanceTokens(mem.content)),
+    }));
+    const docFreq = new Map<string, number>();
+    for (const tok of queryTokens) {
+      let df = 0;
+      for (const ds of docTokenSets) {
+        if (ds.titleTokens.has(tok) || ds.bodyTokens.has(tok)) df += 1;
+      }
+      docFreq.set(tok, df);
+    }
+    const n = enabled.length;
+    const scored = enabled.map((mem, idx) => {
+      const ds = docTokenSets[idx];
+      let score = 0;
+      if (ds) {
+        for (const tok of queryTokens) {
+          const df = docFreq.get(tok) ?? 0;
+          if (df === 0) continue;
+          const idf = Math.log((n + 1) / (df + 0.5)) + 1;
+          const weight = tok.length >= 2 ? 1.5 : 0.4;
+          if (ds.titleTokens.has(tok)) score += 2.5 * idf * weight;
+          else if (ds.bodyTokens.has(tok)) score += 1.0 * idf * weight;
+        }
+      }
+      return { mem, idx, score };
+    });
+    scored.sort((a, b) => {
+      if (Math.abs(b.score - a.score) > 1e-6) return b.score - a.score;
+      return a.idx - b.idx;
+    });
+    ordered = scored.map((item) => item.mem);
+  }
 
   const lines: string[] = [];
   let used = 0;
   let truncated = false;
 
-  for (const mem of enabled) {
+  for (const mem of ordered) {
     const entry = `- **${mem.title.trim()}**: ${mem.content.trim()}`;
     if (used + entry.length + 1 <= maxChars) {
       lines.push(entry);
@@ -568,7 +707,11 @@ export function formatMemoriesWithBudget(
 
   if (lines.length === 0) return "";
   if (truncated) {
-    lines.push("... [truncated to stay within project memory budget]");
+    lines.push(
+      queryTokens.length > 0
+        ? `... [selected ${lines.length}/${ordered.length} most relevant project memories within budget]`
+        : "... [truncated to stay within project memory budget]",
+    );
   }
   return lines.join("\n");
 }
@@ -602,6 +745,7 @@ export interface BuildEffectivePromptInput {
    */
   compactSubsequentTurn?: boolean;
   compactionSummary?: string | null;
+  priorHistoryReplay?: string | null;
   remoteWorkspace?: { hostId: string; remotePath: string; label?: string } | null;
 }
 
@@ -622,6 +766,15 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
       isZh
         ? `[对话上下文压缩摘要]\n此前的对话历史已压缩以节省上下文空间，请基于以下检查点无缝继续：\n${compactInst}`
         : `[CONVERSATION COMPACTION SUMMARY]\nThe earlier conversation history was compacted to preserve context budget. Continue seamlessly from this checkpoint:\n${compactInst}`,
+    );
+  }
+
+  const priorReplay = sanitizePromptText(input.priorHistoryReplay ?? "");
+  if (priorReplay) {
+    sections.push(
+      isZh
+        ? `[历史对话上下文恢复]\n以下为此会话（分支/导入/重建）先前的完整对话记录，请基于这些历史上下文自然衔接并回应用户最新消息：\n${priorReplay}`
+        : `[PRIOR CONVERSATION HISTORY]\nBelow is the prior conversation history from this forked, imported, or restored session. Continue seamlessly from this context:\n${priorReplay}`,
     );
   }
 
@@ -652,6 +805,7 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
       formatMemoriesWithBudget(
         input.memories ?? [],
         input.maxMemoryChars ?? DEFAULT_MAX_MEMORY_CHARS,
+        input.userText,
       ),
     );
     if (memoryBlock) {

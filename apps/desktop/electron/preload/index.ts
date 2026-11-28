@@ -240,6 +240,7 @@ const agyDesktop: AgyDesktopApi = {
       ipcRenderer.invoke("review:rollbackSnapshot", projectPath, snapshotId),
     rollbackTurn: (projectPath, turnId) =>
       ipcRenderer.invoke("review:rollbackTurn", projectPath, turnId),
+    revertHunk: (input) => ipcRenderer.invoke("review:revertHunk", input),
     commit: (projectPath, message, relPaths) =>
       ipcRenderer.invoke("review:commit", projectPath, message, relPaths),
   },
@@ -398,6 +399,11 @@ const agyDesktop: AgyDesktopApi = {
   },
   translate: {
     thought: (text, targetLang) => ipcRenderer.invoke("translate:thought", text, targetLang),
+  },
+  workspaceTrust: {
+    list: () => ipcRenderer.invoke("workspaceTrust:list"),
+    trust: (input) => ipcRenderer.invoke("workspaceTrust:trust", input),
+    revoke: (input) => ipcRenderer.invoke("workspaceTrust:revoke", input),
   },
 };
 

@@ -639,6 +639,11 @@ export interface AgyDesktopApi {
     workingTreeDiff: (projectPath: string) => Promise<WorkingTreeDiffEntry[]>;
     rollbackSnapshot: (projectPath: string, snapshotId: string) => Promise<RollbackResult>;
     rollbackTurn: (projectPath: string, turnId: string) => Promise<RollbackResult>;
+    revertHunk: (input: {
+      projectPath: string;
+      relPath: string;
+      patch: string;
+    }) => Promise<{ ok: boolean; error?: string }>;
     commit: (
       projectPath: string,
       message: string,
@@ -885,5 +890,22 @@ export interface AgyDesktopApi {
   };
   translate: {
     thought: (text: string, targetLang?: string) => Promise<{ text: string; translated: boolean }>;
+  };
+  workspaceTrust: {
+    list: () => Promise<
+      Array<{
+        projectPath: string;
+        fileRelPath: string;
+        sha256: string;
+        trustedAt: number;
+      }>
+    >;
+    trust: (input: { projectPath: string; fileRelPath: string }) => Promise<{
+      projectPath: string;
+      fileRelPath: string;
+      sha256: string;
+      trustedAt: number;
+    }>;
+    revoke: (input: { projectPath: string; fileRelPath?: string }) => Promise<{ ok: true }>;
   };
 }

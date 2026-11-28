@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -53,6 +54,11 @@ import { ThoughtTranslatorService } from "./thoughtTranslator.ts";
 import type { VaultSyncService } from "./vaultSyncService.ts";
 import type { VoiceService } from "./voiceService.ts";
 import { applyWindowTheme } from "./window.ts";
+import {
+  listTrustedWorkspaceScripts,
+  revokeWorkspaceScriptTrust,
+  trustWorkspaceScript,
+} from "./workspaceTrustService.ts";
 import { runWorktreeSetup } from "./worktreeSetupService.ts";
 
 const MAX_INLINE_IMAGE_BYTES = 15 * 1024 * 1024;
@@ -235,12 +241,127 @@ export function sanitizeGenUiExternalHtml(html: string): string {
 
 export function assertTrustedIpcSender(
   ev?: { senderFrame?: { url?: string | null } | null } | null,
+  expectedIndexFileUrl?: string,
 ): void {
   const senderUrl = ev?.senderFrame?.url;
-  if (!senderUrl) return;
-  if (!isAppRendererOrigin(senderUrl, process.env.ELECTRON_RENDERER_URL)) {
-    throw new Error(`IPC sender origin rejected: ${senderUrl}`);
+  if (
+    !senderUrl ||
+    !isAppRendererOrigin(senderUrl, process.env.ELECTRON_RENDERER_URL, expectedIndexFileUrl)
+  ) {
+    throw new Error(`IPC sender origin rejected: ${senderUrl || "(missing sender origin)"}`);
   }
+}
+
+function runGitApplyWithStdin(
+  cwd: string,
+  args: string[],
+  patchText: string,
+  timeoutMs = 15_000,
+): Promise<{ ok: boolean; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn("git", args, {
+      cwd,
+      shell: false,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stderr = "";
+    let settled = false;
+    const finish = (ok: boolean, errText: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ok, stderr: errText.trim() });
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      finish(false, "git apply timed out");
+    }, timeoutMs);
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < 8192) {
+        stderr += chunk.toString("utf8");
+      }
+    });
+    child.on("error", (err) => finish(false, err.message));
+    child.on("close", (code) => finish(code === 0, stderr));
+    try {
+      child.stdin?.end(patchText, "utf8");
+    } catch (err) {
+      finish(false, err instanceof Error ? err.message : String(err));
+    }
+  });
+}
+
+/**
+ * Atomically reverts a single unified diff hunk inside `projectPath` via `git apply --reverse`.
+ * Validates path containment and dry-runs `--check` before modifying the working tree.
+ */
+export async function revertSingleGitHunk(input: {
+  projectPath: string;
+  relPath: string;
+  patch: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const projectPath = path.resolve((input.projectPath ?? "").trim());
+  const relPath = (input.relPath ?? "").trim().replace(/\\/g, "/");
+  const rawPatch = input.patch ?? "";
+  if (!projectPath || !fs.existsSync(projectPath) || !fs.statSync(projectPath).isDirectory()) {
+    return { ok: false, error: "Invalid project directory." };
+  }
+  if (!relPath || path.isAbsolute(relPath) || relPath.split("/").includes("..")) {
+    return { ok: false, error: `Invalid relative diff path: ${relPath}` };
+  }
+  const targetAbs = path.resolve(projectPath, relPath);
+  if (!isPathInsideAnyRoot(targetAbs, [projectPath])) {
+    return { ok: false, error: `Refused to revert hunk outside project root: ${relPath}` };
+  }
+  const normalizedPatch = rawPatch.endsWith("\n") ? rawPatch : `${rawPatch}\n`;
+  if (!normalizedPatch.includes("@@")) {
+    return { ok: false, error: "Patch is missing unified diff hunk header (@@)." };
+  }
+
+  const checkArgs = ["apply", "--reverse", "--check", "--unidiff-zero", "--whitespace=nowarn", "-"];
+  const checkRes = await runGitApplyWithStdin(projectPath, checkArgs, normalizedPatch);
+  if (!checkRes.ok) {
+    return {
+      ok: false,
+      error:
+        checkRes.stderr ||
+        "Hunk no longer applies cleanly (working tree may have changed since diff was loaded).",
+    };
+  }
+
+  const applyArgs = ["apply", "--reverse", "--unidiff-zero", "--whitespace=nowarn", "-"];
+  const applyRes = await runGitApplyWithStdin(projectPath, applyArgs, normalizedPatch);
+  if (!applyRes.ok) {
+    return {
+      ok: false,
+      error: applyRes.stderr || "Failed to apply reverse hunk patch.",
+    };
+  }
+  return { ok: true };
+}
+
+export function validateWorktreeFolderPath(worktreePath: string): string {
+  const trimmed = (worktreePath ?? "").trim();
+  if (!trimmed) {
+    throw new Error("Worktree folder path is required.");
+  }
+  const resolved = path.resolve(trimmed);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    throw new Error(`Worktree folder does not exist: ${resolved}`);
+  }
+  if (!stat.isDirectory()) {
+    throw new Error(`Refused to open non-directory path as worktree folder: ${resolved}`);
+  }
+  return resolved;
 }
 
 export function registerIpcHandlers(deps: {
@@ -1401,7 +1522,8 @@ export function registerIpcHandlers(deps: {
   );
   ipcMain.handle(
     "agent:inspectDroppedFiles",
-    async (_ev, filePaths: string[]): Promise<AttachmentInput[]> => {
+    async (ev, filePaths: string[]): Promise<AttachmentInput[]> => {
+      assertTrustedIpcSender(ev);
       const out: AttachmentInput[] = [];
       for (const filePath of filePaths) {
         if (!filePath || typeof filePath !== "string") continue;
@@ -1893,8 +2015,10 @@ export function registerIpcHandlers(deps: {
       return res;
     },
   );
-  ipcMain.handle("worktree:openFolder", async (_ev, worktreePath: string) => {
-    await shell.openPath(worktreePath);
+  ipcMain.handle("worktree:openFolder", async (ev, worktreePath: string) => {
+    assertTrustedIpcSender(ev);
+    const safeDir = validateWorktreeFolderPath(worktreePath);
+    await shell.openPath(safeDir);
   });
 
   // --- Batch 8: Network Proxy (B8-NET-1) ---
@@ -2401,5 +2525,64 @@ export function registerIpcHandlers(deps: {
   });
   ipcMain.handle("translate:thought", (_ev, text: string, targetLang?: string) =>
     thoughtTranslator.translateThought(text, targetLang),
+  );
+
+  // --- Atomic Git Hunk Revert (B2) ---
+  ipcMain.handle(
+    "review:revertHunk",
+    async (ev, input: { projectPath: string; relPath: string; patch: string }) => {
+      assertTrustedIpcSender(ev);
+      const res = await revertSingleGitHunk(input);
+      recordAudit(
+        "review",
+        "review.revert_hunk",
+        res.ok
+          ? `Reverted diff hunk in ${input.relPath}`
+          : `Failed to revert diff hunk in ${input.relPath}: ${res.error ?? "unknown"}`,
+        { projectPath: input.projectPath, relPath: input.relPath, ok: res.ok },
+        res.ok ? "info" : "warn",
+      );
+      return res;
+    },
+  );
+
+  // --- Workspace Script Trust Registry (A3: .agy/hooks.json & worktree setup scripts) ---
+  ipcMain.handle("workspaceTrust:list", (ev) => {
+    assertTrustedIpcSender(ev);
+    return listTrustedWorkspaceScripts();
+  });
+  ipcMain.handle(
+    "workspaceTrust:trust",
+    (ev, input: { projectPath: string; fileRelPath: string }) => {
+      assertTrustedIpcSender(ev);
+      const resolvedProj = path.resolve(input.projectPath);
+      const rel = input.fileRelPath.trim().replace(/\\/g, "/");
+      const allowedRels = new Set([
+        ".agy/hooks.json",
+        ".agy/worktree-setup.json",
+        ".cursor/worktrees.json",
+      ]);
+      if (!allowedRels.has(rel)) {
+        throw new Error(`Unsupported workspace script path for trust: ${rel}`);
+      }
+      const fullPath = path.resolve(resolvedProj, rel);
+      const entry = trustWorkspaceScript(resolvedProj, rel, fullPath);
+      recordAudit(
+        "security",
+        "workspace_script.trust",
+        `Trusted workspace script ${rel} (${entry.sha256.slice(0, 12)})`,
+        { projectPath: resolvedProj, fileRelPath: rel, sha256: entry.sha256 },
+        "warn",
+      );
+      return entry;
+    },
+  );
+  ipcMain.handle(
+    "workspaceTrust:revoke",
+    (ev, input: { projectPath: string; fileRelPath?: string }) => {
+      assertTrustedIpcSender(ev);
+      revokeWorkspaceScriptTrust(input.projectPath, input.fileRelPath);
+      return { ok: true as const };
+    },
   );
 }

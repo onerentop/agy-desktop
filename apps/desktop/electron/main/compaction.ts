@@ -390,3 +390,78 @@ export function sanitizeLlmCompactionSummary(rawText: string): string | null {
 
   return cleaned;
 }
+
+export interface PriorHistoryReplayResult {
+  mode: "none" | "replay" | "needs_summary";
+  replayText: string | null;
+  eligibleBlocks: TranscriptBlock[];
+  estimatedTokens: number;
+}
+
+const MAX_DIRECT_REPLAY_ENTRIES = 16;
+const MAX_DIRECT_REPLAY_CHARS = 12_000;
+
+/**
+ * Inspects persisted transcript blocks for a session that does not yet have a live remote
+ * `acpSessionId` (e.g. Fork, Branch & Truncate, Import, or runtime reset).
+ *
+ * - Excludes the current in-flight turn (`excludeTurnId`) so the new user message is never duplicated.
+ * - Starts after the latest `compaction` marker block when one exists.
+ * - For short histories (<= 16 entries and <= 12,000 chars), returns a lossless structured transcript
+ *   for direct injection with zero extra latency.
+ * - For longer histories, signals `"needs_summary"` so the bridge can run LLM semantic handoff
+ *   (with deterministic fallback) and persist a checkpoint.
+ */
+export function buildPriorHistoryReplay(
+  blocks: TranscriptBlock[],
+  options?: {
+    excludeTurnId?: string | null;
+    maxEntries?: number;
+    maxChars?: number;
+  },
+): PriorHistoryReplayResult {
+  const excludeTurnId = options?.excludeTurnId ?? null;
+  const maxEntries = options?.maxEntries ?? MAX_DIRECT_REPLAY_ENTRIES;
+  const maxChars = options?.maxChars ?? MAX_DIRECT_REPLAY_CHARS;
+
+  let startIndex = 0;
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    if (blocks[i]?.kind === "compaction") {
+      startIndex = i + 1;
+      break;
+    }
+  }
+
+  const eligibleBlocks = blocks
+    .slice(startIndex)
+    .filter((b) => (!excludeTurnId || b.turnId !== excludeTurnId) && b.kind !== "compaction");
+
+  const entries = formatTranscriptEntriesForLlm(eligibleBlocks);
+  if (entries.length === 0) {
+    return {
+      mode: "none",
+      replayText: null,
+      eligibleBlocks: [],
+      estimatedTokens: 0,
+    };
+  }
+
+  const joined = entries.join("\n\n");
+  const estimatedTokens = estimateTokens(joined);
+
+  if (entries.length <= maxEntries && joined.length <= maxChars) {
+    return {
+      mode: "replay",
+      replayText: joined,
+      eligibleBlocks,
+      estimatedTokens,
+    };
+  }
+
+  return {
+    mode: "needs_summary",
+    replayText: null,
+    eligibleBlocks,
+    estimatedTokens,
+  };
+}
