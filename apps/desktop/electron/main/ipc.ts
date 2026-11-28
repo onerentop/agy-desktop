@@ -2258,6 +2258,7 @@ export function registerIpcHandlers(deps: {
   // --- Thinking Process Auto-Translation (uses Electron net.fetch to honor app/system proxy) ---
   const thoughtTranslator = new ThoughtTranslatorService({
     fetcher: (url, init) => net.fetch(url, init),
+    cacheFilePath: path.join(activeDataDir, "thought-translations-cache.json"),
   });
   ipcMain.handle("translate:thought", (_ev, text: string, targetLang?: string) =>
     thoughtTranslator.translateThought(text, targetLang),

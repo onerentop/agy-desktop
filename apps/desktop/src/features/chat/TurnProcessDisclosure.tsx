@@ -149,9 +149,9 @@ function CompactThinkingRow({
       };
     }
 
-    // While streaming, throttle translation requests so Chinese appears smoothly without flooding
+    // While streaming, throttle translation requests so Chinese appears smoothly without triggering HTTP 429
     const delta = text.length - lastRequestedLenRef.current;
-    const delayMs = delta >= 80 ? 160 : 320;
+    const delayMs = delta >= 160 ? 500 : 1200;
     const timer = window.setTimeout(run, delayMs);
     return () => {
       cancelled = true;

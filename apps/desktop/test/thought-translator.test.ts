@@ -1,5 +1,9 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  parseGoogleTranslatePayload,
   protectCodeTokens,
   restoreCodeTokens,
   shouldTranslateThoughtToZh,
@@ -80,5 +84,70 @@ describe("ThoughtTranslatorService (auto-translate English thought summaries to 
     });
     const fallback = await failingSvc.translateThought(sample, "zh-CN");
     expect(fallback).toEqual({ text: sample, translated: false });
+  });
+
+  it("fails over across providers on HTTP 429, cools down rate-limited provider, and persists disk cache", async () => {
+    expect(parseGoogleTranslatePayload([["第一行\n第二行", "en"]])).toBe("第一行\n第二行");
+    expect(
+      parseGoogleTranslatePayload([
+        [
+          ["分段A", "A"],
+          ["分段B", "B"],
+        ],
+      ]),
+    ).toBe("分段A分段B");
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-thought-cache-"));
+    const cacheFilePath = path.join(dir, "thought-translations-cache.json");
+    try {
+      const calledUrls: string[] = [];
+      const fetcher = vi.fn(async (url: string) => {
+        calledUrls.push(url);
+        if (url.includes("clients5.google.com")) {
+          return { ok: false, status: 429, json: async () => ({}) };
+        }
+        if (url.includes("translate.googleapis.com")) {
+          return { ok: false, status: 429, json: async () => ({}) };
+        }
+        // Fallback #3: MyMemory succeeds
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            responseStatus: 200,
+            responseData: { translatedText: "主源限流时已自动切换到备用翻译源。" },
+          }),
+        };
+      });
+
+      const svc1 = new ThoughtTranslatorService({ fetcher, cacheFilePath });
+      const text1 =
+        "Primary translation endpoint hit HTTP 429 so we automatically fall back to MyMemory.";
+      const res1 = await svc1.translateThought(text1, "zh-CN");
+      expect(res1).toEqual({
+        text: "主源限流时已自动切换到备用翻译源。",
+        translated: true,
+      });
+      expect(calledUrls).toHaveLength(3);
+
+      // Subsequent request with new text skips cooled-down Google providers and goes straight to MyMemory
+      calledUrls.length = 0;
+      const text2 =
+        "Second thought block should skip rate-limited Google endpoints immediately without waiting.";
+      const res2 = await svc1.translateThought(text2, "zh-CN");
+      expect(res2.translated).toBe(true);
+      expect(calledUrls).toHaveLength(1);
+      expect(calledUrls[0]).toContain("api.mymemory.translated.net");
+
+      // Persist cache and verify a freshly constructed instance hits disk cache with 0 network calls
+      svc1.flushCacheToDisk();
+      const coldFetcher = vi.fn();
+      const svc2 = new ThoughtTranslatorService({ fetcher: coldFetcher, cacheFilePath });
+      const resCached = await svc2.translateThought(text1, "zh-CN");
+      expect(resCached).toEqual(res1);
+      expect(coldFetcher).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

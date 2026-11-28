@@ -1,6 +1,21 @@
-const MAX_CACHE_ENTRIES = 500;
+import fs from "node:fs";
+import path from "node:path";
+
+const MAX_CACHE_ENTRIES = 800;
 const TRANSLATE_TIMEOUT_MS = 5_000;
 const MAX_CHUNK_CHARS = 2_200;
+const MYMEMORY_MAX_CHUNK_CHARS = 450;
+const MAX_CONCURRENT_REQUESTS = 2;
+const RATE_LIMIT_COOLDOWN_MS = 3 * 60 * 1000;
+const CACHE_FLUSH_DEBOUNCE_MS = 1_500;
+
+type TranslatorProviderId = "google-clients5" | "google-gtx" | "mymemory";
+
+const PROVIDER_ORDER: readonly TranslatorProviderId[] = [
+  "google-clients5",
+  "google-gtx",
+  "mymemory",
+];
 
 /**
  * Determines whether a thinking block is predominantly non-Chinese English/Latin text
@@ -84,25 +99,156 @@ export function splitTextForTranslation(text: string, maxChunkChars = MAX_CHUNK_
   return chunks;
 }
 
+/**
+ * Parses Google Translate responses from both `clients5/translate_a/t` (`[["zh", "en"]]` or `["zh"]`)
+ * and `translate_a/single` (`[[["zh", "orig", ...], ...]]`).
+ */
+export function parseGoogleTranslatePayload(data: unknown): string | null {
+  if (!Array.isArray(data) || data.length === 0) return null;
+  const first = data[0];
+  if (typeof first === "string") {
+    return data.filter((item): item is string => typeof item === "string").join("");
+  }
+  if (Array.isArray(first)) {
+    // Format A: `translate_a/single` -> `[[[translated, original, ...], ...], ...]`
+    if (Array.isArray(first[0])) {
+      let out = "";
+      for (const seg of first) {
+        if (Array.isArray(seg) && typeof seg[0] === "string") {
+          out += seg[0];
+        }
+      }
+      return out || null;
+    }
+    // Format B: `clients5/translate_a/t` -> `[["translated", "en"], ...]`
+    let out = "";
+    for (const seg of data) {
+      if (Array.isArray(seg) && typeof seg[0] === "string") {
+        out += seg[0];
+      }
+    }
+    return out || null;
+  }
+  return null;
+}
+
 export type ThoughtTranslateFetcher = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal },
-) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
+  init: {
+    method: string;
+    headers: Record<string, string>;
+    body?: string;
+    signal: AbortSignal;
+  },
+) => Promise<{ ok: boolean; status?: number; json: () => Promise<unknown> }>;
 
 async function defaultFetch(
   url: string,
-  init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal },
-): Promise<{ ok: boolean; json: () => Promise<unknown> }> {
+  init: {
+    method: string;
+    headers: Record<string, string>;
+    body?: string;
+    signal: AbortSignal;
+  },
+): Promise<{ ok: boolean; status?: number; json: () => Promise<unknown> }> {
   return await globalThis.fetch(url, init);
+}
+
+class HttpStatusError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
 export class ThoughtTranslatorService {
   private readonly cache = new Map<string, string>();
   private readonly inFlight = new Map<string, Promise<{ text: string; translated: boolean }>>();
   private readonly fetcher: ThoughtTranslateFetcher;
+  private readonly cacheFilePath: string | null;
+  private readonly providerCooldownUntil = new Map<TranslatorProviderId, number>();
+  private readonly maxConcurrent: number;
+  private activeRequests = 0;
+  private readonly waitQueue: Array<() => void> = [];
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(options?: { fetcher?: ThoughtTranslateFetcher }) {
+  constructor(options?: {
+    fetcher?: ThoughtTranslateFetcher;
+    cacheFilePath?: string | null;
+    maxConcurrent?: number;
+  }) {
     this.fetcher = options?.fetcher ?? defaultFetch;
+    this.cacheFilePath = options?.cacheFilePath?.trim() || null;
+    this.maxConcurrent = Math.max(1, options?.maxConcurrent ?? MAX_CONCURRENT_REQUESTS);
+    this.loadPersistentCache();
+  }
+
+  private loadPersistentCache(): void {
+    if (!this.cacheFilePath) return;
+    try {
+      if (!fs.existsSync(this.cacheFilePath)) return;
+      const raw = fs.readFileSync(this.cacheFilePath, "utf8");
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return;
+      for (const entry of parsed.slice(-MAX_CACHE_ENTRIES)) {
+        if (
+          Array.isArray(entry) &&
+          typeof entry[0] === "string" &&
+          typeof entry[1] === "string" &&
+          entry[0].length > 0 &&
+          entry[1].length > 0
+        ) {
+          this.cache.set(entry[0], entry[1]);
+        }
+      }
+    } catch {
+      // Ignore corrupt or unreadable cache file
+    }
+  }
+
+  private schedulePersistCache(): void {
+    if (!this.cacheFilePath) return;
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flushCacheToDisk();
+    }, CACHE_FLUSH_DEBOUNCE_MS);
+  }
+
+  flushCacheToDisk(): void {
+    if (!this.cacheFilePath) return;
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    try {
+      const dir = path.dirname(this.cacheFilePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const tmpPath = `${this.cacheFilePath}.tmp`;
+      const entries = [...this.cache.entries()].slice(-MAX_CACHE_ENTRIES);
+      fs.writeFileSync(tmpPath, JSON.stringify(entries), "utf8");
+      fs.renameSync(tmpPath, this.cacheFilePath);
+    } catch {
+      // Best-effort cache persistence
+    }
+  }
+
+  private async withConcurrencySlot<T>(task: () => Promise<T>): Promise<T> {
+    if (this.activeRequests >= this.maxConcurrent) {
+      await new Promise<void>((resolve) => {
+        this.waitQueue.push(resolve);
+      });
+    }
+    this.activeRequests += 1;
+    try {
+      return await task();
+    } finally {
+      this.activeRequests -= 1;
+      const next = this.waitQueue.shift();
+      if (next) next();
+    }
   }
 
   private getCached(key: string): string | undefined {
@@ -125,6 +271,7 @@ export class ThoughtTranslatorService {
       }
     }
     this.cache.set(key, value);
+    this.schedulePersistCache();
   }
 
   async translateThought(
@@ -166,9 +313,13 @@ export class ThoughtTranslatorService {
     try {
       const { masked, tokens } = protectCodeTokens(text);
       const chunks = splitTextForTranslation(masked);
-      const translatedChunks = await Promise.all(
-        chunks.map((chunk) => this.translateChunk(chunk, targetLang)),
-      );
+      const translatedChunks: string[] = [];
+      for (const chunk of chunks) {
+        const translatedChunk = await this.withConcurrencySlot(() =>
+          this.translateChunkWithFallback(chunk, targetLang),
+        );
+        translatedChunks.push(translatedChunk);
+      }
       const joined = restoreCodeTokens(translatedChunks.join(""), tokens).trim();
       if (!joined || joined === text.trim()) {
         return { text, translated: false };
@@ -180,13 +331,58 @@ export class ThoughtTranslatorService {
     }
   }
 
-  private async translateChunk(chunk: string, targetLang: string): Promise<string> {
+  private isProviderCoolingDown(provider: TranslatorProviderId): boolean {
+    const until = this.providerCooldownUntil.get(provider);
+    if (until === undefined) return false;
+    if (Date.now() >= until) {
+      this.providerCooldownUntil.delete(provider);
+      return false;
+    }
+    return true;
+  }
+
+  private markProviderRateLimited(provider: TranslatorProviderId): void {
+    this.providerCooldownUntil.set(provider, Date.now() + RATE_LIMIT_COOLDOWN_MS);
+  }
+
+  private async translateChunkWithFallback(chunk: string, targetLang: string): Promise<string> {
+    let lastError: unknown = null;
+    const candidates = PROVIDER_ORDER.filter((p) => !this.isProviderCoolingDown(p));
+    const ordered = candidates.length > 0 ? candidates : [...PROVIDER_ORDER];
+
+    for (const provider of ordered) {
+      try {
+        return await this.translateChunkViaProvider(provider, chunk, targetLang);
+      } catch (err) {
+        lastError = err;
+        if (err instanceof HttpStatusError && (err.status === 429 || err.status === 403)) {
+          this.markProviderRateLimited(provider);
+        }
+      }
+    }
+    throw lastError ?? new Error("All translation providers failed");
+  }
+
+  private async translateChunkViaProvider(
+    provider: TranslatorProviderId,
+    chunk: string,
+    targetLang: string,
+  ): Promise<string> {
+    if (provider === "mymemory") {
+      return await this.translateViaMyMemory(chunk, targetLang);
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TRANSLATE_TIMEOUT_MS);
     try {
-      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(
-        targetLang,
-      )}&dt=t`;
+      const url =
+        provider === "google-clients5"
+          ? `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=${encodeURIComponent(
+              targetLang,
+            )}`
+          : `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(
+              targetLang,
+            )}&dt=t`;
       const body = new URLSearchParams({ q: chunk }).toString();
       const res = await this.fetcher(url, {
         method: "POST",
@@ -198,21 +394,57 @@ export class ThoughtTranslatorService {
         signal: controller.signal,
       });
       if (!res.ok) {
-        throw new Error("Translation HTTP request failed");
+        throw new HttpStatusError(res.status ?? 500, `Translation HTTP ${res.status ?? "error"}`);
       }
       const data = (await res.json()) as unknown;
-      if (!Array.isArray(data) || !Array.isArray(data[0])) {
-        throw new Error("Unexpected translation response format");
+      const parsed = parseGoogleTranslatePayload(data);
+      if (!parsed) {
+        throw new Error("Unexpected Google translation response format");
       }
-      let out = "";
-      for (const seg of data[0]) {
-        if (Array.isArray(seg) && typeof seg[0] === "string") {
-          out += seg[0];
-        }
-      }
-      return out || chunk;
+      return parsed;
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  private async translateViaMyMemory(chunk: string, targetLang: string): Promise<string> {
+    const subChunks = splitTextForTranslation(chunk, MYMEMORY_MAX_CHUNK_CHARS);
+    const outParts: string[] = [];
+    for (const sub of subChunks) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), TRANSLATE_TIMEOUT_MS);
+      try {
+        const params = new URLSearchParams({
+          q: sub,
+          langpair: `en|${targetLang}`,
+        });
+        const url = `https://api.mymemory.translated.net/get?${params.toString()}`;
+        const res = await this.fetcher(url, {
+          method: "GET",
+          headers: {
+            "User-Agent": "Mozilla/5.0",
+          },
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          throw new HttpStatusError(res.status ?? 500, `MyMemory HTTP ${res.status ?? "error"}`);
+        }
+        const data = (await res.json()) as {
+          responseStatus?: number;
+          responseData?: { translatedText?: string };
+        };
+        if (data.responseStatus === 429) {
+          throw new HttpStatusError(429, "MyMemory quota exceeded");
+        }
+        const translated = data.responseData?.translatedText?.trim();
+        if (!translated) {
+          throw new Error("Empty MyMemory translation response");
+        }
+        outParts.push(translated);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return outParts.join("");
   }
 }
