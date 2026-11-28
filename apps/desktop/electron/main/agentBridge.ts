@@ -175,11 +175,13 @@ interface TurnAccumulator {
   activeSubagentTools: string[] | null;
   textBlockId: string | null;
   textContent: string;
+  totalTextContent: string;
   thinkingBlockId: string | null;
   thinkingContent: string;
   totalThinkingContent: string;
   toolStates: Map<string, TurnToolState>;
   persistChain: Promise<void>;
+  pendingSteerPromises: Array<Promise<{ stopReason: string; failed?: boolean }>>;
   inputTokens: number;
   outputTokens: number;
   thinkingTokens: number;
@@ -1980,20 +1982,33 @@ export class AgentBridge {
     const existingRuntime = this.pool.get(input.sessionId);
     if (this.activeTurns.has(input.sessionId) || this.startingTurnSessions.has(input.sessionId)) {
       if (input.steer && existingRuntime?.isRunning && existingRuntime.canSteer) {
-        await this.host.call("transcript.appendBlock", {
-          sessionId: input.sessionId,
-          turnId: this.activeTurns.get(input.sessionId)?.turnId ?? null,
-          role: "user",
-          kind: "text",
-          payload: { text: input.text, attachments: input.attachments ?? [], steered: true },
-        });
-        void existingRuntime
-          .sendPrompt(
-            this.activeTurns.get(input.sessionId)?.turnId ?? "steer",
-            input.text,
-            input.attachments,
-            { isSteer: true },
-          )
+        const activeAcc = this.activeTurns.get(input.sessionId);
+        const turnId = activeAcc?.turnId ?? null;
+        const appendSteerBlock = async () => {
+          if (activeAcc) {
+            await this.sealActiveTextSegment(activeAcc);
+            await this.sealActiveThinkingSegment(activeAcc);
+          }
+          await this.host.call("transcript.appendBlock", {
+            sessionId: input.sessionId,
+            turnId,
+            role: "user",
+            kind: "text",
+            payload: { text: input.text, attachments: input.attachments ?? [], steered: true },
+          });
+        };
+        if (activeAcc) {
+          // Serialize pre-steer flush + steer user block behind in-flight stream writes so
+          // chronological order stays: [pre-steer output] -> [steered guidance] -> [post-steer output].
+          const writeOp = activeAcc.persistChain.then(appendSteerBlock, appendSteerBlock);
+          activeAcc.persistChain = writeOp.catch(() => {});
+          await writeOp;
+        } else {
+          await appendSteerBlock();
+        }
+        const steerPromise = existingRuntime
+          .sendPrompt(turnId ?? "steer", input.text, input.attachments, { isSteer: true })
+          .then((r) => ({ stopReason: r.stopReason, failed: false }))
           .catch((err) => {
             const message = err instanceof Error ? err.message : String(err);
             this.emitEvent({
@@ -2002,8 +2017,12 @@ export class AgentBridge {
               message: `Steer failed: ${message}`,
               code: "steer_failed",
             });
+            return { stopReason: "error", failed: true };
           });
-        return { turnId: this.activeTurns.get(input.sessionId)?.turnId ?? "steer" };
+        if (activeAcc) {
+          activeAcc.pendingSteerPromises.push(steerPromise);
+        }
+        return { turnId: turnId ?? "steer" };
       }
 
       const queue = this.promptQueues.get(input.sessionId) ?? [];
@@ -2215,11 +2234,13 @@ export class AgentBridge {
           : null,
         textBlockId: null,
         textContent: "",
+        totalTextContent: "",
         thinkingBlockId: null,
         thinkingContent: "",
         totalThinkingContent: "",
         toolStates: new Map(),
         persistChain: Promise.resolve(),
+        pendingSteerPromises: [],
         inputTokens: 0,
         outputTokens: 0,
         thinkingTokens: 0,
@@ -2639,13 +2660,42 @@ export class AgentBridge {
 
           const promptPromise = runtime.sendPrompt(turn.id, effectivePrompt, input.attachments);
 
-          const res = await promptPromise;
+          let res: Awaited<typeof promptPromise> | null = null;
+          let primaryErr: unknown = null;
+          try {
+            res = await promptPromise;
+          } catch (err) {
+            primaryErr = err;
+          }
+          // Wait for all mid-turn steer `session/prompt` calls to complete before finalizing
+          // the turn: ACP may resolve (or abort) the initial prompt early while continuing to
+          // stream the guided response under the steer prompt.
+          let hadSucceededSteer = false;
+          while (acc.pendingSteerPromises.length > 0) {
+            const batch = acc.pendingSteerPromises.splice(0, acc.pendingSteerPromises.length);
+            const steerResults = await Promise.all(batch);
+            const lastNonError = [...steerResults].reverse().find((r) => !r.failed);
+            if (lastNonError) {
+              hadSucceededSteer = true;
+              res = { ...(res ?? {}), stopReason: lastNonError.stopReason };
+            }
+          }
+          if (primaryErr && !hadSucceededSteer) {
+            throw primaryErr;
+          }
+          if (!res) {
+            res = { stopReason: "end_turn" };
+          }
           this.logger?.log(
             "acp",
             "info",
             `Turn ${turn.id} finished for session=${session.id} (stopReason=${res.stopReason}${res.turnFailure ? `, nativeFailure=${res.turnFailure.kind}` : ""})`,
           );
-          if (res.turnFailure && !acc.cancelled && !acc.textContent.trim()) {
+          if (
+            res.turnFailure &&
+            !acc.cancelled &&
+            !(acc.totalTextContent || acc.textContent).trim()
+          ) {
             const failure = res.turnFailure;
             if (failure.kind === "quota_exhausted" && acc.modelId) {
               this.recordRateLimitHit(acc.modelId, 1, failure.message);
@@ -2765,7 +2815,9 @@ export class AgentBridge {
     };
 
     const finalOutputTokens =
-      acc.outputTokens > 0 ? acc.outputTokens : estimateFallbackTokens(acc.textContent);
+      acc.outputTokens > 0
+        ? acc.outputTokens
+        : estimateFallbackTokens(acc.totalTextContent || acc.textContent);
     const finalThinkingTokens =
       acc.thinkingTokens > 0
         ? acc.thinkingTokens
@@ -2809,7 +2861,11 @@ export class AgentBridge {
     ).catch(() => {});
 
     // Asynchronously refine first-turn placeholder title via lightweight isolated LLM call
-    if (status === "completed" && acc.autoTitleSeed && acc.textContent.trim().length > 0) {
+    if (
+      status === "completed" &&
+      acc.autoTitleSeed &&
+      (acc.totalTextContent || acc.textContent).trim().length > 0
+    ) {
       void this.refineAutoTitleAsync(acc).catch(() => {});
     }
 
@@ -3223,6 +3279,26 @@ export class AgentBridge {
     }
   }
 
+  /**
+   * Flushes and closes the currently open assistant `text` transcript block so a mid-turn
+   * steered user message can be inserted chronologically between pre-steer and post-steer replies.
+   */
+  private async sealActiveTextSegment(acc: TurnAccumulator): Promise<void> {
+    if (!acc.textBlockId) return;
+    const blockId = acc.textBlockId;
+    const content = acc.textContent;
+    acc.textBlockId = null;
+    acc.textContent = "";
+    if (content) {
+      await this.host
+        .call("transcript.updateBlock", {
+          id: blockId,
+          payload: { text: content },
+        })
+        .catch(() => {});
+    }
+  }
+
   private async persistStreamEvent(
     event: AcpNormalizedEvent,
     boundAcc?: TurnAccumulator,
@@ -3234,6 +3310,7 @@ export class AgentBridge {
         await this.sealActiveThinkingSegment(acc);
       }
       acc.textContent += event.delta;
+      acc.totalTextContent += event.delta;
       if (!acc.textBlockId) {
         const block = await this.host
           .call("transcript.appendBlock", {

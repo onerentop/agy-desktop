@@ -70,6 +70,7 @@ export function Composer({
   const clearSessionDraft = useAppStore((s) => s.clearSessionDraft);
   const beginOptimisticSend = useAppStore((s) => s.beginOptimisticSend);
   const rollbackOptimisticSend = useAppStore((s) => s.rollbackOptimisticSend);
+  const resetLiveStreamSegment = useAppStore((s) => s.resetLiveStreamSegment);
   const pushInputHistory = useAppStore((s) => s.pushInputHistory);
   const removeQueuedPrompt = useAppStore((s) => s.removeQueuedPrompt);
   const updateSession = useAppStore((s) => s.updateSession);
@@ -420,6 +421,8 @@ export function Composer({
             if (res.queued) {
               if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
               showToast(t("promptQueued"), "info");
+            } else if (opts?.steer && isRunning) {
+              resetLiveStreamSegment(session.id);
             }
             await refreshActiveTranscript();
           } catch (err) {
@@ -455,6 +458,8 @@ export function Composer({
       if (res.queued) {
         if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
         showToast(t("promptQueued"), "info");
+      } else if (opts?.steer && isRunning) {
+        resetLiveStreamSegment(session.id);
       }
       await refreshActiveTranscript();
     } catch (err) {

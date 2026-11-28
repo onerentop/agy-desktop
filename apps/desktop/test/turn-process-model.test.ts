@@ -464,4 +464,66 @@ describe("Turn process presentation & deduplication", () => {
       ),
     ).toBe("Capture page snapshot");
   });
+
+  it("keeps pre-steer blocks anchored above steered guidance while overlaying only post-steer live blocks", () => {
+    const mk = (
+      id: string,
+      role: TranscriptBlock["role"],
+      kind: TranscriptBlock["kind"],
+      payload: Record<string, unknown> = {},
+    ): TranscriptBlock => ({
+      id,
+      sessionId: "s1",
+      turnId: "t1",
+      seq: 1,
+      role,
+      kind,
+      payload,
+      createdAt: 1000,
+    });
+
+    const blocks: TranscriptBlock[] = [
+      mk("u1", "user", "text", { text: "Check token speed" }),
+      mk("tc-pre", "assistant", "tool_call", {
+        toolCallId: "tc-pre",
+        title: "Read contextUsageMetrics.ts",
+        kind: "read",
+        status: "completed",
+      }),
+      mk("a-pre", "assistant", "text", { text: "Initial local findings." }),
+      mk("u-steer", "user", "text", { text: "Search web too", steered: true }),
+      mk("tc-post", "assistant", "tool_call", {
+        toolCallId: "tc-post",
+        title: "Web search",
+        kind: "search",
+        status: "in_progress",
+      }),
+      mk("a-post", "assistant", "text", { text: "Online review conclusions." }),
+    ];
+
+    // Pre-steer tool & text MUST stay visible above `u-steer`; only post-steer blocks are superseded.
+    const visible = filterSupersededLiveBlocks(blocks, {
+      activeRunningTurnId: "t1",
+      hasLiveProcess: true,
+      hasLiveText: true,
+    });
+    expect(visible.map((b) => b.id)).toEqual(["u1", "tc-pre", "a-pre", "u-steer"]);
+
+    // Live process overlay merges only post-steer process entries, never pulling `tc-pre` below `u-steer`.
+    const mergedLive = mergePersistedAndLiveProcessEntries(blocks, "t1", [
+      {
+        kind: "tool",
+        id: "live-tc-post",
+        tool: {
+          toolCallId: "tc-post",
+          title: "Web search",
+          kind: "search",
+          status: "completed",
+        },
+      },
+    ]);
+    expect(mergedLive.map((e) => (e.kind === "tool" ? e.tool.toolCallId : e.id))).toEqual([
+      "tc-post",
+    ]);
+  });
 });

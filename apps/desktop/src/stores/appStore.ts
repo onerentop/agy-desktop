@@ -376,6 +376,7 @@ interface AppState {
   clearSessionDraft: (sessionId: string) => void;
   beginOptimisticSend: (sessionId: string, text: string, attachments: AttachmentInput[]) => string;
   rollbackOptimisticSend: (sessionId: string, tempBlockId: string) => void;
+  resetLiveStreamSegment: (sessionId: string) => void;
   pushInputHistory: (sessionId: string, text: string) => void;
   setAskDraft: (requestId: string, patch: Partial<AskDraft>) => void;
   clearAskDraft: (requestId: string) => void;
@@ -1920,6 +1921,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       };
     }),
 
+  resetLiveStreamSegment: (sessionId) => {
+    pendingStreamDeltas.delete(sessionId);
+    set((s) => ({
+      streamingTextBySession: { ...s.streamingTextBySession, [sessionId]: "" },
+      streamingThinkingBySession: { ...s.streamingThinkingBySession, [sessionId]: "" },
+      streamingToolsBySession: { ...s.streamingToolsBySession, [sessionId]: [] },
+      streamingTimelineBySession: { ...s.streamingTimelineBySession, [sessionId]: [] },
+    }));
+  },
+
   pushInputHistory: (sessionId, text) =>
     set((s) => {
       const trimmed = text.trim();
@@ -2107,6 +2118,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     switch (event.type) {
       case "turn_started":
+        pendingStreamDeltas.delete(event.sessionId);
         set((s) => {
           const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
           const startedAt = s.turnStartedAtBySession[event.sessionId] ?? event.startedAt;
@@ -2115,6 +2127,18 @@ export const useAppStore = create<AppState>((set, get) => ({
             turnStartedAtBySession: {
               ...s.turnStartedAtBySession,
               [event.sessionId]: startedAt,
+            },
+            streamingTextBySession: {
+              ...s.streamingTextBySession,
+              [event.sessionId]: "",
+            },
+            streamingThinkingBySession: {
+              ...s.streamingThinkingBySession,
+              [event.sessionId]: "",
+            },
+            streamingToolsBySession: {
+              ...s.streamingToolsBySession,
+              [event.sessionId]: [],
             },
             streamingTimelineBySession: {
               ...s.streamingTimelineBySession,

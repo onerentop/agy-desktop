@@ -387,4 +387,49 @@ describe("appStore resilience & cleanup", () => {
     vi.advanceTimersByTime(1900);
     expect(useAppStore.getState().highlightBlockId).toBeNull();
   });
+
+  it("clears stale streaming buffers on turn_started and resets live segment on mid-turn steer", () => {
+    installMockDomAndBridge();
+    useAppStore.setState({
+      runningSessions: { s1: true },
+      streamingTextBySession: { s1: "Previous turn answer leaked in live buffer" },
+      streamingThinkingBySession: { s1: "Old thought" },
+      streamingToolsBySession: {
+        s1: [{ toolCallId: "old-tc", title: "Old tool", kind: "read", status: "completed" }],
+      },
+      streamingTimelineBySession: {
+        s1: [{ kind: "thinking", id: "live-old", text: "Old thought" }],
+      },
+    });
+
+    // 1. Mid-turn steer resets live overlay segment while keeping the session running
+    useAppStore.getState().resetLiveStreamSegment("s1");
+    let state = useAppStore.getState();
+    expect(state.runningSessions.s1).toBe(true);
+    expect(state.streamingTextBySession.s1).toBe("");
+    expect(state.streamingThinkingBySession.s1).toBe("");
+    expect(state.streamingToolsBySession.s1).toEqual([]);
+    expect(state.streamingTimelineBySession.s1).toEqual([]);
+
+    // 2. Starting a new turn clears any residual streaming text/thinking/tools from prior turn
+    useAppStore.setState({
+      streamingTextBySession: { s1: "Stale answer" },
+      streamingThinkingBySession: { s1: "Stale thought" },
+      streamingToolsBySession: {
+        s1: [{ toolCallId: "stale-tc", title: "Stale", kind: "read", status: "completed" }],
+      },
+    });
+    useAppStore.getState().handleAgentEvent({
+      type: "turn_started",
+      sessionId: "s1",
+      turnId: "t-next",
+      startedAt: 50_000,
+    });
+    state = useAppStore.getState();
+    expect(state.runningSessions.s1).toBe(true);
+    expect(state.streamingTextBySession.s1).toBe("");
+    expect(state.streamingThinkingBySession.s1).toBe("");
+    expect(state.streamingToolsBySession.s1).toEqual([]);
+    expect(state.streamingTimelineBySession.s1).toEqual([]);
+  });
 });

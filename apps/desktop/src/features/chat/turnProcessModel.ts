@@ -442,6 +442,26 @@ function blockToRawProcessEntry(b: TranscriptBlock): RawProcessEntry {
 }
 
 /**
+ * Returns the start index in `blocks` of the current active streaming segment for
+ * `activeRunningTurnId`. When a mid-turn `steered` user block has been inserted, only blocks
+ * strictly after the last user block in that turn belong to the active live overlay so
+ * pre-steer work stays anchored above the steered guidance bubble.
+ */
+function findActiveLiveSegmentStart(
+  blocks: TranscriptBlock[],
+  activeRunningTurnId: string | null,
+): number {
+  if (!activeRunningTurnId) return 0;
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const b = blocks[i];
+    if (b && b.turnId === activeRunningTurnId && b.role === "user") {
+      return i + 1;
+    }
+  }
+  return 0;
+}
+
+/**
  * Merges persisted process blocks for the currently running turn with the live in-memory
  * `streamingTimeline` so earlier steps (e.g. from before a session switch/reload, or persisted
  * permission/ask records) are NEVER dropped while streaming, without creating duplicate entries.
@@ -454,8 +474,10 @@ export function mergePersistedAndLiveProcessEntries(
     | { kind: "tool"; id: string; tool: LiveToolCall }
   >,
 ): RawProcessEntry[] {
+  const segStart = findActiveLiveSegmentStart(persistedBlocks, activeRunningTurnId);
   const persistedTurnProcess = activeRunningTurnId
     ? persistedBlocks
+        .slice(segStart)
         .filter((b) => b.turnId === activeRunningTurnId && isProcessBlock(b))
         .map(blockToRawProcessEntry)
     : [];
@@ -570,9 +592,11 @@ export function filterSupersededLiveBlocks(
   if (!activeRunningTurnId || (!hasLiveProcess && !hasLiveText)) {
     return blocks;
   }
-  return blocks.filter((b) => {
+  const segStart = findActiveLiveSegmentStart(blocks, activeRunningTurnId);
+  return blocks.filter((b, idx) => {
     if (b.turnId !== activeRunningTurnId) return true;
     if (b.role === "user") return true;
+    if (idx < segStart) return true;
     if (hasLiveProcess && isProcessBlock(b)) return false;
     if (hasLiveText && b.role === "assistant" && b.kind === "text") return false;
     return true;
