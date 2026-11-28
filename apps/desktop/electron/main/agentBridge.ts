@@ -59,6 +59,7 @@ import { buildCompactionSummary } from "./compaction.ts";
 import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
 import type { RustHostClient } from "./hostClient.ts";
+import { runLifecycleHooks } from "./lifecycleHooksService.ts";
 import {
   buildEffectivePrompt,
   deriveCleanAutoTitle,
@@ -90,6 +91,7 @@ interface PendingAskEntry {
 
 interface TurnToolState {
   blockId: string;
+  postHookFired?: boolean;
   payload: {
     toolCallId: string;
     title: string;
@@ -2329,6 +2331,15 @@ export class AgentBridge {
       error: errorMessage,
     });
 
+    // Fire deterministic Stop lifecycle hooks asynchronously after turn settlement
+    void runLifecycleHooks({
+      event: "Stop",
+      sessionId: acc.sessionId,
+      projectPath: acc.projectPath,
+      status,
+      stopReason,
+    }).catch(() => {});
+
     // Settle any lingering `in_progress` session todos in the background so TaskDock never stays spinning after idle
     void this.host
       .call("todo.list", { sessionId: acc.sessionId })
@@ -2601,6 +2612,22 @@ export class AgentBridge {
             };
           }
         }
+        // Deterministic PreToolUse lifecycle hooks (Claude Code compatible exit-2 hard block)
+        const preHookRes = await runLifecycleHooks({
+          event: "PreToolUse",
+          sessionId: input.sessionId,
+          projectPath: activeTurn?.projectPath ?? null,
+          toolKind: input.toolKind,
+          toolTitle: input.toolTitle,
+          rawInput: input.rawInput,
+        }).catch(() => ({ blocked: false, reason: undefined, executed: [] }));
+        if (preHookRes.blocked) {
+          return {
+            ...res,
+            decision: "deny" as const,
+            reason: preHookRes.reason || "Blocked by PreToolUse lifecycle hook",
+          };
+        }
         const turnOverride = activeTurn?.overridePermissionMode;
         if (turnOverride === "ask" && res.decision === "allow") {
           return {
@@ -2798,6 +2825,20 @@ export class AgentBridge {
         if (block) {
           acc.toolStates.set(event.toolCallId, { blockId: block.id, payload });
         }
+      }
+      const trackedTool = acc.toolStates.get(event.toolCallId);
+      if (event.status === "completed" && trackedTool && !trackedTool.postHookFired) {
+        trackedTool.postHookFired = true;
+        void runLifecycleHooks({
+          event: "PostToolUse",
+          sessionId: acc.sessionId,
+          projectPath: acc.projectPath,
+          toolKind: nextKind,
+          toolTitle: nextTitle,
+          rawInput: payload.rawInput,
+          changedPaths: payload.changedPaths,
+          status: event.status,
+        }).catch(() => {});
       }
       if (event.changedPaths && event.changedPaths.length > 0) {
         const kindAndTitle = `${event.kind} ${event.title}`.toLowerCase();
