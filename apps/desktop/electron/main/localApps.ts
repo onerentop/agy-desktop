@@ -13,6 +13,11 @@ interface ResolvedLocalApp extends LocalAppInfo {
 }
 
 const CACHE_TTL_MS = 60_000;
+const WIN_CMD_METACHAR_RE = /[\r\n&|<>^%!"]/;
+
+export function hasUnsafeWinCmdMetachars(value: string): boolean {
+  return WIN_CMD_METACHAR_RE.test(value);
+}
 
 export function parseShortcutDisplayName(fileName: string): string {
   return fileName.replace(/\.(lnk|desktop|app)$/i, "").trim();
@@ -383,6 +388,15 @@ export class LocalAppsService {
   private spawnDetachedSafe(execPath: string, args: string[], cwd?: string): void {
     const isWinBatch = process.platform === "win32" && /\.(cmd|bat)$/i.test(execPath);
     if (isWinBatch) {
+      if (
+        hasUnsafeWinCmdMetachars(execPath) ||
+        (cwd && hasUnsafeWinCmdMetachars(cwd)) ||
+        args.some((a) => hasUnsafeWinCmdMetachars(a))
+      ) {
+        throw new Error(
+          "Refused to launch .cmd/.bat application with unsafe cmd.exe metacharacters in path or arguments.",
+        );
+      }
       // Launch Windows .cmd/.bat shims via PowerShell Start-Process reading arguments from
       // environment variables so cmd.exe never parses workspace paths with spaces or &, |, ^, %.
       const child = spawn(
@@ -431,6 +445,15 @@ export class LocalAppsService {
     const targetDir = path.resolve(workspacePath);
     if (!fs.existsSync(targetDir)) {
       throw new Error(`Workspace folder does not exist: ${targetDir}`);
+    }
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(targetDir);
+    } catch {
+      throw new Error(`Workspace folder is not accessible: ${targetDir}`);
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(`Workspace path must be a directory: ${targetDir}`);
     }
 
     if (app.launchKind === "explorer") {

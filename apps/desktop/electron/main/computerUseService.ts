@@ -381,13 +381,15 @@ export class ComputerUseService {
       normalizedTargetProc &&
       allBlocked.find((b) => normalizeProcessToken(b) === normalizedTargetProc);
 
-    const check = await this.host.call("computer.checkAction", {
+    const checkParams = {
       actionKind: input.kind,
       targetProcess: matchedBlockedProc || input.targetProcess || "",
       targetWindowTitle: input.windowTitle ?? "",
       targetPid: input.targetPid ?? null,
       selfPid: process.pid,
-    });
+      sessionId: input.sessionId ?? null,
+    };
+    const check = await this.host.call("computer.checkAction", checkParams);
 
     if (!check.allowed) {
       await this.host
@@ -448,18 +450,30 @@ export class ComputerUseService {
           message: "No capture source available",
         };
       }
+      const blockedTokens = allBlocked
+        .map((b) => normalizeProcessToken(b))
+        .filter((tok) => tok.length >= 4);
       const lowerName = matched.name.toLowerCase();
-      if (
-        allBlocked.some((b) => {
-          const tok = normalizeProcessToken(b);
-          return tok.length >= 4 && lowerName.includes(tok);
-        })
-      ) {
+      if (blockedTokens.some((tok) => lowerName.includes(tok))) {
         return {
           ok: false,
           check,
           message: `Matched capture source "${matched.name}" is blocked by Computer Use policy`,
         };
+      }
+      if (matched.id.startsWith("screen:")) {
+        const sensitiveWindow = sources.find((s) => {
+          if (s.id.startsWith("screen:")) return false;
+          const winLower = s.name.toLowerCase();
+          return blockedTokens.some((tok) => winLower.includes(tok));
+        });
+        if (sensitiveWindow) {
+          return {
+            ok: false,
+            check,
+            message: `Full-screen screenshot refused: blocked window "${sensitiveWindow.name}" is visible`,
+          };
+        }
       }
       const capturedDataUrl = matched.thumbnail.toDataURL();
       await this.recordAllowedAudit(

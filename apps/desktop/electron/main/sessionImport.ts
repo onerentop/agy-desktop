@@ -12,6 +12,8 @@ import type {
 } from "@agy-desktop/shared";
 import type { RustHostClient } from "./hostClient.ts";
 
+const MAX_IMPORT_SESSION_FILE_BYTES = 20 * 1024 * 1024;
+
 export interface ParsedImportedBlock {
   role: TranscriptRole;
   kind: TranscriptBlockKind;
@@ -740,7 +742,8 @@ export function scanLocalExternalSessions(opts?: {
         seenFiles.add(filePath);
         try {
           const stat = fs.statSync(filePath);
-          if (stat.size === 0 || stat.size > 20 * 1024 * 1024) continue;
+          if (!stat.isFile() || stat.size === 0 || stat.size > MAX_IMPORT_SESSION_FILE_BYTES)
+            continue;
           const content = fs.readFileSync(filePath, "utf8");
           const parsed = parseExternalSessionBySource(target.source, content, filePath);
           if (!parsed) continue;
@@ -778,6 +781,17 @@ export async function importExternalSessionsToHost(
 
   for (const item of items) {
     try {
+      const stat = fs.statSync(item.filePath);
+      if (!stat.isFile()) {
+        summary.failedCount += 1;
+        summary.errors.push(`Not a regular file: ${path.basename(item.filePath)}`);
+        continue;
+      }
+      if (stat.size > MAX_IMPORT_SESSION_FILE_BYTES) {
+        summary.failedCount += 1;
+        summary.errors.push(`Session file exceeds 20 MB limit: ${path.basename(item.filePath)}`);
+        continue;
+      }
       const content = fs.readFileSync(item.filePath, "utf8");
       const parsed = parseExternalSessionBySource(item.source, content, item.filePath);
       if (!parsed) {
@@ -786,10 +800,12 @@ export async function importExternalSessionsToHost(
         continue;
       }
       let projectId: string | null = null;
-      if (parsed.cwd && fs.existsSync(parsed.cwd)) {
+      if (parsed.cwd) {
         try {
-          const proj = await host.call("project.openOrCreate", { rootPath: parsed.cwd });
-          projectId = proj.id;
+          if (fs.statSync(parsed.cwd).isDirectory()) {
+            const proj = await host.call("project.openOrCreate", { rootPath: parsed.cwd });
+            projectId = proj.id;
+          }
         } catch {
           projectId = null;
         }

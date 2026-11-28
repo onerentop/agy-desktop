@@ -727,19 +727,35 @@ export function validateMcpHttpSecurityHeaders(
       }
       hostname = rawHost.slice(0, endBracket + 1);
       const rest = rawHost.slice(endBracket + 1);
-      if (rest.startsWith(":")) portStr = rest.slice(1);
+      if (rest.length > 0) {
+        if (!rest.startsWith(":")) {
+          return { ok: false, status: 403, message: "Forbidden: invalid Host header" };
+        }
+        portStr = rest.slice(1);
+        if (!/^\d+$/.test(portStr)) {
+          return { ok: false, status: 403, message: "Forbidden: invalid Host port" };
+        }
+      }
     } else {
       const colonIdx = rawHost.lastIndexOf(":");
       if (colonIdx >= 0) {
         hostname = rawHost.slice(0, colonIdx);
         portStr = rawHost.slice(colonIdx + 1);
+        if (!/^\d+$/.test(portStr)) {
+          return { ok: false, status: 403, message: "Forbidden: invalid Host port" };
+        }
       }
     }
     if (!ALLOWED_LOOPBACK_HOSTS.has(hostname)) {
       return { ok: false, status: 403, message: "Forbidden: invalid Host header" };
     }
-    if (boundPort !== null && portStr && Number.parseInt(portStr, 10) !== boundPort) {
-      return { ok: false, status: 403, message: "Forbidden: mismatched Host port" };
+    if (portStr) {
+      if (!/^\d+$/.test(portStr)) {
+        return { ok: false, status: 403, message: "Forbidden: invalid Host port" };
+      }
+      if (boundPort !== null && Number(portStr) !== boundPort) {
+        return { ok: false, status: 403, message: "Forbidden: mismatched Host port" };
+      }
     }
   }
 
@@ -769,6 +785,9 @@ export class BuiltInBrowserMcpServer {
   private sessionToolPolicyResolver:
     | ((sessionId: string | null) => Promise<SessionMcpToolPolicy | null>)
     | null = null;
+  private prewarmFallbackSessionResolver:
+    | ((prewarmSessionId: string) => Promise<string | null> | string | null)
+    | null = null;
   private server: http.Server | null = null;
   private port: number | null = null;
 
@@ -782,6 +801,9 @@ export class BuiltInBrowserMcpServer {
     resolveSessionToolPolicy?:
       | ((sessionId: string | null) => Promise<SessionMcpToolPolicy | null>)
       | null;
+    resolvePrewarmFallbackSession?:
+      | ((prewarmSessionId: string) => Promise<string | null> | string | null)
+      | null;
     onRevealPreview?: () => void;
     logger?: DiagnosticsLogger;
   }) {
@@ -792,6 +814,7 @@ export class BuiltInBrowserMcpServer {
     this.computerUse = options.computerUse ?? null;
     this.remoteSsh = options.remoteSsh ?? null;
     this.sessionToolPolicyResolver = options.resolveSessionToolPolicy ?? null;
+    this.prewarmFallbackSessionResolver = options.resolvePrewarmFallbackSession ?? null;
     this.onRevealPreview = options.onRevealPreview;
     this.logger = options.logger;
   }
@@ -800,6 +823,12 @@ export class BuiltInBrowserMcpServer {
     resolver: ((sessionId: string | null) => Promise<SessionMcpToolPolicy | null>) | null,
   ): void {
     this.sessionToolPolicyResolver = resolver;
+  }
+
+  setPrewarmFallbackSessionResolver(
+    resolver: ((prewarmSessionId: string) => Promise<string | null> | string | null) | null,
+  ): void {
+    this.prewarmFallbackSessionResolver = resolver;
   }
 
   setSessionOrchestration(service: SessionOrchestrationMcpService | null): void {
@@ -997,11 +1026,30 @@ export class BuiltInBrowserMcpServer {
       return;
     }
 
-    const boundSessionId = this.sessionTokens.resolveSessionId(rawToken);
+    let boundSessionId = this.sessionTokens.resolveSessionId(rawToken);
     const isDefaultToken = boundSessionId === null && safeTokenEquals(rawToken, this.token);
     if (boundSessionId === null && !isDefaultToken) {
       this.sendJson(res, 401, { error: "Unauthorized" });
       return;
+    }
+
+    // In shared single-process `agy acp` multiplexing, an unclaimed `prewarm:*` placeholder
+    // token can occasionally remain attached to the default `agy-browser` MCP alias. Safely
+    // resolve it to the unambiguous active non-worker parent session when available.
+    if (boundSessionId?.startsWith("prewarm:") && this.prewarmFallbackSessionResolver) {
+      try {
+        const resolved = await this.prewarmFallbackSessionResolver(boundSessionId);
+        if (resolved && !resolved.startsWith("prewarm:")) {
+          this.logger?.log(
+            "main",
+            "warn",
+            `Remapped unclaimed MCP prewarm credential (${boundSessionId}) to active session ${resolved}`,
+          );
+          boundSessionId = resolved;
+        }
+      } catch {
+        // Keep original placeholder ID if fallback lookup fails
+      }
     }
 
     if (req.method === "GET") {
@@ -1060,6 +1108,33 @@ export class BuiltInBrowserMcpServer {
         id: null,
         error: { code: -32600, message: "Invalid Request id" },
       });
+      return;
+    }
+
+    if (method === "tools/call" && boundSessionId?.startsWith("prewarm:")) {
+      this.auditRecorder?.({
+        category: "security",
+        action: "mcp.prewarm_tool_denied",
+        sessionId: boundSessionId,
+        summary: `Rejected MCP tools/call from unbound prewarm session (${boundSessionId})`,
+        detail: {
+          tool: typeof parsed.params?.name === "string" ? parsed.params.name : "",
+        },
+        severity: "warn",
+      });
+      this.sendJson(
+        res,
+        403,
+        {
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32003,
+            message: "Forbidden: unbound prewarm session cannot execute tools/call",
+          },
+        },
+        responseProtocolVersion,
+      );
       return;
     }
 
@@ -1199,7 +1274,64 @@ export class BuiltInBrowserMcpServer {
     args: Record<string, unknown>,
     callerSessionId: string | null,
     signal?: AbortSignal,
+    preAuthorized = false,
   ): Promise<unknown> {
+    if (!preAuthorized) {
+      let policy: SessionMcpToolPolicy | null = null;
+      if (this.sessionToolPolicyResolver) {
+        try {
+          policy = await this.sessionToolPolicyResolver(callerSessionId);
+        } catch (err) {
+          this.auditRecorder?.({
+            category: "security",
+            action: "mcp.tool_denied",
+            sessionId: callerSessionId,
+            summary: `Blocked MCP tool call "${name}" due to policy resolution failure`,
+            detail: {
+              tool: name,
+              error: err instanceof Error ? err.message : String(err),
+            },
+            severity: "warn",
+          });
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: `Tool "${name}" denied: failed to evaluate session tool policy.`,
+              },
+            ],
+          };
+        }
+      }
+      const selected = selectMcpToolsForSession({
+        hasSessionOrchestration: Boolean(this.sessionOrchestration),
+        hasComputerUse: Boolean(this.computerUse),
+        hasRemoteSsh: Boolean(this.remoteSsh),
+        policy,
+        deferSecondaryTools: this.deferSecondaryTools,
+      });
+      if (!selected.allTools.some((t) => t.name === name)) {
+        this.auditRecorder?.({
+          category: "security",
+          action: "mcp.tool_denied",
+          sessionId: callerSessionId,
+          summary: `Blocked unauthorized MCP tool call "${name}"`,
+          detail: { tool: name, isWorker: policy?.isWorker ?? false },
+          severity: "warn",
+        });
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Tool "${name}" is not available or not permitted for this session.`,
+            },
+          ],
+        };
+      }
+    }
+
     let result: unknown;
     if (this.sessionOrchestration?.isOrchestrationTool(name)) {
       result = await this.sessionOrchestration.handleToolCall(name, args, callerSessionId, signal);
@@ -1267,9 +1399,34 @@ export class BuiltInBrowserMcpServer {
         content: [{ type: "text", text: `Invalid deferred tool name: "${targetName}"` }],
       };
     }
-    const policy = this.sessionToolPolicyResolver
-      ? await this.sessionToolPolicyResolver(callerSessionId).catch(() => null)
-      : null;
+    let policy: SessionMcpToolPolicy | null = null;
+    if (this.sessionToolPolicyResolver) {
+      try {
+        policy = await this.sessionToolPolicyResolver(callerSessionId);
+      } catch (err) {
+        this.auditRecorder?.({
+          category: "security",
+          action: "mcp.tool_denied",
+          sessionId: callerSessionId,
+          summary: `Blocked deferred MCP tool call "${targetName}" due to policy resolution failure`,
+          detail: {
+            tool: targetName,
+            deferred: true,
+            error: err instanceof Error ? err.message : String(err),
+          },
+          severity: "warn",
+        });
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Tool "${targetName}" denied: failed to evaluate session tool policy.`,
+            },
+          ],
+        };
+      }
+    }
     const selected = selectMcpToolsForSession({
       hasSessionOrchestration: Boolean(this.sessionOrchestration),
       hasComputerUse: Boolean(this.computerUse),
@@ -1279,6 +1436,14 @@ export class BuiltInBrowserMcpServer {
     });
     const allowed = selected.allTools.some((t) => t.name === targetName);
     if (!allowed) {
+      this.auditRecorder?.({
+        category: "security",
+        action: "mcp.tool_denied",
+        sessionId: callerSessionId,
+        summary: `Blocked unauthorized deferred MCP tool call "${targetName}"`,
+        detail: { tool: targetName, deferred: true, isWorker: policy?.isWorker ?? false },
+        severity: "warn",
+      });
       return {
         isError: true,
         content: [
@@ -1293,7 +1458,13 @@ export class BuiltInBrowserMcpServer {
       args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments)
         ? (args.arguments as Record<string, unknown>)
         : {};
-    return await this.dispatchConcreteToolCall(targetName, targetArgs, callerSessionId, signal);
+    return await this.dispatchConcreteToolCall(
+      targetName,
+      targetArgs,
+      callerSessionId,
+      signal,
+      true,
+    );
   }
 
   private async revealAndWaitIfNeeded(): Promise<void> {

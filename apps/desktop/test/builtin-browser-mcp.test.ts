@@ -16,8 +16,10 @@ import {
   BUILT_IN_BROWSER_MCP_NAME,
   BuiltInBrowserMcpServer,
 } from "../electron/main/builtInBrowserMcp.ts";
-import { resolveLocalImageToDataUrl } from "../electron/main/ipc.ts";
+import { resolveLocalImageToDataUrl, sanitizeGenUiExternalHtml } from "../electron/main/ipc.ts";
+import { hasUnsafeWinCmdMetachars, LocalAppsService } from "../electron/main/localApps.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
+import { importExternalSessionsToHost } from "../electron/main/sessionImport.ts";
 import { markdownUrlTransform } from "../src/lib/protocolMarkers.ts";
 
 function createMockController(): PreviewBrowserController {
@@ -373,9 +375,150 @@ describe("BuiltInBrowserMcpServer (Streamable HTTP MCP)", () => {
       expect(markdownUrlTransform("data:image/png;base64,AAAA", "src")).toBe(
         "data:image/png;base64,AAAA",
       );
+
+      // sanitizeGenUiExternalHtml strips untrusted CSP meta & enforces strict sandbox policy
+      const externalHtml = sanitizeGenUiExternalHtml(
+        '<html><head><meta http-equiv="content-security-policy" content="default-src *"></head><body>hi</body></html>',
+      );
+      expect(externalHtml).not.toContain("default-src *");
+      expect(externalHtml).toContain("default-src 'none'");
+
+      // Must NOT be tricked by `<header>`, `<!-- <head> -->`, or `<head>` after `<body>`
+      const headerHtml = sanitizeGenUiExternalHtml(
+        "<header>Banner</header><script>alert(1)</script>",
+      );
+      expect(headerHtml.startsWith("<!DOCTYPE html><html><head>")).toBe(true);
+      expect(headerHtml).toContain("default-src 'none'");
+
+      const commentHeadHtml = sanitizeGenUiExternalHtml(
+        "<!-- <head> --><script>fetch('https://evil.test')</script>",
+      );
+      expect(commentHeadHtml.startsWith("<!DOCTYPE html><html><head>")).toBe(true);
+      expect(commentHeadHtml).not.toMatch(/<!--[\s\S]*default-src 'none'[\s\S]*-->/);
+
+      const commentThenRealHead = sanitizeGenUiExternalHtml(
+        "<!-- <head> --><html><head><title>OK</title></head><body>ok</body></html>",
+      );
+      expect(commentThenRealHead).toMatch(
+        /<html><head>\s*<meta http-equiv="Content-Security-Policy"/,
+      );
+      expect(commentThenRealHead).not.toMatch(/<!--[\s\S]*Content-Security-Policy[\s\S]*-->/);
+
+      const headAfterBodyHtml = sanitizeGenUiExternalHtml("<body><head></head><p>hi</p></body>");
+      expect(headAfterBodyHtml.startsWith("<!DOCTYPE html><html><head>")).toBe(true);
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
       fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks non-directory targets in LocalAppsService.openWorkspace and hardens importExternalSessionsToHost", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sec-p0-"));
+    try {
+      const dummyFile = path.join(tempDir, "payload.exe");
+      fs.writeFileSync(dummyFile, "not-a-dir", "utf8");
+
+      const localApps = new LocalAppsService({
+        customProbe: () => [
+          {
+            id: "file-explorer",
+            name: "File Explorer",
+            category: "explorer",
+            supportsWorkspace: true,
+            execPath: "explorer.exe",
+            launchKind: "explorer",
+            workspaceArgMode: "explorer",
+          },
+        ],
+      });
+      await expect(localApps.openWorkspace("file-explorer", dummyFile)).rejects.toThrow(
+        /must be a directory/i,
+      );
+
+      // importExternalSessionsToHost rejects non-regular files and only opens cwd when it is a directory
+      const openOrCreateCalls: string[] = [];
+      const mockHost = {
+        call: vi.fn(async (method: string, params: Record<string, unknown>) => {
+          if (method === "project.openOrCreate") {
+            openOrCreateCalls.push(String(params.rootPath));
+            return { id: "proj-1" };
+          }
+          if (method === "session.importCreate") {
+            return { skippedDuplicate: false, session: { id: "sess-1" } };
+          }
+          return null;
+        }),
+      };
+
+      // Passing a directory as session file must fail gracefully without reading it
+      const dirSummary = await importExternalSessionsToHost(mockHost as never, [
+        { source: "claude-code", filePath: tempDir },
+      ]);
+      expect(dirSummary.failedCount).toBe(1);
+      expect(dirSummary.errors[0]).toMatch(/not a regular file/i);
+
+      // Session whose cwd points to a file (not a directory) must NOT call project.openOrCreate
+      const sessionWithFileCwd = path.join(tempDir, "session-file-cwd.jsonl");
+      fs.writeFileSync(
+        sessionWithFileCwd,
+        `${JSON.stringify({
+          sessionId: "ext-1",
+          cwd: dummyFile,
+          type: "user",
+          message: { role: "user", content: "hello" },
+        })}\n`,
+        "utf8",
+      );
+      const fileCwdSummary = await importExternalSessionsToHost(mockHost as never, [
+        { source: "claude-code", filePath: sessionWithFileCwd },
+      ]);
+      expect(fileCwdSummary.importedCount).toBe(1);
+      expect(openOrCreateCalls).toHaveLength(0);
+
+      // Session whose cwd is an existing directory DOES call project.openOrCreate
+      const sessionWithDirCwd = path.join(tempDir, "session-dir-cwd.jsonl");
+      fs.writeFileSync(
+        sessionWithDirCwd,
+        `${JSON.stringify({
+          sessionId: "ext-2",
+          cwd: tempDir,
+          type: "user",
+          message: { role: "user", content: "hello dir" },
+        })}\n`,
+        "utf8",
+      );
+      const dirCwdSummary = await importExternalSessionsToHost(mockHost as never, [
+        { source: "claude-code", filePath: sessionWithDirCwd },
+      ]);
+      expect(dirCwdSummary.importedCount).toBe(1);
+      expect(openOrCreateCalls).toEqual([tempDir]);
+
+      // Windows .cmd/.bat launcher rejects cmd.exe metacharacters in workspace path
+      expect(hasUnsafeWinCmdMetachars("C:\\work\\normal_dir")).toBe(false);
+      expect(hasUnsafeWinCmdMetachars("C:\\work\\proj&calc")).toBe(true);
+      expect(hasUnsafeWinCmdMetachars("C:\\work\\%COMSPEC%")).toBe(true);
+      if (process.platform === "win32") {
+        const unsafeDir = path.join(tempDir, "proj&calc");
+        fs.mkdirSync(unsafeDir, { recursive: true });
+        const batchApps = new LocalAppsService({
+          customProbe: () => [
+            {
+              id: "vscode",
+              name: "VS Code",
+              category: "ide",
+              supportsWorkspace: true,
+              execPath: path.join(tempDir, "code.cmd"),
+              launchKind: "executable",
+              workspaceArgMode: "positional",
+            },
+          ],
+        });
+        await expect(batchApps.openWorkspace("vscode", unsafeDir)).rejects.toThrow(
+          /metacharacters/i,
+        );
+      }
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });

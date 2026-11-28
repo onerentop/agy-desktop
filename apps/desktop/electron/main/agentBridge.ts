@@ -561,22 +561,10 @@ export class AgentBridge {
         "info",
         `Pre-warmed standby ACP pool (profile=${activeProfile.slug}, warm=${this.pool.warmStandbyCount()})`,
       );
-
-      // Level-2 prewarm: attach 1 project-ready session for the primary active local project
-      // so the first prompt in a brand-new chat skips the 1.2s-2.5s `session/new` round-trip.
-      const projects = await this.getCachedProjects().catch(() => []);
-      const primaryLocal = projects.find((p) => !p.archived && !(p.remoteHostId && p.remotePath));
-      if (primaryLocal) {
-        const additionalDirs = primaryLocal.roots.filter((r) => !r.isPrimary).map((r) => r.path);
-        void this.prewarmProjectWorkspace({
-          projectId: primaryLocal.id,
-          cwd: primaryLocal.rootPath,
-          additionalDirs,
-          cfg,
-          activeProfile,
-          binaryPath: resolved.path,
-        }).catch(() => {});
-      }
+      // Note: Do NOT eagerly open an unclaimed Level-2 `prewarm:*` session on startup because
+      // `agy acp` shares MCP registrations across multiplexed sessions; an unclaimed `prewarm:*`
+      // session would claim the primary `agy-browser` alias before resumed user sessions attach.
+      // Level-1 shared host prewarm already eliminates the 2.5-4s process/OAuth cold start.
     } catch {
       // Non-fatal background prewarm
     }
@@ -1243,7 +1231,18 @@ export class AgentBridge {
         detail: { profileId: active.id, mode },
       })
       .catch(() => {});
-    void shell.openExternal(res.authUrl);
+    let parsedAuthUrl: URL;
+    try {
+      parsedAuthUrl = new URL(res.authUrl);
+    } catch {
+      throw new Error("Refusing to open invalid OAuth authorization URL");
+    }
+    if (parsedAuthUrl.protocol !== "https:") {
+      throw new Error(
+        `Refusing to open non-HTTPS OAuth authorization URL: ${parsedAuthUrl.protocol}`,
+      );
+    }
+    void shell.openExternal(parsedAuthUrl.href);
     return res;
   }
 
@@ -2678,7 +2677,7 @@ export class AgentBridge {
         const roots = allowedRoots.length > 0 ? allowedRoots : [input.cwd];
         for (const root of roots) {
           const rel = normalizeRelativeReadPath(root, input.filePath);
-          if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
+          if (rel !== null) {
             const res = await this.host.call("files.readText", {
               projectPath: root,
               relPath: rel,
@@ -2686,12 +2685,7 @@ export class AgentBridge {
             return res.content;
           }
         }
-        const rel = normalizeRelativeReadPath(input.cwd, input.filePath);
-        const res = await this.host.call("files.readText", {
-          projectPath: input.cwd,
-          relPath: rel,
-        });
-        return res.content;
+        throw new Error("Access denied: path outside allowed workspace roots");
       },
     };
   }
@@ -2850,10 +2844,24 @@ export class AgentBridge {
     } else if (event.type === "usage_updated") {
       const acc = boundAcc ?? this.activeTurns.get(event.sessionId);
       if (!acc) return;
-      if (event.inputTokens > 0) acc.inputTokens = Math.max(acc.inputTokens, event.inputTokens);
-      if (event.outputTokens > 0) acc.outputTokens = Math.max(acc.outputTokens, event.outputTokens);
-      if (event.thinkingTokens > 0) {
-        acc.thinkingTokens = Math.max(acc.thinkingTokens, event.thinkingTokens);
+      const isTurnUsageReport =
+        event.contextUsed === undefined || event.turnTotalTokens !== undefined;
+      if (isTurnUsageReport) {
+        // Authoritative end-of-turn PromptResponse.usage replaces any intermediate streaming values.
+        if (event.inputTokens > 0) acc.inputTokens = event.inputTokens;
+        if (event.outputTokens > 0) acc.outputTokens = event.outputTokens;
+        if (event.thinkingTokens > 0) acc.thinkingTokens = event.thinkingTokens;
+      } else {
+        // Guard against context window occupancy (`contextUsed`) ever being persisted as uncached input.
+        if (event.inputTokens > 0 && event.inputTokens !== event.contextUsed) {
+          acc.inputTokens = Math.max(acc.inputTokens, event.inputTokens);
+        }
+        if (event.outputTokens > 0) {
+          acc.outputTokens = Math.max(acc.outputTokens, event.outputTokens);
+        }
+        if (event.thinkingTokens > 0) {
+          acc.thinkingTokens = Math.max(acc.thinkingTokens, event.thinkingTokens);
+        }
       }
     }
   }

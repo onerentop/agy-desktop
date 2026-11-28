@@ -42,6 +42,7 @@ import type { PowerService } from "./powerService.ts";
 import type { PreviewViewManager } from "./previewView.ts";
 import type { RemoteSshService } from "./remoteSshService.ts";
 import type { SchedulerService } from "./schedulerService.ts";
+import { isAppRendererOrigin } from "./security.ts";
 import {
   formatSessionAsJson,
   formatSessionAsMarkdown,
@@ -201,6 +202,43 @@ function mimeFromExt(filePath: string): { mimeType: string; type: "image" | "fil
       return { mimeType: "text/markdown", type: "file" };
     default:
       return { mimeType: "text/plain", type: "file" };
+  }
+}
+
+const GENUI_EXTERNAL_CSP_POLICY =
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;";
+const GENUI_CSP_META_TAG_RE =
+  /<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"[^"]*content-security-policy[^"]*"|'[^']*content-security-policy[^']*'|[^\s>]*content-security-policy[^\s>]*)[^>]*>/gi;
+
+/**
+ * Strips any untrusted CSP meta tags from GenUI HTML and unconditionally enforces
+ * our strict sandbox CSP before writing to a temporary file for external browser viewing.
+ */
+export function sanitizeGenUiExternalHtml(html: string): string {
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${GENUI_EXTERNAL_CSP_POLICY}" />`;
+  const stripped = html.replace(GENUI_CSP_META_TAG_RE, "");
+  // Mask HTML comments with equal-length spaces so `<!-- <head> -->` can never trick CSP injection
+  const commentMasked = stripped.replace(/<!--[\s\S]*?(?:-->|$)/g, (m) => " ".repeat(m.length));
+  const headTagMatch = /<head(?=\s|>|\/)[^>]*>/i.exec(commentMasked);
+  const bodyTagMatch = /<body(?=\s|>|\/)/i.exec(commentMasked);
+  if (
+    headTagMatch &&
+    !/\/\s*>$/.test(headTagMatch[0]) &&
+    (!bodyTagMatch || headTagMatch.index < bodyTagMatch.index)
+  ) {
+    const insertAt = headTagMatch.index + headTagMatch[0].length;
+    return `${stripped.slice(0, insertAt)}\n  ${cspMeta}${stripped.slice(insertAt)}`;
+  }
+  return `<!DOCTYPE html><html><head><meta charset="UTF-8" />${cspMeta}</head><body>${stripped}</body></html>`;
+}
+
+export function assertTrustedIpcSender(
+  ev?: { senderFrame?: { url?: string | null } | null } | null,
+): void {
+  const senderUrl = ev?.senderFrame?.url;
+  if (!senderUrl) return;
+  if (!isAppRendererOrigin(senderUrl, process.env.ELECTRON_RENDERER_URL)) {
+    throw new Error(`IPC sender origin rejected: ${senderUrl}`);
   }
 }
 
@@ -586,7 +624,8 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("projects:openPath", (_ev, rootPath: string, name?: string) =>
     host.call("project.openOrCreate", { rootPath, name }),
   );
-  ipcMain.handle("projects:revealInFolder", async (_ev, rootPath: string) => {
+  ipcMain.handle("projects:revealInFolder", async (ev, rootPath: string) => {
+    assertTrustedIpcSender(ev);
     if (!rootPath) return;
     let resolved = rootPath.trim();
     if (/^file:\/\//i.test(resolved)) {
@@ -982,9 +1021,10 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("localApps:list", (_ev, forceRefresh?: boolean) =>
     localApps.listApps(Boolean(forceRefresh)),
   );
-  ipcMain.handle("localApps:openWorkspace", (_ev, appId: string, workspacePath: string) =>
-    localApps.openWorkspace(appId, workspacePath),
-  );
+  ipcMain.handle("localApps:openWorkspace", (ev, appId: string, workspacePath: string) => {
+    assertTrustedIpcSender(ev);
+    return localApps.openWorkspace(appId, workspacePath);
+  });
   ipcMain.handle("localApps:launch", (_ev, appId: string) => localApps.launchApp(appId));
 
   // Sessions
@@ -1122,7 +1162,16 @@ export function registerIpcHandlers(deps: {
       _ev,
       items: Array<{ source: ImportSourceKind; filePath: string; externalId?: string }>,
     ) => {
-      const res = await importExternalSessionsToHost(host, items);
+      const safeItems = Array.isArray(items)
+        ? items.filter(
+            (item) =>
+              item &&
+              typeof item === "object" &&
+              typeof item.filePath === "string" &&
+              item.filePath.trim().length > 0,
+          )
+        : [];
+      const res = await importExternalSessionsToHost(host, safeItems);
       recordAudit(
         "session",
         "session.import",
@@ -1383,7 +1432,8 @@ export function registerIpcHandlers(deps: {
   );
   ipcMain.handle(
     "files:readImageDataUrl",
-    async (_ev, src: string, workspacePath?: string | null) => {
+    async (ev, src: string, workspacePath?: string | null) => {
+      assertTrustedIpcSender(ev);
       const projects = await host.call("project.list", { includeArchived: true }).catch(() => []);
       const projectRoots = projects.flatMap((p) => [p.rootPath, ...p.roots.map((r) => r.path)]);
       return resolveLocalImageToDataUrl(src, {
@@ -1391,8 +1441,7 @@ export function registerIpcHandlers(deps: {
         allowedRoots: [
           path.join(activeDataDir, "browser-screenshots"),
           path.join(activeDataDir, "pasted-images"),
-          activeDataDir,
-          os.tmpdir(),
+          path.join(activeDataDir, "profiles"),
           ...projectRoots,
         ],
         approvedFiles: approvedImageAttachmentPaths,
@@ -1520,7 +1569,8 @@ export function registerIpcHandlers(deps: {
 
   ipcMain.handle(
     "bg:start",
-    async (_ev, input: { sessionId: string; cwd: string; command: string }) => {
+    async (ev, input: { sessionId: string; cwd: string; command: string }) => {
+      assertTrustedIpcSender(ev);
       const [cfg, existing] = await Promise.all([agent.getConfig(), host.call("bg.list", {})]);
       const runningCount = existing.filter((t) => t.status === "running").length;
       const budget = checkConcurrencyBudget({
@@ -1564,21 +1614,16 @@ export function registerIpcHandlers(deps: {
 
   const MAX_GENUI_HTML_BYTES = 2 * 1024 * 1024;
   const MAX_GENUI_TEMP_FILES = 20;
-  const GENUI_EXTERNAL_CSP_META =
-    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;\" />";
 
-  ipcMain.handle("genUi:openExternal", async (_ev, html: string, title?: string) => {
+  ipcMain.handle("genUi:openExternal", async (ev, html: string, title?: string) => {
+    assertTrustedIpcSender(ev);
     if (typeof html !== "string" || html.length === 0) {
       throw new Error("GenUI HTML payload is empty");
     }
     if (Buffer.byteLength(html, "utf8") > MAX_GENUI_HTML_BYTES) {
       throw new Error("GenUI HTML payload exceeds 2 MiB safety limit");
     }
-    const sanitizedHtml = /http-equiv\s*=\s*["']?content-security-policy["']?/i.test(html)
-      ? html
-      : /<head[^>]*>/i.test(html)
-        ? html.replace(/<head[^>]*>/i, (match) => `${match}\n  ${GENUI_EXTERNAL_CSP_META}`)
-        : `<!DOCTYPE html><html><head><meta charset="UTF-8" />${GENUI_EXTERNAL_CSP_META}</head><body>${html}</body></html>`;
+    const sanitizedHtml = sanitizeGenUiExternalHtml(html);
 
     const dir = path.join(os.tmpdir(), "agy-d-genui");
     fs.mkdirSync(dir, { recursive: true });
@@ -2177,11 +2222,14 @@ export function registerIpcHandlers(deps: {
   );
 
   // --- Batch 9: SSH Remote Hosts & Remote Workspace (B9-SSH-1) ---
-  ipcMain.handle("remoteHosts:list", () => remoteSsh.listHosts());
+  ipcMain.handle("remoteHosts:list", (ev) => {
+    assertTrustedIpcSender(ev);
+    return remoteSsh.listHosts();
+  });
   ipcMain.handle(
     "remoteHosts:create",
     async (
-      _ev,
+      ev,
       input: {
         name: string;
         host: string;
@@ -2192,6 +2240,7 @@ export function registerIpcHandlers(deps: {
         password?: string;
       },
     ) => {
+      assertTrustedIpcSender(ev);
       const created = await remoteSsh.createHost(input);
       recordAudit(
         "remote",
@@ -2205,7 +2254,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(
     "remoteHosts:update",
     async (
-      _ev,
+      ev,
       input: {
         id: string;
         name?: string;
@@ -2218,6 +2267,7 @@ export function registerIpcHandlers(deps: {
         clearPassword?: boolean;
       },
     ) => {
+      assertTrustedIpcSender(ev);
       const updated = await remoteSsh.updateHost(input);
       recordAudit("remote", "remote.host_update", `Updated SSH remote host "${updated.name}"`, {
         hostId: updated.id,
@@ -2225,7 +2275,8 @@ export function registerIpcHandlers(deps: {
       return updated;
     },
   );
-  ipcMain.handle("remoteHosts:delete", async (_ev, id: string) => {
+  ipcMain.handle("remoteHosts:delete", async (ev, id: string) => {
+    assertTrustedIpcSender(ev);
     await remoteSsh.deleteHost(id);
     recordAudit(
       "remote",
@@ -2235,7 +2286,8 @@ export function registerIpcHandlers(deps: {
       "warn",
     );
   });
-  ipcMain.handle("remoteHosts:probe", async (_ev, id: string) => {
+  ipcMain.handle("remoteHosts:probe", async (ev, id: string) => {
+    assertTrustedIpcSender(ev);
     const res = await remoteSsh.probeHost(id);
     recordAudit(
       "remote",
@@ -2246,12 +2298,14 @@ export function registerIpcHandlers(deps: {
     );
     return res;
   });
-  ipcMain.handle("remoteHosts:listRemoteDirs", (_ev, id: string, remotePath?: string) =>
-    remoteSsh.listRemoteDirs(id, remotePath),
-  );
+  ipcMain.handle("remoteHosts:listRemoteDirs", (ev, id: string, remotePath?: string) => {
+    assertTrustedIpcSender(ev);
+    return remoteSsh.listRemoteDirs(id, remotePath);
+  });
   ipcMain.handle(
     "remoteHosts:bindRemoteProject",
-    async (_ev, input: { remoteHostId: string; remotePath: string; name?: string }) => {
+    async (ev, input: { remoteHostId: string; remotePath: string; name?: string }) => {
+      assertTrustedIpcSender(ev);
       const proj = await remoteSsh.bindRemoteProject(input);
       recordAudit(
         "remote",
@@ -2264,29 +2318,44 @@ export function registerIpcHandlers(deps: {
   );
 
   // --- Batch 9: Windows-Compatible Computer Use Safety Engine (B9-COMP-1) ---
-  ipcMain.handle("computer:getPolicyState", () => computerUse.getPolicyState());
+  ipcMain.handle("computer:getPolicyState", (ev) => {
+    assertTrustedIpcSender(ev);
+    return computerUse.getPolicyState();
+  });
   ipcMain.handle(
     "computer:updateSettings",
     (
-      _ev,
+      ev,
       input: {
         enabled?: boolean;
         defaultMaxSteps?: number;
         defaultTtlSeconds?: number;
         customBlockedProcesses?: string[];
       },
-    ) => computerUse.updateSettings(input),
+    ) => {
+      assertTrustedIpcSender(ev);
+      return computerUse.updateSettings(input);
+    },
   );
   ipcMain.handle(
     "computer:requestGrant",
-    (_ev, input?: { sessionId?: string | null; maxSteps?: number; ttlSeconds?: number }) =>
-      computerUse.requestGrant(input),
+    (ev, input?: { sessionId?: string | null; maxSteps?: number; ttlSeconds?: number }) => {
+      assertTrustedIpcSender(ev);
+      return computerUse.requestGrant(input);
+    },
   );
-  ipcMain.handle("computer:emergencyStop", () => computerUse.emergencyStop());
-  ipcMain.handle("computer:listCaptureSources", () => computerUse.listCaptureSources());
-  ipcMain.handle("computer:executeAction", (_ev, input: ComputerActionInput) =>
-    computerUse.executeAction(input),
-  );
+  ipcMain.handle("computer:emergencyStop", (ev) => {
+    assertTrustedIpcSender(ev);
+    return computerUse.emergencyStop();
+  });
+  ipcMain.handle("computer:listCaptureSources", (ev) => {
+    assertTrustedIpcSender(ev);
+    return computerUse.listCaptureSources();
+  });
+  ipcMain.handle("computer:executeAction", (ev, input: ComputerActionInput) => {
+    assertTrustedIpcSender(ev);
+    return computerUse.executeAction(input);
+  });
 
   // --- Thinking Process Auto-Translation (uses Electron net.fetch to honor app/system proxy) ---
   const thoughtTranslator = new ThoughtTranslatorService({

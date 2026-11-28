@@ -114,6 +114,13 @@ export interface PreviewBrowserController {
   waitForAttachment(timeoutMs?: number): Promise<boolean>;
 }
 
+const BLOCKED_PREVIEW_HOSTS = new Set([
+  "169.254.169.254",
+  "metadata.google.internal",
+  "fd00:ec2::254",
+  "[fd00:ec2::254]",
+]);
+
 export function sanitizePreviewUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "about:blank";
@@ -133,6 +140,10 @@ export function sanitizePreviewUrl(raw: string): string {
   try {
     const parsed = new URL(withScheme);
     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      const hostLower = parsed.hostname.toLowerCase().replace(/\.$/, "");
+      if (BLOCKED_PREVIEW_HOSTS.has(hostLower)) {
+        return "about:blank";
+      }
       return parsed.href;
     }
   } catch {

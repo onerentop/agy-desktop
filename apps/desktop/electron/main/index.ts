@@ -306,6 +306,25 @@ app
     });
     builtInBrowserMcp.setComputerUse(computerUse);
     builtInBrowserMcp.setRemoteSsh(remoteSsh);
+    builtInBrowserMcp.setPrewarmFallbackSessionResolver(async () => {
+      const activeIds = activeAgent.listActiveSessionIds();
+      if (activeIds.length === 0) return null;
+      const nonWorkerParents: string[] = [];
+      for (const sid of activeIds) {
+        if (sid.startsWith("prewarm:")) continue;
+        const sess = await activeHost.call("session.get", { id: sid }).catch(() => null);
+        if (!sess) continue;
+        if (sess.parentSessionId) {
+          // Refuse blind prewarm remapping whenever any worker sub-session is active
+          // so a scoped worker cannot escalate privileges to its parent session.
+          return null;
+        }
+        if (!sess.archived) {
+          nonWorkerParents.push(sess.id);
+        }
+      }
+      return nonWorkerParents.length === 1 ? (nonWorkerParents[0] ?? null) : null;
+    });
     builtInBrowserMcp.setSessionToolPolicyResolver(async (sessionId) => {
       const [sess, cuPolicy, sshHosts] = await Promise.all([
         sessionId

@@ -24,7 +24,14 @@ export function isAppRendererOrigin(
       return false;
     }
   }
-  return requestingUrl.startsWith("file://");
+  if (!requestingUrl.startsWith("file://")) return false;
+  try {
+    const parsed = new URL(requestingUrl);
+    if (parsed.protocol !== "file:") return false;
+    return parsed.pathname.toLowerCase().endsWith("/index.html");
+  } catch {
+    return false;
+  }
 }
 
 export function isAllowedPermissionRequest(input: {
