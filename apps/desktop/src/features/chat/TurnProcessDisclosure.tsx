@@ -20,11 +20,12 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CompactSubagentCard, isSubagentDelegationTool } from "./SubagentChatCard.tsx";
-import type {
-  NormalizedProcessTool,
-  ProcessEntry,
-  ProcessSummaryCounts,
-  ToolCategory,
+import {
+  type NormalizedProcessTool,
+  type ProcessEntry,
+  type ProcessSummaryCounts,
+  resolveProcessDisclosureState,
+  type ToolCategory,
 } from "./turnProcessModel.ts";
 
 function categoryIcon(category: ToolCategory) {
@@ -448,14 +449,19 @@ export function TurnProcessDisclosure({
   onOpenFile: (relPath: string) => void;
 }) {
   const { t } = useTranslation();
-  const processStillWorking = isActive && !hasAnswerText;
   const hasSubagentDelegation = useMemo(
     () =>
       entries.some((entry) => entry.kind === "tool" && isSubagentDelegationTool(entry.item.tool)),
     [entries],
   );
-  const keepExpandedForThinking = !autoCollapseThinking && summary.thinkingCount > 0;
-  const defaultOpen = processStillWorking || keepExpandedForThinking || hasSubagentDelegation;
+  const { isWorking: processStillWorking, defaultOpen } = resolveProcessDisclosureState({
+    isActive,
+    hasAnswerText: Boolean(hasAnswerText),
+    runningToolCount: summary.runningCount,
+    autoCollapseThinking,
+    thinkingCount: summary.thinkingCount,
+    hasSubagentDelegation,
+  });
   // Active processes start open with a capped compact height; settled turns fold cleanly when autoCollapseThinking is on.
   const [open, setOpen] = useState(defaultOpen || forceReveal);
   const userChoiceRef = useRef<boolean | null>(null);
@@ -623,7 +629,11 @@ export function TurnProcessDisclosure({
           >
             {entries.map((entry, idx) => {
               if (entry.kind === "thinking") {
-                const isActiveTailThinking = processStillWorking && idx === entries.length - 1;
+                const isActiveTailThinking =
+                  processStillWorking &&
+                  summary.runningCount === 0 &&
+                  !hasAnswerText &&
+                  idx === entries.length - 1;
                 return (
                   <CompactThinkingRow
                     key={entry.id}

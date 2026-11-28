@@ -7,6 +7,7 @@ import {
   mergePersistedAndLiveProcessEntries,
   normalizeToolPath,
   projectTranscriptSegments,
+  resolveProcessDisclosureState,
   toProjectRelativePath,
 } from "../src/features/chat/turnProcessModel.ts";
 
@@ -374,5 +375,57 @@ describe("Turn process presentation & deduplication", () => {
     expect(built.summary.thinkingCount).toBe(1);
     expect(built.entries.some((e) => e.kind === "permission")).toBe(true);
     expect(built.summary.runningCount).toBe(1);
+  });
+
+  it("keeps process disclosure in working state when tools run after intermediate answer text", () => {
+    // Regression: multi-step turns emit narration text before running later tools; the header
+    // must remain "running" (never "completed") and stay expanded while any tool is running.
+    expect(
+      resolveProcessDisclosureState({
+        isActive: true,
+        hasAnswerText: true,
+        runningToolCount: 1,
+        autoCollapseThinking: true,
+        thinkingCount: 2,
+        hasSubagentDelegation: false,
+      }),
+    ).toEqual({ isWorking: true, defaultOpen: true });
+
+    // Once all tools finish and the final answer is streaming, keep status running while allowing
+    // auto-collapse to yield reading space.
+    expect(
+      resolveProcessDisclosureState({
+        isActive: true,
+        hasAnswerText: true,
+        runningToolCount: 0,
+        autoCollapseThinking: true,
+        thinkingCount: 2,
+        hasSubagentDelegation: false,
+      }),
+    ).toEqual({ isWorking: true, defaultOpen: false });
+
+    // Settled turn with no running tools switches cleanly to completed and collapses.
+    expect(
+      resolveProcessDisclosureState({
+        isActive: false,
+        hasAnswerText: true,
+        runningToolCount: 0,
+        autoCollapseThinking: true,
+        thinkingCount: 2,
+        hasSubagentDelegation: false,
+      }),
+    ).toEqual({ isWorking: false, defaultOpen: false });
+
+    // Defensive: even if isActive is false, any lingering running tool row prevents premature "completed".
+    expect(
+      resolveProcessDisclosureState({
+        isActive: false,
+        hasAnswerText: true,
+        runningToolCount: 1,
+        autoCollapseThinking: true,
+        thinkingCount: 0,
+        hasSubagentDelegation: false,
+      }),
+    ).toEqual({ isWorking: true, defaultOpen: true });
   });
 });

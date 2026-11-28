@@ -620,3 +620,38 @@ export function projectTranscriptSegments(
 
   return segments;
 }
+
+export interface ProcessDisclosureStateInput {
+  isActive: boolean;
+  hasAnswerText: boolean;
+  runningToolCount: number;
+  autoCollapseThinking: boolean;
+  thinkingCount: number;
+  hasSubagentDelegation: boolean;
+}
+
+export interface ProcessDisclosureState {
+  /** Whether the turn or any tool inside this disclosure is still actively running. */
+  isWorking: boolean;
+  /** Whether the disclosure detail list should be expanded by default. */
+  defaultOpen: boolean;
+}
+
+/**
+ * Resolves header running state vs. default expansion state for `TurnProcessDisclosure`.
+ *
+ * A multi-step turn can emit intermediate narration text (`hasAnswerText = true`) before invoking
+ * more tools. Keeping `isWorking` tied to `isActive || runningToolCount > 0` ensures the header
+ * never claims "completed" while the turn or any tool row is still running.
+ */
+export function resolveProcessDisclosureState(
+  input: ProcessDisclosureStateInput,
+): ProcessDisclosureState {
+  const isWorking = input.isActive || input.runningToolCount > 0;
+  const keepExpandedForActive =
+    input.runningToolCount > 0 || (input.isActive && !input.hasAnswerText);
+  const keepExpandedForThinking = !input.autoCollapseThinking && input.thinkingCount > 0;
+  const defaultOpen =
+    keepExpandedForActive || keepExpandedForThinking || input.hasSubagentDelegation;
+  return { isWorking, defaultOpen };
+}
