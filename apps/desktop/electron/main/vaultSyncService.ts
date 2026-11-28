@@ -18,6 +18,7 @@ import { pullVaultFromS3, pushVaultToS3, testS3Connection } from "./s3SigV4.ts";
 import type { SecretStore } from "./secrets.ts";
 
 const S3_SECRET_NAME = "s3-sync-secret-access-key";
+const VOICE_STT_API_KEY_SECRET = "voice-stt-api-key";
 
 interface VaultPayload {
   schemaVersion: number;
@@ -242,11 +243,11 @@ export class VaultSyncService {
 
     if (payload.appConfig && typeof payload.appConfig === "object") {
       // Strictly whitelist portable keys on restore so untrusted vaults can NEVER inject
-      // machine-local executable overrides (`agyBinaryOverride`), window bounds, or S3 credentials.
+      // machine-local executable overrides (`agyBinaryOverride`), window bounds, S3 credentials,
+      // insecure endpoint bypasses (`allowInsecureEndpoints`), or relaxed `defaultPermissionMode`.
       const ALLOWED_RESTORE_KEYS: ReadonlyArray<keyof AppConfig> = [
         "theme",
         "locale",
-        "defaultPermissionMode",
         "defaultSessionMode",
         "defaultModelId",
         "defaultThoughtLevel",
@@ -265,7 +266,6 @@ export class VaultSyncService {
         "enableRadialMenu",
         "showFollowUpSuggestions",
         "networkProxy",
-        "allowInsecureEndpoints",
         "maxConcurrentWorkers",
         "maxConcurrentBgTasks",
         "systemPrompt",
@@ -275,6 +275,15 @@ export class VaultSyncService {
       for (const key of ALLOWED_RESTORE_KEYS) {
         if (payload.appConfig[key] !== undefined) {
           (patch as Record<string, unknown>)[key] = payload.appConfig[key];
+        }
+      }
+      if (patch.voice !== undefined) {
+        const currentCfg = await this.agent.getConfig().catch(() => null);
+        const prevEndpoint = currentCfg?.voice?.sttEndpoint?.trim() ?? "";
+        const nextEndpoint =
+          typeof patch.voice.sttEndpoint === "string" ? patch.voice.sttEndpoint.trim() : "";
+        if (currentCfg === null || nextEndpoint !== prevEndpoint) {
+          this.secrets.delete(VOICE_STT_API_KEY_SECRET);
         }
       }
       if (patch.networkProxy) {
@@ -325,7 +334,8 @@ export class VaultSyncService {
             env: srv.env,
             url: srv.url,
             headers: srv.headers,
-            enabled: srv.enabled,
+            // Never auto-enable externally imported MCP servers from a vault
+            enabled: false,
           })
           .catch(() => {});
       }

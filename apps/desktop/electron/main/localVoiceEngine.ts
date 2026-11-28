@@ -1,5 +1,7 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { mkdir, rename, rm, unlink } from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -9,6 +11,76 @@ import type {
 } from "@agy-desktop/shared";
 
 const MODEL_IDLE_UNLOAD_MS = 10 * 60 * 1000;
+const MODEL_DOWNLOAD_OVERHEAD_BYTES = 4 * 1024 * 1024;
+const MODEL_MAX_REDIRECTS = 5;
+const TRUSTED_MODEL_DOMAINS = ["huggingface.co", "hf.co", "hf-mirror.com"] as const;
+
+export function computeMaxModelDownloadBytes(expectedSizeBytes: number): number {
+  return Math.ceil(expectedSizeBytes * 1.15) + MODEL_DOWNLOAD_OVERHEAD_BYTES;
+}
+
+export function validateVoiceModelDownloadUrl(rawUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid model download URL: ${rawUrl}`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error(`Refused non-HTTPS model download URL: ${parsed.protocol}//${parsed.host}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Refused model download URL containing embedded credentials");
+  }
+  const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  const unbracketed = hostname.replace(/^\[|\]$/g, "");
+  if (
+    !unbracketed ||
+    unbracketed === "localhost" ||
+    unbracketed.endsWith(".localhost") ||
+    unbracketed.endsWith(".local") ||
+    unbracketed.endsWith(".internal") ||
+    net.isIP(unbracketed) !== 0
+  ) {
+    throw new Error(`Refused model download host (IP or local address): ${parsed.hostname}`);
+  }
+  const isTrusted = TRUSTED_MODEL_DOMAINS.some(
+    (domain) => unbracketed === domain || unbracketed.endsWith(`.${domain}`),
+  );
+  if (!isTrusted) {
+    throw new Error(`Refused untrusted model download host: ${parsed.hostname}`);
+  }
+  return parsed;
+}
+
+async function fetchModelWithSafeRedirects(
+  initialUrl: string,
+  signal: AbortSignal,
+): Promise<Response> {
+  let currentUrl = validateVoiceModelDownloadUrl(initialUrl).toString();
+  for (let hop = 0; hop <= MODEL_MAX_REDIRECTS; hop += 1) {
+    const res = await fetch(currentUrl, {
+      redirect: "manual",
+      signal,
+      headers: { "User-Agent": "AGY-Desktop/0.1.0" },
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      await res.body?.cancel().catch(() => {});
+      if (!location) {
+        throw new Error(`Redirect response (HTTP ${res.status}) missing Location header`);
+      }
+      if (hop >= MODEL_MAX_REDIRECTS) {
+        throw new Error("Too many redirects while downloading voice model");
+      }
+      const nextUrl = new URL(location, currentUrl).toString();
+      currentUrl = validateVoiceModelDownloadUrl(nextUrl).toString();
+      continue;
+    }
+    return res;
+  }
+  throw new Error("Too many redirects while downloading voice model");
+}
 
 /**
  * Curated `transcribe-cpp` GGUF model catalog (live-verified on HuggingFace `handy-computer/*-gguf`,
@@ -178,10 +250,18 @@ function pinAsarUnpackedTranscribeLibrary(mod: TranscribeCppModule): void {
   }
 }
 
+export type VoiceModelSha256Verifier = (input: {
+  modelId: string;
+  actualSha256: string;
+  filePath: string;
+}) => boolean | Promise<boolean>;
+
 export class LocalVoiceEngine {
   private readonly cacheDir: string;
   private readonly sharedPiCacheDir: string;
   private readonly onProgress?: (event: VoiceModelProgressEvent) => void;
+  private readonly expectedSha256ByModelId?: Record<string, string>;
+  private readonly verifyModelSha256?: VoiceModelSha256Verifier;
   private readonly states = new Map<string, VoiceLocalModelState>();
   private readonly activeDownloads = new Map<string, AbortController>();
   private readonly downloadPromises = new Map<string, Promise<unknown>>();
@@ -204,10 +284,14 @@ export class LocalVoiceEngine {
   constructor(options: {
     cacheDir: string;
     onProgress?: (event: VoiceModelProgressEvent) => void;
+    expectedSha256ByModelId?: Record<string, string>;
+    verifyModelSha256?: VoiceModelSha256Verifier;
   }) {
     this.cacheDir = options.cacheDir;
     this.sharedPiCacheDir = path.join(os.homedir(), ".cache", "pi-desktop", "voice-models");
     this.onProgress = options.onProgress;
+    this.expectedSha256ByModelId = options.expectedSha256ByModelId;
+    this.verifyModelSha256 = options.verifyModelSha256;
     this.refreshStatesFromDisk();
   }
 
@@ -263,7 +347,10 @@ export class LocalVoiceEngine {
     });
   }
 
-  async downloadModel(modelId: string): Promise<VoiceLocalModelState> {
+  async downloadModel(
+    modelId: string,
+    options?: { expectedSha256?: string },
+  ): Promise<VoiceLocalModelState> {
     const info = findLocalVoiceModel(modelId);
     if (!info) {
       throw new Error(`Unknown local voice model: ${modelId}`);
@@ -320,15 +407,12 @@ export class LocalVoiceEngine {
         await mkdir(targetDir, { recursive: true });
         await unlink(unlinkedMarker).catch(() => {});
 
+        const maxAllowedBytes = computeMaxModelDownloadBytes(info.sizeBytes);
         let response: Response | null = null;
         let lastErr: unknown = null;
         for (const url of urls) {
           try {
-            const res = await fetch(url, {
-              redirect: "follow",
-              signal: controller.signal,
-              headers: { "User-Agent": "AGY-Desktop/0.1.0" },
-            });
+            const res = await fetchModelWithSafeRedirects(url, controller.signal);
             if (res.ok && res.body) {
               response = res;
               break;
@@ -344,7 +428,16 @@ export class LocalVoiceEngine {
           throw lastErr instanceof Error ? lastErr : new Error("Failed to connect to model mirror");
         }
 
-        const totalBytes = Number(response.headers.get("content-length")) || info.sizeBytes;
+        const declaredBytes = Number(response.headers.get("content-length"));
+        if (Number.isFinite(declaredBytes) && declaredBytes > maxAllowedBytes) {
+          await response.body.cancel().catch(() => {});
+          throw new Error(
+            `Model content-length (${declaredBytes} bytes) exceeds safety limit (${maxAllowedBytes} bytes)`,
+          );
+        }
+
+        const totalBytes =
+          Number.isFinite(declaredBytes) && declaredBytes > 0 ? declaredBytes : info.sizeBytes;
         const writer = fs.createWriteStream(partPath);
         const writerClosed = new Promise<void>((resolve) => {
           writer.once("close", () => resolve());
@@ -355,6 +448,7 @@ export class LocalVoiceEngine {
         });
 
         const reader = response.body.getReader();
+        const hasher = crypto.createHash("sha256");
         let received = 0;
         let lastEmitAt = 0;
 
@@ -368,7 +462,15 @@ export class LocalVoiceEngine {
             if (done) break;
             if (writeErr) throw writeErr;
             if (value && value.byteLength > 0) {
-              if (!writer.write(Buffer.from(value))) {
+              if (received + value.byteLength > maxAllowedBytes) {
+                await reader.cancel().catch(() => {});
+                throw new Error(
+                  `Downloaded model stream exceeded safety limit (${maxAllowedBytes} bytes)`,
+                );
+              }
+              const chunkBuf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+              hasher.update(chunkBuf);
+              if (!writer.write(chunkBuf)) {
                 await new Promise<void>((resolve, reject) => {
                   const onDrain = () => {
                     cleanup();
@@ -432,6 +534,30 @@ export class LocalVoiceEngine {
           }
           if (headerBuf.toString("ascii") !== "GGUF") {
             throw new Error("Downloaded file is not a valid GGUF model binary");
+          }
+
+          const actualSha256 = hasher.digest("hex");
+          const expectedSha256 = (
+            options?.expectedSha256 ?? this.expectedSha256ByModelId?.[modelId]
+          )
+            ?.trim()
+            .toLowerCase();
+          if (expectedSha256 && actualSha256 !== expectedSha256) {
+            throw new Error(
+              `Downloaded model SHA-256 mismatch (expected ${expectedSha256}, got ${actualSha256})`,
+            );
+          }
+          if (this.verifyModelSha256) {
+            const verified = await this.verifyModelSha256({
+              modelId,
+              actualSha256,
+              filePath: partPath,
+            });
+            if (!verified) {
+              throw new Error(
+                `Downloaded model failed SHA-256 verification hook (${actualSha256})`,
+              );
+            }
           }
 
           await rename(partPath, targetPath);

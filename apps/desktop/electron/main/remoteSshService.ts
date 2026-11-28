@@ -189,25 +189,30 @@ function runSshCommand(
   }
 
   return new Promise((resolve, reject) => {
-    execFile(
-      "ssh",
-      args,
-      {
-        timeout: timeoutMs,
-        maxBuffer: 2 * 1024 * 1024,
-        windowsHide: true,
-        env,
-      },
-      (err, stdout, stderr) => {
-        cleanupAskpassScript(askpassPath);
-        if (err) {
-          const detail = stderr.trim() || err.message;
-          reject(new Error(detail));
-          return;
-        }
-        resolve({ stdout, stderr });
-      },
-    );
+    try {
+      execFile(
+        "ssh",
+        args,
+        {
+          timeout: timeoutMs,
+          maxBuffer: 2 * 1024 * 1024,
+          windowsHide: true,
+          env,
+        },
+        (err, stdout, stderr) => {
+          cleanupAskpassScript(askpassPath);
+          if (err) {
+            const detail = stderr.trim() || err.message;
+            reject(new Error(detail));
+            return;
+          }
+          resolve({ stdout, stderr });
+        },
+      );
+    } catch (err) {
+      cleanupAskpassScript(askpassPath);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
   });
 }
 

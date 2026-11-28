@@ -65,6 +65,120 @@ function slugifyName(raw: string): string {
   );
 }
 
+const CMD_METACHAR_RE = /[\r\n&|<>^%!"]/;
+const ALLOWED_PROJECT_SKILL_PREFIXES = [".gemini/skills/", ".agents/skills/", ".agent/skills/"];
+const ALLOWED_PROJECT_INSTRUCTION_FILES = new Set(["AGENTS.md", ".agy/instructions.md"]);
+const MAX_PLUGIN_HTML_BYTES = 2 * 1024 * 1024;
+
+export function hasUnsafeCmdMetachars(value: string): boolean {
+  return CMD_METACHAR_RE.test(value);
+}
+
+export function resolveWindowsExecutableFromPath(
+  command: string,
+  env: Record<string, string> = {},
+): string {
+  const trimmed = command.trim();
+  if (!trimmed) return trimmed;
+
+  const pathExtRaw = env.PATHEXT ?? process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD";
+  const pathExts = pathExtRaw
+    .split(";")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+
+  const isExistingFile = (p: string): boolean => {
+    try {
+      return fs.existsSync(p) && fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  };
+
+  const hasExplicitSep =
+    trimmed.includes("/") || trimmed.includes("\\") || /^[a-zA-Z]:/.test(trimmed);
+  if (hasExplicitSep) {
+    if (isExistingFile(trimmed)) return trimmed;
+    if (!path.extname(trimmed)) {
+      for (const ext of pathExts) {
+        const candidate = `${trimmed}${ext}`;
+        if (isExistingFile(candidate)) return candidate;
+      }
+    }
+    return trimmed;
+  }
+
+  const pathEnv = env.PATH ?? env.Path ?? process.env.PATH ?? process.env.Path ?? "";
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const hasExt = Boolean(path.extname(trimmed));
+
+  for (const dir of dirs) {
+    if (hasExt) {
+      const candidate = path.join(dir, trimmed);
+      if (isExistingFile(candidate)) return candidate;
+    } else {
+      for (const ext of pathExts) {
+        const candidate = path.join(dir, `${trimmed}${ext}`);
+        if (isExistingFile(candidate)) return candidate;
+      }
+      const exact = path.join(dir, trimmed);
+      if (isExistingFile(exact)) return exact;
+    }
+  }
+  return trimmed;
+}
+
+export function normalizeAndValidateProjectSkillRelPath(relPath: string): string {
+  const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const segments = normalized.split("/");
+  if (
+    segments.length < 4 ||
+    segments.some((s) => s === "" || s === "." || s === "..") ||
+    !normalized.endsWith("/SKILL.md") ||
+    !ALLOWED_PROJECT_SKILL_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+  ) {
+    throw new Error(
+      `Invalid project skill path: "${relPath}" (must be under .gemini/skills/, .agents/skills/, or .agent/skills/ and end with /SKILL.md)`,
+    );
+  }
+  return normalized;
+}
+
+function assertValidProjectInstructionFile(
+  projectFile?: string,
+): "AGENTS.md" | ".agy/instructions.md" | undefined {
+  if (projectFile === undefined) return undefined;
+  if (!ALLOWED_PROJECT_INSTRUCTION_FILES.has(projectFile)) {
+    throw new Error(
+      `Invalid project instruction file: "${String(projectFile)}" (allowed: AGENTS.md, .agy/instructions.md)`,
+    );
+  }
+  return projectFile as "AGENTS.md" | ".agy/instructions.md";
+}
+
+function findNearestExistingAncestor(targetPath: string): string | null {
+  let curr = path.resolve(targetPath);
+  while (true) {
+    if (fs.existsSync(curr)) return curr;
+    const parent = path.dirname(curr);
+    if (parent === curr) return null;
+    curr = parent;
+  }
+}
+
+function resolveRealPathViaNearestAncestor(targetPath: string): string | null {
+  const abs = path.resolve(targetPath);
+  const ancestor = findNearestExistingAncestor(abs);
+  if (!ancestor) return null;
+  try {
+    const ancestorReal = fs.realpathSync(ancestor);
+    const tail = path.relative(ancestor, abs);
+    return tail ? path.join(ancestorReal, tail) : ancestorReal;
+  } catch {
+    return null;
+  }
+}
+
 function resolveInsideDir(baseDir: string, relFile: string): string | null {
   const cleanRel = relFile.replace(/\\/g, "/").replace(/^\/+/, "");
   if (cleanRel.split("/").includes("..")) return null;
@@ -114,6 +228,7 @@ export class ExtensionsService {
         const res = await fetch(url, {
           method: "GET",
           headers: server.headers ?? {},
+          redirect: "manual",
           signal: AbortSignal.timeout(4000),
         });
         const latencyMs = Date.now() - startedAt;
@@ -162,13 +277,35 @@ export class ExtensionsService {
         env[k] = v;
       }
 
-      const useShell =
-        process.platform === "win32" && !command.includes("/") && !command.includes("\\");
-      const child = spawn(command, server.args ?? [], {
+      const args = server.args ?? [];
+      const resolvedCommand =
+        process.platform === "win32" ? resolveWindowsExecutableFromPath(command, env) : command;
+      const isBatchScript = /\.(cmd|bat)$/i.test(resolvedCommand);
+      if (
+        isBatchScript &&
+        (hasUnsafeCmdMetachars(resolvedCommand) || args.some((a) => hasUnsafeCmdMetachars(a)))
+      ) {
+        finish(
+          false,
+          "Refused to execute .cmd/.bat MCP command with unsafe shell metacharacters in arguments",
+        );
+        return;
+      }
+
+      const spawnCmd =
+        process.platform === "win32" && isBatchScript
+          ? (env.ComSpec ?? process.env.ComSpec ?? "cmd.exe")
+          : resolvedCommand;
+      const spawnArgs =
+        process.platform === "win32" && isBatchScript
+          ? ["/d", "/c", resolvedCommand, ...args]
+          : args;
+
+      const child = spawn(spawnCmd, spawnArgs, {
         stdio: ["pipe", "pipe", "pipe"],
         env,
         windowsHide: true,
-        shell: useShell,
+        shell: false,
       });
 
       let stderr = "";
@@ -317,9 +454,10 @@ export class ExtensionsService {
       if (!input.projectPath || !input.relPath) {
         throw new Error("Project path and relative path are required to save a project skill");
       }
+      const safeRelPath = normalizeAndValidateProjectSkillRelPath(input.relPath);
       await this.host.call("files.writeText", {
         projectPath: input.projectPath,
-        relPath: input.relPath,
+        relPath: safeRelPath,
         content: input.content,
       });
       return;
@@ -327,21 +465,24 @@ export class ExtensionsService {
 
     const allowedDirs = this.getGlobalSkillDirs().map((d) => path.resolve(d));
     const target = path.resolve(input.filePath);
+    if (path.basename(target) !== "SKILL.md") {
+      throw new Error("Global skill file must be named SKILL.md");
+    }
     const isUnderBase = (base: string, candidate: string) => {
       const rel = path.relative(base, candidate);
-      return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+      return (
+        rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+      );
     };
-    const insideAllowed = allowedDirs.some((base) => {
-      if (!isUnderBase(base, target)) return false;
-      if (fs.existsSync(target) && fs.existsSync(base)) {
-        try {
-          return isUnderBase(fs.realpathSync(base), fs.realpathSync(target));
-        } catch {
-          return false;
-        }
-      }
-      return true;
-    });
+    const targetReal = resolveRealPathViaNearestAncestor(target);
+    const insideAllowed =
+      targetReal !== null &&
+      allowedDirs.some((base) => {
+        if (!isUnderBase(base, target)) return false;
+        const baseReal = resolveRealPathViaNearestAncestor(base);
+        if (!baseReal) return false;
+        return isUnderBase(baseReal, targetReal);
+      });
     if (!insideAllowed) {
       throw new Error("Refused to write global skill outside allowed skill directories");
     }
@@ -447,10 +588,21 @@ export class ExtensionsService {
       };
     }
 
-    const globalBase = path.join(os.homedir(), ".agents", "skills");
-    const destDir = path.join(globalBase, slug);
+    const globalBase = path.resolve(os.homedir(), ".agents", "skills");
+    const destDir = resolveInsideDir(globalBase, slug);
+    if (!destDir) throw new Error(`Invalid skill slug: ${slug}`);
     fs.mkdirSync(destDir, { recursive: true });
-    fs.cpSync(sourceFolder, destDir, { recursive: true, force: true });
+    fs.cpSync(sourceFolder, destDir, {
+      recursive: true,
+      force: true,
+      filter: (src) => {
+        try {
+          return !fs.lstatSync(src).isSymbolicLink();
+        } catch {
+          return false;
+        }
+      },
+    });
     const filePath = path.resolve(destDir, "SKILL.md");
     return {
       key: `global:${filePath}`,
@@ -514,13 +666,22 @@ export class ExtensionsService {
         },
       };
 
+      const readSafePluginHtml = (relFile: string): string => {
+        const full = resolveInsideDir(dirPath, relFile);
+        if (!full || !fs.existsSync(full)) return "";
+        const stat = fs.statSync(full);
+        if (!stat.isFile() || stat.size > MAX_PLUGIN_HTML_BYTES) {
+          throw new Error(
+            `Plugin HTML file "${relFile}" exceeds maximum size limit (${MAX_PLUGIN_HTML_BYTES} bytes).`,
+          );
+        }
+        return fs.readFileSync(full, "utf8");
+      };
+
       const resolvedViews = manifest.contributes.workPanelViews.map((v) => {
         let html = v.html ?? "";
         if (!html && v.htmlFile) {
-          const full = resolveInsideDir(dirPath, v.htmlFile);
-          if (full && fs.existsSync(full)) {
-            html = fs.readFileSync(full, "utf8");
-          }
+          html = readSafePluginHtml(v.htmlFile);
         }
         return { id: `${manifest.id}:${v.id}`, title: v.title, html };
       });
@@ -528,10 +689,7 @@ export class ExtensionsService {
       const resolvedWidgets = manifest.contributes.floatingWidgets.map((w) => {
         let html = w.html ?? "";
         if (!html && w.htmlFile) {
-          const full = resolveInsideDir(dirPath, w.htmlFile);
-          if (full && fs.existsSync(full)) {
-            html = fs.readFileSync(full, "utf8");
-          }
+          html = readSafePluginHtml(w.htmlFile);
         }
         return {
           id: `${manifest.id}:${w.id}`,
@@ -837,6 +995,23 @@ export class ExtensionsService {
       const safeFolder = slugifyName(manifest.id);
       const finalDir = path.join(this.managedPluginsDir, safeFolder);
       if (fs.existsSync(finalDir)) {
+        const existingManifestPath = this.resolvePluginManifestPath(finalDir);
+        if (existingManifestPath) {
+          try {
+            const existingRaw = JSON.parse(fs.readFileSync(existingManifestPath, "utf8")) as {
+              id?: unknown;
+            };
+            if (typeof existingRaw?.id === "string" && existingRaw.id !== manifest.id) {
+              throw new Error(
+                `Plugin directory collision: "${safeFolder}" is already owned by plugin "${existingRaw.id}" (cannot overwrite with "${manifest.id}").`,
+              );
+            }
+          } catch (err) {
+            if (err instanceof Error && err.message.includes("Plugin directory collision")) {
+              throw err;
+            }
+          }
+        }
         fs.rmSync(finalDir, { recursive: true, force: true });
       }
       fs.cpSync(stagingDir, finalDir, { recursive: true, force: true });
@@ -879,6 +1054,7 @@ export class ExtensionsService {
     projectId: string | null,
     preferredFile?: "AGENTS.md" | ".agy/instructions.md",
   ): Promise<InstructionsSnapshot> {
+    const validPreferredFile = assertValidProjectInstructionFile(preferredFile);
     const globalContent = fs.existsSync(this.globalInstructionsPath)
       ? fs.readFileSync(this.globalInstructionsPath, "utf8")
       : "";
@@ -889,7 +1065,7 @@ export class ExtensionsService {
         globalContent,
         projectId: null,
         projectEnabled: true,
-        projectFile: preferredFile ?? "AGENTS.md",
+        projectFile: validPreferredFile ?? "AGENTS.md",
         projectPath: null,
         projectContent: "",
       };
@@ -903,13 +1079,13 @@ export class ExtensionsService {
         globalContent,
         projectId: null,
         projectEnabled: true,
-        projectFile: preferredFile ?? "AGENTS.md",
+        projectFile: validPreferredFile ?? "AGENTS.md",
         projectPath: null,
         projectContent: "",
       };
     }
 
-    let chosenFile: "AGENTS.md" | ".agy/instructions.md" = preferredFile ?? "AGENTS.md";
+    let chosenFile: "AGENTS.md" | ".agy/instructions.md" = validPreferredFile ?? "AGENTS.md";
     let projectContent = "";
 
     const readSafe = async (rel: string): Promise<string | null> => {
@@ -924,8 +1100,8 @@ export class ExtensionsService {
       }
     };
 
-    if (preferredFile) {
-      projectContent = (await readSafe(preferredFile)) ?? "";
+    if (validPreferredFile) {
+      projectContent = (await readSafe(validPreferredFile)) ?? "";
     } else {
       const agentsContent = await readSafe("AGENTS.md");
       if (agentsContent !== null) {
@@ -957,10 +1133,11 @@ export class ExtensionsService {
     projectFile?: "AGENTS.md" | ".agy/instructions.md";
     content: string;
   }): Promise<InstructionsSnapshot> {
+    const validProjectFile = assertValidProjectInstructionFile(input.projectFile);
     if (input.scope === "global") {
       fs.mkdirSync(path.dirname(this.globalInstructionsPath), { recursive: true });
       fs.writeFileSync(this.globalInstructionsPath, input.content, "utf8");
-      return await this.getInstructions(input.projectId ?? null, input.projectFile);
+      return await this.getInstructions(input.projectId ?? null, validProjectFile);
     }
 
     if (!input.projectId) {
@@ -970,7 +1147,7 @@ export class ExtensionsService {
     const proj = projects.find((p) => p.id === input.projectId);
     if (!proj) throw new Error("Project not found");
 
-    const relPath = input.projectFile ?? "AGENTS.md";
+    const relPath = validProjectFile ?? "AGENTS.md";
     await this.host.call("files.writeText", {
       projectPath: proj.rootPath,
       relPath,

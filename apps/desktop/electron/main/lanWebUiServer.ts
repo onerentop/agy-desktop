@@ -15,6 +15,8 @@ import type {
 import { generateQrSvg } from "./qrCodeSvg.ts";
 
 const PAIRING_TTL_MS = 5 * 60 * 1000;
+const PAIR_FAILURE_WINDOW_MS = 5 * 60 * 1000;
+const MAX_GLOBAL_PAIR_FAILURES = 20;
 const SSE_TICKET_TTL_MS = 30 * 1000;
 const MAX_SSE_TICKETS = 256;
 const MAX_PAIR_FAILURE_ENTRIES = 1024;
@@ -332,7 +334,7 @@ const REMOTE_SPA_HTML = `<!doctype html>
         : b.kind === "thinking" ? "[Thinking] " + String((b.payload && b.payload.text) || "").slice(0, 160)
         : "[" + b.kind + "]";
       if (!text) return "";
-      return \`<div class="msg \${b.role}">\${escapeHtml(text)}</div>\`;
+      return \`<div class="msg \${escapeHtml(b.role)}">\${escapeHtml(text)}</div>\`;
     }).join("");
 
     const permsHtml = (transcript.pendingPermissions || []).map((p) => {
@@ -522,6 +524,7 @@ export class LanWebUiServer {
     string,
     { count: number; windowStart: number; lockedUntil: number }
   >();
+  private globalPairFailures = { count: 0, windowStart: 0 };
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private lastError: string | null = null;
 
@@ -862,8 +865,23 @@ export class LanWebUiServer {
         return;
       }
 
-      // Public pairing endpoint (strictly one-time 6-digit code with TTL, timingSafeEqual, and IP rate-limit)
+      // Public pairing endpoint (strictly one-time 6-digit code with TTL, timingSafeEqual, Origin check, IP rate-limit, and global circuit breaker)
       if (method === "POST" && pathname === "/api/pair") {
+        const originHeader = req.headers.origin;
+        if (typeof originHeader === "string" && originHeader.trim()) {
+          let originHost = "";
+          try {
+            originHost = new URL(originHeader.trim()).host.toLowerCase();
+          } catch {
+            originHost = "";
+          }
+          const reqHost =
+            typeof req.headers.host === "string" ? req.headers.host.trim().toLowerCase() : "";
+          if (!originHost || !reqHost || originHost !== reqHost) {
+            sendJson(res, 403, { error: "Cross-origin pairing request rejected" });
+            return;
+          }
+        }
         const clientIp = req.socket.remoteAddress ?? "unknown";
         const nowTs = Date.now();
         const failure = this.pairFailuresByIp.get(clientIp);
@@ -888,7 +906,7 @@ export class LanWebUiServer {
           !code ||
           !constantTimeEquals(sha256Buf(code), sha256Buf(this.pairingCode))
         ) {
-          const windowMs = 5 * 60 * 1000;
+          const windowMs = PAIR_FAILURE_WINDOW_MS;
           const prev =
             failure && nowTs - failure.windowStart < windowMs
               ? failure
@@ -901,6 +919,26 @@ export class LanWebUiServer {
             windowStart: prev.windowStart,
             lockedUntil,
           });
+          if (nowTs - this.globalPairFailures.windowStart >= windowMs) {
+            this.globalPairFailures = { count: 1, windowStart: nowTs };
+          } else {
+            this.globalPairFailures.count += 1;
+          }
+          if (this.globalPairFailures.count >= MAX_GLOBAL_PAIR_FAILURES) {
+            this.generatePairingCode();
+            this.globalPairFailures = { count: 0, windowStart: nowTs };
+            this.delegate.onAudit?.(
+              "lan.pair_global_circuit_breaker",
+              "Global pairing failure threshold reached; rotated pairing code",
+              { clientIp, threshold: MAX_GLOBAL_PAIR_FAILURES },
+              "warn",
+            );
+            res.setHeader("Retry-After", String(Math.ceil(windowMs / 1000)));
+            sendJson(res, 429, {
+              error: "Too many failed pairing attempts globally. Pairing code has been rotated.",
+            });
+            return;
+          }
           if (lockedUntil > 0) {
             this.delegate.onAudit?.(
               "lan.pair_rate_limited",

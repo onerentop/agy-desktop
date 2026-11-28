@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,9 +34,11 @@ import { ComputerUseService } from "../electron/main/computerUseService.ts";
 import { RustHostClient } from "../electron/main/hostClient.ts";
 import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
 import {
+  computeMaxModelDownloadBytes,
   LOCAL_VOICE_MODEL_CATALOG,
   LocalVoiceEngine,
   parsePcm16WavToFloat32,
+  validateVoiceModelDownloadUrl,
 } from "../electron/main/localVoiceEngine.ts";
 import { encodeQrMatrix, generateQrSvg } from "../electron/main/qrCodeSvg.ts";
 import {
@@ -516,5 +519,156 @@ describe("Batch 9: LAN WebUI, Voice, SSH Remote Hosts, Computer Use & Taskbar Ba
     );
     expect(sanitizeExternalHref("https://www.baidu.com）。")).toBe("https://www.baidu.com");
     expect(sanitizeExternalHref("https://www.baidu.com).")).toBe("https://www.baidu.com");
+  });
+
+  it("hardens LocalVoiceEngine download redirects, host whitelist, max size cap, and optional SHA-256 verification", async () => {
+    // URL whitelist & anti-SSRF / anti-downgrade checks
+    expect(
+      validateVoiceModelDownloadUrl(
+        "https://huggingface.co/handy-computer/whisper-base-gguf/resolve/main/whisper-base-Q8_0.gguf",
+      ).hostname,
+    ).toBe("huggingface.co");
+    expect(validateVoiceModelDownloadUrl("https://cdn-lfs.hf.co/repos/abc").hostname).toBe(
+      "cdn-lfs.hf.co",
+    );
+    expect(validateVoiceModelDownloadUrl("https://hf-mirror.com/foo/bar").hostname).toBe(
+      "hf-mirror.com",
+    );
+    expect(() => validateVoiceModelDownloadUrl("http://huggingface.co/foo")).toThrow(/non-HTTPS/i);
+    expect(() => validateVoiceModelDownloadUrl("https://127.0.0.1/model.gguf")).toThrow(
+      /IP or local/i,
+    );
+    expect(() => validateVoiceModelDownloadUrl("https://169.254.169.254/latest")).toThrow(
+      /IP or local/i,
+    );
+    expect(() => validateVoiceModelDownloadUrl("https://localhost/model.gguf")).toThrow(
+      /IP or local/i,
+    );
+    expect(() => validateVoiceModelDownloadUrl("https://evil.example.com/model.gguf")).toThrow(
+      /untrusted/i,
+    );
+
+    const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-voice-sec-"));
+    tempDirs.push(cacheDir);
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      // 1. Blocks downgrade / untrusted redirect targets
+      fetchSpy.mockImplementation(async () => {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://127.0.0.1:8080/evil.gguf" },
+        });
+      });
+      const engine1 = new LocalVoiceEngine({ cacheDir });
+      await expect(engine1.downloadModel("whisper-base")).rejects.toThrow(/non-HTTPS/i);
+      engine1.dispose();
+
+      // 2. Rejects responses declaring content-length above safety cap
+      const baseInfo = LOCAL_VOICE_MODEL_CATALOG.find((m) => m.id === "whisper-base");
+      expect(baseInfo).toBeDefined();
+      const maxCap = computeMaxModelDownloadBytes(baseInfo?.sizeBytes ?? 0);
+      fetchSpy.mockImplementation(async () => {
+        return new Response("GGUF", {
+          status: 200,
+          headers: { "content-length": String(maxCap + 1024) },
+        });
+      });
+      const engine2 = new LocalVoiceEngine({ cacheDir });
+      await expect(engine2.downloadModel("whisper-base")).rejects.toThrow(/exceeds safety limit/i);
+      engine2.dispose();
+
+      // 3. Supports trusted HTTPS redirect + SHA-256 mismatch rejection & valid SHA-256 acceptance
+      const validGguf = Buffer.alloc(1024 * 1024 + 16, 0);
+      validGguf.write("GGUF", 0, "ascii");
+      const expectedHash = crypto.createHash("sha256").update(validGguf).digest("hex");
+
+      fetchSpy.mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.startsWith("https://huggingface.co/")) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://cdn-lfs.hf.co/model/whisper-base-Q8_0.gguf" },
+          });
+        }
+        return new Response(validGguf, {
+          status: 200,
+          headers: { "content-length": String(validGguf.length) },
+        });
+      });
+
+      const engineBadHash = new LocalVoiceEngine({ cacheDir });
+      await expect(
+        engineBadHash.downloadModel("whisper-base", { expectedSha256: "0".repeat(64) }),
+      ).rejects.toThrow(/SHA-256 mismatch/i);
+      expect(
+        fs.existsSync(path.join(cacheDir, "whisper-base", "whisper-base-Q8_0.gguf.part")),
+      ).toBe(false);
+      engineBadHash.dispose();
+
+      const hookCalls: string[] = [];
+      const engineGoodHash = new LocalVoiceEngine({
+        cacheDir,
+        verifyModelSha256: ({ actualSha256 }) => {
+          hookCalls.push(actualSha256);
+          return actualSha256 === expectedHash;
+        },
+      });
+      const done = await engineGoodHash.downloadModel("whisper-base", {
+        expectedSha256: expectedHash,
+      });
+      expect(done.status).toBe("downloaded");
+      expect(hookCalls).toEqual([expectedHash]);
+      engineGoodHash.dispose();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("blocks full-screen ComputerUseService screenshot when a blacklisted window is visible", async () => {
+    const { desktopCapturer } = await import("electron");
+    const getSourcesMock = vi.mocked(desktopCapturer.getSources);
+    getSourcesMock.mockResolvedValueOnce([
+      {
+        id: "screen:0:0",
+        name: "Entire Screen",
+        thumbnail: { toDataURL: () => "data:image/png;base64,iVBORw0KGgo=" },
+      },
+      {
+        id: "window:42:0",
+        name: "1Password - Personal Vault",
+        thumbnail: { toDataURL: () => "data:image/png;base64,iVBORw0KGgo=" },
+      },
+    ] as never);
+
+    const mockHost = {
+      call: vi.fn(async (method: string) => {
+        if (method === "computer.getPolicyState") {
+          return {
+            enabled: true,
+            defaultMaxSteps: 5,
+            defaultTtlSeconds: 60,
+            hardBlockedProcesses: ["1password.exe", "keepass.exe"],
+            customBlockedProcesses: [],
+            activeGrant: null,
+          };
+        }
+        if (method === "computer.checkAction") {
+          return {
+            allowed: true,
+            code: "OK",
+            reason: "Allowed",
+            remainingSteps: 4,
+          };
+        }
+        return {};
+      }),
+    };
+
+    const computer = new ComputerUseService({ host: mockHost as never });
+    const res = await computer.executeAction({ kind: "screenshot" });
+    expect(res.ok).toBe(false);
+    expect(res.message).toMatch(/1Password - Personal Vault/i);
+    expect(res.capturedDataUrl).toBeUndefined();
   });
 });

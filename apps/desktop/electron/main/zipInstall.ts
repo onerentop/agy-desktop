@@ -5,6 +5,8 @@ import zlib from "node:zlib";
 const MAX_ZIP_FILES = 200;
 const MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 25 * 1024 * 1024;
+export const MAX_ZIP_ARCHIVE_BYTES = 50 * 1024 * 1024;
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
 export interface ZipEntryData {
   name: string;
@@ -26,6 +28,9 @@ export function validateSafeZipEntryPath(rawName: string): string {
   for (const seg of segments) {
     if (seg === "..") {
       throw new Error(`Zip-Slip blocked (parent traversal): "${rawName}"`);
+    }
+    if (WINDOWS_RESERVED_NAME_RE.test(seg)) {
+      throw new Error(`Unsafe ZIP entry path (Windows reserved device name): "${rawName}"`);
     }
   }
   return segments.join("/");
@@ -156,6 +161,15 @@ export function parseZipEntries(
  * when `manifest.json` / `plugin.json` is nested inside one root directory.
  */
 export function extractZipSafely(zipPath: string, destDir: string): string[] {
+  const stat = fs.statSync(zipPath);
+  if (!stat.isFile()) {
+    throw new Error(`ZIP archive path is not a regular file: "${zipPath}"`);
+  }
+  if (stat.size > MAX_ZIP_ARCHIVE_BYTES) {
+    throw new Error(
+      `ZIP archive exceeds maximum archive size limit (${MAX_ZIP_ARCHIVE_BYTES} bytes).`,
+    );
+  }
   const buf = fs.readFileSync(zipPath);
   const entries = parseZipEntries(buf);
   if (entries.length === 0) {

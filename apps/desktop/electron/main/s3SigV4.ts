@@ -117,6 +117,51 @@ export function signS3Request(input: SignS3RequestInput): Record<string, string>
   return out;
 }
 
+const S3_BUCKET_NAME_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+export const MAX_S3_VAULT_RESPONSE_BYTES = 10 * 1024 * 1024;
+
+async function readResponseTextWithLimit(res: Response, maxBytes: number): Promise<string> {
+  const contentLengthHeader = res.headers?.get("content-length");
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`S3 response exceeds maximum allowed size of ${maxBytes} bytes.`);
+    }
+  }
+
+  if (res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new Error(`S3 response exceeds maximum allowed size of ${maxBytes} bytes.`);
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(
+      chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)),
+    ).toString("utf8");
+  }
+
+  const text = await res.text();
+  if (Buffer.byteLength(text, "utf8") > maxBytes) {
+    throw new Error(`S3 response exceeds maximum allowed size of ${maxBytes} bytes.`);
+  }
+  return text;
+}
+
 export function buildS3ObjectUrl(
   cfg: S3SyncConfig,
   objectKey?: string,
@@ -126,6 +171,11 @@ export function buildS3ObjectUrl(
   const bucket = cfg.bucket.trim();
   if (!endpointRaw) throw new Error("S3 endpoint URL is required.");
   if (!bucket) throw new Error("S3 bucket name is required.");
+  if (!S3_BUCKET_NAME_RE.test(bucket)) {
+    throw new Error(
+      "Invalid S3 bucket name: must be 3-63 lowercase letters, digits, dots, or hyphens, starting and ending with a letter or digit.",
+    );
+  }
 
   const parsed = new URL(endpointRaw);
   if (parsed.protocol !== "https:" && !(allowInsecure && parsed.protocol === "http:")) {
@@ -133,6 +183,12 @@ export function buildS3ObjectUrl(
       "S3 endpoint must use https:// (enable 'Allow Insecure Endpoints' in Network settings only for local HTTP MinIO).",
     );
   }
+
+  // Strip any embedded credentials, query string, or fragment from endpoint URL
+  parsed.username = "";
+  parsed.password = "";
+  parsed.search = "";
+  parsed.hash = "";
 
   const cleanKey = (objectKey ?? "").replace(/^\/+/, "");
   const basePath = parsed.pathname.replace(/\/+$/, "");
@@ -177,9 +233,17 @@ export async function testS3Connection(
     const res = await fetch(url, {
       method: "HEAD",
       headers,
+      redirect: "manual",
       signal: AbortSignal.timeout(30_000),
     });
     const latencyMs = Date.now() - started;
+    if (res.status >= 300 && res.status < 400) {
+      return {
+        ok: false,
+        latencyMs,
+        message: `S3 endpoint attempted redirect (HTTP ${res.status}), which is blocked for security.`,
+      };
+    }
     if (res.ok) {
       return { ok: true, latencyMs, message: `S3 bucket reachable (HTTP ${res.status})` };
     }
@@ -228,8 +292,14 @@ export async function pushVaultToS3(
     method: "PUT",
     headers,
     body: vaultJson,
+    redirect: "manual",
     signal: AbortSignal.timeout(30_000),
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(
+      `S3 PUT blocked redirect response (HTTP ${res.status}) to prevent SSRF or protocol downgrade.`,
+    );
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`S3 PUT failed (HTTP ${res.status}): ${body.slice(0, 240)}`);
@@ -261,11 +331,18 @@ export async function pullVaultFromS3(
   const res = await fetch(url, {
     method: "GET",
     headers,
+    redirect: "manual",
     signal: AbortSignal.timeout(30_000),
   });
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(
+      `S3 GET blocked redirect response (HTTP ${res.status}) to prevent SSRF or protocol downgrade.`,
+    );
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`S3 GET failed (HTTP ${res.status}): ${body.slice(0, 240)}`);
   }
-  return await res.text();
+  return await readResponseTextWithLimit(res, MAX_S3_VAULT_RESPONSE_BYTES);
 }
