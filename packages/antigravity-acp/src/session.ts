@@ -1,9 +1,6 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
-import { Readable, Writable } from "node:stream";
-import * as acp from "@agentclientprotocol/sdk";
+import type * as acp from "@agentclientprotocol/sdk";
 import type {
   AcpNormalizedEvent,
   AttachmentInput,
@@ -18,20 +15,8 @@ import type {
   SlashCommand,
 } from "@agy-desktop/shared";
 import { buildPromptContentBlocks } from "./attachments.ts";
-import { killProcessTree } from "./auth.ts";
-import {
-  isCompatibleAntigravityVersion,
-  recordObservedAntigravityVersion,
-  resolveAgySpawnSpec,
-  supportsPromptSteering,
-} from "./binary.ts";
-import {
-  type AgyProfile,
-  buildAgyArgs,
-  buildAgyEnv,
-  cleanupTempDirWithRetry,
-  createProcessTempDir,
-} from "./profile.ts";
+import { AcpProcessHost, type AcpRuntimeRetryNotice, type AcpSessionSlot } from "./processHost.ts";
+import type { AgyProfile } from "./profile.ts";
 import {
   createReadCompletionRepair,
   extractAskQuestionFromPermission,
@@ -47,7 +32,6 @@ import {
   parseAcpConfigOptions,
   selectPermissionOptionId,
 } from "./protocol.ts";
-import { createAntigravityStdoutFilter } from "./stream-filter.ts";
 import {
   type AntigravityTurnFailure,
   inspectNativeTurnOutcome,
@@ -137,6 +121,8 @@ export interface AcpSessionRuntimeOptions {
   resumeAcpSessionId?: string | null;
   /** Override spawn args (primarily for mock ACP tests). */
   customArgs?: string[];
+  /** Optional shared long-lived `AcpProcessHost` for single-process multi-session multiplexing. */
+  sharedHost?: AcpProcessHost | null;
   callbacks: AcpHostCallbacks;
 }
 
@@ -287,32 +273,6 @@ export interface AcpSessionStartResult {
   accountTier: AcpAccountTier | null;
 }
 
-export interface AcpRuntimeRetryNotice {
-  attempt: number;
-  isRateLimit: boolean;
-  retrySeconds: number;
-  summary: string;
-}
-
-/**
- * Parses internal `agy acp` `run.go` retry log lines (e.g. HTTP 429 ResourceExhausted)
- * so silent backend retries are surfaced live to the desktop UI instead of hanging silently.
- */
-export function parseAcpRuntimeRetryLine(line: string): AcpRuntimeRetryNotice | null {
-  const match = /Run:\s*attempt\s+(\d+)\s+failed\s+\((.+?)\),\s*retrying in\s+([0-9.]+)s/i.exec(
-    line,
-  );
-  if (!match) return null;
-  const attempt = Number.parseInt(match[1] ?? "1", 10) || 1;
-  const rawReason = (match[2] ?? "").trim();
-  const retrySeconds = Math.max(1, Math.round(Number.parseFloat(match[3] ?? "0") || 1));
-  const isRateLimit = /429|resource_?exhausted|quota/i.test(rawReason);
-  const summary = isRateLimit
-    ? `模型限流 / 配额不足 (HTTP 429)，第 ${attempt} 次重试 (${retrySeconds}s)… 可切换模型或取消`
-    : `上游请求异常，第 ${attempt} 次重试 (${retrySeconds}s)…`;
-  return { attempt, isRateLimit, retrySeconds, summary };
-}
-
 export interface AcpSessionAttachOptions {
   sessionId: string;
   cwd: string;
@@ -339,25 +299,14 @@ function normalizeAdditionalDirs(dirs?: string[]): string[] {
 }
 
 export class AcpSessionRuntime {
-  private child: ChildProcessWithoutNullStreams | null = null;
-  private connection: acp.ClientConnection | null = null;
-  private tempDir: string | null = null;
-  private logFilePath: string | null = null;
-  private logFileOffset = 0;
-  private logPollTimer: ReturnType<typeof setInterval> | null = null;
+  private host: AcpProcessHost | null = null;
+  private readonly ownsHost: boolean;
   private boundSessionId: string;
   private boundCwd: string;
   private boundCallbacks: AcpHostCallbacks;
-  private prewarmed = false;
-  private supportsAdditionalDirectoriesCap = false;
-  private supportsSessionCloseCap = false;
-  private supportsSystemPromptAppendCap = false;
   private appliedNativeSystemPrompt: string | null = null;
-  private agentVersion: string | null = null;
-  private compatibleVersion = true;
   private acpSessionId: string | null = null;
   private activeTurnId: string | null = null;
-  private steersWithPrompt = true;
   private models: ModelOption[] = [];
   private currentModelId: string | null = null;
   private currentThoughtLevel: string | null = null;
@@ -372,14 +321,28 @@ export class AcpSessionRuntime {
     this.boundSessionId = options.sessionId;
     this.boundCwd = options.cwd;
     this.boundCallbacks = options.callbacks;
+    if (options.sharedHost) {
+      this.host = options.sharedHost;
+      this.ownsHost = false;
+    } else {
+      this.ownsHost = true;
+    }
+  }
+
+  private get connection(): acp.ClientConnection | null {
+    return this.host?.connection ?? null;
+  }
+
+  get hostPid(): number | null {
+    return this.host?.pid ?? null;
   }
 
   get isRunning(): boolean {
-    return this.child !== null && !this.closed;
+    return !this.closed && Boolean(this.host?.isRunning);
   }
 
   get isPrewarmed(): boolean {
-    return this.prewarmed && this.isRunning;
+    return !this.closed && Boolean(this.host?.isReady);
   }
 
   get isSessionAttached(): boolean {
@@ -387,15 +350,15 @@ export class AcpSessionRuntime {
   }
 
   get supportsAdditionalDirectories(): boolean {
-    return this.supportsAdditionalDirectoriesCap;
+    return Boolean(this.host?.supportsAdditionalDirectories);
   }
 
   get supportsSessionClose(): boolean {
-    return this.supportsSessionCloseCap;
+    return Boolean(this.host?.supportsSessionClose);
   }
 
   get supportsSystemPromptAppend(): boolean {
-    return this.supportsSystemPromptAppendCap;
+    return Boolean(this.host?.supportsSystemPromptAppend);
   }
 
   get nativeSystemPromptApplied(): string | null {
@@ -415,7 +378,7 @@ export class AcpSessionRuntime {
   }
 
   get canSteer(): boolean {
-    return this.steersWithPrompt;
+    return this.host?.steersWithPrompt ?? true;
   }
 
   get nativeSessionId(): string | null {
@@ -434,14 +397,58 @@ export class AcpSessionRuntime {
     return this.accountTier;
   }
 
+  private createSlot(acpSessionId: string): AcpSessionSlot {
+    return {
+      acpSessionId,
+      handleSessionUpdate: (notification) => this.handleSessionUpdate(notification),
+      handlePermissionRequest: (params) => this.handlePermissionRequest(params),
+      handleElicitationRequest: (params) => this.handleElicitationRequest(params),
+      handleReadTextFile: (params) => this.handleReadTextFile(params),
+      onAuthorizationUrl: (url) => {
+        if (!this.closed) {
+          this.boundCallbacks.onEvent({ type: "auth_url", url });
+        }
+      },
+      onRetryNotice: (notice: AcpRuntimeRetryNotice) => {
+        if (!this.closed && this.activeTurnId && this.boundSessionId) {
+          this.boundCallbacks.onEvent({
+            type: "runtime_status",
+            sessionId: this.boundSessionId,
+            status: "waiting_model",
+            message: notice.summary,
+            isRateLimit: notice.isRateLimit,
+            retryAttempt: notice.attempt,
+            modelId: this.currentModelId,
+          });
+        }
+      },
+      onHostExit: (reason: string) => {
+        if (this.closed) return;
+        this.closed = true;
+        if (this.boundSessionId) {
+          this.boundCallbacks.onEvent({
+            type: "runtime_status",
+            sessionId: this.boundSessionId,
+            status: "error",
+            message: reason,
+          });
+        }
+      },
+      isTurnActive: () => this.activeTurnId !== null,
+    };
+  }
+
   /**
-   * Phase 1: Spawns `agy acp`, performs `initialize`, and completes `authenticate`.
-   * Safe to run in the background before any session is attached (saves ~3s cold start).
+   * Phase 1: Ensures the underlying `AcpProcessHost` (shared or dedicated) has spawned,
+   * performed `initialize`, and completed `authenticate`.
    */
   async prewarm(): Promise<void> {
-    if (this.prewarmed && this.isRunning) return;
-    const { binaryPath, profile, authMethod, apiKey } = this.options;
-    if (this.boundSessionId) {
+    if (this.closed) {
+      throw new Error("ACP session runtime is closed");
+    }
+    if (this.host?.isReady) return;
+
+    if (this.boundSessionId && this.ownsHost) {
       this.boundCallbacks.onEvent({
         type: "runtime_status",
         sessionId: this.boundSessionId,
@@ -450,210 +457,63 @@ export class AcpSessionRuntime {
       });
     }
 
-    const tempDir = createProcessTempDir();
-    this.tempDir = tempDir;
-    const logFilePath = this.options.customArgs ? null : path.join(tempDir, "acp-runtime.log");
-    this.logFilePath = logFilePath;
-    this.logFileOffset = 0;
-
-    const args =
-      this.options.customArgs ??
-      buildAgyArgs(profile, [], this.options.additionalDirs ?? [], {
+    if (!this.host) {
+      this.host = new AcpProcessHost({
+        binaryPath: this.options.binaryPath,
+        profile: this.options.profile,
+        authMethod: this.options.authMethod,
+        apiKey: this.options.apiKey,
+        vertexProject: this.options.vertexProject,
+        vertexLocation: this.options.vertexLocation,
+        vertexCredentialsPath: this.options.vertexCredentialsPath,
+        networkProxy: this.options.networkProxy,
         includeDefaultCustomizations: this.options.includeDefaultCustomizations,
         agentName: this.options.agentName,
-        logFilePath,
-      });
-    const env = this.options.customArgs
-      ? { ...process.env }
-      : buildAgyEnv({
-          profile,
-          tempDir,
-          authMethod,
-          apiKey,
-          vertexProject: this.options.vertexProject,
-          vertexLocation: this.options.vertexLocation,
-          vertexCredentialsPath: this.options.vertexCredentialsPath,
-          networkProxy: this.options.networkProxy,
-        });
-
-    const spec = resolveAgySpawnSpec(binaryPath, args);
-    const child = spawn(spec.command, spec.args, {
-      cwd: this.boundCwd,
-      stdio: ["pipe", "pipe", "pipe"],
-      env,
-      windowsHide: true,
-      detached: process.platform !== "win32",
-    });
-    this.child = child;
-
-    let spawnErrReject: ((err: Error) => void) | null = null;
-    const spawnErrPromise = new Promise<never>((_resolve, reject) => {
-      spawnErrReject = reject;
-    });
-    // Prevent unhandled rejection if initialize succeeds before any late error event
-    spawnErrPromise.catch(() => {});
-
-    child.once("error", (err) => {
-      if (this.child === child) {
-        this.child = null;
-      }
-      this.prewarmed = false;
-      spawnErrReject?.(err);
-      if (!this.closed && this.boundSessionId) {
-        this.boundCallbacks.onEvent({
-          type: "runtime_status",
-          sessionId: this.boundSessionId,
-          status: "error",
-          message: `Antigravity ACP 进程启动失败: ${err.message}`,
-        });
-      }
-    });
-
-    let stderrTail = "";
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4096);
-    });
-
-    child.once("exit", (code, signal) => {
-      this.child = null;
-      this.prewarmed = false;
-      if (!this.closed && this.boundSessionId) {
-        this.boundCallbacks.onEvent({
-          type: "runtime_status",
-          sessionId: this.boundSessionId,
-          status: "error",
-          message: `Antigravity ACP 进程意外退出 (code=${String(code)}, signal=${String(signal)}): ${stderrTail.trim()}`,
-        });
-      }
-    });
-
-    const stdoutFilter = createAntigravityStdoutFilter({
-      onAuthorizationUrl: (parsed) => {
-        this.boundCallbacks.onEvent({ type: "auth_url", url: parsed.authorizationUrl });
-      },
-    });
-
-    const webStdout = (Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>).pipeThrough(
-      stdoutFilter,
-    );
-    const webStdin = Writable.toWeb(child.stdin) as WritableStream<Uint8Array>;
-    const stream = acp.ndJsonStream(webStdin, webStdout);
-
-    const app = acp
-      .client()
-      .onNotification("session/update", (ctx) => {
-        this.handleSessionUpdate(ctx.params);
-      })
-      .onRequest("session/request_permission", async (ctx) => {
-        return await this.handlePermissionRequest(ctx.params);
-      })
-      .onRequest("elicitation/create", async (ctx) => {
-        return await this.handleElicitationRequest(ctx.params);
-      })
-      .onRequest("fs/read_text_file", async (ctx) => {
-        let succeeded = false;
-        try {
-          const content = await this.boundCallbacks.readWorkspaceTextFile({
-            sessionId: this.boundSessionId,
-            cwd: this.boundCwd,
-            filePath: ctx.params.path,
-          });
-          succeeded = true;
-          return { content };
-        } finally {
-          const repaired = this.readRepair.markReadServed(ctx.params.path, succeeded);
-          if (repaired && this.boundSessionId) {
+        additionalDirs: this.options.additionalDirs,
+        customArgs: this.options.customArgs,
+        cwd: this.boundCwd,
+        onAuthorizationUrl: (url) => {
+          if (!this.closed) {
+            this.boundCallbacks.onEvent({ type: "auth_url", url });
+          }
+        },
+        onUnexpectedExit: (_host, reason) => {
+          if (!this.closed && !this.acpSessionId && this.boundSessionId) {
             this.boundCallbacks.onEvent({
-              type: "tool_call",
+              type: "runtime_status",
               sessionId: this.boundSessionId,
-              turnId: this.activeTurnId ?? "post-settle",
-              toolCallId: repaired.toolCallId,
-              title: repaired.title,
-              kind: repaired.kind,
-              status: repaired.status,
+              status: "error",
+              message: reason,
             });
           }
-        }
+        },
       });
-
-    const connection = app.connect(stream);
-    this.connection = connection;
-
-    // Honest clientInfo declaration + read-only fs capability (writeTextFile: false preserves diff edits)
-    // + form elicitation capability so `ask_question` renders interactive clickable AskToolCards
-    // instead of falling back to plain markdown text.
-    const initResult = await Promise.race([
-      connection.agent.request("initialize", {
-        protocolVersion: acp.PROTOCOL_VERSION,
-        clientInfo: {
-          name: "agy-desktop",
-          title: "AGY Desktop",
-          version: "0.1.0",
-        },
-        clientCapabilities: {
-          fs: {
-            readTextFile: true,
-            writeTextFile: false,
-          },
-          terminal: false,
-          elicitation: {
-            form: {},
-          },
-        },
-      }),
-      spawnErrPromise,
-    ]);
-
-    this.agentVersion = initResult.agentInfo?.version ?? null;
-    if (!this.options.customArgs) {
-      recordObservedAntigravityVersion(binaryPath, this.agentVersion);
-    }
-    this.compatibleVersion = isCompatibleAntigravityVersion(this.agentVersion);
-    this.steersWithPrompt = supportsPromptSteering(this.agentVersion);
-    const agentCaps = initResult.agentCapabilities as Record<string, unknown> | undefined;
-    const sessionCaps =
-      (agentCaps?.sessionCapabilities as Record<string, unknown> | undefined) ??
-      (agentCaps?.session_capabilities as Record<string, unknown> | undefined);
-    this.supportsAdditionalDirectoriesCap = sessionCaps?.additionalDirectories != null;
-    this.supportsSessionCloseCap = sessionCaps?.close != null;
-    const agentMeta = agentCaps?._meta as Record<string, unknown> | undefined;
-    const agyMeta = agentMeta?.antigravity as Record<string, unknown> | undefined;
-    const sysPromptMeta = agyMeta?.systemPrompt as Record<string, unknown> | undefined;
-    this.supportsSystemPromptAppendCap = sysPromptMeta?.append === true;
-
-    // Authenticate eagerly if auth methods are advertised.
-    if (Array.isArray(initResult.authMethods) && initResult.authMethods.length > 0) {
-      const hasMethod = initResult.authMethods.some((m: { id?: string }) => m.id === authMethod);
-      if (hasMethod) {
-        try {
-          await connection.agent.request("authenticate", { methodId: authMethod });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.toLowerCase().includes("auth")) {
-            throw err;
-          }
-        }
-      }
     }
 
-    this.prewarmed = true;
+    await this.host.ensureReady();
   }
 
   /**
    * Phase 2: Binds a concrete desktop session (`sessionId`, `cwd`, `mcpServers`, `callbacks`)
-   * to an already pre-warmed process via `session/new` or `session/resume` (~35-70ms).
+   * to the ready `AcpProcessHost` via `session/new` or `session/resume` (~40-70ms on warm host).
    */
   async attachSession(binding: AcpSessionAttachOptions): Promise<AcpSessionStartResult> {
     this.boundSessionId = binding.sessionId;
     this.boundCwd = binding.cwd;
     this.boundCallbacks = binding.callbacks;
 
-    if (!this.prewarmed || !this.connection || !this.isRunning) {
+    if (!this.host?.isReady) {
       await this.prewarm();
     }
-    const connection = this.connection;
-    if (!connection) {
+    const host = this.host;
+    const connection = host?.connection;
+    if (!host || !connection) {
       throw new Error("ACP connection is not initialized");
+    }
+
+    if (this.acpSessionId) {
+      host.unregisterSession(this.acpSessionId);
+      this.acpSessionId = null;
     }
 
     let sessionResp: {
@@ -664,17 +524,17 @@ export class AcpSessionRuntime {
     };
 
     const acpMcpServers = formatAcpMcpServers(binding.mcpServers ?? []);
-    const additionalDirectories = this.supportsAdditionalDirectoriesCap
+    const additionalDirectories = host.supportsAdditionalDirectories
       ? normalizeAdditionalDirs(binding.additionalDirs)
       : [];
     const extraDirField = additionalDirectories.length > 0 ? { additionalDirectories } : {};
     const trimmedSystemPromptAppend = binding.systemPromptAppend?.trim() ?? "";
     const sessionMetaField =
-      this.supportsSystemPromptAppendCap && trimmedSystemPromptAppend
+      host.supportsSystemPromptAppend && trimmedSystemPromptAppend
         ? { _meta: { antigravity: { systemPrompt: { append: trimmedSystemPromptAppend } } } }
         : {};
     this.appliedNativeSystemPrompt =
-      this.supportsSystemPromptAppendCap && trimmedSystemPromptAppend
+      host.supportsSystemPromptAppend && trimmedSystemPromptAppend
         ? trimmedSystemPromptAppend
         : null;
 
@@ -710,6 +570,8 @@ export class AcpSessionRuntime {
     }
 
     this.acpSessionId = sessionResp.sessionId;
+    host.registerSession(this.createSlot(sessionResp.sessionId));
+
     const parsedTier = parseAcpAccountTier(sessionResp._meta);
     if (parsedTier) {
       this.accountTier = parsedTier;
@@ -737,10 +599,10 @@ export class AcpSessionRuntime {
 
     return {
       acpSessionId: sessionResp.sessionId,
-      agentVersion: this.agentVersion,
-      compatibleVersion: this.compatibleVersion,
-      steersWithPrompt: this.steersWithPrompt,
-      supportsSystemPromptAppend: this.supportsSystemPromptAppendCap,
+      agentVersion: host.agentVersion,
+      compatibleVersion: host.compatibleVersion,
+      steersWithPrompt: host.steersWithPrompt,
+      supportsSystemPromptAppend: host.supportsSystemPromptAppend,
       nativeSystemPromptApplied: this.appliedNativeSystemPrompt,
       models: this.models,
       currentModelId: this.currentModelId,
@@ -756,7 +618,7 @@ export class AcpSessionRuntime {
    * without issuing another `session/new` RPC round-trip.
    */
   rebindSession(sessionId: string, callbacks: AcpHostCallbacks): AcpSessionStartResult {
-    if (!this.isRunning || !this.acpSessionId) {
+    if (!this.isRunning || !this.acpSessionId || !this.host) {
       throw new Error("Cannot rebind ACP runtime without an active attached session");
     }
     this.boundSessionId = sessionId;
@@ -779,10 +641,10 @@ export class AcpSessionRuntime {
 
     return {
       acpSessionId: this.acpSessionId,
-      agentVersion: this.agentVersion,
-      compatibleVersion: this.compatibleVersion,
-      steersWithPrompt: this.steersWithPrompt,
-      supportsSystemPromptAppend: this.supportsSystemPromptAppendCap,
+      agentVersion: this.host.agentVersion,
+      compatibleVersion: this.host.compatibleVersion,
+      steersWithPrompt: this.host.steersWithPrompt,
+      supportsSystemPromptAppend: this.host.supportsSystemPromptAppend,
       nativeSystemPromptApplied: this.appliedNativeSystemPrompt,
       models: this.models,
       currentModelId: this.currentModelId,
@@ -877,7 +739,7 @@ export class AcpSessionRuntime {
     const beforeStepIdx = this.options.customArgs
       ? -1
       : await readLastNativeStepIndex(this.options.profile, this.acpSessionId);
-    this.startTurnLogWatcher();
+    this.host?.notifyTurnStateChanged();
     try {
       const result = await this.connection.agent.request("session/prompt", {
         sessionId: this.acpSessionId,
@@ -950,71 +812,39 @@ export class AcpSessionRuntime {
       });
       throw err;
     } finally {
-      this.stopTurnLogWatcher();
       this.readRepair.reset();
       if (this.activeTurnId === turnId) {
         this.activeTurnId = null;
       }
+      this.host?.notifyTurnStateChanged();
     }
   }
 
-  private startTurnLogWatcher(): void {
-    this.stopTurnLogWatcher();
-    const logPath = this.logFilePath;
-    if (!logPath) return;
-    // Fast-forward offset to current EOF so only retries from this turn are reported
+  private async handleReadTextFile(
+    params: acp.ReadTextFileRequest,
+  ): Promise<acp.ReadTextFileResponse> {
+    let succeeded = false;
     try {
-      if (fs.existsSync(logPath)) {
-        this.logFileOffset = fs.statSync(logPath).size;
+      const content = await this.boundCallbacks.readWorkspaceTextFile({
+        sessionId: this.boundSessionId,
+        cwd: this.boundCwd,
+        filePath: params.path,
+      });
+      succeeded = true;
+      return { content };
+    } finally {
+      const repaired = this.readRepair.markReadServed(params.path, succeeded);
+      if (repaired && this.boundSessionId) {
+        this.boundCallbacks.onEvent({
+          type: "tool_call",
+          sessionId: this.boundSessionId,
+          turnId: this.activeTurnId ?? "post-settle",
+          toolCallId: repaired.toolCallId,
+          title: repaired.title,
+          kind: repaired.kind,
+          status: repaired.status,
+        });
       }
-    } catch {
-      // ignore
-    }
-    this.logPollTimer = setInterval(() => {
-      if (!this.activeTurnId || this.closed) {
-        this.stopTurnLogWatcher();
-        return;
-      }
-      try {
-        if (!fs.existsSync(logPath)) return;
-        const size = fs.statSync(logPath).size;
-        if (size <= this.logFileOffset) return;
-        const toRead = Math.min(size - this.logFileOffset, 16384);
-        const buf = Buffer.alloc(toRead);
-        const fd = fs.openSync(logPath, "r");
-        try {
-          fs.readSync(fd, buf, 0, toRead, this.logFileOffset);
-        } finally {
-          fs.closeSync(fd);
-        }
-        this.logFileOffset += toRead;
-        const chunk = buf.toString("utf8");
-        let latestNotice: AcpRuntimeRetryNotice | null = null;
-        for (const line of chunk.split(/\r?\n/)) {
-          const parsed = parseAcpRuntimeRetryLine(line);
-          if (parsed) latestNotice = parsed;
-        }
-        if (latestNotice && this.boundSessionId) {
-          this.boundCallbacks.onEvent({
-            type: "runtime_status",
-            sessionId: this.boundSessionId,
-            status: "waiting_model",
-            message: latestNotice.summary,
-            isRateLimit: latestNotice.isRateLimit,
-            retryAttempt: latestNotice.attempt,
-            modelId: this.currentModelId,
-          });
-        }
-      } catch {
-        // best-effort log tailing
-      }
-    }, 1000);
-  }
-
-  private stopTurnLogWatcher(): void {
-    if (this.logPollTimer) {
-      clearInterval(this.logPollTimer);
-      this.logPollTimer = null;
     }
   }
 
@@ -1028,30 +858,34 @@ export class AcpSessionRuntime {
   }
 
   async stop(): Promise<void> {
+    if (this.closed && !this.ownsHost) return;
     this.closed = true;
-    this.stopTurnLogWatcher();
-    const child = this.child;
-    const conn = this.connection;
-    const tempDir = this.tempDir;
-    this.child = null;
-    this.connection = null;
-    this.tempDir = null;
+    const host = this.host;
+    const acpSid = this.acpSessionId;
+    this.acpSessionId = null;
+    this.activeTurnId = null;
 
-    try {
-      conn?.close();
-    } catch {
-      // ignore
-    }
-    if (child) {
-      try {
-        child.stdin.end();
-      } catch {
-        // ignore
+    if (host && acpSid) {
+      host.unregisterSession(acpSid);
+      if (host.supportsSessionClose && host.isRunning && host.connection) {
+        try {
+          await Promise.race([
+            host.connection.agent.request("session/close", { sessionId: acpSid }),
+            new Promise((resolve) => setTimeout(resolve, 1000)),
+          ]);
+        } catch {
+          // ignore close race
+        }
       }
-      await killProcessTree(child.pid);
     }
-    if (tempDir) {
-      await cleanupTempDirWithRetry(tempDir);
+
+    if (this.ownsHost) {
+      this.host = null;
+      if (host) {
+        await host.stop();
+      }
+    } else {
+      host?.notifyTurnStateChanged();
     }
   }
 

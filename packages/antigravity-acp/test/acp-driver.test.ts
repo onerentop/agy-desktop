@@ -735,7 +735,7 @@ rl.on("line", (line) => {
     }
   });
 
-  it("maintains a 2-slot standby pool, negotiates additionalDirectories, and evicts LRU idle sessions", async () => {
+  it("multiplexes sessions on a single shared host, negotiates additionalDirectories, and evicts LRU idle sessions via session/close", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-multislot-acp-"));
     const extraDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-extra-root-"));
     tempDirs.push(dir, extraDir);
@@ -775,6 +775,8 @@ rl.on("line", (line) => {
         configOptions: [],
       },
     });
+  } else if (msg.method === "session/close") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
   }
 });
 `,
@@ -825,17 +827,19 @@ rl.on("line", (line) => {
     const pool = new AcpSessionPool({ standbyPoolSize: 2 });
     const profile = prepareProfile(dir);
     try {
-      // 1. Prewarm fills both slots and survives invalidate + re-prewarm
+      // 1. Prewarm maintains 1 shared long-lived host and survives invalidate + re-prewarm
       await pool.prewarmStandby({
         binaryPath: process.execPath,
         customArgs: [mockWithAddDirs],
         profile,
         authMethod: "oauth-personal",
       });
-      expect(pool.warmStandbyCount()).toBe(2);
+      expect(pool.warmStandbyCount()).toBe(1);
+      expect(pool.sharedHostCount()).toBe(1);
 
       await pool.invalidateStandby();
       expect(pool.warmStandbyCount()).toBe(0);
+      expect(pool.sharedHostCount()).toBe(0);
 
       await pool.prewarmStandby({
         binaryPath: process.execPath,
@@ -843,9 +847,9 @@ rl.on("line", (line) => {
         profile,
         authMethod: "oauth-personal",
       });
-      expect(pool.warmStandbyCount()).toBe(2);
+      expect(pool.warmStandbyCount()).toBe(1);
 
-      // 2. Two back-to-back sessions (including one with additionalDirs) both claim warm standbys
+      // 2. Two back-to-back sessions (including one with additionalDirs) share the exact same OS process
       const first = await pool.ensureStarted({
         sessionId: "slot-s1",
         cwd: dir,
@@ -869,21 +873,25 @@ rl.on("line", (line) => {
         callbacks: makeCallbacks(),
       });
       expect(second.fromStandby).toBe(true);
+      expect(first.runtime.hostPid).not.toBeNull();
+      expect(second.runtime.hostPid).toBe(first.runtime.hostPid);
+      expect(pool.sharedHostCount()).toBe(1);
 
-      // 3. LRU idle eviction keeps busy & pinned sessions while trimming oldest idle session
+      // 3. LRU idle eviction closes slot-s1 via session/close without killing the shared host or slot-s2
       const evicted = await pool.evictIdleSessions(1, () => false, "slot-s2");
       expect(evicted).toBe(1);
       expect(pool.get("slot-s1")).toBeUndefined();
       expect(pool.get("slot-s2")?.isRunning).toBe(true);
+      expect(pool.sharedHostCount()).toBe(1);
 
-      // 4. Legacy server without `additionalDirectories` capability preserves warm standby and falls back to cold start
+      // 4. Legacy server without `additionalDirectories` capability preserves shared host and falls back to dedicated process
       await pool.prewarmStandby({
         binaryPath: process.execPath,
         customArgs: [mockWithoutAddDirs],
         profile,
         authMethod: "oauth-personal",
       });
-      expect(pool.warmStandbyCount()).toBe(2);
+      expect(pool.warmStandbyCount()).toBe(1);
 
       const legacyMulti = await pool.ensureStarted({
         sessionId: "legacy-multi",
@@ -896,7 +904,7 @@ rl.on("line", (line) => {
         callbacks: makeCallbacks(),
       });
       expect(legacyMulti.fromStandby).toBe(false);
-      expect(pool.warmStandbyCount()).toBeGreaterThanOrEqual(1);
+      expect(pool.warmStandbyCount()).toBe(1);
     } finally {
       await pool.stopAll();
     }
@@ -1291,6 +1299,251 @@ rl.on("line", (line) => {
       await pool.invalidateStandby();
       expect(released).toContain("prewarm:slot-2");
       expect(pool.warmProjectStandbyCount()).toBe(0);
+    } finally {
+      await pool.stopAll();
+    }
+  });
+
+  it("multiplexes concurrent prompts, permissions, file reads, and session/close with strict isolation and crash recovery", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-mux-conc-"));
+    const cwdA = path.join(dir, "proj-a");
+    const cwdB = path.join(dir, "proj-b");
+    fs.mkdirSync(cwdA, { recursive: true });
+    fs.mkdirSync(cwdB, { recursive: true });
+    tempDirs.push(dir);
+
+    const mockPath = path.join(dir, "mock-mux.mjs");
+    fs.writeFileSync(
+      mockPath,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let nextSessionSeq = 0;
+let nextClientReqId = 500;
+const pendingClient = new Map();
+const closedSessions = [];
+const sessionCwds = new Map();
+
+function callClient(method, params) {
+  const id = nextClientReqId++;
+  send({ jsonrpc: "2.0", id, method, params });
+  return new Promise((resolve) => pendingClient.set(id, resolve));
+}
+
+rl.on("line", async (line) => {
+  const msg = JSON.parse(line);
+  if (msg.id && !msg.method && pendingClient.has(msg.id)) {
+    const res = pendingClient.get(msg.id);
+    pendingClient.delete(msg.id);
+    res(msg.result);
+    return;
+  }
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: msg.params.protocolVersion,
+        agentInfo: { name: "mock-mux", version: "1.5.18" },
+        agentCapabilities: {
+          sessionCapabilities: { additionalDirectories: {}, close: {}, resume: {} },
+          _meta: { antigravity: { systemPrompt: { append: true } } },
+        },
+        authMethods: [],
+      },
+    });
+  } else if (msg.method === "session/new") {
+    nextSessionSeq += 1;
+    const sid = "mux-acp-" + nextSessionSeq;
+    sessionCwds.set(sid, msg.params.cwd);
+    // Immediately emit an early available_commands_update notification to test host buffering
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "plan", description: "Plan mode" }],
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions: [] } });
+  } else if (msg.method === "session/resume") {
+    sessionCwds.set(msg.params.sessionId, msg.params.cwd);
+    send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [] } });
+  } else if (msg.method === "session/close") {
+    closedSessions.push(msg.params.sessionId);
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    const promptText = msg.params.prompt?.[0]?.text ?? "";
+    const perm = await callClient("session/request_permission", {
+      sessionId: sid,
+      toolCall: { toolCallId: "tc-" + sid, title: "Read file", kind: "read" },
+      options: [{ optionId: "allow_1", name: "Allow", kind: "allow_once" }],
+    });
+    const fileRes = await callClient("fs/read_text_file", {
+      sessionId: sid,
+      path: "marker.txt",
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: sid,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text:
+              "sid=" +
+              sid +
+              "|file=" +
+              (fileRes?.content ?? "") +
+              "|perm=" +
+              (perm?.outcome?.optionId ?? "") +
+              "|closed=" +
+              closedSessions.join(",") +
+              "|prompt=" +
+              promptText,
+          },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const pool = new AcpSessionPool({ standbyPoolSize: 1 });
+    const profile = prepareProfile(dir);
+    const eventsA: AcpNormalizedEvent[] = [];
+    const eventsB: AcpNormalizedEvent[] = [];
+    const permsA: string[] = [];
+    const permsB: string[] = [];
+
+    const makeCbs = (events: AcpNormalizedEvent[], perms: string[], fileContent: string) => ({
+      onEvent: (ev: AcpNormalizedEvent) => events.push(ev),
+      evaluatePermission: async (input: { sessionId: string; toolTitle: string }) => {
+        perms.push(`${input.sessionId}:${input.toolTitle}`);
+        return { decision: "allow" as const, toolKey: "read", reason: "ok" };
+      },
+      awaitUserPermission: async () => ({ decision: "allow_once" as const }),
+      awaitUserAsk: async () => ({ optionIds: [] }),
+      readWorkspaceTextFile: async (input: { cwd: string }) =>
+        `${fileContent}@${path.basename(input.cwd)}`,
+    });
+
+    try {
+      const [a, b] = await Promise.all([
+        pool.ensureStarted({
+          sessionId: "desktop-a",
+          cwd: cwdA,
+          binaryPath: process.execPath,
+          customArgs: [mockPath],
+          profile,
+          authMethod: "oauth-personal",
+          callbacks: makeCbs(eventsA, permsA, "DATA_A"),
+        }),
+        pool.ensureStarted({
+          sessionId: "desktop-b",
+          cwd: cwdB,
+          binaryPath: process.execPath,
+          customArgs: [mockPath],
+          profile,
+          authMethod: "oauth-personal",
+          callbacks: makeCbs(eventsB, permsB, "DATA_B"),
+        }),
+      ]);
+
+      // Both sessions share the exact same OS process
+      expect(a.runtime.hostPid).not.toBeNull();
+      expect(b.runtime.hostPid).toBe(a.runtime.hostPid);
+      expect(pool.sharedHostCount()).toBe(1);
+      // Buffered early `available_commands_update` delivered to both sessions
+      expect(a.runtime.availableCommands.map((c) => c.name)).toContain("plan");
+      expect(b.runtime.availableCommands.map((c) => c.name)).toContain("plan");
+
+      // Concurrent prompts on the same shared host must isolate events, permissions, and file reads
+      const [resA, resB] = await Promise.all([
+        a.runtime.sendPrompt("turn-a1", "hello-a"),
+        b.runtime.sendPrompt("turn-b1", "hello-b"),
+      ]);
+      expect(resA.stopReason).toBe("end_turn");
+      expect(resB.stopReason).toBe("end_turn");
+
+      const textA = eventsA
+        .filter((e) => e.type === "text_delta")
+        .map((e) => e.delta)
+        .join("");
+      const textB = eventsB
+        .filter((e) => e.type === "text_delta")
+        .map((e) => e.delta)
+        .join("");
+      expect(textA).toContain("file=DATA_A@proj-a");
+      expect(textA).toContain("prompt=hello-a");
+      expect(textA).not.toContain("DATA_B");
+      expect(textB).toContain("file=DATA_B@proj-b");
+      expect(textB).toContain("prompt=hello-b");
+      expect(textB).not.toContain("DATA_A");
+      expect(permsA).toEqual(["desktop-a:Read file"]);
+      expect(permsB).toEqual(["desktop-b:Read file"]);
+
+      // Closing desktop-a issues session/close without killing desktop-b or the shared host
+      const closedAcpId = a.runtime.nativeSessionId;
+      await pool.closeSession("desktop-a");
+      expect(pool.get("desktop-a")).toBeUndefined();
+      expect(b.runtime.isRunning).toBe(true);
+      expect(pool.sharedHostCount()).toBe(1);
+
+      eventsB.length = 0;
+      const resB2 = await b.runtime.sendPrompt("turn-b2", "after-close-a");
+      expect(resB2.stopReason).toBe("end_turn");
+      const textB2 = eventsB
+        .filter((e) => e.type === "text_delta")
+        .map((e) => e.delta)
+        .join("");
+      expect(textB2).toContain(`closed=${closedAcpId ?? ""}`);
+      expect(textB2).toContain("prompt=after-close-a");
+
+      // Crash recovery: killing the shared OS process marks existing handle down and auto-spawns a fresh host
+      const crashedPid = b.runtime.hostPid;
+      expect(crashedPid).not.toBeNull();
+      process.kill(crashedPid as number);
+
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(b.runtime.isRunning).toBe(false);
+      expect(eventsB.some((e) => e.type === "runtime_status" && e.status === "error")).toBe(true);
+      expect(pool.sharedHostCount()).toBe(0);
+
+      // Re-starting desktop-b seamlessly spawns a new shared host and resumes
+      const recovered = await pool.ensureStarted({
+        sessionId: "desktop-b",
+        cwd: cwdB,
+        resumeAcpSessionId: b.started?.acpSessionId,
+        binaryPath: process.execPath,
+        customArgs: [mockPath],
+        profile,
+        authMethod: "oauth-personal",
+        callbacks: makeCbs(eventsB, permsB, "DATA_B_RECOVERED"),
+      });
+      expect(recovered.runtime.hostPid).not.toBeNull();
+      expect(recovered.runtime.hostPid).not.toBe(crashedPid);
+      expect(pool.sharedHostCount()).toBe(1);
+
+      eventsB.length = 0;
+      const resRecovered = await recovered.runtime.sendPrompt("turn-b3", "recovered-ok");
+      expect(resRecovered.stopReason).toBe("end_turn");
+      const textRecovered = eventsB
+        .filter((e) => e.type === "text_delta")
+        .map((e) => e.delta)
+        .join("");
+      expect(textRecovered).toContain("file=DATA_B_RECOVERED@proj-b");
+      expect(textRecovered).toContain("prompt=recovered-ok");
     } finally {
       await pool.stopAll();
     }

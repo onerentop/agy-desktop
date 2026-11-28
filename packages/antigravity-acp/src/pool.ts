@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import os from "node:os";
+import { AcpProcessHost } from "./processHost.ts";
 import { type AgyProfile, removeNativeSessionFiles } from "./profile.ts";
 import {
   type AcpHostCallbacks,
@@ -10,7 +11,7 @@ import {
 
 export type AcpStandbyPrewarmOptions = Omit<
   AcpSessionRuntimeOptions,
-  "sessionId" | "cwd" | "mcpServers" | "resumeAcpSessionId" | "callbacks"
+  "sessionId" | "cwd" | "mcpServers" | "resumeAcpSessionId" | "callbacks" | "sharedHost"
 > & {
   cwd?: string;
 };
@@ -18,7 +19,7 @@ export type AcpStandbyPrewarmOptions = Omit<
 export interface AcpProjectStandbyPrewarmOptions extends AcpStandbyPrewarmOptions {
   /** Placeholder session ID used to bind per-session MCP credentials before claim/rebind. */
   prewarmSessionId: string;
-  /** Stable fingerprint covering workspace cwd, additionalDirs, and user MCP topology. */
+  /** Stable fingerprint covering workspace cwd, additionalDirs, user MCP topology, and system prompt. */
   projectKey: string;
   cwd: string;
   additionalDirs?: string[];
@@ -46,15 +47,19 @@ export interface AcpEnsureStartedOptions extends AcpSessionRuntimeOptions {
 }
 
 export interface AcpSessionPoolOptions {
-  /** Number of pre-warmed standby ACP processes to keep ready (default: 2). */
+  /**
+   * Kept for backward compatibility; in single-process multiplexing mode, any value >= 1
+   * maintains 1 shared long-lived `AcpProcessHost` per process configuration key (0 disables prewarm).
+   */
   standbyPoolSize?: number;
 }
 
-interface StandbyEntry {
+interface SharedHostEntry {
   key: string;
-  runtime: AcpSessionRuntime;
+  host: AcpProcessHost;
   readyPromise: Promise<void>;
   settled: boolean;
+  retired: boolean;
 }
 
 interface ProjectStandbyEntry {
@@ -68,7 +73,7 @@ interface ProjectStandbyEntry {
   onRelease?: (prewarmSessionId: string) => void;
 }
 
-const DEFAULT_STANDBY_POOL_SIZE = 2;
+const DEFAULT_STANDBY_POOL_SIZE = 1;
 
 const NOOP_CALLBACKS: AcpHostCallbacks = {
   onEvent: () => {},
@@ -78,7 +83,7 @@ const NOOP_CALLBACKS: AcpHostCallbacks = {
   readWorkspaceTextFile: async () => "",
 };
 
-function computeStandbyKey(options: {
+function computeHostKey(options: {
   binaryPath: string;
   profile: { geminiHome: string };
   authMethod: string;
@@ -117,8 +122,16 @@ function computeStandbyKey(options: {
   });
 }
 
+/**
+ * Manages ACP session runtimes backed by a single shared long-lived `AcpProcessHost` per
+ * process configuration key (binary/profile/auth/proxy).
+ *
+ * Multiple concurrent sessions, subagent workers, and the optional Level-2 project standby
+ * share the same `agy acp` process over multiplexed `sessionId` routing (~50ms per new session,
+ * ~0ms on Level-2 standby hit, ~250-300 MB lower RAM than multi-process standby pools).
+ */
 export class AcpSessionPool {
-  private readonly maxStandbyCount: number;
+  private readonly prewarmEnabled: boolean;
   private readonly runtimes = new Map<string, AcpSessionRuntime>();
   private readonly lastUsedAt = new Map<string, number>();
   private readonly startingBySession = new Map<
@@ -130,16 +143,14 @@ export class AcpSessionPool {
       fromProjectStandby?: boolean;
     }>
   >();
-  private standbys: StandbyEntry[] = [];
-  private standbyKey: string | null = null;
+  private readonly sharedHosts = new Map<string, SharedHostEntry>();
+  private readonly retiredHosts = new Set<AcpProcessHost>();
   private projectStandby: ProjectStandbyEntry | null = null;
   private standbyGeneration = 0;
 
   constructor(options?: AcpSessionPoolOptions) {
-    this.maxStandbyCount = Math.max(
-      0,
-      Math.min(4, Math.floor(options?.standbyPoolSize ?? DEFAULT_STANDBY_POOL_SIZE)),
-    );
+    const requested = options?.standbyPoolSize ?? DEFAULT_STANDBY_POOL_SIZE;
+    this.prewarmEnabled = Math.floor(requested) > 0;
   }
 
   get(sessionId: string): AcpSessionRuntime | undefined {
@@ -155,15 +166,34 @@ export class AcpSessionPool {
   }
 
   hasWarmStandby(): boolean {
-    return this.standbys.some((entry) => entry.runtime.isPrewarmed);
+    this.pruneDeadEntries();
+    for (const entry of this.sharedHosts.values()) {
+      if (!entry.retired && entry.host.isReady) return true;
+    }
+    return false;
   }
 
   warmStandbyCount(): number {
-    return this.standbys.filter((entry) => entry.runtime.isPrewarmed).length;
+    this.pruneDeadEntries();
+    let count = 0;
+    for (const entry of this.sharedHosts.values()) {
+      if (!entry.retired && entry.host.isReady) count++;
+    }
+    return count;
   }
 
   standbyCount(): number {
-    return this.standbys.length;
+    this.pruneDeadEntries();
+    let count = 0;
+    for (const entry of this.sharedHosts.values()) {
+      if (!entry.retired && (!entry.settled || entry.host.isRunning)) count++;
+    }
+    return count;
+  }
+
+  sharedHostCount(): number {
+    this.pruneDeadEntries();
+    return this.sharedHosts.size;
   }
 
   hasWarmProjectStandby(projectKey?: string): boolean {
@@ -177,6 +207,37 @@ export class AcpSessionPool {
     return this.hasWarmProjectStandby() ? 1 : 0;
   }
 
+  private pruneDeadEntries(): void {
+    for (const [key, entry] of this.sharedHosts.entries()) {
+      if (entry.settled && !entry.host.isRunning) {
+        this.sharedHosts.delete(key);
+      }
+    }
+    for (const host of this.retiredHosts) {
+      if (!host.isRunning || host.isClosed) {
+        this.retiredHosts.delete(host);
+      }
+    }
+    if (this.projectStandby?.settled && !this.projectStandby.runtime.isSessionAttached) {
+      const dead = this.projectStandby;
+      this.projectStandby = null;
+      dead.onRelease?.(dead.prewarmSessionId);
+    }
+  }
+
+  private async cleanupRetiredHostsIfIdle(): Promise<void> {
+    const idle: AcpProcessHost[] = [];
+    for (const host of this.retiredHosts) {
+      if (!host.isRunning || host.sessionCount === 0) {
+        this.retiredHosts.delete(host);
+        idle.push(host);
+      }
+    }
+    if (idle.length > 0) {
+      await Promise.allSettled(idle.map((host) => host.stop()));
+    }
+  }
+
   private async stopAndClearProjectStandby(): Promise<void> {
     const prev = this.projectStandby;
     this.projectStandby = null;
@@ -188,124 +249,120 @@ export class AcpSessionPool {
     }
   }
 
-  private async stopAndClearStandbys(): Promise<void> {
-    const prev = this.standbys;
-    this.standbys = [];
-    this.standbyKey = null;
-    const prevProject = this.projectStandby;
-    this.projectStandby = null;
-    const prevProjectNativeId = prevProject?.runtime.nativeSessionId ?? null;
-    if (prevProject) {
-      prevProject.onRelease?.(prevProject.prewarmSessionId);
-    }
-    const toStop = [
-      ...prev.map((entry) => entry.runtime),
-      ...(prevProject ? [prevProject.runtime] : []),
-    ];
-    if (toStop.length > 0) {
-      await Promise.allSettled(toStop.map((rt) => rt.stop()));
-    }
-    if (prevProject && prevProjectNativeId) {
-      void removeNativeSessionFiles(prevProject.profile, prevProjectNativeId).catch(() => {});
-    }
-  }
-
-  private pruneDeadStandbys(): void {
-    this.standbys = this.standbys.filter((entry) => !entry.settled || entry.runtime.isRunning);
-    if (this.projectStandby?.settled && !this.projectStandby.runtime.isSessionAttached) {
-      const dead = this.projectStandby;
-      this.projectStandby = null;
-      dead.onRelease?.(dead.prewarmSessionId);
-    }
-  }
-
-  /**
-   * Spawns and authenticates up to `standbyPoolSize` standby `agy acp` processes in the background
-   * so new sessions, cross-process `session/resume`, parallel workers, and multi-root sessions
-   * attach in ~40-130ms instead of waiting ~3.5s for cold spawn + OAuth handshake.
-   */
-  async prewarmStandby(
-    options: AcpStandbyPrewarmOptions,
-    targetCount = this.maxStandbyCount,
-  ): Promise<void> {
-    const desired = Math.max(0, Math.min(targetCount, this.maxStandbyCount));
-    if (desired === 0) return;
-
-    // Standby processes are always spawned without CLI `--add-dir` so they can serve both
-    // single-root and multi-root workspaces (via ACP `session/new` `additionalDirectories`).
+  private getOrCreateSharedHost(options: AcpStandbyPrewarmOptions): {
+    entry: SharedHostEntry;
+    existed: boolean;
+  } {
     const genericOptions: AcpStandbyPrewarmOptions = {
       ...options,
       additionalDirs: [],
     };
-    const key = computeStandbyKey(genericOptions);
+    const key = computeHostKey(genericOptions);
+    this.pruneDeadEntries();
 
-    this.pruneDeadStandbys();
-
-    if (this.standbyKey !== null && this.standbyKey !== key) {
-      const gen = ++this.standbyGeneration;
-      await this.stopAndClearStandbys();
-      if (gen !== this.standbyGeneration) {
-        return;
-      }
+    const existing = this.sharedHosts.get(key);
+    if (existing && !existing.retired && (!existing.settled || existing.host.isRunning)) {
+      return { entry: existing, existed: true };
     }
 
     const gen = this.standbyGeneration;
-    this.standbyKey = key;
+    const host = new AcpProcessHost({
+      binaryPath: genericOptions.binaryPath,
+      profile: genericOptions.profile,
+      authMethod: genericOptions.authMethod,
+      apiKey: genericOptions.apiKey,
+      vertexProject: genericOptions.vertexProject,
+      vertexLocation: genericOptions.vertexLocation,
+      vertexCredentialsPath: genericOptions.vertexCredentialsPath,
+      networkProxy: genericOptions.networkProxy,
+      includeDefaultCustomizations: genericOptions.includeDefaultCustomizations,
+      agentName: genericOptions.agentName,
+      customArgs: genericOptions.customArgs,
+      cwd: genericOptions.cwd ?? os.tmpdir(),
+      onUnexpectedExit: (exitedHost) => {
+        if (this.sharedHosts.get(key)?.host === exitedHost) {
+          this.sharedHosts.delete(key);
+        }
+        this.retiredHosts.delete(exitedHost);
+      },
+    });
 
-    const needed = Math.max(0, desired - this.standbys.length);
-    if (needed === 0) {
-      await Promise.allSettled(this.standbys.map((entry) => entry.readyPromise));
-      return;
-    }
+    const entry: SharedHostEntry = {
+      key,
+      host,
+      readyPromise: Promise.resolve(),
+      settled: false,
+      retired: false,
+    };
+    this.sharedHosts.set(key, entry);
 
-    const created: StandbyEntry[] = [];
-    for (let i = 0; i < needed; i++) {
-      const runtime = new AcpSessionRuntime({
-        ...genericOptions,
-        sessionId: "",
-        cwd: genericOptions.cwd ?? os.tmpdir(),
-        callbacks: NOOP_CALLBACKS,
+    entry.readyPromise = host
+      .ensureReady()
+      .then(async () => {
+        entry.settled = true;
+        if (entry.retired || gen !== this.standbyGeneration) {
+          if (this.sharedHosts.get(key) === entry) {
+            this.sharedHosts.delete(key);
+          }
+          if (host.sessionCount === 0) {
+            this.retiredHosts.delete(host);
+            await host.stop().catch(() => {});
+          }
+        }
+      })
+      .catch(async (err) => {
+        entry.settled = true;
+        if (this.sharedHosts.get(key) === entry) {
+          this.sharedHosts.delete(key);
+        }
+        this.retiredHosts.delete(host);
+        await host.stop().catch(() => {});
+        throw err;
       });
 
-      const entry: StandbyEntry = {
-        key,
-        runtime,
-        readyPromise: Promise.resolve(),
-        settled: false,
-      };
-
-      this.standbys.push(entry);
-      created.push(entry);
-
-      entry.readyPromise = runtime
-        .prewarm()
-        .then(async () => {
-          entry.settled = true;
-          if (gen !== this.standbyGeneration) {
-            const idx = this.standbys.indexOf(entry);
-            if (idx >= 0) this.standbys.splice(idx, 1);
-            await runtime.stop().catch(() => {});
-          }
-        })
-        .catch(async () => {
-          entry.settled = true;
-          const idx = this.standbys.indexOf(entry);
-          if (idx >= 0) this.standbys.splice(idx, 1);
-          await runtime.stop().catch(() => {});
-        });
-    }
-
-    await Promise.allSettled(created.map((entry) => entry.readyPromise));
+    return { entry, existed: false };
   }
 
   /**
-   * Level-2 standby prewarm: maintains at most 1 project-ready ACP session that has already
-   * completed `session/new` + MCP handshake for the active workspace (`cwd`, `additionalDirs`,
-   * `mcpServers`). When a brand-new desktop session dispatches its first prompt in the same
-   * workspace, it claims this runtime in ~0ms instead of paying 1.2s-2.5s for `session/new`.
+   * Ensures a single long-lived shared `AcpProcessHost` is spawned and authenticated for the
+   * current profile/proxy configuration so all subsequent sessions and subagents attach in ~50ms.
+   */
+  async prewarmStandby(options: AcpStandbyPrewarmOptions, targetCount = 1): Promise<void> {
+    if (!this.prewarmEnabled || targetCount <= 0) return;
+
+    const key = computeHostKey({ ...options, additionalDirs: [] });
+    this.pruneDeadEntries();
+
+    // Retire any shared hosts belonging to a stale profile/proxy configuration
+    const staleKeys: string[] = [];
+    for (const [existingKey, existingEntry] of this.sharedHosts.entries()) {
+      if (existingKey !== key) {
+        staleKeys.push(existingKey);
+        existingEntry.retired = true;
+        this.retiredHosts.add(existingEntry.host);
+      }
+    }
+    for (const staleKey of staleKeys) {
+      this.sharedHosts.delete(staleKey);
+    }
+    if (staleKeys.length > 0) {
+      if (this.projectStandby && this.projectStandby.standbyKey !== key) {
+        await this.stopAndClearProjectStandby();
+      }
+      await this.cleanupRetiredHostsIfIdle();
+    }
+
+    const { entry } = this.getOrCreateSharedHost(options);
+    await entry.readyPromise.catch(() => {});
+  }
+
+  /**
+   * Level-2 standby prewarm: maintains at most 1 project-ready ACP session on the shared
+   * `AcpProcessHost` (0 extra OS processes) so brand-new sessions in the active workspace
+   * rebind in ~0ms without paying even the ~50ms `session/new` round-trip.
    */
   async prewarmProjectSession(options: AcpProjectStandbyPrewarmOptions): Promise<void> {
-    if (this.maxStandbyCount === 0) {
+    if (!this.prewarmEnabled) {
       options.onRelease?.(options.prewarmSessionId);
       return;
     }
@@ -314,10 +371,9 @@ export class AcpSessionPool {
       ...options,
       additionalDirs: [],
     };
-    const standbyKey = computeStandbyKey(genericOptions);
-    this.pruneDeadStandbys();
+    const standbyKey = computeHostKey(genericOptions);
+    this.pruneDeadEntries();
 
-    // Already warm or warming for the exact same project & runtime configuration.
     if (
       this.projectStandby &&
       this.projectStandby.standbyKey === standbyKey &&
@@ -338,19 +394,13 @@ export class AcpSessionPool {
     }
 
     const hasAdditionalDirs = Boolean(options.additionalDirs?.some((d) => d.trim().length > 0));
-    const claimedGeneric = this.claimStandbyEntry(standbyKey);
-    let runtime: AcpSessionRuntime;
-    let genericReadyPromise: Promise<void> | null = null;
-    if (claimedGeneric) {
-      runtime = claimedGeneric.runtime;
-      genericReadyPromise = claimedGeneric.readyPromise;
-    } else {
-      runtime = new AcpSessionRuntime({
-        ...options,
-        sessionId: options.prewarmSessionId,
-        callbacks: NOOP_CALLBACKS,
-      });
-    }
+    const { entry: sharedEntry } = this.getOrCreateSharedHost(genericOptions);
+    const runtime = new AcpSessionRuntime({
+      ...options,
+      sessionId: options.prewarmSessionId,
+      sharedHost: sharedEntry.host,
+      callbacks: NOOP_CALLBACKS,
+    });
 
     const entry: ProjectStandbyEntry = {
       standbyKey,
@@ -365,32 +415,20 @@ export class AcpSessionPool {
     this.projectStandby = entry;
 
     entry.readyPromise = (async () => {
-      if (genericReadyPromise) {
-        await genericReadyPromise;
-        if (!runtime.isRunning) {
-          throw new Error("Claimed standby exited before project prewarm");
-        }
-        if (hasAdditionalDirs && !runtime.supportsAdditionalDirectories) {
-          // Legacy agy without `additionalDirectories`: replace with a dedicated runtime spawned with `--add-dir`.
-          if (
-            gen === this.standbyGeneration &&
-            this.standbyKey === standbyKey &&
-            this.standbys.length < this.maxStandbyCount
-          ) {
-            this.standbys.push(claimedGeneric as StandbyEntry);
-          } else {
-            await runtime.stop().catch(() => {});
-          }
-          const dedicated = new AcpSessionRuntime({
-            ...options,
-            sessionId: options.prewarmSessionId,
-            callbacks: NOOP_CALLBACKS,
-          });
-          entry.runtime = dedicated;
-          await dedicated.prewarm();
-        }
-      } else {
-        await entry.runtime.prewarm();
+      await sharedEntry.readyPromise;
+      if (!sharedEntry.host.isRunning) {
+        throw new Error("Shared ACP process host exited before project prewarm");
+      }
+
+      if (hasAdditionalDirs && !sharedEntry.host.supportsAdditionalDirectories) {
+        // Legacy agy without `additionalDirectories`: replace with a dedicated runtime spawned with `--add-dir`.
+        const dedicated = new AcpSessionRuntime({
+          ...options,
+          sessionId: options.prewarmSessionId,
+          callbacks: NOOP_CALLBACKS,
+        });
+        entry.runtime = dedicated;
+        await dedicated.prewarm();
       }
 
       if (gen !== this.standbyGeneration || this.projectStandby !== entry) {
@@ -407,8 +445,6 @@ export class AcpSessionPool {
         callbacks: NOOP_CALLBACKS,
       });
 
-      // Pre-select default model & thought level while still idle in background prewarm
-      // so the first user turn dispatches `session/prompt` with 0 config RPC round-trips.
       if (gen === this.standbyGeneration && this.projectStandby === entry) {
         if (options.defaultModelId && entry.runtime.currentModel !== options.defaultModelId) {
           await entry.runtime.setModel(options.defaultModelId).catch(() => {});
@@ -430,12 +466,6 @@ export class AcpSessionPool {
         entry.onRelease?.(entry.prewarmSessionId);
         await entry.runtime.stop().catch(() => {});
         void removeNativeSessionFiles(entry.profile, nativeId).catch(() => {});
-        return;
-      }
-
-      // Replenish generic standby pool if we borrowed one for project-ready prewarm
-      if (claimedGeneric) {
-        void this.prewarmStandby(genericOptions).catch(() => {});
       }
     })().catch(async () => {
       entry.settled = true;
@@ -451,36 +481,26 @@ export class AcpSessionPool {
 
   async invalidateStandby(): Promise<void> {
     this.standbyGeneration++;
-    await this.stopAndClearStandbys();
+    await this.stopAndClearProjectStandby();
+    for (const entry of this.sharedHosts.values()) {
+      entry.retired = true;
+      this.retiredHosts.add(entry.host);
+    }
+    this.sharedHosts.clear();
+    await this.cleanupRetiredHostsIfIdle();
   }
 
   private claimProjectStandbyEntry(
     standbyKey: string,
     projectKey: string,
   ): ProjectStandbyEntry | null {
-    this.pruneDeadStandbys();
+    this.pruneDeadEntries();
     const entry = this.projectStandby;
     if (!entry || entry.standbyKey !== standbyKey || entry.projectKey !== projectKey) {
       return null;
     }
     this.projectStandby = null;
     return entry;
-  }
-
-  private claimStandbyEntry(key: string): StandbyEntry | null {
-    this.pruneDeadStandbys();
-    if (this.standbyKey !== key || this.standbys.length === 0) {
-      return null;
-    }
-    // Prefer an already-prewarmed process; otherwise claim the earliest in-flight prewarm
-    // so the caller only waits for the remaining milliseconds of its auth handshake.
-    let idx = this.standbys.findIndex((entry) => entry.key === key && entry.runtime.isPrewarmed);
-    if (idx === -1) {
-      idx = this.standbys.findIndex((entry) => entry.key === key);
-    }
-    if (idx === -1) return null;
-    const [claimed] = this.standbys.splice(idx, 1);
-    return claimed ?? null;
   }
 
   async ensureStarted(options: AcpEnsureStartedOptions): Promise<{
@@ -515,17 +535,15 @@ export class AcpSessionPool {
       return { runtime: existing, fromStandby: false };
     }
     if (existing) {
-      await existing.stop();
+      await existing.stop().catch(() => {});
       this.runtimes.delete(options.sessionId);
       this.lastUsedAt.delete(options.sessionId);
     }
 
     const hasAdditionalDirs = Boolean(options.additionalDirs?.some((d) => d.trim().length > 0));
-    const genericKey = computeStandbyKey({ ...options, additionalDirs: [] });
-    const standbyGen = this.standbyGeneration;
+    const genericKey = computeHostKey({ ...options, additionalDirs: [] });
 
-    // Level-2 fast path: for brand-new sessions, claim an already-attached project standby
-    // so `session/new` + MCP handshake takes ~0ms instead of 1.2s-2.5s.
+    // Level-2 fast path: claim pre-attached session on the shared host in ~0ms.
     if (!options.resumeAcpSessionId && options.projectStandbyKey) {
       const claimedProject = this.claimProjectStandbyEntry(genericKey, options.projectStandbyKey);
       if (claimedProject) {
@@ -558,73 +576,58 @@ export class AcpSessionPool {
       }
     }
 
-    const claimed = this.claimStandbyEntry(genericKey);
+    // Shared single-process multiplexing path
+    const { entry: sharedEntry, existed } = this.getOrCreateSharedHost(options);
+    await sharedEntry.readyPromise;
 
-    if (claimed) {
-      await claimed.readyPromise;
-      const canUseClaimed =
-        claimed.runtime.isRunning &&
-        (!hasAdditionalDirs || claimed.runtime.supportsAdditionalDirectories);
+    const canUseShared =
+      sharedEntry.host.isRunning &&
+      (!hasAdditionalDirs || sharedEntry.host.supportsAdditionalDirectories);
 
-      if (canUseClaimed) {
-        this.runtimes.set(options.sessionId, claimed.runtime);
-        this.lastUsedAt.set(options.sessionId, Date.now());
-        try {
-          const started = await claimed.runtime.attachSession({
-            sessionId: options.sessionId,
-            cwd: options.cwd,
-            additionalDirs: options.additionalDirs,
-            mcpServers: options.mcpServers,
-            systemPromptAppend: options.systemPromptAppend,
-            resumeAcpSessionId: options.resumeAcpSessionId,
-            callbacks: options.callbacks,
-          });
-          // Replenish standby pool in the background for subsequent sessions
-          void this.prewarmStandby(options).catch(() => {});
-          return { runtime: claimed.runtime, started, fromStandby: true };
-        } catch (err) {
-          this.runtimes.delete(options.sessionId);
-          this.lastUsedAt.delete(options.sessionId);
-          await claimed.runtime.stop().catch(() => {});
-          throw err;
-        }
-      }
-
-      // If the runtime is healthy but doesn't advertise `additionalDirectories`, return it
-      // to the standby pool for single-root sessions instead of wasting a warm process.
-      if (
-        claimed.runtime.isRunning &&
-        hasAdditionalDirs &&
-        !claimed.runtime.supportsAdditionalDirectories &&
-        standbyGen === this.standbyGeneration &&
-        this.standbyKey === genericKey &&
-        this.standbys.length < this.maxStandbyCount
-      ) {
-        this.standbys.push(claimed);
-      } else {
-        await claimed.runtime.stop().catch(() => {});
+    if (canUseShared) {
+      const runtime = new AcpSessionRuntime({
+        ...options,
+        sharedHost: sharedEntry.host,
+      });
+      this.runtimes.set(options.sessionId, runtime);
+      this.lastUsedAt.set(options.sessionId, Date.now());
+      try {
+        const started = await runtime.attachSession({
+          sessionId: options.sessionId,
+          cwd: options.cwd,
+          additionalDirs: options.additionalDirs,
+          mcpServers: options.mcpServers,
+          systemPromptAppend: options.systemPromptAppend,
+          resumeAcpSessionId: options.resumeAcpSessionId,
+          callbacks: options.callbacks,
+        });
+        return { runtime, started, fromStandby: existed };
+      } catch (err) {
+        this.runtimes.delete(options.sessionId);
+        this.lastUsedAt.delete(options.sessionId);
+        await runtime.stop().catch(() => {});
+        throw err;
       }
     }
 
+    // Dedicated fallback for legacy `agy` binaries that lack `additionalDirectories` capability
     const runtime = new AcpSessionRuntime(options);
     this.runtimes.set(options.sessionId, runtime);
     this.lastUsedAt.set(options.sessionId, Date.now());
     try {
       const started = await runtime.start();
-      // Warm generic standby processes for subsequent sessions after a cold start
-      void this.prewarmStandby(options).catch(() => {});
       return { runtime, started, fromStandby: false };
     } catch (err) {
       this.runtimes.delete(options.sessionId);
       this.lastUsedAt.delete(options.sessionId);
-      await runtime.stop();
+      await runtime.stop().catch(() => {});
       throw err;
     }
   }
 
   /**
-   * Evicts the least-recently-used idle session runtimes when the count of idle runtimes
-   * exceeds `maxIdle`, keeping memory bounded during speculative pre-attach browsing.
+   * Evicts the least-recently-used idle session handles (calling `session/close` without
+   * killing the shared `agy acp` process) when idle handles exceed `maxIdle`.
    */
   async evictIdleSessions(
     maxIdle: number,
@@ -650,28 +653,35 @@ export class AcpSessionPool {
   async closeSession(sessionId: string): Promise<void> {
     const runtime = this.runtimes.get(sessionId);
     this.lastUsedAt.delete(sessionId);
-    if (!runtime) return;
-    this.runtimes.delete(sessionId);
-    await runtime.stop();
+    if (runtime) {
+      this.runtimes.delete(sessionId);
+      await runtime.stop().catch(() => {});
+    }
+    await this.cleanupRetiredHostsIfIdle();
   }
 
   async stopAll(): Promise<void> {
     this.standbyGeneration++;
-    const standbys = this.standbys;
-    this.standbys = [];
-    this.standbyKey = null;
     const prevProject = this.projectStandby;
     this.projectStandby = null;
     if (prevProject) {
       prevProject.onRelease?.(prevProject.prewarmSessionId);
     }
-    const all = [
+
+    const activeRuntimes = [
       ...this.runtimes.values(),
-      ...standbys.map((entry) => entry.runtime),
       ...(prevProject ? [prevProject.runtime] : []),
     ];
     this.runtimes.clear();
     this.lastUsedAt.clear();
-    await Promise.allSettled(all.map((rt) => rt.stop()));
+    await Promise.allSettled(activeRuntimes.map((rt) => rt.stop()));
+
+    const hostsToStop: AcpProcessHost[] = [
+      ...[...this.sharedHosts.values()].map((entry) => entry.host),
+      ...this.retiredHosts,
+    ];
+    this.sharedHosts.clear();
+    this.retiredHosts.clear();
+    await Promise.allSettled(hostsToStop.map((host) => host.stop()));
   }
 }
