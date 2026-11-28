@@ -569,12 +569,12 @@ describe("Security Hardening: Electron Permissions, CSP, MCP Headers, GenUI & LA
     expect(isAppRendererOrigin("file:///etc/passwd")).toBe(false);
     expect(isAppRendererOrigin("file:///app/notindex.html")).toBe(false);
 
-    // 2. assertTrustedIpcSender allows empty mock ev & trusted origins, rejects untrusted frames
+    // 2. assertTrustedIpcSender is strictly fail-closed on missing/empty sender origin and rejects untrusted frames
     const prevDevUrl = process.env.ELECTRON_RENDERER_URL;
     try {
       delete process.env.ELECTRON_RENDERER_URL;
-      expect(() => assertTrustedIpcSender(undefined)).not.toThrow();
-      expect(() => assertTrustedIpcSender({})).not.toThrow();
+      expect(() => assertTrustedIpcSender(undefined)).toThrow(/rejected/i);
+      expect(() => assertTrustedIpcSender({})).toThrow(/rejected/i);
       expect(() =>
         assertTrustedIpcSender({ senderFrame: { url: "file:///app/renderer/index.html" } }),
       ).not.toThrow();

@@ -147,8 +147,16 @@ describe("P0/P1 Competitive Features — Diff Review, Preview Picker/Console, Ho
       "utf8",
     );
 
+    // Untrusted project hooks are skipped by default (RCE guard)
+    const untrustedRules = loadLifecycleHooks(projectDir, {
+      globalHooksPath: path.join(projectDir, "nonexistent-global-hooks.json"),
+    });
+    expect(untrustedRules).toHaveLength(0);
+
+    // Explicitly trusted project hooks load normally
     const rules = loadLifecycleHooks(projectDir, {
       globalHooksPath: path.join(projectDir, "nonexistent-global-hooks.json"),
+      allowUntrustedProjectHooks: true,
     });
     expect(rules).toHaveLength(1);
     const rule0 = rules[0];
@@ -222,10 +230,20 @@ describe("P0/P1 Competitive Features — Diff Review, Preview Picker/Console, Ho
     expect(loaded.configSource).toBe(".cursor/worktrees.json");
     expect(loaded.copyFiles).toEqual([".env.local", "../escape.txt"]);
 
+    // Untrusted repo-defined worktree setup is blocked by default
+    const blockedRes = await runWorktreeSetup({
+      projectPath: rootDir,
+      worktreePath: wtDir,
+      branch: "agent/test-branch",
+    });
+    expect(blockedRes.ran).toBe(false);
+    expect(blockedRes.blockedUntrusted).toBe(true);
+
     const res = await runWorktreeSetup({
       projectPath: rootDir,
       worktreePath: wtDir,
       branch: "agent/test-branch",
+      allowUntrustedConfig: true,
     });
 
     expect(res.ran).toBe(true);
