@@ -1176,6 +1176,12 @@ rl.on("line", (line) => {
       id: msg.id,
       result: { configOptions: [] },
     });
+  } else if (msg.method === "session/set_config_option") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { configOptions: [] },
+    });
   } else if (msg.method === "session/prompt") {
     send({
       jsonrpc: "2.0",
@@ -1214,6 +1220,8 @@ rl.on("line", (line) => {
         prewarmSessionId: "prewarm:slot-1",
         projectKey,
         cwd: dir,
+        defaultModelId: "gemini-4-neon",
+        defaultThoughtLevel: "medium",
         binaryPath: process.execPath,
         customArgs: [mockPath],
         profile,
@@ -1255,6 +1263,8 @@ rl.on("line", (line) => {
       expect(claimed.fromStandby).toBe(true);
       expect(claimed.fromProjectStandby).toBe(true);
       expect(claimed.started?.acpSessionId).toBe("l2-sess-1");
+      expect(claimed.runtime.currentModel).toBe("gemini-4-neon");
+      expect(claimed.runtime.currentThought).toBe("medium");
       expect(rebound).toEqual([["prewarm:slot-1", "fresh-1"]]);
       expect(pool.hasWarmProjectStandby(projectKey)).toBe(false);
 

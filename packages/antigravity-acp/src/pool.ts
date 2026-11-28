@@ -24,6 +24,10 @@ export interface AcpProjectStandbyPrewarmOptions extends AcpStandbyPrewarmOption
   additionalDirs?: string[];
   mcpServers?: AcpSessionRuntimeOptions["mcpServers"];
   systemPromptAppend?: string | null;
+  /** Optional default model to pre-select during idle prewarm so first prompt skips `setModel` RPC. */
+  defaultModelId?: string | null;
+  /** Optional default thought level to pre-select during idle prewarm so first prompt skips `setThoughtLevel` RPC. */
+  defaultThoughtLevel?: string | null;
   /** Invoked if the pre-warmed project session is discarded without ever being claimed. */
   onRelease?: (prewarmSessionId: string) => void;
 }
@@ -402,6 +406,23 @@ export class AcpSessionPool {
         systemPromptAppend: options.systemPromptAppend,
         callbacks: NOOP_CALLBACKS,
       });
+
+      // Pre-select default model & thought level while still idle in background prewarm
+      // so the first user turn dispatches `session/prompt` with 0 config RPC round-trips.
+      if (gen === this.standbyGeneration && this.projectStandby === entry) {
+        if (options.defaultModelId && entry.runtime.currentModel !== options.defaultModelId) {
+          await entry.runtime.setModel(options.defaultModelId).catch(() => {});
+        }
+        if (
+          gen === this.standbyGeneration &&
+          this.projectStandby === entry &&
+          options.defaultThoughtLevel &&
+          entry.runtime.currentThought !== options.defaultThoughtLevel
+        ) {
+          await entry.runtime.setThoughtLevel(options.defaultThoughtLevel).catch(() => {});
+        }
+      }
+
       entry.settled = true;
 
       if (gen !== this.standbyGeneration || this.projectStandby !== entry) {

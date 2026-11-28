@@ -491,30 +491,20 @@ export interface SessionMcpToolPolicy {
 export const MCP_TOOL_SEARCH_NAME = "tool_search";
 export const MCP_TOOL_CALL_NAME = "tool_call";
 
-const CORE_MCP_TOOL_NAMES = new Set<string>([
-  "delegate_task",
-  "task_status",
-  "task_cancel",
-  "session_list",
-  "session_read",
-  "session_send",
-  "browser_open",
-  "browser_snapshot",
-  "browser_screenshot",
-]);
+const CORE_MCP_TOOL_NAMES = new Set<string>(["delegate_task", "browser_open"]);
 
 const DEFERRED_PROXY_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: MCP_TOOL_SEARCH_NAME,
     description:
-      "Search additional AGY Desktop built-in tools (browser interactions, extra session tools, Computer Use, Remote SSH) by keyword to view their exact parameter schemas before calling them via tool_call. Pass an empty query to list all available deferred tools.",
+      "Search additional AGY Desktop built-in tools (browser inspect/interact, task/session orchestration, Computer Use, Remote SSH) by keyword to view schemas before calling via tool_call. Omit query to list all deferred tools.",
     inputSchema: {
       type: "object",
       properties: {
         query: {
           type: "string",
           description:
-            "Optional search keywords (e.g. 'browser click', 'ssh', 'computer', 'session_launch'). Omit to list all deferred tool names.",
+            "Optional keywords (e.g. 'browser snapshot', 'session_list', 'task_status', 'ssh', 'computer'). Omit to list all.",
         },
       },
       additionalProperties: false,
@@ -523,7 +513,7 @@ const DEFERRED_PROXY_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: MCP_TOOL_CALL_NAME,
     description:
-      "Invoke a deferred AGY Desktop built-in tool discovered via tool_search (e.g. browser_click, browser_navigate, browser_type, ssh_exec, computer_screenshot, session_launch).",
+      "Invoke a deferred AGY Desktop built-in tool discovered via tool_search (e.g. browser_snapshot, browser_click, session_list, session_read, task_status, ssh_exec, computer_screenshot).",
     inputSchema: {
       type: "object",
       properties: {

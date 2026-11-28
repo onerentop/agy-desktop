@@ -1,3 +1,8 @@
+---
+name: continue
+description: Resume work on the active Trellis task at the appropriate workflow phase.
+---
+
 # Continue Current Task
 
 Resume work on the current task — pick up at the right phase/step in `.trellis/workflow.md`.

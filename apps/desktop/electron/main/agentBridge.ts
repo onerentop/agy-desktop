@@ -488,6 +488,8 @@ export class AgentBridge {
       additionalDirs: params.additionalDirs,
       mcpServers,
       systemPromptAppend: sysPromptSpec.systemPromptBody,
+      defaultModelId: params.cfg.defaultModelId,
+      defaultThoughtLevel: params.cfg.defaultThoughtLevel ?? "medium",
       binaryPath: params.binaryPath,
       profile: profileDir,
       authMethod: params.activeProfile.authMethod,

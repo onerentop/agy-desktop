@@ -1,3 +1,8 @@
+---
+name: start
+description: Initialize a Trellis-managed development session and load compact context.
+---
+
 # Start Session
 
 Initialize a Trellis-managed development session. This platform has no session-start hook, so manually load the equivalent compact context by following these steps.

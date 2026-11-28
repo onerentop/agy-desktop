@@ -66,10 +66,14 @@ describe("speed optimization helpers", () => {
       policy: null,
       deferSecondaryTools: true,
     });
-    expect(deferred.tools.length).toBeLessThan(full.tools.length / 2);
+    expect(full.tools.length).toBeGreaterThan(20);
+    expect(deferred.tools.length).toBeLessThanOrEqual(4);
+    expect(deferred.tools.map((t) => t.name)).toContain("delegate_task");
+    expect(deferred.tools.map((t) => t.name)).toContain("browser_open");
     expect(deferred.tools.map((t) => t.name)).toContain(MCP_TOOL_SEARCH_NAME);
     expect(deferred.tools.map((t) => t.name)).toContain(MCP_TOOL_CALL_NAME);
     expect(deferred.deferredTools.map((t) => t.name)).toContain("browser_click");
+    expect(deferred.deferredTools.map((t) => t.name)).toContain("session_list");
 
     const tab = {
       tabId: "t1",
