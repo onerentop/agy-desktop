@@ -20,6 +20,7 @@ export function parseAuthorizationUrl(raw: string): ParsedAuthorizationUrl | nul
     let redirectUri = "";
     if (redirectUriRaw) {
       const rUrl = new URL(redirectUriRaw);
+      if (rUrl.protocol !== "https:") return null;
       redirectUri = `${rUrl.origin}${rUrl.pathname}`;
     }
     return {
@@ -66,6 +67,7 @@ export function validateLoginResponse(
   // Full callback URL
   try {
     const url = new URL(value);
+    if (url.protocol !== "https:") return null;
     if (url.username !== "" || url.password !== "") return null;
     const codes = url.searchParams.getAll("code");
     if (codes.length !== 1 || !codes[0]) return null;

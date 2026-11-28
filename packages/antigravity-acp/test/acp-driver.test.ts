@@ -525,6 +525,19 @@ rl.on("line", async (line) => {
 
     send({
       jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-sess-1",
+        update: {
+          sessionUpdate: "usage_update",
+          used: 396000,
+          size: 1048576,
+        },
+      },
+    });
+
+    send({
+      jsonrpc: "2.0",
       id: msg.id,
       result: {
         stopReason: "end_turn",
@@ -606,6 +619,15 @@ rl.on("line", async (line) => {
       events.some(
         (e) =>
           e.type === "text_delta" && e.delta === "Choice=opt_react,Perm=allow_once,MCP=active-mcp",
+      ),
+    ).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.type === "usage_updated" &&
+          e.contextUsed === 396_000 &&
+          e.contextWindow === 1_048_576 &&
+          e.inputTokens === 0,
       ),
     ).toBe(true);
     expect(

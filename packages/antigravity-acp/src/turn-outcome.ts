@@ -96,6 +96,15 @@ function balancedJsonObject(text: string, start: number): string | undefined {
   return undefined;
 }
 
+function isSafeHttpsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function extractValidationUrl(text: string): string | undefined {
   for (const match of text.matchAll(ERROR_JSON_START)) {
     if (match.index === undefined) continue;
@@ -113,8 +122,8 @@ function extractValidationUrl(text: string): string | undefined {
           detail?.reason === "VALIDATION_REQUIRED"
         ) {
           const meta = detail.metadata as Record<string, unknown> | undefined;
-          const url = typeof meta?.validation_url === "string" ? meta.validation_url.trim() : "";
-          return url || "";
+          const rawUrl = typeof meta?.validation_url === "string" ? meta.validation_url.trim() : "";
+          return rawUrl && isSafeHttpsUrl(rawUrl) ? rawUrl : "";
         }
       }
     } catch {

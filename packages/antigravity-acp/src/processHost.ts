@@ -400,8 +400,7 @@ export class AcpProcessHost {
 
   private resolveSlot(sessionId?: string | null): AcpSessionSlot | null {
     if (sessionId) {
-      const direct = this.slots.get(sessionId);
-      if (direct) return direct;
+      return this.slots.get(sessionId) ?? null;
     }
     // Single-slot fallback for legacy/mock agents that omit `sessionId` on a request
     if (this.slots.size === 1) {

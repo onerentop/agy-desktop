@@ -192,11 +192,23 @@ export function resolveAgyBinary(overridePath?: string | null): {
   return finish({ found: false, path: null, source: null });
 }
 
+const CMD_METACHAR_PATTERN = /[\r\n&|<>^%!"]/;
+
 export function resolveAgySpawnSpec(
   binaryPath: string,
   args: string[],
 ): { command: string; args: string[] } {
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(binaryPath)) {
+    if (CMD_METACHAR_PATTERN.test(binaryPath)) {
+      throw new Error("Refusing to invoke .cmd/.bat binary with cmd.exe metacharacters in path");
+    }
+    for (const arg of args) {
+      if (CMD_METACHAR_PATTERN.test(arg)) {
+        throw new Error(
+          "Refusing to invoke .cmd/.bat binary with cmd.exe metacharacters in arguments",
+        );
+      }
+    }
     const comspec = process.env.ComSpec || "cmd.exe";
     return { command: comspec, args: ["/d", "/c", binaryPath, ...args] };
   }

@@ -293,6 +293,8 @@ export function syncManagedAgentFile(
   return filePath;
 }
 
+const SAFE_AGENT_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,48}$/;
+
 export function buildAgyArgs(
   profile: AgyProfile,
   extraArgs: string[] = [],
@@ -315,6 +317,9 @@ export function buildAgyArgs(
   }
   const trimmedAgent = options?.agentName?.trim();
   if (trimmedAgent) {
+    if (trimmedAgent.startsWith("-") || !SAFE_AGENT_NAME_PATTERN.test(trimmedAgent)) {
+      throw new Error(`Invalid agentName: "${trimmedAgent}"`);
+    }
     promptArgs.push("--agent", trimmedAgent);
   }
   const trimmedLog = options?.logFilePath?.trim();

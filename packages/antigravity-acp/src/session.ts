@@ -1031,7 +1031,9 @@ export class AcpSessionRuntime {
         const costAmount = typeof cost?.amount === "number" ? cost.amount : undefined;
         const costCurrency = typeof cost?.currency === "string" ? cost.currency : undefined;
         const meta = update._meta as Record<string, unknown> | undefined;
-        const inputTokens = typeof meta?.inputTokens === "number" ? meta.inputTokens : (used ?? 0);
+        // Never treat ACP `usage_update.used` (total active context occupancy, mostly cached reads)
+        // as uncached `inputTokens`, otherwise turn billing & SQLite persistence get inflated.
+        const inputTokens = typeof meta?.inputTokens === "number" ? meta.inputTokens : 0;
         const outputTokens = typeof meta?.outputTokens === "number" ? meta.outputTokens : 0;
         const thinkingTokens =
           typeof meta?.thoughtTokens === "number"
@@ -1249,7 +1251,12 @@ export class AcpSessionRuntime {
   }
 }
 
-export function normalizeRelativeReadPath(cwd: string, requestedPath: string): string {
-  if (!path.isAbsolute(requestedPath)) return requestedPath;
-  return path.relative(cwd, requestedPath);
+export function normalizeRelativeReadPath(root: string, requestedPath: string): string | null {
+  const normalizedRoot = path.resolve(root);
+  const resolved = path.resolve(normalizedRoot, requestedPath);
+  const rel = path.relative(normalizedRoot, resolved);
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    return null;
+  }
+  return rel;
 }
