@@ -21,6 +21,7 @@ import { buildPromptContentBlocks } from "./attachments.ts";
 import { killProcessTree } from "./auth.ts";
 import {
   isCompatibleAntigravityVersion,
+  recordObservedAntigravityVersion,
   resolveAgySpawnSpec,
   supportsPromptSteering,
 } from "./binary.ts";
@@ -32,6 +33,7 @@ import {
   createProcessTempDir,
 } from "./profile.ts";
 import {
+  createReadCompletionRepair,
   extractAskQuestionFromPermission,
   extractChangedPaths,
   extractPlanTodoSteps,
@@ -46,6 +48,11 @@ import {
   selectPermissionOptionId,
 } from "./protocol.ts";
 import { createAntigravityStdoutFilter } from "./stream-filter.ts";
+import {
+  type AntigravityTurnFailure,
+  inspectNativeTurnOutcome,
+  readLastNativeStepIndex,
+} from "./turn-outcome.ts";
 
 export interface AcpHostCallbacks {
   onEvent: (event: AcpNormalizedEvent) => void;
@@ -126,6 +133,7 @@ export interface AcpSessionRuntimeOptions {
   networkProxy?: NetworkProxyConfig | null;
   includeDefaultCustomizations?: boolean;
   agentName?: string | null;
+  systemPromptAppend?: string | null;
   resumeAcpSessionId?: string | null;
   /** Override spawn args (primarily for mock ACP tests). */
   customArgs?: string[];
@@ -270,6 +278,8 @@ export interface AcpSessionStartResult {
   agentVersion: string | null;
   compatibleVersion: boolean;
   steersWithPrompt: boolean;
+  supportsSystemPromptAppend: boolean;
+  nativeSystemPromptApplied: string | null;
   models: ModelOption[];
   currentModelId: string | null;
   currentThoughtLevel: string | null;
@@ -308,6 +318,7 @@ export interface AcpSessionAttachOptions {
   cwd: string;
   additionalDirs?: string[];
   mcpServers?: AcpMcpServerInput[];
+  systemPromptAppend?: string | null;
   resumeAcpSessionId?: string | null;
   callbacks: AcpHostCallbacks;
 }
@@ -340,6 +351,8 @@ export class AcpSessionRuntime {
   private prewarmed = false;
   private supportsAdditionalDirectoriesCap = false;
   private supportsSessionCloseCap = false;
+  private supportsSystemPromptAppendCap = false;
+  private appliedNativeSystemPrompt: string | null = null;
   private agentVersion: string | null = null;
   private compatibleVersion = true;
   private acpSessionId: string | null = null;
@@ -351,6 +364,7 @@ export class AcpSessionRuntime {
   private commands: SlashCommand[] = [];
   private accountTier: AcpAccountTier | null = null;
   private closed = false;
+  private readonly readRepair = createReadCompletionRepair();
   private readonly options: AcpSessionRuntimeOptions;
 
   constructor(options: AcpSessionRuntimeOptions) {
@@ -368,12 +382,24 @@ export class AcpSessionRuntime {
     return this.prewarmed && this.isRunning;
   }
 
+  get isSessionAttached(): boolean {
+    return this.isRunning && this.acpSessionId !== null;
+  }
+
   get supportsAdditionalDirectories(): boolean {
     return this.supportsAdditionalDirectoriesCap;
   }
 
   get supportsSessionClose(): boolean {
     return this.supportsSessionCloseCap;
+  }
+
+  get supportsSystemPromptAppend(): boolean {
+    return this.supportsSystemPromptAppendCap;
+  }
+
+  get nativeSystemPromptApplied(): string | null {
+    return this.appliedNativeSystemPrompt;
   }
 
   get availableModels(): ModelOption[] {
@@ -525,12 +551,29 @@ export class AcpSessionRuntime {
         return await this.handleElicitationRequest(ctx.params);
       })
       .onRequest("fs/read_text_file", async (ctx) => {
-        const content = await this.boundCallbacks.readWorkspaceTextFile({
-          sessionId: this.boundSessionId,
-          cwd: this.boundCwd,
-          filePath: ctx.params.path,
-        });
-        return { content };
+        let succeeded = false;
+        try {
+          const content = await this.boundCallbacks.readWorkspaceTextFile({
+            sessionId: this.boundSessionId,
+            cwd: this.boundCwd,
+            filePath: ctx.params.path,
+          });
+          succeeded = true;
+          return { content };
+        } finally {
+          const repaired = this.readRepair.markReadServed(ctx.params.path, succeeded);
+          if (repaired && this.boundSessionId) {
+            this.boundCallbacks.onEvent({
+              type: "tool_call",
+              sessionId: this.boundSessionId,
+              turnId: this.activeTurnId ?? "post-settle",
+              toolCallId: repaired.toolCallId,
+              title: repaired.title,
+              kind: repaired.kind,
+              status: repaired.status,
+            });
+          }
+        }
       });
 
     const connection = app.connect(stream);
@@ -562,6 +605,9 @@ export class AcpSessionRuntime {
     ]);
 
     this.agentVersion = initResult.agentInfo?.version ?? null;
+    if (!this.options.customArgs) {
+      recordObservedAntigravityVersion(binaryPath, this.agentVersion);
+    }
     this.compatibleVersion = isCompatibleAntigravityVersion(this.agentVersion);
     this.steersWithPrompt = supportsPromptSteering(this.agentVersion);
     const agentCaps = initResult.agentCapabilities as Record<string, unknown> | undefined;
@@ -570,6 +616,10 @@ export class AcpSessionRuntime {
       (agentCaps?.session_capabilities as Record<string, unknown> | undefined);
     this.supportsAdditionalDirectoriesCap = sessionCaps?.additionalDirectories != null;
     this.supportsSessionCloseCap = sessionCaps?.close != null;
+    const agentMeta = agentCaps?._meta as Record<string, unknown> | undefined;
+    const agyMeta = agentMeta?.antigravity as Record<string, unknown> | undefined;
+    const sysPromptMeta = agyMeta?.systemPrompt as Record<string, unknown> | undefined;
+    this.supportsSystemPromptAppendCap = sysPromptMeta?.append === true;
 
     // Authenticate eagerly if auth methods are advertised.
     if (Array.isArray(initResult.authMethods) && initResult.authMethods.length > 0) {
@@ -618,6 +668,15 @@ export class AcpSessionRuntime {
       ? normalizeAdditionalDirs(binding.additionalDirs)
       : [];
     const extraDirField = additionalDirectories.length > 0 ? { additionalDirectories } : {};
+    const trimmedSystemPromptAppend = binding.systemPromptAppend?.trim() ?? "";
+    const sessionMetaField =
+      this.supportsSystemPromptAppendCap && trimmedSystemPromptAppend
+        ? { _meta: { antigravity: { systemPrompt: { append: trimmedSystemPromptAppend } } } }
+        : {};
+    this.appliedNativeSystemPrompt =
+      this.supportsSystemPromptAppendCap && trimmedSystemPromptAppend
+        ? trimmedSystemPromptAppend
+        : null;
 
     if (binding.resumeAcpSessionId) {
       try {
@@ -626,6 +685,7 @@ export class AcpSessionRuntime {
           cwd: binding.cwd,
           mcpServers: acpMcpServers,
           ...extraDirField,
+          ...sessionMetaField,
         });
         sessionResp = {
           sessionId: binding.resumeAcpSessionId,
@@ -637,6 +697,7 @@ export class AcpSessionRuntime {
           cwd: binding.cwd,
           mcpServers: acpMcpServers,
           ...extraDirField,
+          ...sessionMetaField,
         });
       }
     } else {
@@ -644,6 +705,7 @@ export class AcpSessionRuntime {
         cwd: binding.cwd,
         mcpServers: acpMcpServers,
         ...extraDirField,
+        ...sessionMetaField,
       });
     }
 
@@ -678,6 +740,50 @@ export class AcpSessionRuntime {
       agentVersion: this.agentVersion,
       compatibleVersion: this.compatibleVersion,
       steersWithPrompt: this.steersWithPrompt,
+      supportsSystemPromptAppend: this.supportsSystemPromptAppendCap,
+      nativeSystemPromptApplied: this.appliedNativeSystemPrompt,
+      models: this.models,
+      currentModelId: this.currentModelId,
+      currentThoughtLevel: this.currentThoughtLevel,
+      commands: this.commands,
+      accountTier: this.accountTier,
+    };
+  }
+
+  /**
+   * Re-binds a project-ready runtime (which already completed `session/new` for the same
+   * workspace and MCP topology) to a concrete desktop `sessionId` and live callbacks in 0ms
+   * without issuing another `session/new` RPC round-trip.
+   */
+  rebindSession(sessionId: string, callbacks: AcpHostCallbacks): AcpSessionStartResult {
+    if (!this.isRunning || !this.acpSessionId) {
+      throw new Error("Cannot rebind ACP runtime without an active attached session");
+    }
+    this.boundSessionId = sessionId;
+    this.boundCallbacks = callbacks;
+
+    if (this.models.length > 0) {
+      this.boundCallbacks.onEvent({
+        type: "config_options_updated",
+        sessionId: this.boundSessionId,
+        models: this.models,
+        currentModelId: this.currentModelId,
+        currentThoughtLevel: this.currentThoughtLevel,
+      });
+    }
+    this.boundCallbacks.onEvent({
+      type: "runtime_status",
+      sessionId: this.boundSessionId,
+      status: "ready",
+    });
+
+    return {
+      acpSessionId: this.acpSessionId,
+      agentVersion: this.agentVersion,
+      compatibleVersion: this.compatibleVersion,
+      steersWithPrompt: this.steersWithPrompt,
+      supportsSystemPromptAppend: this.supportsSystemPromptAppendCap,
+      nativeSystemPromptApplied: this.appliedNativeSystemPrompt,
       models: this.models,
       currentModelId: this.currentModelId,
       currentThoughtLevel: this.currentThoughtLevel,
@@ -693,6 +799,7 @@ export class AcpSessionRuntime {
       cwd: this.options.cwd,
       additionalDirs: this.options.additionalDirs,
       mcpServers: this.options.mcpServers,
+      systemPromptAppend: this.options.systemPromptAppend,
       resumeAcpSessionId: this.options.resumeAcpSessionId,
       callbacks: this.options.callbacks,
     });
@@ -748,7 +855,7 @@ export class AcpSessionRuntime {
     text: string,
     attachments: AttachmentInput[] = [],
     options?: { isSteer?: boolean },
-  ): Promise<{ stopReason: string }> {
+  ): Promise<{ stopReason: string; turnFailure?: AntigravityTurnFailure | null }> {
     if (!this.connection || !this.acpSessionId) {
       throw new Error("ACP session is not started");
     }
@@ -766,6 +873,10 @@ export class AcpSessionRuntime {
     }
 
     this.activeTurnId = turnId;
+    this.readRepair.reset();
+    const beforeStepIdx = this.options.customArgs
+      ? -1
+      : await readLastNativeStepIndex(this.options.profile, this.acpSessionId);
     this.startTurnLogWatcher();
     try {
       const result = await this.connection.agent.request("session/prompt", {
@@ -815,6 +926,10 @@ export class AcpSessionRuntime {
           });
         }
       }
+      const turnFailure =
+        !this.options.customArgs && stopReason === "end_turn"
+          ? await inspectNativeTurnOutcome(this.options.profile, this.acpSessionId, beforeStepIdx)
+          : null;
       this.boundCallbacks.onEvent({
         type: "turn_completed",
         sessionId: this.boundSessionId,
@@ -822,7 +937,7 @@ export class AcpSessionRuntime {
         stopReason,
         status: stopReason === "cancelled" ? "cancelled" : "completed",
       });
-      return { stopReason };
+      return { stopReason, ...(turnFailure ? { turnFailure } : {}) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.boundCallbacks.onEvent({
@@ -836,6 +951,7 @@ export class AcpSessionRuntime {
       throw err;
     } finally {
       this.stopTurnLogWatcher();
+      this.readRepair.reset();
       if (this.activeTurnId === turnId) {
         this.activeTurnId = null;
       }
@@ -1002,6 +1118,15 @@ export class AcpSessionRuntime {
             ? rawStatus
             : "in_progress";
 
+        const changedPaths = extractChangedPaths(rawInput, update.locations);
+        this.readRepair.trackToolCall({
+          toolCallId,
+          title,
+          kind,
+          status,
+          changedPaths,
+        });
+
         callbacks.onEvent({
           type: "tool_call",
           sessionId,
@@ -1012,7 +1137,7 @@ export class AcpSessionRuntime {
           status,
           rawInput,
           output: extractToolOutputText(update.rawOutput, update.content),
-          changedPaths: extractChangedPaths(rawInput, update.locations),
+          changedPaths,
         });
         break;
       }

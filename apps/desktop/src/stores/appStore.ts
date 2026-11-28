@@ -2213,6 +2213,23 @@ export const useAppStore = create<AppState>((set, get) => ({
         break;
       case "artifacts_updated":
         void get().refreshArtifacts(event.sessionId);
+        if (get().activeSessionId === event.sessionId) {
+          const activeSess = get().sessions.find((s) => s.id === event.sessionId);
+          const activeProj = activeSess?.projectId
+            ? get().allProjects.find((p) => p.id === activeSess.projectId)
+            : null;
+          const reviewPath = activeSess?.worktreePath ?? activeProj?.rootPath ?? null;
+          if (reviewPath) {
+            void window.agyDesktop.review
+              .status(reviewPath)
+              .then((reviewStatus) => {
+                if (get().activeSessionId === event.sessionId) {
+                  set({ reviewStatus });
+                }
+              })
+              .catch(() => {});
+          }
+        }
         break;
       case "plan_updated":
         if (get().activeSessionId === event.sessionId) {

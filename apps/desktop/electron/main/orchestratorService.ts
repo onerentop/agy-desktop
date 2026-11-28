@@ -13,6 +13,7 @@ export interface SpawnWorkerSpec {
   task: string;
   subagentId?: string | null;
   modelId?: string | null;
+  thoughtLevel?: string | null;
   permissionMode?: PermissionMode;
 }
 
@@ -96,6 +97,7 @@ export class OrchestratorService {
           mode: "agent",
           permissionMode: spec.permissionMode ?? subagent?.permissionMode ?? undefined,
           modelId: spec.modelId ?? subagent?.model ?? undefined,
+          thoughtLevel: spec.thoughtLevel ?? subagent?.thoughtLevel ?? undefined,
         });
         if (subagent) {
           this.workerSubagentBySession.set(session.id, subagent);

@@ -151,7 +151,7 @@ function CompactThinkingRow({
 
     // While streaming, throttle translation requests so Chinese appears smoothly without flooding
     const delta = text.length - lastRequestedLenRef.current;
-    const delayMs = delta >= 90 ? 180 : 850;
+    const delayMs = delta >= 80 ? 160 : 320;
     const timer = window.setTimeout(run, delayMs);
     return () => {
       cancelled = true;

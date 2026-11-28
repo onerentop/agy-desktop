@@ -677,7 +677,7 @@ export function registerIpcHandlers(deps: {
   );
   ipcMain.handle(
     "projects:saveInstructions",
-    (
+    async (
       _ev,
       input: {
         scope: "global" | "project";
@@ -685,7 +685,11 @@ export function registerIpcHandlers(deps: {
         projectFile?: "AGENTS.md" | ".agy/instructions.md";
         content: string;
       },
-    ) => extensions.saveInstructions(input),
+    ) => {
+      const res = await extensions.saveInstructions(input);
+      agent.invalidateCaches();
+      return res;
+    },
   );
 
   // Project Memories
@@ -821,7 +825,7 @@ export function registerIpcHandlers(deps: {
   );
   ipcMain.handle(
     "subagents:create",
-    (
+    async (
       _ev,
       input: {
         slug: string;
@@ -833,11 +837,15 @@ export function registerIpcHandlers(deps: {
         tools?: string[];
         enabled?: boolean;
       },
-    ) => extensions.createSubagent(input),
+    ) => {
+      const res = await extensions.createSubagent(input);
+      agent.invalidateCaches();
+      return res;
+    },
   );
   ipcMain.handle(
     "subagents:update",
-    (
+    async (
       _ev,
       input: {
         id: string;
@@ -850,25 +858,39 @@ export function registerIpcHandlers(deps: {
         tools?: string[];
         enabled?: boolean;
       },
-    ) => extensions.updateSubagent(input),
+    ) => {
+      const res = await extensions.updateSubagent(input);
+      agent.invalidateCaches();
+      return res;
+    },
   );
   ipcMain.handle(
     "subagents:toggle",
-    (_ev, id: string, enabled: boolean, projectPath?: string | null) =>
-      extensions.toggleSubagent(id, enabled, projectPath),
+    async (_ev, id: string, enabled: boolean, projectPath?: string | null) => {
+      const res = await extensions.toggleSubagent(id, enabled, projectPath);
+      agent.invalidateCaches();
+      return res;
+    },
   );
   ipcMain.handle(
     "subagents:setModel",
-    (_ev, id: string, model: string | null, projectPath?: string | null) =>
-      extensions.setSubagentModel(id, model, projectPath),
+    async (_ev, id: string, model: string | null, projectPath?: string | null) => {
+      const res = await extensions.setSubagentModel(id, model, projectPath);
+      agent.invalidateCaches();
+      return res;
+    },
   );
   ipcMain.handle(
     "subagents:setThoughtLevel",
-    (_ev, id: string, thoughtLevel: string | null, projectPath?: string | null) =>
-      extensions.setSubagentThoughtLevel(id, thoughtLevel, projectPath),
+    async (_ev, id: string, thoughtLevel: string | null, projectPath?: string | null) => {
+      const res = await extensions.setSubagentThoughtLevel(id, thoughtLevel, projectPath);
+      agent.invalidateCaches();
+      return res;
+    },
   );
   ipcMain.handle("subagents:delete", async (_ev, id: string) => {
     await extensions.deleteSubagent(id);
+    agent.invalidateCaches();
   });
 
   // Local Plugins
@@ -1507,12 +1529,46 @@ export function registerIpcHandlers(deps: {
       host.call("artifacts.upsert", input),
   );
 
+  const MAX_GENUI_HTML_BYTES = 2 * 1024 * 1024;
+  const MAX_GENUI_TEMP_FILES = 20;
+  const GENUI_EXTERNAL_CSP_META =
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;\" />";
+
   ipcMain.handle("genUi:openExternal", async (_ev, html: string, title?: string) => {
+    if (typeof html !== "string" || html.length === 0) {
+      throw new Error("GenUI HTML payload is empty");
+    }
+    if (Buffer.byteLength(html, "utf8") > MAX_GENUI_HTML_BYTES) {
+      throw new Error("GenUI HTML payload exceeds 2 MiB safety limit");
+    }
+    const sanitizedHtml = /http-equiv\s*=\s*["']?content-security-policy["']?/i.test(html)
+      ? html
+      : /<head[^>]*>/i.test(html)
+        ? html.replace(/<head[^>]*>/i, (match) => `${match}\n  ${GENUI_EXTERNAL_CSP_META}`)
+        : `<!DOCTYPE html><html><head><meta charset="UTF-8" />${GENUI_EXTERNAL_CSP_META}</head><body>${html}</body></html>`;
+
     const dir = path.join(os.tmpdir(), "agy-d-genui");
     fs.mkdirSync(dir, { recursive: true });
     const safeTitle = (title ?? "viz").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "viz";
     const outPath = path.join(dir, `${safeTitle}-${Date.now()}.html`);
-    fs.writeFileSync(outPath, html, "utf8");
+    fs.writeFileSync(outPath, sanitizedHtml, "utf8");
+
+    try {
+      const files = fs
+        .readdirSync(dir)
+        .filter((f) => f.endsWith(".html"))
+        .map((f) => {
+          const full = path.join(dir, f);
+          return { full, mtimeMs: fs.statSync(full).mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const stale of files.slice(MAX_GENUI_TEMP_FILES)) {
+        fs.rmSync(stale.full, { force: true });
+      }
+    } catch {
+      // Non-fatal temp cleanup
+    }
+
     await shell.openPath(outPath);
   });
 

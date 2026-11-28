@@ -113,6 +113,83 @@ export function extractToolOutputText(rawOutput: unknown, content?: unknown): st
   return undefined;
 }
 
+export interface TrackedReadToolCall {
+  toolCallId: string;
+  title: string;
+  kind: string;
+  filePath: string;
+}
+
+function normalizeReadPathKey(filePath: string): string {
+  const normalized = filePath.trim().replace(/\\/g, "/");
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+/**
+ * Tracks in-flight `read` tool calls and synthesizes missing terminal updates when
+ * Antigravity serves a file via `fs/read_text_file` without emitting a closing
+ * `tool_call_update(completed)` (matching T3 Code's `makeAntigravityReadRepair`).
+ */
+export function createReadCompletionRepair() {
+  const pendingById = new Map<string, TrackedReadToolCall>();
+
+  return {
+    reset(): void {
+      pendingById.clear();
+    },
+    trackToolCall(call: {
+      toolCallId: string;
+      title: string;
+      kind: string;
+      status: "pending" | "in_progress" | "completed" | "failed";
+      changedPaths?: string[];
+    }): void {
+      if (call.status === "completed" || call.status === "failed") {
+        pendingById.delete(call.toolCallId);
+        return;
+      }
+      if (call.kind !== "read") return;
+      const filePath = call.changedPaths?.[0]?.trim();
+      if (!filePath) return;
+      pendingById.set(call.toolCallId, {
+        toolCallId: call.toolCallId,
+        title: call.title,
+        kind: call.kind,
+        filePath,
+      });
+    },
+    markReadServed(
+      servedPath: string,
+      succeeded: boolean,
+    ): {
+      toolCallId: string;
+      title: string;
+      kind: string;
+      status: "completed" | "failed";
+    } | null {
+      const targetKey = normalizeReadPathKey(servedPath);
+      if (!targetKey) return null;
+      for (const [id, entry] of pendingById.entries()) {
+        const entryKey = normalizeReadPathKey(entry.filePath);
+        if (
+          entryKey === targetKey ||
+          entryKey.endsWith(`/${targetKey}`) ||
+          targetKey.endsWith(`/${entryKey}`)
+        ) {
+          pendingById.delete(id);
+          return {
+            toolCallId: entry.toolCallId,
+            title: entry.title,
+            kind: entry.kind,
+            status: succeeded ? "completed" : "failed",
+          };
+        }
+      }
+      return null;
+    },
+  };
+}
+
 export function extractChangedPaths(rawInput: unknown, locations?: unknown): string[] {
   const paths = new Set<string>();
   if (Array.isArray(locations)) {
@@ -217,19 +294,22 @@ export function normalizePermissionOptions(rawOptions: unknown): PermissionOptio
     const optionId = typeof obj.optionId === "string" ? obj.optionId : "";
     if (!optionId) continue;
     const meta = obj._meta as Record<string, unknown> | undefined;
-    const warning = meta?.["agy.security.warning"] as Record<string, unknown> | undefined;
-    const description =
-      typeof warning?.message === "string"
-        ? warning.message.slice(0, 512)
-        : typeof obj.description === "string"
-          ? obj.description
+    const rawWarning = meta?.["agy.security.warning"] as Record<string, unknown> | undefined;
+    const warningText =
+      typeof rawWarning?.message === "string" && rawWarning.message.trim()
+        ? rawWarning.message.trim().slice(0, 512)
+        : typeof rawWarning?.title === "string" && rawWarning.title.trim()
+          ? rawWarning.title.trim().slice(0, 512)
           : undefined;
+    const description =
+      warningText ?? (typeof obj.description === "string" ? obj.description : undefined);
 
     out.push({
       optionId,
       name: typeof obj.name === "string" ? obj.name : optionId,
       kind: typeof obj.kind === "string" ? obj.kind : "allow_once",
       description,
+      ...(warningText ? { warning: warningText } : {}),
     });
   }
   return out;

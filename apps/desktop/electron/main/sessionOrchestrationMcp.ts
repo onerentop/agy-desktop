@@ -106,6 +106,24 @@ export class McpSessionTokenRegistry {
     this.tokenHashToSession.delete(this.hash(raw));
   }
 
+  /**
+   * Atomically re-maps an existing per-session Bearer token issued for a placeholder
+   * prewarm session to the concrete desktop `toSessionId` when a project-ready standby is claimed.
+   */
+  rebindSession(fromSessionId: string, toSessionId: string): boolean {
+    if (!fromSessionId || !toSessionId || fromSessionId === toSessionId) return false;
+    const raw = this.sessionToRawToken.get(fromSessionId);
+    if (!raw) return false;
+    const existingTarget = this.sessionToRawToken.get(toSessionId);
+    if (existingTarget && existingTarget !== raw) {
+      this.tokenHashToSession.delete(this.hash(existingTarget));
+    }
+    this.sessionToRawToken.delete(fromSessionId);
+    this.sessionToRawToken.set(toSessionId, raw);
+    this.tokenHashToSession.set(this.hash(raw), toSessionId);
+    return true;
+  }
+
   clear(): void {
     this.tokenHashToSession.clear();
     this.sessionToRawToken.clear();
@@ -134,6 +152,7 @@ export interface SessionOrchestrationDeps {
     mode?: SessionMode;
     permissionMode?: PermissionMode;
     modelId?: string | null;
+    thoughtLevel?: string | null;
   }) => Promise<Session>;
   updateWorkerStatus: (input: {
     sessionId: string;
@@ -819,6 +838,7 @@ export class SessionOrchestrationMcpService {
           mode,
           permissionMode,
           modelId,
+          thoughtLevel: executionSpec.thoughtLevel ?? matchedSubagent?.thoughtLevel ?? undefined,
         });
         if (this.deps.updateSessionTitle && title) {
           await this.deps.updateSessionTitle(childSession.id, title).catch(() => {});

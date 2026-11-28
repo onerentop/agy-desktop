@@ -6,3 +6,4 @@ export * from "./profile.ts";
 export * from "./protocol.ts";
 export * from "./session.ts";
 export * from "./stream-filter.ts";
+export * from "./turn-outcome.ts";

@@ -13,13 +13,15 @@ import {
   cleanupCliQuotaHome,
   cleanupManagedAgentFiles,
   clearAgyBinaryCache,
+  enrichNodeStdioMcpServers,
   normalizeRelativeReadPath,
   parseAgyUsageJson,
   prepareCliQuotaEnv,
   prepareProfile,
   probeAgyBinaryStatus,
+  removeNativeSessionFiles,
   resolveAgyBinary,
-  sweepStaleTempDirs,
+  sweepStaleTempDirsAsync,
 } from "@agy-desktop/antigravity-acp";
 import {
   type AcpNormalizedEvent,
@@ -32,6 +34,7 @@ import {
   type CustomMode,
   type CustomSubagent,
   classifyModelGroup,
+  type InstructionsSnapshot,
   type ModelOption,
   type NotificationKind,
   type OfficialQuotaSnapshot,
@@ -39,6 +42,7 @@ import {
   type PendingPermissionRequest,
   type PermissionMode,
   type PlanApproval,
+  type Project,
   type QueuedPromptItem,
   type QuotaStatus,
   type RateLimitNotice,
@@ -95,6 +99,26 @@ interface TurnToolState {
   };
 }
 
+const READ_ONLY_TOOL_PATTERN =
+  /\b(read|read_file|view|list|search|grep|find|glob|stat|inspect|cat|head|tail|outline|ls|browser_status|browser_snapshot|browser_screenshot|session_list|session_read|session_wait|task_status|tool_search|ask_question|update_steps|search_web|list_resources|read_resource)\b/i;
+const MUTATING_TOOL_PATTERN =
+  /\b(write|edit|patch|replace|create|delete|remove|move|rename|save|run|exec|execute|bash|shell|terminal|command|delegate|spawn|apply|commit|checkout|merge|rebase|install|uninstall)\b/i;
+
+/**
+ * Classifies whether a tool call can mutate files on disk.
+ * Conservative by design: returns `false` only for clearly read-only tools so post-turn
+ * Git review snapshots are never skipped when a tool could have modified workspace files.
+ */
+export function isMutatingToolCall(kind: string, title: string): boolean {
+  const combined = `${kind} ${title}`.trim();
+  if (!combined) return true;
+  if (MUTATING_TOOL_PATTERN.test(combined)) return true;
+  if (READ_ONLY_TOOL_PATTERN.test(combined)) return false;
+  return true;
+}
+
+const HOT_CACHE_TTL_MS = 5_000;
+
 interface TurnAccumulator {
   turnId: string;
   sessionId: string;
@@ -102,6 +126,7 @@ interface TurnAccumulator {
   projectPath: string | null;
   preTreeOid: string | null;
   preTreeOidPromise: Promise<string | null> | null;
+  hasFileSystemMutation: boolean;
   isPlanTurn: boolean;
   planApprovalId: string | null;
   modeRunId: string | null;
@@ -138,6 +163,8 @@ export class AgentBridge {
   }) => void;
   private readonly onRunningChanged?: () => void;
   private readonly getBuiltInMcpServers?: (sessionId: string) => AcpMcpServerInput[];
+  private readonly onRebindPrewarmSession?: (fromSessionId: string, toSessionId: string) => void;
+  private readonly onReleasePrewarmSession?: (prewarmSessionId: string) => void;
   private readonly onSessionClosed?: (sessionId: string) => void;
   private readonly onTurnCancelled?: (sessionId: string) => void;
   private readonly logger?: DiagnosticsLogger;
@@ -151,6 +178,7 @@ export class AgentBridge {
   private readonly staleRuntimeSessions = new Set<string>();
   private readonly appliedSystemPromptBySession = new Map<string, string>();
   private readonly appliedSubagentRosterBySession = new Map<string, string>();
+  private readonly cleanedManagedProfiles = new Set<string>();
   private readonly accountTierByProfile = new Map<string, AcpAccountTier>();
   private readonly officialQuotaByProfile = new Map<string, OfficialQuotaSnapshot>();
   private readonly officialQuotaInFlight = new Map<
@@ -169,6 +197,19 @@ export class AgentBridge {
   >();
   private cachedConfig: AppConfig | null = null;
   private cachedActiveProfile: AuthProfile | null = null;
+  private cachedProjects: { value: Project[]; expiresAt: number } | null = null;
+  private readonly cachedUserMcpByProject = new Map<
+    string,
+    { value: AcpMcpServerInput[]; expiresAt: number }
+  >();
+  private readonly cachedInstructionsByProject = new Map<
+    string,
+    { value: InstructionsSnapshot | null; expiresAt: number }
+  >();
+  private readonly cachedSubagentsByPath = new Map<
+    string,
+    { value: CustomSubagent[]; expiresAt: number }
+  >();
   private preattachTimer: ReturnType<typeof setTimeout> | null = null;
   private preattachTargetSessionId: string | null = null;
 
@@ -187,6 +228,8 @@ export class AgentBridge {
     }) => void;
     onRunningChanged?: () => void;
     getBuiltInMcpServers?: (sessionId: string) => AcpMcpServerInput[];
+    onRebindPrewarmSession?: (fromSessionId: string, toSessionId: string) => void;
+    onReleasePrewarmSession?: (prewarmSessionId: string) => void;
     onSessionClosed?: (sessionId: string) => void;
     onTurnCancelled?: (sessionId: string) => void;
     logger?: DiagnosticsLogger;
@@ -199,11 +242,15 @@ export class AgentBridge {
     this.onNotify = options.onNotify;
     this.onRunningChanged = options.onRunningChanged;
     this.getBuiltInMcpServers = options.getBuiltInMcpServers;
+    this.onRebindPrewarmSession = options.onRebindPrewarmSession;
+    this.onReleasePrewarmSession = options.onReleasePrewarmSession;
     this.onSessionClosed = options.onSessionClosed;
     this.onTurnCancelled = options.onTurnCancelled;
     this.logger = options.logger;
     prepareProfile(options.userDataDir, "default");
-    sweepStaleTempDirs();
+    // Run stale runtime temp-dir sweep asynchronously in the background (T3 Code pattern)
+    // so main-process startup never blocks synchronously on os.tmpdir() traversal.
+    void sweepStaleTempDirsAsync().catch(() => {});
   }
 
   listActiveSessionIds(): string[] {
@@ -279,7 +326,162 @@ export class AgentBridge {
   invalidateCaches(): void {
     this.cachedConfig = null;
     this.cachedActiveProfile = null;
+    this.cachedProjects = null;
+    this.cachedUserMcpByProject.clear();
+    this.cachedInstructionsByProject.clear();
+    this.cachedSubagentsByPath.clear();
     clearAgyBinaryCache();
+  }
+
+  private ensureManagedAgentFilesCleaned(profileDir: AgyProfile): void {
+    if (this.cleanedManagedProfiles.has(profileDir.geminiHome)) return;
+    this.cleanedManagedProfiles.add(profileDir.geminiHome);
+    cleanupManagedAgentFiles(profileDir);
+  }
+
+  private async getCachedProjects(): Promise<Project[]> {
+    const now = Date.now();
+    if (this.cachedProjects && this.cachedProjects.expiresAt > now) {
+      return this.cachedProjects.value;
+    }
+    const projects = await this.host.call("project.list", { includeArchived: true });
+    this.cachedProjects = { value: projects, expiresAt: now + HOT_CACHE_TTL_MS };
+    return projects;
+  }
+
+  private async getCachedUserMcpServers(
+    projectId: string | null | undefined,
+  ): Promise<AcpMcpServerInput[]> {
+    const key = projectId ?? "__global__";
+    const now = Date.now();
+    const hit = this.cachedUserMcpByProject.get(key);
+    if (hit && hit.expiresAt > now) {
+      return hit.value;
+    }
+    const rawServers = await this.extensions
+      .getEffectiveMcpServers(projectId ?? null)
+      .catch(() => []);
+    const compileCacheDir = path.join(this.userDataDir, "node-compile-cache");
+    const servers = enrichNodeStdioMcpServers(rawServers, compileCacheDir);
+    this.cachedUserMcpByProject.set(key, { value: servers, expiresAt: now + HOT_CACHE_TTL_MS });
+    return servers;
+  }
+
+  private async getCachedInstructions(
+    projectId: string | null | undefined,
+  ): Promise<InstructionsSnapshot | null> {
+    const key = projectId ?? "__global__";
+    const now = Date.now();
+    const hit = this.cachedInstructionsByProject.get(key);
+    if (hit && hit.expiresAt > now) {
+      return hit.value;
+    }
+    const snap = await this.extensions.getInstructions(projectId ?? null).catch(() => null);
+    this.cachedInstructionsByProject.set(key, { value: snap, expiresAt: now + HOT_CACHE_TTL_MS });
+    return snap;
+  }
+
+  private async getCachedSubagents(
+    projectPath: string | null | undefined,
+  ): Promise<CustomSubagent[]> {
+    const key = projectPath ?? "__global__";
+    const now = Date.now();
+    const hit = this.cachedSubagentsByPath.get(key);
+    if (hit && hit.expiresAt > now) {
+      return hit.value;
+    }
+    const subs = await this.extensions.listSubagents(projectPath ?? null).catch(() => []);
+    this.cachedSubagentsByPath.set(key, { value: subs, expiresAt: now + HOT_CACHE_TTL_MS });
+    return subs;
+  }
+
+  private computeProjectStandbyKey(
+    cwd: string,
+    additionalDirs: string[],
+    userMcpServers: AcpMcpServerInput[],
+    systemPromptAppend?: string | null,
+  ): string {
+    const normalizedDirs = [...additionalDirs]
+      .map((d) => d.trim())
+      .filter(Boolean)
+      .sort();
+    const mcpFingerprint = [...userMcpServers]
+      .filter((s) => s.enabled !== false)
+      .map(
+        (s) =>
+          `${s.name}|${s.transport}|${s.command ?? ""}|${(s.args ?? []).join(",")}|${s.url ?? ""}`,
+      )
+      .sort()
+      .join(";");
+    const sysPromptHash = systemPromptAppend?.trim()
+      ? crypto.createHash("sha256").update(systemPromptAppend.trim()).digest("hex").slice(0, 12)
+      : "";
+    return JSON.stringify({
+      cwd,
+      dirs: normalizedDirs,
+      mcp: mcpFingerprint,
+      builtIn: Boolean(this.getBuiltInMcpServers),
+      sysPrompt: sysPromptHash,
+    });
+  }
+
+  private async prewarmProjectWorkspace(params: {
+    projectId: string | null;
+    cwd: string;
+    additionalDirs: string[];
+    cfg: AppConfig;
+    activeProfile: AuthProfile;
+    binaryPath: string;
+    userMcpServers?: AcpMcpServerInput[];
+  }): Promise<void> {
+    if (!this.onRebindPrewarmSession) return;
+    const userMcpServers =
+      params.userMcpServers ?? (await this.getCachedUserMcpServers(params.projectId));
+    const profileDir = this.resolveProfileDir(params.activeProfile.slug);
+    const sysPromptSpec = resolveEffectiveSystemPrompt(params.cfg.systemPrompt, params.cwd);
+    const projectKey = this.computeProjectStandbyKey(
+      params.cwd,
+      params.additionalDirs,
+      userMcpServers,
+      sysPromptSpec.systemPromptBody,
+    );
+    if (this.pool.hasWarmProjectStandby(projectKey)) return;
+
+    const prewarmSessionId = `prewarm:${crypto.randomUUID()}`;
+    const builtInMcpServers = this.getBuiltInMcpServers?.(prewarmSessionId) ?? [];
+    const existingMcpNames = new Set(userMcpServers.map((s) => s.name.trim().toLowerCase()));
+    const mcpServers: AcpMcpServerInput[] = [
+      ...userMcpServers,
+      ...builtInMcpServers.filter((s) => !existingMcpNames.has(s.name.trim().toLowerCase())),
+    ];
+
+    await this.pool.prewarmProjectSession({
+      prewarmSessionId,
+      projectKey,
+      cwd: params.cwd,
+      additionalDirs: params.additionalDirs,
+      mcpServers,
+      systemPromptAppend: sysPromptSpec.systemPromptBody,
+      binaryPath: params.binaryPath,
+      profile: profileDir,
+      authMethod: params.activeProfile.authMethod,
+      apiKey: this.secrets.get(this.apiKeySecretName(params.activeProfile.slug)),
+      vertexProject: params.activeProfile.vertexProject,
+      vertexLocation: params.activeProfile.vertexLocation,
+      vertexCredentialsPath: params.activeProfile.vertexCredentialsPath,
+      networkProxy: params.cfg.networkProxy,
+      includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
+      onRelease: (id) => {
+        this.onReleasePrewarmSession?.(id);
+      },
+    });
+    if (this.pool.hasWarmProjectStandby(projectKey)) {
+      this.logger?.log(
+        "acp",
+        "info",
+        `Pre-warmed project-ready ACP session (cwd=${params.cwd}, warmStandby=${this.pool.warmStandbyCount()})`,
+      );
+    }
   }
 
   private cancelPendingPreattach(): void {
@@ -308,7 +510,7 @@ export class AgentBridge {
 
       const activeProfile = await this.getActiveProfileRecord();
       const profileDir = this.resolveProfileDir(activeProfile.slug);
-      cleanupManagedAgentFiles(profileDir);
+      this.ensureManagedAgentFilesCleaned(profileDir);
 
       const sysPromptSpec = resolveEffectiveSystemPrompt(cfg.systemPrompt, null);
       await this.pool.prewarmStandby({
@@ -327,6 +529,22 @@ export class AgentBridge {
         "info",
         `Pre-warmed standby ACP pool (profile=${activeProfile.slug}, warm=${this.pool.warmStandbyCount()})`,
       );
+
+      // Level-2 prewarm: attach 1 project-ready session for the primary active local project
+      // so the first prompt in a brand-new chat skips the 1.2s-2.5s `session/new` round-trip.
+      const projects = await this.getCachedProjects().catch(() => []);
+      const primaryLocal = projects.find((p) => !p.archived && !(p.remoteHostId && p.remotePath));
+      if (primaryLocal) {
+        const additionalDirs = primaryLocal.roots.filter((r) => !r.isPrimary).map((r) => r.path);
+        void this.prewarmProjectWorkspace({
+          projectId: primaryLocal.id,
+          cwd: primaryLocal.rootPath,
+          additionalDirs,
+          cfg,
+          activeProfile,
+          binaryPath: resolved.path,
+        }).catch(() => {});
+      }
     } catch {
       // Non-fatal background prewarm
     }
@@ -393,7 +611,7 @@ export class AgentBridge {
     let additionalDirs: string[] = [];
     let isRemoteWorkspace = false;
     if (session.projectId) {
-      const projects = await this.host.call("project.list", { includeArchived: true });
+      const projects = await this.getCachedProjects();
       const proj = projects.find((p) => p.id === session.projectId);
       if (proj) {
         if (proj.remoteHostId && proj.remotePath) {
@@ -407,9 +625,7 @@ export class AgentBridge {
 
     const effectiveWorkspacePath = isRemoteWorkspace ? null : (session.worktreePath ?? projectPath);
     const cwd = effectiveWorkspacePath ?? os.tmpdir();
-    const userMcpServers = await this.extensions
-      .getEffectiveMcpServers(session.projectId)
-      .catch(() => []);
+    const userMcpServers = await this.getCachedUserMcpServers(session.projectId);
     const builtInMcpServers = this.getBuiltInMcpServers?.(sessionId) ?? [];
     const existingMcpNames = new Set(userMcpServers.map((s) => s.name.trim().toLowerCase()));
     const mcpServers: AcpMcpServerInput[] = [
@@ -418,12 +634,23 @@ export class AgentBridge {
     ];
     const profileDir = this.resolveProfileDir(activeProfile.slug);
     const sysPromptSpec = resolveEffectiveSystemPrompt(cfg.systemPrompt, effectiveWorkspacePath);
+    const canClaimProjectStandby =
+      !session.acpSessionId && !session.parentSessionId && Boolean(this.onRebindPrewarmSession);
+    const projectStandbyKey = canClaimProjectStandby
+      ? this.computeProjectStandbyKey(
+          cwd,
+          additionalDirs,
+          userMcpServers,
+          sysPromptSpec.systemPromptBody,
+        )
+      : null;
 
-    const { started, fromStandby } = await this.pool.ensureStarted({
+    const { started, fromStandby, fromProjectStandby } = await this.pool.ensureStarted({
       sessionId,
       cwd,
       additionalDirs,
       mcpServers,
+      systemPromptAppend: sysPromptSpec.systemPromptBody,
       binaryPath: resolved.path,
       profile: profileDir,
       authMethod: activeProfile.authMethod,
@@ -434,8 +661,22 @@ export class AgentBridge {
       networkProxy: cfg.networkProxy,
       includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
       resumeAcpSessionId: session.acpSessionId,
+      projectStandbyKey,
+      onRebindPrewarmSession: this.onRebindPrewarmSession,
       callbacks: this.makeCallbacks([cwd, ...additionalDirs]),
     });
+
+    if (fromProjectStandby && effectiveWorkspacePath) {
+      void this.prewarmProjectWorkspace({
+        projectId: session.projectId,
+        cwd,
+        additionalDirs,
+        cfg,
+        activeProfile,
+        binaryPath: resolved.path,
+        userMcpServers,
+      }).catch(() => {});
+    }
 
     if (started) {
       if (started.accountTier) {
@@ -1137,6 +1378,7 @@ export class AgentBridge {
     const probeSessionId = `__model-probe__-${crypto.randomUUID().slice(0, 8)}`;
     const tempCwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-probe-"));
     const sysPromptSpec = resolveEffectiveSystemPrompt(cfg.systemPrompt, null);
+    let probedAcpSessionId: string | null = null;
     try {
       const { started } = await this.pool.ensureStarted({
         sessionId: probeSessionId,
@@ -1152,6 +1394,7 @@ export class AgentBridge {
         includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
         callbacks: this.makeCallbacks(),
       });
+      probedAcpSessionId = started?.acpSessionId ?? null;
       const models = started?.models ?? [];
       const commands = started?.commands ?? [];
       if (started?.accountTier) {
@@ -1176,6 +1419,7 @@ export class AgentBridge {
       return { models, commands };
     } finally {
       await this.pool.closeSession(probeSessionId);
+      await removeNativeSessionFiles(profileDir, probedAcpSessionId).catch(() => {});
       fs.rmSync(tempCwd, { recursive: true, force: true });
     }
   }
@@ -1424,9 +1668,7 @@ export class AgentBridge {
       }
 
       const [projects, allModes] = await Promise.all([
-        session.projectId
-          ? this.host.call("project.list", { includeArchived: true })
-          : Promise.resolve([]),
+        session.projectId ? this.getCachedProjects() : Promise.resolve([]),
         session.customModeId
           ? this.host.call("modes.list", {}).catch(() => [])
           : Promise.resolve([]),
@@ -1511,14 +1753,16 @@ export class AgentBridge {
         },
       });
 
-      // Auto-title first turn (only if titleSource is still auto)
+      // Auto-title first turn (non-blocking background write so prompt dispatch never stalls on SQLite)
       if (session.titleSource !== "user" && session.title === "New Session" && input.text.trim()) {
         const autoTitle = deriveCleanAutoTitle(input.text);
-        await this.host.call("session.update", {
-          id: session.id,
-          title: autoTitle,
-          titleSource: "auto",
-        });
+        void this.host
+          .call("session.update", {
+            id: session.id,
+            title: autoTitle,
+            titleSource: "auto",
+          })
+          .catch(() => {});
       }
 
       // Track queued plan approval execution transition -> running
@@ -1541,6 +1785,7 @@ export class AgentBridge {
         projectPath: effectiveWorkspacePath,
         preTreeOid: null,
         preTreeOidPromise: null,
+        hasFileSystemMutation: false,
         isPlanTurn: session.mode === "plan",
         planApprovalId,
         modeRunId,
@@ -1590,23 +1835,13 @@ export class AgentBridge {
           if (opts?.overrideSubagent?.tools && opts.overrideSubagent.tools.length > 0) {
             acc.activeSubagentTools = [...opts.overrideSubagent.tools];
           }
-          // Start Git pre-turn snapshot in background; never block session/prompt on Git hashing
-          const preTurnPromise = effectiveWorkspacePath
-            ? this.host
-                .call("review.capturePreTurn", { projectPath: effectiveWorkspacePath })
-                .then((snap) => snap.treeOid)
-                .catch(() => null)
-            : Promise.resolve(null);
-          acc.preTreeOidPromise = preTurnPromise;
-          void preTurnPromise.then((oid) => {
-            acc.preTreeOid = oid;
-          });
-
-          // Kick off ALL context lookups in parallel with ACP runtime attach/startup
+          // Kick off ALL context lookups in parallel with ACP runtime attach/startup.
+          // NOTE: Do NOT start `review.capturePreTurn` before these host SQLite queries complete;
+          // otherwise a slow git snapshot can head-of-line block host-core RPCs for ~1.5s.
           const skillMatch = parseInvokedSkill(input.text);
           const subMatch = !opts?.overrideSubagent ? parseInvokedSubagent(input.text) : null;
 
-          const instPromise = this.extensions.getInstructions(session.projectId).catch(() => null);
+          const instPromise = this.getCachedInstructions(session.projectId);
           const memoriesPromise = session.projectId
             ? this.host.call("memory.list", { projectId: session.projectId }).catch(() => [])
             : Promise.resolve([]);
@@ -1617,11 +1852,11 @@ export class AgentBridge {
             ? this.extensions.listSkills(effectiveWorkspacePath).catch(() => [])
             : Promise.resolve([]);
           const subagentsPromise = !opts?.overrideSubagent
-            ? this.extensions.listSubagents(effectiveWorkspacePath).catch(() => [])
+            ? this.getCachedSubagents(effectiveWorkspacePath)
             : Promise.resolve([]);
 
           const [userMcpServers, activeProfile] = await Promise.all([
-            this.extensions.getEffectiveMcpServers(session.projectId).catch(() => []),
+            this.getCachedUserMcpServers(session.projectId),
             this.getActiveProfileRecord(),
           ]);
           const builtInMcpServers = this.getBuiltInMcpServers?.(input.sessionId) ?? [];
@@ -1636,12 +1871,25 @@ export class AgentBridge {
             cfg.systemPrompt,
             effectiveWorkspacePath,
           );
-          // Clean up any legacy managed agent manifests so `agy acp` stays out of AgentScript mode
-          // (which hits HTTP 429 ResourceExhausted on consumer OAuth accounts in agy v1.5.17).
-          cleanupManagedAgentFiles(profileDir);
+          // Clean up any legacy managed agent manifests once per profile (avoids sync fs I/O on every turn).
+          this.ensureManagedAgentFilesCleaned(profileDir);
+
+          const canClaimProjectStandby =
+            !session.acpSessionId &&
+            !session.parentSessionId &&
+            !opts?.overrideSubagent &&
+            Boolean(this.onRebindPrewarmSession);
+          const projectStandbyKey = canClaimProjectStandby
+            ? this.computeProjectStandbyKey(
+                cwd,
+                effectiveAdditionalDirs,
+                userMcpServers,
+                sysPromptSpec.systemPromptBody,
+              )
+            : null;
 
           const [
-            { runtime, started, fromStandby },
+            { runtime, started, fromStandby, fromProjectStandby },
             instSnap,
             memories,
             checkpoints,
@@ -1653,6 +1901,7 @@ export class AgentBridge {
               cwd,
               additionalDirs: effectiveAdditionalDirs,
               mcpServers,
+              systemPromptAppend: sysPromptSpec.systemPromptBody,
               binaryPath: resolved.path ?? "agy",
               profile: profileDir,
               authMethod: activeProfile.authMethod,
@@ -1663,6 +1912,8 @@ export class AgentBridge {
               networkProxy: cfg.networkProxy,
               includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
               resumeAcpSessionId: session.acpSessionId,
+              projectStandbyKey,
+              onRebindPrewarmSession: this.onRebindPrewarmSession,
               callbacks: this.makeCallbacks([cwd, ...effectiveAdditionalDirs]),
             }),
             instPromise,
@@ -1679,8 +1930,20 @@ export class AgentBridge {
             this.logger?.log(
               "acp",
               "info",
-              `ACP runtime started for session=${session.id} acpSessionId=${started.acpSessionId} (version=${started.agentVersion ?? "unknown"}, standby=${String(Boolean(fromStandby))}, prePromptMs=${Date.now() - dispatchStartedAt})`,
+              `ACP runtime started for session=${session.id} acpSessionId=${started.acpSessionId} (version=${started.agentVersion ?? "unknown"}, standby=${String(Boolean(fromStandby))}, projectStandby=${String(Boolean(fromProjectStandby))}, prePromptMs=${Date.now() - dispatchStartedAt})`,
             );
+            // Replenish Level-2 project-ready standby in the background for the next brand-new chat
+            if (fromProjectStandby && effectiveWorkspacePath) {
+              void this.prewarmProjectWorkspace({
+                projectId: session.projectId,
+                cwd,
+                additionalDirs: effectiveAdditionalDirs,
+                cfg,
+                activeProfile,
+                binaryPath: resolved.path ?? "agy",
+                userMcpServers,
+              }).catch(() => {});
+            }
             // Persist ACP session ID & updated model catalog without blocking session/prompt dispatch
             void this.host
               .call("session.update", {
@@ -1764,6 +2027,21 @@ export class AgentBridge {
               balancedDefaultThought);
           if (desiredThought && desiredThought !== runtime.currentThought) {
             await runtime.setThoughtLevel(desiredThought).catch(() => {});
+            // Persist settled default thought level back to SQLite when not temporarily overridden
+            // so resumed/subsequent turns don't repeat redundant `setThoughtLevel` RPC round-trips.
+            if (
+              !activeSubagent &&
+              !session.fastMode &&
+              runtime.currentThought === desiredThought &&
+              session.thoughtLevel !== desiredThought
+            ) {
+              void this.host
+                .call("session.update", {
+                  id: session.id,
+                  thoughtLevel: desiredThought,
+                })
+                .catch(() => {});
+            }
           }
 
           const referencedSnippets = resolveFileLineReferences(workingText, effectiveWorkspacePath);
@@ -1778,9 +2056,12 @@ export class AgentBridge {
             Boolean(cfg.systemPrompt?.dedupeWorkspaceRules) &&
             instSnap?.projectFile === "AGENTS.md";
 
-          const desiredSysPrompt = sysPromptSpec.systemPromptBody ?? "";
+          const desiredSysPrompt = sysPromptSpec.systemPromptBody?.trim() ?? "";
+          const carriedNativelyByAcp =
+            Boolean(desiredSysPrompt) && runtime.nativeSystemPromptApplied === desiredSysPrompt;
           const shouldInjectSystemPrompt =
             Boolean(desiredSysPrompt) &&
+            !carriedNativelyByAcp &&
             (!isSubsequentTurn ||
               !cfg.systemPrompt?.injectContextFirstTurnOnly ||
               this.appliedSystemPromptBySession.get(session.id) !== desiredSysPrompt);
@@ -1845,12 +2126,46 @@ export class AgentBridge {
             status: "waiting_model",
           });
 
-          const res = await runtime.sendPrompt(turn.id, effectivePrompt, input.attachments);
+          // Dispatch `session/prompt` first, then kick off the background Git pre-turn snapshot
+          // so it overlaps with cloud model inference and never head-of-line blocks pre-prompt RPCs.
+          const promptPromise = runtime.sendPrompt(turn.id, effectivePrompt, input.attachments);
+          if (effectiveWorkspacePath) {
+            const preTurnPromise = this.host
+              .call("review.capturePreTurn", { projectPath: effectiveWorkspacePath })
+              .then((snap) => snap.treeOid)
+              .catch(() => null);
+            acc.preTreeOidPromise = preTurnPromise;
+            void preTurnPromise.then((oid) => {
+              acc.preTreeOid = oid;
+            });
+          }
+
+          const res = await promptPromise;
           this.logger?.log(
             "acp",
             "info",
-            `Turn ${turn.id} finished for session=${session.id} (stopReason=${res.stopReason})`,
+            `Turn ${turn.id} finished for session=${session.id} (stopReason=${res.stopReason}${res.turnFailure ? `, nativeFailure=${res.turnFailure.kind}` : ""})`,
           );
+          if (res.turnFailure && !acc.cancelled && !acc.textContent.trim()) {
+            const failure = res.turnFailure;
+            if (failure.kind === "quota_exhausted" && acc.modelId) {
+              this.recordRateLimitHit(acc.modelId, 1, failure.message);
+            }
+            this.emitEvent({
+              type: "error",
+              sessionId: input.sessionId,
+              message: failure.message,
+            });
+            await this.host.call("transcript.appendBlock", {
+              sessionId: input.sessionId,
+              turnId: turn.id,
+              role: "system",
+              kind: "text",
+              payload: { text: failure.message, isError: true },
+            });
+            await this.finalizeTurn(acc, "error", failure.message, "error");
+            return;
+          }
           await this.finalizeTurn(
             acc,
             res.stopReason === "cancelled" || acc.cancelled ? "cancelled" : "completed",
@@ -1926,27 +2241,12 @@ export class AgentBridge {
     }
     await this.sealActiveThinkingSegment(acc);
 
-    // Capture post-turn review snapshots (resolve background pre-turn snapshot if still settling)
-    let postTreeOid: string | null = null;
-    const resolvedPreTreeOid =
-      acc.preTreeOid ??
-      (acc.preTreeOidPromise ? await acc.preTreeOidPromise.catch(() => null) : null);
-    if (acc.projectPath && resolvedPreTreeOid) {
-      try {
-        const res = await this.host.call("review.capturePostTurn", {
-          sessionId: acc.sessionId,
-          turnId: acc.turnId,
-          projectPath: acc.projectPath,
-          preTreeOid: resolvedPreTreeOid,
-        });
-        postTreeOid = res.postTreeOid;
-        if (res.snapshots.length > 0) {
-          this.emitEvent({ type: "artifacts_updated", sessionId: acc.sessionId });
-        }
-      } catch {
-        // non-fatal
-      }
-    }
+    // Post-turn Git review snapshot optimization (P0-1):
+    // 1. Pure Q&A / read-only turns (`!acc.hasFileSystemMutation`) cannot have modified workspace
+    //    files, so skip `review.capturePostTurn` entirely and reuse `preTreeOid` (saves ~1.0-1.3s/turn).
+    // 2. Mutating turns commit `turn.finish` and unlock the UI immediately via `turn_completed`,
+    //    then capture Git diff snapshots asynchronously in the background and emit `artifacts_updated`.
+    const postTreeOid: string | null = !acc.hasFileSystemMutation ? acc.preTreeOid : null;
 
     const estimateFallbackTokens = (text: string): number => {
       if (!text) return 0;
@@ -1983,8 +2283,8 @@ export class AgentBridge {
       })
       .catch(() => {});
 
-    // Emit turn_completed STRICTLY AFTER all blocks, review snapshots, and turn.finish are committed
-    // to SQLite so renderer refreshActiveTranscript() never observes a stale status="running" turn.
+    // Emit turn_completed STRICTLY AFTER all blocks and turn.finish are committed to SQLite
+    // so renderer refreshActiveTranscript() never observes a stale status="running" turn.
     this.emitEvent({
       type: "turn_completed",
       sessionId: acc.sessionId,
@@ -1993,6 +2293,29 @@ export class AgentBridge {
       status,
       error: errorMessage,
     });
+
+    if (acc.hasFileSystemMutation && acc.projectPath) {
+      const capturedProjectPath = acc.projectPath;
+      void (async () => {
+        try {
+          const resolvedPreTreeOid =
+            acc.preTreeOid ??
+            (acc.preTreeOidPromise ? await acc.preTreeOidPromise.catch(() => null) : null);
+          if (!resolvedPreTreeOid) return;
+          const res = await this.host.call("review.capturePostTurn", {
+            sessionId: acc.sessionId,
+            turnId: acc.turnId,
+            projectPath: capturedProjectPath,
+            preTreeOid: resolvedPreTreeOid,
+          });
+          if (res.snapshots.length > 0) {
+            this.emitEvent({ type: "artifacts_updated", sessionId: acc.sessionId });
+          }
+        } catch {
+          // non-fatal background review snapshot
+        }
+      })();
+    }
 
     // Update Plan execution state if this turn executed an approved plan
     if (acc.planApprovalId) {
@@ -2403,6 +2726,9 @@ export class AgentBridge {
           : (existing?.payload.title ?? event.title);
       const nextKind =
         event.kind && event.kind !== "other" ? event.kind : (existing?.payload.kind ?? event.kind);
+      if (isMutatingToolCall(nextKind, nextTitle)) {
+        acc.hasFileSystemMutation = true;
+      }
       const payload: TurnToolState["payload"] = {
         toolCallId: event.toolCallId,
         title: nextTitle,

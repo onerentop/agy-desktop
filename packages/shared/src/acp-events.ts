@@ -12,6 +12,7 @@ export interface PermissionOptionItem {
   name: string;
   kind: "allow_once" | "allow_always" | "reject_once" | "reject_always" | string;
   description?: string;
+  warning?: string;
 }
 
 export interface PendingPermissionRequest {

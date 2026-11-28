@@ -145,6 +145,99 @@ export function sweepStaleTempDirs(maxAgeMs = 6 * 60 * 60 * 1000): void {
   }
 }
 
+const SAFE_NATIVE_SESSION_ID = /^[\w-]+$/;
+
+/**
+ * Removes disposable native Antigravity session artifacts (`conversations/<id>.db*`,
+ * `brain/<id>`, `annotations/<id>.pbtxt`) after probe or discarded prewarm sessions stop,
+ * matching T3 Code's `removeAntigravitySessionFiles` to prevent unbounded disk bloat.
+ */
+export async function removeNativeSessionFiles(
+  profile: AgyProfile,
+  acpSessionId: string | null | undefined,
+): Promise<void> {
+  if (!acpSessionId || !SAFE_NATIVE_SESSION_ID.test(acpSessionId)) return;
+  const base = path.join(profile.acpDir, "conversations", acpSessionId);
+  const targets = [
+    `${base}.db`,
+    `${base}.db-wal`,
+    `${base}.db-shm`,
+    `${base}.db-journal`,
+    `${base}.meta`,
+    path.join(profile.acpDir, "brain", acpSessionId),
+    path.join(profile.acpDir, "annotations", `${acpSessionId}.pbtxt`),
+  ];
+  await Promise.allSettled(
+    targets.map((target) => fs.promises.rm(target, { recursive: true, force: true })),
+  );
+}
+
+export async function sweepStaleTempDirsAsync(maxAgeMs = 6 * 60 * 60 * 1000): Promise<void> {
+  try {
+    const base = os.tmpdir();
+    const now = Date.now();
+    const entries = await fs.promises.readdir(base, { withFileTypes: true });
+    await Promise.allSettled(
+      entries
+        .filter((entry) => entry.isDirectory() && entry.name.startsWith(TEMP_DIR_PREFIX))
+        .map(async (entry) => {
+          const full = path.join(base, entry.name);
+          const stat = await fs.promises.stat(full);
+          if (now - stat.mtimeMs > maxAgeMs) {
+            // Atomically move aside before recursive deletion (T3 Code pattern) to avoid partial-delete races on Windows
+            const retiring = `${full}.retiring`;
+            let target = full;
+            try {
+              await fs.promises.rename(full, retiring);
+              target = retiring;
+            } catch {
+              // fall back to direct removal
+            }
+            await fs.promises.rm(target, { recursive: true, force: true });
+          }
+        }),
+    );
+  } catch {
+    // ignore
+  }
+}
+
+const NODE_STDIO_COMMAND_PATTERN =
+  /(?:^|[\\/])(node|npx|npm|pnpm|pnpx|yarn|tsx|ts-node)(?:\.(?:exe|cmd|bat))?$/i;
+
+/**
+ * Injects `NODE_COMPILE_CACHE` into Node-based `stdio` MCP servers when not already
+ * configured by the user, enabling Node 22/24's built-in V8 bytecode cache to cut
+ * repeated `session/new` MCP startup latency.
+ */
+export function enrichNodeStdioMcpServers<
+  T extends {
+    transport: "stdio" | "http" | "sse";
+    command?: string | null;
+    env?: Record<string, string>;
+  },
+>(servers: readonly T[], compileCacheDir: string): T[] {
+  const trimmedCacheDir = compileCacheDir.trim();
+  if (!trimmedCacheDir) return [...servers];
+  return servers.map((srv) => {
+    if (srv.transport !== "stdio") return srv;
+    const cmd = srv.command?.trim() ?? "";
+    if (!cmd || !NODE_STDIO_COMMAND_PATTERN.test(cmd)) return srv;
+    const existingEnv = srv.env ?? {};
+    const hasCompileCache = Object.keys(existingEnv).some(
+      (k) => k.toUpperCase() === "NODE_COMPILE_CACHE",
+    );
+    if (hasCompileCache) return srv;
+    return {
+      ...srv,
+      env: {
+        ...existingEnv,
+        NODE_COMPILE_CACHE: trimmedCacheDir,
+      },
+    };
+  });
+}
+
 export interface BuildAgyArgsOptions {
   includeDefaultCustomizations?: boolean;
   agentName?: string | null;
@@ -234,6 +327,7 @@ export function buildAgyArgs(
     profile.geminiHome,
     "--app-data-dir",
     "antigravity-acp",
+    "--disable-telemetry",
     ...promptArgs,
     ...dirArgs,
     ...extraArgs,

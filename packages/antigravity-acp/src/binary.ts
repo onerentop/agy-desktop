@@ -72,6 +72,12 @@ function findOnPath(exeNames: string[]): string | null {
   return null;
 }
 
+interface BinaryIdentity {
+  realPath: string;
+  size: number;
+  mtimeMs: number;
+}
+
 const BINARY_RESOLVE_CACHE_TTL_MS = 30_000;
 let cachedBinaryResolve: {
   overrideKey: string;
@@ -79,9 +85,49 @@ let cachedBinaryResolve: {
   checkedAt: number;
   result: { found: boolean; path: string | null; source: "override" | "path" | "default" | null };
 } | null = null;
+let cachedBinaryVersion: {
+  identity: BinaryIdentity;
+  version: string;
+} | null = null;
+
+function readBinaryIdentity(binaryPath: string): BinaryIdentity | null {
+  try {
+    const realPath = fs.realpathSync(binaryPath);
+    const stat = fs.statSync(realPath);
+    if (!stat.isFile()) return null;
+    return { realPath, size: stat.size, mtimeMs: stat.mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+function sameBinaryIdentity(a: BinaryIdentity | null, b: BinaryIdentity | null): boolean {
+  return Boolean(
+    a && b && a.realPath === b.realPath && a.size === b.size && a.mtimeMs === b.mtimeMs,
+  );
+}
+
+/**
+ * Records a live version observed from an ACP `initialize` handshake (or explicit probe)
+ * keyed by the executable's `(realPath, size, mtimeMs)` so subsequent status checks return
+ * instantaneously without cold-spawning the ~245 MB `agy` binary.
+ */
+export function recordObservedAntigravityVersion(
+  binaryPath: string | null | undefined,
+  rawVersion: string | null | undefined,
+): void {
+  if (!binaryPath || !rawVersion) return;
+  const parsed = parseAntigravityVersion(rawVersion);
+  const version = parsed ? parsed.join(".") : rawVersion.trim();
+  if (!version) return;
+  const identity = readBinaryIdentity(binaryPath);
+  if (!identity) return;
+  cachedBinaryVersion = { identity, version };
+}
 
 export function clearAgyBinaryCache(): void {
   cachedBinaryResolve = null;
+  cachedBinaryVersion = null;
 }
 
 export function resolveAgyBinary(overridePath?: string | null): {
@@ -158,10 +204,14 @@ export function resolveAgySpawnSpec(
 }
 
 /**
- * Explicitly probes `<binaryPath> --version`. Only call on user-initiated settings checks,
- * never inside periodic background health loops (agy is a PyInstaller single-file binary).
+ * Probes the local `agy` binary status & version. Reuses the cached version observed from
+ * live ACP `initialize` handshakes (or a previous probe) whenever the binary's on-disk
+ * `(realPath, size, mtimeMs)` identity is unchanged, avoiding redundant ~245 MB cold spawns.
  */
-export async function probeAgyBinaryStatus(overridePath?: string | null): Promise<AgyBinaryStatus> {
+export async function probeAgyBinaryStatus(
+  overridePath?: string | null,
+  options?: { forceSpawn?: boolean },
+): Promise<AgyBinaryStatus> {
   const resolved = resolveAgyBinary(overridePath);
   if (!resolved.found || !resolved.path) {
     return {
@@ -177,6 +227,32 @@ export async function probeAgyBinaryStatus(overridePath?: string | null): Promis
     };
   }
 
+  const currentIdentity = readBinaryIdentity(resolved.path);
+  if (
+    !options?.forceSpawn &&
+    cachedBinaryVersion &&
+    sameBinaryIdentity(cachedBinaryVersion.identity, currentIdentity)
+  ) {
+    const versionStr = cachedBinaryVersion.version;
+    const compatible = isCompatibleAntigravityVersion(versionStr);
+    const versionStatus = classifyAntigravityVersion(true, versionStr);
+    return {
+      found: true,
+      path: resolved.path,
+      source: resolved.source,
+      version: versionStr,
+      compatible,
+      minSupportedVersion: MIN_SUPPORTED_AGY_VERSION,
+      recommendedVersion: RECOMMENDED_AGY_VERSION,
+      versionStatus,
+      ...(compatible
+        ? {}
+        : {
+            warning: `检测到 agy 版本 ${versionStr} 低于最低兼容版本 ${MIN_SUPPORTED_AGY_VERSION}，请升级 Antigravity CLI。`,
+          }),
+    };
+  }
+
   try {
     const spec = resolveAgySpawnSpec(resolved.path, ["--version"]);
     const { stdout } = await execFileAsync(spec.command, spec.args, {
@@ -185,6 +261,9 @@ export async function probeAgyBinaryStatus(overridePath?: string | null): Promis
     });
     const parsed = parseAntigravityVersion(stdout);
     const versionStr = parsed ? parsed.join(".") : stdout.trim() || null;
+    if (versionStr && currentIdentity) {
+      cachedBinaryVersion = { identity: currentIdentity, version: versionStr };
+    }
     const compatible = isCompatibleAntigravityVersion(versionStr);
     const versionStatus = classifyAntigravityVersion(true, versionStr);
     return {

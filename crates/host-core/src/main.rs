@@ -1767,6 +1767,25 @@ fn dispatch_with_method_code(ctx: &HostContext, req: RpcRequest) -> RpcResponse 
     }
 }
 
+/// Returns true for slow external-process (git) or deep filesystem-walk RPCs that should run on
+/// Tokio's blocking thread pool so they never head-of-line block fast SQLite queries on stdin.
+fn is_blocking_rpc_method(method: &str) -> bool {
+    matches!(
+        method,
+        "review.capturePreTurn"
+            | "review.capturePostTurn"
+            | "review.status"
+            | "review.workingTreeDiff"
+            | "review.rollbackTurn"
+            | "worktree.create"
+            | "worktree.status"
+            | "worktree.merge"
+            | "worktree.remove"
+            | "files.tree"
+            | "files.search"
+    )
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -1810,14 +1829,33 @@ async fn main() -> Result<()> {
     let (mut in_rx, out_tx, writer_handle) = spawn_stdio_threads()?;
 
     while let Some(line) = in_rx.recv().await {
-        let response = match serde_json::from_str::<RpcRequest>(&line) {
-            Ok(req) => dispatch_with_method_code(&ctx, req),
-            Err(err) => RpcResponse::err(Value::Null, ERR_PARSE, format!("Parse error: {err}"), None),
-        };
-
-        if let Ok(encoded) = serde_json::to_string(&response) {
-            if out_tx.send(encoded).is_err() {
-                break;
+        match serde_json::from_str::<RpcRequest>(&line) {
+            Ok(req) if is_blocking_rpc_method(&req.method) => {
+                let ctx_clone = Arc::clone(&ctx);
+                let out_tx_clone = out_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let response = dispatch_with_method_code(&ctx_clone, req);
+                    if let Ok(encoded) = serde_json::to_string(&response) {
+                        let _ = out_tx_clone.send(encoded);
+                    }
+                });
+            }
+            Ok(req) => {
+                let response = dispatch_with_method_code(&ctx, req);
+                if let Ok(encoded) = serde_json::to_string(&response) {
+                    if out_tx.send(encoded).is_err() {
+                        break;
+                    }
+                }
+            }
+            Err(err) => {
+                let response =
+                    RpcResponse::err(Value::Null, ERR_PARSE, format!("Parse error: {err}"), None);
+                if let Ok(encoded) = serde_json::to_string(&response) {
+                    if out_tx.send(encoded).is_err() {
+                        break;
+                    }
+                }
             }
         }
 
@@ -1901,5 +1939,17 @@ mod tests {
             },
         );
         assert_eq!(eval.result.unwrap()["decision"], "ask");
+    }
+
+    #[test]
+    fn blocking_rpc_classifier_isolates_slow_git_and_fs_methods() {
+        assert!(is_blocking_rpc_method("review.capturePreTurn"));
+        assert!(is_blocking_rpc_method("review.capturePostTurn"));
+        assert!(is_blocking_rpc_method("review.status"));
+        assert!(is_blocking_rpc_method("worktree.create"));
+        assert!(is_blocking_rpc_method("files.tree"));
+        assert!(!is_blocking_rpc_method("session.get"));
+        assert!(!is_blocking_rpc_method("memory.list"));
+        assert!(!is_blocking_rpc_method("turn.start"));
     }
 }

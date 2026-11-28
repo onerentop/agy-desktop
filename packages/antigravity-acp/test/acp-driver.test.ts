@@ -138,6 +138,7 @@ describe("antigravity-acp unit helpers", () => {
       profile.geminiHome,
       "--app-data-dir",
       "antigravity-acp",
+      "--disable-telemetry",
       "--add-dir",
       "/repo/backend",
       "--add-dir",
@@ -154,6 +155,7 @@ describe("antigravity-acp unit helpers", () => {
       profile.geminiHome,
       "--app-data-dir",
       "antigravity-acp",
+      "--disable-telemetry",
       "--include-default-customizations=false",
       "--log-file",
       "/tmp/acp-runtime.log",
@@ -1127,6 +1129,160 @@ rl.on("line", async (line) => {
       );
     } finally {
       await runtime.stop();
+    }
+  });
+
+  it("claims a Level-2 project-ready standby session in 0 RPCs without re-calling session/new", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-l2-standby-"));
+    tempDirs.push(dir);
+
+    const mockPath = path.join(dir, "mock-l2.mjs");
+    fs.writeFileSync(
+      mockPath,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let sessionNewCount = 0;
+
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: msg.params.protocolVersion,
+        agentInfo: { name: "mock-l2", version: "1.5.18" },
+        agentCapabilities: {
+          sessionCapabilities: { additionalDirectories: {}, close: {}, resume: {} },
+        },
+        authMethods: [],
+      },
+    });
+  } else if (msg.method === "session/new") {
+    sessionNewCount += 1;
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: "l2-sess-" + sessionNewCount,
+        configOptions: [],
+      },
+    });
+  } else if (msg.method === "session/resume") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { configOptions: [] },
+    });
+  } else if (msg.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: msg.params.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "newCount=" + sessionNewCount },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const pool = new AcpSessionPool({ standbyPoolSize: 2 });
+    const profile = prepareProfile(dir);
+    const projectKey = JSON.stringify({ cwd: dir, dirs: [], mcp: "", builtIn: true });
+    const released: string[] = [];
+    const rebound: Array<[string, string]> = [];
+    const events: AcpNormalizedEvent[] = [];
+    const makeCallbacks = () => ({
+      onEvent: (ev: AcpNormalizedEvent) => events.push(ev),
+      evaluatePermission: async () => ({ decision: "allow" as const, toolKey: "k", reason: "ok" }),
+      awaitUserPermission: async () => ({ decision: "allow_once" as const }),
+      awaitUserAsk: async () => ({ optionIds: [] }),
+      readWorkspaceTextFile: async () => "",
+    });
+
+    try {
+      await pool.prewarmProjectSession({
+        prewarmSessionId: "prewarm:slot-1",
+        projectKey,
+        cwd: dir,
+        binaryPath: process.execPath,
+        customArgs: [mockPath],
+        profile,
+        authMethod: "oauth-personal",
+        onRelease: (id) => released.push(id),
+      });
+      expect(pool.hasWarmProjectStandby(projectKey)).toBe(true);
+      expect(pool.warmProjectStandbyCount()).toBe(1);
+
+      // Resuming an existing session must NOT claim the brand-new project standby
+      const resumed = await pool.ensureStarted({
+        sessionId: "resumed-1",
+        cwd: dir,
+        binaryPath: process.execPath,
+        customArgs: [mockPath],
+        profile,
+        authMethod: "oauth-personal",
+        resumeAcpSessionId: "old-acp-id",
+        projectStandbyKey: projectKey,
+        onRebindPrewarmSession: (from, to) => rebound.push([from, to]),
+        callbacks: makeCallbacks(),
+      });
+      expect(resumed.fromProjectStandby).toBeUndefined();
+      expect(pool.hasWarmProjectStandby(projectKey)).toBe(true);
+      expect(rebound).toHaveLength(0);
+
+      // Brand-new session claims Level-2 standby directly without issuing a second session/new
+      const claimed = await pool.ensureStarted({
+        sessionId: "fresh-1",
+        cwd: dir,
+        binaryPath: process.execPath,
+        customArgs: [mockPath],
+        profile,
+        authMethod: "oauth-personal",
+        projectStandbyKey: projectKey,
+        onRebindPrewarmSession: (from, to) => rebound.push([from, to]),
+        callbacks: makeCallbacks(),
+      });
+      expect(claimed.fromStandby).toBe(true);
+      expect(claimed.fromProjectStandby).toBe(true);
+      expect(claimed.started?.acpSessionId).toBe("l2-sess-1");
+      expect(rebound).toEqual([["prewarm:slot-1", "fresh-1"]]);
+      expect(pool.hasWarmProjectStandby(projectKey)).toBe(false);
+
+      const promptRes = await claimed.runtime.sendPrompt("turn-l2", "hi");
+      expect(promptRes.stopReason).toBe("end_turn");
+      const text = events
+        .filter((e) => e.type === "text_delta")
+        .filter((e) => e.sessionId === "fresh-1")
+        .map((e) => e.delta)
+        .join("");
+      expect(text).toBe("newCount=1");
+
+      // Invalidating standby releases unclaimed placeholder token
+      await pool.prewarmProjectSession({
+        prewarmSessionId: "prewarm:slot-2",
+        projectKey,
+        cwd: dir,
+        binaryPath: process.execPath,
+        customArgs: [mockPath],
+        profile,
+        authMethod: "oauth-personal",
+        onRelease: (id) => released.push(id),
+      });
+      await pool.invalidateStandby();
+      expect(released).toContain("prewarm:slot-2");
+      expect(pool.warmProjectStandbyCount()).toBe(0);
+    } finally {
+      await pool.stopAll();
     }
   });
 });

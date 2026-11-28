@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import os from "node:os";
+import { type AgyProfile, removeNativeSessionFiles } from "./profile.ts";
 import {
   type AcpHostCallbacks,
   AcpSessionRuntime,
@@ -14,6 +15,32 @@ export type AcpStandbyPrewarmOptions = Omit<
   cwd?: string;
 };
 
+export interface AcpProjectStandbyPrewarmOptions extends AcpStandbyPrewarmOptions {
+  /** Placeholder session ID used to bind per-session MCP credentials before claim/rebind. */
+  prewarmSessionId: string;
+  /** Stable fingerprint covering workspace cwd, additionalDirs, and user MCP topology. */
+  projectKey: string;
+  cwd: string;
+  additionalDirs?: string[];
+  mcpServers?: AcpSessionRuntimeOptions["mcpServers"];
+  systemPromptAppend?: string | null;
+  /** Invoked if the pre-warmed project session is discarded without ever being claimed. */
+  onRelease?: (prewarmSessionId: string) => void;
+}
+
+export interface AcpEnsureStartedOptions extends AcpSessionRuntimeOptions {
+  /**
+   * Optional fingerprint matching a project-ready standby entry. Only used for brand-new
+   * sessions (`!resumeAcpSessionId`) that can safely claim a pre-attached `session/new`.
+   */
+  projectStandbyKey?: string | null;
+  /**
+   * Called synchronously right before rebinding a claimed project-ready standby to `sessionId`,
+   * allowing the host to re-map per-session MCP tokens from `prewarmSessionId` to `sessionId`.
+   */
+  onRebindPrewarmSession?: (prewarmSessionId: string, sessionId: string) => void;
+}
+
 export interface AcpSessionPoolOptions {
   /** Number of pre-warmed standby ACP processes to keep ready (default: 2). */
   standbyPoolSize?: number;
@@ -24,6 +51,17 @@ interface StandbyEntry {
   runtime: AcpSessionRuntime;
   readyPromise: Promise<void>;
   settled: boolean;
+}
+
+interface ProjectStandbyEntry {
+  standbyKey: string;
+  projectKey: string;
+  prewarmSessionId: string;
+  profile: AgyProfile;
+  runtime: AcpSessionRuntime;
+  readyPromise: Promise<void>;
+  settled: boolean;
+  onRelease?: (prewarmSessionId: string) => void;
 }
 
 const DEFAULT_STANDBY_POOL_SIZE = 2;
@@ -85,10 +123,12 @@ export class AcpSessionPool {
       runtime: AcpSessionRuntime;
       started?: AcpSessionStartResult;
       fromStandby?: boolean;
+      fromProjectStandby?: boolean;
     }>
   >();
   private standbys: StandbyEntry[] = [];
   private standbyKey: string | null = null;
+  private projectStandby: ProjectStandbyEntry | null = null;
   private standbyGeneration = 0;
 
   constructor(options?: AcpSessionPoolOptions) {
@@ -122,17 +162,57 @@ export class AcpSessionPool {
     return this.standbys.length;
   }
 
+  hasWarmProjectStandby(projectKey?: string): boolean {
+    const entry = this.projectStandby;
+    if (!entry?.runtime.isSessionAttached) return false;
+    if (projectKey !== undefined && entry.projectKey !== projectKey) return false;
+    return true;
+  }
+
+  warmProjectStandbyCount(): number {
+    return this.hasWarmProjectStandby() ? 1 : 0;
+  }
+
+  private async stopAndClearProjectStandby(): Promise<void> {
+    const prev = this.projectStandby;
+    this.projectStandby = null;
+    if (prev) {
+      const nativeId = prev.runtime.nativeSessionId;
+      prev.onRelease?.(prev.prewarmSessionId);
+      await prev.runtime.stop().catch(() => {});
+      void removeNativeSessionFiles(prev.profile, nativeId).catch(() => {});
+    }
+  }
+
   private async stopAndClearStandbys(): Promise<void> {
     const prev = this.standbys;
     this.standbys = [];
     this.standbyKey = null;
-    if (prev.length > 0) {
-      await Promise.allSettled(prev.map((entry) => entry.runtime.stop()));
+    const prevProject = this.projectStandby;
+    this.projectStandby = null;
+    const prevProjectNativeId = prevProject?.runtime.nativeSessionId ?? null;
+    if (prevProject) {
+      prevProject.onRelease?.(prevProject.prewarmSessionId);
+    }
+    const toStop = [
+      ...prev.map((entry) => entry.runtime),
+      ...(prevProject ? [prevProject.runtime] : []),
+    ];
+    if (toStop.length > 0) {
+      await Promise.allSettled(toStop.map((rt) => rt.stop()));
+    }
+    if (prevProject && prevProjectNativeId) {
+      void removeNativeSessionFiles(prevProject.profile, prevProjectNativeId).catch(() => {});
     }
   }
 
   private pruneDeadStandbys(): void {
     this.standbys = this.standbys.filter((entry) => !entry.settled || entry.runtime.isRunning);
+    if (this.projectStandby?.settled && !this.projectStandby.runtime.isSessionAttached) {
+      const dead = this.projectStandby;
+      this.projectStandby = null;
+      dead.onRelease?.(dead.prewarmSessionId);
+    }
   }
 
   /**
@@ -214,9 +294,156 @@ export class AcpSessionPool {
     await Promise.allSettled(created.map((entry) => entry.readyPromise));
   }
 
+  /**
+   * Level-2 standby prewarm: maintains at most 1 project-ready ACP session that has already
+   * completed `session/new` + MCP handshake for the active workspace (`cwd`, `additionalDirs`,
+   * `mcpServers`). When a brand-new desktop session dispatches its first prompt in the same
+   * workspace, it claims this runtime in ~0ms instead of paying 1.2s-2.5s for `session/new`.
+   */
+  async prewarmProjectSession(options: AcpProjectStandbyPrewarmOptions): Promise<void> {
+    if (this.maxStandbyCount === 0) {
+      options.onRelease?.(options.prewarmSessionId);
+      return;
+    }
+
+    const genericOptions: AcpStandbyPrewarmOptions = {
+      ...options,
+      additionalDirs: [],
+    };
+    const standbyKey = computeStandbyKey(genericOptions);
+    this.pruneDeadStandbys();
+
+    // Already warm or warming for the exact same project & runtime configuration.
+    if (
+      this.projectStandby &&
+      this.projectStandby.standbyKey === standbyKey &&
+      this.projectStandby.projectKey === options.projectKey
+    ) {
+      options.onRelease?.(options.prewarmSessionId);
+      await this.projectStandby.readyPromise.catch(() => {});
+      return;
+    }
+
+    const gen = this.standbyGeneration;
+    if (this.projectStandby) {
+      await this.stopAndClearProjectStandby();
+      if (gen !== this.standbyGeneration) {
+        options.onRelease?.(options.prewarmSessionId);
+        return;
+      }
+    }
+
+    const hasAdditionalDirs = Boolean(options.additionalDirs?.some((d) => d.trim().length > 0));
+    const claimedGeneric = this.claimStandbyEntry(standbyKey);
+    let runtime: AcpSessionRuntime;
+    let genericReadyPromise: Promise<void> | null = null;
+    if (claimedGeneric) {
+      runtime = claimedGeneric.runtime;
+      genericReadyPromise = claimedGeneric.readyPromise;
+    } else {
+      runtime = new AcpSessionRuntime({
+        ...options,
+        sessionId: options.prewarmSessionId,
+        callbacks: NOOP_CALLBACKS,
+      });
+    }
+
+    const entry: ProjectStandbyEntry = {
+      standbyKey,
+      projectKey: options.projectKey,
+      prewarmSessionId: options.prewarmSessionId,
+      profile: options.profile,
+      runtime,
+      readyPromise: Promise.resolve(),
+      settled: false,
+      onRelease: options.onRelease,
+    };
+    this.projectStandby = entry;
+
+    entry.readyPromise = (async () => {
+      if (genericReadyPromise) {
+        await genericReadyPromise;
+        if (!runtime.isRunning) {
+          throw new Error("Claimed standby exited before project prewarm");
+        }
+        if (hasAdditionalDirs && !runtime.supportsAdditionalDirectories) {
+          // Legacy agy without `additionalDirectories`: replace with a dedicated runtime spawned with `--add-dir`.
+          if (
+            gen === this.standbyGeneration &&
+            this.standbyKey === standbyKey &&
+            this.standbys.length < this.maxStandbyCount
+          ) {
+            this.standbys.push(claimedGeneric as StandbyEntry);
+          } else {
+            await runtime.stop().catch(() => {});
+          }
+          const dedicated = new AcpSessionRuntime({
+            ...options,
+            sessionId: options.prewarmSessionId,
+            callbacks: NOOP_CALLBACKS,
+          });
+          entry.runtime = dedicated;
+          await dedicated.prewarm();
+        }
+      } else {
+        await entry.runtime.prewarm();
+      }
+
+      if (gen !== this.standbyGeneration || this.projectStandby !== entry) {
+        await entry.runtime.stop().catch(() => {});
+        return;
+      }
+
+      await entry.runtime.attachSession({
+        sessionId: options.prewarmSessionId,
+        cwd: options.cwd,
+        additionalDirs: options.additionalDirs,
+        mcpServers: options.mcpServers,
+        systemPromptAppend: options.systemPromptAppend,
+        callbacks: NOOP_CALLBACKS,
+      });
+      entry.settled = true;
+
+      if (gen !== this.standbyGeneration || this.projectStandby !== entry) {
+        const nativeId = entry.runtime.nativeSessionId;
+        entry.onRelease?.(entry.prewarmSessionId);
+        await entry.runtime.stop().catch(() => {});
+        void removeNativeSessionFiles(entry.profile, nativeId).catch(() => {});
+        return;
+      }
+
+      // Replenish generic standby pool if we borrowed one for project-ready prewarm
+      if (claimedGeneric) {
+        void this.prewarmStandby(genericOptions).catch(() => {});
+      }
+    })().catch(async () => {
+      entry.settled = true;
+      if (this.projectStandby === entry) {
+        this.projectStandby = null;
+      }
+      entry.onRelease?.(entry.prewarmSessionId);
+      await entry.runtime.stop().catch(() => {});
+    });
+
+    await entry.readyPromise;
+  }
+
   async invalidateStandby(): Promise<void> {
     this.standbyGeneration++;
     await this.stopAndClearStandbys();
+  }
+
+  private claimProjectStandbyEntry(
+    standbyKey: string,
+    projectKey: string,
+  ): ProjectStandbyEntry | null {
+    this.pruneDeadStandbys();
+    const entry = this.projectStandby;
+    if (!entry || entry.standbyKey !== standbyKey || entry.projectKey !== projectKey) {
+      return null;
+    }
+    this.projectStandby = null;
+    return entry;
   }
 
   private claimStandbyEntry(key: string): StandbyEntry | null {
@@ -235,10 +462,11 @@ export class AcpSessionPool {
     return claimed ?? null;
   }
 
-  async ensureStarted(options: AcpSessionRuntimeOptions): Promise<{
+  async ensureStarted(options: AcpEnsureStartedOptions): Promise<{
     runtime: AcpSessionRuntime;
     started?: AcpSessionStartResult;
     fromStandby?: boolean;
+    fromProjectStandby?: boolean;
   }> {
     const inFlight = this.startingBySession.get(options.sessionId);
     if (inFlight) {
@@ -254,10 +482,11 @@ export class AcpSessionPool {
     return await startPromise;
   }
 
-  private async ensureStartedInternal(options: AcpSessionRuntimeOptions): Promise<{
+  private async ensureStartedInternal(options: AcpEnsureStartedOptions): Promise<{
     runtime: AcpSessionRuntime;
     started?: AcpSessionStartResult;
     fromStandby?: boolean;
+    fromProjectStandby?: boolean;
   }> {
     const existing = this.runtimes.get(options.sessionId);
     if (existing?.isRunning) {
@@ -273,6 +502,41 @@ export class AcpSessionPool {
     const hasAdditionalDirs = Boolean(options.additionalDirs?.some((d) => d.trim().length > 0));
     const genericKey = computeStandbyKey({ ...options, additionalDirs: [] });
     const standbyGen = this.standbyGeneration;
+
+    // Level-2 fast path: for brand-new sessions, claim an already-attached project standby
+    // so `session/new` + MCP handshake takes ~0ms instead of 1.2s-2.5s.
+    if (!options.resumeAcpSessionId && options.projectStandbyKey) {
+      const claimedProject = this.claimProjectStandbyEntry(genericKey, options.projectStandbyKey);
+      if (claimedProject) {
+        await claimedProject.readyPromise;
+        if (claimedProject.runtime.isSessionAttached) {
+          this.runtimes.set(options.sessionId, claimedProject.runtime);
+          this.lastUsedAt.set(options.sessionId, Date.now());
+          try {
+            options.onRebindPrewarmSession?.(claimedProject.prewarmSessionId, options.sessionId);
+            const started = claimedProject.runtime.rebindSession(
+              options.sessionId,
+              options.callbacks,
+            );
+            return {
+              runtime: claimedProject.runtime,
+              started,
+              fromStandby: true,
+              fromProjectStandby: true,
+            };
+          } catch (err) {
+            this.runtimes.delete(options.sessionId);
+            this.lastUsedAt.delete(options.sessionId);
+            claimedProject.onRelease?.(claimedProject.prewarmSessionId);
+            await claimedProject.runtime.stop().catch(() => {});
+            throw err;
+          }
+        }
+        claimedProject.onRelease?.(claimedProject.prewarmSessionId);
+        await claimedProject.runtime.stop().catch(() => {});
+      }
+    }
+
     const claimed = this.claimStandbyEntry(genericKey);
 
     if (claimed) {
@@ -290,6 +554,7 @@ export class AcpSessionPool {
             cwd: options.cwd,
             additionalDirs: options.additionalDirs,
             mcpServers: options.mcpServers,
+            systemPromptAppend: options.systemPromptAppend,
             resumeAcpSessionId: options.resumeAcpSessionId,
             callbacks: options.callbacks,
           });
@@ -374,7 +639,16 @@ export class AcpSessionPool {
     const standbys = this.standbys;
     this.standbys = [];
     this.standbyKey = null;
-    const all = [...this.runtimes.values(), ...standbys.map((entry) => entry.runtime)];
+    const prevProject = this.projectStandby;
+    this.projectStandby = null;
+    if (prevProject) {
+      prevProject.onRelease?.(prevProject.prewarmSessionId);
+    }
+    const all = [
+      ...this.runtimes.values(),
+      ...standbys.map((entry) => entry.runtime),
+      ...(prevProject ? [prevProject.runtime] : []),
+    ];
     this.runtimes.clear();
     this.lastUsedAt.clear();
     await Promise.allSettled(all.map((rt) => rt.stop()));
