@@ -15,7 +15,12 @@ import type {
 import { generateQrSvg } from "./qrCodeSvg.ts";
 
 const PAIRING_TTL_MS = 5 * 60 * 1000;
+const SSE_TICKET_TTL_MS = 30 * 1000;
+const MAX_SSE_TICKETS = 256;
+const MAX_PAIR_FAILURE_ENTRIES = 1024;
 const MAX_BODY_BYTES = 256 * 1024;
+const REMOTE_SPA_CSP =
+  "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'self';";
 
 interface StoredDevice extends LanPairedDevice {
   tokenHash: Buffer;
@@ -251,11 +256,26 @@ const REMOTE_SPA_HTML = `<!doctype html>
     }, 260);
   }
 
-  function connectEvents() {
-    if (eventSource) eventSource.close();
-    eventSource = new EventSource("/api/events?token=" + encodeURIComponent(token));
+  async function connectEvents() {
+    if (eventSource) { eventSource.close(); eventSource = null; }
+    let ticket = "";
+    try {
+      const res = await api("/api/events/ticket", { method: "POST" });
+      ticket = res.ticket || "";
+    } catch {
+      statusText = "Reconnecting…";
+      updateHeaderStatus();
+      return;
+    }
+    if (!ticket) return;
+    eventSource = new EventSource("/api/events?ticket=" + encodeURIComponent(ticket));
     eventSource.onopen = () => { statusText = "Live"; updateHeaderStatus(); };
-    eventSource.onerror = () => { statusText = "Reconnecting…"; updateHeaderStatus(); };
+    eventSource.onerror = () => {
+      statusText = "Reconnecting…";
+      updateHeaderStatus();
+      if (eventSource) { eventSource.close(); eventSource = null; }
+      if (token) setTimeout(() => { void connectEvents(); }, 3000);
+    };
     eventSource.addEventListener("agy", (ev) => {
       try {
         const parsed = JSON.parse(ev.data);
@@ -497,6 +517,7 @@ export class LanWebUiServer {
   private pairingExpiresAt: number | null = null;
   private devices = new Map<string, StoredDevice>();
   private sseClients = new Map<ServerResponse, string>();
+  private sseTickets = new Map<string, { deviceId: string; expiresAt: number }>();
   private pairFailuresByIp = new Map<
     string,
     { count: number; windowStart: number; lockedUntil: number }
@@ -672,6 +693,7 @@ export class LanWebUiServer {
       }
     }
     this.sseClients.clear();
+    this.sseTickets.clear();
     const srv = this.server;
     this.server = null;
     if (srv) {
@@ -695,6 +717,11 @@ export class LanWebUiServer {
 
   revokeDevice(deviceId: string): LanWebUiStatus {
     const existed = this.devices.delete(deviceId);
+    for (const [ticket, entry] of this.sseTickets.entries()) {
+      if (entry.deviceId === deviceId) {
+        this.sseTickets.delete(ticket);
+      }
+    }
     for (const [res, ownerId] of this.sseClients.entries()) {
       if (ownerId === deviceId) {
         try {
@@ -720,6 +747,7 @@ export class LanWebUiServer {
   revokeAll(): LanWebUiStatus {
     const count = this.devices.size;
     this.devices.clear();
+    this.sseTickets.clear();
     this.persistDevices();
     for (const res of this.sseClients.keys()) {
       try {
@@ -752,20 +780,63 @@ export class LanWebUiServer {
     }
   }
 
+  private issueSseTicket(deviceId: string): string {
+    const now = Date.now();
+    for (const [k, v] of this.sseTickets.entries()) {
+      if (v.expiresAt <= now) this.sseTickets.delete(k);
+    }
+    while (this.sseTickets.size >= MAX_SSE_TICKETS) {
+      const oldestKey = this.sseTickets.keys().next().value;
+      if (!oldestKey) break;
+      this.sseTickets.delete(oldestKey);
+    }
+    const ticket = crypto.randomBytes(24).toString("hex");
+    this.sseTickets.set(ticket, { deviceId, expiresAt: now + SSE_TICKET_TTL_MS });
+    return ticket;
+  }
+
+  private consumeSseTicket(ticket: string): StoredDevice | null {
+    const entry = this.sseTickets.get(ticket);
+    if (!entry) return null;
+    this.sseTickets.delete(ticket);
+    if (entry.expiresAt <= Date.now()) return null;
+    const device = this.devices.get(entry.deviceId);
+    if (!device) return null;
+    device.lastSeenAt = Date.now();
+    return device;
+  }
+
+  private prunePairFailures(nowTs: number, windowMs: number): void {
+    for (const [ip, rec] of this.pairFailuresByIp.entries()) {
+      if (rec.lockedUntil <= nowTs && nowTs - rec.windowStart >= windowMs) {
+        this.pairFailuresByIp.delete(ip);
+      }
+    }
+    while (this.pairFailuresByIp.size >= MAX_PAIR_FAILURE_ENTRIES) {
+      const oldestIp = this.pairFailuresByIp.keys().next().value;
+      if (!oldestIp) break;
+      this.pairFailuresByIp.delete(oldestIp);
+    }
+  }
+
   private authenticate(req: IncomingMessage, url: URL): StoredDevice | null {
     const authHeader = req.headers.authorization;
-    let rawToken = "";
     if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-      rawToken = authHeader.slice(7).trim();
-    } else if (url.pathname === "/api/events") {
-      rawToken = url.searchParams.get("token")?.trim() ?? "";
+      const rawToken = authHeader.slice(7).trim();
+      if (!rawToken) return null;
+      const candidateHash = sha256Buf(rawToken);
+      for (const device of this.devices.values()) {
+        if (constantTimeEquals(device.tokenHash, candidateHash)) {
+          device.lastSeenAt = Date.now();
+          return device;
+        }
+      }
+      return null;
     }
-    if (!rawToken) return null;
-    const candidateHash = sha256Buf(rawToken);
-    for (const device of this.devices.values()) {
-      if (constantTimeEquals(device.tokenHash, candidateHash)) {
-        device.lastSeenAt = Date.now();
-        return device;
+    if (url.pathname === "/api/events") {
+      const ticket = url.searchParams.get("ticket")?.trim() ?? "";
+      if (ticket) {
+        return this.consumeSseTicket(ticket);
       }
     }
     return null;
@@ -782,6 +853,10 @@ export class LanWebUiServer {
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
+          "Content-Security-Policy": REMOTE_SPA_CSP,
+          "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "DENY",
+          "Referrer-Policy": "no-referrer",
         });
         res.end(REMOTE_SPA_HTML);
         return;
@@ -820,6 +895,7 @@ export class LanWebUiServer {
               : { count: 0, windowStart: nowTs, lockedUntil: 0 };
           const nextCount = prev.count + 1;
           const lockedUntil = nextCount >= 5 ? nowTs + windowMs : 0;
+          this.prunePairFailures(nowTs, windowMs);
           this.pairFailuresByIp.set(clientIp, {
             count: nextCount,
             windowStart: prev.windowStart,
@@ -877,6 +953,12 @@ export class LanWebUiServer {
             label: authed.label,
             pairedAt: authed.pairedAt,
           });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/events/ticket") {
+          const ticket = this.issueSseTicket(authed.id);
+          sendJson(res, 200, { ticket, expiresInMs: SSE_TICKET_TTL_MS });
           return;
         }
 

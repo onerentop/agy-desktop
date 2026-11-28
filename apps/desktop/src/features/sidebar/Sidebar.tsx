@@ -1,4 +1,5 @@
 import type { Project, RemoteHost, Session, WorktreeProbeResult } from "@agy-desktop/shared";
+import type { TFunction } from "i18next";
 import {
   Archive,
   ArchiveRestore,
@@ -42,7 +43,7 @@ import { SessionHoverCard } from "./SessionHoverCard.tsx";
 
 const PAGE_LIMIT = 10;
 
-function formatRelativeTime(ts: number, t: (k: string, opts?: Record<string, unknown>) => string) {
+function formatRelativeTime(ts: number, t: TFunction) {
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 60) return t("justNow");
   const diffMin = Math.floor(diffSec / 60);

@@ -1,0 +1,65 @@
+appId: com.agy.desktop
+productName: AGY Desktop
+copyright: Copyright © 2026 AGY Desktop
+
+directories:
+  buildResources: build
+  output: dist
+
+asar: true
+asarUnpack:
+  - "node_modules/transcribe-cpp/**"
+  - "node_modules/koffi/**"
+  - "node_modules/opencc-js/**"
+
+files:
+  - "out/**"
+  - "package.json"
+  - "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
+  - "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}"
+  - "!**/*.map"
+
+# Native Rust host-core binary expected at process.resourcesPath/bin/agy-desktop-host-core(.exe)
+extraResources:
+  - from: "../../target/release"
+    to: "bin"
+    filter:
+      - "agy-desktop-host-core"
+      - "agy-desktop-host-core.exe"
+
+# Electron Fuses hardening (Electron 45 / electron-builder 26 native support)
+# Note: grantFileProtocolExtraPrivileges remains enabled while renderer loads via loadFile().
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-${os}-${arch}.${ext}"
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  deleteAppDataOnUninstall: false
+
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - dmg
+    - zip
+  artifactName: "${productName}-${version}-${os}-${arch}.${ext}"
+
+linux:
+  category: Development
+  target:
+    - AppImage
+    - deb
+  artifactName: "${productName}-${version}-${os}-${arch}.${ext}"

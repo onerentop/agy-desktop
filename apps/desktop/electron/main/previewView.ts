@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { PreviewBounds, PreviewTabState, PreviewTabsState } from "@agy-desktop/shared";
 import { type BrowserWindow, type WebContents, WebContentsView } from "electron";
+import { PREVIEW_SESSION_PARTITION } from "./security.ts";
 
 const TITLEBAR_HEIGHT = 46;
 const HOT_RELOAD_DEBOUNCE_MS = 250;
@@ -340,6 +341,7 @@ export class PreviewViewManager implements PreviewBrowserController {
     const tabId = crypto.randomUUID();
     const view = new WebContentsView({
       webPreferences: {
+        partition: PREVIEW_SESSION_PARTITION,
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,

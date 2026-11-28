@@ -14,6 +14,8 @@
     "clippy:host": "cargo clippy --manifest-path Cargo.toml --all-targets",
     "dev": "pnpm run build:host && pnpm --filter @agy-desktop/desktop dev",
     "build": "pnpm run build:host && pnpm --filter @agy-desktop/desktop build",
+    "pack:desktop": "pnpm run build:host:release && pnpm --filter @agy-desktop/desktop build && pnpm --filter @agy-desktop/desktop pack",
+    "dist:desktop": "pnpm run build:host:release && pnpm --filter @agy-desktop/desktop build && pnpm --filter @agy-desktop/desktop dist",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "lint": "biome check .",
@@ -21,8 +23,14 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
-    "@types/node": "^22.19.0",
+    "@types/node": "^24.0.0",
     "typescript": "^5.9.3",
     "vitest": "^4.0.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "minimatch@>=7.0.0 <11.0.1": "^11.0.1",
+      "katex@>=0.11.0 <0.18.2": "^0.19.1"
+    }
   }
 }

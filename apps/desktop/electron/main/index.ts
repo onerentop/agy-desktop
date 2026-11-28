@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { AcpNormalizedEvent, CloseBehavior, LauncherAction } from "@agy-desktop/shared";
-import { app, type BrowserWindow, crashReporter } from "electron";
+import { app, type BrowserWindow, crashReporter, session } from "electron";
 import { AgentBridge } from "./agentBridge.ts";
 import { BuiltInBrowserMcpServer } from "./builtInBrowserMcp.ts";
 import { ComputerUseService } from "./computerUseService.ts";
@@ -20,6 +20,7 @@ import { PreviewViewManager } from "./previewView.ts";
 import { RemoteSshService } from "./remoteSshService.ts";
 import { SchedulerService } from "./schedulerService.ts";
 import { SecretStore } from "./secrets.ts";
+import { installSessionSecurityPolicies, PREVIEW_SESSION_PARTITION } from "./security.ts";
 import { SessionOrchestrationMcpService } from "./sessionOrchestrationMcp.ts";
 import { applyTaskbarUnreadBadge } from "./taskbarBadge.ts";
 import { TrayService } from "./trayService.ts";
@@ -60,6 +61,13 @@ function showAndFocusMainWindow(): void {
 app
   .whenReady()
   .then(async () => {
+    installSessionSecurityPolicies({
+      app,
+      defaultSession: session.defaultSession,
+      previewSession: session.fromPartition(PREVIEW_SESSION_PARTITION),
+      devRendererUrl: process.env.ELECTRON_RENDERER_URL,
+    });
+
     const defaultUserDataDir = app.getPath("userData");
     const { dataDir: userDataDir } = readEffectiveDataDir(defaultUserDataDir);
     const dbPath = path.join(userDataDir, "data", "agy-desktop.sqlite");
@@ -154,6 +162,7 @@ app
     builtInBrowserMcp = new BuiltInBrowserMcpServer({
       browser: previewManager,
       screenshotsDir: path.join(userDataDir, "browser-screenshots"),
+      deferSecondaryTools: true,
       onRevealPreview: () => {
         emitEvent({ type: "open_work_panel", tab: "preview" });
       },
@@ -183,6 +192,12 @@ app
       getBuiltInMcpServers: (sessionId) => {
         const server = builtInBrowserMcp?.getAcpMcpServerInput(sessionId);
         return server ? [server] : [];
+      },
+      onRebindPrewarmSession: (fromSessionId, toSessionId) => {
+        builtInBrowserMcp?.rebindSessionToken(fromSessionId, toSessionId);
+      },
+      onReleasePrewarmSession: (prewarmSessionId) => {
+        builtInBrowserMcp?.revokeSessionToken(prewarmSessionId);
       },
       onSessionClosed: (sessionId) => {
         builtInBrowserMcp?.revokeSessionToken(sessionId);

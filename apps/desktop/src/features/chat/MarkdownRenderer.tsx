@@ -208,6 +208,7 @@ function MermaidBlock({ code, isDark }: { code: string; isDark: boolean }) {
     let active = true;
     mermaid.initialize({
       startOnLoad: false,
+      securityLevel: "strict",
       theme: isDark ? "dark" : "default",
     });
     const renderId = `mmd_${id}_${isDark ? "d" : "l"}_${Date.now()}`;

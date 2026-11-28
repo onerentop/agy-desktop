@@ -1,24 +1,25 @@
 import net from "node:net";
 import type { NetworkProxyConfig, ProxyTestResult } from "@agy-desktop/shared";
 import { session } from "electron";
+import { PREVIEW_SESSION_PARTITION } from "./security.ts";
 
 /**
- * Applies the active NetworkProxyConfig to Electron's defaultSession.
+ * Applies the active NetworkProxyConfig to both Electron's defaultSession
+ * and the isolated Preview browser partition.
  */
 export async function applyElectronProxy(proxy: NetworkProxyConfig): Promise<void> {
-  if (proxy.mode === "direct") {
-    await session.defaultSession.setProxy({ mode: "direct" });
-    return;
-  }
-  if (proxy.mode === "custom" && proxy.url.trim()) {
-    await session.defaultSession.setProxy({
-      mode: "fixed_servers",
-      proxyRules: proxy.url.trim(),
-      proxyBypassRules: proxy.bypass.trim() || "localhost,127.0.0.1,::1",
-    });
-    return;
-  }
-  await session.defaultSession.setProxy({ mode: "system" });
+  const targets = [session.defaultSession, session.fromPartition(PREVIEW_SESSION_PARTITION)];
+  const config: Electron.ProxyConfig =
+    proxy.mode === "direct"
+      ? { mode: "direct" }
+      : proxy.mode === "custom" && proxy.url.trim()
+        ? {
+            mode: "fixed_servers",
+            proxyRules: proxy.url.trim(),
+            proxyBypassRules: proxy.bypass.trim() || "localhost,127.0.0.1,::1",
+          }
+        : { mode: "system" };
+  await Promise.all(targets.map((s) => s.setProxy(config)));
 }
 
 function tcpProbe(host: string, port: number, timeoutMs = 5000): Promise<number> {

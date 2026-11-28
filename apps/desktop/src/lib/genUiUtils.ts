@@ -1,3 +1,6 @@
+export const GENUI_SANDBOX_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;";
+
 export function isGenUiLanguage(lang: string): boolean {
   const normalized = lang.trim().toLowerCase();
   return normalized === "html:viz" || normalized === "viz" || normalized === "svg";
@@ -44,6 +47,7 @@ export function buildGenUiSrcDoc(
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="${GENUI_SANDBOX_CSP}" />
   <style>
     :root {
       color-scheme: ${isDark ? "dark" : "light"};

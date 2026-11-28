@@ -128,6 +128,16 @@ export function PermissionCard({
         </div>
       )}
 
+      {(() => {
+        const securityWarning = current.options.find((opt) => opt.warning)?.warning;
+        if (!securityWarning) return null;
+        return (
+          <div className="mt-2 rounded-lg border border-[var(--status-warning)]/35 bg-[var(--status-warning)]/10 px-2.5 py-1.5 text-[11.5px] text-[var(--status-warning)]">
+            {securityWarning}
+          </div>
+        );
+      })()}
+
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button
           type="button"

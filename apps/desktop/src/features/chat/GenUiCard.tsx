@@ -1,5 +1,5 @@
 import { Check, Code2, Copy, ExternalLink, Eye, Maximize2, X } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { buildGenUiSrcDoc } from "../../lib/genUiUtils.ts";
 import { useAppStore } from "../../stores/appStore.ts";
@@ -17,6 +17,7 @@ export function GenUiCard({
   const pushLightbox = useAppStore((s) => s.pushLightbox);
   const popLightbox = useAppStore((s) => s.popLightbox);
   const frameId = useId();
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [viewMode, setViewMode] = useState<"preview" | "source">("preview");
   const [height, setHeight] = useState(260);
   const [copied, setCopied] = useState(false);
@@ -29,6 +30,11 @@ export function GenUiCard({
 
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
+      // Sandboxed srcdoc iframes always post with opaque origin "null".
+      if (ev.origin !== "null") return;
+      if (!iframeRef.current?.contentWindow || ev.source !== iframeRef.current.contentWindow) {
+        return;
+      }
       const data = ev.data as { type?: string; frameId?: string; height?: number } | null;
       if (
         data &&
@@ -137,6 +143,7 @@ export function GenUiCard({
 
         {viewMode === "preview" ? (
           <iframe
+            ref={iframeRef}
             title={t("genUiTitle")}
             sandbox="allow-scripts"
             srcDoc={srcDoc}

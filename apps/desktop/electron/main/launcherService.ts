@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { LauncherAction, LauncherStatus } from "@agy-desktop/shared";
-import { BrowserWindow, globalShortcut, screen } from "electron";
+import { BrowserWindow, globalShortcut, screen, shell } from "electron";
+import { isAppRendererOrigin } from "./security.ts";
 
 export const DEFAULT_LAUNCHER_ACCELERATOR =
   process.platform === "darwin" ? "Option+Space" : "Alt+Space";
@@ -98,6 +99,23 @@ export class LauncherService {
     });
 
     const devUrl = process.env.ELECTRON_RENDERER_URL;
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^(https?:|mailto:)/i.test(url)) {
+        void shell.openExternal(url);
+      }
+      return { action: "deny" };
+    });
+    win.webContents.on("will-navigate", (event, url) => {
+      if (isAppRendererOrigin(url, devUrl)) return;
+      event.preventDefault();
+      if (/^(https?:|mailto:)/i.test(url)) {
+        void shell.openExternal(url);
+      }
+    });
+    win.webContents.on("will-attach-webview", (event) => {
+      event.preventDefault();
+    });
+
     if (devUrl) {
       const sep = devUrl.includes("?") ? "&" : "?";
       void win.loadURL(`${devUrl}${sep}view=launcher`);

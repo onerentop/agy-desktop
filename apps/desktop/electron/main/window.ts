@@ -176,6 +176,10 @@ export function createMainWindow(
     }
   });
 
+  win.webContents.on("will-attach-webview", (event) => {
+    event.preventDefault();
+  });
+
   if (devUrl) {
     void win.loadURL(devUrl);
   } else {

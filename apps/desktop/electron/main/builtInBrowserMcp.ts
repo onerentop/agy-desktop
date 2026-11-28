@@ -488,25 +488,87 @@ export interface SessionMcpToolPolicy {
   hasSshHosts: boolean;
 }
 
+export const MCP_TOOL_SEARCH_NAME = "tool_search";
+export const MCP_TOOL_CALL_NAME = "tool_call";
+
+const CORE_MCP_TOOL_NAMES = new Set<string>([
+  "delegate_task",
+  "task_status",
+  "task_cancel",
+  "session_list",
+  "session_read",
+  "session_send",
+  "browser_open",
+  "browser_snapshot",
+  "browser_screenshot",
+]);
+
+const DEFERRED_PROXY_MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: MCP_TOOL_SEARCH_NAME,
+    description:
+      "Search additional AGY Desktop built-in tools (browser interactions, extra session tools, Computer Use, Remote SSH) by keyword to view their exact parameter schemas before calling them via tool_call. Pass an empty query to list all available deferred tools.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description:
+            "Optional search keywords (e.g. 'browser click', 'ssh', 'computer', 'session_launch'). Omit to list all deferred tool names.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: MCP_TOOL_CALL_NAME,
+    description:
+      "Invoke a deferred AGY Desktop built-in tool discovered via tool_search (e.g. browser_click, browser_navigate, browser_type, ssh_exec, computer_screenshot, session_launch).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: {
+          type: "string",
+          description: "Exact deferred tool name returned by tool_search.",
+        },
+        arguments: {
+          type: "object",
+          description: "JSON arguments object matching the target tool's inputSchema.",
+        },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+  },
+];
+
 /**
  * Computes which built-in MCP tool groups should be exposed to a given desktop session.
  * Trimming irrelevant tool schemas (e.g. omitting 12 browser + 9 orchestration + 5 computer + 4 SSH
  * tools from read-only subagents, or omitting Computer Use / SSH when unconfigured) reduces prompt
  * token bloat and speeds up TTFT on every model turn.
+ *
+ * When `deferSecondaryTools` is enabled (T3 Code `deferMcpTools: "proxy"` pattern), low-frequency
+ * tools are folded behind `tool_search` + `tool_call`, cutting per-turn tool schema size by ~65-70%
+ * while keeping every authorized tool callable on demand.
  */
 export function selectMcpToolsForSession(input: {
   hasSessionOrchestration: boolean;
   hasComputerUse: boolean;
   hasRemoteSsh: boolean;
   policy: SessionMcpToolPolicy | null;
+  deferSecondaryTools?: boolean;
 }): {
   includeBrowser: boolean;
   includeOrchestration: boolean;
   includeComputerUse: boolean;
   includeRemoteSsh: boolean;
   tools: McpToolDefinition[];
+  deferredTools: McpToolDefinition[];
+  allTools: McpToolDefinition[];
 } {
-  const { hasSessionOrchestration, hasComputerUse, hasRemoteSsh, policy } = input;
+  const { hasSessionOrchestration, hasComputerUse, hasRemoteSsh, policy, deferSecondaryTools } =
+    input;
   const allowSet =
     policy?.allowedSubagentTools && policy.allowedSubagentTools.length > 0
       ? new Set(policy.allowedSubagentTools.map((t) => t.trim().toLowerCase()))
@@ -527,12 +589,37 @@ export function selectMcpToolsForSession(input: {
         (!policy.isWorker || !allowSet || allowSet.has("bash") || allowSet.has("mcp"))
       : true);
 
-  const tools: McpToolDefinition[] = [
+  const allTools: McpToolDefinition[] = [
     ...(includeBrowser ? BROWSER_MCP_TOOLS : []),
     ...(includeOrchestration ? SESSION_ORCHESTRATION_MCP_TOOLS : []),
     ...(includeComputerUse ? COMPUTER_USE_MCP_TOOLS : []),
     ...(includeRemoteSsh ? REMOTE_SSH_MCP_TOOLS : []),
   ];
+
+  if (!deferSecondaryTools) {
+    return {
+      includeBrowser,
+      includeOrchestration,
+      includeComputerUse,
+      includeRemoteSsh,
+      tools: allTools,
+      deferredTools: [],
+      allTools,
+    };
+  }
+
+  const coreTools: McpToolDefinition[] = [];
+  const deferredTools: McpToolDefinition[] = [];
+  for (const tool of allTools) {
+    if (CORE_MCP_TOOL_NAMES.has(tool.name)) {
+      coreTools.push(tool);
+    } else {
+      deferredTools.push(tool);
+    }
+  }
+
+  const tools =
+    deferredTools.length > 0 ? [...coreTools, ...DEFERRED_PROXY_MCP_TOOLS] : [...coreTools];
 
   return {
     includeBrowser,
@@ -540,12 +627,75 @@ export function selectMcpToolsForSession(input: {
     includeComputerUse,
     includeRemoteSsh,
     tools,
+    deferredTools,
+    allTools,
   };
+}
+
+const ALLOWED_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const MCP_PROTOCOL_VERSION_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+export function validateMcpHttpSecurityHeaders(
+  headers: http.IncomingHttpHeaders,
+  boundPort: number | null,
+): { ok: true; protocolVersion?: string } | { ok: false; status: number; message: string } {
+  // MCP Streamable HTTP 2025/2026 spec: MUST validate Origin header and reject untrusted origins
+  // with HTTP 403 Forbidden to prevent DNS rebinding and cross-origin browser attacks.
+  // Non-browser ACP CLI/Node clients do not send a browser Origin header.
+  const originHeader = headers.origin;
+  if (typeof originHeader === "string" && originHeader.trim().length > 0) {
+    return {
+      ok: false,
+      status: 403,
+      message: "Forbidden: cross-origin browser requests are rejected by local MCP server",
+    };
+  }
+
+  // Validate Host header against loopback host + bound port (DNS rebinding protection).
+  const hostHeader = headers.host;
+  if (typeof hostHeader === "string" && hostHeader.trim().length > 0) {
+    const rawHost = hostHeader.trim().toLowerCase();
+    let hostname = rawHost;
+    let portStr = "";
+    if (rawHost.startsWith("[")) {
+      const endBracket = rawHost.indexOf("]");
+      if (endBracket < 0) {
+        return { ok: false, status: 403, message: "Forbidden: invalid Host header" };
+      }
+      hostname = rawHost.slice(0, endBracket + 1);
+      const rest = rawHost.slice(endBracket + 1);
+      if (rest.startsWith(":")) portStr = rest.slice(1);
+    } else {
+      const colonIdx = rawHost.lastIndexOf(":");
+      if (colonIdx >= 0) {
+        hostname = rawHost.slice(0, colonIdx);
+        portStr = rawHost.slice(colonIdx + 1);
+      }
+    }
+    if (!ALLOWED_LOOPBACK_HOSTS.has(hostname)) {
+      return { ok: false, status: 403, message: "Forbidden: invalid Host header" };
+    }
+    if (boundPort !== null && portStr && Number.parseInt(portStr, 10) !== boundPort) {
+      return { ok: false, status: 403, message: "Forbidden: mismatched Host port" };
+    }
+  }
+
+  const rawProtocolVersion = headers["mcp-protocol-version"];
+  if (typeof rawProtocolVersion === "string" && rawProtocolVersion.trim().length > 0) {
+    const trimmed = rawProtocolVersion.trim();
+    if (!MCP_PROTOCOL_VERSION_PATTERN.test(trimmed)) {
+      return { ok: false, status: 400, message: "Invalid MCP-Protocol-Version header" };
+    }
+    return { ok: true, protocolVersion: trimmed };
+  }
+
+  return { ok: true };
 }
 
 export class BuiltInBrowserMcpServer {
   private readonly browser: PreviewBrowserController;
   private readonly screenshotsDir?: string;
+  private readonly deferSecondaryTools: boolean;
   private readonly onRevealPreview?: () => void;
   private readonly logger?: DiagnosticsLogger;
   private readonly token = crypto.randomBytes(32).toString("hex");
@@ -562,6 +712,7 @@ export class BuiltInBrowserMcpServer {
   constructor(options: {
     browser: PreviewBrowserController;
     screenshotsDir?: string;
+    deferSecondaryTools?: boolean;
     sessionOrchestration?: SessionOrchestrationMcpService | null;
     computerUse?: ComputerUseService | null;
     remoteSsh?: RemoteSshService | null;
@@ -573,6 +724,7 @@ export class BuiltInBrowserMcpServer {
   }) {
     this.browser = options.browser;
     this.screenshotsDir = options.screenshotsDir;
+    this.deferSecondaryTools = Boolean(options.deferSecondaryTools);
     this.sessionOrchestration = options.sessionOrchestration ?? null;
     this.computerUse = options.computerUse ?? null;
     this.remoteSsh = options.remoteSsh ?? null;
@@ -601,6 +753,10 @@ export class BuiltInBrowserMcpServer {
 
   revokeSessionToken(sessionId: string): void {
     this.sessionTokens.revokeSession(sessionId);
+  }
+
+  rebindSessionToken(fromSessionId: string, toSessionId: string): boolean {
+    return this.sessionTokens.rebindSession(fromSessionId, toSessionId);
   }
 
   private persistScreenshot(dataBase64: string): string | null {
@@ -734,14 +890,24 @@ export class BuiltInBrowserMcpServer {
     });
   }
 
-  private sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
+  private sendJson(
+    res: http.ServerResponse,
+    statusCode: number,
+    body: unknown,
+    protocolVersion?: string,
+  ): void {
     if (res.writableEnded || res.destroyed) return;
     const payload = JSON.stringify(body);
-    res.writeHead(statusCode, {
+    const headers: Record<string, string | number> = {
       "Content-Type": "application/json; charset=utf-8",
       "Content-Length": Buffer.byteLength(payload),
       "Cache-Control": "no-store",
-    });
+      "X-Content-Type-Options": "nosniff",
+    };
+    if (protocolVersion) {
+      headers["MCP-Protocol-Version"] = protocolVersion;
+    }
+    res.writeHead(statusCode, headers);
     res.end(payload);
   }
 
@@ -754,6 +920,13 @@ export class BuiltInBrowserMcpServer {
       this.sendJson(res, 404, { error: "Not found" });
       return;
     }
+
+    const headerCheck = validateMcpHttpSecurityHeaders(req.headers, this.port);
+    if (!headerCheck.ok) {
+      this.sendJson(res, headerCheck.status, { error: headerCheck.message });
+      return;
+    }
+    const responseProtocolVersion = headerCheck.protocolVersion ?? "2025-03-26";
 
     const rawToken = extractBearerToken(req.headers.authorization);
     if (!rawToken) {
@@ -842,7 +1015,7 @@ export class BuiltInBrowserMcpServer {
         boundSessionId,
         abortController.signal,
       );
-      this.sendJson(res, 200, { jsonrpc: "2.0", id, result });
+      this.sendJson(res, 200, { jsonrpc: "2.0", id, result }, responseProtocolVersion);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const code =
@@ -879,16 +1052,17 @@ export class BuiltInBrowserMcpServer {
           hasComputerUse: Boolean(this.computerUse),
           hasRemoteSsh: Boolean(this.remoteSsh),
           policy,
+          deferSecondaryTools: this.deferSecondaryTools,
         });
         const parts: string[] = [];
         if (selected.includeBrowser) {
           parts.push(
-            "AGY Desktop built-in interactive browser (right-side Preview panel). Use browser_open / browser_navigate to show pages live to the user, browser_snapshot to read text and get element ref IDs (e1, e2...), browser_click / browser_type / browser_press / browser_scroll to interact, and browser_screenshot to visually inspect pages.",
+            "AGY Desktop built-in interactive browser (right-side Preview panel). Use browser_open / browser_snapshot / browser_screenshot directly, or browser_navigate / browser_click / browser_type / browser_press / browser_scroll via tool_call.",
           );
         }
         if (selected.includeOrchestration) {
           parts.push(
-            "Cross-session orchestration is enabled: use delegate_task/task_status/task_cancel to run child subagent sessions (delegate_task blocks by default until child subagents complete so the parent session waits for their results before continuing; parallel delegate_task calls in the same turn execute concurrently) and session_list/session_read/session_send/session_wait/session_launch/session_interrupt to inspect and coordinate other desktop sessions.",
+            "Cross-session orchestration is enabled: use delegate_task/task_status/task_cancel to run child subagent sessions (delegate_task blocks by default until child subagents complete so the parent session waits for their results before continuing; parallel delegate_task calls in the same turn execute concurrently) and session_list/session_read/session_send (plus session_wait/session_launch/session_interrupt via tool_call) to inspect and coordinate other desktop sessions.",
           );
         }
         if (selected.includeComputerUse) {
@@ -899,6 +1073,11 @@ export class BuiltInBrowserMcpServer {
         if (selected.includeRemoteSsh) {
           parts.push(
             "Remote SSH workspace tools (ssh_list_hosts/ssh_list_dir/ssh_read_file/ssh_exec) are available for configured SSH hosts.",
+          );
+        }
+        if (selected.deferredTools.length > 0) {
+          parts.push(
+            `Additional deferred desktop tools (${selected.deferredTools.map((t) => t.name).join(", ")}) can be inspected with tool_search and invoked via tool_call.`,
           );
         }
         return {
@@ -924,6 +1103,7 @@ export class BuiltInBrowserMcpServer {
           hasComputerUse: Boolean(this.computerUse),
           hasRemoteSsh: Boolean(this.remoteSsh),
           policy,
+          deferSecondaryTools: this.deferSecondaryTools,
         });
         return {
           tools: selected.tools,
@@ -935,21 +1115,13 @@ export class BuiltInBrowserMcpServer {
           params.arguments && typeof params.arguments === "object"
             ? (params.arguments as Record<string, unknown>)
             : {};
-        if (this.sessionOrchestration?.isOrchestrationTool(name)) {
-          return await this.sessionOrchestration.handleToolCall(
-            name,
-            args,
-            callerSessionId,
-            signal,
-          );
+        if (name === MCP_TOOL_SEARCH_NAME) {
+          return await this.handleDeferredToolSearch(args, callerSessionId);
         }
-        if (this.computerUse && name.startsWith("computer_")) {
-          return await this.handleComputerUseToolCall(name, args, callerSessionId);
+        if (name === MCP_TOOL_CALL_NAME) {
+          return await this.handleDeferredToolCall(args, callerSessionId, signal);
         }
-        if (this.remoteSsh && name.startsWith("ssh_")) {
-          return await this.handleRemoteSshToolCall(name, args, callerSessionId);
-        }
-        return await this.handleToolCall(name, args);
+        return await this.dispatchConcreteToolCall(name, args, callerSessionId, signal);
       }
       default: {
         const err = new Error(`Method not found: ${method}`) as Error & { rpcCode?: number };
@@ -957,6 +1129,107 @@ export class BuiltInBrowserMcpServer {
         throw err;
       }
     }
+  }
+
+  private async dispatchConcreteToolCall(
+    name: string,
+    args: Record<string, unknown>,
+    callerSessionId: string | null,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (this.sessionOrchestration?.isOrchestrationTool(name)) {
+      return await this.sessionOrchestration.handleToolCall(name, args, callerSessionId, signal);
+    }
+    if (this.computerUse && name.startsWith("computer_")) {
+      return await this.handleComputerUseToolCall(name, args, callerSessionId);
+    }
+    if (this.remoteSsh && name.startsWith("ssh_")) {
+      return await this.handleRemoteSshToolCall(name, args, callerSessionId);
+    }
+    return await this.handleToolCall(name, args);
+  }
+
+  private async handleDeferredToolSearch(
+    args: Record<string, unknown>,
+    callerSessionId: string | null,
+  ): Promise<{ content: Array<{ type: "text"; text: string }> }> {
+    const policy = this.sessionToolPolicyResolver
+      ? await this.sessionToolPolicyResolver(callerSessionId).catch(() => null)
+      : null;
+    const selected = selectMcpToolsForSession({
+      hasSessionOrchestration: Boolean(this.sessionOrchestration),
+      hasComputerUse: Boolean(this.computerUse),
+      hasRemoteSsh: Boolean(this.remoteSsh),
+      policy,
+      deferSecondaryTools: true,
+    });
+    const rawQuery = (asString(args.query) ?? "").trim().toLowerCase();
+    const tokens = rawQuery.split(/\s+/).filter(Boolean);
+    const pool = selected.deferredTools;
+    const matches =
+      tokens.length === 0
+        ? pool
+        : pool.filter((t) => {
+            const hay = `${t.name} ${t.description}`.toLowerCase();
+            return tokens.every((tok) => hay.includes(tok));
+          });
+    const payload =
+      tokens.length === 0
+        ? matches.map((t) => ({ name: t.name, description: t.description }))
+        : matches.map((t) => ({
+            name: t.name,
+            description: t.description,
+            inputSchema: t.inputSchema,
+          }));
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ count: payload.length, tools: payload }, null, 2),
+        },
+      ],
+    };
+  }
+
+  private async handleDeferredToolCall(
+    args: Record<string, unknown>,
+    callerSessionId: string | null,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const targetName = (asString(args.name) ?? "").trim();
+    if (!targetName || targetName === MCP_TOOL_CALL_NAME || targetName === MCP_TOOL_SEARCH_NAME) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: `Invalid deferred tool name: "${targetName}"` }],
+      };
+    }
+    const policy = this.sessionToolPolicyResolver
+      ? await this.sessionToolPolicyResolver(callerSessionId).catch(() => null)
+      : null;
+    const selected = selectMcpToolsForSession({
+      hasSessionOrchestration: Boolean(this.sessionOrchestration),
+      hasComputerUse: Boolean(this.computerUse),
+      hasRemoteSsh: Boolean(this.remoteSsh),
+      policy,
+      deferSecondaryTools: this.deferSecondaryTools,
+    });
+    const allowed = selected.allTools.some((t) => t.name === targetName);
+    if (!allowed) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `Tool "${targetName}" is not available or not permitted for this session.`,
+          },
+        ],
+      };
+    }
+    const targetArgs =
+      args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments)
+        ? (args.arguments as Record<string, unknown>)
+        : {};
+    return await this.dispatchConcreteToolCall(targetName, targetArgs, callerSessionId, signal);
   }
 
   private async revealAndWaitIfNeeded(): Promise<void> {
