@@ -15,6 +15,13 @@ asarUnpack:
 files:
   - "out/**"
   - "package.json"
+  # Renderer & main dependencies are bundled into out/**; only keep truly external runtime packages
+  - "!node_modules/**"
+  - "node_modules/transcribe-cpp/**"
+  - "node_modules/@transcribe-cpp/**"
+  - "node_modules/koffi/**"
+  - "node_modules/@koromix/**"
+  - "node_modules/opencc-js/**"
   - "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
   - "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}"
   - "!**/*.map"

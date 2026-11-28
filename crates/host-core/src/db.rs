@@ -528,6 +528,12 @@ pub struct Database {
     conn: Connection,
 }
 
+impl Drop for Database {
+    fn drop(&mut self) {
+        let _ = self.conn.execute_batch("PRAGMA optimize;");
+    }
+}
+
 impl Database {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
@@ -549,8 +555,12 @@ impl Database {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16000;
+            PRAGMA mmap_size = 134217728;
             ",
         )?;
         let mut db = Self { conn };
@@ -6601,5 +6611,30 @@ mod tests {
         assert_eq!(seqs3, vec![1, 2]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sqlite_performance_pragmas_are_applied() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let sync_mode: i64 = db
+            .conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .expect("synchronous");
+        let temp_store: i64 = db
+            .conn
+            .query_row("PRAGMA temp_store", [], |r| r.get(0))
+            .expect("temp_store");
+        let cache_size: i64 = db
+            .conn
+            .query_row("PRAGMA cache_size", [], |r| r.get(0))
+            .expect("cache_size");
+        let fk: i64 = db
+            .conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .expect("foreign_keys");
+        assert_eq!(sync_mode, 1); // NORMAL
+        assert_eq!(temp_store, 2); // MEMORY
+        assert_eq!(cache_size, -16000);
+        assert_eq!(fk, 1);
     }
 }

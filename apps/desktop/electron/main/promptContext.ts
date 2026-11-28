@@ -595,6 +595,12 @@ export interface BuildEffectivePromptInput {
   fastMode?: boolean;
   preferredLocale?: "zh-CN" | "en-US" | null;
   showFollowUpSuggestions?: boolean;
+  /**
+   * When true (same ACP session, turn 2+ with unchanged locale/follow-up settings),
+   * omits already-delivered static language & subagent reminders and compacts the
+   * follow-up hint to minimize per-turn token bloat and TTFT.
+   */
+  compactSubsequentTurn?: boolean;
   compactionSummary?: string | null;
   remoteWorkspace?: { hostId: string; remotePath: string; label?: string } | null;
 }
@@ -602,8 +608,9 @@ export interface BuildEffectivePromptInput {
 export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
   const sections: string[] = [];
   const isZh = input.preferredLocale === "zh-CN";
+  const compactTurn = Boolean(input.compactSubsequentTurn);
 
-  if (isZh) {
+  if (isZh && !compactTurn) {
     sections.push(
       "[LANGUAGE REQUIREMENT — 强制中文思考与回复]\n请全程严格使用简体中文进行内部思考过程（thinking / thought summary / reasoning）、任务规划、步骤说明与最终回复，不要使用英文撰写思考摘要或分析过程；仅代码、文件路径、命令、符号标识符与专有名词保留原文。",
     );
@@ -789,7 +796,7 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
             ).join("\n"),
           );
         }
-      } else if (autoDelegate) {
+      } else if (autoDelegate && !compactTurn) {
         const slugsSummary = activeList.map((sub) => `\`${sub.slug}\``).join(", ");
         sections.push(
           isZh
@@ -861,11 +868,19 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
   }
 
   if (input.showFollowUpSuggestions) {
-    sections.push(
-      isZh
-        ? `[后续建议]\n请在最终回复末尾附加一行隐藏 HTML 注释，内容为包含 2–3 条简短后续中文提问（每条不超过 24 字）的合法 JSON 数组：<!-- FOLLOW_UPS: ["...", "...", "..."] -->`
-        : `[FOLLOW-UP SUGGESTIONS]\nAt the very end of your final response, append a hidden HTML comment containing a valid JSON array of 2-3 concise, context-relevant next-step prompts the user may want to ask next (written in the same language as the user's message, each under 24 characters): <!-- FOLLOW_UPS: ["...", "...", "..."] -->`,
-    );
+    if (compactTurn) {
+      sections.push(
+        isZh
+          ? `[后续建议] 末尾附 <!-- FOLLOW_UPS: ["...", "..."] -->（2–3 条简短中文，每条≤24字）`
+          : `[FOLLOW-UPS] Append <!-- FOLLOW_UPS: ["...", "..."] --> at end (2-3 short prompts, <24 chars each).`,
+      );
+    } else {
+      sections.push(
+        isZh
+          ? `[后续建议]\n请在最终回复末尾附加一行隐藏 HTML 注释，内容为包含 2–3 条简短后续中文提问（每条不超过 24 字）的合法 JSON 数组：<!-- FOLLOW_UPS: ["...", "...", "..."] -->`
+          : `[FOLLOW-UP SUGGESTIONS]\nAt the very end of your final response, append a hidden HTML comment containing a valid JSON array of 2-3 concise, context-relevant next-step prompts the user may want to ask next (written in the same language as the user's message, each under 24 characters): <!-- FOLLOW_UPS: ["...", "...", "..."] -->`,
+      );
+    }
   }
 
   const contextPrefix = sections.length > 0 ? `${sections.join("\n\n")}\n\n---\n\n` : "";

@@ -13,6 +13,7 @@ export default defineConfig({
           "@agy-desktop/antigravity-acp",
           "@agy-desktop/shared",
           "@agentclientprotocol/sdk",
+          "zod",
         ],
       },
       rollupOptions: {

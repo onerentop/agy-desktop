@@ -204,6 +204,7 @@ export class AgentBridge {
   private readonly staleRuntimeSessions = new Set<string>();
   private readonly appliedSystemPromptBySession = new Map<string, string>();
   private readonly appliedSubagentRosterBySession = new Map<string, string>();
+  private readonly appliedTurnDirectivesBySession = new Map<string, string>();
   private readonly cleanedManagedProfiles = new Set<string>();
   private readonly accountTierByProfile = new Map<string, AcpAccountTier>();
   private readonly officialQuotaByProfile = new Map<string, OfficialQuotaSnapshot>();
@@ -337,6 +338,7 @@ export class AgentBridge {
     }
     this.appliedSystemPromptBySession.delete(input.sessionId);
     this.appliedSubagentRosterBySession.delete(input.sessionId);
+    this.appliedTurnDirectivesBySession.delete(input.sessionId);
     await this.pool.closeSession(input.sessionId).catch(() => {});
     return await this.host.call("session.branchAndTruncate", input);
   }
@@ -1389,6 +1391,7 @@ export class AgentBridge {
     // Reset remote ACP session ID and tear down old runtime so next turn starts fresh with checkpoint summary
     this.appliedSystemPromptBySession.delete(sessionId);
     this.appliedSubagentRosterBySession.delete(sessionId);
+    this.appliedTurnDirectivesBySession.delete(sessionId);
     await this.host.call("session.update", { id: sessionId, acpSessionId: null });
     await this.pool.closeSession(sessionId);
 
@@ -2115,6 +2118,12 @@ export class AgentBridge {
             this.appliedSubagentRosterBySession.delete(session.id);
           }
 
+          const directiveFingerprint = `${cfg.locale ?? ""}:${Boolean(cfg.showFollowUpSuggestions)}`;
+          const compactSubsequentTurn =
+            isSubsequentTurn &&
+            this.appliedTurnDirectivesBySession.get(session.id) === directiveFingerprint;
+          this.appliedTurnDirectivesBySession.set(session.id, directiveFingerprint);
+
           const effectivePrompt = buildEffectivePrompt({
             userText: workingText,
             sessionMode: session.mode,
@@ -2137,6 +2146,7 @@ export class AgentBridge {
             fastMode: session.fastMode,
             preferredLocale: cfg.locale,
             showFollowUpSuggestions: Boolean(cfg.showFollowUpSuggestions),
+            compactSubsequentTurn,
             compactionSummary: !resumedExistingSession ? (checkpoints[0]?.summary ?? null) : null,
             remoteWorkspace,
           });
@@ -2521,6 +2531,7 @@ export class AgentBridge {
     this.staleRuntimeSessions.delete(sessionId);
     this.appliedSystemPromptBySession.delete(sessionId);
     this.appliedSubagentRosterBySession.delete(sessionId);
+    this.appliedTurnDirectivesBySession.delete(sessionId);
     this.onSessionClosed?.(sessionId);
     await this.cancelTurn(sessionId);
     await this.pool.closeSession(sessionId);

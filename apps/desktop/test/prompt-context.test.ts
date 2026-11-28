@@ -382,4 +382,48 @@ Measure before optimizing and cite exact file/line numbers.`,
       }),
     ).toEqual({ modelId: "gemini-4-neon", thoughtLevel: "high" });
   });
+
+  it("deduplicates repetitive per-turn directives on subsequent turns when compactSubsequentTurn is enabled", () => {
+    const builtIns = materializeBuiltInSubagents(new Set());
+    const fullTurn = buildEffectivePrompt({
+      userText: "继续排查下一个问题",
+      sessionMode: "agent",
+      skipStaticContext: true,
+      preferredLocale: "zh-CN",
+      showFollowUpSuggestions: true,
+      availableSubagents: builtIns,
+      autoDelegateSubagents: true,
+      compactSubsequentTurn: false,
+    });
+    const compactTurn = buildEffectivePrompt({
+      userText: "继续排查下一个问题",
+      sessionMode: "agent",
+      skipStaticContext: true,
+      preferredLocale: "zh-CN",
+      showFollowUpSuggestions: true,
+      availableSubagents: builtIns,
+      autoDelegateSubagents: true,
+      compactSubsequentTurn: true,
+    });
+
+    expect(compactTurn).not.toContain("[LANGUAGE REQUIREMENT");
+    expect(compactTurn).not.toContain("[子智能体自动委派提醒]");
+    expect(compactTurn).toContain("<!-- FOLLOW_UPS:");
+    expect(compactTurn).toContain("继续排查下一个问题");
+    expect(compactTurn.length).toBeLessThan(fullTurn.length * 0.4);
+
+    // Changing subagent roster (forceSubagentRoster=true) still re-sends the full roster
+    const forcedRosterTurn = buildEffectivePrompt({
+      userText: "继续排查下一个问题",
+      sessionMode: "agent",
+      skipStaticContext: true,
+      preferredLocale: "zh-CN",
+      showFollowUpSuggestions: true,
+      availableSubagents: builtIns,
+      autoDelegateSubagents: true,
+      forceSubagentRoster: true,
+      compactSubsequentTurn: true,
+    });
+    expect(forcedRosterTurn).toContain("[可用子智能体 — 自动主动委派已开启]");
+  });
 });
