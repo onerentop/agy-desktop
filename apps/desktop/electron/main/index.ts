@@ -28,6 +28,7 @@ import { TrayService } from "./trayService.ts";
 import { VaultSyncService } from "./vaultSyncService.ts";
 import { VoiceService } from "./voiceService.ts";
 import { createMainWindow } from "./window.ts";
+import { runWorktreeSetup } from "./worktreeSetupService.ts";
 
 // Persist V8 bytecode compilation cache across launches (Node 22+ / Electron 45+)
 try {
@@ -165,6 +166,18 @@ app
           mainWindow.webContents.send("preview:state", state);
         }
       },
+      {
+        onElementPicked: (element) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("preview:elementPicked", element);
+          }
+        },
+        onConsoleEntry: (tabId, entry) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("preview:consoleEntry", tabId, entry);
+          }
+        },
+      },
     );
 
     builtInBrowserMcp = new BuiltInBrowserMcpServer({
@@ -230,7 +243,18 @@ app
         activeHostRef.call("session.update", { id, title, titleSource: "user" }),
       listProjects: () => activeHostRef.call("project.list", { includeArchived: true }),
       listSubagents: (projectPath) => extensions.listSubagents(projectPath),
-      createWorktreeSession: (input) => activeHostRef.call("worktree.create", input),
+      createWorktreeSession: async (input) => {
+        const res = await activeHostRef.call("worktree.create", input);
+        if (res.session.worktreePath) {
+          await runWorktreeSetup({
+            projectPath: input.projectPath,
+            worktreePath: res.session.worktreePath,
+            branch: res.session.worktreeBranch,
+            onLog: (level, msg) => diagnosticsLogger.log("main", level, msg),
+          }).catch(() => {});
+        }
+        return res;
+      },
       listTranscript: (sessionId) => activeHostRef.call("transcript.list", { sessionId }),
       sendPrompt: (input) => activeAgentRef.sendPrompt(input),
       runTurnAndWait: (input, opts) => activeAgentRef.runTurnAndWait(input, opts),

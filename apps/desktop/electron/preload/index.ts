@@ -1,6 +1,8 @@
 import type {
   AcpNormalizedEvent,
   AgyDesktopApi,
+  PreviewConsoleEntry,
+  PreviewPickedElement,
   PreviewTabsState,
   VoiceModelProgressEvent,
 } from "@agy-desktop/shared";
@@ -256,6 +258,10 @@ const agyDesktop: AgyDesktopApi = {
     goForward: (tabId) => ipcRenderer.invoke("preview:goForward", tabId),
     reload: (tabId) => ipcRenderer.invoke("preview:reload", tabId),
     openExternal: (url) => ipcRenderer.invoke("preview:openExternal", url),
+    setElementPicker: (enabled, tabId) =>
+      ipcRenderer.invoke("preview:setElementPicker", enabled, tabId),
+    getConsoleEntries: (tabId) => ipcRenderer.invoke("preview:getConsoleEntries", tabId),
+    clearConsoleEntries: (tabId) => ipcRenderer.invoke("preview:clearConsoleEntries", tabId),
     onStateChange: (listener) => {
       const handler = (_ev: Electron.IpcRendererEvent, state: PreviewTabsState) => {
         listener(state);
@@ -263,6 +269,28 @@ const agyDesktop: AgyDesktopApi = {
       ipcRenderer.on("preview:state", handler);
       return () => {
         ipcRenderer.removeListener("preview:state", handler);
+      };
+    },
+    onElementPicked: (listener) => {
+      const handler = (_ev: Electron.IpcRendererEvent, element: PreviewPickedElement) => {
+        listener(element);
+      };
+      ipcRenderer.on("preview:elementPicked", handler);
+      return () => {
+        ipcRenderer.removeListener("preview:elementPicked", handler);
+      };
+    },
+    onConsoleEntry: (listener) => {
+      const handler = (
+        _ev: Electron.IpcRendererEvent,
+        tabId: string,
+        entry: PreviewConsoleEntry,
+      ) => {
+        listener(tabId, entry);
+      };
+      ipcRenderer.on("preview:consoleEntry", handler);
+      return () => {
+        ipcRenderer.removeListener("preview:consoleEntry", handler);
       };
     },
   },

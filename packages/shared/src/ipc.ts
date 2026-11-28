@@ -129,6 +129,29 @@ export interface PreviewBounds {
   height: number;
 }
 
+export interface PreviewConsoleEntry {
+  id: string;
+  level: "error" | "warn" | "info";
+  message: string;
+  sourceId?: string;
+  line?: number;
+  timestamp: number;
+}
+
+export interface PreviewPickedElement {
+  tabId: string;
+  url: string;
+  title: string;
+  selector: string;
+  tag: string;
+  id?: string;
+  classes: string[];
+  text: string;
+  rect: { x: number; y: number; width: number; height: number };
+  styles: Record<string, string>;
+  outerHtmlSnippet: string;
+}
+
 export interface PreviewTabState {
   tabId: string;
   url: string;
@@ -138,6 +161,8 @@ export interface PreviewTabState {
   isLoading: boolean;
   isLocalHtml: boolean;
   localFilePath: string | null;
+  consoleErrorCount?: number;
+  pickerActive?: boolean;
 }
 
 export interface PreviewTabsState {
@@ -632,7 +657,12 @@ export interface AgyDesktopApi {
     goForward: (tabId?: string) => Promise<void>;
     reload: (tabId?: string) => Promise<void>;
     openExternal: (url: string) => Promise<void>;
+    setElementPicker: (enabled: boolean, tabId?: string) => Promise<{ active: boolean }>;
+    getConsoleEntries: (tabId?: string) => Promise<PreviewConsoleEntry[]>;
+    clearConsoleEntries: (tabId?: string) => Promise<void>;
     onStateChange: (listener: (state: PreviewTabsState) => void) => () => void;
+    onElementPicked: (listener: (element: PreviewPickedElement) => void) => () => void;
+    onConsoleEntry: (listener: (tabId: string, entry: PreviewConsoleEntry) => void) => () => void;
   };
   scheduled: {
     list: () => Promise<ScheduledTask[]>;

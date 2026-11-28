@@ -53,6 +53,7 @@ import { ThoughtTranslatorService } from "./thoughtTranslator.ts";
 import type { VaultSyncService } from "./vaultSyncService.ts";
 import type { VoiceService } from "./voiceService.ts";
 import { applyWindowTheme } from "./window.ts";
+import { runWorktreeSetup } from "./worktreeSetupService.ts";
 
 const MAX_INLINE_IMAGE_BYTES = 15 * 1024 * 1024;
 const ALLOWED_IMAGE_MIMES: Record<string, string> = {
@@ -1699,6 +1700,15 @@ export function registerIpcHandlers(deps: {
     }
     return undefined;
   });
+  ipcMain.handle("preview:setElementPicker", (_ev, enabled: boolean, tabId?: string) =>
+    preview.setElementPicker(Boolean(enabled), tabId),
+  );
+  ipcMain.handle("preview:getConsoleEntries", (_ev, tabId?: string) =>
+    preview.getConsoleEntries(tabId),
+  );
+  ipcMain.handle("preview:clearConsoleEntries", (_ev, tabId?: string) => {
+    preview.clearConsoleEntries(tabId);
+  });
 
   // Scheduled Automations
   ipcMain.handle("scheduled:list", () => scheduler.listTasks());
@@ -1775,7 +1785,7 @@ export function registerIpcHandlers(deps: {
   );
   ipcMain.handle(
     "worktree:create",
-    (
+    async (
       _ev,
       input: {
         projectId: string;
@@ -1787,7 +1797,32 @@ export function registerIpcHandlers(deps: {
         modelId?: string | null;
         thoughtLevel?: string | null;
       },
-    ) => host.call("worktree.create", input),
+    ) => {
+      const res = await host.call("worktree.create", input);
+      if (res.session.worktreePath) {
+        const setup = await runWorktreeSetup({
+          projectPath: input.projectPath,
+          worktreePath: res.session.worktreePath,
+          branch: res.session.worktreeBranch,
+          onLog: (level, msg) => diagnosticsLogger.log("main", level, msg),
+        }).catch(() => null);
+        if (setup?.ran) {
+          recordAudit(
+            "worktree",
+            "worktree.setup",
+            `Worktree setup (${setup.configSource ?? "config"}): copied ${setup.copiedFiles.length} file(s), ran ${setup.commands.length} command(s)`,
+            {
+              configSource: setup.configSource,
+              copiedFiles: setup.copiedFiles,
+              errors: setup.errors,
+            },
+            setup.errors.length > 0 ? "warn" : "info",
+            res.session.id,
+          );
+        }
+      }
+      return res;
+    },
   );
   ipcMain.handle("worktree:list", (_ev, projectPath: string) =>
     host.call("worktree.list", { projectPath }),
