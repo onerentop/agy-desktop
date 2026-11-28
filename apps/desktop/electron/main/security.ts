@@ -15,6 +15,7 @@ const PREVIEW_ALLOWED_PERMISSIONS = new Set<string>(["fullscreen", "clipboard-sa
 export function isAppRendererOrigin(
   requestingUrl: string | undefined | null,
   devRendererUrl?: string,
+  expectedIndexFileUrl?: string,
 ): boolean {
   if (!requestingUrl) return false;
   if (devRendererUrl) {
@@ -28,6 +29,15 @@ export function isAppRendererOrigin(
   try {
     const parsed = new URL(requestingUrl);
     if (parsed.protocol !== "file:") return false;
+    if (expectedIndexFileUrl) {
+      const expected = new URL(expectedIndexFileUrl);
+      if (expected.protocol !== "file:") return false;
+      const actualPath = decodeURIComponent(parsed.pathname);
+      const expectedPath = decodeURIComponent(expected.pathname);
+      return process.platform === "win32"
+        ? actualPath.toLowerCase() === expectedPath.toLowerCase()
+        : actualPath === expectedPath;
+    }
     return parsed.pathname.toLowerCase().endsWith("/index.html");
   } catch {
     return false;

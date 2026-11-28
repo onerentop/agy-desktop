@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { isWithinRoot } from "./previewView.ts";
+import { computeFileSha256, isTrustedWorkspaceScript } from "./workspaceTrustService.ts";
 
 export interface WorktreeSetupConfig {
   /** Optional relative paths (e.g. ".env", ".env.local") copied from root repo into the new worktree */
@@ -18,6 +19,7 @@ export interface WorktreeSetupConfig {
 export interface WorktreeSetupResult {
   ran: boolean;
   configSource: string | null;
+  blockedUntrusted?: boolean;
   copiedFiles: string[];
   commands: Array<{
     command: string;
@@ -178,6 +180,14 @@ export async function runWorktreeSetup(input: {
   projectPath: string;
   worktreePath: string;
   branch?: string | null;
+  allowUntrustedConfig?: boolean;
+  isConfigTrusted?: (projectPath: string, relPath: string, fullPath: string) => boolean;
+  onUntrustedSkipped?: (info: {
+    projectPath: string;
+    configSource: string;
+    filePath: string;
+    sha256: string;
+  }) => void;
   onLog?: (level: "info" | "warn", message: string) => void;
 }): Promise<WorktreeSetupResult> {
   const loaded = loadWorktreeSetupConfig(input.projectPath);
@@ -188,6 +198,33 @@ export async function runWorktreeSetup(input: {
       copiedFiles: [],
       commands: [],
       errors: [],
+    };
+  }
+
+  const resolvedProject = path.resolve(input.projectPath);
+  const configFullPath = path.resolve(resolvedProject, loaded.configSource);
+  const trusted =
+    input.allowUntrustedConfig === true ||
+    (input.isConfigTrusted
+      ? input.isConfigTrusted(resolvedProject, loaded.configSource, configFullPath)
+      : isTrustedWorkspaceScript(resolvedProject, loaded.configSource, configFullPath));
+  if (!trusted) {
+    const sha256 = computeFileSha256(configFullPath) ?? "";
+    const msg = `Skipped untrusted worktree setup config (${loaded.configSource}). Explicitly trust this workspace script before running repo-defined setup commands.`;
+    input.onLog?.("warn", msg);
+    input.onUntrustedSkipped?.({
+      projectPath: resolvedProject,
+      configSource: loaded.configSource,
+      filePath: configFullPath,
+      sha256,
+    });
+    return {
+      ran: false,
+      configSource: loaded.configSource,
+      blockedUntrusted: true,
+      copiedFiles: [],
+      commands: [],
+      errors: [msg],
     };
   }
 

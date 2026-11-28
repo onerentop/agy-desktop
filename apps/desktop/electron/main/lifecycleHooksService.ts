@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { computeFileSha256, isTrustedWorkspaceScript } from "./workspaceTrustService.ts";
 
 export type LifecycleHookEvent = "PreToolUse" | "PostToolUse" | "Stop";
 
@@ -81,18 +82,40 @@ function readHooksFromJsonFile(filePath: string): LifecycleHookRule[] {
 
 /**
  * Loads deterministic lifecycle hook rules from:
- * 1. Global `~/.agents/hooks.json`
- * 2. Project `<projectPath>/.agy/hooks.json`
+ * 1. Global `~/.agents/hooks.json` (always trusted as user-owned config)
+ * 2. Project `<projectPath>/.agy/hooks.json` (ONLY when explicitly trusted by workspace path + SHA-256)
  */
 export function loadLifecycleHooks(
   projectPath: string | null | undefined,
-  options?: { globalHooksPath?: string },
+  options?: {
+    globalHooksPath?: string;
+    allowUntrustedProjectHooks?: boolean;
+    isProjectHooksTrusted?: (projectPath: string, filePath: string) => boolean;
+    onUntrustedSkipped?: (info: { projectPath: string; filePath: string; sha256: string }) => void;
+  },
 ): LifecycleHookRule[] {
   const globalPath = options?.globalHooksPath ?? path.join(os.homedir(), ".agents", "hooks.json");
   const rules: LifecycleHookRule[] = [...readHooksFromJsonFile(globalPath)];
   if (projectPath?.trim()) {
-    const projPath = path.join(path.resolve(projectPath), ".agy", "hooks.json");
-    rules.push(...readHooksFromJsonFile(projPath));
+    const resolvedProject = path.resolve(projectPath);
+    const projPath = path.join(resolvedProject, ".agy", "hooks.json");
+    if (fs.existsSync(projPath) && fs.statSync(projPath).isFile()) {
+      const trusted =
+        options?.allowUntrustedProjectHooks === true ||
+        (options?.isProjectHooksTrusted
+          ? options.isProjectHooksTrusted(resolvedProject, projPath)
+          : isTrustedWorkspaceScript(resolvedProject, ".agy/hooks.json", projPath));
+      if (trusted) {
+        rules.push(...readHooksFromJsonFile(projPath));
+      } else {
+        const sha256 = computeFileSha256(projPath) ?? "";
+        options?.onUntrustedSkipped?.({
+          projectPath: resolvedProject,
+          filePath: projPath,
+          sha256,
+        });
+      }
+    }
   }
   return rules;
 }
@@ -206,12 +229,20 @@ export async function runLifecycleHooks(
   options?: {
     rules?: LifecycleHookRule[];
     globalHooksPath?: string;
+    allowUntrustedProjectHooks?: boolean;
+    isProjectHooksTrusted?: (projectPath: string, filePath: string) => boolean;
+    onUntrustedSkipped?: (info: { projectPath: string; filePath: string; sha256: string }) => void;
     onLog?: (level: "info" | "warn", message: string) => void;
   },
 ): Promise<LifecycleHookRunResult> {
   const allRules =
     options?.rules ??
-    loadLifecycleHooks(payload.projectPath, { globalHooksPath: options?.globalHooksPath });
+    loadLifecycleHooks(payload.projectPath, {
+      globalHooksPath: options?.globalHooksPath,
+      allowUntrustedProjectHooks: options?.allowUntrustedProjectHooks,
+      isProjectHooksTrusted: options?.isProjectHooksTrusted,
+      onUntrustedSkipped: options?.onUntrustedSkipped,
+    });
   const matched = allRules.filter((r) => doesHookMatch(r, payload));
   if (matched.length === 0) {
     return { blocked: false, executed: [] };

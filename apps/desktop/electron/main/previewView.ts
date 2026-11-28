@@ -123,9 +123,31 @@ export interface PreviewBrowserController {
 const BLOCKED_PREVIEW_HOSTS = new Set([
   "169.254.169.254",
   "metadata.google.internal",
+  "metadata.goog",
+  "metadata.azure.com",
   "fd00:ec2::254",
   "[fd00:ec2::254]",
 ]);
+
+/**
+ * Rejects cloud instance metadata endpoints and link-local addresses (`169.254.0.0/16`,
+ * IPv4-mapped IPv6 equivalents, AWS/GCP/Azure metadata hostnames) to prevent SSRF via
+ * direct navigation or 302 redirects inside the embedded preview browser.
+ */
+export function isBlockedPreviewHost(rawHostname: string): boolean {
+  const hostLower = rawHostname.trim().toLowerCase().replace(/\.$/, "");
+  if (!hostLower) return false;
+  if (BLOCKED_PREVIEW_HOSTS.has(hostLower)) return true;
+  const unwrapped =
+    hostLower.startsWith("[") && hostLower.endsWith("]") ? hostLower.slice(1, -1) : hostLower;
+  if (BLOCKED_PREVIEW_HOSTS.has(unwrapped)) return true;
+  // IPv4 link-local / cloud metadata subnet 169.254.0.0/16
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(unwrapped)) return true;
+  // IPv4-mapped IPv6 (e.g. ::ffff:169.254.169.254 or ::ffff:a9fe:a9fe)
+  if (/^::ffff:169\.254\.\d{1,3}\.\d{1,3}$/.test(unwrapped)) return true;
+  if (/^::ffff:a9fe:[0-9a-f]{1,4}$/.test(unwrapped)) return true;
+  return false;
+}
 
 export function sanitizePreviewUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -146,8 +168,7 @@ export function sanitizePreviewUrl(raw: string): string {
   try {
     const parsed = new URL(withScheme);
     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      const hostLower = parsed.hostname.toLowerCase().replace(/\.$/, "");
-      if (BLOCKED_PREVIEW_HOSTS.has(hostLower)) {
+      if (isBlockedPreviewHost(parsed.hostname)) {
         return "about:blank";
       }
       return parsed.href;
@@ -220,7 +241,7 @@ export function isAllowedPreviewNavigation(url: string, allowedLocalDir: string 
     return false;
   }
   if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-    return true;
+    return !isBlockedPreviewHost(parsed.hostname);
   }
   if (parsed.protocol === "file:") {
     if (!allowedLocalDir) return false;

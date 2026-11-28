@@ -28,6 +28,7 @@ import { TrayService } from "./trayService.ts";
 import { VaultSyncService } from "./vaultSyncService.ts";
 import { VoiceService } from "./voiceService.ts";
 import { createMainWindow } from "./window.ts";
+import { configureWorkspaceTrustStore } from "./workspaceTrustService.ts";
 import { runWorktreeSetup } from "./worktreeSetupService.ts";
 
 // Persist V8 bytecode compilation cache across launches (Node 22+ / Electron 45+)
@@ -79,6 +80,7 @@ app
 
     const defaultUserDataDir = app.getPath("userData");
     const { dataDir: userDataDir } = readEffectiveDataDir(defaultUserDataDir);
+    configureWorkspaceTrustStore(userDataDir);
     const dbPath = path.join(userDataDir, "data", "agy-desktop.sqlite");
     const diagnosticsLogger = new DiagnosticsLogger(userDataDir);
     diagnosticsLogger.log("main", "info", `AGY Desktop starting (dataDir=${userDataDir})`);

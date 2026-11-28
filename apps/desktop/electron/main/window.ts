@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ThemeMode, WindowBounds } from "@agy-desktop/shared";
 import { BrowserWindow, Menu, nativeImage, nativeTheme, screen, shell } from "electron";
+import { isAppRendererOrigin } from "./security.ts";
 
 function resolveAppIcon(): Electron.NativeImage | undefined {
   const candidates = [
@@ -180,16 +182,9 @@ export function createMainWindow(
   }
 
   const devUrl = process.env.ELECTRON_RENDERER_URL;
-  const isAllowedAppUrl = (targetUrl: string): boolean => {
-    if (devUrl) {
-      try {
-        return new URL(targetUrl).origin === new URL(devUrl).origin;
-      } catch {
-        return false;
-      }
-    }
-    return targetUrl.startsWith("file://") && targetUrl.includes("index.html");
-  };
+  const rendererIndexFileUrl = pathToFileURL(path.join(__dirname, "../renderer/index.html")).href;
+  const isAllowedAppUrl = (targetUrl: string): boolean =>
+    isAppRendererOrigin(targetUrl, devUrl, rendererIndexFileUrl);
 
   // Never let clicked links hijack the Electron renderer window or spawn broken child windows.
   win.webContents.setWindowOpenHandler(({ url }) => {

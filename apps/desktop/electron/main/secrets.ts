@@ -34,16 +34,30 @@ export class SecretStore {
     return candidate === this.keyFile(name) ? null : candidate;
   }
 
-  set(name: string, plaintext: string, options?: { preserveWhitespace?: boolean }): void {
+  isEncryptionAvailable(): boolean {
+    try {
+      return safeStorage.isEncryptionAvailable();
+    } catch {
+      return false;
+    }
+  }
+
+  set(
+    name: string,
+    plaintext: string,
+    options?: { preserveWhitespace?: boolean },
+  ): { encrypted: boolean } {
     const file = this.keyFile(name);
     const value = options?.preserveWhitespace ? plaintext : plaintext.trim();
     if (!value) {
       this.delete(name);
-      return;
+      return { encrypted: this.isEncryptionAvailable() };
     }
-    if (safeStorage.isEncryptionAvailable()) {
-      const encrypted = safeStorage.encryptString(value);
-      fs.writeFileSync(file, encrypted);
+    let encrypted = false;
+    if (this.isEncryptionAvailable()) {
+      const ciphertext = safeStorage.encryptString(value);
+      fs.writeFileSync(file, ciphertext);
+      encrypted = true;
     } else {
       fs.writeFileSync(file, Buffer.from(value, "utf8"));
     }
@@ -56,6 +70,7 @@ export class SecretStore {
         // ignore
       }
     }
+    return { encrypted };
   }
 
   private readSecretFile(file: string): string | null {
