@@ -45,7 +45,7 @@ const agyDesktop: AgyDesktopApi = {
   },
   context: {
     listCheckpoints: (sessionId) => ipcRenderer.invoke("context:listCheckpoints", sessionId),
-    compact: (sessionId) => ipcRenderer.invoke("context:compact", sessionId),
+    compact: (sessionId, options) => ipcRenderer.invoke("context:compact", sessionId, options),
   },
   orchestrator: {
     listWorkers: (parentSessionId) =>

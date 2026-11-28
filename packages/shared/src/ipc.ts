@@ -238,9 +238,15 @@ export interface AgyDesktopApi {
   };
   context: {
     listCheckpoints: (sessionId: string) => Promise<ContextCheckpoint[]>;
-    compact: (sessionId: string) => Promise<{
+    compact: (
+      sessionId: string,
+      options?: { focus?: string },
+    ) => Promise<{
       checkpoint: ContextCheckpoint;
       block: TranscriptBlock;
+      strategy: "llm" | "fallback";
+      modelId?: string | null;
+      fallbackReason?: string | null;
     }>;
   };
   orchestrator: {

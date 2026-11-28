@@ -474,7 +474,9 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("context:listCheckpoints", (_ev, sessionId: string) =>
     host.call("context.listCheckpoints", { sessionId }),
   );
-  ipcMain.handle("context:compact", (_ev, sessionId: string) => agent.compactSession(sessionId));
+  ipcMain.handle("context:compact", (_ev, sessionId: string, options?: { focus?: string }) =>
+    agent.compactSession(sessionId, options),
+  );
 
   // Session Orchestrator & Parallel Workers
   ipcMain.handle("orchestrator:listWorkers", (_ev, parentSessionId: string) =>

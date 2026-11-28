@@ -55,7 +55,14 @@ import {
 } from "@agy-desktop/shared";
 import { clipboard, shell } from "electron";
 import { evaluateSubagentToolPolicy } from "./builtinSubagents.ts";
-import { buildCompactionSummary } from "./compaction.ts";
+import {
+  buildCompactionLlmPrompt,
+  buildCompactionSummary,
+  type CompactionStrategy,
+  estimateTokens,
+  extractCompactionSource,
+  sanitizeLlmCompactionSummary,
+} from "./compaction.ts";
 import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
 import type { RustHostClient } from "./hostClient.ts";
@@ -78,6 +85,7 @@ const RATE_LIMIT_COOLDOWN_MS = 15 * 60 * 1000;
 const OFFICIAL_QUOTA_MIN_INTERVAL_MS = 15 * 1000;
 const PREATTACH_DEBOUNCE_MS = 180;
 const MAX_IDLE_PREATTACHED_SESSIONS = 4;
+const LLM_COMPACTION_TIMEOUT_MS = 45_000;
 
 interface PendingPermissionEntry {
   request: PendingPermissionRequest;
@@ -196,11 +204,17 @@ export class AgentBridge {
   private readonly onSessionClosed?: (sessionId: string) => void;
   private readonly onTurnCancelled?: (sessionId: string) => void;
   private readonly logger?: DiagnosticsLogger;
+  private readonly compactionSummarizer?: (input: {
+    sessionId: string;
+    prompt: string;
+    modelId: string | null;
+  }) => Promise<{ summary: string; modelId: string | null }>;
 
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
   private readonly pendingAsks = new Map<string, PendingAskEntry>();
   private readonly activeTurns = new Map<string, TurnAccumulator>();
   private readonly startingTurnSessions = new Set<string>();
+  private readonly compactingSessions = new Set<string>();
   private readonly activePlanApprovalBySession = new Map<string, string>();
   private readonly promptQueues = new Map<string, QueuedPromptItem[]>();
   private readonly staleRuntimeSessions = new Set<string>();
@@ -262,6 +276,11 @@ export class AgentBridge {
     onSessionClosed?: (sessionId: string) => void;
     onTurnCancelled?: (sessionId: string) => void;
     logger?: DiagnosticsLogger;
+    compactionSummarizer?: (input: {
+      sessionId: string;
+      prompt: string;
+      modelId: string | null;
+    }) => Promise<{ summary: string; modelId: string | null }>;
   }) {
     this.userDataDir = options.userDataDir;
     this.host = options.host;
@@ -276,6 +295,7 @@ export class AgentBridge {
     this.onSessionClosed = options.onSessionClosed;
     this.onTurnCancelled = options.onTurnCancelled;
     this.logger = options.logger;
+    this.compactionSummarizer = options.compactionSummarizer;
     prepareProfile(options.userDataDir, "default");
     // Run stale runtime temp-dir sweep asynchronously in the background (T3 Code pattern)
     // so main-process startup never blocks synchronously on os.tmpdir() traversal.
@@ -1352,51 +1372,237 @@ export class AgentBridge {
     }
   }
 
-  async compactSession(sessionId: string): Promise<{
+  private async summarizeContextWithLlm(input: {
+    sessionId: string;
+    prompt: string;
+    desiredModelId: string | null;
+  }): Promise<{ summary: string; modelId: string | null }> {
+    if (this.compactionSummarizer) {
+      return await this.compactionSummarizer({
+        sessionId: input.sessionId,
+        prompt: input.prompt,
+        modelId: input.desiredModelId,
+      });
+    }
+
+    const [cfg, active] = await Promise.all([this.getConfig(), this.getActiveProfileRecord()]);
+    const profileDir = this.resolveProfileDir(active.slug);
+    const resolved = resolveAgyBinary(cfg.agyBinaryOverride);
+    if (!resolved.found || !resolved.path) {
+      throw new Error("agy binary not found for LLM compaction.");
+    }
+
+    const compactSessionId = `__compact__-${input.sessionId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}`;
+    let compactAcpSessionId: string | null = null;
+    const textChunks: string[] = [];
+
+    try {
+      const { runtime, started } = await this.pool.ensureStarted({
+        sessionId: compactSessionId,
+        cwd: os.tmpdir(),
+        additionalDirs: [],
+        mcpServers: [],
+        binaryPath: resolved.path,
+        profile: profileDir,
+        authMethod: active.authMethod,
+        apiKey: this.secrets.get(this.apiKeySecretName(active.slug)),
+        vertexProject: active.vertexProject,
+        vertexLocation: active.vertexLocation,
+        vertexCredentialsPath: active.vertexCredentialsPath,
+        networkProxy: cfg.networkProxy,
+        // Match shared AcpProcessHost hostKey so compaction reuses the warm process (~50ms attach, 0 extra RAM)
+        includeDefaultCustomizations: true,
+        callbacks: {
+          onEvent: (event) => {
+            if (event.type === "text_delta" && event.delta) {
+              textChunks.push(event.delta);
+            }
+          },
+          evaluatePermission: async () => ({
+            decision: "deny",
+            toolKey: "compaction",
+            reason: "Tools are disabled during context compaction",
+          }),
+          awaitUserPermission: async () => ({ decision: "deny" }),
+          awaitUserAsk: async () => ({ optionIds: [] }),
+          readWorkspaceTextFile: async () => {
+            throw new Error("File access is disabled during context compaction");
+          },
+        },
+      });
+      compactAcpSessionId = started?.acpSessionId ?? runtime.nativeSessionId ?? null;
+
+      const targetModel = input.desiredModelId ?? cfg.defaultModelId ?? null;
+      if (targetModel && targetModel !== runtime.currentModel) {
+        await runtime.setModel(targetModel).catch(() => {});
+      }
+
+      const modelCatalog = started?.models.length ? started.models : cfg.cachedModels;
+      const activeModelObj = modelCatalog.find(
+        (m) => m.id === (runtime.currentModel ?? targetModel),
+      );
+      const fastThought =
+        activeModelObj?.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
+          ?.value ??
+        activeModelObj?.thoughtLevels[0]?.value ??
+        "low";
+      if (fastThought && fastThought !== runtime.currentThought) {
+        await runtime.setThoughtLevel(fastThought).catch(() => {});
+      }
+
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timeoutHandle = setTimeout(() => {
+          void runtime.cancel().catch(() => {});
+          reject(new Error(`LLM compaction timed out after ${LLM_COMPACTION_TIMEOUT_MS}ms`));
+        }, LLM_COMPACTION_TIMEOUT_MS);
+      });
+
+      const promptRes = await Promise.race([
+        runtime.sendPrompt(`compact-${crypto.randomUUID().slice(0, 8)}`, input.prompt, []),
+        timeoutPromise,
+      ]).finally(() => {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+      });
+
+      if (promptRes.turnFailure) {
+        throw new Error(promptRes.turnFailure.message || "LLM compaction turn failed");
+      }
+
+      return {
+        summary: textChunks.join(""),
+        modelId: runtime.currentModel ?? targetModel,
+      };
+    } finally {
+      await this.pool.closeSession(compactSessionId).catch(() => {});
+      if (compactAcpSessionId) {
+        await removeNativeSessionFiles(profileDir, compactAcpSessionId).catch(() => {});
+      }
+    }
+  }
+
+  async compactSession(
+    sessionId: string,
+    options?: { focus?: string },
+  ): Promise<{
     checkpoint: ContextCheckpoint;
     block: TranscriptBlock;
+    strategy: CompactionStrategy;
+    modelId: string | null;
+    fallbackReason: string | null;
   }> {
-    if (this.activeTurns.has(sessionId)) {
+    if (this.activeTurns.has(sessionId) || this.startingTurnSessions.has(sessionId)) {
       throw new Error("Cannot compact context while a turn is currently running.");
     }
-    const [blocks, existingCheckpoints] = await Promise.all([
-      this.host.call("transcript.list", { sessionId }),
-      this.host.call("context.listCheckpoints", { sessionId }),
-    ]);
+    if (this.compactingSessions.has(sessionId)) {
+      throw new Error("Context compaction is already in progress for this session.");
+    }
 
-    const priorSummary = existingCheckpoints[0]?.summary ?? null;
-    const result = buildCompactionSummary(blocks, priorSummary);
+    this.compactingSessions.add(sessionId);
+    try {
+      const [session, cfg, blocks, existingCheckpoints] = await Promise.all([
+        this.host.call("session.get", { id: sessionId }).catch(() => null),
+        this.getConfig().catch(() => null),
+        this.host.call("transcript.list", { sessionId }),
+        this.host.call("context.listCheckpoints", { sessionId }),
+      ]);
 
-    const checkpoint = await this.host.call("context.createCheckpoint", {
-      sessionId,
-      summary: result.summary,
-      compactedBlockCount: result.compactedBlockCount,
-      estimatedTokensBefore: result.estimatedTokensBefore,
-      estimatedTokensAfter: result.estimatedTokensAfter,
-    });
+      const priorSummary = existingCheckpoints[0]?.summary ?? null;
+      const source = extractCompactionSource(blocks, priorSummary);
+      const fallbackResult = buildCompactionSummary(blocks, priorSummary);
 
-    const block = await this.host.call("transcript.appendBlock", {
-      sessionId,
-      turnId: null,
-      role: "system",
-      kind: "compaction",
-      payload: {
-        checkpointId: checkpoint.id,
-        summary: checkpoint.summary,
-        compactedBlockCount: checkpoint.compactedBlockCount,
-        estimatedTokensBefore: checkpoint.estimatedTokensBefore,
-        estimatedTokensAfter: checkpoint.estimatedTokensAfter,
-      },
-    });
+      let finalSummary = fallbackResult.summary;
+      let strategy: CompactionStrategy = "fallback";
+      let usedModelId: string | null = null;
+      let fallbackReason: string | null = null;
 
-    // Reset remote ACP session ID and tear down old runtime so next turn starts fresh with checkpoint summary
-    this.appliedSystemPromptBySession.delete(sessionId);
-    this.appliedSubagentRosterBySession.delete(sessionId);
-    this.appliedTurnDirectivesBySession.delete(sessionId);
-    await this.host.call("session.update", { id: sessionId, acpSessionId: null });
-    await this.pool.closeSession(sessionId);
+      if (source.activeBlocks.length > 0) {
+        const llmPrompt = buildCompactionLlmPrompt({
+          activeBlocks: source.activeBlocks,
+          priorCheckpointSummary: priorSummary,
+          locale: cfg?.locale ?? null,
+          focusInstruction: options?.focus ?? null,
+        });
+        const startedAt = Date.now();
+        try {
+          const llmRes = await this.summarizeContextWithLlm({
+            sessionId,
+            prompt: llmPrompt,
+            desiredModelId: session?.modelId ?? cfg?.defaultModelId ?? null,
+          });
+          const sanitized = sanitizeLlmCompactionSummary(llmRes.summary);
+          if (sanitized) {
+            finalSummary = sanitized;
+            strategy = "llm";
+            usedModelId = llmRes.modelId;
+            this.logger?.log(
+              "acp",
+              "info",
+              `LLM context compaction succeeded for session=${sessionId} model=${usedModelId ?? "default"} blocks=${source.activeBlocks.length} elapsedMs=${Date.now() - startedAt}`,
+            );
+          } else {
+            fallbackReason = "LLM returned an empty or unusable summary";
+            this.logger?.log(
+              "acp",
+              "warn",
+              `LLM compaction output rejected for session=${sessionId}; falling back to deterministic summary`,
+            );
+          }
+        } catch (err) {
+          fallbackReason = err instanceof Error ? err.message : String(err);
+          this.logger?.log(
+            "acp",
+            "warn",
+            `LLM compaction failed for session=${sessionId} (${fallbackReason}); falling back to deterministic summary`,
+          );
+        }
+      } else {
+        fallbackReason = "No new messages since the last checkpoint";
+      }
 
-    return { checkpoint, block };
+      const estimatedTokensAfter = estimateTokens(finalSummary);
+      const checkpoint = await this.host.call("context.createCheckpoint", {
+        sessionId,
+        summary: finalSummary,
+        compactedBlockCount: source.activeBlocks.length,
+        estimatedTokensBefore: source.estimatedTokensBefore,
+        estimatedTokensAfter,
+      });
+
+      const block = await this.host.call("transcript.appendBlock", {
+        sessionId,
+        turnId: null,
+        role: "system",
+        kind: "compaction",
+        payload: {
+          checkpointId: checkpoint.id,
+          summary: checkpoint.summary,
+          compactedBlockCount: checkpoint.compactedBlockCount,
+          estimatedTokensBefore: checkpoint.estimatedTokensBefore,
+          estimatedTokensAfter: checkpoint.estimatedTokensAfter,
+          strategy,
+          modelId: usedModelId,
+          ...(fallbackReason ? { fallbackReason } : {}),
+        },
+      });
+
+      // Reset remote ACP session ID and tear down old runtime ONLY AFTER checkpoint succeeds
+      this.appliedSystemPromptBySession.delete(sessionId);
+      this.appliedSubagentRosterBySession.delete(sessionId);
+      this.appliedTurnDirectivesBySession.delete(sessionId);
+      await this.host.call("session.update", { id: sessionId, acpSessionId: null });
+      await this.pool.closeSession(sessionId);
+
+      return {
+        checkpoint,
+        block,
+        strategy,
+        modelId: usedModelId,
+        fallbackReason,
+      };
+    } finally {
+      this.compactingSessions.delete(sessionId);
+    }
   }
 
   async refreshModels(): Promise<{ models: ModelOption[]; commands: SlashCommand[] }> {
@@ -1679,6 +1885,9 @@ export class AgentBridge {
   ): Promise<{ turnId: string }> {
     if (this.activeTurns.has(input.sessionId) || this.startingTurnSessions.has(input.sessionId)) {
       throw new Error(`Session ${input.sessionId} already has an active running turn.`);
+    }
+    if (this.compactingSessions.has(input.sessionId)) {
+      throw new Error("Cannot send a prompt while context compaction is in progress.");
     }
     if (this.preattachTargetSessionId === input.sessionId) {
       this.cancelPendingPreattach();
