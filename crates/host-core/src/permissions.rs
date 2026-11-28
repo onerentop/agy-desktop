@@ -11,6 +11,27 @@ pub struct PermissionEvaluation {
     pub reason: String,
 }
 
+fn normalize_key_segment(raw: &str) -> String {
+    raw.trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect::<String>()
+}
+
+fn extract_deferred_subtool(raw_input: Option<&Value>) -> Option<String> {
+    let obj = raw_input?.as_object()?;
+    for key in ["name", "toolName", "tool_name"] {
+        if let Some(val) = obj.get(key).and_then(Value::as_str) {
+            let norm = normalize_key_segment(val);
+            if !norm.is_empty() {
+                return Some(norm);
+            }
+        }
+    }
+    None
+}
+
 pub fn derive_tool_key(tool_kind: &str, tool_title: &str, raw_input: Option<&Value>) -> String {
     let kind = tool_kind.trim().to_lowercase();
     if kind == "execute" {
@@ -24,12 +45,11 @@ pub fn derive_tool_key(tool_kind: &str, tool_title: &str, raw_input: Option<&Val
         }
         return "execute:shell".to_string();
     }
-    let normalized_title = tool_title
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect::<String>();
+    let normalized_title = normalize_key_segment(tool_title);
+    if normalized_title == "tool_call" || normalized_title.ends_with("_tool_call") {
+        let sub = extract_deferred_subtool(raw_input).unwrap_or_else(|| "unknown".to_string());
+        return format!("{kind}:tool_call:{sub}");
+    }
     if normalized_title.is_empty() {
         kind
     } else {
@@ -58,6 +78,33 @@ fn is_edit_kind(kind: &str) -> bool {
     matches!(kind, "edit" | "write" | "delete" | "move")
 }
 
+fn is_plan_blocked_tool(kind: &str, tool_key: &str) -> bool {
+    if is_edit_kind(kind) || kind == "execute" {
+        return true;
+    }
+    if let Some(sub) = tool_key.rsplit_once(":tool_call:").map(|(_, s)| s) {
+        return matches!(
+            sub,
+            "ssh_exec"
+                | "browser_evaluate"
+                | "browser_click"
+                | "browser_type"
+                | "browser_press"
+                | "browser_scroll"
+                | "browser_navigate"
+                | "browser_close_tab"
+                | "computer_open_url"
+                | "computer_focus_window"
+                | "session_send"
+                | "session_launch"
+                | "session_interrupt"
+                | "task_cancel"
+                | "unknown"
+        );
+    }
+    false
+}
+
 pub fn evaluate(
     db: &Database,
     session_id: &str,
@@ -83,9 +130,11 @@ pub fn evaluate(
         .map(|s| s.mode.as_str())
         .unwrap_or("agent");
 
-    // 2. Plan & Goal modes unconditionally block workspace edit tools regardless of permission mode or grants.
-    if matches!(session_mode, "plan" | "goal") && is_edit_kind(&kind) {
-        let reason = format!("{session_mode} mode blocks file edits until approved");
+    // 2. Plan mode is strictly read-only: block workspace edits, shell execution, and mutating
+    //    proxied tools regardless of permission mode or prior session grants.
+    //    Goal mode is allowed to edit/execute according to the session's permission_mode.
+    if session_mode == "plan" && is_plan_blocked_tool(&kind, &tool_key) {
+        let reason = format!("plan mode is read-only and blocks {tool_key} until approved");
         let _ = db.audit_log(
             Some(session_id),
             "permission.evaluate",
@@ -229,36 +278,129 @@ mod tests {
     }
 
     #[test]
-    fn plan_and_goal_modes_always_deny_edits() {
+    fn plan_mode_denies_edits_and_execute_even_with_grants() {
         let db = Database::open_in_memory().expect("db");
-        for session_mode in ["plan", "goal"] {
-            for perm_mode in ["ask", "accept-edits", "auto", "full-access"] {
-                let sess = db
-                    .session_create(
-                        None,
-                        Some("Guarded"),
-                        Some(session_mode),
-                        Some(perm_mode),
-                        None,
-                        None,
-                    )
-                    .expect("session");
-                // Even an explicit session allow grant must not bypass plan/goal edit guard.
-                db.permission_record_grant(&sess.id, "session", "edit:edit_file", "allow")
-                    .expect("grant");
+        for perm_mode in ["ask", "accept-edits", "auto", "full-access"] {
+            let sess = db
+                .session_create(
+                    None,
+                    Some("GuardedPlan"),
+                    Some("plan"),
+                    Some(perm_mode),
+                    None,
+                    None,
+                )
+                .expect("session");
+            // Explicit session allow grants must not bypass plan read-only guard.
+            db.permission_record_grant(&sess.id, "session", "edit:edit_file", "allow")
+                .expect("grant");
+            db.permission_record_grant(&sess.id, "session", "execute:sh", "allow")
+                .expect("grant");
+            db.permission_record_grant(&sess.id, "session", "other:tool_call:ssh_exec", "allow")
+                .expect("grant");
 
-                for kind in ["edit", "write", "delete", "move"] {
-                    let res = evaluate(&db, &sess.id, kind, "edit_file", None).expect("eval");
-                    assert_eq!(
-                        res.decision, "deny",
-                        "expected {kind} to be denied in {session_mode}/{perm_mode}"
-                    );
-                }
-
-                // Read-only tools remain allowed.
-                let read_res = evaluate(&db, &sess.id, "read", "read_file", None).expect("eval");
-                assert_eq!(read_res.decision, "allow");
+            for kind in ["edit", "write", "delete", "move"] {
+                let res = evaluate(&db, &sess.id, kind, "edit_file", None).expect("eval");
+                assert_eq!(
+                    res.decision, "deny",
+                    "expected {kind} to be denied in plan/{perm_mode}"
+                );
             }
+
+            let exec_res = evaluate(
+                &db,
+                &sess.id,
+                "execute",
+                "run_command",
+                Some(&json!({ "CommandLine": "sh -c 'echo hi > x'" })),
+            )
+            .expect("eval");
+            assert_eq!(
+                exec_res.decision, "deny",
+                "expected execute to be denied in plan/{perm_mode}"
+            );
+
+            let ssh_res = evaluate(
+                &db,
+                &sess.id,
+                "other",
+                "mcp__agy-browser__tool_call",
+                Some(&json!({ "name": "ssh_exec", "arguments": { "command": "rm -rf /tmp/x" } })),
+            )
+            .expect("eval");
+            assert_eq!(ssh_res.decision, "deny");
+            assert_eq!(ssh_res.tool_key, "other:tool_call:ssh_exec");
+
+            // Read-only tools remain allowed.
+            let read_res = evaluate(&db, &sess.id, "read", "read_file", None).expect("eval");
+            assert_eq!(read_res.decision, "allow");
         }
+    }
+
+    #[test]
+    fn goal_mode_allows_edits_according_to_permission_mode() {
+        let db = Database::open_in_memory().expect("db");
+        let ask_sess = db
+            .session_create(None, Some("GoalAsk"), Some("goal"), Some("ask"), None, None)
+            .expect("session");
+        let ask_edit = evaluate(&db, &ask_sess.id, "edit", "edit_file", None).expect("eval");
+        assert_eq!(ask_edit.decision, "ask");
+
+        let auto_sess = db
+            .session_create(
+                None,
+                Some("GoalAuto"),
+                Some("goal"),
+                Some("accept-edits"),
+                None,
+                None,
+            )
+            .expect("session");
+        let auto_edit = evaluate(&db, &auto_sess.id, "edit", "edit_file", None).expect("eval");
+        assert_eq!(auto_edit.decision, "allow");
+    }
+
+    #[test]
+    fn deferred_tool_call_isolates_permission_keys_by_subtool() {
+        let db = Database::open_in_memory().expect("db");
+        let sess = db
+            .session_create(None, Some("McpProxy"), Some("agent"), Some("ask"), None, None)
+            .expect("session");
+
+        let snap = evaluate(
+            &db,
+            &sess.id,
+            "other",
+            "tool_call",
+            Some(&json!({ "name": "browser_snapshot", "arguments": {} })),
+        )
+        .expect("eval");
+        assert_eq!(snap.tool_key, "other:tool_call:browser_snapshot");
+        assert_eq!(snap.decision, "ask");
+
+        // Granting session allow for read-only browser_snapshot must NOT allow ssh_exec.
+        db.permission_record_grant(&sess.id, "session", &snap.tool_key, "allow")
+            .expect("grant");
+
+        let snap_again = evaluate(
+            &db,
+            &sess.id,
+            "other",
+            "tool_call",
+            Some(&json!({ "name": "browser_snapshot" })),
+        )
+        .expect("eval");
+        assert_eq!(snap_again.decision, "allow");
+
+        let ssh = evaluate(
+            &db,
+            &sess.id,
+            "other",
+            "tool_call",
+            Some(&json!({ "name": "ssh_exec", "arguments": { "hostId": "prod", "command": "id" } })),
+        )
+        .expect("eval");
+        assert_eq!(ssh.tool_key, "other:tool_call:ssh_exec");
+        assert_eq!(ssh.decision, "ask");
     }
 }

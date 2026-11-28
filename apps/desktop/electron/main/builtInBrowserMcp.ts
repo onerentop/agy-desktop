@@ -1648,7 +1648,12 @@ export class BuiltInBrowserMcpServer {
         return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
       }
       if (name === "ssh_exec") {
-        if (callerSessionId && this.sessionOrchestration) {
+        if (this.sessionOrchestration) {
+          if (!callerSessionId) {
+            throw new Error(
+              "Remote SSH command execution requires a session-scoped MCP token (default global token cannot bypass session permission checks).",
+            );
+          }
           await this.sessionOrchestration.assertCallerCanExecRemote(callerSessionId);
         }
         const hostId = asString(args.hostId)?.trim();
