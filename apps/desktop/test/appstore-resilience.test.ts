@@ -1,0 +1,390 @@
+import type { PendingAskRequest, PendingPermissionRequest, Session } from "@agy-desktop/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createEmptySessionTelemetry } from "../src/lib/contextUsageMetrics.ts";
+import { useAppStore } from "../src/stores/appStore.ts";
+
+function makeSession(id: string): Session {
+  return {
+    id,
+    projectId: null,
+    title: `Session ${id}`,
+    titleSource: "auto",
+    mode: "agent",
+    permissionMode: "ask",
+    modelId: null,
+    thoughtLevel: null,
+    pinned: false,
+    archived: false,
+    fastMode: false,
+    isScheduled: false,
+    scheduledTaskId: null,
+    parentSessionId: null,
+    workerRole: null,
+    workerStatus: null,
+    worktreePath: null,
+    worktreeBranch: null,
+    worktreeBaseBranch: null,
+    worktreeStatus: null,
+    customModeId: null,
+    createdAt: 1000,
+    updatedAt: 1000,
+  };
+}
+
+function installMockDomAndBridge(overrides?: Record<string, unknown>) {
+  const noopAsyncArray = vi.fn().mockResolvedValue([]);
+  const noopAsyncNull = vi.fn().mockResolvedValue(null);
+  const emptyTranscript = {
+    turns: [],
+    blocks: [],
+    hasMoreBlocks: false,
+    totalBlockCount: 0,
+    oldestBlockSeq: null,
+    planApprovals: [],
+    pendingPermissions: [],
+    pendingAsks: [],
+    queuedPrompts: [],
+  };
+
+  const agyDesktop = {
+    config: {
+      get: vi.fn().mockResolvedValue(useAppStore.getState().config),
+      update: vi.fn().mockResolvedValue(useAppStore.getState().config),
+      setTheme: vi.fn().mockResolvedValue(undefined),
+    },
+    auth: {
+      getStatus: vi.fn().mockResolvedValue({ authenticated: true, method: "oauth-personal" }),
+      getBinaryStatus: vi.fn().mockResolvedValue({ found: true, path: "/bin/agy", version: "1.0" }),
+      getQuotaStatus: noopAsyncNull,
+    },
+    projects: {
+      list: noopAsyncArray,
+    },
+    sessions: {
+      list: noopAsyncArray,
+      getTranscript: vi.fn().mockResolvedValue(emptyTranscript),
+      delete: vi.fn().mockResolvedValue(undefined),
+    },
+    agent: {
+      preattachSession: vi.fn().mockResolvedValue(undefined),
+      respondPermission: vi.fn().mockResolvedValue(undefined),
+      respondAsk: vi.fn().mockResolvedValue(undefined),
+    },
+    review: { status: noopAsyncNull },
+    worktree: { status: noopAsyncNull },
+    orchestrator: {
+      listWorkers: noopAsyncArray,
+      getWorkerMetrics: noopAsyncArray,
+    },
+    context: { listCheckpoints: noopAsyncArray },
+    skills: { list: noopAsyncArray },
+    subagents: { list: noopAsyncArray },
+    mcp: { list: noopAsyncArray },
+    plugins: {
+      list: noopAsyncArray,
+      listCatalog: noopAsyncArray,
+      listReviews: noopAsyncArray,
+    },
+    scheduled: {
+      list: noopAsyncArray,
+      listRuns: noopAsyncArray,
+    },
+    profiles: { list: noopAsyncArray },
+    notifications: { list: noopAsyncArray },
+    modes: { list: noopAsyncArray },
+    modeRun: { get: noopAsyncNull },
+    todos: { list: noopAsyncArray },
+    bg: { list: noopAsyncArray },
+    artifacts: { list: noopAsyncArray },
+    localApps: { list: noopAsyncArray },
+    remoteHosts: { list: noopAsyncArray },
+    computer: { getPolicyState: noopAsyncNull },
+    ...overrides,
+  };
+
+  const styleMap = new Map<string, string>();
+  const mockDoc = {
+    documentElement: {
+      classList: { toggle: vi.fn() },
+      dataset: {} as Record<string, string>,
+      style: {
+        setProperty: vi.fn((k: string, v: string) => styleMap.set(k, v)),
+        removeProperty: vi.fn((k: string) => styleMap.delete(k)),
+      },
+    },
+  };
+
+  const mockWin = {
+    agyDesktop,
+    matchMedia: vi.fn().mockReturnValue({ matches: true }),
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+  };
+
+  Object.defineProperty(globalThis, "window", {
+    value: mockWin,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, "document", {
+    value: mockDoc,
+    configurable: true,
+    writable: true,
+  });
+
+  return agyDesktop;
+}
+
+const initialSnapshot = useAppStore.getState();
+
+describe("appStore resilience & cleanup", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useAppStore.setState(initialSnapshot, true);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("deleteSession cleans all sessionId-keyed records, pending stream deltas, and repairs navHistory", async () => {
+    const s1 = makeSession("s1");
+    const s2 = makeSession("s2");
+    const s3 = makeSession("s3");
+    const bridge = installMockDomAndBridge();
+    bridge.sessions.list = vi.fn().mockResolvedValue([s1, s3]);
+
+    const askReq: PendingAskRequest = {
+      requestId: "ask-1",
+      sessionId: "s2",
+      question: "Proceed?",
+      multiSelect: false,
+      allowCustom: true,
+      options: [{ id: "yes", label: "Yes" }],
+    };
+    const permReq: PendingPermissionRequest = {
+      requestId: "perm-1",
+      sessionId: "s2",
+      toolCallId: "tc-1",
+      title: "Run shell",
+      kind: "execute",
+      options: [],
+    };
+
+    useAppStore.setState({
+      sessions: [s1, s2, s3],
+      activeSessionId: "s3",
+      navHistory: [{ sessionId: "s1" }, { sessionId: "s2" }, { sessionId: "s3" }],
+      navIndex: 2,
+      runningSessions: { s2: true, s3: false },
+      turnStartedAtBySession: { s2: 12345 },
+      runtimeStatusBySession: { s2: { status: "waiting_model" } },
+      streamingTextBySession: { s2: "hello" },
+      streamingThinkingBySession: { s2: "thinking..." },
+      streamingToolsBySession: {
+        s2: [{ toolCallId: "t1", title: "Read", kind: "read", status: "completed" }],
+      },
+      streamingTimelineBySession: { s2: [{ kind: "thinking", id: "live-0", text: "t" }] },
+      telemetryBySession: { s2: createEmptySessionTelemetry() },
+      queuedPromptsBySession: { s2: [{ id: "q1", text: "next", createdAt: 1 }] },
+      pendingPermissionsBySession: { s2: [permReq] },
+      pendingAsksBySession: { s2: [askReq] },
+      askDraftsByRequestId: { "ask-1": { selected: ["yes"], customText: "", useCustom: false } },
+      todoStepsBySession: { s2: [{ id: "1", title: "Step", status: "pending" }] },
+      workersByParent: { s2: [makeSession("w1")] },
+      workerMetricsByParent: { s2: [] },
+      workPanelBySession: {
+        s2: {
+          open: true,
+          activeTab: "files",
+          selectedFile: "a.ts",
+          previewUrl: "",
+          maximized: false,
+        },
+      },
+      draftsBySession: { s2: { text: "draft", attachments: [] } },
+      inputHistoryBySession: { s2: ["prev cmd"] },
+      modeRunBySession: { s2: null },
+      todosBySession: { s2: [] },
+      bgTasksBySession: { s2: [] },
+      artifactsBySession: { s2: [] },
+    });
+
+    // Queue an unflushed streaming delta for s2 right before deletion
+    useAppStore.getState().handleAgentEvent({
+      type: "text_delta",
+      sessionId: "s2",
+      delta: "buffered-after-delete",
+    });
+
+    await useAppStore.getState().deleteSession("s2");
+
+    // Advance timers so any scheduled stream flush would fire if not cancelled/deleted
+    vi.advanceTimersByTime(50);
+
+    const state = useAppStore.getState();
+    expect("s2" in state.runningSessions).toBe(false);
+    expect("s2" in state.turnStartedAtBySession).toBe(false);
+    expect("s2" in state.runtimeStatusBySession).toBe(false);
+    expect("s2" in state.streamingTextBySession).toBe(false);
+    expect("s2" in state.streamingThinkingBySession).toBe(false);
+    expect("s2" in state.streamingToolsBySession).toBe(false);
+    expect("s2" in state.streamingTimelineBySession).toBe(false);
+    expect("s2" in state.telemetryBySession).toBe(false);
+    expect("s2" in state.queuedPromptsBySession).toBe(false);
+    expect("s2" in state.pendingPermissionsBySession).toBe(false);
+    expect("s2" in state.pendingAsksBySession).toBe(false);
+    expect("ask-1" in state.askDraftsByRequestId).toBe(false);
+    expect("s2" in state.todoStepsBySession).toBe(false);
+    expect("s2" in state.workersByParent).toBe(false);
+    expect("s2" in state.workerMetricsByParent).toBe(false);
+    expect("s2" in state.workPanelBySession).toBe(false);
+    expect("s2" in state.draftsBySession).toBe(false);
+    expect("s2" in state.inputHistoryBySession).toBe(false);
+    expect("s2" in state.modeRunBySession).toBe(false);
+    expect("s2" in state.todosBySession).toBe(false);
+    expect("s2" in state.bgTasksBySession).toBe(false);
+    expect("s2" in state.artifactsBySession).toBe(false);
+
+    // navHistory filtered out s2 and adjusted navIndex to still point at s3
+    expect(state.navHistory).toEqual([{ sessionId: "s1" }, { sessionId: "s3" }]);
+    expect(state.navIndex).toBe(1);
+    expect(state.navHistory[state.navIndex]?.sessionId).toBe("s3");
+  });
+
+  it("caps navHistory at 100 entries when selecting many sessions", async () => {
+    installMockDomAndBridge();
+    for (let i = 1; i <= 125; i += 1) {
+      await useAppStore.getState().selectSession(`sess-${i}`);
+    }
+    const state = useAppStore.getState();
+    expect(state.navHistory.length).toBe(100);
+    expect(state.navIndex).toBe(99);
+    expect(state.navHistory[99]?.sessionId).toBe("sess-125");
+    expect(state.navHistory[0]?.sessionId).toBe("sess-26");
+  });
+
+  it("respondPermission restores removed permission item and shows error toast on IPC failure", async () => {
+    const bridge = installMockDomAndBridge();
+    bridge.agent.respondPermission = vi.fn().mockRejectedValue(new Error("IPC channel closed"));
+
+    const p1: PendingPermissionRequest = {
+      requestId: "perm-1",
+      sessionId: "s1",
+      toolCallId: "tc-1",
+      title: "Edit file",
+      kind: "edit",
+      options: [],
+    };
+    const p2: PendingPermissionRequest = {
+      requestId: "perm-2",
+      sessionId: "s1",
+      toolCallId: "tc-2",
+      title: "Run cmd",
+      kind: "execute",
+      options: [],
+    };
+
+    useAppStore.setState({
+      pendingPermissionsBySession: { s1: [p1, p2] },
+      toasts: [],
+    });
+
+    await useAppStore.getState().respondPermission("s1", "perm-1", "allow_once");
+
+    const state = useAppStore.getState();
+    expect(state.pendingPermissionsBySession.s1?.map((r) => r.requestId)).toEqual([
+      "perm-1",
+      "perm-2",
+    ]);
+    expect(
+      state.toasts.some((t) => t.kind === "error" && t.text.includes("IPC channel closed")),
+    ).toBe(true);
+  });
+
+  it("respondAsk restores removed ask item and draft and shows error toast on IPC failure", async () => {
+    const bridge = installMockDomAndBridge();
+    bridge.agent.respondAsk = vi.fn().mockRejectedValue(new Error("Agent disconnected"));
+
+    const a1: PendingAskRequest = {
+      requestId: "ask-1",
+      sessionId: "s1",
+      question: "Choose mode",
+      multiSelect: false,
+      allowCustom: false,
+      options: [{ id: "fast", label: "Fast" }],
+    };
+    const a2: PendingAskRequest = {
+      requestId: "ask-2",
+      sessionId: "s1",
+      question: "Confirm?",
+      multiSelect: false,
+      allowCustom: false,
+      options: [{ id: "ok", label: "OK" }],
+    };
+
+    useAppStore.setState({
+      pendingAsksBySession: { s1: [a1, a2] },
+      askDraftsByRequestId: {
+        "ask-1": { selected: ["fast"], customText: "", useCustom: false },
+      },
+      toasts: [],
+    });
+
+    await useAppStore.getState().respondAsk("s1", "ask-1", ["fast"]);
+
+    const state = useAppStore.getState();
+    expect(state.pendingAsksBySession.s1?.map((r) => r.requestId)).toEqual(["ask-1", "ask-2"]);
+    expect(state.askDraftsByRequestId["ask-1"]?.selected).toEqual(["fast"]);
+    expect(
+      state.toasts.some((t) => t.kind === "error" && t.text.includes("Agent disconnected")),
+    ).toBe(true);
+  });
+
+  it("bootstrap handles top-level Promise.all failure and binaryStatus rejection without unhandled rejection", async () => {
+    const bridge = installMockDomAndBridge();
+    bridge.config.get = vi.fn().mockRejectedValue(new Error("DB corrupt"));
+
+    await expect(useAppStore.getState().bootstrap()).resolves.toBeUndefined();
+    expect(useAppStore.getState().initialized).toBe(true);
+    expect(
+      useAppStore
+        .getState()
+        .toasts.some((t) => t.kind === "error" && t.text.includes("DB corrupt")),
+    ).toBe(true);
+
+    // Also verify background getBinaryStatus rejection is caught cleanly
+    useAppStore.setState(initialSnapshot, true);
+    const bridge2 = installMockDomAndBridge();
+    bridge2.auth.getBinaryStatus = vi.fn().mockRejectedValue(new Error("Binary probe failed"));
+
+    await expect(useAppStore.getState().bootstrap()).resolves.toBeUndefined();
+    await Promise.resolve();
+    expect(
+      useAppStore
+        .getState()
+        .toasts.some((t) => t.kind === "error" && t.text.includes("Binary probe failed")),
+    ).toBe(true);
+  });
+
+  it("jumpToSessionBlock cancels prior highlight timer so rapid jumps do not prematurely clear highlight", async () => {
+    installMockDomAndBridge();
+
+    await useAppStore.getState().jumpToSessionBlock("s1", "block-A");
+    expect(useAppStore.getState().highlightBlockId).toBe("block-A");
+
+    // 2000ms later, jump again to block-B (within the 2600ms window of block-A)
+    vi.advanceTimersByTime(2000);
+    await useAppStore.getState().jumpToSessionBlock("s1", "block-B");
+    expect(useAppStore.getState().highlightBlockId).toBe("block-B");
+
+    // 700ms later (2700ms since block-A, only 700ms since block-B): block-B must STILL be highlighted
+    vi.advanceTimersByTime(700);
+    expect(useAppStore.getState().highlightBlockId).toBe("block-B");
+
+    // After full 2600ms from block-B, highlight clears
+    vi.advanceTimersByTime(1900);
+    expect(useAppStore.getState().highlightBlockId).toBeNull();
+  });
+});

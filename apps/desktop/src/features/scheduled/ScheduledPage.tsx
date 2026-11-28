@@ -207,14 +207,22 @@ function InlineRunTranscript({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation();
   const [blocks, setBlocks] = useState<TranscriptBlock[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setError(null);
     void window.agyDesktop.sessions
       .getTranscript(sessionId)
       .then((res) => {
         if (active) setBlocks(res.blocks);
+      })
+      .catch((err) => {
+        if (active) {
+          setBlocks([]);
+          setError(err instanceof Error ? err.message : String(err));
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -229,6 +237,14 @@ function InlineRunTranscript({ sessionId }: { sessionId: string }) {
       <div className="flex items-center gap-2 py-3 text-xs text-[var(--text-muted)]">
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
         <span>{t("schedTranscriptLoading")}</span>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="mt-2 rounded-lg border border-[var(--status-error)]/30 bg-[var(--status-error)]/10 px-2.5 py-1.5 text-xs text-[var(--status-error)]">
+        {error}
       </div>
     );
   }
@@ -339,14 +355,19 @@ export function ScheduledPage() {
     void refreshScheduledTasks();
   }, [refreshScheduledTasks]);
 
+  const preloadedRunTaskIdsRef = useRef<Set<string>>(new Set());
+
   // Preload recent runs for all tasks so statistics & calendar overlay stay accurate
   useEffect(() => {
+    const currentRuns = useAppStore.getState().scheduledRunsByTask;
     for (const task of scheduledTasks) {
-      if (!scheduledRunsByTask[task.id]) {
+      if (preloadedRunTaskIdsRef.current.has(task.id)) continue;
+      preloadedRunTaskIdsRef.current.add(task.id);
+      if (!currentRuns[task.id]) {
         void refreshScheduledRuns(task.id);
       }
     }
-  }, [scheduledTasks, scheduledRunsByTask, refreshScheduledRuns]);
+  }, [scheduledTasks, refreshScheduledRuns]);
 
   useEffect(() => {
     if (!filterMenuOpen) return;
@@ -454,24 +475,32 @@ export function ScheduledPage() {
     }
   }, [selectedTask?.id, refreshScheduledRuns]);
 
-  // Live preview of next scheduled run & cron validation
+  const previewSeqRef = useRef(0);
+
+  // Live preview of next scheduled run & cron validation (250ms debounce + stale-response guard)
   useEffect(() => {
     let active = true;
-    void window.agyDesktop.scheduled
-      .previewNextRun({
-        scheduleKind,
-        intervalMinutes,
-        timeOfDay,
-        weekdays,
-        cronExpr,
-        enabled,
-      })
-      .then((res) => {
-        if (active) setPreview(res);
-      })
-      .catch(() => {});
+    const seq = ++previewSeqRef.current;
+    const timerId = window.setTimeout(() => {
+      void window.agyDesktop.scheduled
+        .previewNextRun({
+          scheduleKind,
+          intervalMinutes,
+          timeOfDay,
+          weekdays,
+          cronExpr,
+          enabled,
+        })
+        .then((res) => {
+          if (active && seq === previewSeqRef.current) {
+            setPreview(res);
+          }
+        })
+        .catch(() => {});
+    }, 250);
     return () => {
       active = false;
+      window.clearTimeout(timerId);
     };
   }, [scheduleKind, intervalMinutes, timeOfDay, weekdays, cronExpr, enabled]);
 
@@ -824,7 +853,7 @@ export function ScheduledPage() {
                     <div className="mt-1 flex w-full flex-col gap-0.5 overflow-hidden">
                       {cell.planned.slice(0, 2).map((trig) => (
                         <div
-                          key={`${cell.dateKey}:${trig.taskId}`}
+                          key={`${cell.dateKey}:${trig.taskId}:${trig.timestamp}`}
                           className="truncate rounded bg-[var(--ds-tile)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)]"
                         >
                           <span className="font-mono text-[9.5px] text-[var(--text-muted)]">
@@ -865,7 +894,7 @@ export function ScheduledPage() {
                     </div>
                     {selectedDayCell.planned.map((trig) => (
                       <div
-                        key={`p:${trig.taskId}`}
+                        key={`p:${selectedDayCell.dateKey}:${trig.taskId}:${trig.timestamp}`}
                         className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs"
                       >
                         <button

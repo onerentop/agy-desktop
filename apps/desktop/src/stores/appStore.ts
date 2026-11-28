@@ -306,7 +306,7 @@ interface AppState {
   ) => void;
   openInstructionsModal: (projectId: string | null | undefined) => void;
   openMemoryModal: (projectId: string | null) => void;
-  selectSession: (sessionId: string) => Promise<void>;
+  selectSession: (sessionId: string, options?: { pushHistory?: boolean }) => Promise<void>;
   createSession: (projectId: string | null, options?: { reuseEmpty?: boolean }) => Promise<Session>;
   deleteSession: (sessionId: string) => Promise<void>;
   forkSession: (sessionId: string) => Promise<Session | null>;
@@ -602,6 +602,36 @@ function persistWorkPanelForSession(
   };
 }
 
+const MAX_NAV_HISTORY = 100;
+
+function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+function pushNavHistory(
+  history: NavEntry[],
+  navIndex: number,
+  sessionId: string | null,
+): { navHistory: NavEntry[]; navIndex: number } {
+  const base = history.slice(0, navIndex + 1);
+  const current = base[base.length - 1];
+  if (current?.sessionId !== sessionId) {
+    base.push({ sessionId });
+  }
+  const trimmed = base.length > MAX_NAV_HISTORY ? base.slice(base.length - MAX_NAV_HISTORY) : base;
+  return {
+    navHistory: trimmed,
+    navIndex: trimmed.length - 1,
+  };
+}
+
+let transcriptLoadSeq = 0;
+let skillsLoadSeq = 0;
+let highlightTimerId: ReturnType<typeof setTimeout> | null = null;
+
 export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
   config: DEFAULT_CONFIG,
@@ -719,59 +749,71 @@ export const useAppStore = create<AppState>((set, get) => ({
   toasts: [],
 
   bootstrap: async () => {
-    const [config, authStatus, allProjects, sessions] = await Promise.all([
-      window.agyDesktop.config.get(),
-      window.agyDesktop.auth.getStatus(),
-      window.agyDesktop.projects.list(true),
-      window.agyDesktop.sessions.list(undefined, false),
-    ]);
+    try {
+      const [config, authStatus, allProjects, sessions] = await Promise.all([
+        window.agyDesktop.config.get(),
+        window.agyDesktop.auth.getStatus(),
+        window.agyDesktop.projects.list(true),
+        window.agyDesktop.sessions.list(undefined, false),
+      ]);
 
-    const projects = allProjects.filter((p) => !p.archived);
-    const resolvedIsDark = applyDocumentTheme(config.theme);
-    applyFontScale(config.fontScale);
-    void i18n.changeLanguage(config.locale);
+      const projects = allProjects.filter((p) => !p.archived);
+      const resolvedIsDark = applyDocumentTheme(config.theme);
+      applyFontScale(config.fontScale);
+      void i18n.changeLanguage(config.locale);
 
-    const firstSession = sessions.find((s) => !s.isScheduled && !s.parentSessionId)?.id ?? null;
-    set({
-      initialized: true,
-      config,
-      resolvedIsDark,
-      authStatus,
-      projects,
-      allProjects,
-      sessions,
-      models: config.cachedModels,
-      activeSessionId: firstSession,
-      navHistory: [{ sessionId: firstSession }],
-      navIndex: 0,
-      onboardingOpen: !config.onboardingCompleted,
-    });
+      const firstSession = sessions.find((s) => !s.isScheduled && !s.parentSessionId)?.id ?? null;
+      set({
+        initialized: true,
+        config,
+        resolvedIsDark,
+        authStatus,
+        projects,
+        allProjects,
+        sessions,
+        models: config.cachedModels,
+        activeSessionId: firstSession,
+        navHistory: [{ sessionId: firstSession }],
+        navIndex: 0,
+        onboardingOpen: !config.onboardingCompleted,
+      });
 
-    if (firstSession) {
-      await get().selectSession(firstSession);
+      if (firstSession) {
+        await get().selectSession(firstSession);
+      }
+
+      // Load extensions catalog, scheduled tasks, worktree statuses & auth profiles
+      await get().refreshExtensions();
+      void get().refreshScheduledTasks();
+      void get().refreshAllWorktreeStatuses();
+      void get().refreshAuthProfiles();
+      void get().refreshQuotaStatus();
+      void get().refreshNotifications();
+      void get().refreshCustomModes();
+      void get().refreshLocalApps();
+      void get().refreshRemoteHosts();
+      void get().refreshComputerPolicy();
+
+      // Probe binary lazily in background after initial paint
+      void window.agyDesktop.auth
+        .getBinaryStatus()
+        .then((binaryStatus) => {
+          set({ binaryStatus });
+        })
+        .catch((err) => {
+          get().showToast(err instanceof Error ? err.message : String(err), "error");
+        });
+    } catch (err) {
+      set({ initialized: true });
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
     }
-
-    // Load extensions catalog, scheduled tasks, worktree statuses & auth profiles
-    await get().refreshExtensions();
-    void get().refreshScheduledTasks();
-    void get().refreshAllWorktreeStatuses();
-    void get().refreshAuthProfiles();
-    void get().refreshQuotaStatus();
-    void get().refreshNotifications();
-    void get().refreshCustomModes();
-    void get().refreshLocalApps();
-    void get().refreshRemoteHosts();
-    void get().refreshComputerPolicy();
-
-    // Probe binary lazily in background after initial paint
-    void window.agyDesktop.auth.getBinaryStatus().then((binaryStatus) => {
-      set({ binaryStatus });
-    });
   },
 
   refreshExtensions: async () => {
     const state = get();
-    const activeSession = state.sessions.find((s) => s.id === state.activeSessionId) ?? null;
+    const sid = state.activeSessionId;
+    const reqSeq = ++skillsLoadSeq;
+    const activeSession = state.sessions.find((s) => s.id === sid) ?? null;
     const activeProject = activeSession?.projectId
       ? (state.allProjects.find((p) => p.id === activeSession.projectId) ?? null)
       : null;
@@ -829,10 +871,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         s.workPanelTab.startsWith("plugin:") && !validViewTabs.has(s.workPanelTab)
           ? ("review" as const)
           : s.workPanelTab;
+      const projectScopedFresh = reqSeq === skillsLoadSeq && s.activeSessionId === sid;
       return {
         mcpServers,
-        skills,
-        subagents,
+        ...(projectScopedFresh ? { skills, subagents } : {}),
         plugins,
         pluginCatalog,
         pluginReviewsById,
@@ -844,12 +886,15 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshSkillsForActiveProject: async () => {
     const state = get();
-    const activeSession = state.sessions.find((s) => s.id === state.activeSessionId) ?? null;
+    const sid = state.activeSessionId;
+    const reqSeq = ++skillsLoadSeq;
+    const activeSession = state.sessions.find((s) => s.id === sid) ?? null;
     const activeProject = activeSession?.projectId
       ? (state.allProjects.find((p) => p.id === activeSession.projectId) ?? null)
       : null;
     const effectivePath = activeSession?.worktreePath ?? activeProject?.rootPath ?? null;
     const skills = await window.agyDesktop.skills.list(effectivePath).catch(() => []);
+    if (reqSeq !== skillsLoadSeq || get().activeSessionId !== sid) return;
     set({ skills });
   },
 
@@ -1147,13 +1192,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     void get().refreshAllWorktreeStatuses();
   },
 
-  selectSession: async (sessionId) => {
+  selectSession: async (sessionId, options) => {
     const state = get();
-    const nextHistory = state.navHistory.slice(0, state.navIndex + 1);
-    const current = nextHistory[nextHistory.length - 1];
-    if (current?.sessionId !== sessionId) {
-      nextHistory.push({ sessionId });
-    }
+    const reqSeq = ++transcriptLoadSeq;
+    const pushHistory = options?.pushHistory ?? true;
+    const navPatch = pushHistory ? pushNavHistory(state.navHistory, state.navIndex, sessionId) : {};
 
     const savedPanel = state.workPanelBySession[sessionId] ?? {
       ...DEFAULT_WORK_PANEL_STATE,
@@ -1162,8 +1205,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       mainView: "chat",
       activeSessionId: sessionId,
-      navHistory: nextHistory,
-      navIndex: nextHistory.length - 1,
+      ...navPatch,
+      turns: [],
+      blocks: [],
+      planApprovals: [],
+      contextCheckpoints: [],
+      transcriptHasMoreBlocks: false,
+      transcriptTotalBlockCount: 0,
+      transcriptOldestSeq: null,
+      transcriptLoadingOlder: false,
+      reviewStatus: null,
       workPanelOpen: savedPanel.open,
       workPanelTab: savedPanel.activeTab,
       workPanelSelectedFile: savedPanel.selectedFile,
@@ -1172,11 +1223,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
 
     const INITIAL_TRANSCRIPT_BLOCK_LIMIT = 120;
-    const data = await window.agyDesktop.sessions.getTranscript(sessionId, {
-      limit: INITIAL_TRANSCRIPT_BLOCK_LIMIT,
-    });
-    // Guard against stale response if user switched again quickly
-    if (get().activeSessionId !== sessionId) return;
+    let data: Awaited<ReturnType<typeof window.agyDesktop.sessions.getTranscript>>;
+    try {
+      data = await window.agyDesktop.sessions.getTranscript(sessionId, {
+        limit: INITIAL_TRANSCRIPT_BLOCK_LIMIT,
+      });
+    } catch (err) {
+      if (reqSeq !== transcriptLoadSeq || get().activeSessionId !== sessionId) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(msg || "Failed to load session transcript", "error");
+      return;
+    }
+    // Guard against stale response if user switched again quickly (including A -> B -> A)
+    if (reqSeq !== transcriptLoadSeq || get().activeSessionId !== sessionId) return;
 
     // Speculatively pre-attach a warm standby ACP process while the user reads or types
     void window.agyDesktop.agent.preattachSession?.(sessionId)?.catch?.(() => {});
@@ -1236,6 +1295,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshActiveTranscript: async () => {
     const sid = get().activeSessionId;
     if (!sid) return;
+    const reqSeq = ++transcriptLoadSeq;
     const includeArchived = get().showArchivedSessions;
     const keepPaged = get().transcriptHasMoreBlocks;
     const pageLimit = keepPaged ? Math.max(120, get().blocks.length + 24) : undefined;
@@ -1243,7 +1303,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       window.agyDesktop.sessions.getTranscript(sid, pageLimit ? { limit: pageLimit } : undefined),
       window.agyDesktop.sessions.list(undefined, includeArchived),
     ]);
-    if (get().activeSessionId !== sid) {
+    if (reqSeq !== transcriptLoadSeq || get().activeSessionId !== sid) {
       set({ sessions });
       return;
     }
@@ -1295,12 +1355,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!sid || get().transcriptLoadingOlder || !get().transcriptHasMoreBlocks) return;
     const oldestSeq = get().transcriptOldestSeq;
     if (!loadAll && oldestSeq === null) return;
+    const reqSeq = ++transcriptLoadSeq;
 
     set({ transcriptLoadingOlder: true });
     try {
       if (loadAll) {
         const full = await window.agyDesktop.sessions.getTranscript(sid);
-        if (get().activeSessionId !== sid) return;
+        if (reqSeq !== transcriptLoadSeq || get().activeSessionId !== sid) return;
         set({
           turns: full.turns,
           blocks: full.blocks,
@@ -1313,7 +1374,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       const page = await window.agyDesktop.sessions.loadOlderBlocks(sid, oldestSeq as number, 120);
-      if (get().activeSessionId !== sid) return;
+      if (reqSeq !== transcriptLoadSeq || get().activeSessionId !== sid) return;
       set((s) => {
         const seen = new Set(s.blocks.map((b) => b.id));
         const prepended = page.blocks.filter((b) => !seen.has(b.id));
@@ -1327,7 +1388,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         };
       });
     } catch {
-      if (get().activeSessionId === sid) {
+      if (reqSeq === transcriptLoadSeq && get().activeSessionId === sid) {
         set({ transcriptLoadingOlder: false });
       }
     }
@@ -1376,12 +1437,63 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   deleteSession: async (sessionId) => {
     await window.agyDesktop.sessions.delete(sessionId);
+    pendingStreamDeltas.delete(sessionId);
+    if (pendingStreamDeltas.size === 0) {
+      cancelScheduledStreamDeltaFlush();
+    }
     set((s) => {
-      const nextDrafts = { ...s.draftsBySession };
-      delete nextDrafts[sessionId];
-      const nextPanels = { ...s.workPanelBySession };
-      delete nextPanels[sessionId];
-      return { draftsBySession: nextDrafts, workPanelBySession: nextPanels };
+      let nextAskDrafts = s.askDraftsByRequestId;
+      const pendingAsks = s.pendingAsksBySession[sessionId];
+      if (pendingAsks && pendingAsks.length > 0) {
+        nextAskDrafts = { ...s.askDraftsByRequestId };
+        for (const ask of pendingAsks) {
+          delete nextAskDrafts[ask.requestId];
+        }
+      }
+
+      let removedAtOrBeforeIndex = 0;
+      const filteredHistory: NavEntry[] = [];
+      for (let i = 0; i < s.navHistory.length; i += 1) {
+        const entry = s.navHistory[i];
+        if (!entry || entry.sessionId === sessionId) {
+          if (i <= s.navIndex) removedAtOrBeforeIndex += 1;
+          continue;
+        }
+        filteredHistory.push(entry);
+      }
+      const nextNavHistory = filteredHistory.length > 0 ? filteredHistory : [{ sessionId: null }];
+      const nextNavIndex = Math.max(
+        0,
+        Math.min(nextNavHistory.length - 1, s.navIndex - removedAtOrBeforeIndex),
+      );
+
+      return {
+        navHistory: nextNavHistory,
+        navIndex: nextNavIndex,
+        runningSessions: omitKey(s.runningSessions, sessionId),
+        turnStartedAtBySession: omitKey(s.turnStartedAtBySession, sessionId),
+        telemetryBySession: omitKey(s.telemetryBySession, sessionId),
+        runtimeStatusBySession: omitKey(s.runtimeStatusBySession, sessionId),
+        streamingTextBySession: omitKey(s.streamingTextBySession, sessionId),
+        streamingThinkingBySession: omitKey(s.streamingThinkingBySession, sessionId),
+        streamingToolsBySession: omitKey(s.streamingToolsBySession, sessionId),
+        streamingTimelineBySession: omitKey(s.streamingTimelineBySession, sessionId),
+        todoStepsBySession: omitKey(s.todoStepsBySession, sessionId),
+        pendingPermissionsBySession: omitKey(s.pendingPermissionsBySession, sessionId),
+        pendingAsksBySession: omitKey(s.pendingAsksBySession, sessionId),
+        queuedPromptsBySession: omitKey(s.queuedPromptsBySession, sessionId),
+        draftsBySession: omitKey(s.draftsBySession, sessionId),
+        inputHistoryBySession: omitKey(s.inputHistoryBySession, sessionId),
+        askDraftsByRequestId: nextAskDrafts,
+        worktreeStatusBySession: omitKey(s.worktreeStatusBySession, sessionId),
+        workersByParent: omitKey(s.workersByParent, sessionId),
+        workerMetricsByParent: omitKey(s.workerMetricsByParent, sessionId),
+        modeRunBySession: omitKey(s.modeRunBySession, sessionId),
+        todosBySession: omitKey(s.todosBySession, sessionId),
+        bgTasksBySession: omitKey(s.bgTasksBySession, sessionId),
+        artifactsBySession: omitKey(s.artifactsBySession, sessionId),
+        workPanelBySession: omitKey(s.workPanelBySession, sessionId),
+      };
     });
     await get().refreshProjectsAndSessions();
     if (get().activeSessionId === sessionId) {
@@ -1474,39 +1586,32 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (navIndex <= 0) return;
     const target = navHistory[navIndex - 1];
     if (!target) return;
-    const savedPanel = target.sessionId
-      ? (get().workPanelBySession[target.sessionId] ?? { ...DEFAULT_WORK_PANEL_STATE })
-      : { ...DEFAULT_WORK_PANEL_STATE };
+    if (target.sessionId) {
+      set({ navIndex: navIndex - 1 });
+      void get().selectSession(target.sessionId, { pushHistory: false });
+      return;
+    }
+    transcriptLoadSeq += 1;
+    const savedPanel = { ...DEFAULT_WORK_PANEL_STATE };
     set({
       mainView: "chat",
       navIndex: navIndex - 1,
-      activeSessionId: target.sessionId,
+      activeSessionId: null,
       workPanelOpen: savedPanel.open,
       workPanelTab: savedPanel.activeTab,
       workPanelSelectedFile: savedPanel.selectedFile,
       workPanelPreviewUrl: savedPanel.previewUrl,
       workPanelMaximized: savedPanel.maximized,
-      ...(target.sessionId
-        ? {}
-        : {
-            turns: [],
-            blocks: [],
-            planApprovals: [],
-            reviewStatus: null,
-            contextCheckpoints: [],
-          }),
+      turns: [],
+      blocks: [],
+      transcriptHasMoreBlocks: false,
+      transcriptTotalBlockCount: 0,
+      transcriptOldestSeq: null,
+      transcriptLoadingOlder: false,
+      planApprovals: [],
+      reviewStatus: null,
+      contextCheckpoints: [],
     });
-    if (target.sessionId) {
-      const sid = target.sessionId;
-      void get().refreshActiveTranscript();
-      void get().refreshWorkers(sid);
-      void get().refreshContextCheckpoints(sid);
-      void get().refreshSkillsForActiveProject();
-      void get().refreshModeRun(sid);
-      void get().refreshTodos(sid);
-      void get().refreshBgTasks(sid);
-      void get().refreshArtifacts(sid);
-    }
   },
 
   navigateForward: () => {
@@ -1514,39 +1619,32 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (navIndex >= navHistory.length - 1) return;
     const target = navHistory[navIndex + 1];
     if (!target) return;
-    const savedPanel = target.sessionId
-      ? (get().workPanelBySession[target.sessionId] ?? { ...DEFAULT_WORK_PANEL_STATE })
-      : { ...DEFAULT_WORK_PANEL_STATE };
+    if (target.sessionId) {
+      set({ navIndex: navIndex + 1 });
+      void get().selectSession(target.sessionId, { pushHistory: false });
+      return;
+    }
+    transcriptLoadSeq += 1;
+    const savedPanel = { ...DEFAULT_WORK_PANEL_STATE };
     set({
       mainView: "chat",
       navIndex: navIndex + 1,
-      activeSessionId: target.sessionId,
+      activeSessionId: null,
       workPanelOpen: savedPanel.open,
       workPanelTab: savedPanel.activeTab,
       workPanelSelectedFile: savedPanel.selectedFile,
       workPanelPreviewUrl: savedPanel.previewUrl,
       workPanelMaximized: savedPanel.maximized,
-      ...(target.sessionId
-        ? {}
-        : {
-            turns: [],
-            blocks: [],
-            planApprovals: [],
-            reviewStatus: null,
-            contextCheckpoints: [],
-          }),
+      turns: [],
+      blocks: [],
+      transcriptHasMoreBlocks: false,
+      transcriptTotalBlockCount: 0,
+      transcriptOldestSeq: null,
+      transcriptLoadingOlder: false,
+      planApprovals: [],
+      reviewStatus: null,
+      contextCheckpoints: [],
     });
-    if (target.sessionId) {
-      const sid = target.sessionId;
-      void get().refreshActiveTranscript();
-      void get().refreshWorkers(sid);
-      void get().refreshContextCheckpoints(sid);
-      void get().refreshSkillsForActiveProject();
-      void get().refreshModeRun(sid);
-      void get().refreshTodos(sid);
-      void get().refreshBgTasks(sid);
-      void get().refreshArtifacts(sid);
-    }
   },
 
   setTheme: async (theme) => {
@@ -2120,6 +2218,16 @@ export const useAppStore = create<AppState>((set, get) => ({
           const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
           const nextSessionCost =
             event.costAmount !== undefined ? event.costAmount : prevTel.sessionCostAmount;
+          const isTurnUsageReport =
+            event.contextUsed === undefined || event.turnTotalTokens !== undefined;
+          const prevUsed = prevTel.contextUsed;
+          const detectedAutoCompaction =
+            prevUsed !== null &&
+            event.contextUsed !== undefined &&
+            event.contextUsed > 0 &&
+            prevUsed >= 80_000 &&
+            event.contextUsed < prevUsed * 0.45 &&
+            prevUsed - event.contextUsed >= 50_000;
           return {
             telemetryBySession: {
               ...s.telemetryBySession,
@@ -2127,6 +2235,18 @@ export const useAppStore = create<AppState>((set, get) => ({
                 ...prevTel,
                 contextWindow: event.contextWindow ?? prevTel.contextWindow,
                 contextUsed: event.contextUsed ?? prevTel.contextUsed,
+                autoCompactionCount: detectedAutoCompaction
+                  ? (prevTel.autoCompactionCount ?? 0) + 1
+                  : (prevTel.autoCompactionCount ?? 0),
+                lastAutoCompactionAt: detectedAutoCompaction
+                  ? Date.now()
+                  : (prevTel.lastAutoCompactionAt ?? null),
+                lastAutoCompactionBeforeTokens: detectedAutoCompaction
+                  ? prevUsed
+                  : (prevTel.lastAutoCompactionBeforeTokens ?? null),
+                lastAutoCompactionAfterTokens: detectedAutoCompaction
+                  ? (event.contextUsed ?? null)
+                  : (prevTel.lastAutoCompactionAfterTokens ?? null),
                 lastTurnInputTokens:
                   event.inputTokens > 0 ? event.inputTokens : prevTel.lastTurnInputTokens,
                 lastTurnOutputTokens:
@@ -2142,10 +2262,23 @@ export const useAppStore = create<AppState>((set, get) => ({
                     ? Math.max(prevTel.activeTurnThinkingTokens ?? 0, event.thinkingTokens)
                     : (prevTel.activeTurnThinkingTokens ?? 0),
                 lastTurnCachedReadTokens:
-                  event.cachedReadTokens ?? prevTel.lastTurnCachedReadTokens,
+                  event.cachedReadTokens !== undefined
+                    ? event.cachedReadTokens
+                    : isTurnUsageReport
+                      ? undefined
+                      : prevTel.lastTurnCachedReadTokens,
                 lastTurnCachedWriteTokens:
-                  event.cachedWriteTokens ?? prevTel.lastTurnCachedWriteTokens,
-                lastTurnTotalTokens: event.turnTotalTokens ?? prevTel.lastTurnTotalTokens,
+                  event.cachedWriteTokens !== undefined
+                    ? event.cachedWriteTokens
+                    : isTurnUsageReport
+                      ? undefined
+                      : prevTel.lastTurnCachedWriteTokens,
+                lastTurnTotalTokens:
+                  event.turnTotalTokens !== undefined
+                    ? event.turnTotalTokens
+                    : isTurnUsageReport
+                      ? undefined
+                      : prevTel.lastTurnTotalTokens,
                 lastTurnCostAmount: event.costAmount ?? prevTel.lastTurnCostAmount,
                 sessionCostAmount: nextSessionCost,
                 costCurrency: event.costCurrency ?? prevTel.costCurrency,
@@ -2321,10 +2454,15 @@ export const useAppStore = create<AppState>((set, get) => ({
                       [event.sessionId]: {
                         ...prevTel,
                         activeTurnStartedAt: null,
-                        activeFirstDeltaAt: null,
-                        activeLastDeltaAt: null,
-                        activeTurnDeltaChars: 0,
-                        activeToolStartedAt: {},
+                        activeFirstTokenAt: null,
+                        activeLastTokenAt: null,
+                        activeLiveOutputChars: 0,
+                        activeLiveThinkingChars: 0,
+                        activeToolStarts: {},
+                        activeToolWindowStartedAt: null,
+                        activeToolElapsedMs: 0,
+                        activeTurnOutputTokens: 0,
+                        activeTurnThinkingTokens: 0,
                       },
                     },
                   }
@@ -2506,8 +2644,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       await get().loadOlderTranscriptBlocks(true);
     }
     if (blockId) {
+      if (highlightTimerId !== null) {
+        clearTimeout(highlightTimerId);
+        highlightTimerId = null;
+      }
       set({ highlightBlockId: blockId });
-      window.setTimeout(() => {
+      highlightTimerId = setTimeout(() => {
+        highlightTimerId = null;
         if (get().highlightBlockId === blockId) {
           set({ highlightBlockId: null });
         }
@@ -2600,6 +2743,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   respondPermission: async (sessionId, requestId, decision, optionId) => {
+    const prevList = get().pendingPermissionsBySession[sessionId] ?? [];
+    const removedIdx = prevList.findIndex((r) => r.requestId === requestId);
+    const removedItem = removedIdx >= 0 ? prevList[removedIdx] : undefined;
+
     set((s) => ({
       pendingPermissionsBySession: {
         ...s.pendingPermissionsBySession,
@@ -2608,10 +2755,34 @@ export const useAppStore = create<AppState>((set, get) => ({
         ),
       },
     }));
-    await window.agyDesktop.agent.respondPermission({ requestId, decision, optionId });
+
+    try {
+      await window.agyDesktop.agent.respondPermission({ requestId, decision, optionId });
+    } catch (err) {
+      if (removedItem) {
+        set((s) => {
+          const current = s.pendingPermissionsBySession[sessionId] ?? [];
+          if (current.some((r) => r.requestId === requestId)) return s;
+          const restored = [...current];
+          restored.splice(Math.min(removedIdx, restored.length), 0, removedItem);
+          return {
+            pendingPermissionsBySession: {
+              ...s.pendingPermissionsBySession,
+              [sessionId]: restored,
+            },
+          };
+        });
+      }
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
+    }
   },
 
   respondAsk: async (sessionId, requestId, optionIds, customAnswer) => {
+    const prevList = get().pendingAsksBySession[sessionId] ?? [];
+    const removedIdx = prevList.findIndex((r) => r.requestId === requestId);
+    const removedItem = removedIdx >= 0 ? prevList[removedIdx] : undefined;
+    const removedDraft = get().askDraftsByRequestId[requestId];
+
     set((s) => {
       const nextAskDrafts = { ...s.askDraftsByRequestId };
       delete nextAskDrafts[requestId];
@@ -2625,7 +2796,34 @@ export const useAppStore = create<AppState>((set, get) => ({
         askDraftsByRequestId: nextAskDrafts,
       };
     });
-    await window.agyDesktop.agent.respondAsk({ requestId, optionIds, customAnswer });
+
+    try {
+      await window.agyDesktop.agent.respondAsk({ requestId, optionIds, customAnswer });
+    } catch (err) {
+      if (removedItem) {
+        set((s) => {
+          const current = s.pendingAsksBySession[sessionId] ?? [];
+          if (current.some((r) => r.requestId === requestId)) return s;
+          const restored = [...current];
+          restored.splice(Math.min(removedIdx, restored.length), 0, removedItem);
+          return {
+            pendingAsksBySession: {
+              ...s.pendingAsksBySession,
+              [sessionId]: restored,
+            },
+            ...(removedDraft
+              ? {
+                  askDraftsByRequestId: {
+                    ...s.askDraftsByRequestId,
+                    [requestId]: removedDraft,
+                  },
+                }
+              : {}),
+          };
+        });
+      }
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
+    }
   },
 
   resolvePlan: async (approvalId, decision, permissionMode) => {

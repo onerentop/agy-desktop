@@ -1,4 +1,9 @@
-import type { Turn } from "@agy-desktop/shared";
+import type {
+  PendingAskRequest,
+  PendingPermissionRequest,
+  Session,
+  Turn,
+} from "@agy-desktop/shared";
 import {
   AlertTriangle,
   ArrowDown,
@@ -29,7 +34,7 @@ import {
   TRANSCRIPT_WINDOW_STEP,
 } from "../../lib/markdownStreaming.ts";
 import { stripProtocolMarkers } from "../../lib/protocolMarkers.ts";
-import { useAppStore } from "../../stores/appStore.ts";
+import { type LiveProcessItem, useAppStore } from "../../stores/appStore.ts";
 import {
   AskToolCard,
   PermissionCard,
@@ -56,6 +61,11 @@ import {
   mergePersistedAndLiveProcessEntries,
   projectTranscriptSegments,
 } from "./turnProcessModel.ts";
+
+const EMPTY_LIVE_TIMELINE: LiveProcessItem[] = [];
+const EMPTY_PERMISSIONS: PendingPermissionRequest[] = [];
+const EMPTY_ASKS: PendingAskRequest[] = [];
+const EMPTY_WORKERS: Session[] = [];
 
 function formatDuration(startedAt: number, endedAt: number | null): string {
   if (!endedAt || endedAt <= startedAt) return "";
@@ -266,14 +276,34 @@ export function ChatPane() {
   const transcriptLoadingOlder = useAppStore((s) => s.transcriptLoadingOlder);
   const loadOlderTranscriptBlocks = useAppStore((s) => s.loadOlderTranscriptBlocks);
   const planApprovals = useAppStore((s) => s.planApprovals);
-  const runningSessions = useAppStore((s) => s.runningSessions);
-  const turnStartedAtBySession = useAppStore((s) => s.turnStartedAtBySession);
-  const runtimeStatusBySession = useAppStore((s) => s.runtimeStatusBySession);
-  const streamingTextBySession = useAppStore((s) => s.streamingTextBySession);
-  const streamingTimelineBySession = useAppStore((s) => s.streamingTimelineBySession);
-  const telemetryBySession = useAppStore((s) => s.telemetryBySession);
-  const pendingPermissionsBySession = useAppStore((s) => s.pendingPermissionsBySession);
-  const pendingAsksBySession = useAppStore((s) => s.pendingAsksBySession);
+  const isRunning = useAppStore((s) =>
+    s.activeSessionId ? s.runningSessions[s.activeSessionId] === true : false,
+  );
+  const turnStartedAt = useAppStore((s) =>
+    s.activeSessionId ? s.turnStartedAtBySession[s.activeSessionId] : undefined,
+  );
+  const runtimeStatus = useAppStore((s) =>
+    s.activeSessionId ? s.runtimeStatusBySession[s.activeSessionId] : undefined,
+  );
+  const streamText = useAppStore((s) =>
+    s.activeSessionId ? (s.streamingTextBySession[s.activeSessionId] ?? "") : "",
+  );
+  const streamTimeline = useAppStore((s) =>
+    s.activeSessionId
+      ? (s.streamingTimelineBySession[s.activeSessionId] ?? EMPTY_LIVE_TIMELINE)
+      : EMPTY_LIVE_TIMELINE,
+  );
+  const activeTelemetry = useAppStore((s) =>
+    s.activeSessionId ? s.telemetryBySession[s.activeSessionId] : undefined,
+  );
+  const permissionQueue = useAppStore((s) =>
+    s.activeSessionId
+      ? (s.pendingPermissionsBySession[s.activeSessionId] ?? EMPTY_PERMISSIONS)
+      : EMPTY_PERMISSIONS,
+  );
+  const askQueue = useAppStore((s) =>
+    s.activeSessionId ? (s.pendingAsksBySession[s.activeSessionId] ?? EMPTY_ASKS) : EMPTY_ASKS,
+  );
 
   const respondPermission = useAppStore((s) => s.respondPermission);
   const respondAsk = useAppStore((s) => s.respondAsk);
@@ -288,7 +318,9 @@ export function ChatPane() {
   const subagents = useAppStore((s) => s.subagents);
   const models = useAppStore((s) => s.models);
   const openScheduled = useAppStore((s) => s.openScheduled);
-  const workersByParent = useAppStore((s) => s.workersByParent);
+  const derivedWorkers = useAppStore((s) =>
+    s.activeSessionId ? (s.workersByParent[s.activeSessionId] ?? EMPTY_WORKERS) : EMPTY_WORKERS,
+  );
   const selectSession = useAppStore((s) => s.selectSession);
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen);
@@ -343,20 +375,7 @@ export function ChatPane() {
   const linkedScheduledTask = activeSession?.scheduledTaskId
     ? (scheduledTasks.find((tk) => tk.id === activeSession.scheduledTaskId) ?? null)
     : null;
-  const derivedWorkers = activeSession ? (workersByParent[activeSession.id] ?? []) : [];
   const [expandedCompactions, setExpandedCompactions] = useState<Record<string, boolean>>({});
-
-  const isRunning = activeSessionId ? runningSessions[activeSessionId] === true : false;
-  const turnStartedAt = activeSessionId ? turnStartedAtBySession[activeSessionId] : undefined;
-  const runtimeStatus = activeSessionId ? runtimeStatusBySession[activeSessionId] : undefined;
-  const streamText = activeSessionId ? (streamingTextBySession[activeSessionId] ?? "") : "";
-  const streamTimeline = activeSessionId
-    ? (streamingTimelineBySession[activeSessionId] ?? null)
-    : null;
-  const permissionQueue = activeSessionId
-    ? (pendingPermissionsBySession[activeSessionId] ?? [])
-    : [];
-  const askQueue = activeSessionId ? (pendingAsksBySession[activeSessionId] ?? []) : [];
 
   const pendingPlans = planApprovals.filter((p) => p.status === "pending");
   const resolvedPlans = planApprovals.filter((p) => p.status !== "pending");
@@ -434,7 +453,7 @@ export function ChatPane() {
     const mergedRaw = mergePersistedAndLiveProcessEntries(
       blocks,
       activeRunningTurnId,
-      streamTimeline ?? [],
+      streamTimeline,
     );
     if (mergedRaw.length === 0) return null;
     const built = buildProcessEntries(mergedRaw, {
@@ -559,7 +578,9 @@ export function ChatPane() {
     });
   }, []);
 
-  const updateScrollMetrics = useCallback(() => {
+  const scrollMetricsRafRef = useRef<number | null>(null);
+
+  const runScrollMetrics = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -590,6 +611,26 @@ export function ChatPane() {
       setActiveMinimapId(closestId);
     }
   }, [userBlocks]);
+
+  const runScrollMetricsRef = useRef(runScrollMetrics);
+  runScrollMetricsRef.current = runScrollMetrics;
+
+  const updateScrollMetrics = useCallback(() => {
+    if (scrollMetricsRafRef.current !== null) return;
+    scrollMetricsRafRef.current = window.requestAnimationFrame(() => {
+      scrollMetricsRafRef.current = null;
+      runScrollMetricsRef.current();
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollMetricsRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollMetricsRafRef.current);
+        scrollMetricsRafRef.current = null;
+      }
+    };
+  }, []);
 
   // Reset pin when switching sessions or when a new user message is appended
   useEffect(() => {
@@ -649,7 +690,7 @@ export function ChatPane() {
   }, [userBlocks.length, highlightBlockId]);
 
   const streamTimelineSignal = useMemo(() => {
-    if (!streamTimeline || streamTimeline.length === 0) return 0;
+    if (streamTimeline.length === 0) return 0;
     let total = streamTimeline.length;
     for (const item of streamTimeline) {
       if (item.kind === "thinking") total += item.text.length;
@@ -1466,7 +1507,7 @@ export function ChatPane() {
           maxWidth={liveChatWidth}
         />
         {(() => {
-          const tel = telemetryBySession[activeSession.id];
+          const tel = activeTelemetry;
           const suggestion = evaluateCompactionSuggestion({
             contextUsed: tel?.contextUsed,
             contextWindow: tel?.contextWindow,
