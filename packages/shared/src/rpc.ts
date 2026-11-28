@@ -816,6 +816,7 @@ export interface HostRpcMethods {
   "computer.checkAction": {
     params: {
       actionKind: string;
+      sessionId?: string | null;
       targetProcess?: string;
       targetWindowTitle?: string;
       targetPid?: number | null;

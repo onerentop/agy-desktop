@@ -11,6 +11,20 @@ use uuid::Uuid;
 const MAX_SNAPSHOT_FILES: usize = 200;
 const MAX_DIFF_BYTES_PER_FILE: usize = 128 * 1024;
 
+/// Truncates a UTF-8 string in place to at most `max_bytes` without ever slicing inside
+/// a multi-byte character (which would panic in `String::truncate`).
+fn truncate_utf8_bytes(text: &mut String, max_bytes: usize) -> bool {
+    if text.len() <= max_bytes {
+        return false;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    text.truncate(cut);
+    true
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewStatusResult {
@@ -258,8 +272,7 @@ pub fn capture_post_turn(
             None,
         )?;
         let mut diff_text = String::from_utf8_lossy(&diff_out.stdout).into_owned();
-        if diff_text.len() > MAX_DIFF_BYTES_PER_FILE {
-            diff_text.truncate(MAX_DIFF_BYTES_PER_FILE);
+        if truncate_utf8_bytes(&mut diff_text, MAX_DIFF_BYTES_PER_FILE) {
             diff_text.push_str("\n... [diff truncated]\n");
         }
         let hunks = if diff_text.is_empty() {
@@ -325,12 +338,17 @@ pub fn working_tree_diff(project_path: &str) -> Result<Vec<WorkingTreeDiffEntry>
             } else {
                 String::new()
             }
-        } else if head_exists {
-            let d = run_git(project_path, &["diff", "--no-color", "HEAD", "--", &rel_path], None)?;
-            String::from_utf8_lossy(&d.stdout).into_owned()
         } else {
-            let d = run_git(project_path, &["diff", "--no-color", "--cached", "--", &rel_path], None)?;
-            String::from_utf8_lossy(&d.stdout).into_owned()
+            let d = if head_exists {
+                run_git(project_path, &["diff", "--no-color", "HEAD", "--", &rel_path], None)?
+            } else {
+                run_git(project_path, &["diff", "--no-color", "--cached", "--", &rel_path], None)?
+            };
+            let mut diff_text = String::from_utf8_lossy(&d.stdout).into_owned();
+            if truncate_utf8_bytes(&mut diff_text, MAX_DIFF_BYTES_PER_FILE) {
+                diff_text.push_str("\n... [diff truncated]\n");
+            }
+            diff_text
         };
 
         out.push(WorkingTreeDiffEntry {
@@ -610,5 +628,45 @@ mod tests {
         let proot = plain.path().to_string_lossy().to_string();
         let st = status(&proot).unwrap();
         assert!(!st.is_git_repo);
+    }
+
+    #[test]
+    fn truncate_utf8_bytes_never_panics_on_multibyte_boundaries() {
+        // 3-byte CJK + 4-byte emoji repeated across boundary offsets
+        let sample = "中文测试🎉".repeat(100);
+        for limit in 0..=32 {
+            let mut s = sample.clone();
+            let truncated = truncate_utf8_bytes(&mut s, limit);
+            assert!(truncated);
+            assert!(s.len() <= limit);
+            assert!(std::str::from_utf8(s.as_bytes()).is_ok());
+        }
+        let mut short = "你好".to_string();
+        assert!(!truncate_utf8_bytes(&mut short, 64));
+        assert_eq!(short, "你好");
+    }
+
+    #[test]
+    fn working_tree_diff_truncates_large_tracked_file_diff() {
+        let dir = init_temp_git_repo();
+        let root = dir.path().to_string_lossy().to_string();
+        let file_path = dir.path().join("large.txt");
+        fs::write(&file_path, "initial\n").unwrap();
+        assert!(run_git(&root, &["add", "-A"], None).unwrap().status.success());
+        assert!(run_git(&root, &["commit", "-m", "init"], None).unwrap().status.success());
+
+        // Write > MAX_DIFF_BYTES_PER_FILE of multi-byte UTF-8 lines to trigger truncation
+        let big_content = "中文日志行-0123456789abcdef\n".repeat(8_000);
+        assert!(big_content.len() > MAX_DIFF_BYTES_PER_FILE);
+        fs::write(&file_path, &big_content).unwrap();
+
+        let entries = working_tree_diff(&root).expect("working_tree_diff");
+        let entry = entries
+            .iter()
+            .find(|e| e.rel_path == "large.txt")
+            .expect("large.txt entry");
+        let suffix = "\n... [diff truncated]\n";
+        assert!(entry.diff.ends_with(suffix));
+        assert!(entry.diff.len() <= MAX_DIFF_BYTES_PER_FILE + suffix.len());
     }
 }

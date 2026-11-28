@@ -40,7 +40,7 @@ pub fn mask_proxy_credentials(url: &str) -> String {
     };
     let scheme_end = scheme_idx + 3;
     let rest = &trimmed[scheme_end..];
-    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let suffix = &rest[authority_end..];
 
@@ -62,6 +62,27 @@ pub fn mask_proxy_credentials(url: &str) -> String {
         hostport,
         suffix
     )
+}
+
+fn is_valid_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    if host.starts_with('.') || host.ends_with('.') {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }
 
 /// Validates and normalizes a custom proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`).
@@ -134,8 +155,21 @@ pub fn validate_proxy_config(mode: &str, raw_url: &str, raw_bypass: &str) -> Pro
     }
 
     let rest = &trimmed[scheme_idx + 3..];
-    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
+    let suffix = &rest[authority_end..];
+    if !suffix.is_empty() && suffix != "/" {
+        return ProxyValidationResult {
+            ok: false,
+            normalized_url: String::new(),
+            masked_url: String::new(),
+            bypass,
+            error: Some(
+                "Proxy URL cannot contain a path, query, fragment, or backslash.".to_string(),
+            ),
+        };
+    }
+
     let hostport = match authority.rfind('@') {
         Some(at_idx) => &authority[at_idx + 1..],
         None => authority,
@@ -185,7 +219,12 @@ pub fn validate_proxy_config(mode: &str, raw_url: &str, raw_bypass: &str) -> Pro
         (hostport, None)
     };
 
-    if host.is_empty() || (!is_ipv6 && host.contains(':')) {
+    let host_valid = if is_ipv6 {
+        host.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        is_valid_hostname(host)
+    };
+    if !host_valid {
         return ProxyValidationResult {
             ok: false,
             normalized_url: String::new(),
@@ -258,5 +297,48 @@ mod tests {
         let direct = validate_proxy_config("direct", "", "localhost, *.internal");
         assert!(direct.ok);
         assert_eq!(direct.bypass, "localhost,*.internal");
+    }
+
+    #[test]
+    fn rejects_authority_confusion_invalid_hosts_and_masks_authority_only() {
+        // Authority confusion / SSRF parser differential payloads must be rejected
+        for bad in [
+            "http://169.254.169.254:80?@safe.com:8080",
+            "http://169.254.169.254:80#@safe.com:8080",
+            "http://169.254.169.254:80\\@safe.com:8080",
+            "http://127.0.0.1:8080/extra",
+            "http://127.0.0.1:8080//",
+            "http://127.0.0.1:8080?foo=bar",
+            "http://127.0.0.1:8080#frag",
+            "http://[not-an-ipv6]:8080",
+            "http://[:::1]:8080",
+            "http://bad\"host:8080",
+            "http://bad'host:8080",
+            "http://-leading.example.com:8080",
+            "http://double..dot.example:8080",
+            "http://bad_host.example:8080",
+        ] {
+            let res = validate_proxy_config("custom", bad, "");
+            assert!(!res.ok, "expected proxy URL '{bad}' to be rejected");
+        }
+
+        // Single trailing slash and valid IPv6 / hostnames are accepted
+        assert!(validate_proxy_config("custom", "http://127.0.0.1:7897/", "").ok);
+        assert!(validate_proxy_config("custom", "http://proxy-1.internal.example:8080", "").ok);
+        assert!(validate_proxy_config("custom", "socks5://[2001:db8::1]:1080", "").ok);
+
+        // mask_proxy_credentials must not be confused by '@' in query/fragment
+        assert_eq!(
+            mask_proxy_credentials("http://example.com:8080?email=user@test.com"),
+            "http://example.com:8080?email=user@test.com"
+        );
+        assert_eq!(
+            mask_proxy_credentials("http://alice:s3cr3t@example.com:8080?email=user@test.com"),
+            "http://alice:***@example.com:8080?email=user@test.com"
+        );
+        assert_eq!(
+            mask_proxy_credentials("http://example.com:8080#ref@frag"),
+            "http://example.com:8080#ref@frag"
+        );
     }
 }

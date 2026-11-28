@@ -157,7 +157,7 @@ impl BackgroundTaskManager {
             child: Some(child_arc.clone()),
         }));
 
-        self.tasks.lock().unwrap().insert(id.clone(), inner.clone());
+        self.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), inner.clone());
 
         if let Some(out) = stdout {
             spawn_pipe_reader(out, inner.clone());
@@ -170,12 +170,12 @@ impl BackgroundTaskManager {
         let monitor_inner = inner.clone();
         thread::spawn(move || loop {
             let poll_res = {
-                let mut guard = child_arc.lock().unwrap();
+                let mut guard = child_arc.lock().unwrap_or_else(|e| e.into_inner());
                 guard.try_wait()
             };
             match poll_res {
                 Ok(Some(status)) => {
-                    let mut st = monitor_inner.lock().unwrap();
+                    let mut st = monitor_inner.lock().unwrap_or_else(|e| e.into_inner());
                     if st.status == "running" {
                         st.status = if status.success() {
                             "completed".to_string()
@@ -189,17 +189,17 @@ impl BackgroundTaskManager {
                     break;
                 }
                 Ok(None) => {
-                    let still_running = monitor_inner.lock().unwrap().status == "running";
+                    let still_running = monitor_inner.lock().unwrap_or_else(|e| e.into_inner()).status == "running";
                     if !still_running {
-                        let _ = child_arc.lock().unwrap().wait();
-                        let mut st = monitor_inner.lock().unwrap();
+                        let _ = child_arc.lock().unwrap_or_else(|e| e.into_inner()).wait();
+                        let mut st = monitor_inner.lock().unwrap_or_else(|e| e.into_inner());
                         st.child = None;
                         break;
                     }
                     thread::sleep(std::time::Duration::from_millis(60));
                 }
                 Err(_) => {
-                    let mut st = monitor_inner.lock().unwrap();
+                    let mut st = monitor_inner.lock().unwrap_or_else(|e| e.into_inner());
                     if st.status == "running" {
                         st.status = "failed".to_string();
                         st.ended_at = Some(now_ms());
@@ -210,16 +210,16 @@ impl BackgroundTaskManager {
             }
         });
 
-        let summary = inner.lock().unwrap().summary();
+        let summary = inner.lock().unwrap_or_else(|e| e.into_inner()).summary();
         Ok(summary)
     }
 
     pub fn list(&self, session_id: Option<&str>) -> Vec<BackgroundTaskSummary> {
-        let map = self.tasks.lock().unwrap();
+        let map = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         let mut out: Vec<BackgroundTaskSummary> = map
             .values()
             .filter_map(|arc| {
-                let guard = arc.lock().unwrap();
+                let guard = arc.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(sid) = session_id {
                     if guard.session_id != sid {
                         return None;
@@ -236,11 +236,11 @@ impl BackgroundTaskManager {
         let arc = self
             .tasks
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(id)
             .cloned()
             .context("background task not found")?;
-        let guard = arc.lock().unwrap();
+        let guard = arc.lock().unwrap_or_else(|e| e.into_inner());
         Ok(BackgroundTaskOutput {
             id: guard.id.clone(),
             status: guard.status.clone(),
@@ -255,17 +255,17 @@ impl BackgroundTaskManager {
         let arc = self
             .tasks
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(id)
             .cloned()
             .context("background task not found")?;
         terminate_task(&arc);
-        let summary = arc.lock().unwrap().summary();
+        let summary = arc.lock().unwrap_or_else(|e| e.into_inner()).summary();
         Ok(summary)
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {
-        let removed = self.tasks.lock().unwrap().remove(id);
+        let removed = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         if let Some(arc) = removed {
             terminate_task(&arc);
         }
@@ -274,7 +274,7 @@ impl BackgroundTaskManager {
 
     pub fn stop_all(&self) {
         let arcs: Vec<Arc<Mutex<TaskInner>>> =
-            self.tasks.lock().unwrap().values().cloned().collect();
+            self.tasks.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
         for arc in arcs {
             terminate_task(&arc);
         }
@@ -289,7 +289,7 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(mut reader: R, target: Arc<Mutex<
                 Ok(0) => break,
                 Ok(n) => {
                     let text = String::from_utf8_lossy(&buf[..n]);
-                    target.lock().unwrap().append_output(&text);
+                    target.lock().unwrap_or_else(|e| e.into_inner()).append_output(&text);
                 }
                 Err(_) => break,
             }
@@ -316,7 +316,7 @@ fn build_shell_command(command: &str, cwd: &Path) -> Command {
 
 fn terminate_task(arc: &Arc<Mutex<TaskInner>>) {
     let (pid, child_opt, was_running) = {
-        let mut guard = arc.lock().unwrap();
+        let mut guard = arc.lock().unwrap_or_else(|e| e.into_inner());
         let was_running = guard.status == "running";
         if was_running {
             guard.status = "stopped".to_string();
@@ -403,5 +403,21 @@ mod tests {
         mgr.remove(&short.id).expect("remove short");
         mgr.remove(&long.id).expect("remove long");
         assert!(mgr.list(Some("s1")).is_empty());
+    }
+
+    #[test]
+    fn recovers_from_poisoned_mutex_without_panicking() {
+        let mgr = Arc::new(BackgroundTaskManager::new());
+        let mgr_clone = Arc::clone(&mgr);
+        let _ = thread::spawn(move || {
+            let _guard = mgr_clone.tasks.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        assert!(mgr.tasks.is_poisoned());
+
+        assert!(mgr.list(None).is_empty());
+        assert!(mgr.remove("missing-id").is_ok());
+        mgr.stop_all();
     }
 }

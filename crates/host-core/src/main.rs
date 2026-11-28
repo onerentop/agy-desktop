@@ -79,13 +79,13 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
 
         // --- Config ---
         "config.getAll" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(Value::Object(db.config_get_all()?))
         }
         "config.set" => {
             let key = param_str(params, "key")?;
             let value = params.get("value").cloned().unwrap_or(Value::Null);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.config_set(key, &value)?;
             Ok(json!({ "ok": true }))
         }
@@ -96,13 +96,13 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("includeArchived")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.project_list(include_archived)?)?)
         }
         "project.openOrCreate" => {
             let root_path = param_str(params, "rootPath")?;
             let name = params.get("name").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.project_open_or_create(root_path, name)?)?)
         }
         "project.update" => {
@@ -112,7 +112,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let archived = params.get("archived").and_then(Value::as_bool);
             let sort_order = params.get("sortOrder").and_then(Value::as_i64);
             let instructions_enabled = params.get("instructionsEnabled").and_then(Value::as_bool);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.project_update(
                 id,
                 name,
@@ -128,7 +128,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("archived")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.project_update(id, None, None, Some(archived), None, None)?,
             )?)
@@ -136,13 +136,13 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         "project.addRoot" => {
             let project_id = param_str(params, "projectId")?;
             let path = param_str(params, "path")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.project_add_root(project_id, path)?)?)
         }
         "project.removeRoot" => {
             let project_id = param_str(params, "projectId")?;
             let root_id = param_str(params, "rootId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.project_remove_root(project_id, root_id)?,
             )?)
@@ -150,14 +150,14 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         "project.setPrimaryRoot" => {
             let project_id = param_str(params, "projectId")?;
             let root_id = param_str(params, "rootId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.project_set_primary_root(project_id, root_id)?,
             )?)
         }
         "project.delete" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.project_delete(id)?;
             Ok(json!({ "ok": true }))
         }
@@ -174,7 +174,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 Some(Value::String(s)) => Some(Some(s.as_str())),
                 _ => None,
             };
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.session_list(project_filter, include_archived)?,
             )?)
@@ -191,7 +191,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let scheduled_task_id = params.get("scheduledTaskId").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.session_create_extended(
                 project_id,
                 title,
@@ -209,7 +209,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "session.get" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.session_get(id)?)?)
         }
         "session.update" => {
@@ -225,7 +225,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let fast_mode = params.get("fastMode").and_then(Value::as_bool);
             let title_source = params.get("titleSource").and_then(Value::as_str);
             let custom_mode_id = params.get("customModeId").map(|v| v.as_str());
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.session_update(
                 id,
                 title,
@@ -243,14 +243,14 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "session.delete" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.session_delete(id)?;
             Ok(json!({ "ok": true }))
         }
         "session.fork" => {
             let id = param_str(params, "id")?;
             let title = params.get("title").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.session_fork(id, title)?)?)
         }
 
@@ -258,7 +258,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         "turn.start" => {
             let session_id = param_str(params, "sessionId")?;
             let pre_tree_oid = params.get("preTreeOid").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.turn_start(session_id, pre_tree_oid)?)?)
         }
         "turn.finish" => {
@@ -268,7 +268,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let input_tokens = params.get("inputTokens").and_then(Value::as_i64).unwrap_or(0);
             let output_tokens = params.get("outputTokens").and_then(Value::as_i64).unwrap_or(0);
             let thinking_tokens = params.get("thinkingTokens").and_then(Value::as_i64).unwrap_or(0);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.turn_finish(
                 turn_id,
                 status,
@@ -280,21 +280,21 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "turn.list" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.turn_list(session_id)?)?)
         }
 
         // --- Transcript ---
         "transcript.list" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.transcript_list(session_id)?)?)
         }
         "transcript.listPage" => {
             let session_id = param_str(params, "sessionId")?;
             let limit = params.get("limit").and_then(Value::as_i64).unwrap_or(120);
             let before_seq = params.get("beforeSeq").and_then(Value::as_i64);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.transcript_list_page(
                 session_id,
                 limit,
@@ -307,7 +307,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let role = param_str(params, "role")?;
             let kind = param_str(params, "kind")?;
             let payload = params.get("payload").cloned().unwrap_or_else(|| json!({}));
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.transcript_append_block(
                 session_id,
                 turn_id,
@@ -319,7 +319,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         "transcript.updateBlock" => {
             let id = param_str(params, "id")?;
             let payload = params.get("payload").cloned().unwrap_or_else(|| json!({}));
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.transcript_update_block(id, &payload)?)?)
         }
 
@@ -329,7 +329,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let tool_kind = param_str(params, "toolKind")?;
             let tool_title = param_str(params, "toolTitle")?;
             let raw_input = params.get("rawInput");
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(permissions::evaluate(
                 &db, session_id, tool_kind, tool_title, raw_input,
             )?)?)
@@ -339,19 +339,19 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let scope = param_str(params, "scope")?;
             let tool_key = param_str(params, "toolKey")?;
             let decision = param_str(params, "decision")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.permission_record_grant(session_id, scope, tool_key, decision)?,
             )?)
         }
         "permission.listGrants" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.permission_list_grants(session_id)?)?)
         }
         "permission.clearSessionGrants" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.permission_clear_session_grants(session_id)?;
             Ok(json!({ "ok": true }))
         }
@@ -364,7 +364,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let plan_markdown = param_str(params, "planMarkdown")?;
             let kind = params.get("kind").and_then(Value::as_str);
             let data_dir = ctx.db_path.parent();
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.plan_create_pending(
                 session_id,
                 turn_id,
@@ -377,7 +377,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         "plan.updateExecutionState" => {
             let id = param_str(params, "id")?;
             let execution_state = params.get("executionState").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.plan_update_execution_state(id, execution_state)?,
             )?)
@@ -388,7 +388,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let approved_permission_mode = params
                 .get("approvedPermissionMode")
                 .and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.plan_resolve(
                 id,
                 status,
@@ -397,11 +397,11 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "plan.list" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.plan_list(session_id)?)?)
         }
         "plan.interruptStaleOnStartup" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let count = db.plan_interrupt_stale_on_startup()?;
             Ok(json!({ "interruptedCount": count }))
         }
@@ -482,7 +482,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let turn_id = param_str(params, "turnId")?;
             let project_path = param_str(params, "projectPath")?;
             let pre_tree_oid = params.get("preTreeOid").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let (post_tree_oid, snapshots) =
                 review::capture_post_turn(&db, session_id, turn_id, project_path, pre_tree_oid)?;
             for snap in &snapshots {
@@ -495,7 +495,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "review.listTurnSnapshots" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.review_list_turn_snapshots(session_id)?,
             )?)
@@ -507,7 +507,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         "review.rollbackSnapshot" => {
             let project_path = param_str(params, "projectPath")?;
             let snapshot_id = param_str(params, "snapshotId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(review::rollback_snapshot(
                 &db,
                 project_path,
@@ -517,7 +517,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         "review.rollbackTurn" => {
             let project_path = param_str(params, "projectPath")?;
             let turn_id = param_str(params, "turnId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(review::rollback_turn(
                 &db,
                 project_path,
@@ -533,7 +533,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                     .map(ToOwned::to_owned)
                     .collect::<Vec<_>>()
             });
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(review::commit(
                 &db,
                 project_path,
@@ -545,7 +545,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         // --- MCP Servers ---
         "mcp.list" => {
             let project_id = params.get("projectId").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.mcp_list(project_id)?)?)
         }
         "mcp.create" => {
@@ -582,7 +582,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.mcp_create(
                 name, scope, project_id, transport, command, &args, &env, url, &headers, enabled,
             )?)?)
@@ -604,7 +604,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let url = params.get("url").map(|v| v.as_str());
             let headers = params.get("headers").and_then(Value::as_object);
             let enabled = params.get("enabled").and_then(Value::as_bool);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.mcp_update(
                 id,
                 name,
@@ -625,7 +625,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| anyhow::Error::new(ParamError("missing bool param 'enabled'".into())))?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.mcp_update(
                 id,
                 None,
@@ -642,14 +642,14 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "mcp.delete" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.mcp_delete(id)?;
             Ok(json!({ "ok": true }))
         }
 
         // --- Skill States ---
         "skills.listStates" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.skill_state_list()?)?)
         }
         "skills.setState" => {
@@ -658,13 +658,13 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| anyhow::Error::new(ParamError("missing bool param 'enabled'".into())))?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.skill_state_set(skill_key, enabled)?)?)
         }
 
         // --- Custom Subagents ---
         "subagent.list" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.subagent_list()?)?)
         }
         "subagent.create" => {
@@ -681,7 +681,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.subagent_create(
                 slug,
                 name,
@@ -701,7 +701,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let model = params.get("model").map(|v| v.as_str());
             let permission_mode = params.get("permissionMode").map(|v| v.as_str());
             let enabled = params.get("enabled").and_then(Value::as_bool);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.subagent_update(
                 id,
                 slug,
@@ -719,7 +719,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| anyhow::Error::new(ParamError("missing bool param 'enabled'".into())))?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.subagent_update(
                 id,
                 None,
@@ -733,7 +733,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "subagent.delete" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.subagent_delete(id)?;
             Ok(json!({ "ok": true }))
         }
@@ -741,7 +741,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         // --- Project Memories ---
         "memory.list" => {
             let project_id = param_str(params, "projectId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.memory_list(project_id)?)?)
         }
         "memory.create" => {
@@ -752,7 +752,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.memory_create(
                 project_id, title, content, enabled,
             )?)?)
@@ -762,21 +762,21 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let title = params.get("title").and_then(Value::as_str);
             let content = params.get("content").and_then(Value::as_str);
             let enabled = params.get("enabled").and_then(Value::as_bool);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.memory_update(id, title, content, enabled)?,
             )?)
         }
         "memory.delete" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.memory_delete(id)?;
             Ok(json!({ "ok": true }))
         }
 
         // --- Plugin States ---
         "plugin.listStates" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.plugin_state_list()?)?)
         }
         "plugin.upsertState" => {
@@ -786,26 +786,26 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.plugin_state_upsert(plugin_id, path, enabled)?,
             )?)
         }
         "plugin.deleteState" => {
             let plugin_id = param_str(params, "pluginId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.plugin_state_delete(plugin_id)?;
             Ok(json!({ "ok": true }))
         }
 
         // --- Scheduled Automations ---
         "schedule.list" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.schedule_list()?)?)
         }
         "schedule.get" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.schedule_get(id)?)?)
         }
         "schedule.create" => {
@@ -843,7 +843,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let next_run_at = params.get("nextRunAt").and_then(Value::as_i64);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.schedule_create(
                 name,
                 project_id,
@@ -885,7 +885,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let next_run_at = params.get("nextRunAt").map(|v| v.as_i64());
             let last_run_at = params.get("lastRunAt").map(|v| v.as_i64());
             let last_status = params.get("lastStatus").map(|v| v.as_str());
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.schedule_update(
                 id,
                 name,
@@ -910,14 +910,14 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "schedule.delete" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.schedule_delete(id)?;
             Ok(json!({ "ok": true }))
         }
         "schedule.listRuns" => {
             let task_id = param_str(params, "taskId")?;
             let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.schedule_list_runs(task_id, limit)?)?)
         }
         "schedule.createRun" => {
@@ -933,7 +933,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .unwrap_or("running");
             let error_code = params.get("errorCode").and_then(Value::as_str);
             let error_message = params.get("errorMessage").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.schedule_create_run(
                 task_id,
                 session_id,
@@ -948,7 +948,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let status = param_str(params, "status")?;
             let error_code = params.get("errorCode").and_then(Value::as_str);
             let error_message = params.get("errorMessage").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.schedule_finish_run(
                 run_id,
                 status,
@@ -976,7 +976,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let title = session_title
                 .filter(|t| !t.trim().is_empty())
                 .unwrap_or(&default_title);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let session = db.session_create_extended(
                 Some(project_id),
                 Some(title),
@@ -1033,7 +1033,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let res = worktree::merge(project_path, worktree_path, branch, base_branch, preview_only)?;
             if !preview_only && res.ok {
                 if let Some(sid) = session_id {
-                    let db = ctx.db.lock().unwrap();
+                    let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
                     let _ = db.session_set_worktree_status(sid, Some("merged"));
                 }
             }
@@ -1050,7 +1050,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .unwrap_or(false);
             let res = worktree::cleanup(project_path, worktree_path, branch, force)?;
             if let Some(sid) = session_id {
-                let db = ctx.db.lock().unwrap();
+                let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = db.session_set_worktree_status(sid, Some("cleaned"));
             }
             Ok(serde_json::to_value(res)?)
@@ -1059,7 +1059,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         // --- Orchestrator Workers (Batch 4) ---
         "orchestrator.listWorkers" => {
             let parent_session_id = param_str(params, "parentSessionId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.orchestrator_list_workers(parent_session_id)?,
             )?)
@@ -1072,7 +1072,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let permission_mode = params.get("permissionMode").and_then(Value::as_str);
             let model_id = params.get("modelId").and_then(Value::as_str);
             let thought_level = params.get("thoughtLevel").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.orchestrator_spawn_worker(
                 parent_session_id,
                 role,
@@ -1087,7 +1087,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let session_id = param_str(params, "sessionId")?;
             let status = param_str(params, "status")?;
             let summary = params.get("summary").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.orchestrator_update_worker_status(session_id, status, summary)?,
             )?)
@@ -1103,17 +1103,17 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                         .map(ToOwned::to_owned)
                         .collect()
                 });
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(db.orchestrator_summarize_to_parent(parent_session_id, worker_ids.as_deref())?)
         }
 
         // --- Auth Profiles (Batch 4) ---
         "profile.list" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.profile_list()?)?)
         }
         "profile.getActive" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.profile_get_active()?)?)
         }
         "profile.create" => {
@@ -1127,7 +1127,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let vertex_credentials_path = params
                 .get("vertexCredentialsPath")
                 .and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.profile_create(
                 name,
                 auth_method,
@@ -1143,7 +1143,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let vertex_project = params.get("vertexProject").map(|v| v.as_str());
             let vertex_location = params.get("vertexLocation").map(|v| v.as_str());
             let vertex_credentials_path = params.get("vertexCredentialsPath").map(|v| v.as_str());
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.profile_update(
                 id,
                 name,
@@ -1155,12 +1155,12 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "profile.activate" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.profile_activate(id)?)?)
         }
         "profile.delete" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.profile_delete(id)?;
             Ok(json!({ "ok": true }))
         }
@@ -1168,18 +1168,18 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         // --- Token Usage Stats (Batch 4) ---
         "stats.tokenUsage" => {
             let days = params.get("days").and_then(Value::as_i64).unwrap_or(30);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.stats_token_usage(days)?)?)
         }
         "stats.quotaSummary" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.stats_quota_summary()?)?)
         }
 
         // --- Context Checkpoints (Batch 4) ---
         "context.listCheckpoints" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.context_list_checkpoints(session_id)?,
             )?)
@@ -1199,7 +1199,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("estimatedTokensAfter")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.context_create_checkpoint(
                 session_id,
                 summary,
@@ -1215,7 +1215,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let from_block_id = params.get("fromBlockId").and_then(Value::as_str);
             let from_turn_id = params.get("fromTurnId").and_then(Value::as_str);
             let branch_title = params.get("branchTitle").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let (session, branch) = db.session_branch_and_truncate(
                 session_id,
                 from_block_id,
@@ -1236,7 +1236,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .map(serde_json::from_value)
                 .transpose()?
                 .unwrap_or_default();
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let (session, skipped_duplicate) = db.session_import_create(
                 project_id,
                 title,
@@ -1254,7 +1254,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("limit")
                 .and_then(Value::as_u64)
                 .unwrap_or(20) as usize;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.search_transcripts(
                 query, project_id, limit,
             )?)?)
@@ -1268,7 +1268,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("limit")
                 .and_then(Value::as_u64)
                 .unwrap_or(50) as usize;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.notification_list(unread_only, limit)?,
             )?)
@@ -1278,30 +1278,30 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let title = param_str(params, "title")?;
             let body = params.get("body").and_then(Value::as_str).unwrap_or("");
             let session_id = params.get("sessionId").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.notification_create(kind, title, body, session_id)?,
             )?)
         }
         "notification.markRead" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.notification_mark_read(id)?)?)
         }
         "notification.markAllRead" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let count = db.notification_mark_all_read()?;
             Ok(json!({ "ok": true, "updatedCount": count }))
         }
         "notification.clear" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let count = db.notification_clear()?;
             Ok(json!({ "ok": true, "removedCount": count }))
         }
 
         // --- Batch 6: Custom Modes, Mode Runs, Todos, Background Tasks, Artifacts ---
         "modes.list" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.modes_list()?)?)
         }
         "modes.create" => {
@@ -1318,7 +1318,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .and_then(Value::as_i64)
                 .unwrap_or(250_000);
             let permission_mode = params.get("permissionMode").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.modes_create(
                 slug,
                 name,
@@ -1338,7 +1338,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let default_max_turns = params.get("defaultMaxTurns").and_then(Value::as_i64);
             let default_max_tokens = params.get("defaultMaxTokens").and_then(Value::as_i64);
             let permission_mode = params.get("permissionMode").map(|v| v.as_str());
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.modes_update(
                 id,
                 slug,
@@ -1352,13 +1352,13 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "modes.delete" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.modes_delete(id)?;
             Ok(json!({ "ok": true }))
         }
         "modeRun.get" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.mode_run_get(session_id)?)?)
         }
         "modeRun.start" => {
@@ -1367,7 +1367,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let input = params.get("input").and_then(Value::as_str).unwrap_or("");
             let max_turns = params.get("maxTurns").and_then(Value::as_i64);
             let max_tokens = params.get("maxTokens").and_then(Value::as_i64);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.mode_run_start(
                 session_id, mode_id, input, max_turns, max_tokens,
             )?)?)
@@ -1375,24 +1375,24 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         "modeRun.pause" => {
             let id = param_str(params, "id")?;
             let wait_reason = params.get("waitReason").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.mode_run_pause(id, wait_reason)?)?)
         }
         "modeRun.resume" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.mode_run_resume(id)?)?)
         }
         "modeRun.stop" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.mode_run_stop(id)?)?)
         }
         "modeRun.updateBudget" => {
             let id = param_str(params, "id")?;
             let max_turns = params.get("maxTurns").and_then(Value::as_i64);
             let max_tokens = params.get("maxTokens").and_then(Value::as_i64);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.mode_run_update_budget(id, max_turns, max_tokens)?,
             )?)
@@ -1404,7 +1404,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
             let stage_id = params.get("stageId").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.mode_run_record_round(id, delta_tokens, stage_id)?,
             )?)
@@ -1415,12 +1415,12 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("completionReport")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.mode_run_finish(id, &report)?)?)
         }
         "todo.list" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.todo_list(session_id)?)?)
         }
         "todo.replace" => {
@@ -1431,18 +1431,18 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .map(serde_json::from_value)
                 .transpose()?
                 .unwrap_or_default();
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.todo_replace(session_id, &todos)?)?)
         }
         "todo.toggle" => {
             let session_id = param_str(params, "sessionId")?;
             let todo_id = param_str(params, "todoId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.todo_toggle(session_id, todo_id)?)?)
         }
         "todo.clear" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.todo_clear(session_id)?;
             Ok(json!({ "ok": true }))
         }
@@ -1477,7 +1477,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("limit")
                 .and_then(Value::as_u64)
                 .unwrap_or(100) as usize;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.artifact_list(session_id, limit)?)?)
         }
         "artifacts.upsert" => {
@@ -1485,20 +1485,20 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let path = param_str(params, "path")?;
             let op = params.get("op").and_then(Value::as_str).unwrap_or("modified");
             let turn_id = params.get("turnId").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.artifact_upsert(session_id, path, op, turn_id)?,
             )?)
         }
         "plugin.listReviews" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.plugin_review_list()?)?)
         }
         "plugin.upsertReview" => {
             let plugin_id = param_str(params, "pluginId")?;
             let rating = params.get("rating").and_then(Value::as_i64).unwrap_or(0);
             let notes = params.get("notes").and_then(Value::as_str).unwrap_or("");
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(
                 db.plugin_review_upsert(plugin_id, rating, notes)?,
             )?)
@@ -1552,7 +1552,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("severity")
                 .and_then(Value::as_str)
                 .unwrap_or("info");
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.audit_record(
                 category, action, actor, session_id, summary, &detail, severity,
             )?)?)
@@ -1564,28 +1564,28 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("limit")
                 .and_then(Value::as_u64)
                 .unwrap_or(200) as usize;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.audit_list(category, query, limit)?)?)
         }
         "audit.clear" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let removed = db.audit_clear()?;
             Ok(json!({ "ok": true, "removedCount": removed }))
         }
         "db.checkpoint" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.checkpoint_wal()?;
             Ok(json!({ "ok": true }))
         }
 
         // --- Batch 9: Remote SSH Hosts & Computer Use Policy Engine ---
         "remoteHost.list" => {
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.remote_host_list()?)?)
         }
         "remoteHost.get" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.remote_host_get(id)?)?)
         }
         "remoteHost.create" => {
@@ -1599,7 +1599,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .unwrap_or("key");
             let identity_file = params.get("identityFile").and_then(Value::as_str);
             let remote_base_path = params.get("remoteBasePath").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.remote_host_create(
                 name,
                 host,
@@ -1621,7 +1621,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("identityFile")
                 .map(|v| v.as_str());
             let remote_base_path = params.get("remoteBasePath").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.remote_host_update(
                 id,
                 name,
@@ -1638,7 +1638,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let ok = params.get("ok").and_then(Value::as_bool).unwrap_or(false);
             let os_info = params.get("osInfo").and_then(Value::as_str);
             let agy_version = params.get("agyVersion").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.remote_host_update_probe(
                 id,
                 ok,
@@ -1648,7 +1648,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "remoteHost.delete" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             db.remote_host_delete(id)?;
             Ok(json!({ "ok": true }))
         }
@@ -1656,7 +1656,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let remote_host_id = param_str(params, "remoteHostId")?;
             let remote_path = param_str(params, "remotePath")?;
             let name = params.get("name").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.project_bind_remote(
                 remote_host_id,
                 remote_path,
@@ -1671,7 +1671,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let default_max_steps = params
                 .get("defaultMaxSteps")
                 .and_then(Value::as_u64)
-                .map(|v| v as u32);
+                .and_then(|v| u32::try_from(v).ok());
             let default_ttl_seconds = params.get("defaultTtlSeconds").and_then(Value::as_u64);
             let custom_blocked_processes = params
                 .get("customBlockedProcesses")
@@ -1693,7 +1693,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let max_steps = params
                 .get("maxSteps")
                 .and_then(Value::as_u64)
-                .map(|v| v as u32);
+                .and_then(|v| u32::try_from(v).ok());
             let ttl_seconds = params.get("ttlSeconds").and_then(Value::as_u64);
             Ok(serde_json::to_value(ctx.computer.request_grant(
                 session_id,
@@ -1702,6 +1702,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             )?)?)
         }
         "computer.checkAction" => {
+            let session_id = params.get("sessionId").and_then(Value::as_str);
             let target_process = params
                 .get("targetProcess")
                 .and_then(Value::as_str)
@@ -1713,11 +1714,11 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let target_pid = params
                 .get("targetPid")
                 .and_then(Value::as_u64)
-                .map(|v| v as u32);
+                .and_then(|v| u32::try_from(v).ok());
             let self_pid = params
                 .get("selfPid")
                 .and_then(Value::as_u64)
-                .map(|v| v as u32);
+                .and_then(|v| u32::try_from(v).ok());
             let action_kind = params
                 .get("actionKind")
                 .and_then(Value::as_str)
@@ -1728,11 +1729,12 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 target_pid,
                 self_pid,
                 action_kind,
+                session_id,
             ))?)
         }
         "computer.emergencyStop" => {
             let revoked = ctx.computer.emergency_stop();
-            let db = ctx.db.lock().unwrap();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let _ = db.audit_record(
                 "computer_use",
                 "computer.emergency_stop",
@@ -1962,5 +1964,87 @@ mod tests {
         assert!(!is_blocking_rpc_method("session.get"));
         assert!(!is_blocking_rpc_method("memory.list"));
         assert!(!is_blocking_rpc_method("turn.start"));
+    }
+
+    #[test]
+    fn computer_rpc_rejects_u32_overflow_without_silent_wraparound() {
+        let ctx = test_ctx();
+        let overflow_steps = (1u64 << 32) + 5;
+        let updated = dispatch_with_method_code(
+            &ctx,
+            RpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(1)),
+                method: "computer.updateSettings".to_string(),
+                params: json!({
+                    "enabled": true,
+                    "defaultMaxSteps": overflow_steps
+                }),
+            },
+        );
+        assert!(updated.error.is_none());
+        // Overflowing u32 must yield None (keeping default 20) instead of wrapping to 5
+        assert_eq!(updated.result.unwrap()["defaultMaxSteps"], 20);
+
+        let grant = dispatch_with_method_code(
+            &ctx,
+            RpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(2)),
+                method: "computer.requestGrant".to_string(),
+                params: json!({
+                    "sessionId": "s1",
+                    "maxSteps": overflow_steps
+                }),
+            },
+        );
+        assert!(grant.error.is_none());
+        assert_eq!(grant.result.unwrap()["maxSteps"], 20);
+
+        // targetPid = (1 << 32) + 999 must NOT wrap to 999 and falsely match selfPid = 999
+        let overflow_pid = (1u64 << 32) + 999;
+        let check = dispatch_with_method_code(
+            &ctx,
+            RpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(3)),
+                method: "computer.checkAction".to_string(),
+                params: json!({
+                    "sessionId": "s1",
+                    "targetProcess": "notepad.exe",
+                    "targetWindowTitle": "Notes",
+                    "targetPid": overflow_pid,
+                    "selfPid": 999,
+                    "actionKind": "click"
+                }),
+            },
+        );
+        assert!(check.error.is_none());
+        let res = check.result.unwrap();
+        assert_eq!(res["allowed"], true);
+        assert_eq!(res["code"], "ALLOWED");
+    }
+
+    #[test]
+    fn rpc_recovers_from_poisoned_db_mutex() {
+        let ctx = Arc::new(test_ctx());
+        let ctx_for_panic = Arc::clone(&ctx);
+        let _ = std::thread::spawn(move || {
+            let _guard = ctx_for_panic.db.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        assert!(ctx.db.is_poisoned());
+
+        let resp = dispatch_with_method_code(
+            &ctx,
+            RpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(1)),
+                method: "config.getAll".to_string(),
+                params: json!({}),
+            },
+        );
+        assert!(resp.error.is_none());
     }
 }

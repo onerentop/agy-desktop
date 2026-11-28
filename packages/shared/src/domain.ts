@@ -219,7 +219,7 @@ export type PluginFloatingWidgetContribution = z.infer<
 >;
 
 export const PluginManifestSchema = z.object({
-  id: z.string(),
+  id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/i, "Invalid plugin id"),
   name: z.string(),
   version: z.string().default("1.0.0"),
   description: z.string().default(""),

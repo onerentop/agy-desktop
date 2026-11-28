@@ -8,7 +8,41 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use uuid::Uuid;
 
-const CURRENT_SCHEMA_VERSION: i32 = 9;
+const CURRENT_SCHEMA_VERSION: i32 = 10;
+
+fn table_exists(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<bool> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        params![table],
+        |row| row.get(0),
+    )?;
+    Ok(exists)
+}
+
+fn table_has_column(tx: &rusqlite::Transaction<'_>, table: &str, col: &str) -> Result<bool> {
+    let pragma = format!("PRAGMA table_info({table})");
+    let mut stmt = tx.prepare(&pragma)?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == col {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn add_column_if_missing(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    col: &str,
+    alter_sql: &str,
+) -> Result<()> {
+    if table_exists(tx, table)? && !table_has_column(tx, table, col)? {
+        tx.execute(alter_sql, [])?;
+    }
+    Ok(())
+}
 
 pub fn now_ms() -> i64 {
     Utc::now().timestamp_millis()
@@ -941,15 +975,55 @@ impl Database {
         }
         if version < 6 {
             // Gracefully add new columns to sessions & plan_approvals (minimal test DBs may lack plan_approvals)
-            let _ = tx.execute("ALTER TABLE sessions ADD COLUMN fast_mode INTEGER NOT NULL DEFAULT 0", []);
-            let _ = tx.execute("ALTER TABLE sessions ADD COLUMN title_source TEXT NOT NULL DEFAULT 'auto'", []);
-            let _ = tx.execute("ALTER TABLE sessions ADD COLUMN custom_mode_id TEXT NULL", []);
+            add_column_if_missing(
+                &tx,
+                "sessions",
+                "fast_mode",
+                "ALTER TABLE sessions ADD COLUMN fast_mode INTEGER NOT NULL DEFAULT 0",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "sessions",
+                "title_source",
+                "ALTER TABLE sessions ADD COLUMN title_source TEXT NOT NULL DEFAULT 'auto'",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "sessions",
+                "custom_mode_id",
+                "ALTER TABLE sessions ADD COLUMN custom_mode_id TEXT NULL",
+            )?;
 
-            let _ = tx.execute("ALTER TABLE plan_approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan'", []);
-            let _ = tx.execute("ALTER TABLE plan_approvals ADD COLUMN version INTEGER NOT NULL DEFAULT 1", []);
-            let _ = tx.execute("ALTER TABLE plan_approvals ADD COLUMN artifact_rel_path TEXT NULL", []);
-            let _ = tx.execute("ALTER TABLE plan_approvals ADD COLUMN artifact_sha256 TEXT NULL", []);
-            let _ = tx.execute("ALTER TABLE plan_approvals ADD COLUMN execution_state TEXT NULL", []);
+            add_column_if_missing(
+                &tx,
+                "plan_approvals",
+                "kind",
+                "ALTER TABLE plan_approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan'",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "plan_approvals",
+                "version",
+                "ALTER TABLE plan_approvals ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "plan_approvals",
+                "artifact_rel_path",
+                "ALTER TABLE plan_approvals ADD COLUMN artifact_rel_path TEXT NULL",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "plan_approvals",
+                "artifact_sha256",
+                "ALTER TABLE plan_approvals ADD COLUMN artifact_sha256 TEXT NULL",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "plan_approvals",
+                "execution_state",
+                "ALTER TABLE plan_approvals ADD COLUMN execution_state TEXT NULL",
+            )?;
 
             tx.execute_batch(
                 "
@@ -1048,8 +1122,18 @@ impl Database {
             )?;
         }
         if version < 9 {
-            let _ = tx.execute("ALTER TABLE projects ADD COLUMN remote_host_id TEXT NULL", []);
-            let _ = tx.execute("ALTER TABLE projects ADD COLUMN remote_path TEXT NULL", []);
+            add_column_if_missing(
+                &tx,
+                "projects",
+                "remote_host_id",
+                "ALTER TABLE projects ADD COLUMN remote_host_id TEXT NULL",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "projects",
+                "remote_path",
+                "ALTER TABLE projects ADD COLUMN remote_path TEXT NULL",
+            )?;
             tx.execute_batch(
                 "
                 CREATE TABLE IF NOT EXISTS remote_hosts (
@@ -1073,6 +1157,21 @@ impl Database {
                 PRAGMA user_version = 9;
                 ",
             )?;
+        }
+        if version < 10 {
+            if table_exists(&tx, "turns")? {
+                tx.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_turns_started ON turns(started_at)",
+                    [],
+                )?;
+            }
+            if table_exists(&tx, "transcript_blocks")? {
+                tx.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_blocks_turn ON transcript_blocks(turn_id)",
+                    [],
+                )?;
+            }
+            tx.execute_batch("PRAGMA user_version = 10;")?;
         }
         tx.commit()?;
         Ok(())
@@ -1775,7 +1874,7 @@ impl Database {
                     block.created_at
                 ],
             )?;
-            self.fts_upsert_block(&forked_block_id, &new_id, &block.kind, &block.payload);
+            self.fts_insert_block(&forked_block_id, &new_id, &block.kind, &block.payload);
         }
 
         self.session_get(&new_id)?
@@ -1989,7 +2088,7 @@ impl Database {
                         b_ts
                     ],
                 )?;
-                self.fts_upsert_block(&block_id, &session_id, &b.kind, &b.payload);
+                self.fts_insert_block(&block_id, &session_id, &b.kind, &b.payload);
             }
 
             let created = self
@@ -2168,7 +2267,7 @@ impl Database {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![id, session_id, turn_id, role, kind, payload_json, next_seq, ts],
         )?;
-        self.fts_upsert_block(&id, session_id, kind, payload);
+        self.fts_insert_block(&id, session_id, kind, payload);
         self.conn.execute(
             "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
             params![ts, session_id],
@@ -2187,11 +2286,7 @@ impl Database {
         Ok(updated)
     }
 
-    fn fts_upsert_block(&self, block_id: &str, session_id: &str, kind: &str, payload: &Value) {
-        let _ = self.conn.execute(
-            "DELETE FROM transcript_fts WHERE block_id = ?1",
-            params![block_id],
-        );
+    fn fts_insert_block(&self, block_id: &str, session_id: &str, kind: &str, payload: &Value) {
         let text = extract_block_search_text(kind, payload);
         if !text.is_empty() {
             let _ = self.conn.execute(
@@ -2199,6 +2294,14 @@ impl Database {
                 params![text, block_id, session_id],
             );
         }
+    }
+
+    fn fts_upsert_block(&self, block_id: &str, session_id: &str, kind: &str, payload: &Value) {
+        let _ = self.conn.execute(
+            "DELETE FROM transcript_fts WHERE block_id = ?1",
+            params![block_id],
+        );
+        self.fts_insert_block(block_id, session_id, kind, payload);
     }
 
     fn transcript_get_block(&self, id: &str) -> Result<Option<TranscriptBlockRow>> {
@@ -2273,6 +2376,18 @@ impl Database {
         data_dir: Option<&Path>,
         kind: Option<&str>,
     ) -> Result<PlanApprovalRow> {
+        if !is_safe_path_segment(session_id) {
+            anyhow::bail!("invalid session_id for plan artifact: unsafe characters");
+        }
+        let session_exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+            params![session_id],
+            |r| r.get(0),
+        )?;
+        if !session_exists {
+            anyhow::bail!("session not found: {session_id}");
+        }
+
         let id = Uuid::new_v4().to_string();
         let ts = now_ms();
         let next_version: i64 = self.conn.query_row(
@@ -2283,19 +2398,6 @@ impl Database {
         let kind_val = kind.unwrap_or("plan");
         let sha = sha256_hex(plan_markdown.as_bytes());
         let rel_path = format!("plans/{session_id}/v{next_version}.md");
-        let persisted_rel = if let Some(base) = data_dir {
-            let full = base.join("plans").join(session_id).join(format!("v{next_version}.md"));
-            if let Some(parent) = full.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if std::fs::write(&full, plan_markdown.as_bytes()).is_ok() {
-                Some(rel_path)
-            } else {
-                None
-            }
-        } else {
-            Some(rel_path)
-        };
 
         self.conn.execute(
             "INSERT INTO plan_approvals(
@@ -2310,11 +2412,31 @@ impl Database {
                 next_version,
                 title,
                 plan_markdown,
-                persisted_rel,
+                Some(rel_path.as_str()),
                 sha,
                 ts
             ],
         )?;
+
+        if let Some(base) = data_dir {
+            let full = base
+                .join("plans")
+                .join(session_id)
+                .join(format!("v{next_version}.md"));
+            let written = full
+                .parent()
+                .map(std::fs::create_dir_all)
+                .transpose()
+                .and_then(|_| std::fs::write(&full, plan_markdown.as_bytes()))
+                .is_ok();
+            if !written {
+                let _ = self.conn.execute(
+                    "UPDATE plan_approvals SET artifact_rel_path = NULL WHERE id = ?1",
+                    params![id],
+                );
+            }
+        }
+
         self.plan_get(&id)?.context("plan approval creation failed")
     }
 
@@ -5037,6 +5159,13 @@ fn escape_like_pattern(raw: &str) -> String {
     out
 }
 
+fn is_safe_path_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 fn build_like_snippet(content: &str, needle: &str) -> String {
     let content_chars: Vec<char> = content.chars().collect();
     let lower_content: Vec<char> = content.to_lowercase().chars().collect();
@@ -5046,7 +5175,7 @@ fn build_like_snippet(content: &str, needle: &str) -> String {
         return content_chars.iter().take(120).collect();
     }
 
-    // Find char index of case-insensitive match when lengths align; fallback to byte search
+    // Find char index of case-insensitive match when lengths align; fallback to char-boundary-safe byte search
     let match_start_char = if lower_content.len() == content_chars.len() {
         lower_content
             .windows(lower_needle.len())
@@ -5055,7 +5184,13 @@ fn build_like_snippet(content: &str, needle: &str) -> String {
         content
             .to_lowercase()
             .find(&needle.to_lowercase())
-            .map(|byte_idx| content[..byte_idx.min(content.len())].chars().count())
+            .map(|byte_idx| {
+                let mut safe_idx = byte_idx.min(content.len());
+                while safe_idx > 0 && !content.is_char_boundary(safe_idx) {
+                    safe_idx -= 1;
+                }
+                content[..safe_idx].chars().count()
+            })
     };
 
     if let Some(start_c) = match_start_char {
@@ -6636,5 +6771,119 @@ mod tests {
         assert_eq!(temp_store, 2); // MEMORY
         assert_eq!(cache_size, -16000);
         assert_eq!(fk, 1);
+    }
+
+    #[test]
+    fn plan_create_pending_rejects_path_traversal_and_missing_session() {
+        let dir = std::env::temp_dir().join(format!("agy_plan_sec_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db = Database::open(&dir.join("test.sqlite")).expect("open db");
+
+        for bad_sid in ["../escape", "..\\escape", "a/b", "a\\b", "..", "", "sess.1"] {
+            let err = db.plan_create_pending(
+                bad_sid,
+                "turn-1",
+                "Bad Plan",
+                "# Evil",
+                Some(&dir),
+                None,
+            );
+            assert!(err.is_err(), "expected session_id '{bad_sid}' to be rejected");
+        }
+
+        // Safe charset but non-existent session must also fail before touching filesystem
+        let missing = db.plan_create_pending(
+            "nonexistent-session_1",
+            "turn-1",
+            "Ghost Plan",
+            "# Ghost",
+            Some(&dir),
+            None,
+        );
+        assert!(missing.is_err());
+        assert!(!dir.join("plans").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_like_snippet_handles_cjk_and_case_folding_length_mismatch_without_panic() {
+        // Turkish capital I with dot ('\u{0130}') expands into 2 chars when lowercased,
+        // forcing the fallback byte-search branch alongside multi-byte CJK characters.
+        let content = "前缀\u{0130}中文测试内容包含目标关键字和后续文本";
+        let snippet = build_like_snippet(content, "目标关键字");
+        assert!(snippet.contains("目标关键字"));
+    }
+
+    #[test]
+    fn v9_to_v10_migration_creates_indexes_and_checks_columns_without_swallowing_errors() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("v9_to_v10.sqlite");
+
+        // Fresh DB reaches v10 with both new indexes present
+        {
+            let mut db = Database::open(&db_path).expect("open fresh db");
+            let ver: i32 = db
+                .conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("user_version");
+            assert_eq!(ver, CURRENT_SCHEMA_VERSION);
+
+            for idx in ["idx_turns_started", "idx_blocks_turn"] {
+                let exists: bool = db
+                    .conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                        params![idx],
+                        |r| r.get(0),
+                    )
+                    .expect("check index");
+                assert!(exists, "expected index '{idx}' to exist");
+            }
+
+            // Verify table_has_column reports existing vs missing columns accurately
+            let tx = db.conn.transaction().expect("tx");
+            assert!(table_has_column(&tx, "projects", "remote_host_id").expect("has col"));
+            assert!(!table_has_column(&tx, "projects", "nonexistent_col_xyz").expect("missing col"));
+            // Verify add_column_if_missing propagates real SQL errors instead of swallowing them
+            let bad = add_column_if_missing(
+                &tx,
+                "projects",
+                "bad_col_xyz",
+                "ALTER TABLE projects ADD COLUMN INVALID SYNTAX (((",
+            );
+            assert!(bad.is_err());
+            tx.rollback().expect("rollback");
+
+            // Simulate a v9 DB missing the two new indexes
+            db.conn
+                .execute_batch(
+                    "
+                    DROP INDEX IF EXISTS idx_turns_started;
+                    DROP INDEX IF EXISTS idx_blocks_turn;
+                    PRAGMA user_version = 9;
+                    ",
+                )
+                .expect("downgrade to v9");
+        }
+
+        // Re-opening upgrades v9 -> v10 and recreates both indexes cleanly
+        let db = Database::open(&db_path).expect("migrate v9 -> v10");
+        let ver: i32 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(ver, 10);
+        for idx in ["idx_turns_started", "idx_blocks_turn"] {
+            let exists: bool = db
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                    params![idx],
+                    |r| r.get(0),
+                )
+                .expect("check index");
+            assert!(exists, "expected index '{idx}' after v9 -> v10 migration");
+        }
     }
 }
