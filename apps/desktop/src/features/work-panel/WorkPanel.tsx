@@ -46,6 +46,7 @@ import { useAppStore, type WorkPanelTab } from "../../stores/appStore.ts";
 import { ShikiCodeView } from "../chat/MarkdownRenderer.tsx";
 import { SandboxedPluginFrame } from "../extensions/SandboxedPluginFrame.tsx";
 import {
+  buildSingleHunkPatch,
   formatHunkRevertPrompt,
   formatInlineReviewPrompt,
   type InlineDiffComment,
@@ -419,7 +420,39 @@ function ReviewTab({
     }
   };
 
-  const handleRevertHunk = (relPath: string, hunk: ParsedDiffHunk) => {
+  const handleRevertHunk = async (relPath: string, hunk: ParsedDiffHunk) => {
+    if (projectPath && isGitRepo) {
+      const patch = buildSingleHunkPatch(relPath, hunk);
+      try {
+        const res = await window.agyDesktop.review.revertHunk({
+          projectPath,
+          relPath,
+          patch,
+        });
+        if (res.ok) {
+          showToast(t("diffHunkRevertedToast", { path: relPath }), "success");
+          await load();
+          return;
+        }
+        const prompt = formatHunkRevertPrompt(relPath, hunk);
+        insertComposerText(prompt);
+        showToast(
+          t("diffHunkRevertConflictToast", { error: res.error || "patch conflict" }),
+          "info",
+        );
+        return;
+      } catch (err) {
+        const prompt = formatHunkRevertPrompt(relPath, hunk);
+        insertComposerText(prompt);
+        showToast(
+          t("diffHunkRevertConflictToast", {
+            error: err instanceof Error ? err.message : String(err),
+          }),
+          "info",
+        );
+        return;
+      }
+    }
     const prompt = formatHunkRevertPrompt(relPath, hunk);
     insertComposerText(prompt);
     showToast(t("diffHunkRevertInsertedToast"), "info");

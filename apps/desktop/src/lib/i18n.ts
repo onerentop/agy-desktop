@@ -186,7 +186,7 @@ const resources = {
       diffHunkMarkReviewed: "标记已审",
       diffHunkReviewed: "已审",
       diffHunkRevert: "撤回此块",
-      diffHunkRevertTooltip: "生成仅撤回该变更块的指令并填入输入框",
+      diffHunkRevertTooltip: "使用 Git 原子撤回此变更块（发生冲突时自动提供 AI 撤回指令）",
       diffAddInlineComment: "添加行内审查意见",
       diffCommentPlaceholder: "写下这一行的修改意见…（Ctrl+Enter 保存）",
       diffSaveComment: "添加意见",
@@ -195,6 +195,9 @@ const resources = {
       diffSendReviewToAgent: "发给 Agent 修改",
       diffReviewSentToast: "已将行内审查意见发送给 Agent",
       diffReviewInsertedToast: "已将行内审查意见填入输入框",
+      diffHunkRevertedToast: "已原子撤回 {{path}} 中的该变更块",
+      diffHunkRevertConflictToast:
+        "直接撤回存在冲突（{{error}}），已生成 AI 局部撤回指令填入输入框",
       diffHunkRevertInsertedToast: "已生成局部撤回指令并填入输入框",
       previewPickerTooltip: "元素点选模式（Design Mode）：点击页面元素抓取上下文",
       previewPickerActiveHint: "点击预览页面任意元素抓取上下文（Esc 取消）",
@@ -1029,7 +1032,7 @@ const resources = {
 
       pluginImportArchive: "导入 .zip / .piplug",
       pluginSubTabInstalled: "已安装 ({{count}})",
-      pluginSubTabCatalog: "模板市场 ({{count}})",
+      pluginSubTabCatalog: "内置模板 ({{count}})",
       pluginCatalogInstall: "一键安装",
       pluginCatalogInstalled: "已安装",
       pluginCatalogInstallSuccess: "已安装并启用模板插件：{{name}}",
@@ -1293,11 +1296,12 @@ const resources = {
       sshEmpty: "尚未登记 SSH 远程主机。",
       sshBadgePrefix: "SSH",
 
-      computerTitle: "Computer Use 桌面控制安全引擎（Windows 兼容）",
+      computerTitle: "桌面感知与窗口聚焦引擎（Desktop Vision & Focus）",
       computerSubtitle:
-        "Rust 侧非绕过进程硬黑名单、自我目标防护（Self-Target Guard）与限时/限步租约控制，随时一键紧急停止",
-      computerEnableLabel: "启用 Computer Use 安全引擎",
-      computerEnableDesc: "开启后仍需显式授予限时限步租约，且所有操作均写入安全审计日志",
+        "支持受控截屏、窗口枚举、窗口切焦与打开链接（不含系统级鼠标键盘模拟）；配备 Rust 进程硬黑名单、自我目标防护与限时限步租约",
+      computerEnableLabel: "启用桌面感知与窗口聚焦引擎",
+      computerEnableDesc:
+        "开启后仍需显式授予限时限步租约，仅执行截屏/切焦/打开链接等受控能力且全程审计",
       computerMaxStepsLabel: "默认最大步数 (1–200)",
       computerTtlLabel: "默认租约时长（秒，15–3600）",
       computerHardBlockedTitle: "不可绕过系统/凭据硬黑名单",
@@ -1521,7 +1525,8 @@ const resources = {
       diffHunkMarkReviewed: "Mark reviewed",
       diffHunkReviewed: "Reviewed",
       diffHunkRevert: "Revert hunk",
-      diffHunkRevertTooltip: "Insert a targeted instruction to revert only this hunk",
+      diffHunkRevertTooltip:
+        "Atomically revert this hunk via Git (falls back to AI prompt on conflict)",
       diffAddInlineComment: "Add inline review comment",
       diffCommentPlaceholder: "Leave feedback for this line… (Ctrl+Enter to add)",
       diffSaveComment: "Add comment",
@@ -1530,6 +1535,9 @@ const resources = {
       diffSendReviewToAgent: "Send to Agent",
       diffReviewSentToast: "Sent inline review comments to Agent",
       diffReviewInsertedToast: "Inserted inline review comments into Composer",
+      diffHunkRevertedToast: "Atomically reverted hunk in {{path}}",
+      diffHunkRevertConflictToast:
+        "Git revert conflicted ({{error}}); inserted an AI revert instruction into Composer",
       diffHunkRevertInsertedToast: "Inserted hunk revert instruction into Composer",
       previewPickerTooltip:
         "Design Mode element picker: click any element to send context to Agent",
@@ -2399,7 +2407,7 @@ const resources = {
 
       pluginImportArchive: "Import .zip / .piplug",
       pluginSubTabInstalled: "Installed ({{count}})",
-      pluginSubTabCatalog: "Catalog ({{count}})",
+      pluginSubTabCatalog: "Built-in Templates ({{count}})",
       pluginCatalogInstall: "Install",
       pluginCatalogInstalled: "Installed",
       pluginCatalogInstallSuccess: "Installed & enabled plugin: {{name}}",
@@ -2668,11 +2676,12 @@ const resources = {
       sshEmpty: "No SSH remote hosts registered yet.",
       sshBadgePrefix: "SSH",
 
-      computerTitle: "Computer Use Safety Engine (Windows-Compatible)",
+      computerTitle: "Desktop Vision & Window Focus Engine",
       computerSubtitle:
-        "Rust-enforced non-bypassable process blacklist, Self-Target Guard, lease-based step/TTL budgets, and instant Emergency Stop",
-      computerEnableLabel: "Enable Computer Use Safety Engine",
-      computerEnableDesc: "Requires an explicit time/step-limited grant; every action is audited",
+        "Guarded screen capture, window listing, window focus, and URL opening (no OS mouse/keyboard simulation); enforced by Rust process blacklist, Self-Target Guard, and step/TTL leases",
+      computerEnableLabel: "Enable Desktop Vision & Focus Engine",
+      computerEnableDesc:
+        "Requires an explicit time/step-limited grant; strictly limited to vision/focus/open-url with full audit logging",
       computerMaxStepsLabel: "Default Max Steps (1–200)",
       computerTtlLabel: "Default Lease TTL (seconds, 15–3600)",
       computerHardBlockedTitle: "Non-Bypassable OS & Credential Hard Blacklist",

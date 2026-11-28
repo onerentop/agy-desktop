@@ -313,7 +313,10 @@ export function CommandPalette() {
             } else if (cmd.action === "toggleWidget" && cmd.payload) {
               toggleFloatingWidget(cmd.payload);
             } else {
-              showToast(cmd.payload || cmd.title, "info");
+              showToast(
+                `Unsupported plugin command action "${String(cmd.action || "(none)")}" in ${plugin.manifest.name}`,
+                "error",
+              );
             }
           },
         });

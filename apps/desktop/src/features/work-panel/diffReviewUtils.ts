@@ -170,8 +170,30 @@ export function formatInlineReviewPrompt(comments: ReadonlyArray<InlineDiffComme
 }
 
 /**
+ * Constructs a valid unified Git patch targeting a single diff hunk so the main process
+ * can atomically revert it via `git apply --reverse`.
+ */
+export function buildSingleHunkPatch(relPath: string, hunk: ParsedDiffHunk): string {
+  const cleanRel = relPath.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  const bodyLines = hunk.lines.map((line) => {
+    if (line.kind === "add" || line.kind === "del" || line.kind === "meta") {
+      return line.text;
+    }
+    return line.text.startsWith(" ") ? line.text : ` ${line.content}`;
+  });
+  return [
+    `diff --git a/${cleanRel} b/${cleanRel}`,
+    `--- a/${cleanRel}`,
+    `+++ b/${cleanRel}`,
+    hunk.header,
+    ...bodyLines,
+    "",
+  ].join("\n");
+}
+
+/**
  * Builds a surgical prompt instructing the agent to revert only a specific diff hunk
- * while preserving all other edits in the file.
+ * while preserving all other edits in the file (used as explicit fallback when atomic git revert conflicts).
  */
 export function formatHunkRevertPrompt(relPath: string, hunk: ParsedDiffHunk): string {
   const preview = hunk.lines
