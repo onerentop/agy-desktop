@@ -32,6 +32,11 @@ export interface SessionTelemetry {
   totalNetworkRequestMs: number;
   totalModelResponseMs: number;
   totalToolCallMs: number;
+  // Runtime-detected backend auto-compaction (Antigravity CHECKPOINT) telemetry
+  autoCompactionCount?: number;
+  lastAutoCompactionAt?: number | null;
+  lastAutoCompactionBeforeTokens?: number | null;
+  lastAutoCompactionAfterTokens?: number | null;
 }
 
 export function createEmptySessionTelemetry(): SessionTelemetry {
@@ -55,6 +60,10 @@ export function createEmptySessionTelemetry(): SessionTelemetry {
     totalNetworkRequestMs: 0,
     totalModelResponseMs: 0,
     totalToolCallMs: 0,
+    autoCompactionCount: 0,
+    lastAutoCompactionAt: null,
+    lastAutoCompactionBeforeTokens: null,
+    lastAutoCompactionAfterTokens: null,
   };
 }
 
@@ -101,7 +110,10 @@ export function formatCompactTokens(value: number): string {
   const n = Math.max(0, Math.round(value));
   if (n >= 1_000_000) {
     const m = n / 1_000_000;
-    const str = m >= 10 ? Math.round(m).toString() : m.toFixed(1).replace(/\.0$/, "");
+    if (m >= 10) return `${Math.round(m)}M`;
+    // Keep up to 2 decimals for 1M..9.99M so 1,048,576 (1.05M) and 1,014,850 (1.01M) stay distinct
+    // while exact 1,000,000 still formats cleanly as "1M".
+    const str = m.toFixed(2).replace(/\.?0+$/, "");
     return `${str}M`;
   }
   if (n >= 1_000) {
@@ -186,6 +198,7 @@ export interface ComputedContextInspectorView {
   modelResponsePct: number | null;
   toolCallMs: number;
   toolCallPct: number | null;
+  phaseTimingScope: "session" | "since_restart";
   inputTokens: number;
   outputTokens: number;
   cachedReadTokens?: number;
@@ -195,6 +208,9 @@ export interface ComputedContextInspectorView {
   toolKindCount: number;
   toolCallCount: number;
   toolContextTokens: number;
+  autoCompactionCount: number;
+  lastAutoCompactionBeforeTokens: number | null;
+  lastAutoCompactionAfterTokens: number | null;
   subagentCount: number;
   subagentTotalSteps: number;
   subagentDurationMs: number;
@@ -210,6 +226,28 @@ function formatCost(amount?: number, currency?: string, estimated = false): stri
 }
 
 /**
+ * Detects whether a provider's reported `outputTokens` already includes `thinkingTokens`
+ * by comparing `(input + output + cachedRead)` vs `(input + output + thinking + cachedRead)`
+ * against the provider's authoritative `turnTotalTokens`.
+ */
+export function isThinkingIncludedInOutput(
+  inputTokens: number,
+  outputTokens: number,
+  thinkingTokens: number,
+  cachedReadTokens?: number,
+  turnTotalTokens?: number,
+): boolean {
+  if (thinkingTokens <= 0 || outputTokens < thinkingTokens) return false;
+  if (turnTotalTokens === undefined || turnTotalTokens <= 0) return false;
+  const withoutThinking = inputTokens + outputTokens + (cachedReadTokens ?? 0);
+  const withThinking = withoutThinking + thinkingTokens;
+  const diffWithout = Math.abs(withoutThinking - turnTotalTokens);
+  const diffWith = Math.abs(withThinking - turnTotalTokens);
+  const tolerance = Math.max(16, Math.round(turnTotalTokens * 0.01));
+  return diffWithout < diffWith && diffWithout <= tolerance;
+}
+
+/**
  * Estimates equivalent API cost in USD when ACP does not report explicit billing cost
  * (e.g., Google AI Ultra / Pro OAuth subscription accounts).
  */
@@ -219,6 +257,7 @@ export function estimateApiCostUsd(
   outputTokens: number,
   thinkingTokens: number,
   cachedReadTokens = 0,
+  thinkingIncludedInOutput = false,
 ): number {
   const lower = (modelId ?? "").toLowerCase();
   let inPerM = 1.25;
@@ -253,7 +292,8 @@ export function estimateApiCostUsd(
 
   const inCost = (Math.max(0, inputTokens) / 1_000_000) * inPerM;
   const cacheCost = (Math.max(0, cachedReadTokens) / 1_000_000) * cachePerM;
-  const outCost = ((Math.max(0, outputTokens) + Math.max(0, thinkingTokens)) / 1_000_000) * outPerM;
+  const billableThinking = thinkingIncludedInOutput ? 0 : Math.max(0, thinkingTokens);
+  const outCost = ((Math.max(0, outputTokens) + billableThinking) / 1_000_000) * outPerM;
   return inCost + cacheCost + outCost;
 }
 
@@ -297,7 +337,7 @@ export function computeContextInspectorView(input: {
       : inferredWin.tokens;
   const contextWindowEstimated = !(telemetry?.contextWindow && telemetry.contextWindow > 0);
 
-  // Estimate tokens from transcript blocks since last compaction + live streams
+  // Estimate tokens from transcript blocks since last manual or runtime-detected auto compaction + live streams
   let startIdx = 0;
   let lastCompactionAt: number | null = null;
   for (let i = blocks.length - 1; i >= 0; i--) {
@@ -307,49 +347,86 @@ export function computeContextInspectorView(input: {
       break;
     }
   }
+  const runtimeAutoCompactAt = telemetry?.lastAutoCompactionAt ?? null;
+  const effectiveCompactionAt =
+    lastCompactionAt !== null && runtimeAutoCompactAt !== null
+      ? Math.max(lastCompactionAt, runtimeAutoCompactAt)
+      : (lastCompactionAt ?? runtimeAutoCompactAt);
+  if (effectiveCompactionAt !== null && effectiveCompactionAt !== lastCompactionAt) {
+    let firstAfterAuto = blocks.length;
+    for (let i = startIdx; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b && b.createdAt >= effectiveCompactionAt) {
+        firstAfterAuto = i;
+        break;
+      }
+    }
+    startIdx = firstAfterAuto;
+  }
+
   let estBlocksTokens = 0;
   let estToolContextTokens = 0;
   const toolKinds = new Set<string>();
   let toolCallCount = 0;
   const seenToolCallIds = new Set<string>();
 
+  const measureBlockTokens = (b: TranscriptBlock) => {
+    const p = b.payload as Record<string, unknown>;
+    let textTok = 0;
+    if (typeof p.text === "string") textTok += estimateTextTokens(p.text);
+    if (typeof p.summary === "string") textTok += estimateTextTokens(p.summary);
+    let toolTok = 0;
+    let toolCallId: string | null = null;
+    let toolKind = "other";
+    if (b.kind === "tool_call") {
+      toolCallId = String(p.toolCallId ?? b.id);
+      toolKind = String(p.kind ?? "other");
+      const inStr = p.rawInput ? JSON.stringify(p.rawInput) : "";
+      const outStr = typeof p.output === "string" ? p.output : "";
+      toolTok = estimateTextTokens(inStr.slice(0, 1200) + outStr.slice(0, 4000));
+    }
+    return { totalTok: textTok + toolTok, toolTok, toolCallId, toolKind };
+  };
+
   for (let i = startIdx; i < blocks.length; i++) {
     const b = blocks[i];
     if (!b) continue;
-    const p = b.payload as Record<string, unknown>;
-    if (typeof p.text === "string") estBlocksTokens += estimateTextTokens(p.text);
-    if (typeof p.summary === "string") estBlocksTokens += estimateTextTokens(p.summary);
-    if (b.kind === "tool_call") {
-      const tcId = String(p.toolCallId ?? b.id);
-      if (!seenToolCallIds.has(tcId)) {
-        seenToolCallIds.add(tcId);
+    const m = measureBlockTokens(b);
+    if (m.toolCallId !== null) {
+      if (!seenToolCallIds.has(m.toolCallId)) {
+        seenToolCallIds.add(m.toolCallId);
         toolCallCount += 1;
-        toolKinds.add(String(p.kind ?? "other"));
+        toolKinds.add(m.toolKind);
+        estToolContextTokens += m.toolTok;
+        estBlocksTokens += m.totalTok;
+      } else {
+        estBlocksTokens += Math.max(0, m.totalTok - m.toolTok);
       }
-      const inStr = p.rawInput ? JSON.stringify(p.rawInput) : "";
-      const outStr = typeof p.output === "string" ? p.output : "";
-      const toolTok = estimateTextTokens(inStr.slice(0, 1200) + outStr.slice(0, 4000));
-      estToolContextTokens += toolTok;
-      estBlocksTokens += toolTok;
+    } else {
+      estBlocksTokens += m.totalTok;
     }
   }
 
   let liveToolCallArgsTokens = 0;
+  let liveToolContextTokens = 0;
   for (const lt of liveTools) {
     if (!seenToolCallIds.has(lt.toolCallId)) {
       seenToolCallIds.add(lt.toolCallId);
       toolCallCount += 1;
       toolKinds.add(lt.kind || "other");
+      const inStr = lt.rawInput ? JSON.stringify(lt.rawInput) : "";
+      const outStr = lt.output ?? "";
+      const ltTok = estimateTextTokens(inStr.slice(0, 1200) + outStr.slice(0, 4000));
+      liveToolContextTokens += ltTok;
+      estToolContextTokens += ltTok;
+      liveToolCallArgsTokens += estimateTextTokens((lt.title || "") + inStr.slice(0, 1200));
     }
-    const inStr = lt.rawInput ? JSON.stringify(lt.rawInput) : "";
-    const outStr = lt.output ?? "";
-    estToolContextTokens += estimateTextTokens(inStr.slice(0, 1200) + outStr.slice(0, 4000));
-    liveToolCallArgsTokens += estimateTextTokens((lt.title || "") + inStr.slice(0, 1200));
   }
 
   const liveStreamOutputTokens = estimateTextTokens(liveText);
   const liveStreamThinkingTokens = estimateTextTokens(liveThinking);
-  const estTotalOccupancy = estBlocksTokens + liveStreamOutputTokens + liveStreamThinkingTokens;
+  const estTotalOccupancy =
+    estBlocksTokens + liveStreamOutputTokens + liveStreamThinkingTokens + liveToolContextTokens;
 
   // Prefer ACP-reported usage; fall back to the most recent post-compaction turn with usage
   // (NEVER sum all historical turns' inputTokens into single-turn/context occupancy) and finally
@@ -365,7 +442,7 @@ export function computeContextInspectorView(input: {
   for (let i = turns.length - 1; i >= 0; i--) {
     const tr = turns[i];
     if (!tr) continue;
-    if (lastCompactionAt !== null && tr.startedAt < lastCompactionAt) break;
+    if (effectiveCompactionAt !== null && tr.startedAt < effectiveCompactionAt) break;
     if (tr.inputTokens > 0 || tr.outputTokens > 0 || tr.thinkingTokens > 0) {
       latestTurnWithUsage = tr;
       break;
@@ -396,6 +473,13 @@ export function computeContextInspectorView(input: {
   const cachedReadTokens = telemetry?.lastTurnCachedReadTokens;
   const cachedWriteTokens = telemetry?.lastTurnCachedWriteTokens;
   const cacheHitRate = calculateCacheHitRate(inputTokens, cachedReadTokens);
+  const thinkingIncludedInOutput = isThinkingIncludedInOutput(
+    inputTokens,
+    outputTokens,
+    thinkingTokens,
+    cachedReadTokens,
+    telemetry?.lastTurnTotalTokens,
+  );
 
   // Count tool calls in the active/latest turn so we know whether PromptResponse.usage
   // represents a single LLM call or a cumulative sum across multiple tool round-trips.
@@ -410,7 +494,9 @@ export function computeContextInspectorView(input: {
     }
   }
 
-  const cumulativeTurnUsage = inputTokens + outputTokens + thinkingTokens + (cachedReadTokens ?? 0);
+  const extraThinkingForTotal = thinkingIncludedInOutput ? 0 : thinkingTokens;
+  const cumulativeTurnUsage =
+    inputTokens + outputTokens + extraThinkingForTotal + (cachedReadTokens ?? 0);
   const turnTotalTokens =
     telemetry?.lastTurnTotalTokens && telemetry.lastTurnTotalTokens > 0
       ? telemetry.lastTurnTotalTokens
@@ -422,10 +508,64 @@ export function computeContextInspectorView(input: {
   const fallbackOccupancy =
     latestTurnToolCallCount === 0 && cumulativeTurnUsage <= contextWindow
       ? Math.max(estTotalOccupancy, cumulativeTurnUsage)
-      : Math.max(estTotalOccupancy, inputTokens + outputTokens + thinkingTokens);
+      : Math.max(estTotalOccupancy, inputTokens + outputTokens + extraThinkingForTotal);
 
   const usedTokens =
     telemetry?.contextUsed && telemetry.contextUsed > 0 ? telemetry.contextUsed : fallbackOccupancy;
+
+  // If the backend silently auto-compacted (e.g. Antigravity CHECKPOINT before app restart),
+  // loaded historical blocks can far exceed the authoritative `telemetry.contextUsed`.
+  // Re-scope active tool context by scanning newest blocks backwards within the active budget
+  // so tool context never absurdly exceeds the entire context window.
+  if (
+    telemetry?.contextUsed &&
+    telemetry.contextUsed > 0 &&
+    (estToolContextTokens > telemetry.contextUsed || estBlocksTokens > telemetry.contextUsed * 1.2)
+  ) {
+    const activeBudget = telemetry.contextUsed;
+    let runningTok = liveStreamOutputTokens + liveStreamThinkingTokens;
+    const clippedKinds = new Set<string>();
+    const clippedIds = new Set<string>();
+    let clippedCalls = 0;
+    let clippedToolTok = 0;
+
+    for (const lt of liveTools) {
+      if (!clippedIds.has(lt.toolCallId)) {
+        clippedIds.add(lt.toolCallId);
+        clippedCalls += 1;
+        clippedKinds.add(lt.kind || "other");
+        const inStr = lt.rawInput ? JSON.stringify(lt.rawInput) : "";
+        const outStr = lt.output ?? "";
+        const ltTok = estimateTextTokens(inStr.slice(0, 1200) + outStr.slice(0, 4000));
+        clippedToolTok += ltTok;
+        runningTok += ltTok;
+      }
+    }
+
+    for (let i = blocks.length - 1; i >= startIdx; i--) {
+      const b = blocks[i];
+      if (!b) continue;
+      const m = measureBlockTokens(b);
+      const isDuplicateTool = m.toolCallId !== null && clippedIds.has(m.toolCallId);
+      const addedTok = isDuplicateTool ? Math.max(0, m.totalTok - m.toolTok) : m.totalTok;
+      if (runningTok + addedTok > activeBudget) {
+        break;
+      }
+      runningTok += addedTok;
+      if (m.toolCallId !== null && !clippedIds.has(m.toolCallId)) {
+        clippedIds.add(m.toolCallId);
+        clippedCalls += 1;
+        clippedKinds.add(m.toolKind);
+        clippedToolTok += m.toolTok;
+      }
+    }
+
+    toolKinds.clear();
+    for (const k of clippedKinds) toolKinds.add(k);
+    toolCallCount = clippedCalls;
+    estToolContextTokens = Math.min(clippedToolTok, activeBudget);
+  }
+
   const remainingTokens = Math.max(0, contextWindow - usedTokens);
   const usedRatio = Math.min(1, usedTokens / Math.max(1, contextWindow));
   const usedPct = Math.round(usedRatio * 100);
@@ -556,10 +696,18 @@ export function computeContextInspectorView(input: {
     trackedBreakdownMs,
   );
 
-  const pctOf = (part: number) =>
-    sessionTotalMs > 0 && part > 0
-      ? Math.min(100, Math.round((part / sessionTotalMs) * 100))
-      : null;
+  const pctOf = (part: number, denom = sessionTotalMs) =>
+    denom > 0 && part > 0 ? Math.min(100, Math.round((part / denom) * 100)) : null;
+
+  // Phase timings (`networkRequestMs`, `modelResponseMs`, `toolCallMs`) live in renderer memory
+  // and reset across app restarts, whereas `sessionTotalMs` accumulates all persisted SQLite turns.
+  // When tracked phase timings cover less than half of persisted session duration, compute their
+  // percentages against `trackedBreakdownMs` instead of displaying misleading `0%` across all phases.
+  const phaseTimingScope: "session" | "since_restart" =
+    trackedBreakdownMs > 0 && sessionTotalMs > 0 && trackedBreakdownMs < sessionTotalMs * 0.5
+      ? "since_restart"
+      : "session";
+  const phaseDenomMs = phaseTimingScope === "since_restart" ? trackedBreakdownMs : sessionTotalMs;
 
   // Real-time token generation speed (tokens/s) across text, thinking, and tool-call generation
   let tokensPerSec: number | null = null;
@@ -605,18 +753,42 @@ export function computeContextInspectorView(input: {
     outputTokens,
     thinkingTokens,
     cachedReadTokens ?? 0,
+    thinkingIncludedInOutput,
   );
   let priorTurnsCostUsd = 0;
   const completedTurns = turns.filter((tr) => tr.status !== "running");
   const excludedCostTurnId = isRunning ? null : (referenceTurn?.id ?? null);
-  for (const tr of completedTurns) {
+  const assumedLegacyCacheRatio =
+    cacheHitRate !== null ? Math.min(0.95, Math.max(0.5, cacheHitRate / 100)) : 0.85;
+  for (let i = 0; i < completedTurns.length; i++) {
+    const tr = completedTurns[i];
+    if (!tr) continue;
     if (excludedCostTurnId && tr.id === excludedCostTurnId) continue;
+    const prevTr = i > 0 ? completedTurns[i - 1] : undefined;
+    const nextTr = i + 1 < completedTurns.length ? completedTurns[i + 1] : undefined;
+    // Legacy builds persisted ACP `usage_update.used` (entire cached context window) into
+    // `turns.input_tokens`. Detect those high-watermark window-polluted rows and split them
+    // into uncached + cached-read buckets instead of billing the whole window at full input rate.
+    const looksLikeLegacyContextOccupancy =
+      tr.inputTokens >= 200_000 ||
+      (tr.inputTokens >= 80_000 &&
+        ((prevTr !== undefined && prevTr.inputTokens >= 80_000) ||
+          (nextTr !== undefined && nextTr.inputTokens >= 80_000)));
+    const histInput = looksLikeLegacyContextOccupancy
+      ? tr.inputTokens * (1 - assumedLegacyCacheRatio)
+      : tr.inputTokens;
+    const histCachedRead = looksLikeLegacyContextOccupancy
+      ? tr.inputTokens * assumedLegacyCacheRatio
+      : 0;
+    const histThinkingIncluded =
+      thinkingIncludedInOutput && tr.thinkingTokens > 0 && tr.outputTokens >= tr.thinkingTokens;
     priorTurnsCostUsd += estimateApiCostUsd(
       modelId,
-      tr.inputTokens,
+      histInput,
       tr.outputTokens,
       tr.thinkingTokens,
-      0,
+      histCachedRead,
+      histThinkingIncluded,
     );
   }
   const estSessionCostUsd = priorTurnsCostUsd + estTurnCostUsd + subagentCostUsd;
@@ -645,11 +817,12 @@ export function computeContextInspectorView(input: {
       : formatCost(estSessionCostUsd, "USD", true),
     sessionTotalMs,
     networkRequestMs,
-    networkRequestPct: pctOf(networkRequestMs),
+    networkRequestPct: pctOf(networkRequestMs, phaseDenomMs),
     modelResponseMs,
-    modelResponsePct: pctOf(modelResponseMs),
+    modelResponsePct: pctOf(modelResponseMs, phaseDenomMs),
     toolCallMs,
-    toolCallPct: pctOf(toolCallMs),
+    toolCallPct: pctOf(toolCallMs, phaseDenomMs),
+    phaseTimingScope,
     inputTokens,
     outputTokens,
     cachedReadTokens,
@@ -659,10 +832,13 @@ export function computeContextInspectorView(input: {
     toolKindCount: toolKinds.size,
     toolCallCount,
     toolContextTokens: estToolContextTokens,
+    autoCompactionCount: telemetry?.autoCompactionCount ?? 0,
+    lastAutoCompactionBeforeTokens: telemetry?.lastAutoCompactionBeforeTokens ?? null,
+    lastAutoCompactionAfterTokens: telemetry?.lastAutoCompactionAfterTokens ?? null,
     subagentCount,
     subagentTotalSteps,
     subagentDurationMs,
-    subagentDurationPct: pctOf(subagentDurationMs),
+    subagentDurationPct: pctOf(subagentDurationMs, sessionTotalMs),
     subagentTotalTokens,
   };
 }

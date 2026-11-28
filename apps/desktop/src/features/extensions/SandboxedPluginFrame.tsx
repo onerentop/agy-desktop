@@ -1,19 +1,22 @@
 import { useEffect, useMemo, useRef } from "react";
+import { enforceHtmlCsp } from "../../lib/genUiUtils.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 
 const STORAGE_PREFIX = "agy-plugin-store:";
-const MAX_STORED_BYTES = 64 * 1024;
+export const MAX_STORED_BYTES = 64 * 1024;
+export const MAX_TOTAL_PLUGIN_STORAGE_BYTES = 512 * 1024;
 const STORAGE_SYNC_EVENT = "agy:plugin-storage-sync";
-const PLUGIN_CSP_META = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:;">`;
+const PLUGIN_CSP_POLICY =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:;";
 
-function injectPluginCsp(html: string): string {
-  if (/<meta[^>]+http-equiv=["']Content-Security-Policy["']/i.test(html)) {
-    return html;
-  }
-  if (/<head[^>]*>/i.test(html)) {
-    return html.replace(/<head[^>]*>/i, (match) => `${match}${PLUGIN_CSP_META}`);
-  }
-  return `${PLUGIN_CSP_META}${html}`;
+const utf8Encoder = new TextEncoder();
+
+function getUtf8ByteLength(value: string): number {
+  return utf8Encoder.encode(value).length;
+}
+
+export function injectPluginCsp(html: string): string {
+  return enforceHtmlCsp(html, PLUGIN_CSP_POLICY);
 }
 
 function readPluginStorage(storageKey: string): unknown {
@@ -25,18 +28,40 @@ function readPluginStorage(storageKey: string): unknown {
   }
 }
 
-function writePluginStorage(storageKey: string, data: unknown, sourceWindow?: Window | null): void {
+export function writePluginStorage(
+  storageKey: string,
+  data: unknown,
+  sourceWindow?: Window | null,
+): boolean {
   try {
     const serialized = JSON.stringify(data);
-    if (serialized.length > MAX_STORED_BYTES) return;
-    window.localStorage.setItem(`${STORAGE_PREFIX}${storageKey}`, serialized);
+    if (serialized === undefined) return false;
+    const entryBytes = getUtf8ByteLength(serialized);
+    if (entryBytes > MAX_STORED_BYTES) return false;
+
+    const targetKey = `${STORAGE_PREFIX}${storageKey}`;
+    let totalBytes = entryBytes;
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (!key?.startsWith(STORAGE_PREFIX) || key === targetKey) continue;
+      const existing = window.localStorage.getItem(key);
+      if (existing) {
+        totalBytes += getUtf8ByteLength(existing);
+        if (totalBytes > MAX_TOTAL_PLUGIN_STORAGE_BYTES) return false;
+      }
+    }
+    if (totalBytes > MAX_TOTAL_PLUGIN_STORAGE_BYTES) return false;
+
+    window.localStorage.setItem(targetKey, serialized);
     window.dispatchEvent(
       new CustomEvent(STORAGE_SYNC_EVENT, {
         detail: { namespace: storageKey, data, sourceWindow: sourceWindow ?? null },
       }),
     );
+    return true;
   } catch {
     // ignore quota errors
+    return false;
   }
 }
 

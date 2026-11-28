@@ -7,6 +7,7 @@ import {
   estimateApiCostUsd,
   formatCompactTokens,
   formatDurationCompact,
+  isThinkingIncludedInOutput,
   mergeTimeIntervalsMs,
 } from "../src/lib/contextUsageMetrics.ts";
 
@@ -497,5 +498,332 @@ describe("Context usage inspector & live token throughput metrics", () => {
     // Parent [10s..15s] merged with Worker A [12s..22s], [102s..112s], [115s..120s] = [10s..22s] (12s) + 10s + 5s = 27s, + Worker B fallback 15s = 42s
     expect(view.sessionTotalMs).toBe(42_000);
     expect(view.subagentTotalSteps).toBe(8);
+  });
+
+  it("keeps 2^20 context window formatting distinct, avoids thinking double-billing, and splits legacy window-polluted turn costs", () => {
+    // 1. 1,048,576 - 33,726 = 1,014,850 must not round both window and remaining to "1M"
+    expect(formatCompactTokens(1_000_000)).toBe("1M");
+    expect(formatCompactTokens(1_048_576)).toBe("1.05M");
+    expect(formatCompactTokens(1_014_850)).toBe("1.01M");
+    expect(formatCompactTokens(1_200_000)).toBe("1.2M");
+
+    // 2. When provider turnTotalTokens === input + output + cachedRead (without adding thinking again),
+    // outputTokens already includes thinkingTokens and must not be double-billed.
+    expect(isThinkingIncludedInOutput(15_924, 2_594, 1_200, 124_547, 143_065)).toBe(true);
+    expect(isThinkingIncludedInOutput(15_924, 2_594, 1_200, 124_547, 144_265)).toBe(false);
+
+    const exactCost = estimateApiCostUsd("gemini-4-neon", 15_924, 2_594, 1_200, 124_547, true);
+    const doubleBilled = estimateApiCostUsd("gemini-4-neon", 15_924, 2_594, 1_200, 124_547, false);
+    expect(exactCost).toBeLessThan(doubleBilled);
+
+    // 3. Legacy SQLite rows polluted with 400K contextUsed in `inputTokens` must be split
+    // into uncached + cached reads rather than billed at 100% uncached input rate.
+    const pollutedTurns = Array.from({ length: 100 }, (_, idx) => ({
+      id: `old-${idx + 1}`,
+      sessionId: "s-cost",
+      seq: idx + 1,
+      status: "completed" as const,
+      preTreeOid: null,
+      postTreeOid: null,
+      inputTokens: 400_000,
+      outputTokens: 1_500,
+      thinkingTokens: 800,
+      startedAt: idx * 60_000,
+      endedAt: idx * 60_000 + 30_000,
+    }));
+    const view = computeContextInspectorView({
+      blocks: [],
+      turns: pollutedTurns,
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: false,
+      telemetry: {
+        ...createEmptySessionTelemetry(),
+        contextWindow: 1_048_576,
+        contextUsed: 33_726,
+        lastTurnInputTokens: 15_924,
+        lastTurnOutputTokens: 2_594,
+        lastTurnThinkingTokens: 1_200,
+        lastTurnCachedReadTokens: 124_547,
+        lastTurnTotalTokens: 143_065,
+      },
+      modelId: "gemini-4-neon",
+      nowMs: 10_000_000,
+    });
+    expect(view.turnCostLabel).toBe(`≈ $${exactCost.toFixed(4)}`);
+    // 100 polluted turns at full $1.25/M input would exceed $50+; split by ~89% cache hit rate drops below $20.
+    const parsedSessionUsd = Number(view.sessionCostLabel.replace(/[^0-9.]/g, ""));
+    expect(parsedSessionUsd).toBeGreaterThan(5);
+    expect(parsedSessionUsd).toBeLessThan(20);
+  });
+
+  it("clips pre-auto-compaction tool context to active window budget and computes non-zero phase percentages after restart", () => {
+    // Simulate 120 historical tool_call blocks whose estimated tokens (~55K) exceed post-compaction contextUsed (33.7K)
+    const manyToolBlocks = Array.from({ length: 120 }, (_, idx) => ({
+      id: `tb-${idx}`,
+      sessionId: "s-auto",
+      turnId: `t-${Math.floor(idx / 4) + 1}`,
+      seq: idx + 1,
+      role: "assistant" as const,
+      kind: "tool_call" as const,
+      payload: {
+        toolCallId: `tc-${idx}`,
+        title: `Run step ${idx}`,
+        kind: idx % 2 === 0 ? "read" : "execute",
+        status: "completed",
+        output: "const payload = 'sample output content for token estimation';\n".repeat(30),
+      },
+      createdAt: (idx + 1) * 1_000,
+    }));
+
+    // Simulate 5h persisted session duration while in-memory phase timers only have 174s since app restart
+    const longPersistedTurns = [
+      {
+        id: "t-long",
+        sessionId: "s-auto",
+        seq: 1,
+        status: "completed" as const,
+        preTreeOid: null,
+        postTreeOid: null,
+        inputTokens: 15_000,
+        outputTokens: 2_000,
+        thinkingTokens: 500,
+        startedAt: 1_000,
+        endedAt: 1_000 + 5 * 3600_000, // 5h persisted duration
+      },
+    ];
+
+    const view = computeContextInspectorView({
+      blocks: manyToolBlocks,
+      turns: longPersistedTurns,
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: false,
+      telemetry: {
+        ...createEmptySessionTelemetry(),
+        contextWindow: 1_048_576,
+        contextUsed: 33_726,
+        totalNetworkRequestMs: 37_000,
+        totalModelResponseMs: 45_000,
+        totalToolCallMs: 92_000,
+        autoCompactionCount: 2,
+        lastAutoCompactionAt: null,
+        lastAutoCompactionBeforeTokens: 396_352,
+        lastAutoCompactionAfterTokens: 21_657,
+      },
+      modelId: "gemini-4-neon",
+      nowMs: 20_000_000,
+      workerMetrics: [
+        {
+          sessionId: "w-1",
+          parentSessionId: "s-auto",
+          stepCount: 10,
+          durationMs: 30 * 60_000, // 30m out of 5h => 10%
+          startedAt: 10_000,
+          endedAt: 10_000 + 30 * 60_000,
+          inputTokens: 10_000,
+          outputTokens: 1_000,
+          thinkingTokens: 0,
+          totalTokens: 11_000,
+          modelId: "gemini-4-neon",
+          recentSteps: [],
+        },
+      ],
+    });
+
+    // Tool context must never exceed the authoritative active context window occupancy
+    expect(view.toolContextTokens).toBeLessThanOrEqual(33_726);
+    expect(view.toolCallCount).toBeLessThan(120);
+    expect(view.autoCompactionCount).toBe(2);
+    expect(view.lastAutoCompactionBeforeTokens).toBe(396_352);
+    expect(view.lastAutoCompactionAfterTokens).toBe(21_657);
+
+    // Phase breakdown switches to `since_restart` scope so percentages reflect the 174s active run (21% / 26% / 53%)
+    expect(view.phaseTimingScope).toBe("since_restart");
+    expect(view.networkRequestPct).toBe(21);
+    expect(view.modelResponsePct).toBe(26);
+    expect(view.toolCallPct).toBe(53);
+    // Subagent percentage still divides against full persisted session duration (30m / 5h = 10%)
+    expect(view.subagentDurationPct).toBe(10);
+  });
+
+  it("deduplicates overlapping toolCallIds across blocks and liveTools and includes liveToolContextTokens in occupancy", () => {
+    const sharedOutput = "x".repeat(400); // ~106 tokens
+    const liveOnlyOutput = "y".repeat(400); // ~106 tokens
+
+    const blocks = [
+      {
+        id: "b-tool-1",
+        sessionId: "s-dedup",
+        turnId: "t1",
+        seq: 1,
+        role: "assistant" as const,
+        kind: "tool_call" as const,
+        payload: {
+          toolCallId: "tc-shared",
+          title: "Read file",
+          kind: "read",
+          status: "completed",
+          output: sharedOutput,
+        },
+        createdAt: 1_000,
+      },
+      {
+        id: "b-tool-1-dup",
+        sessionId: "s-dedup",
+        turnId: "t1",
+        seq: 2,
+        role: "assistant" as const,
+        kind: "tool_call" as const,
+        payload: {
+          toolCallId: "tc-shared",
+          title: "Read file",
+          kind: "read",
+          status: "completed",
+          output: sharedOutput,
+        },
+        createdAt: 1_500,
+      },
+    ];
+
+    const baseline = computeContextInspectorView({
+      blocks: blocks.slice(0, 1),
+      turns: [],
+      liveText: "",
+      liveThinking: "",
+      liveTools: [
+        {
+          toolCallId: "tc-live-only",
+          title: "Search",
+          kind: "execute",
+          status: "in_progress",
+          output: liveOnlyOutput,
+        },
+      ],
+      isRunning: true,
+      telemetry: createEmptySessionTelemetry(),
+      modelId: "gemini-4-neon",
+      nowMs: 2_000,
+    });
+
+    const withDuplicates = computeContextInspectorView({
+      blocks,
+      turns: [],
+      liveText: "",
+      liveThinking: "",
+      liveTools: [
+        {
+          toolCallId: "tc-shared",
+          title: "Read file",
+          kind: "read",
+          status: "completed",
+          output: sharedOutput,
+        },
+        {
+          toolCallId: "tc-live-only",
+          title: "Search",
+          kind: "execute",
+          status: "in_progress",
+          output: liveOnlyOutput,
+        },
+        {
+          toolCallId: "tc-live-only",
+          title: "Search",
+          kind: "execute",
+          status: "in_progress",
+          output: liveOnlyOutput,
+        },
+      ],
+      isRunning: true,
+      telemetry: createEmptySessionTelemetry(),
+      modelId: "gemini-4-neon",
+      nowMs: 2_000,
+    });
+
+    // No double counting of toolCallCount or toolContextTokens
+    expect(withDuplicates.toolCallCount).toBe(2);
+    expect(withDuplicates.toolContextTokens).toBe(baseline.toolContextTokens);
+    // estTotalOccupancy / usedTokens includes deduplicated liveToolContextTokens
+    expect(withDuplicates.usedTokens).toBe(baseline.usedTokens);
+    expect(withDuplicates.usedTokens).toBeGreaterThanOrEqual(withDuplicates.toolContextTokens);
+
+    // Clipped auto-compaction path must also deduplicate toolCallIds across blocks & liveTools
+    const clippedBaseline = computeContextInspectorView({
+      blocks: blocks.slice(0, 1),
+      turns: [],
+      liveText: "",
+      liveThinking: "",
+      liveTools: [
+        {
+          toolCallId: "tc-live-only",
+          title: "Search",
+          kind: "execute",
+          status: "in_progress",
+          output: liveOnlyOutput,
+        },
+      ],
+      isRunning: true,
+      telemetry: {
+        ...createEmptySessionTelemetry(),
+        contextUsed: 200, // forces clipping because estToolContextTokens (~212) > 200
+      },
+      modelId: "gemini-4-neon",
+      nowMs: 2_000,
+    });
+
+    const clippedWithDups = computeContextInspectorView({
+      blocks: [
+        {
+          id: "b-old-huge",
+          sessionId: "s-dedup",
+          turnId: "t0",
+          seq: 0,
+          role: "user" as const,
+          kind: "text" as const,
+          payload: { text: "z".repeat(2_000) }, // ~527 tokens, forces clipping branch when contextUsed=250
+          createdAt: 500,
+        },
+        ...blocks,
+      ],
+      turns: [],
+      liveText: "",
+      liveThinking: "",
+      liveTools: [
+        {
+          toolCallId: "tc-shared",
+          title: "Read file",
+          kind: "read",
+          status: "completed",
+          output: sharedOutput,
+        },
+        {
+          toolCallId: "tc-live-only",
+          title: "Search",
+          kind: "execute",
+          status: "in_progress",
+          output: liveOnlyOutput,
+        },
+        {
+          toolCallId: "tc-live-only",
+          title: "Search",
+          kind: "execute",
+          status: "in_progress",
+          output: liveOnlyOutput,
+        },
+      ],
+      isRunning: true,
+      telemetry: {
+        ...createEmptySessionTelemetry(),
+        contextUsed: 250,
+      },
+      modelId: "gemini-4-neon",
+      nowMs: 2_000,
+    });
+
+    expect(clippedBaseline.toolContextTokens).toBeLessThanOrEqual(200);
+    expect(clippedWithDups.toolCallCount).toBe(2);
+    expect(clippedWithDups.toolContextTokens).toBe(baseline.toolContextTokens);
   });
 });

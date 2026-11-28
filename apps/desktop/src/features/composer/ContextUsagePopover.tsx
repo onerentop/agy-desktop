@@ -277,7 +277,17 @@ export function ContextUsagePopover({
           {/* Session Timing Breakdown */}
           <div className="mt-3 space-y-1.5 border-t border-[var(--border-subtle)] pt-2.5 text-[12px]">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--text-secondary)]">{t("contextSessionTotalTime")}</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[var(--text-secondary)]">{t("contextSessionTotalTime")}</span>
+                {view.phaseTimingScope === "since_restart" && (
+                  <span
+                    title={t("contextPhaseScopeSinceRestartHint")}
+                    className="rounded bg-[var(--ds-tile)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]"
+                  >
+                    {t("contextPhaseScopeSinceRestart")}
+                  </span>
+                )}
+              </div>
               <strong className="font-mono font-semibold text-[var(--text-primary)]">
                 {view.sessionTotalMs > 0 ? formatDurationCompact(view.sessionTotalMs) : "—"}
               </strong>
@@ -389,6 +399,17 @@ export function ContextUsagePopover({
                 </span>
               </div>
             )}
+            {view.autoCompactionCount > 0 &&
+              view.lastAutoCompactionBeforeTokens !== null &&
+              view.lastAutoCompactionAfterTokens !== null && (
+                <div className="mb-2 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                  <span>{t("contextAutoCompactedLabel", { count: view.autoCompactionCount })}</span>
+                  <span className="font-mono">
+                    {formatCompactTokens(view.lastAutoCompactionBeforeTokens)} →{" "}
+                    {formatCompactTokens(view.lastAutoCompactionAfterTokens)} tok
+                  </span>
+                </div>
+              )}
             <button
               type="button"
               disabled={isRunning || compacting || blocks.length === 0}

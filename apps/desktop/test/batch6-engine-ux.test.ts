@@ -9,12 +9,23 @@ import {
   resolveFileLineReferences,
   resolvePostTurnModeRunAction,
 } from "../electron/main/promptContext.ts";
+import {
+  injectPluginCsp,
+  MAX_STORED_BYTES,
+  MAX_TOTAL_PLUGIN_STORAGE_BYTES,
+  writePluginStorage,
+} from "../src/features/extensions/SandboxedPluginFrame.tsx";
 import { computeDisplayModeRunElapsedMs } from "../src/features/modes/ModeRunStatusBar.tsx";
 import {
   extractFollowUpSuggestions,
   generateFollowUpSuggestions,
 } from "../src/lib/followUpSuggestions.ts";
-import { buildGenUiSrcDoc, isGenUiLanguage } from "../src/lib/genUiUtils.ts";
+import {
+  buildGenUiSrcDoc,
+  enforceHtmlCsp,
+  GENUI_SANDBOX_CSP,
+  isGenUiLanguage,
+} from "../src/lib/genUiUtils.ts";
 import { stripProtocolMarkers } from "../src/lib/protocolMarkers.ts";
 
 describe("Batch 6 engine & UX utilities", () => {
@@ -102,6 +113,124 @@ describe("Batch 6 engine & UX utilities", () => {
     const svgDoc = buildGenUiSrcDoc("<svg><circle r='5'/></svg>", "svg", false, "frame-2");
     expect(svgDoc).toContain('data-theme="light"');
     expect(svgDoc).toContain("agy-svg-wrap");
+  });
+
+  it("enforces CSP safely without matching <header>, HTML comments, or <head> after <body>", () => {
+    const policy = "default-src 'none'; script-src 'unsafe-inline';";
+    const expectedMeta = `<meta http-equiv="Content-Security-Policy" content="${policy}" />`;
+
+    // 1. Must not match <header> as <head>
+    const withHeader = "<header><h1>Title</h1></header><main>Body</main>";
+    const wrappedHeader = enforceHtmlCsp(withHeader, policy);
+    expect(wrappedHeader).toBe(
+      `<!DOCTYPE html><html><head><meta charset="UTF-8" />${expectedMeta}</head><body>${withHeader}</body></html>`,
+    );
+
+    // 2. Must ignore commented-out <!-- <head> -->
+    const withCommentedHead = "<!-- <head> --><div>content</div>";
+    const wrappedComment = enforceHtmlCsp(withCommentedHead, policy);
+    expect(
+      wrappedComment.startsWith(
+        `<!DOCTYPE html><html><head><meta charset="UTF-8" />${expectedMeta}</head><body>`,
+      ),
+    ).toBe(true);
+
+    // 3. Must skip commented <!-- <head> --> and inject into the real <head> that follows
+    const commentThenRealHead =
+      "<!-- <head> --><html><head><title>OK</title></head><body>Hi</body></html>";
+    const injectedRealHead = enforceHtmlCsp(commentThenRealHead, policy);
+    expect(injectedRealHead).toContain(`<head>\n  ${expectedMeta}<title>OK</title>`);
+    expect(injectedRealHead).not.toContain(`<!-- <head>\n  ${expectedMeta}`);
+
+    // 4. Must not match a <head> appearing after <body>
+    const headAfterBody = "<body><head></head><p>Sneaky</p></body>";
+    const wrappedAfterBody = enforceHtmlCsp(headAfterBody, policy);
+    expect(wrappedAfterBody).toBe(
+      `<!DOCTYPE html><html><head><meta charset="UTF-8" />${expectedMeta}</head><body>${headAfterBody}</body></html>`,
+    );
+
+    // 5. Strips existing untrusted CSP meta tags in both enforceHtmlCsp, injectPluginCsp, and buildGenUiSrcDoc
+    const malicious =
+      '<html><head><meta http-equiv="Content-Security-Policy" content="default-src *" /></head><body>ok</body></html>';
+    const enforced = enforceHtmlCsp(malicious, policy);
+    expect(enforced).not.toContain("default-src *");
+    expect(enforced).toContain(expectedMeta);
+
+    const pluginHtml = injectPluginCsp("<header>Plugin</header>");
+    expect(
+      pluginHtml.startsWith(
+        '<!DOCTYPE html><html><head><meta charset="UTF-8" /><meta http-equiv="Content-Security-Policy"',
+      ),
+    ).toBe(true);
+
+    const genUi = buildGenUiSrcDoc(
+      '<meta http-equiv="Content-Security-Policy" content="default-src *" /><div>Viz</div>',
+      "html:viz",
+      true,
+      "frame-csp",
+    );
+    expect(genUi).not.toContain("default-src *");
+    expect(genUi).toContain(GENUI_SANDBOX_CSP);
+  });
+
+  it("enforces per-key and total prefix byte quotas in writePluginStorage", () => {
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      get length() {
+        return backing.size;
+      },
+      key(index: number) {
+        return Array.from(backing.keys())[index] ?? null;
+      },
+      getItem(key: string) {
+        return backing.get(key) ?? null;
+      },
+      setItem(key: string, value: string) {
+        backing.set(key, value);
+      },
+      removeItem(key: string) {
+        backing.delete(key);
+      },
+      clear() {
+        backing.clear();
+      },
+    };
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const dispatched: Event[] = [];
+    (globalThis as { window?: unknown }).window = {
+      localStorage: fakeStorage,
+      dispatchEvent: (ev: Event) => {
+        dispatched.push(ev);
+        return true;
+      },
+    };
+    try {
+      // Single key exceeding MAX_STORED_BYTES must be rejected
+      expect(writePluginStorage("p-oversize", "x".repeat(MAX_STORED_BYTES + 10))).toBe(false);
+      expect(backing.size).toBe(0);
+
+      // Fill up to MAX_TOTAL_PLUGIN_STORAGE_BYTES using valid per-key chunks
+      const chunkPayload = "a".repeat(MAX_STORED_BYTES - 2); // JSON quotes add 2 bytes => exact MAX_STORED_BYTES
+      const maxFullChunks = Math.floor(MAX_TOTAL_PLUGIN_STORAGE_BYTES / MAX_STORED_BYTES);
+      for (let i = 0; i < maxFullChunks; i++) {
+        expect(writePluginStorage(`p-${i}`, chunkPayload)).toBe(true);
+      }
+
+      // Writing an additional new plugin key must be rejected by the total prefix quota
+      expect(writePluginStorage("p-overflow", "hello")).toBe(false);
+      expect(backing.has("agy-plugin-store:p-overflow")).toBe(false);
+
+      // Overwriting an existing key within quota must still succeed
+      expect(writePluginStorage("p-0", "small")).toBe(true);
+      expect(backing.get("agy-plugin-store:p-0")).toBe('"small"');
+      expect(dispatched.length).toBe(maxFullChunks + 1);
+    } finally {
+      if (origWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = origWindow;
+      }
+    }
   });
 
   it("generates 1-3 contextual follow-up suggestions in both zh-CN and en-US", () => {
