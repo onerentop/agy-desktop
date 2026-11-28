@@ -1,23 +1,12 @@
-import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ThemeMode, WindowBounds } from "@agy-desktop/shared";
-import { BrowserWindow, Menu, nativeImage, nativeTheme, screen, shell } from "electron";
+import { BrowserWindow, Menu, nativeTheme, screen, shell } from "electron";
+import { APP_DISPLAY_NAME, loadAppIconImage } from "./appBranding.ts";
 import { isAppRendererOrigin } from "./security.ts";
 
 function resolveAppIcon(): Electron.NativeImage | undefined {
-  const candidates = [
-    path.join(__dirname, "../renderer/icon.png"),
-    path.resolve(__dirname, "../../public/icon.png"),
-    path.resolve(__dirname, "../../build/icon.png"),
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      const img = nativeImage.createFromPath(candidate);
-      if (!img.isEmpty()) return img;
-    }
-  }
-  return undefined;
+  return loadAppIconImage();
 }
 
 export function resolveTitleBarOverlay(theme: ThemeMode): {
@@ -109,7 +98,7 @@ export function createMainWindow(
     minWidth: 800,
     minHeight: 560,
     backgroundColor: isDark ? "#181818" : "#ffffff",
-    title: "AGY Desktop",
+    title: APP_DISPLAY_NAME,
     titleBarStyle: isMac ? "hiddenInset" : "hidden",
     ...(isMac ? {} : { titleBarOverlay: resolveTitleBarOverlay(theme) }),
     webPreferences: {

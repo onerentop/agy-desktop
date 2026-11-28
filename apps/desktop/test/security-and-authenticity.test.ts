@@ -8,6 +8,7 @@ import { isDangerousAutoToolCall } from "../electron/main/agentBridge.ts";
 import { buildPriorHistoryReplay } from "../electron/main/compaction.ts";
 import { revertSingleGitHunk, validateWorktreeFolderPath } from "../electron/main/ipc.ts";
 import { loadLifecycleHooks } from "../electron/main/lifecycleHooksService.ts";
+import { stripMarkdownForNotification } from "../electron/main/notificationService.ts";
 import { isAllowedPreviewNavigation, isBlockedPreviewHost } from "../electron/main/previewView.ts";
 import {
   buildAutoTitleLlmPrompt,
@@ -341,5 +342,19 @@ describe("Batch B — Eliminating Stubs & Restoring Real Capabilities", () => {
       "Fix Preview SSRF Redirect",
     );
     expect(sanitizeLlmAutoTitle("Sorry, I cannot generate a title.")).toBeNull();
+  });
+
+  it("strips Markdown noise and hidden HTML comments from OS notification previews", () => {
+    const raw =
+      '### 审计报告\n已完成全仓库（`apps/desktop/electron/main/` 全部 42 个服务）的地毯式审计。\n**总体结论**：[查看详情](file:///tmp/plan.md) 全部通过。\n<!-- FOLLOW_UPS: ["a", "b"] -->';
+    const plain = stripMarkdownForNotification(raw, 180);
+    expect(plain).not.toContain("`");
+    expect(plain).not.toContain("**");
+    expect(plain).not.toContain("###");
+    expect(plain).not.toContain("FOLLOW_UPS");
+    expect(plain).not.toContain("file:///");
+    expect(plain).toContain("apps/desktop/electron/main/");
+    expect(plain).toContain("总体结论");
+    expect(plain).toContain("查看详情");
   });
 });

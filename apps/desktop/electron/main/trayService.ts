@@ -90,6 +90,7 @@ function loadAppTrayIcon(): Electron.NativeImage {
     path.resolve(__dirname, "../../public/tray-icon.png"),
     path.join(__dirname, "../renderer/icon.png"),
     path.resolve(__dirname, "../../public/icon.png"),
+    path.resolve(__dirname, "../../build/icon.png"),
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {

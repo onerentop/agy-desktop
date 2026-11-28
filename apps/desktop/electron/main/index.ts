@@ -3,6 +3,11 @@ import path from "node:path";
 import type { AcpNormalizedEvent, CloseBehavior, LauncherAction } from "@agy-desktop/shared";
 import { app, type BrowserWindow, crashReporter, session } from "electron";
 import { AgentBridge } from "./agentBridge.ts";
+import {
+  APP_DISPLAY_NAME,
+  APP_USER_MODEL_ID,
+  registerWindowsAppUserModelIdentity,
+} from "./appBranding.ts";
 import { BuiltInBrowserMcpServer } from "./builtInBrowserMcp.ts";
 import { ComputerUseService } from "./computerUseService.ts";
 import { readEffectiveDataDir } from "./dataRelocation.ts";
@@ -68,6 +73,14 @@ function showAndFocusMainWindow(): void {
   mainWindow.focus();
 }
 
+// Preserve existing userData directory before setting display name / Windows AUMID
+const preservedDefaultUserDataDir = app.getPath("userData");
+app.setName(APP_DISPLAY_NAME);
+app.setPath("userData", preservedDefaultUserDataDir);
+if (process.platform === "win32") {
+  app.setAppUserModelId(APP_USER_MODEL_ID);
+}
+
 app
   .whenReady()
   .then(async () => {
@@ -81,6 +94,7 @@ app
     const defaultUserDataDir = app.getPath("userData");
     const { dataDir: userDataDir } = readEffectiveDataDir(defaultUserDataDir);
     configureWorkspaceTrustStore(userDataDir);
+    void registerWindowsAppUserModelIdentity(userDataDir).catch(() => {});
     const dbPath = path.join(userDataDir, "data", "agy-desktop.sqlite");
     const diagnosticsLogger = new DiagnosticsLogger(userDataDir);
     diagnosticsLogger.log("main", "info", `AGY Desktop starting (dataDir=${userDataDir})`);
@@ -132,6 +146,7 @@ app
       getWindow: () => mainWindow,
       onShowWindow: showAndFocusMainWindow,
       emitEvent,
+      userDataDir,
       onUnreadChanged: () => {
         void syncTaskbarBadge();
       },

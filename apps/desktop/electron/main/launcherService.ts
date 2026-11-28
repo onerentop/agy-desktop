@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { LauncherAction, LauncherStatus } from "@agy-desktop/shared";
 import { BrowserWindow, globalShortcut, screen, shell } from "electron";
+import { APP_DISPLAY_NAME, loadAppIconImage } from "./appBranding.ts";
 import { isAppRendererOrigin } from "./security.ts";
 
 export const DEFAULT_LAUNCHER_ACCELERATOR =
@@ -68,7 +69,10 @@ export class LauncherService {
 
   private ensureWindow(): BrowserWindow {
     if (this.win && !this.win.isDestroyed()) return this.win;
+    const appIcon = loadAppIconImage();
     const win = new BrowserWindow({
+      title: APP_DISPLAY_NAME,
+      ...(appIcon ? { icon: appIcon } : {}),
       width: 620,
       height: 440,
       frame: false,

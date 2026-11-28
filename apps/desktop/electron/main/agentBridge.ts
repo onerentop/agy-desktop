@@ -1420,12 +1420,15 @@ export class AgentBridge {
     const dedupeKey = `${info.projectPath}::${info.sha256}`;
     if (this.notifiedUntrustedHooks.has(dedupeKey)) return;
     this.notifiedUntrustedHooks.add(dedupeKey);
-    const msg = `Skipped untrusted repository hooks in ${info.projectPath}/.agy/hooks.json (SHA-256 ${info.sha256.slice(0, 12)}). Trust this workspace script explicitly to enable repo-defined hooks.`;
-    this.logger?.log("main", "warn", msg);
+    const isZh = (this.cachedConfig?.locale ?? "zh-CN") === "zh-CN";
+    const logMsg = `Skipped untrusted repository hooks in ${info.projectPath}/.agy/hooks.json (SHA-256 ${info.sha256.slice(0, 12)}). Trust this workspace script explicitly to enable repo-defined hooks.`;
+    this.logger?.log("main", "warn", logMsg);
     this.onNotify?.({
       kind: "permission_request",
-      title: "Untrusted Workspace Hooks Blocked",
-      body: msg.slice(0, 220),
+      title: isZh ? "已拦截未信任的工作区钩子" : "Untrusted Workspace Hooks Blocked",
+      body: isZh
+        ? `已跳过未信任的仓库钩子 .agy/hooks.json（SHA-256 ${info.sha256.slice(0, 12)}），需显式信任后才会生效。`
+        : logMsg.slice(0, 220),
       sessionId,
       alwaysRecord: true,
     });
@@ -2930,22 +2933,29 @@ export class AgentBridge {
     }
 
     if (this.onNotify && (status === "completed" || status === "error")) {
-      const sess = await this.host.call("session.get", { id: acc.sessionId }).catch(() => null);
-      const sessTitle = sess?.title ?? "AGY Session";
+      const [sess, cfg] = await Promise.all([
+        this.host.call("session.get", { id: acc.sessionId }).catch(() => null),
+        this.getConfig().catch(() => null),
+      ]);
+      const isZh = (cfg?.locale ?? this.cachedConfig?.locale ?? "zh-CN") === "zh-CN";
+      const sessTitle = sess?.title ?? (isZh ? "AGY 会话" : "AGY Session");
       if (status === "error") {
         this.onNotify({
           kind: "turn_error",
-          title: `Turn failed · ${sessTitle}`,
-          body: (errorMessage ?? "An error occurred during agent execution.").slice(0, 180),
+          title: isZh ? `执行失败 · ${sessTitle}` : `Turn failed · ${sessTitle}`,
+          body: (
+            errorMessage ??
+            (isZh ? "智能体执行过程中发生错误。" : "An error occurred during agent execution.")
+          ).slice(0, 180),
           sessionId: acc.sessionId,
           alwaysRecord: true,
         });
       } else {
-        const preview = acc.textContent.trim().replace(/\s+/g, " ").slice(0, 140);
+        const preview = acc.textContent.trim();
         this.onNotify({
           kind: "turn_completed",
-          title: `Completed · ${sessTitle}`,
-          body: preview || "Agent turn finished.",
+          title: isZh ? `已完成 · ${sessTitle}` : `Completed · ${sessTitle}`,
+          body: preview || (isZh ? "本轮回复已完成。" : "Agent turn finished."),
           sessionId: acc.sessionId,
           alwaysRecord: Boolean(sess?.isScheduled || sess?.parentSessionId),
         });
@@ -3143,9 +3153,10 @@ export class AgentBridge {
         return res;
       },
       awaitUserPermission: async (request: PendingPermissionRequest) => {
+        const isZh = (this.cachedConfig?.locale ?? "zh-CN") === "zh-CN";
         this.onNotify?.({
           kind: "permission_request",
-          title: "Permission Required",
+          title: isZh ? "需要权限审批" : "Permission Required",
           body: `${request.toolTitle}${request.reason ? ` — ${request.reason}` : ""}`.slice(0, 180),
           sessionId: request.sessionId,
           alwaysRecord: true,
@@ -3158,9 +3169,10 @@ export class AgentBridge {
         });
       },
       awaitUserAsk: async (request: PendingAskRequest) => {
+        const isZh = (this.cachedConfig?.locale ?? "zh-CN") === "zh-CN";
         this.onNotify?.({
           kind: "ask_question",
-          title: request.title || "Input Requested",
+          title: request.title || (isZh ? "需要你的回复" : "Input Requested"),
           body: request.prompt.slice(0, 180),
           sessionId: request.sessionId,
           alwaysRecord: true,
