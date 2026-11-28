@@ -439,13 +439,29 @@ export interface AgyDesktopApi {
       items: Array<{ source: ImportSourceKind; filePath: string; externalId?: string }>,
     ) => Promise<SessionImportSummary>;
     importFile: (source?: ImportSourceKind | "auto") => Promise<SessionImportSummary | null>;
-    getTranscript: (sessionId: string) => Promise<{
+    getTranscript: (
+      sessionId: string,
+      options?: { limit?: number; beforeSeq?: number | null },
+    ) => Promise<{
       turns: Turn[];
       blocks: TranscriptBlock[];
+      hasMoreBlocks?: boolean;
+      totalBlockCount?: number;
+      oldestBlockSeq?: number | null;
       planApprovals: PlanApproval[];
       pendingPermissions: PendingPermissionRequest[];
       pendingAsks: PendingAskRequest[];
       queuedPrompts: QueuedPromptItem[];
+    }>;
+    loadOlderBlocks: (
+      sessionId: string,
+      beforeSeq: number,
+      limit?: number,
+    ) => Promise<{
+      blocks: TranscriptBlock[];
+      totalCount: number;
+      hasMore: boolean;
+      oldestSeq: number | null;
     }>;
   };
   search: {

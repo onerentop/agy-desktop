@@ -189,6 +189,15 @@ export interface HostRpcMethods {
   "turn.list": { params: { sessionId: string }; result: Turn[] };
 
   "transcript.list": { params: { sessionId: string }; result: TranscriptBlock[] };
+  "transcript.listPage": {
+    params: { sessionId: string; limit?: number; beforeSeq?: number | null };
+    result: {
+      blocks: TranscriptBlock[];
+      totalCount: number;
+      hasMore: boolean;
+      oldestSeq: number | null;
+    };
+  };
   "transcript.appendBlock": {
     params: {
       sessionId: string;

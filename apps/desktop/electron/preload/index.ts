@@ -139,7 +139,10 @@ const agyDesktop: AgyDesktopApi = {
     scanImportSources: () => ipcRenderer.invoke("sessions:scanImportSources"),
     importSessions: (items) => ipcRenderer.invoke("sessions:importSessions", items),
     importFile: (source) => ipcRenderer.invoke("sessions:importFile", source),
-    getTranscript: (sessionId) => ipcRenderer.invoke("sessions:getTranscript", sessionId),
+    getTranscript: (sessionId, options) =>
+      ipcRenderer.invoke("sessions:getTranscript", sessionId, options),
+    loadOlderBlocks: (sessionId, beforeSeq, limit) =>
+      ipcRenderer.invoke("sessions:loadOlderBlocks", sessionId, beforeSeq, limit),
   },
   search: {
     transcripts: (query, projectId, limit) =>

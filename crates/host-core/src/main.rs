@@ -290,6 +290,17 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let db = ctx.db.lock().unwrap();
             Ok(serde_json::to_value(db.transcript_list(session_id)?)?)
         }
+        "transcript.listPage" => {
+            let session_id = param_str(params, "sessionId")?;
+            let limit = params.get("limit").and_then(Value::as_i64).unwrap_or(120);
+            let before_seq = params.get("beforeSeq").and_then(Value::as_i64);
+            let db = ctx.db.lock().unwrap();
+            Ok(serde_json::to_value(db.transcript_list_page(
+                session_id,
+                limit,
+                before_seq,
+            )?)?)
+        }
         "transcript.appendBlock" => {
             let session_id = param_str(params, "sessionId")?;
             let turn_id = params.get("turnId").and_then(Value::as_str);

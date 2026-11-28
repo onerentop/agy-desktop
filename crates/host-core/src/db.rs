@@ -403,6 +403,15 @@ pub struct TranscriptBlockRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TranscriptPageResult {
+    pub blocks: Vec<TranscriptBlockRow>,
+    pub total_count: i64,
+    pub has_more: bool,
+    pub oldest_seq: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReviewSnapshotRow {
     pub id: String,
     pub session_id: String,
@@ -2069,6 +2078,63 @@ impl Database {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub fn transcript_list_page(
+        &self,
+        session_id: &str,
+        limit: i64,
+        before_seq: Option<i64>,
+    ) -> Result<TranscriptPageResult> {
+        let clamped_limit = limit.clamp(1, 2000);
+        let fetch_limit = clamped_limit + 1;
+
+        let total_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM transcript_blocks WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+
+        let mut rows_desc: Vec<TranscriptBlockRow> = Vec::new();
+        if let Some(cursor) = before_seq {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, session_id, turn_id, role, kind, payload_json, seq, created_at
+                 FROM transcript_blocks
+                 WHERE session_id = ?1 AND seq < ?2
+                 ORDER BY seq DESC
+                 LIMIT ?3",
+            )?;
+            let mapped = stmt.query_map(params![session_id, cursor, fetch_limit], map_block_row)?;
+            for row in mapped {
+                rows_desc.push(row?);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, session_id, turn_id, role, kind, payload_json, seq, created_at
+                 FROM transcript_blocks
+                 WHERE session_id = ?1
+                 ORDER BY seq DESC
+                 LIMIT ?2",
+            )?;
+            let mapped = stmt.query_map(params![session_id, fetch_limit], map_block_row)?;
+            for row in mapped {
+                rows_desc.push(row?);
+            }
+        }
+
+        let has_more = (rows_desc.len() as i64) > clamped_limit;
+        if has_more {
+            rows_desc.truncate(clamped_limit as usize);
+        }
+        rows_desc.reverse();
+        let oldest_seq = rows_desc.first().map(|b| b.seq);
+
+        Ok(TranscriptPageResult {
+            blocks: rows_desc,
+            total_count,
+            has_more,
+            oldest_seq,
+        })
     }
 
     pub fn transcript_append_block(
@@ -6482,5 +6548,58 @@ mod tests {
         assert!(val.get("byModelGroup").is_some());
         assert_eq!(val["byModelGroup"][0]["tokens5h"], 1_700);
         assert_eq!(val["byModelGroup"][1]["tokens7d"], 5_000);
+    }
+
+    #[test]
+    fn transcript_list_page_paginates_tail_to_head() {
+        let dir = std::env::temp_dir().join(format!("agy_page_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db = Database::open(&dir.join("test.sqlite")).expect("open db");
+        let session = db
+            .session_create(None, Some("Long Chat"), None, None, None, None)
+            .expect("create session");
+
+        for i in 1..=10 {
+            db.transcript_append_block(
+                &session.id,
+                None,
+                if i % 2 == 1 { "user" } else { "assistant" },
+                "text",
+                &json!({ "text": format!("msg-{i}") }),
+            )
+            .expect("append block");
+        }
+
+        // First page: trailing 4 blocks (seq 7..=10)
+        let p1 = db
+            .transcript_list_page(&session.id, 4, None)
+            .expect("page 1");
+        assert_eq!(p1.total_count, 10);
+        assert!(p1.has_more);
+        assert_eq!(p1.oldest_seq, Some(7));
+        let seqs1: Vec<i64> = p1.blocks.iter().map(|b| b.seq).collect();
+        assert_eq!(seqs1, vec![7, 8, 9, 10]);
+
+        // Second page: before seq 7 -> seq 3..=6
+        let p2 = db
+            .transcript_list_page(&session.id, 4, p1.oldest_seq)
+            .expect("page 2");
+        assert_eq!(p2.total_count, 10);
+        assert!(p2.has_more);
+        assert_eq!(p2.oldest_seq, Some(3));
+        let seqs2: Vec<i64> = p2.blocks.iter().map(|b| b.seq).collect();
+        assert_eq!(seqs2, vec![3, 4, 5, 6]);
+
+        // Third page: before seq 3 -> seq 1..=2, has_more = false
+        let p3 = db
+            .transcript_list_page(&session.id, 4, p2.oldest_seq)
+            .expect("page 3");
+        assert_eq!(p3.total_count, 10);
+        assert!(!p3.has_more);
+        assert_eq!(p3.oldest_seq, Some(1));
+        let seqs3: Vec<i64> = p3.blocks.iter().map(|b| b.seq).collect();
+        assert_eq!(seqs3, vec![1, 2]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

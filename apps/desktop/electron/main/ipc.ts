@@ -1196,21 +1196,50 @@ export function registerIpcHandlers(deps: {
     launcher.hide();
   });
   ipcMain.handle("native:refreshTray", () => onRefreshTray());
-  ipcMain.handle("sessions:getTranscript", async (_ev, sessionId: string) => {
-    const [turns, blocks, planApprovals] = await Promise.all([
-      host.call("turn.list", { sessionId }),
-      host.call("transcript.list", { sessionId }),
-      host.call("plan.list", { sessionId }),
-    ]);
-    return {
-      turns,
-      blocks,
-      planApprovals,
-      pendingPermissions: agent.getPendingPermissionsForSession(sessionId),
-      pendingAsks: agent.getPendingAsksForSession(sessionId),
-      queuedPrompts: agent.getQueuedPromptsForSession(sessionId),
-    };
-  });
+  ipcMain.handle(
+    "sessions:getTranscript",
+    async (_ev, sessionId: string, options?: { limit?: number; beforeSeq?: number | null }) => {
+      const usePage = typeof options?.limit === "number" && options.limit > 0;
+      const [turns, blockData, planApprovals] = await Promise.all([
+        host.call("turn.list", { sessionId }),
+        usePage
+          ? host.call("transcript.listPage", {
+              sessionId,
+              limit: options.limit,
+              beforeSeq: options.beforeSeq ?? null,
+            })
+          : host.call("transcript.list", { sessionId }),
+        host.call("plan.list", { sessionId }),
+      ]);
+      const blocks = Array.isArray(blockData) ? blockData : blockData.blocks;
+      const hasMoreBlocks = Array.isArray(blockData) ? false : blockData.hasMore;
+      const totalBlockCount = Array.isArray(blockData) ? blocks.length : blockData.totalCount;
+      const oldestBlockSeq = Array.isArray(blockData)
+        ? (blocks[0]?.seq ?? null)
+        : blockData.oldestSeq;
+      return {
+        turns,
+        blocks,
+        hasMoreBlocks,
+        totalBlockCount,
+        oldestBlockSeq,
+        planApprovals,
+        pendingPermissions: agent.getPendingPermissionsForSession(sessionId),
+        pendingAsks: agent.getPendingAsksForSession(sessionId),
+        queuedPrompts: agent.getQueuedPromptsForSession(sessionId),
+      };
+    },
+  );
+  ipcMain.handle(
+    "sessions:loadOlderBlocks",
+    async (_ev, sessionId: string, beforeSeq: number, limit?: number) => {
+      return host.call("transcript.listPage", {
+        sessionId,
+        beforeSeq,
+        limit: limit ?? 120,
+      });
+    },
+  );
 
   // Agent
   ipcMain.handle("agent:sendPrompt", (_ev, input: SendPromptInput) => agent.sendPrompt(input));

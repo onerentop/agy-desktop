@@ -151,6 +151,10 @@ interface AppState {
   // Active session transcript
   turns: Turn[];
   blocks: TranscriptBlock[];
+  transcriptHasMoreBlocks: boolean;
+  transcriptTotalBlockCount: number;
+  transcriptOldestSeq: number | null;
+  transcriptLoadingOlder: boolean;
   planApprovals: PlanApproval[];
   reviewStatus: ReviewStatusResult | null;
 
@@ -390,6 +394,7 @@ interface AppState {
     permissionMode?: PermissionMode,
   ) => Promise<void>;
   refreshActiveTranscript: () => Promise<void>;
+  loadOlderTranscriptBlocks: (loadAll?: boolean) => Promise<void>;
 }
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -617,6 +622,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   turns: [],
   blocks: [],
+  transcriptHasMoreBlocks: false,
+  transcriptTotalBlockCount: 0,
+  transcriptOldestSeq: null,
+  transcriptLoadingOlder: false,
   planApprovals: [],
   reviewStatus: null,
 
@@ -1162,7 +1171,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       workPanelMaximized: savedPanel.maximized,
     });
 
-    const data = await window.agyDesktop.sessions.getTranscript(sessionId);
+    const INITIAL_TRANSCRIPT_BLOCK_LIMIT = 120;
+    const data = await window.agyDesktop.sessions.getTranscript(sessionId, {
+      limit: INITIAL_TRANSCRIPT_BLOCK_LIMIT,
+    });
     // Guard against stale response if user switched again quickly
     if (get().activeSessionId !== sessionId) return;
 
@@ -1175,28 +1187,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       : null;
     const effectivePath = session?.worktreePath ?? proj?.rootPath ?? null;
 
-    let reviewStatus: ReviewStatusResult | null = null;
-    if (effectivePath) {
-      reviewStatus = await window.agyDesktop.review.status(effectivePath).catch(() => null);
-    }
-    // Re-check after awaiting git status so rapid A->B switches never overwrite B
-    if (get().activeSessionId !== sessionId) return;
-    if (session?.worktreePath) {
-      void get().refreshWorktreeStatus(session.id);
-    }
-    void get().refreshWorkers(sessionId);
-    void get().refreshContextCheckpoints(sessionId);
-    void get().refreshSkillsForActiveProject();
-    void get().refreshModeRun(sessionId);
-    void get().refreshTodos(sessionId);
-    void get().refreshBgTasks(sessionId);
-    void get().refreshArtifacts(sessionId);
-
+    // Commit transcript immediately without blocking on git review.status
     set((s) => ({
       turns: data.turns,
       blocks: data.blocks,
+      transcriptHasMoreBlocks: Boolean(data.hasMoreBlocks),
+      transcriptTotalBlockCount: data.totalBlockCount ?? data.blocks.length,
+      transcriptOldestSeq: data.oldestBlockSeq ?? data.blocks[0]?.seq ?? null,
+      transcriptLoadingOlder: false,
       planApprovals: data.planApprovals,
-      reviewStatus,
+      reviewStatus: null,
       pendingPermissionsBySession: {
         ...s.pendingPermissionsBySession,
         [sessionId]: data.pendingPermissions,
@@ -1210,14 +1210,37 @@ export const useAppStore = create<AppState>((set, get) => ({
         [sessionId]: data.queuedPrompts,
       },
     }));
+
+    if (effectivePath) {
+      void window.agyDesktop.review
+        .status(effectivePath)
+        .then((reviewStatus) => {
+          if (get().activeSessionId === sessionId) {
+            set({ reviewStatus });
+          }
+        })
+        .catch(() => {});
+    }
+    if (session?.worktreePath) {
+      void get().refreshWorktreeStatus(session.id);
+    }
+    void get().refreshWorkers(sessionId);
+    void get().refreshContextCheckpoints(sessionId);
+    void get().refreshSkillsForActiveProject();
+    void get().refreshModeRun(sessionId);
+    void get().refreshTodos(sessionId);
+    void get().refreshBgTasks(sessionId);
+    void get().refreshArtifacts(sessionId);
   },
 
   refreshActiveTranscript: async () => {
     const sid = get().activeSessionId;
     if (!sid) return;
     const includeArchived = get().showArchivedSessions;
+    const keepPaged = get().transcriptHasMoreBlocks;
+    const pageLimit = keepPaged ? Math.max(120, get().blocks.length + 24) : undefined;
     const [data, sessions] = await Promise.all([
-      window.agyDesktop.sessions.getTranscript(sid),
+      window.agyDesktop.sessions.getTranscript(sid, pageLimit ? { limit: pageLimit } : undefined),
       window.agyDesktop.sessions.list(undefined, includeArchived),
     ]);
     if (get().activeSessionId !== sid) {
@@ -1229,23 +1252,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       ? get().allProjects.find((p) => p.id === session.projectId)
       : null;
     const effectivePath = session?.worktreePath ?? proj?.rootPath ?? null;
-    const reviewStatus = effectivePath
-      ? await window.agyDesktop.review.status(effectivePath).catch(() => null)
-      : null;
-    if (get().activeSessionId !== sid) {
-      set({ sessions });
-      return;
-    }
-    if (session?.worktreePath) {
-      void get().refreshWorktreeStatus(session.id);
-    }
 
     set((s) => ({
       sessions,
       turns: data.turns,
       blocks: data.blocks,
+      transcriptHasMoreBlocks: Boolean(data.hasMoreBlocks),
+      transcriptTotalBlockCount: data.totalBlockCount ?? data.blocks.length,
+      transcriptOldestSeq: data.oldestBlockSeq ?? data.blocks[0]?.seq ?? null,
       planApprovals: data.planApprovals,
-      reviewStatus,
       pendingPermissionsBySession: {
         ...s.pendingPermissionsBySession,
         [sid]: data.pendingPermissions,
@@ -1259,6 +1274,63 @@ export const useAppStore = create<AppState>((set, get) => ({
         [sid]: data.queuedPrompts,
       },
     }));
+
+    if (effectivePath) {
+      void window.agyDesktop.review
+        .status(effectivePath)
+        .then((reviewStatus) => {
+          if (get().activeSessionId === sid) {
+            set({ reviewStatus });
+          }
+        })
+        .catch(() => {});
+    }
+    if (session?.worktreePath) {
+      void get().refreshWorktreeStatus(session.id);
+    }
+  },
+
+  loadOlderTranscriptBlocks: async (loadAll = false) => {
+    const sid = get().activeSessionId;
+    if (!sid || get().transcriptLoadingOlder || !get().transcriptHasMoreBlocks) return;
+    const oldestSeq = get().transcriptOldestSeq;
+    if (!loadAll && oldestSeq === null) return;
+
+    set({ transcriptLoadingOlder: true });
+    try {
+      if (loadAll) {
+        const full = await window.agyDesktop.sessions.getTranscript(sid);
+        if (get().activeSessionId !== sid) return;
+        set({
+          turns: full.turns,
+          blocks: full.blocks,
+          transcriptHasMoreBlocks: false,
+          transcriptTotalBlockCount: full.blocks.length,
+          transcriptOldestSeq: full.blocks[0]?.seq ?? null,
+          transcriptLoadingOlder: false,
+        });
+        return;
+      }
+
+      const page = await window.agyDesktop.sessions.loadOlderBlocks(sid, oldestSeq as number, 120);
+      if (get().activeSessionId !== sid) return;
+      set((s) => {
+        const seen = new Set(s.blocks.map((b) => b.id));
+        const prepended = page.blocks.filter((b) => !seen.has(b.id));
+        const merged = prepended.length > 0 ? [...prepended, ...s.blocks] : s.blocks;
+        return {
+          blocks: merged,
+          transcriptHasMoreBlocks: page.hasMore,
+          transcriptTotalBlockCount: page.totalCount,
+          transcriptOldestSeq: page.oldestSeq ?? merged[0]?.seq ?? null,
+          transcriptLoadingOlder: false,
+        };
+      });
+    } catch {
+      if (get().activeSessionId === sid) {
+        set({ transcriptLoadingOlder: false });
+      }
+    }
   },
 
   createSession: async (projectId, options) => {
@@ -2430,6 +2502,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   jumpToSessionBlock: async (sessionId, blockId) => {
     set({ mainView: "chat", notificationsOpen: false });
     await get().selectSession(sessionId);
+    if (blockId && get().transcriptHasMoreBlocks && !get().blocks.some((b) => b.id === blockId)) {
+      await get().loadOlderTranscriptBlocks(true);
+    }
     if (blockId) {
       set({ highlightBlockId: blockId });
       window.setTimeout(() => {

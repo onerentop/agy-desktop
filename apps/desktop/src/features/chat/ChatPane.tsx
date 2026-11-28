@@ -261,6 +261,10 @@ export function ChatPane() {
   const allProjects = useAppStore((s) => s.allProjects);
   const turns = useAppStore((s) => s.turns);
   const blocks = useAppStore((s) => s.blocks);
+  const transcriptHasMoreBlocks = useAppStore((s) => s.transcriptHasMoreBlocks);
+  const transcriptTotalBlockCount = useAppStore((s) => s.transcriptTotalBlockCount);
+  const transcriptLoadingOlder = useAppStore((s) => s.transcriptLoadingOlder);
+  const loadOlderTranscriptBlocks = useAppStore((s) => s.loadOlderTranscriptBlocks);
   const planApprovals = useAppStore((s) => s.planApprovals);
   const runningSessions = useAppStore((s) => s.runningSessions);
   const turnStartedAtBySession = useAppStore((s) => s.turnStartedAtBySession);
@@ -503,24 +507,45 @@ export function ChatPane() {
           prevTop: el.scrollTop,
         };
       }
-      setVisibleSegmentLimit((prev) =>
-        showAll ? Math.max(prev, transcriptSegments.length) : prev + TRANSCRIPT_WINDOW_STEP,
-      );
+      if (showAll) {
+        if (transcriptHasMoreBlocks) {
+          void loadOlderTranscriptBlocks(true).then(() => {
+            setVisibleSegmentLimit(Number.MAX_SAFE_INTEGER);
+          });
+        } else {
+          setVisibleSegmentLimit(Math.max(visibleSegmentLimit, transcriptSegments.length));
+        }
+        return;
+      }
+      if (transcriptWindow.hiddenCount > 0) {
+        setVisibleSegmentLimit((prev) => prev + TRANSCRIPT_WINDOW_STEP);
+      } else if (transcriptHasMoreBlocks) {
+        setVisibleSegmentLimit((prev) => prev + TRANSCRIPT_WINDOW_STEP * 3);
+        void loadOlderTranscriptBlocks(false);
+      }
     },
-    [transcriptSegments.length],
+    [
+      transcriptHasMoreBlocks,
+      loadOlderTranscriptBlocks,
+      visibleSegmentLimit,
+      transcriptSegments.length,
+      transcriptWindow.hiddenCount,
+    ],
   );
 
   useLayoutEffect(() => {
     const adjust = pendingScrollAdjustRef.current;
-    if (!adjust || transcriptWindow.startIndex < 0) return;
-    pendingScrollAdjustRef.current = null;
+    if (!adjust || (transcriptWindow.startIndex < 0 && blocks.length < 0)) return;
     const el = scrollRef.current;
     if (!el) return;
     const delta = el.scrollHeight - adjust.prevHeight;
     if (delta > 0) {
+      pendingScrollAdjustRef.current = null;
       el.scrollTop = adjust.prevTop + delta;
+    } else if (!transcriptLoadingOlder) {
+      pendingScrollAdjustRef.current = null;
     }
-  }, [transcriptWindow.startIndex]);
+  }, [transcriptWindow.startIndex, blocks.length, transcriptLoadingOlder]);
 
   const scrollToBottom = useCallback((smooth = true) => {
     const el = scrollRef.current;
@@ -948,34 +973,47 @@ export function ChatPane() {
               </div>
             ) : (
               <div className="flex flex-col gap-3">
-                {transcriptWindow.hiddenCount > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/80 px-3.5 py-2 text-xs text-[var(--text-secondary)]">
-                    <span className="inline-flex items-center gap-1.5">
-                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                      <span>
-                        {t("transcriptCollapsedBanner", { count: transcriptWindow.hiddenCount })}
-                      </span>
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => expandOlderSegments(false)}
-                        className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                      >
-                        {t("transcriptLoadEarlier", {
-                          count: Math.min(TRANSCRIPT_WINDOW_STEP, transcriptWindow.hiddenCount),
-                        })}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => expandOlderSegments(true)}
-                        className="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        {t("transcriptShowAll")}
-                      </button>
-                    </div>
-                  </div>
-                )}
+                {(transcriptWindow.hiddenCount > 0 || transcriptHasMoreBlocks) &&
+                  (() => {
+                    const dbHiddenCount = transcriptHasMoreBlocks
+                      ? Math.max(1, transcriptTotalBlockCount - blocks.length)
+                      : 0;
+                    const collapsedTotal = transcriptWindow.hiddenCount + dbHiddenCount;
+                    const loadStep =
+                      transcriptWindow.hiddenCount > 0
+                        ? Math.min(TRANSCRIPT_WINDOW_STEP, transcriptWindow.hiddenCount)
+                        : Math.min(120, dbHiddenCount);
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/80 px-3.5 py-2 text-xs text-[var(--text-secondary)]">
+                        <span className="inline-flex items-center gap-1.5">
+                          {transcriptLoadingOlder ? (
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--text-muted)]" />
+                          ) : (
+                            <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                          )}
+                          <span>{t("transcriptCollapsedBanner", { count: collapsedTotal })}</span>
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={transcriptLoadingOlder}
+                            onClick={() => expandOlderSegments(false)}
+                            className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                          >
+                            {t("transcriptLoadEarlier", { count: loadStep })}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={transcriptLoadingOlder}
+                            onClick={() => expandOlderSegments(true)}
+                            className="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                          >
+                            {t("transcriptShowAll")}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 {transcriptWindow.visibleSegments.map((segment) => {
                   if (segment.type === "process") {
                     const turn = segment.turnId ? turnById.get(segment.turnId) : undefined;
