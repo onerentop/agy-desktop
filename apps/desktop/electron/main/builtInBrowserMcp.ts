@@ -580,6 +580,37 @@ const DEFERRED_PROXY_MCP_TOOLS: McpToolDefinition[] = [
  * tools are folded behind `tool_search` + `tool_call`, cutting per-turn tool schema size by ~65-70%
  * while keeping every authorized tool callable on demand.
  */
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeJsonValue);
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v !== undefined) {
+        out[key] = canonicalizeJsonValue(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Sorts MCP tool definitions by name and recursively sorts JSON Schema keys so serialized
+ * tool-list prefixes stay byte-identical across sessions to maximize LLM KV / prompt cache hits.
+ */
+export function canonicalizeMcpTools(tools: readonly McpToolDefinition[]): McpToolDefinition[] {
+  return [...tools]
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: canonicalizeJsonValue(tool.inputSchema) as Record<string, unknown>,
+    }));
+}
+
 export function selectMcpToolsForSession(input: {
   hasSessionOrchestration: boolean;
   hasComputerUse: boolean;
@@ -625,14 +656,15 @@ export function selectMcpToolsForSession(input: {
   ];
 
   if (!deferSecondaryTools) {
+    const canonicalAll = canonicalizeMcpTools(allTools);
     return {
       includeBrowser,
       includeOrchestration,
       includeComputerUse,
       includeRemoteSsh,
-      tools: allTools,
+      tools: canonicalAll,
       deferredTools: [],
-      allTools,
+      allTools: canonicalAll,
     };
   }
 
@@ -646,8 +678,11 @@ export function selectMcpToolsForSession(input: {
     }
   }
 
-  const tools =
-    deferredTools.length > 0 ? [...coreTools, ...DEFERRED_PROXY_MCP_TOOLS] : [...coreTools];
+  const canonicalDeferred = canonicalizeMcpTools(deferredTools);
+  const canonicalAll = canonicalizeMcpTools(allTools);
+  const tools = canonicalizeMcpTools(
+    canonicalDeferred.length > 0 ? [...coreTools, ...DEFERRED_PROXY_MCP_TOOLS] : [...coreTools],
+  );
 
   return {
     includeBrowser,
@@ -655,8 +690,8 @@ export function selectMcpToolsForSession(input: {
     includeComputerUse,
     includeRemoteSsh,
     tools,
-    deferredTools,
-    allTools,
+    deferredTools: canonicalDeferred,
+    allTools: canonicalAll,
   };
 }
 

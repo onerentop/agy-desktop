@@ -6,6 +6,8 @@ import { defineConfig } from "electron-vite";
 export default defineConfig({
   main: {
     build: {
+      minify: true,
+      sourcemap: false,
       rollupOptions: {
         external: ["transcribe-cpp", "koffi", "opencc-js"],
         input: {
@@ -16,6 +18,8 @@ export default defineConfig({
   },
   preload: {
     build: {
+      minify: true,
+      sourcemap: false,
       rollupOptions: {
         input: {
           index: resolve(__dirname, "electron/preload/index.ts"),
@@ -30,9 +34,43 @@ export default defineConfig({
   renderer: {
     root: resolve(__dirname, "."),
     build: {
+      minify: true,
+      sourcemap: false,
+      target: "chrome134",
       rollupOptions: {
         input: {
           index: resolve(__dirname, "index.html"),
+        },
+        output: {
+          manualChunks(id) {
+            if (!id.includes("node_modules")) return undefined;
+            if (
+              id.includes("/react/") ||
+              id.includes("/react-dom/") ||
+              id.includes("/scheduler/") ||
+              id.includes("/zustand/") ||
+              id.includes("/i18next/") ||
+              id.includes("/react-i18next/")
+            ) {
+              return "vendor-react";
+            }
+            if (id.includes("/katex/") || id.includes("/rehype-katex/")) {
+              return "vendor-katex";
+            }
+            if (
+              id.includes("/react-markdown/") ||
+              id.includes("/remark-") ||
+              id.includes("/rehype-") ||
+              id.includes("/micromark") ||
+              id.includes("/unified/") ||
+              id.includes("/mdast-") ||
+              id.includes("/hast-") ||
+              id.includes("/unist-")
+            ) {
+              return "vendor-markdown";
+            }
+            return undefined;
+          },
         },
       },
     },

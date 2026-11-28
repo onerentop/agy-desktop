@@ -79,6 +79,7 @@ export function createMainWindow(
   const safeBounds = resolveSafeWindowBounds(opts?.savedBounds);
 
   const win = new BrowserWindow({
+    show: false,
     width: safeBounds.width,
     height: safeBounds.height,
     ...(safeBounds.x !== undefined && safeBounds.y !== undefined
@@ -98,9 +99,20 @@ export function createMainWindow(
     },
   });
 
-  if (safeBounds.maximized) {
-    win.maximize();
-  }
+  let shown = false;
+  const revealWindow = () => {
+    if (shown || win.isDestroyed()) return;
+    shown = true;
+    if (safeBounds.maximized) {
+      win.maximize();
+    }
+    win.show();
+  };
+  win.once("ready-to-show", revealWindow);
+  const fallbackShowTimer = setTimeout(revealWindow, 2500);
+  win.once("closed", () => {
+    clearTimeout(fallbackShowTimer);
+  });
 
   if (opts?.onBoundsChange) {
     let saveTimer: NodeJS.Timeout | null = null;

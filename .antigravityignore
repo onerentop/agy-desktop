@@ -1,0 +1,20 @@
+# Ignore heavy dependency trees, build artifacts, and local runtime state
+# so Antigravity's workspace indexer and agent file scans stay fast.
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+out/
+apps/desktop/out/
+apps/desktop/release/
+apps/desktop/resources/bin/
+target/
+crates/**/target/
+coverage/
+.vite/
+.ref/
+*.tsbuildinfo
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log

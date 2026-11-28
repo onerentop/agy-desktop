@@ -1,22 +1,10 @@
-import { useEffect } from "react";
-import { ReleaseNotesDialog } from "./features/about/ReleaseNotesDialog.tsx";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { ChatPane } from "./features/chat/ChatPane.tsx";
-import { CommandPalette } from "./features/command-palette/CommandPalette.tsx";
-import { ExtensionsCenter } from "./features/extensions/ExtensionsCenter.tsx";
 import { PluginFloatingWidgets } from "./features/extensions/PluginFloatingWidgets.tsx";
-import { CloseConfirmModal } from "./features/native/CloseConfirmModal.tsx";
-import { CloneRepoDialog } from "./features/projects/CloneRepoDialog.tsx";
-import { ProjectModalsHost } from "./features/projects/ProjectModals.tsx";
-import { ProjectsPage } from "./features/projects/ProjectsPage.tsx";
-import { ScheduledPage } from "./features/scheduled/ScheduledPage.tsx";
-import { SettingsDialog } from "./features/settings/SettingsDialog.tsx";
 import { Sidebar } from "./features/sidebar/Sidebar.tsx";
-import { StartupGuideDialog } from "./features/startup/StartupGuideDialog.tsx";
 import { Titlebar } from "./features/titlebar/Titlebar.tsx";
 import { ToastHost } from "./features/toast/ToastHost.tsx";
 import { LiveVoicePill } from "./features/voice/LiveVoicePill.tsx";
-import { WorkPanel } from "./features/work-panel/WorkPanel.tsx";
-import { WorktreeModalsHost } from "./features/worktree/WorktreeModals.tsx";
 import { i18n } from "./lib/i18n.ts";
 import {
   matchesKeybinding,
@@ -25,6 +13,59 @@ import {
 } from "./lib/keybindings.ts";
 import { useAppStore } from "./stores/appStore.ts";
 
+const ReleaseNotesDialog = lazy(() =>
+  import("./features/about/ReleaseNotesDialog.tsx").then((m) => ({
+    default: m.ReleaseNotesDialog,
+  })),
+);
+const CommandPalette = lazy(() =>
+  import("./features/command-palette/CommandPalette.tsx").then((m) => ({
+    default: m.CommandPalette,
+  })),
+);
+const ExtensionsCenter = lazy(() =>
+  import("./features/extensions/ExtensionsCenter.tsx").then((m) => ({
+    default: m.ExtensionsCenter,
+  })),
+);
+const CloseConfirmModal = lazy(() =>
+  import("./features/native/CloseConfirmModal.tsx").then((m) => ({
+    default: m.CloseConfirmModal,
+  })),
+);
+const CloneRepoDialog = lazy(() =>
+  import("./features/projects/CloneRepoDialog.tsx").then((m) => ({
+    default: m.CloneRepoDialog,
+  })),
+);
+const ProjectModalsHost = lazy(() =>
+  import("./features/projects/ProjectModals.tsx").then((m) => ({
+    default: m.ProjectModalsHost,
+  })),
+);
+const ProjectsPage = lazy(() =>
+  import("./features/projects/ProjectsPage.tsx").then((m) => ({ default: m.ProjectsPage })),
+);
+const ScheduledPage = lazy(() =>
+  import("./features/scheduled/ScheduledPage.tsx").then((m) => ({ default: m.ScheduledPage })),
+);
+const SettingsDialog = lazy(() =>
+  import("./features/settings/SettingsDialog.tsx").then((m) => ({ default: m.SettingsDialog })),
+);
+const StartupGuideDialog = lazy(() =>
+  import("./features/startup/StartupGuideDialog.tsx").then((m) => ({
+    default: m.StartupGuideDialog,
+  })),
+);
+const WorkPanel = lazy(() =>
+  import("./features/work-panel/WorkPanel.tsx").then((m) => ({ default: m.WorkPanel })),
+);
+const WorktreeModalsHost = lazy(() =>
+  import("./features/worktree/WorktreeModals.tsx").then((m) => ({
+    default: m.WorktreeModalsHost,
+  })),
+);
+
 export function App() {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const handleAgentEvent = useAppStore((s) => s.handleAgentEvent);
@@ -32,6 +73,29 @@ export function App() {
   const mainView = useAppStore((s) => s.mainView);
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
   const workPanelMaximized = useAppStore((s) => s.workPanelMaximized);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
+  const cloneModalOpen = useAppStore((s) => s.cloneModalOpen);
+  const onboardingOpen = useAppStore((s) => s.onboardingOpen);
+  const releaseNotesOpen = useAppStore((s) => s.releaseNotesOpen);
+  const closeModalOpen = useAppStore((s) => s.closeModalOpen);
+  const hasProjectModalOpen = useAppStore(
+    (s) =>
+      s.projectEditorTarget !== null ||
+      s.instructionsModalProjectId !== undefined ||
+      s.memoryModalProjectId !== null,
+  );
+  const hasWorktreeModalOpen = useAppStore(
+    (s) => s.worktreeDeleteModalSessionId !== null || s.worktreeMergeModalSessionId !== null,
+  );
+  // Keep WorkPanel mounted once ever opened so closing it still runs its preview.hide cleanup.
+  const [workPanelMounted, setWorkPanelMounted] = useState(workPanelOpen);
+
+  useEffect(() => {
+    if (workPanelOpen && !workPanelMounted) {
+      setWorkPanelMounted(true);
+    }
+  }, [workPanelOpen, workPanelMounted]);
 
   useEffect(() => {
     void bootstrap();
@@ -218,31 +282,35 @@ export function App() {
         <Sidebar />
         <main className="relative flex min-w-0 flex-1 overflow-hidden">
           <ToastHost />
-          {mainView === "extensions" ? (
-            <ExtensionsCenter />
-          ) : mainView === "scheduled" ? (
-            <ScheduledPage />
-          ) : mainView === "projects" ? (
-            <ProjectsPage />
-          ) : (
-            <>
-              {!hideChatForMaximizedPanel && <ChatPane />}
-              <WorkPanel />
-            </>
-          )}
+          <Suspense fallback={null}>
+            {mainView === "extensions" ? (
+              <ExtensionsCenter />
+            ) : mainView === "scheduled" ? (
+              <ScheduledPage />
+            ) : mainView === "projects" ? (
+              <ProjectsPage />
+            ) : (
+              <>
+                {!hideChatForMaximizedPanel && <ChatPane />}
+                {workPanelMounted && <WorkPanel />}
+              </>
+            )}
+          </Suspense>
         </main>
       </div>
 
       <PluginFloatingWidgets />
-      <ProjectModalsHost />
-      <CloneRepoDialog />
-      <WorktreeModalsHost />
-      <CommandPalette />
-      <SettingsDialog />
-      <StartupGuideDialog />
-      <ReleaseNotesDialog />
+      <Suspense fallback={null}>
+        {hasProjectModalOpen && <ProjectModalsHost />}
+        {cloneModalOpen && <CloneRepoDialog />}
+        {hasWorktreeModalOpen && <WorktreeModalsHost />}
+        {commandPaletteOpen && <CommandPalette />}
+        {settingsOpen && <SettingsDialog />}
+        {onboardingOpen && <StartupGuideDialog />}
+        {releaseNotesOpen && <ReleaseNotesDialog />}
+        {closeModalOpen && <CloseConfirmModal />}
+      </Suspense>
       <LiveVoicePill />
-      <CloseConfirmModal />
     </div>
   );
 }

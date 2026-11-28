@@ -1,3 +1,4 @@
+import { enableCompileCache } from "node:module";
 import path from "node:path";
 import type { AcpNormalizedEvent, CloseBehavior, LauncherAction } from "@agy-desktop/shared";
 import { app, type BrowserWindow, crashReporter, session } from "electron";
@@ -27,6 +28,13 @@ import { TrayService } from "./trayService.ts";
 import { VaultSyncService } from "./vaultSyncService.ts";
 import { VoiceService } from "./voiceService.ts";
 import { createMainWindow } from "./window.ts";
+
+// Persist V8 bytecode compilation cache across launches (Node 22+ / Electron 45+)
+try {
+  enableCompileCache?.();
+} catch {
+  // Ignore on read-only or unsupported environments
+}
 
 // Enable strictly local crash dump capture (never uploaded externally)
 try {
@@ -168,7 +176,7 @@ app
       },
       logger: diagnosticsLogger,
     });
-    await builtInBrowserMcp.start().catch((err) => {
+    const mcpStartPromise = builtInBrowserMcp.start().catch((err) => {
       diagnosticsLogger.log(
         "main",
         "warn",
@@ -292,7 +300,7 @@ app
       host: activeHost,
       settingsFilePath: path.join(userDataDir, "data", "computer-use-settings.json"),
     });
-    await computerUse.hydratePersistedSettings().catch(() => {});
+    const computerUseHydratePromise = computerUse.hydratePersistedSettings().catch(() => {});
     hostClient.setOnRespawn(() => {
       void computerUse.hydratePersistedSettings().catch(() => {});
     });
@@ -412,9 +420,8 @@ app
       onSyncTaskbarBadge: syncTaskbarBadge,
     });
 
-    schedulerService.start();
-
-    const cfg = await agentBridge.getConfig().catch(() => null);
+    // Wait only for config + MCP port binding in parallel before proxy/prewarm & window creation
+    const [cfg] = await Promise.all([agentBridge.getConfig().catch(() => null), mcpStartPromise]);
     if (cfg?.networkProxy) {
       await applyElectronProxy(cfg.networkProxy).catch((err) => {
         diagnosticsLogger.log(
@@ -457,25 +464,30 @@ app
 
     mainWindow = attachMainWindow();
 
-    trayService.init(cfg?.locale ?? "zh-CN");
-    void refreshTray();
-    void syncTaskbarBadge();
+    // Defer non-critical background services until after the main window is instantiated
+    setImmediate(() => {
+      schedulerService?.start();
+      trayService?.init(cfg?.locale ?? "zh-CN");
+      void refreshTray();
+      void syncTaskbarBadge();
+      void computerUseHydratePromise;
 
-    if (cfg?.lanWebUi?.enabled) {
-      void lanWebUiServer.start(cfg.lanWebUi.port).catch((err) => {
-        diagnosticsLogger.log(
-          "main",
-          "warn",
-          `Failed to auto-start LAN WebUI: ${err instanceof Error ? err.message : String(err)}`,
-        );
+      if (cfg?.lanWebUi?.enabled) {
+        void lanWebUiServer?.start(cfg.lanWebUi.port).catch((err) => {
+          diagnosticsLogger.log(
+            "main",
+            "warn",
+            `Failed to auto-start LAN WebUI: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+      }
+
+      powerService?.apply({
+        keepAwake: cfg?.keepAwake ?? false,
+        preventScreenSleep: cfg?.preventScreenSleep ?? false,
       });
-    }
-
-    powerService.apply({
-      keepAwake: cfg?.keepAwake ?? false,
-      preventScreenSleep: cfg?.preventScreenSleep ?? false,
+      launcherService?.registerShortcut(cfg?.keybindings?.launcher);
     });
-    launcherService.registerShortcut(cfg?.keybindings?.launcher);
 
     app.on("activate", () => {
       if (!mainWindow || mainWindow.isDestroyed()) {

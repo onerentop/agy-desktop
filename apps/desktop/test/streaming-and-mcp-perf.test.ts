@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compactMcpToolText } from "../electron/main/builtInBrowserMcp.ts";
+import { canonicalizeMcpTools, compactMcpToolText } from "../electron/main/builtInBrowserMcp.ts";
 import { highlightCodeLazy, normalizeHighlightLanguage } from "../src/lib/lazyHighlight.ts";
 import {
   computeTranscriptWindow,
@@ -148,5 +148,49 @@ describe("Streaming Markdown block splitting & compaction suggestion", () => {
     // Second call hits LRU cache and returns identical HTML
     const html2 = await highlightCodeLazy("const x: number = 42;", "ts", true);
     expect(html2).toBe(html1);
+  });
+
+  it("canonicalizes MCP tool list order and nested schema keys for byte-stable prompt cache prefixes", () => {
+    const toolsA = [
+      {
+        name: "z_tool",
+        description: "Z",
+        inputSchema: {
+          type: "object",
+          properties: { b: { type: "string" }, a: { type: "number" } },
+        },
+      },
+      {
+        name: "a_tool",
+        description: "A",
+        inputSchema: {
+          properties: { y: { type: "boolean" }, x: { type: "string" } },
+          type: "object",
+        },
+      },
+    ];
+    const toolsB = [
+      {
+        name: "a_tool",
+        description: "A",
+        inputSchema: {
+          type: "object",
+          properties: { x: { type: "string" }, y: { type: "boolean" } },
+        },
+      },
+      {
+        name: "z_tool",
+        description: "Z",
+        inputSchema: {
+          properties: { a: { type: "number" }, b: { type: "string" } },
+          type: "object",
+        },
+      },
+    ];
+
+    const canonA = canonicalizeMcpTools(toolsA);
+    const canonB = canonicalizeMcpTools(toolsB);
+    expect(canonA.map((t) => t.name)).toEqual(["a_tool", "z_tool"]);
+    expect(JSON.stringify(canonA)).toBe(JSON.stringify(canonB));
   });
 });
