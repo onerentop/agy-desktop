@@ -11,7 +11,13 @@ vi.mock("electron", () => ({
 }));
 
 import { AgentBridge } from "../electron/main/agentBridge.ts";
-import { buildCompactionSummary, estimateTokens } from "../electron/main/compaction.ts";
+import {
+  buildCompactionLlmPrompt,
+  buildCompactionSummary,
+  deduplicateCompactionPaths,
+  estimateTokens,
+  sanitizeLlmCompactionSummary,
+} from "../electron/main/compaction.ts";
 import type { ExtensionsService } from "../electron/main/extensionsService.ts";
 import type { RustHostClient } from "../electron/main/hostClient.ts";
 import { OrchestratorService } from "../electron/main/orchestratorService.ts";
@@ -109,6 +115,243 @@ describe("Batch 4 compaction & prompt context continuity", () => {
     expect(goalPrompt.startsWith("/goal ")).toBe(true);
     expect(goalPrompt).toContain("[CONVERSATION COMPACTION SUMMARY]");
     expect(goalPrompt).toContain("Finish Batch 4 completely");
+  });
+
+  it("deduplicates Windows/POSIX paths and protects Progress & Decisions with per-section budgets", () => {
+    expect(
+      deduplicateCompactionPaths([
+        "D:\\workspace\\projects\\agy-desktop\\apps\\desktop\\src\\WorkPanel.tsx",
+        "D:/workspace/projects/agy-desktop/apps/desktop/src/WorkPanel.tsx",
+        "/D:/workspace/projects/agy-desktop/apps/desktop/src/WorkPanel.tsx",
+        "/d:/workspace/projects/agy-desktop/apps/desktop/src/Other.tsx",
+      ]),
+    ).toEqual([
+      "D:/workspace/projects/agy-desktop/apps/desktop/src/WorkPanel.tsx",
+      "d:/workspace/projects/agy-desktop/apps/desktop/src/Other.tsx",
+    ]);
+
+    const noisyTools: TranscriptBlock[] = Array.from({ length: 12 }, (_, idx) => ({
+      id: `tool-${idx}`,
+      sessionId: "s1",
+      turnId: "t1",
+      role: "assistant",
+      kind: "tool_call",
+      payload: {
+        title: `Edit very long component path #${idx} ${"x".repeat(80)}`,
+        status: "completed",
+        changedPaths: [
+          `D:\\workspace\\very\\long\\project\\path\\file-${idx}.ts`,
+          `D:/workspace/very/long/project/path/file-${idx}.ts`,
+          `/D:/workspace/very/long/project/path/file-${idx}.ts`,
+        ],
+      },
+      seq: idx + 1,
+      createdAt: 100 + idx,
+    }));
+
+    const blocks: TranscriptBlock[] = [
+      ...noisyTools,
+      {
+        id: "decision-1",
+        sessionId: "s1",
+        turnId: "t1",
+        role: "assistant",
+        kind: "text",
+        payload: {
+          text: "CRITICAL DECISION: Migrated compaction engine to isolated LLM summarizer with 45s timeout and deterministic fallback.",
+        },
+        seq: 20,
+        createdAt: 200,
+      },
+    ];
+
+    const res = buildCompactionSummary(blocks, "Prior work summary.");
+    expect(res.summary).toContain("### Progress & Decisions");
+    expect(res.summary).toContain("CRITICAL DECISION: Migrated compaction engine");
+  });
+
+  it("builds structured LLM compaction prompts with focus support and sanitizes LLM output", () => {
+    const blocks: TranscriptBlock[] = [
+      {
+        id: "u1",
+        sessionId: "s1",
+        turnId: "t1",
+        role: "user",
+        kind: "text",
+        payload: { text: "把一键压缩升级为真正的 LLM 语义压缩" },
+        seq: 1,
+        createdAt: 100,
+      },
+      {
+        id: "a1",
+        sessionId: "s1",
+        turnId: "t1",
+        role: "assistant",
+        kind: "text",
+        payload: {
+          text: '已完成分析。\n<!-- FOLLOW_UPS: ["next1", "next2"] -->',
+        },
+        seq: 2,
+        createdAt: 200,
+      },
+    ];
+
+    const zhPrompt = buildCompactionLlmPrompt({
+      activeBlocks: blocks,
+      priorCheckpointSummary: "先前的检查点内容",
+      locale: "zh-CN",
+      focusInstruction: "重点保留 ACP 隔离会话方案",
+    });
+    expect(zhPrompt).toContain("严禁调用任何工具");
+    expect(zhPrompt).toContain("重点保留 ACP 隔离会话方案");
+    expect(zhPrompt).toContain("<prior_checkpoint>");
+    expect(zhPrompt).toContain("先前的检查点内容");
+    expect(zhPrompt).not.toContain("FOLLOW_UPS");
+
+    const fencedOutput =
+      '```markdown\n### 核心目标与用户约束\n- 升级为真正的 LLM 语义压缩，并在失败时自动降级。\n<!-- FOLLOW_UPS: ["a"] -->\n```';
+    const cleaned = sanitizeLlmCompactionSummary(fencedOutput);
+    expect(cleaned).toBe(
+      "### 核心目标与用户约束\n- 升级为真正的 LLM 语义压缩，并在失败时自动降级。",
+    );
+    expect(sanitizeLlmCompactionSummary("ok")).toBeNull();
+  });
+
+  it("AgentBridge.compactSession uses LLM semantic summary, falls back on failure, and blocks concurrent re-entry", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-compact-llm-"));
+    try {
+      const sampleBlocks: TranscriptBlock[] = [
+        {
+          id: "b1",
+          sessionId: "s-llm",
+          turnId: "t1",
+          role: "user",
+          kind: "text",
+          payload: { text: "Upgrade context compaction to use LLM summarization" },
+          seq: 1,
+          createdAt: 100,
+        },
+        {
+          id: "b2",
+          sessionId: "s-llm",
+          turnId: "t1",
+          role: "assistant",
+          kind: "text",
+          payload: { text: "Implemented isolated ACP compaction session with fallback." },
+          seq: 2,
+          createdAt: 200,
+        },
+      ];
+
+      const makeHost = () => {
+        const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+        const host = {
+          call: vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+            calls.push({ method, params });
+            if (method === "session.get") {
+              return { id: params.id, modelId: "gemini-2.5-pro", acpSessionId: "old-acp-1" };
+            }
+            if (method === "config.get") {
+              return { locale: "zh-CN", defaultModelId: "gemini-2.5-pro" };
+            }
+            if (method === "transcript.list") return sampleBlocks;
+            if (method === "context.listCheckpoints") return [];
+            if (method === "context.createCheckpoint") {
+              return {
+                id: "cp-1",
+                sessionId: params.sessionId,
+                summary: params.summary,
+                compactedBlockCount: params.compactedBlockCount,
+                estimatedTokensBefore: params.estimatedTokensBefore,
+                estimatedTokensAfter: params.estimatedTokensAfter,
+                createdAt: 300,
+              };
+            }
+            if (method === "transcript.appendBlock") {
+              return {
+                id: "blk-cp-1",
+                sessionId: params.sessionId,
+                turnId: null,
+                role: "system",
+                kind: "compaction",
+                payload: params.payload,
+                seq: 3,
+                createdAt: 301,
+              };
+            }
+            if (method === "session.update") return { ok: true };
+            return {};
+          }),
+        } as unknown as RustHostClient;
+        return { host, calls };
+      };
+
+      const secrets = {
+        get: () => null,
+        set: () => {},
+        delete: () => {},
+        has: () => false,
+      } as unknown as SecretStore;
+
+      // 1) LLM semantic summary succeeds + concurrent compaction rejected
+      let releaseLlm!: () => void;
+      const llmGate = new Promise<void>((resolve) => {
+        releaseLlm = resolve;
+      });
+      const { host: llmHost, calls: llmCalls } = makeHost();
+      const llmBridge = new AgentBridge({
+        userDataDir: tmpDir,
+        host: llmHost,
+        secrets,
+        extensions: {} as ExtensionsService,
+        emitEvent: vi.fn(),
+        compactionSummarizer: async ({ prompt, modelId }) => {
+          expect(prompt).toContain("重点关注回退策略");
+          await llmGate;
+          return {
+            summary:
+              "### 核心目标与用户约束\n- 将一键压缩升级为隔离会话的 LLM 语义压缩，超时或异常时自动降级。\n\n### 已完成工作与代码变更\n- 更新了 `compaction.ts` 与 `agentBridge.ts`。",
+            modelId,
+          };
+        },
+      });
+
+      const firstPromise = llmBridge.compactSession("s-llm", { focus: "重点关注回退策略" });
+      await expect(llmBridge.compactSession("s-llm")).rejects.toThrow("already in progress");
+      releaseLlm();
+
+      const llmRes = await firstPromise;
+      expect(llmRes.strategy).toBe("llm");
+      expect(llmRes.modelId).toBe("gemini-2.5-pro");
+      expect(llmRes.fallbackReason).toBeNull();
+      expect(llmRes.checkpoint.summary).toContain("将一键压缩升级为隔离会话的 LLM 语义压缩");
+      expect((llmRes.block.payload as Record<string, unknown>).strategy).toBe("llm");
+      expect(
+        llmCalls.some((c) => c.method === "session.update" && c.params.acpSessionId === null),
+      ).toBe(true);
+
+      // 2) LLM failure gracefully falls back to deterministic summary
+      const { host: fbHost } = makeHost();
+      const fbBridge = new AgentBridge({
+        userDataDir: tmpDir,
+        host: fbHost,
+        secrets,
+        extensions: {} as ExtensionsService,
+        emitEvent: vi.fn(),
+        compactionSummarizer: async () => {
+          throw new Error("Simulated upstream timeout");
+        },
+      });
+
+      const fbRes = await fbBridge.compactSession("s-llm");
+      expect(fbRes.strategy).toBe("fallback");
+      expect(fbRes.fallbackReason).toContain("Simulated upstream timeout");
+      expect(fbRes.checkpoint.summary).toContain("### User Requests");
+      expect(fbRes.checkpoint.summary).toContain("### Progress & Decisions");
+      expect((fbRes.block.payload as Record<string, unknown>).strategy).toBe("fallback");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
