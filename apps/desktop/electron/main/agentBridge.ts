@@ -48,7 +48,9 @@ import {
   type RateLimitNotice,
   type SendPromptInput,
   type Session,
+  type SessionTodo,
   type SlashCommand,
+  type TodoInput,
   type TranscriptBlock,
 } from "@agy-desktop/shared";
 import { clipboard, shell } from "electron";
@@ -115,6 +117,30 @@ export function isMutatingToolCall(kind: string, title: string): boolean {
   if (MUTATING_TOOL_PATTERN.test(combined)) return true;
   if (READ_ONLY_TOOL_PATTERN.test(combined)) return false;
   return true;
+}
+
+/**
+ * Settles stale `in_progress` session todos when a turn finishes so the TaskDock never
+ * stays stuck spinning after the session is already idle:
+ * - On `completed` with no remaining `pending` items, promotes trailing `in_progress` items to `completed`.
+ * - On `cancelled`/`error`, or when later `pending` steps remain, resets `in_progress` back to `pending`.
+ * Returns `null` when no todo needs an update.
+ */
+export function settleTodosOnTurnEnd(
+  todos: readonly Pick<SessionTodo, "id" | "content" | "status" | "priority">[],
+  turnStatus: "completed" | "cancelled" | "error",
+): TodoInput[] | null {
+  const hasInProgress = todos.some((item) => item.status === "in_progress");
+  if (!hasInProgress) return null;
+  const hasPending = todos.some((item) => item.status === "pending");
+  const nextInProgressStatus: SessionTodo["status"] =
+    turnStatus === "completed" && !hasPending ? "completed" : "pending";
+  return todos.map((item) => ({
+    id: item.id,
+    content: item.content,
+    status: item.status === "in_progress" ? nextInProgressStatus : item.status,
+    priority: item.priority,
+  }));
 }
 
 const HOT_CACHE_TTL_MS = 5_000;
@@ -2293,6 +2319,17 @@ export class AgentBridge {
       status,
       error: errorMessage,
     });
+
+    // Settle any lingering `in_progress` session todos in the background so TaskDock never stays spinning after idle
+    void this.host
+      .call("todo.list", { sessionId: acc.sessionId })
+      .then(async (existingTodos) => {
+        const settled = settleTodosOnTurnEnd(existingTodos, status);
+        if (!settled) return;
+        await this.host.call("todo.replace", { sessionId: acc.sessionId, todos: settled });
+        this.emitEvent({ type: "todos_updated", sessionId: acc.sessionId });
+      })
+      .catch(() => {});
 
     if (acc.hasFileSystemMutation && acc.projectPath) {
       const capturedProjectPath = acc.projectPath;

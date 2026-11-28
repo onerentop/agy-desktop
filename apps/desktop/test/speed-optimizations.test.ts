@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isMutatingToolCall } from "../electron/main/agentBridge.ts";
+import { isMutatingToolCall, settleTodosOnTurnEnd } from "../electron/main/agentBridge.ts";
 import {
   BuiltInBrowserMcpServer,
   MCP_TOOL_CALL_NAME,
@@ -188,5 +188,42 @@ describe("speed optimization helpers", () => {
     });
     const blockedJson = (await blockedRes.json()) as { result: { isError?: boolean } };
     expect(blockedJson.result.isError).toBe(true);
+  });
+
+  it("settles lingering in_progress todos when a turn finishes so TaskDock stops spinning", () => {
+    // 1. No in_progress items -> returns null (no redundant DB write)
+    expect(
+      settleTodosOnTurnEnd(
+        [{ id: "1", content: "Done", status: "completed", priority: "medium" }],
+        "completed",
+      ),
+    ).toBeNull();
+
+    // 2. Completed turn with trailing in_progress and no remaining pending -> promotes to completed
+    const promoted = settleTodosOnTurnEnd(
+      [
+        { id: "1", content: "Step 1", status: "completed", priority: "medium" },
+        { id: "2", content: "Step 2", status: "in_progress", priority: "medium" },
+      ],
+      "completed",
+    );
+    expect(promoted?.map((t) => t.status)).toEqual(["completed", "completed"]);
+
+    // 3. Completed turn with pending steps left -> resets in_progress back to pending
+    const paused = settleTodosOnTurnEnd(
+      [
+        { id: "1", content: "Step 1", status: "in_progress", priority: "medium" },
+        { id: "2", content: "Step 2", status: "pending", priority: "medium" },
+      ],
+      "completed",
+    );
+    expect(paused?.map((t) => t.status)).toEqual(["pending", "pending"]);
+
+    // 4. Cancelled / error turn -> resets in_progress back to pending
+    const cancelled = settleTodosOnTurnEnd(
+      [{ id: "1", content: "Step 1", status: "in_progress", priority: "medium" }],
+      "cancelled",
+    );
+    expect(cancelled?.map((t) => t.status)).toEqual(["pending"]);
   });
 });

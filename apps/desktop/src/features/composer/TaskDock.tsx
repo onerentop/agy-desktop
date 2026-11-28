@@ -39,6 +39,7 @@ export function TaskDock({
   const persistedTodos = useAppStore((s) => s.todosBySession[sessionId]) ?? EMPTY_TODOS;
   const liveSteps = useAppStore((s) => s.todoStepsBySession[sessionId]) ?? EMPTY_LIVE_STEPS;
   const bgTasks = useAppStore((s) => s.bgTasksBySession[sessionId]) ?? EMPTY_BG_TASKS;
+  const isSessionRunning = useAppStore((s) => Boolean(s.runningSessions[sessionId]));
   const refreshTodos = useAppStore((s) => s.refreshTodos);
   const refreshBgTasks = useAppStore((s) => s.refreshBgTasks);
   const showToast = useAppStore((s) => s.showToast);
@@ -108,10 +109,18 @@ export function TaskDock({
 
   const doneCount = effectiveTodos.filter((item) => item.status === "completed").length;
   const activeTodo = effectiveTodos.find((item) => item.status === "in_progress");
+  const allTodosSettled =
+    effectiveTodos.length > 0 &&
+    effectiveTodos.every((item) => item.status === "completed" || item.status === "cancelled");
 
-  // Always show a slim dock bar if there are todos, bg tasks, or dock is open;
-  // also render a subtle collapsed trigger if workspace exists so users can launch bg jobs or add todos anytime.
-  const hasAnyItems = effectiveTodos.length > 0 || bgTasks.length > 0;
+  // Show the prominent dock card while there are open/in-progress todos or running bg tasks;
+  // once the turn is idle and all todos are finished, collapse down to the slim trigger row
+  // so it does not crowd the bottom of the transcript.
+  const showCompactTriggerOnly =
+    !open &&
+    runningBgCount === 0 &&
+    (effectiveTodos.length === 0 || (!isSessionRunning && allTodosSettled)) &&
+    bgTasks.length === 0;
 
   const handleAddTodo = async () => {
     const trimmed = newTodoText.trim();
@@ -180,7 +189,7 @@ export function TaskDock({
     }
   };
 
-  if (!hasAnyItems && !open) {
+  if (showCompactTriggerOnly) {
     return (
       <div
         style={{ maxWidth }}
@@ -194,8 +203,15 @@ export function TaskDock({
           }}
           className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
         >
-          <ListChecks className="h-3 w-3" />
-          <span>{t("taskDockTodosTab")}</span>
+          {effectiveTodos.length > 0 && allTodosSettled ? (
+            <CheckCircle2 className="h-3 w-3 text-[var(--status-success)]" />
+          ) : (
+            <ListChecks className="h-3 w-3" />
+          )}
+          <span>
+            {t("taskDockTodosTab")}
+            {effectiveTodos.length > 0 ? ` (${doneCount}/${effectiveTodos.length})` : ""}
+          </span>
         </button>
         <button
           type="button"
@@ -233,9 +249,15 @@ export function TaskDock({
           <span className="font-medium text-[var(--text-primary)]">
             {t("taskDockTodosTab")} ({doneCount}/{effectiveTodos.length})
           </span>
-          {!open && activeTodo && (
+          {!open && activeTodo && isSessionRunning && (
             <span className="inline-flex min-w-0 items-center gap-1 truncate text-[11px] text-[var(--status-running)]">
               <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              <span className="truncate">{activeTodo.content}</span>
+            </span>
+          )}
+          {!open && activeTodo && !isSessionRunning && (
+            <span className="inline-flex min-w-0 items-center gap-1 truncate text-[11px] text-[var(--text-muted)]">
+              <Circle className="h-2.5 w-2.5 shrink-0" />
               <span className="truncate">{activeTodo.content}</span>
             </span>
           )}
@@ -331,7 +353,7 @@ export function TaskDock({
                 >
                   {item.status === "completed" ? (
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
-                  ) : item.status === "in_progress" ? (
+                  ) : item.status === "in_progress" && isSessionRunning ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
                   ) : item.status === "cancelled" ? (
                     <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
