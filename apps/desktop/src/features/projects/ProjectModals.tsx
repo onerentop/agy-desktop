@@ -1,18 +1,28 @@
-import type { InstructionsSnapshot, ProjectMemory } from "@agy-desktop/shared";
+import {
+  type InstructionsSnapshot,
+  PI_DEFAULT_SYSTEM_PROMPT,
+  PI_DEFAULT_SYSTEM_PROMPT_ZH,
+  PROJECT_AGENTS_MD_TEMPLATE,
+  type ProjectMemory,
+} from "@agy-desktop/shared";
 import {
   BookOpen,
   Brain,
   FolderPlus,
+  Info,
   Pencil,
   Plus,
+  RotateCcw,
   Save,
   Search,
+  Sparkles,
   Star,
   Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { estimateTextTokens } from "../../lib/contextUsageMetrics.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 
 function ProjectEditorModal() {
@@ -284,45 +294,43 @@ function ProjectEditorModal() {
 
 export function InstructionsEditorPane({ projectId }: { projectId: string | null }) {
   const { t } = useTranslation();
-  const refreshProjectsAndSessions = useAppStore((s) => s.refreshProjectsAndSessions);
+  const locale = useAppStore((s) => s.config.locale);
   const showToast = useAppStore((s) => s.showToast);
 
   const [snapshot, setSnapshot] = useState<InstructionsSnapshot | null>(null);
   const [globalDraft, setGlobalDraft] = useState("");
   const [projectDraft, setProjectDraft] = useState("");
-  const [projectFile, setProjectFile] = useState<"AGENTS.md" | ".agy/instructions.md">("AGENTS.md");
-  const [projectEnabled, setProjectEnabled] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(
-    async (preferred?: "AGENTS.md" | ".agy/instructions.md") => {
-      const snap = await window.agyDesktop.projects.getInstructions(projectId, preferred);
-      setSnapshot(snap);
-      if (!preferred) {
-        setGlobalDraft(snap.globalContent);
-      }
-      setProjectDraft(snap.projectContent);
-      setProjectFile(snap.projectFile);
-      setProjectEnabled(snap.projectEnabled);
-    },
-    [projectId],
-  );
+  const recommendedGlobalTemplate =
+    locale === "zh-CN" ? PI_DEFAULT_SYSTEM_PROMPT_ZH : PI_DEFAULT_SYSTEM_PROMPT;
+
+  const load = useCallback(async () => {
+    const snap = await window.agyDesktop.projects.getInstructions(projectId, "AGENTS.md");
+    setSnapshot(snap);
+    setGlobalDraft(snap.globalContent);
+    setProjectDraft(snap.projectContent);
+  }, [projectId]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const handleSaveGlobal = async () => {
+  const handleSaveGlobal = async (overrideContent?: string) => {
+    const content = overrideContent ?? globalDraft;
     setBusy(true);
     try {
       const snap = await window.agyDesktop.projects.saveInstructions({
         scope: "global",
         projectId,
-        projectFile,
-        content: globalDraft,
+        projectFile: "AGENTS.md",
+        content,
       });
       setSnapshot(snap);
+      setGlobalDraft(snap.globalContent);
       showToast(t("instructionsSaved"), "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setBusy(false);
     }
@@ -335,10 +343,11 @@ export function InstructionsEditorPane({ projectId }: { projectId: string | null
       const snap = await window.agyDesktop.projects.saveInstructions({
         scope: "project",
         projectId,
-        projectFile,
+        projectFile: "AGENTS.md",
         content: projectDraft,
       });
       setSnapshot(snap);
+      setProjectDraft(snap.projectContent);
       showToast(t("instructionsSaved"), "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
@@ -347,74 +356,117 @@ export function InstructionsEditorPane({ projectId }: { projectId: string | null
     }
   };
 
+  const trimmedGlobal = globalDraft.trim();
+  const globalTokens = trimmedGlobal ? estimateTextTokens(trimmedGlobal) : 0;
+  const globalDirty = globalDraft !== (snapshot?.globalContent ?? "");
+  const projectDirty = projectDraft !== (snapshot?.projectContent ?? "");
+
   return (
     <div className="flex flex-col gap-4">
-      {/* Global Instructions */}
-      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-[var(--text-primary)]">
-              {t("globalInstructionsLabel")}
+      {/* Global System Instructions (unified ACP systemPrompt.append; empty = Antigravity Native) */}
+      <section className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                <Sparkles className="h-3.5 w-3.5 text-[var(--status-running)]" />
+                <span>{t("globalInstructionsLabel")}</span>
+              </span>
+              <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                {trimmedGlobal
+                  ? t("globalInstructionsAppendBadge", { tokens: globalTokens })
+                  : t("globalInstructionsNativeBadge")}
+              </span>
             </div>
-            <div className="selectable-content truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+            <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+              {t("globalInstructionsSubtitle")}
+            </p>
+            <div className="selectable-content mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
               {snapshot?.globalPath ?? "instructions.md"} ·{" "}
               {t("instructionsChars", { count: globalDraft.length })}
             </div>
           </div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleSaveGlobal()}
-            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
-          >
-            <Save className="h-3.5 w-3.5" />
-            <span>{t("save")}</span>
-          </button>
-        </div>
-        <textarea
-          rows={6}
-          value={globalDraft}
-          onChange={(e) => setGlobalDraft(e.target.value)}
-          placeholder={t("instructionsPlaceholder")}
-          className="selectable-content w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 font-mono text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-        />
-      </section>
 
-      {/* Project Instructions */}
-      {projectId && (
-        <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-[var(--text-primary)]">
-                {t("projectInstructionsLabel")}
-              </div>
-              <div className="selectable-content truncate font-mono text-[10.5px] text-[var(--text-muted)]">
-                {projectFile} · {t("instructionsChars", { count: projectDraft.length })}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
-                {(["AGENTS.md", ".agy/instructions.md"] as const).map((file) => (
-                  <button
-                    key={file}
-                    type="button"
-                    onClick={() => void load(file)}
-                    className={`rounded-md px-2 py-0.5 font-mono ${
-                      projectFile === file
-                        ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)]"
-                    }`}
-                  >
-                    {file}
-                  </button>
-                ))}
-              </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setGlobalDraft(recommendedGlobalTemplate)}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>{t("globalInstructionsFillTemplate")}</span>
+            </button>
+            {trimmedGlobal && (
               <button
                 type="button"
                 disabled={busy}
+                onClick={() => void handleSaveGlobal("")}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>{t("globalInstructionsClear")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy || !globalDirty}
+              onClick={() => void handleSaveGlobal()}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>{t("save")}</span>
+            </button>
+          </div>
+        </div>
+
+        <textarea
+          rows={7}
+          value={globalDraft}
+          onChange={(e) => setGlobalDraft(e.target.value)}
+          placeholder={t("instructionsPlaceholder")}
+          className="selectable-content w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 font-mono text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+        />
+
+        <div className="flex items-start gap-2 rounded-lg bg-[var(--bg-surface)]/70 px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-80" />
+          <span>{t("globalInstructionsNote")}</span>
+        </div>
+      </section>
+
+      {/* Project Instructions (Standard AGENTS.md, natively discovered by Antigravity) */}
+      {projectId && (
+        <section className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-[var(--text-primary)]">
+                {t("projectInstructionsLabel")}
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                {t("projectInstructionsSubtitle")}
+              </p>
+              <div className="selectable-content mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                AGENTS.md · {t("instructionsChars", { count: projectDraft.length })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {!projectDraft.trim() && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setProjectDraft(PROJECT_AGENTS_MD_TEMPLATE)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>{t("projectInstructionsFillTemplate")}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy || !projectDirty}
                 onClick={() => void handleSaveProject()}
-                className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
               >
                 <Save className="h-3.5 w-3.5" />
                 <span>{t("save")}</span>
@@ -422,41 +474,12 @@ export function InstructionsEditorPane({ projectId }: { projectId: string | null
             </div>
           </div>
 
-          <div className="mb-3 flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
-            <span className="text-[var(--text-secondary)]">{t("projectInstructionsToggle")}</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={projectEnabled}
-              onClick={async () => {
-                const next = !projectEnabled;
-                setProjectEnabled(next);
-                await window.agyDesktop.projects.update({
-                  id: projectId,
-                  instructionsEnabled: next,
-                });
-                await refreshProjectsAndSessions();
-              }}
-              className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-                projectEnabled ? "bg-[var(--accent-neutral)]" : "bg-[var(--border-strong)]"
-              }`}
-            >
-              <span
-                className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full transition-transform ${
-                  projectEnabled
-                    ? "translate-x-4 bg-[var(--accent-contrast)]"
-                    : "translate-x-0 bg-[var(--bg-surface)]"
-                }`}
-              />
-            </button>
-          </div>
-
           <textarea
             rows={8}
             value={projectDraft}
             onChange={(e) => setProjectDraft(e.target.value)}
             placeholder={t("instructionsPlaceholder")}
-            className="selectable-content w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 font-mono text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+            className="selectable-content w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 font-mono text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
           />
         </section>
       )}

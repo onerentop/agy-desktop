@@ -447,12 +447,23 @@ const resources = {
       projectInstructionsMenu: "项目指令…",
       tabInstructions: "指令规范",
       instructionsTitle: "全局与项目指令",
-      globalInstructionsLabel: "全局指令",
-      projectInstructionsLabel: "项目指令",
+      globalInstructionsLabel: "全局系统指令",
+      globalInstructionsSubtitle:
+        "通过 ACP systemPrompt.append 注入系统层（留空即保持 Antigravity 原生默认）；工作区 AGENTS.md 去重与首轮静态上下文注入已自动开启。",
+      globalInstructionsNativeBadge: "Antigravity 原生默认",
+      globalInstructionsAppendBadge: "系统级追加 · ~{{tokens}} tokens",
+      globalInstructionsFillTemplate: "填入推荐模板",
+      globalInstructionsClear: "清空恢复原生",
+      globalInstructionsNote:
+        "说明：仅作用于系统级追加（无法覆盖 Antigravity 原生 ~10.8k 核心底座），保存后对新会话生效；自动清洗隐形字符、敏感密钥及已知触发网关 429 的第三方框架标签。",
+      projectInstructionsLabel: "项目指令（AGENTS.md）",
+      projectInstructionsSubtitle:
+        "由 Antigravity 原生自动发现并加载，此处直接编辑当前项目根目录 AGENTS.md（建议仅写项目命令、架构约束与文档索引）。",
+      projectInstructionsFillTemplate: "填入骨架模板",
       projectInstructionsToggle: "为当前项目启用指令注入",
       instructionsChars: "{{count}} 字符",
-      instructionsSaved: "指令已保存",
-      instructionsPlaceholder: "编写系统级编码约定、工作流要求或项目背景说明…",
+      instructionsSaved: "指令已保存，新会话将自动生效",
+      instructionsPlaceholder: "留空即使用 Antigravity 原生默认；填写跨项目行为规范或安全边界…",
 
       projectMemoryMenu: "项目记忆…",
       memoryTitle: "项目长期记忆",
@@ -1719,13 +1730,24 @@ const resources = {
       projectInstructionsMenu: "Project instructions…",
       tabInstructions: "Instructions",
       instructionsTitle: "Global & Project Instructions",
-      globalInstructionsLabel: "Global Instructions",
-      projectInstructionsLabel: "Project Instructions",
+      globalInstructionsLabel: "Global System Instructions",
+      globalInstructionsSubtitle:
+        "Appended at system level via ACP systemPrompt.append (leave empty for pure Antigravity Native); workspace AGENTS.md deduplication and first-turn static context injection are always enabled.",
+      globalInstructionsNativeBadge: "Antigravity Native",
+      globalInstructionsAppendBadge: "System Append · ~{{tokens}} tokens",
+      globalInstructionsFillTemplate: "Use Recommended Template",
+      globalInstructionsClear: "Clear (Native)",
+      globalInstructionsNote:
+        "Note: Appends on top of Antigravity's ~10.8k native system base and applies to new sessions. Hidden characters, leaked secrets, and known 429-triggering third-party harness tags are stripped automatically.",
+      projectInstructionsLabel: "Project Instructions (AGENTS.md)",
+      projectInstructionsSubtitle:
+        "Natively discovered and loaded by Antigravity. Edit your repository root AGENTS.md directly (keep it focused on commands, architecture invariants, and doc links).",
+      projectInstructionsFillTemplate: "Insert Skeleton",
       projectInstructionsToggle: "Enable project instructions injection",
       instructionsChars: "{{count}} chars",
-      instructionsSaved: "Instructions saved",
+      instructionsSaved: "Instructions saved; new sessions will apply automatically",
       instructionsPlaceholder:
-        "Write persistent coding standards, architectural rules, or workspace guidance…",
+        "Leave empty for Antigravity Native defaults, or write cross-project behavior & safety rules…",
 
       projectMemoryMenu: "Project memory…",
       memoryTitle: "Project Memory",

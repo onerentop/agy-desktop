@@ -119,11 +119,45 @@ export interface ResolvedSystemPromptSpec {
 }
 
 /**
- * Detects legacy persisted default system prompts that contained the third-party
- * "running inside pi, a coding agent harness" signature, which triggers faux HTTP 429
- * (`RESOURCE_EXHAUSTED`) responses on Antigravity's Cloud Code gateway.
+ * Detects legacy persisted default system prompts or third-party harness tags that trigger
+ * faux HTTP 429 (`RESOURCE_EXHAUSTED`) responses on Antigravity's Cloud Code gateway.
  */
-const LEGACY_BLOCKED_HARNESS_PATTERN = /running inside pi,\s*a coding agent harness/i;
+const LEGACY_BLOCKED_HARNESS_PATTERN = /running inside pi,\s*a coding agent harness/gi;
+const BLOCKED_SYSTEM_CONVENTIONS_TAG = /<\/?system-conventions>/gi;
+
+function sanitizeGatewayTriggerPatterns(text: string): string {
+  return text
+    .replace(LEGACY_BLOCKED_HARNESS_PATTERN, "running inside AGY Desktop")
+    .replace(BLOCKED_SYSTEM_CONVENTIONS_TAG, "");
+}
+
+/**
+ * Resolves the unified global system prompt passed to ACP `_meta.antigravity.systemPrompt.append`.
+ *
+ * Single source of truth:
+ * 1. Non-empty global `instructions.md` content (sanitized & stripped of known 429-triggering tags).
+ * 2. Backward-compatibility fallback for users who previously saved a custom prompt in
+ *    `config.systemPrompt.customPrompt` while leaving `instructions.md` empty.
+ * 3. `null` when empty (pure Antigravity Native default, lowest token footprint).
+ */
+export function resolveGlobalSystemPrompt(
+  globalInstructions: string | null | undefined,
+  legacyPolicy?: SystemPromptPolicy,
+): string | null {
+  const fromFile = sanitizePromptText(sanitizeGatewayTriggerPatterns(globalInstructions ?? ""));
+  if (fromFile) {
+    return fromFile;
+  }
+  if (legacyPolicy?.preset === "custom") {
+    const legacyCustom = sanitizePromptText(
+      sanitizeGatewayTriggerPatterns(legacyPolicy.customPrompt ?? ""),
+    );
+    if (legacyCustom) {
+      return legacyCustom;
+    }
+  }
+  return null;
+}
 
 export function resolveEffectiveSystemPrompt(
   policy: SystemPromptPolicy | undefined,

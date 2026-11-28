@@ -865,6 +865,16 @@ export class ExtensionsService {
 
   // --- Global & Project Instructions ---
 
+  getGlobalInstructionsContent(): string {
+    try {
+      return fs.existsSync(this.globalInstructionsPath)
+        ? fs.readFileSync(this.globalInstructionsPath, "utf8")
+        : "";
+    } catch {
+      return "";
+    }
+  }
+
   async getInstructions(
     projectId: string | null,
     preferredFile?: "AGENTS.md" | ".agy/instructions.md",

@@ -169,7 +169,7 @@ describe("Batch 2 prompt context assembly (instructions, memory, skills, subagen
       userText: "检查一下构建脚本",
       sessionMode: "agent",
       systemPrompt:
-        "You are a coding assistant running inside AGY Desktop. Help users inspect files, run commands, and modify code efficiently.\n\n<rules>\n- Read relevant code and callers before editing; prefer targeted edits over full rewrites and batch edits to the same file when possible.\n- Batch independent read-only, search, or subagent calls in parallel in one turn, and chain sequential shell checks in one command to reduce round-trip overhead.\n- Verify changes with targeted lint, typecheck, or tests and report outcomes honestly.\n- Be concise, direct, and show clear file paths when referencing files.\n</rules>",
+        "# Global Behavior Guidelines\n\n- **Conclusion first**: Give root causes, code evidence, and concrete plans directly; never guess about unread files or unexecuted commands.\n\n- **Read before editing**: Inspect target files and callers before changing code; follow existing architecture and dependencies, keeping diffs minimal and focused.\n\n- **Root-cause verification**: Fix underlying causes instead of weakening assertions or skipping checks; run targeted lint, typecheck, or tests after edits and report results honestly.\n\n- **Git & safety bounds**: Never run `git commit`, `git push`, hard resets, or delete user files unless explicitly asked; do not leave temporary scripts or secrets in the workspace.",
       skipStaticContext: true,
       preferredLocale: "zh-CN",
       showFollowUpSuggestions: true,
@@ -177,7 +177,7 @@ describe("Batch 2 prompt context assembly (instructions, memory, skills, subagen
     expect(zhPrompt.startsWith("[LANGUAGE REQUIREMENT — 强制中文思考与回复]")).toBe(true);
     expect(zhPrompt).toContain("思考过程");
     expect(zhPrompt).toContain("简体中文");
-    expect(zhPrompt).toContain("你是运行在 AGY Desktop 中的中文编程智能体助手");
+    expect(zhPrompt).toContain("全局行为规范");
     expect(zhPrompt).toContain("[后续建议]");
   });
 

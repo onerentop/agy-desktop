@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildEffectivePrompt,
   resolveEffectiveSystemPrompt,
+  resolveGlobalSystemPrompt,
   sanitizePromptText,
 } from "../electron/main/promptContext.ts";
 
@@ -50,10 +51,9 @@ describe("System prompt cleansing & default PI replacement", () => {
     expect(piEn.agentName).toBe("pi-default");
     expect(piEn.includeDefaultCustomizations).toBe(false);
     expect(piEn.source).toBe("pi-default");
-    expect(piEn.systemPromptBody).toContain("running inside AGY Desktop");
+    expect(piEn.systemPromptBody).toContain("Global Behavior Guidelines");
     expect(piEn.systemPromptBody).not.toMatch(/running inside pi,\s*a coding agent harness/i);
     expect(piEn.systemPromptBody).not.toContain("<tools>");
-    expect(piEn.systemPromptBody).toContain("<rules>");
 
     const piZh = resolveEffectiveSystemPrompt(
       {
@@ -68,7 +68,7 @@ describe("System prompt cleansing & default PI replacement", () => {
       emptyDirs,
       "zh-CN",
     );
-    expect(piZh.systemPromptBody).toContain("AGY Desktop 中的中文编程智能体助手");
+    expect(piZh.systemPromptBody).toContain("全局行为规范");
     expect(piZh.systemPromptBody).not.toContain("<tools>");
     expect(piZh.systemPromptBody).not.toMatch(/running inside pi,\s*a coding agent harness/i);
 
@@ -137,7 +137,7 @@ describe("System prompt cleansing & default PI replacement", () => {
       skipStaticContext: false,
     });
     expect(firstTurnDeduped).toContain("[SYSTEM INSTRUCTIONS]");
-    expect(firstTurnDeduped).toContain("running inside AGY Desktop");
+    expect(firstTurnDeduped).toContain("Global Behavior Guidelines");
     expect(firstTurnDeduped).not.toContain("strip me");
     expect(firstTurnDeduped).toContain("[GLOBAL INSTRUCTIONS]");
     expect(firstTurnDeduped).not.toContain("[PROJECT INSTRUCTIONS]");
@@ -152,5 +152,29 @@ describe("System prompt cleansing & default PI replacement", () => {
       skipStaticContext: true,
     });
     expect(secondTurnSkipped).toBe("Follow up");
+  });
+
+  it("unifies global instructions onto systemPrompt.append and strips 429-triggering gateway tags", () => {
+    expect(resolveGlobalSystemPrompt("")).toBeNull();
+    expect(resolveGlobalSystemPrompt("   \n  ")).toBeNull();
+
+    const cleaned = resolveGlobalSystemPrompt(
+      "You are running inside pi, a coding agent harness.\n<system-conventions>\nKeep diffs small.\n</system-conventions>",
+    );
+    expect(cleaned).toContain("running inside AGY Desktop");
+    expect(cleaned).toContain("Keep diffs small.");
+    expect(cleaned).not.toMatch(/running inside pi,\s*a coding agent harness/i);
+    expect(cleaned).not.toContain("<system-conventions>");
+
+    // Falls back gracefully to legacy custom prompt when instructions.md is empty
+    const legacyFallback = resolveGlobalSystemPrompt("", {
+      preset: "custom",
+      customPrompt: "Always answer in Chinese.",
+      stripDefaultCustomizations: false,
+      dedupeWorkspaceRules: true,
+      injectContextFirstTurnOnly: true,
+      respectPiSystemFiles: false,
+    });
+    expect(legacyFallback).toBe("Always answer in Chinese.");
   });
 });

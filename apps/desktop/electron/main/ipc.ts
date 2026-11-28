@@ -688,6 +688,10 @@ export function registerIpcHandlers(deps: {
     ) => {
       const res = await extensions.saveInstructions(input);
       agent.invalidateCaches();
+      if (input.scope === "global") {
+        // Refresh idle prewarmed ACP runtimes so new sessions immediately pick up updated systemPrompt.append
+        void agent.invalidateRuntimes().catch(() => {});
+      }
       return res;
     },
   );

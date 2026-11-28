@@ -66,8 +66,8 @@ import {
   inferModeRunStage,
   parseInvokedSkill,
   parseInvokedSubagent,
-  resolveEffectiveSystemPrompt,
   resolveFileLineReferences,
+  resolveGlobalSystemPrompt,
   resolvePostTurnModeRunAction,
 } from "./promptContext.ts";
 import type { SecretStore } from "./secrets.ts";
@@ -464,17 +464,15 @@ export class AgentBridge {
     const userMcpServers =
       params.userMcpServers ?? (await this.getCachedUserMcpServers(params.projectId));
     const profileDir = this.resolveProfileDir(params.activeProfile.slug);
-    const sysPromptSpec = resolveEffectiveSystemPrompt(
+    const systemPromptAppend = resolveGlobalSystemPrompt(
+      this.extensions.getGlobalInstructionsContent(),
       params.cfg.systemPrompt,
-      params.cwd,
-      undefined,
-      params.cfg.locale,
     );
     const projectKey = this.computeProjectStandbyKey(
       params.cwd,
       params.additionalDirs,
       userMcpServers,
-      sysPromptSpec.systemPromptBody,
+      systemPromptAppend,
     );
     if (this.pool.hasWarmProjectStandby(projectKey)) return;
 
@@ -492,7 +490,7 @@ export class AgentBridge {
       cwd: params.cwd,
       additionalDirs: params.additionalDirs,
       mcpServers,
-      systemPromptAppend: sysPromptSpec.systemPromptBody,
+      systemPromptAppend,
       defaultModelId: params.cfg.defaultModelId,
       defaultThoughtLevel: params.cfg.defaultThoughtLevel ?? "medium",
       binaryPath: params.binaryPath,
@@ -503,7 +501,7 @@ export class AgentBridge {
       vertexLocation: params.activeProfile.vertexLocation,
       vertexCredentialsPath: params.activeProfile.vertexCredentialsPath,
       networkProxy: params.cfg.networkProxy,
-      includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
+      includeDefaultCustomizations: true,
       onRelease: (id) => {
         this.onReleasePrewarmSession?.(id);
       },
@@ -545,12 +543,6 @@ export class AgentBridge {
       const profileDir = this.resolveProfileDir(activeProfile.slug);
       this.ensureManagedAgentFilesCleaned(profileDir);
 
-      const sysPromptSpec = resolveEffectiveSystemPrompt(
-        cfg.systemPrompt,
-        null,
-        undefined,
-        cfg.locale,
-      );
       await this.pool.prewarmStandby({
         binaryPath: resolved.path,
         profile: profileDir,
@@ -560,7 +552,7 @@ export class AgentBridge {
         vertexLocation: activeProfile.vertexLocation,
         vertexCredentialsPath: activeProfile.vertexCredentialsPath,
         networkProxy: cfg.networkProxy,
-        includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
+        includeDefaultCustomizations: true,
       });
       this.logger?.log(
         "acp",
@@ -671,21 +663,14 @@ export class AgentBridge {
       ...builtInMcpServers.filter((s) => !existingMcpNames.has(s.name.trim().toLowerCase())),
     ];
     const profileDir = this.resolveProfileDir(activeProfile.slug);
-    const sysPromptSpec = resolveEffectiveSystemPrompt(
+    const systemPromptAppend = resolveGlobalSystemPrompt(
+      this.extensions.getGlobalInstructionsContent(),
       cfg.systemPrompt,
-      effectiveWorkspacePath,
-      undefined,
-      cfg.locale,
     );
     const canClaimProjectStandby =
       !session.acpSessionId && !session.parentSessionId && Boolean(this.onRebindPrewarmSession);
     const projectStandbyKey = canClaimProjectStandby
-      ? this.computeProjectStandbyKey(
-          cwd,
-          additionalDirs,
-          userMcpServers,
-          sysPromptSpec.systemPromptBody,
-        )
+      ? this.computeProjectStandbyKey(cwd, additionalDirs, userMcpServers, systemPromptAppend)
       : null;
 
     const { started, fromStandby, fromProjectStandby } = await this.pool.ensureStarted({
@@ -693,7 +678,7 @@ export class AgentBridge {
       cwd,
       additionalDirs,
       mcpServers,
-      systemPromptAppend: sysPromptSpec.systemPromptBody,
+      systemPromptAppend,
       binaryPath: resolved.path,
       profile: profileDir,
       authMethod: activeProfile.authMethod,
@@ -702,7 +687,7 @@ export class AgentBridge {
       vertexLocation: activeProfile.vertexLocation,
       vertexCredentialsPath: activeProfile.vertexCredentialsPath,
       networkProxy: cfg.networkProxy,
-      includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
+      includeDefaultCustomizations: true,
       resumeAcpSessionId: session.acpSessionId,
       projectStandbyKey,
       onRebindPrewarmSession: this.onRebindPrewarmSession,
@@ -1420,12 +1405,6 @@ export class AgentBridge {
     }
     const probeSessionId = `__model-probe__-${crypto.randomUUID().slice(0, 8)}`;
     const tempCwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-probe-"));
-    const sysPromptSpec = resolveEffectiveSystemPrompt(
-      cfg.systemPrompt,
-      null,
-      undefined,
-      cfg.locale,
-    );
     let probedAcpSessionId: string | null = null;
     try {
       const { started } = await this.pool.ensureStarted({
@@ -1439,7 +1418,7 @@ export class AgentBridge {
         vertexLocation: active.vertexLocation,
         vertexCredentialsPath: active.vertexCredentialsPath,
         networkProxy: cfg.networkProxy,
-        includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
+        includeDefaultCustomizations: true,
         callbacks: this.makeCallbacks(),
       });
       probedAcpSessionId = started?.acpSessionId ?? null;
@@ -1915,11 +1894,9 @@ export class AgentBridge {
           ];
           const profileDir = this.resolveProfileDir(activeProfile.slug);
 
-          const sysPromptSpec = resolveEffectiveSystemPrompt(
+          const systemPromptAppend = resolveGlobalSystemPrompt(
+            this.extensions.getGlobalInstructionsContent(),
             cfg.systemPrompt,
-            effectiveWorkspacePath,
-            undefined,
-            cfg.locale,
           );
           // Clean up any legacy managed agent manifests once per profile (avoids sync fs I/O on every turn).
           this.ensureManagedAgentFilesCleaned(profileDir);
@@ -1934,7 +1911,7 @@ export class AgentBridge {
                 cwd,
                 effectiveAdditionalDirs,
                 userMcpServers,
-                sysPromptSpec.systemPromptBody,
+                systemPromptAppend,
               )
             : null;
 
@@ -1951,7 +1928,7 @@ export class AgentBridge {
               cwd,
               additionalDirs: effectiveAdditionalDirs,
               mcpServers,
-              systemPromptAppend: sysPromptSpec.systemPromptBody,
+              systemPromptAppend,
               binaryPath: resolved.path ?? "agy",
               profile: profileDir,
               authMethod: activeProfile.authMethod,
@@ -1960,7 +1937,7 @@ export class AgentBridge {
               vertexLocation: activeProfile.vertexLocation,
               vertexCredentialsPath: activeProfile.vertexCredentialsPath,
               networkProxy: cfg.networkProxy,
-              includeDefaultCustomizations: sysPromptSpec.includeDefaultCustomizations,
+              includeDefaultCustomizations: true,
               resumeAcpSessionId: session.acpSessionId,
               projectStandbyKey,
               onRebindPrewarmSession: this.onRebindPrewarmSession,
@@ -2100,20 +2077,18 @@ export class AgentBridge {
             session.acpSessionId && (!started || started.acpSessionId === session.acpSessionId),
           );
           const isSubsequentTurn = resumedExistingSession;
-          const skipStaticContext =
-            Boolean(cfg.systemPrompt?.injectContextFirstTurnOnly) && isSubsequentTurn;
-          const skipProjectInstructions =
-            Boolean(cfg.systemPrompt?.dedupeWorkspaceRules) &&
-            instSnap?.projectFile === "AGENTS.md";
+          // Always inject static context on first turn only and deduplicate workspace AGENTS.md
+          // (Antigravity auto-discovers root AGENTS.md natively into <user_rules>).
+          const skipStaticContext = isSubsequentTurn;
+          const skipProjectInstructions = instSnap?.projectFile === "AGENTS.md";
 
-          const desiredSysPrompt = sysPromptSpec.systemPromptBody?.trim() ?? "";
+          const desiredSysPrompt = systemPromptAppend?.trim() ?? "";
           const carriedNativelyByAcp =
             Boolean(desiredSysPrompt) && runtime.nativeSystemPromptApplied === desiredSysPrompt;
           const shouldInjectSystemPrompt =
             Boolean(desiredSysPrompt) &&
             !carriedNativelyByAcp &&
             (!isSubsequentTurn ||
-              !cfg.systemPrompt?.injectContextFirstTurnOnly ||
               this.appliedSystemPromptBySession.get(session.id) !== desiredSysPrompt);
           if (desiredSysPrompt) {
             this.appliedSystemPromptBySession.set(session.id, desiredSysPrompt);
@@ -2144,7 +2119,8 @@ export class AgentBridge {
             userText: workingText,
             sessionMode: session.mode,
             systemPrompt: shouldInjectSystemPrompt ? desiredSysPrompt : null,
-            globalInstructions: instSnap?.globalContent,
+            // Global instructions are unified onto ACP systemPrompt.append (with single-copy fallback above)
+            globalInstructions: undefined,
             projectInstructions: instSnap?.projectContent,
             instructionsEnabled: projectInstructionsEnabled,
             skipStaticContext,
