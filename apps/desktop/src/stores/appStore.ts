@@ -46,9 +46,12 @@ import {
 } from "@agy-desktop/shared";
 import { create } from "zustand";
 import {
+  closeTelemetryWaitWindowIfIdle,
   createEmptySessionTelemetry,
-  estimateTextTokens,
+  openTelemetryWaitWindow,
   type SessionTelemetry,
+  settleCompletedTurnTelemetry,
+  settlePostToolNetworkWait,
 } from "../lib/contextUsageMetrics.ts";
 import { i18n } from "../lib/i18n.ts";
 
@@ -1869,7 +1872,12 @@ export const useAppStore = create<AppState>((set, get) => ({
             activeLiveOutputChars: 0,
             activeLiveThinkingChars: 0,
             activeToolStarts: {},
+            activeToolWindowStartedAt: null,
             activeToolElapsedMs: 0,
+            activeNetworkElapsedMs: 0,
+            activePostToolWaitStartedAt: null,
+            activeTurnOutputTokens: 0,
+            activeTurnThinkingTokens: 0,
           },
         },
       };
@@ -1898,6 +1906,13 @@ export const useAppStore = create<AppState>((set, get) => ({
                   activeTurnStartedAt: null,
                   activeFirstTokenAt: null,
                   activeLastTokenAt: null,
+                  activeToolStarts: {},
+                  activeToolWindowStartedAt: null,
+                  activeToolElapsedMs: 0,
+                  activeNetworkElapsedMs: 0,
+                  activePostToolWaitStartedAt: null,
+                  activeTurnOutputTokens: 0,
+                  activeTurnThinkingTokens: 0,
                 },
               },
             }
@@ -2050,13 +2065,14 @@ export const useAppStore = create<AppState>((set, get) => ({
                   ];
           }
 
+          const settledTel = settlePostToolNetworkWait(prevTel, delta.firstAt);
           nextTelemetry[sid] = {
-            ...prevTel,
+            ...settledTel,
             activeTurnStartedAt: turnStart,
-            activeFirstTokenAt: prevTel.activeFirstTokenAt ?? delta.firstAt,
-            activeLastTokenAt: delta.lastAt,
-            activeLiveOutputChars: prevTel.activeLiveOutputChars + delta.text.length,
-            activeLiveThinkingChars: prevTel.activeLiveThinkingChars + delta.thinking.length,
+            activeFirstTokenAt: settledTel.activeFirstTokenAt ?? delta.firstAt,
+            activeLastTokenAt: Math.max(settledTel.activeLastTokenAt ?? 0, delta.lastAt),
+            activeLiveOutputChars: settledTel.activeLiveOutputChars + delta.text.length,
+            activeLiveThinkingChars: settledTel.activeLiveThinkingChars + delta.thinking.length,
           };
         }
 
@@ -2116,6 +2132,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                 activeToolStarts: {},
                 activeToolWindowStartedAt: null,
                 activeToolElapsedMs: 0,
+                activeNetworkElapsedMs: 0,
+                activePostToolWaitStartedAt: null,
                 activeTurnOutputTokens: 0,
                 activeTurnThinkingTokens: 0,
               },
@@ -2193,25 +2211,32 @@ export const useAppStore = create<AppState>((set, get) => ({
           const turnStart =
             prevTel.activeTurnStartedAt ?? s.turnStartedAtBySession[event.sessionId] ?? now;
           const nextToolStarts = { ...prevTel.activeToolStarts };
-          let nextToolElapsed = prevTel.activeToolElapsedMs;
-          let nextToolWindowStart = prevTel.activeToolWindowStartedAt ?? null;
-          const hadActiveTools = Object.keys(nextToolStarts).length > 0;
-          if (event.status === "in_progress" || event.status === "pending") {
+          const isToolStarting = event.status === "in_progress" || event.status === "pending";
+          let updatedTel: SessionTelemetry = {
+            ...prevTel,
+            activeTurnStartedAt: turnStart,
+            activeFirstTokenAt: prevTel.activeFirstTokenAt ?? now,
+            // Only advance `activeLastTokenAt` when the model invokes a tool, NOT when tool
+            // execution finishes later (which would attribute tool/idle lag to decode duration).
+            activeLastTokenAt: isToolStarting
+              ? Math.max(prevTel.activeLastTokenAt ?? 0, now)
+              : prevTel.activeLastTokenAt,
+            activeToolStarts: nextToolStarts,
+          };
+          if (isToolStarting) {
             if (nextToolStarts[event.toolCallId] === undefined) {
               nextToolStarts[event.toolCallId] = now;
             }
-            if (!hadActiveTools && nextToolWindowStart === null) {
-              nextToolWindowStart = now;
-            }
+            updatedTel = openTelemetryWaitWindow(updatedTel, now);
           } else {
             if (nextToolStarts[event.toolCallId] !== undefined) {
               delete nextToolStarts[event.toolCallId];
             }
-            const hasActiveToolsNow = Object.keys(nextToolStarts).length > 0;
-            if (!hasActiveToolsNow && nextToolWindowStart !== null) {
-              nextToolElapsed += Math.max(0, now - nextToolWindowStart);
-              nextToolWindowStart = null;
-            }
+            const hasRemainingWaits =
+              Object.keys(nextToolStarts).length > 0 ||
+              (s.pendingPermissionsBySession[event.sessionId]?.length ?? 0) > 0 ||
+              (s.pendingAsksBySession[event.sessionId]?.length ?? 0) > 0;
+            updatedTel = closeTelemetryWaitWindowIfIdle(updatedTel, now, hasRemainingWaits);
           }
 
           return {
@@ -2229,15 +2254,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             },
             telemetryBySession: {
               ...s.telemetryBySession,
-              [event.sessionId]: {
-                ...prevTel,
-                activeTurnStartedAt: turnStart,
-                activeFirstTokenAt: prevTel.activeFirstTokenAt ?? now,
-                activeLastTokenAt: now,
-                activeToolStarts: nextToolStarts,
-                activeToolWindowStartedAt: nextToolWindowStart,
-                activeToolElapsedMs: nextToolElapsed,
-              },
+              [event.sessionId]: updatedTel,
             },
           };
         });
@@ -2326,23 +2343,45 @@ export const useAppStore = create<AppState>((set, get) => ({
         break;
       case "permission_request":
         set((s) => {
-          const prev = s.pendingPermissionsBySession[event.request.sessionId] ?? [];
+          const sid = event.request.sessionId;
+          const prev = s.pendingPermissionsBySession[sid] ?? [];
+          const prevTel = s.telemetryBySession[sid];
+          const now = Date.now();
           return {
             pendingPermissionsBySession: {
               ...s.pendingPermissionsBySession,
-              [event.request.sessionId]: [...prev, event.request],
+              [sid]: [...prev, event.request],
             },
+            ...(prevTel && s.runningSessions[sid]
+              ? {
+                  telemetryBySession: {
+                    ...s.telemetryBySession,
+                    [sid]: openTelemetryWaitWindow(prevTel, now),
+                  },
+                }
+              : {}),
           };
         });
         break;
       case "ask_question":
         set((s) => {
-          const prev = s.pendingAsksBySession[event.request.sessionId] ?? [];
+          const sid = event.request.sessionId;
+          const prev = s.pendingAsksBySession[sid] ?? [];
+          const prevTel = s.telemetryBySession[sid];
+          const now = Date.now();
           return {
             pendingAsksBySession: {
               ...s.pendingAsksBySession,
-              [event.request.sessionId]: [...prev, event.request],
+              [sid]: [...prev, event.request],
             },
+            ...(prevTel && s.runningSessions[sid]
+              ? {
+                  telemetryBySession: {
+                    ...s.telemetryBySession,
+                    [sid]: openTelemetryWaitWindow(prevTel, now),
+                  },
+                }
+              : {}),
           };
         });
         break;
@@ -2371,44 +2410,14 @@ export const useAppStore = create<AppState>((set, get) => ({
           delete nextRuntimeStatus[event.sessionId];
 
           const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
-          const turnStart =
-            prevTel.activeTurnStartedAt ?? s.turnStartedAtBySession[event.sessionId];
-          let turnToolMs = prevTel.activeToolElapsedMs;
-          if (prevTel.activeToolWindowStartedAt) {
-            turnToolMs += Math.max(0, now - prevTel.activeToolWindowStartedAt);
-          } else {
-            const activeStarts = Object.values(prevTel.activeToolStarts);
-            if (activeStarts.length > 0) {
-              turnToolMs += Math.max(0, now - Math.min(...activeStarts));
-            }
-          }
-          if (turnStart) {
-            turnToolMs = Math.min(turnToolMs, Math.max(0, now - turnStart));
-          }
-          const turnNetworkMs =
-            turnStart && prevTel.activeFirstTokenAt
-              ? Math.max(0, prevTel.activeFirstTokenAt - turnStart)
-              : turnStart
-                ? Math.max(0, now - turnStart - turnToolMs)
-                : 0;
-          const turnModelMs = prevTel.activeFirstTokenAt
-            ? Math.max(
-                0,
-                (prevTel.activeLastTokenAt ?? now) - prevTel.activeFirstTokenAt - turnToolMs,
-              )
-            : 0;
-
-          const liveText = s.streamingTextBySession[event.sessionId] ?? "";
-          const liveThink = s.streamingThinkingBySession[event.sessionId] ?? "";
-          const reportedGen = prevTel.lastTurnOutputTokens + prevTel.lastTurnThinkingTokens;
-          const estGen = estimateTextTokens(liveText) + estimateTextTokens(liveThink);
-          const measuredGen = reportedGen > 0 ? reportedGen : estGen;
-          const measuredWindowMs =
-            turnModelMs >= 200
-              ? turnModelMs
-              : turnStart
-                ? Math.max(200, now - turnStart - turnToolMs)
-                : 0;
+          const settledTel = settleCompletedTurnTelemetry({
+            prevTel,
+            turnStart: s.turnStartedAtBySession[event.sessionId],
+            nowMs: now,
+            liveText: s.streamingTextBySession[event.sessionId] ?? "",
+            liveThinking: s.streamingThinkingBySession[event.sessionId] ?? "",
+            liveTools: s.streamingToolsBySession[event.sessionId] ?? [],
+          });
 
           return {
             runningSessions: { ...s.runningSessions, [event.sessionId]: false },
@@ -2420,29 +2429,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             streamingTimelineBySession: { ...s.streamingTimelineBySession, [event.sessionId]: [] },
             telemetryBySession: {
               ...s.telemetryBySession,
-              [event.sessionId]: {
-                ...prevTel,
-                activeTurnStartedAt: null,
-                activeFirstTokenAt: null,
-                activeLastTokenAt: null,
-                activeLiveOutputChars: 0,
-                activeLiveThinkingChars: 0,
-                activeToolStarts: {},
-                activeToolWindowStartedAt: null,
-                activeToolElapsedMs: 0,
-                activeTurnOutputTokens: 0,
-                activeTurnThinkingTokens: 0,
-                lastTurnOutputTokensMeasured:
-                  measuredGen > 0 ? measuredGen : prevTel.lastTurnOutputTokensMeasured,
-                lastTurnOutputEstimated: reportedGen === 0,
-                lastTurnResponseMs:
-                  measuredGen > 0 && measuredWindowMs > 0
-                    ? measuredWindowMs
-                    : prevTel.lastTurnResponseMs,
-                totalNetworkRequestMs: prevTel.totalNetworkRequestMs + turnNetworkMs,
-                totalModelResponseMs: prevTel.totalModelResponseMs + turnModelMs,
-                totalToolCallMs: prevTel.totalToolCallMs + turnToolMs,
-              },
+              [event.sessionId]: settledTel,
             },
           };
         });
@@ -2490,6 +2477,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                         activeToolStarts: {},
                         activeToolWindowStartedAt: null,
                         activeToolElapsedMs: 0,
+                        activeNetworkElapsedMs: 0,
+                        activePostToolWaitStartedAt: null,
                         activeTurnOutputTokens: 0,
                         activeTurnThinkingTokens: 0,
                       },
@@ -2776,14 +2765,30 @@ export const useAppStore = create<AppState>((set, get) => ({
     const removedIdx = prevList.findIndex((r) => r.requestId === requestId);
     const removedItem = removedIdx >= 0 ? prevList[removedIdx] : undefined;
 
-    set((s) => ({
-      pendingPermissionsBySession: {
-        ...s.pendingPermissionsBySession,
-        [sessionId]: (s.pendingPermissionsBySession[sessionId] ?? []).filter(
-          (r) => r.requestId !== requestId,
-        ),
-      },
-    }));
+    set((s) => {
+      const nextPerms = (s.pendingPermissionsBySession[sessionId] ?? []).filter(
+        (r) => r.requestId !== requestId,
+      );
+      const prevTel = s.telemetryBySession[sessionId];
+      const hasRemainingWaits =
+        nextPerms.length > 0 ||
+        (s.pendingAsksBySession[sessionId]?.length ?? 0) > 0 ||
+        Object.keys(prevTel?.activeToolStarts ?? {}).length > 0;
+      return {
+        pendingPermissionsBySession: {
+          ...s.pendingPermissionsBySession,
+          [sessionId]: nextPerms,
+        },
+        ...(prevTel && s.runningSessions[sessionId]
+          ? {
+              telemetryBySession: {
+                ...s.telemetryBySession,
+                [sessionId]: closeTelemetryWaitWindowIfIdle(prevTel, Date.now(), hasRemainingWaits),
+              },
+            }
+          : {}),
+      };
+    });
 
     try {
       await window.agyDesktop.agent.respondPermission({ requestId, decision, optionId });
@@ -2794,11 +2799,20 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (current.some((r) => r.requestId === requestId)) return s;
           const restored = [...current];
           restored.splice(Math.min(removedIdx, restored.length), 0, removedItem);
+          const prevTel = s.telemetryBySession[sessionId];
           return {
             pendingPermissionsBySession: {
               ...s.pendingPermissionsBySession,
               [sessionId]: restored,
             },
+            ...(prevTel && s.runningSessions[sessionId]
+              ? {
+                  telemetryBySession: {
+                    ...s.telemetryBySession,
+                    [sessionId]: openTelemetryWaitWindow(prevTel, Date.now()),
+                  },
+                }
+              : {}),
           };
         });
       }
@@ -2815,14 +2829,28 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => {
       const nextAskDrafts = { ...s.askDraftsByRequestId };
       delete nextAskDrafts[requestId];
+      const nextAsks = (s.pendingAsksBySession[sessionId] ?? []).filter(
+        (r) => r.requestId !== requestId,
+      );
+      const prevTel = s.telemetryBySession[sessionId];
+      const hasRemainingWaits =
+        nextAsks.length > 0 ||
+        (s.pendingPermissionsBySession[sessionId]?.length ?? 0) > 0 ||
+        Object.keys(prevTel?.activeToolStarts ?? {}).length > 0;
       return {
         pendingAsksBySession: {
           ...s.pendingAsksBySession,
-          [sessionId]: (s.pendingAsksBySession[sessionId] ?? []).filter(
-            (r) => r.requestId !== requestId,
-          ),
+          [sessionId]: nextAsks,
         },
         askDraftsByRequestId: nextAskDrafts,
+        ...(prevTel && s.runningSessions[sessionId]
+          ? {
+              telemetryBySession: {
+                ...s.telemetryBySession,
+                [sessionId]: closeTelemetryWaitWindowIfIdle(prevTel, Date.now(), hasRemainingWaits),
+              },
+            }
+          : {}),
       };
     });
 
@@ -2835,6 +2863,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (current.some((r) => r.requestId === requestId)) return s;
           const restored = [...current];
           restored.splice(Math.min(removedIdx, restored.length), 0, removedItem);
+          const prevTel = s.telemetryBySession[sessionId];
           return {
             pendingAsksBySession: {
               ...s.pendingAsksBySession,
@@ -2845,6 +2874,14 @@ export const useAppStore = create<AppState>((set, get) => ({
                   askDraftsByRequestId: {
                     ...s.askDraftsByRequestId,
                     [requestId]: removedDraft,
+                  },
+                }
+              : {}),
+            ...(prevTel && s.runningSessions[sessionId]
+              ? {
+                  telemetryBySession: {
+                    ...s.telemetryBySession,
+                    [sessionId]: openTelemetryWaitWindow(prevTel, Date.now()),
                   },
                 }
               : {}),

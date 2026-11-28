@@ -2,13 +2,19 @@ import { describe, expect, it } from "vitest";
 import {
   calculateCacheHitRate,
   calculateTokensPerSecond,
+  closeTelemetryWaitWindowIfIdle,
   computeContextInspectorView,
+  computeGeneratedTokens,
   createEmptySessionTelemetry,
   estimateApiCostUsd,
+  estimateToolCallArgsTokens,
   formatCompactTokens,
   formatDurationCompact,
   isThinkingIncludedInOutput,
   mergeTimeIntervalsMs,
+  openTelemetryWaitWindow,
+  settleCompletedTurnTelemetry,
+  settlePostToolNetworkWait,
 } from "../src/lib/contextUsageMetrics.ts";
 
 describe("Context usage inspector & live token throughput metrics", () => {
@@ -825,5 +831,288 @@ describe("Context usage inspector & live token throughput metrics", () => {
     expect(clippedBaseline.toolContextTokens).toBeLessThanOrEqual(200);
     expect(clippedWithDups.toolCallCount).toBe(2);
     expect(clippedWithDups.toolContextTokens).toBe(baseline.toolContextTokens);
+  });
+
+  it("avoids double-counting thinkingTokens in generation speed when provider folds thinking into outputTokens", () => {
+    // Provider reports outputTokens=2000 (already includes 1000 thinkingTokens):
+    // totalTokens = input(5000) + output(2000) + cachedRead(10000) = 17000
+    expect(computeGeneratedTokens(2_000, 1_000, true)).toBe(2_000);
+    expect(computeGeneratedTokens(2_000, 1_000, false)).toBe(3_000);
+
+    // 1. Live streaming path
+    const liveView = computeContextInspectorView({
+      blocks: [],
+      turns: [],
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: true,
+      telemetry: {
+        ...createEmptySessionTelemetry(),
+        lastTurnInputTokens: 5_000,
+        lastTurnOutputTokens: 2_000,
+        lastTurnThinkingTokens: 1_000,
+        lastTurnCachedReadTokens: 10_000,
+        lastTurnTotalTokens: 17_000,
+        activeTurnStartedAt: 100_000,
+        activeFirstTokenAt: 101_000,
+        activeLastTokenAt: 111_000,
+        activeTurnOutputTokens: 2_000,
+        activeTurnThinkingTokens: 1_000,
+      },
+      modelId: "claude-sonnet-4-5",
+      nowMs: 111_000,
+    });
+    // 2000 / 10s = 200 t/s (NOT 3000 / 10s = 300 t/s)
+    expect(liveView.tokensPerSec).toBe(200);
+    expect(liveView.tokensPerSecEstimated).toBe(false);
+
+    // 2. Turn settlement path
+    const settled = settleCompletedTurnTelemetry({
+      prevTel: {
+        ...createEmptySessionTelemetry(),
+        lastTurnInputTokens: 5_000,
+        lastTurnOutputTokens: 2_000,
+        lastTurnThinkingTokens: 1_000,
+        lastTurnCachedReadTokens: 10_000,
+        lastTurnTotalTokens: 17_000,
+        activeTurnStartedAt: 100_000,
+        activeFirstTokenAt: 101_000,
+        activeLastTokenAt: 111_000,
+        activeTurnOutputTokens: 2_000,
+        activeTurnThinkingTokens: 1_000,
+      },
+      nowMs: 111_500, // includes 500ms finalize/DB latency after activeLastTokenAt
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+    });
+    expect(settled.lastTurnOutputTokensMeasured).toBe(2_000);
+    expect(settled.lastTurnResponseMs).toBe(10_000);
+    expect(settled.lastTurnOutputEstimated).toBe(false);
+
+    // 3. Post-restart persisted turn fallback marks speed as estimated (end-to-end wall clock)
+    const restartView = computeContextInspectorView({
+      blocks: [],
+      turns: [
+        {
+          id: "t-restart",
+          sessionId: "s-speed",
+          seq: 1,
+          status: "completed",
+          preTreeOid: null,
+          postTreeOid: null,
+          inputTokens: 5_000,
+          outputTokens: 2_000,
+          thinkingTokens: 1_000,
+          startedAt: 100_000,
+          endedAt: 120_000,
+        },
+      ],
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: false,
+      telemetry: {
+        ...createEmptySessionTelemetry(),
+        lastTurnInputTokens: 5_000,
+        lastTurnOutputTokens: 2_000,
+        lastTurnThinkingTokens: 1_000,
+        lastTurnCachedReadTokens: 10_000,
+        lastTurnTotalTokens: 17_000,
+      },
+      modelId: "claude-sonnet-4-5",
+      nowMs: 130_000,
+    });
+    expect(restartView.tokensPerSec).toBe(100); // 2000 / 20s, not 3000 / 20s
+    expect(restartView.tokensPerSecEstimated).toBe(true);
+  });
+
+  it("prevents cross-turn token pollution when a new turn starts or settles without usage", () => {
+    // Previous turn produced 4000 tokens over 20s (200 t/s, exact).
+    // New turn starts with activeTurnOutputTokens=0 and is cancelled after 1s with 10 chars.
+    const prevTurnTel = {
+      ...createEmptySessionTelemetry(),
+      lastTurnInputTokens: 8_000,
+      lastTurnOutputTokens: 4_000,
+      lastTurnThinkingTokens: 500,
+      lastTurnOutputTokensMeasured: 4_500,
+      lastTurnOutputEstimated: false,
+      lastTurnResponseMs: 20_000,
+      activeTurnStartedAt: 200_000,
+      activeFirstTokenAt: 200_500,
+      activeLastTokenAt: 201_500,
+      activeTurnOutputTokens: 0,
+      activeTurnThinkingTokens: 0,
+    };
+
+    // During running before server usage arrives, must estimate from current turn only (~3 tok/s),
+    // NEVER divide previous turn's 4500 tokens by 1s (= 4500 t/s).
+    const liveView = computeContextInspectorView({
+      blocks: [],
+      turns: [],
+      liveText: "Hello there!",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: true,
+      telemetry: prevTurnTel,
+      modelId: "gemini-4-neon",
+      nowMs: 201_500,
+    });
+    expect(liveView.tokensPerSec).toBeLessThan(20);
+    expect(liveView.tokensPerSecEstimated).toBe(true);
+
+    // On settlement without active usage, must fall back to current turn's estimated tokens,
+    // NOT previous turn's `lastTurnOutputTokens`.
+    const settledWithText = settleCompletedTurnTelemetry({
+      prevTel: prevTurnTel,
+      nowMs: 201_500,
+      liveText: "Hello there!",
+      liveThinking: "",
+      liveTools: [],
+    });
+    expect(settledWithText.lastTurnOutputTokensMeasured).toBeLessThan(20);
+    expect(settledWithText.lastTurnOutputEstimated).toBe(true);
+
+    // If cancelled immediately with 0 output, preserve previous turn's settled speed & exact flag.
+    const settledEmpty = settleCompletedTurnTelemetry({
+      prevTel: {
+        ...prevTurnTel,
+        activeFirstTokenAt: null,
+        activeLastTokenAt: null,
+      },
+      nowMs: 200_300,
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+    });
+    expect(settledEmpty.lastTurnOutputTokensMeasured).toBe(4_500);
+    expect(settledEmpty.lastTurnResponseMs).toBe(20_000);
+    expect(settledEmpty.lastTurnOutputEstimated).toBe(false);
+  });
+
+  it("isolates multi-step tool execution, human approval wait, and post-tool prefill from decode speed", () => {
+    // Timeline:
+    // t=0s: turn starts
+    // t=2s: first token (initial TTFT = 2s)
+    // t=5s: model invokes tool (3s decode so far)
+    // t=5s..15s: tool + human permission approval wait (10s)
+    // t=15s: tool & approval complete -> enters post-tool prefill wait
+    // t=23s: still waiting on step-2 prefill (8s) -> modelResponseMs must stay frozen at 3s!
+    // t=23s: step-2 first token arrives -> post-tool prefill (8s) settled to networkRequestMs
+    // t=26s: step-2 finishes streaming (+3s decode => 6s total decode)
+    // t=27s: turn_completed after 1s DB/git finalize (must not inflate decode time)
+    let tel = {
+      ...createEmptySessionTelemetry(),
+      activeTurnStartedAt: 100_000,
+      activeFirstTokenAt: 102_000,
+      activeLastTokenAt: 105_000,
+      activeTurnOutputTokens: 0,
+      activeTurnThinkingTokens: 0,
+    };
+
+    // Tool + approval starts at t=5s (105_000)
+    tel = openTelemetryWaitWindow(tel, 105_000);
+    // Permission resolved at t=12s, tool still running -> wait stays open
+    tel = closeTelemetryWaitWindowIfIdle(tel, 112_000, true);
+    expect(tel.activeToolWindowStartedAt).toBe(105_000);
+    // Tool finishes at t=15s (115_000) -> closes tool window (10s) & starts post-tool prefill wait
+    tel = closeTelemetryWaitWindowIfIdle(tel, 115_000, false);
+    expect(tel.activeToolElapsedMs).toBe(10_000);
+    expect(tel.activeToolWindowStartedAt).toBeNull();
+    expect(tel.activePostToolWaitStartedAt).toBe(115_000);
+
+    // At t=23s (8s into step-2 prefill), model decode time must stay frozen at 3s (not decay!)
+    const waitingView = computeContextInspectorView({
+      blocks: [],
+      turns: [],
+      liveText: "a".repeat(1_140), // 300 est tokens => 300 / 3s = 100 t/s
+      liveThinking: "",
+      liveTools: [],
+      isRunning: true,
+      telemetry: tel,
+      modelId: "gemini-4-neon",
+      nowMs: 123_000,
+    });
+    expect(waitingView.modelResponseMs).toBe(3_000);
+    expect(waitingView.toolCallMs).toBe(10_000);
+    expect(waitingView.networkRequestMs).toBe(10_000); // 2s initial TTFT + 8s step-2 prefill
+    expect(waitingView.tokensPerSec).toBe(100);
+
+    // Step-2 token arrives at t=23s, streams until t=26s, reports 600 output tokens
+    tel = {
+      ...settlePostToolNetworkWait(tel, 123_000),
+      activeLastTokenAt: 126_000,
+      activeTurnOutputTokens: 600,
+      lastTurnOutputTokens: 600,
+    };
+    const settled = settleCompletedTurnTelemetry({
+      prevTel: tel,
+      nowMs: 127_000, // +1s post-stream DB finalize
+      liveText: "done",
+      liveThinking: "",
+      liveTools: [],
+    });
+    expect(settled.totalToolCallMs).toBe(10_000);
+    expect(settled.totalNetworkRequestMs).toBe(10_000);
+    expect(settled.totalModelResponseMs).toBe(6_000);
+    expect(settled.lastTurnResponseMs).toBe(6_000);
+    expect(settled.lastTurnOutputTokensMeasured).toBe(600);
+    expect(
+      calculateTokensPerSecond(settled.lastTurnOutputTokensMeasured, settled.lastTurnResponseMs),
+    ).toBe(100);
+  });
+
+  it("respects the 200ms minimum sampling window and counts full tool-call argument tokens consistently", () => {
+    // Sub-200ms active streaming must return null instead of clamping denominator to 200ms
+    const earlyView = computeContextInspectorView({
+      blocks: [],
+      turns: [],
+      liveText: "Hello",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: true,
+      telemetry: {
+        ...createEmptySessionTelemetry(),
+        activeTurnStartedAt: 100_000,
+        activeFirstTokenAt: 100_500,
+        activeLastTokenAt: 100_550,
+        activeTurnOutputTokens: 0,
+        activeTurnThinkingTokens: 0,
+      },
+      modelId: "gemini-4-neon",
+      nowMs: 100_580, // only 80ms of decode so far
+    });
+    expect(earlyView.tokensPerSec).toBeNull();
+
+    // Large write_file tool arguments (> 1200 chars) are counted in full during both live and settle
+    const largeContent = "export const value = 42;\n".repeat(200); // 5000 chars (~1316 tok)
+    const largeTools = [
+      {
+        toolCallId: "tc-write-large",
+        title: "Write file",
+        kind: "edit",
+        status: "completed" as const,
+        rawInput: { path: "src/foo.ts", content: largeContent },
+      },
+    ];
+    expect(estimateToolCallArgsTokens(largeTools)).toBeGreaterThan(1_200);
+
+    const settledToolOnly = settleCompletedTurnTelemetry({
+      prevTel: {
+        ...createEmptySessionTelemetry(),
+        activeTurnStartedAt: 100_000,
+        activeFirstTokenAt: 101_000,
+        activeLastTokenAt: 111_000,
+        activeTurnOutputTokens: 0,
+        activeTurnThinkingTokens: 0,
+      },
+      nowMs: 111_000,
+      liveText: "",
+      liveThinking: "",
+      liveTools: largeTools,
+    });
+    expect(settledToolOnly.lastTurnOutputTokensMeasured).toBeGreaterThan(1_200);
+    expect(settledToolOnly.lastTurnOutputEstimated).toBe(true);
   });
 });
