@@ -731,8 +731,57 @@ export function ChatPane() {
         <ModeRunStatusBar sessionId={activeSession.id} />
       )}
 
-      {/* Main Transcript + Minimap */}
+      {/* Main Transcript + Left-edge Minimap */}
       <div className="relative flex min-h-0 flex-1">
+        {/* Left-edge Conversation Minimap (only when content overflows) */}
+        {userBlocks.length > 1 && hasOverflow && (
+          <div className="relative hidden w-6 shrink-0 flex-col items-center justify-center py-3 pl-1.5 lg:flex">
+            {hoveredMinimap && (
+              <div className="pointer-events-none absolute left-7 z-30 w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-2.5 text-left text-[11.5px] shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
+                <div className="mb-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                  #{hoveredMinimap.idx + 1}
+                </div>
+                <div className="line-clamp-2 text-[var(--text-primary)]">
+                  {hoveredMinimap.preview}
+                </div>
+              </div>
+            )}
+            <div className="flex max-h-full flex-col items-center justify-center gap-1.5 overflow-hidden">
+              {userBlocks.map((b, idx) => {
+                const preview = String((b.payload as Record<string, unknown>).text ?? "").slice(
+                  0,
+                  120,
+                );
+                const isCurrent = activeMinimapId === b.id;
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    aria-label={`#${idx + 1}`}
+                    onMouseEnter={() => setHoveredMinimap({ id: b.id, idx, preview })}
+                    onMouseLeave={() => setHoveredMinimap(null)}
+                    onFocus={() => setHoveredMinimap({ id: b.id, idx, preview })}
+                    onBlur={() => setHoveredMinimap(null)}
+                    onClick={() => {
+                      const reduced =
+                        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+                      userMessageRefs.current.get(b.id)?.scrollIntoView({
+                        behavior: reduced ? "auto" : "smooth",
+                        block: "center",
+                      });
+                    }}
+                    className={`h-1.5 shrink-0 rounded-full transition-all ${
+                      isCurrent
+                        ? "w-4 bg-[var(--text-primary)]"
+                        : "w-2.5 bg-[var(--border-strong)] hover:w-3.5 hover:bg-[var(--text-secondary)]"
+                    }`}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* biome-ignore lint/a11y/noStaticElementInteractions: Optional settings-gated radial right-click menu on chat empty area */}
         <div
           ref={scrollRef}
@@ -1197,52 +1246,6 @@ export function ChatPane() {
           >
             <ArrowDown className="h-4 w-4" />
           </button>
-        )}
-
-        {/* Right-edge Conversation Minimap (only when content overflows) */}
-        {userBlocks.length > 1 && hasOverflow && (
-          <div className="relative hidden w-6 shrink-0 flex-col items-center justify-center gap-1.5 pr-1.5 lg:flex">
-            {hoveredMinimap && (
-              <div className="pointer-events-none absolute right-7 z-30 w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-2.5 text-left text-[11.5px] shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
-                <div className="mb-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                  #{hoveredMinimap.idx + 1}
-                </div>
-                <div className="line-clamp-2 text-[var(--text-primary)]">
-                  {hoveredMinimap.preview}
-                </div>
-              </div>
-            )}
-            {userBlocks.map((b, idx) => {
-              const preview = String((b.payload as Record<string, unknown>).text ?? "").slice(
-                0,
-                120,
-              );
-              const isCurrent = activeMinimapId === b.id;
-              return (
-                <button
-                  key={b.id}
-                  type="button"
-                  aria-label={`#${idx + 1}`}
-                  onMouseEnter={() => setHoveredMinimap({ id: b.id, idx, preview })}
-                  onMouseLeave={() => setHoveredMinimap(null)}
-                  onFocus={() => setHoveredMinimap({ id: b.id, idx, preview })}
-                  onBlur={() => setHoveredMinimap(null)}
-                  onClick={() => {
-                    const reduced =
-                      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-                    userMessageRefs.current
-                      .get(b.id)
-                      ?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
-                  }}
-                  className={`h-1.5 rounded-full transition-all ${
-                    isCurrent
-                      ? "w-4 bg-[var(--text-primary)]"
-                      : "w-2.5 bg-[var(--border-strong)] hover:w-3.5 hover:bg-[var(--text-secondary)]"
-                  }`}
-                />
-              );
-            })}
-          </div>
         )}
       </div>
 

@@ -18,7 +18,7 @@ export function ConversationWidthHandles({
     latestRef.current = startWidth;
     const onMove = (ev: MouseEvent) => {
       const delta = side === "right" ? (ev.clientX - startX) * 2 : (startX - ev.clientX) * 2;
-      const clamped = Math.min(1080, Math.max(640, Math.round(startWidth + delta)));
+      const clamped = Math.min(1600, Math.max(640, Math.round(startWidth + delta)));
       latestRef.current = clamped;
       onLiveChange(clamped);
     };
@@ -32,8 +32,8 @@ export function ConversationWidthHandles({
   };
 
   const resetWidth = () => {
-    onLiveChange(760);
-    onCommit(760);
+    onLiveChange(960);
+    onCommit(960);
   };
 
   return (

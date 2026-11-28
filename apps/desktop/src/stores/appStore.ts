@@ -417,7 +417,7 @@ const DEFAULT_CONFIG: AppConfig = {
   keybindings: {},
   keepAwake: false,
   preventScreenSleep: false,
-  chatMaxWidth: 760,
+  chatMaxWidth: 960,
   enableRadialMenu: false,
   showFollowUpSuggestions: true,
   autoDelegateSubagents: true,

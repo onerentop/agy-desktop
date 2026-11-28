@@ -1304,7 +1304,7 @@ export const AppConfigSchema = z.object({
   keybindings: z.record(z.string(), z.string()).default({}),
   keepAwake: z.boolean().default(false),
   preventScreenSleep: z.boolean().default(false),
-  chatMaxWidth: z.number().int().min(640).max(1080).default(760),
+  chatMaxWidth: z.number().int().min(640).max(1600).default(960),
   enableRadialMenu: z.boolean().default(false),
   showFollowUpSuggestions: z.boolean().default(true),
   autoDelegateSubagents: z.boolean().default(true),
