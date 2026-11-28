@@ -1,5 +1,6 @@
 import type {
   FileTreeNode,
+  PreviewConsoleEntry,
   PreviewTabState,
   PreviewTabsState,
   ProjectRoot,
@@ -13,10 +14,12 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Bug,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
+  Crosshair,
   ExternalLink,
   File,
   Flame,
@@ -27,11 +30,13 @@ import {
   GitMerge,
   Globe,
   Maximize2,
+  MessageSquarePlus,
   Minimize2,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
   Trash2,
   X,
 } from "lucide-react";
@@ -40,6 +45,14 @@ import { useTranslation } from "react-i18next";
 import { useAppStore, type WorkPanelTab } from "../../stores/appStore.ts";
 import { ShikiCodeView } from "../chat/MarkdownRenderer.tsx";
 import { SandboxedPluginFrame } from "../extensions/SandboxedPluginFrame.tsx";
+import {
+  formatHunkRevertPrompt,
+  formatInlineReviewPrompt,
+  type InlineDiffComment,
+  type ParsedDiffHunk,
+  parseUnifiedDiff,
+} from "./diffReviewUtils.ts";
+import { formatConsoleErrorsPrompt, formatPickedElementPrompt } from "./previewPromptUtils.ts";
 import { WorkersTab } from "./WorkersTab.tsx";
 
 function countDiffStats(diffText: string): { add: number; del: number } {
@@ -107,31 +120,235 @@ function filterTreeNodes(nodes: FileTreeNode[], query: string): FileTreeNode[] {
   return out;
 }
 
-function DiffLinesView({ diff }: { diff: string }) {
-  let lineNo = 0;
-  const rows = diff.split("\n").map((line) => {
-    lineNo += 1;
-    return { id: `line-${lineNo}`, text: line };
-  });
+function DiffLinesView({
+  diff,
+  relPath,
+  comments,
+  onAddComment,
+  onRemoveComment,
+  onRevertHunk,
+}: {
+  diff: string;
+  relPath: string;
+  comments: InlineDiffComment[];
+  onAddComment: (item: Omit<InlineDiffComment, "id">) => void;
+  onRemoveComment: (id: string) => void;
+  onRevertHunk?: (hunk: ParsedDiffHunk) => void;
+}) {
+  const { t } = useTranslation();
+  const parsed = useMemo(() => parseUnifiedDiff(diff), [diff]);
+  const [draftTarget, setDraftTarget] = useState<{
+    lineId: string;
+    lineNo: number;
+    side: "new" | "old";
+    codeLine: string;
+  } | null>(null);
+  const [draftText, setDraftText] = useState("");
+  const [reviewedHunks, setReviewedHunks] = useState<Record<number, boolean>>({});
+
+  useEffect(() => {
+    if (relPath) {
+      setDraftTarget(null);
+      setDraftText("");
+      setReviewedHunks({});
+    }
+  }, [relPath]);
+
+  const fileComments = useMemo(
+    () => comments.filter((c) => c.relPath === relPath),
+    [comments, relPath],
+  );
+
+  if (parsed.hunks.length === 0) {
+    return <pre className="m-0 p-3 font-mono text-[11.5px] text-[var(--text-muted)]">{diff}</pre>;
+  }
+
+  const submitDraft = () => {
+    if (!draftTarget || !draftText.trim()) return;
+    onAddComment({
+      relPath,
+      lineNo: draftTarget.lineNo,
+      side: draftTarget.side,
+      codeLine: draftTarget.codeLine,
+      comment: draftText.trim(),
+    });
+    setDraftTarget(null);
+    setDraftText("");
+  };
+
   return (
-    <pre className="selectable-content m-0 overflow-x-auto p-3 font-mono text-[11.5px] leading-relaxed">
-      {rows.map((row) => {
-        const line = row.text;
-        const cls =
-          line.startsWith("+") && !line.startsWith("+++")
-            ? "bg-[var(--status-success)]/12 text-[var(--status-success)]"
-            : line.startsWith("-") && !line.startsWith("---")
-              ? "bg-[var(--status-error)]/12 text-[var(--status-error)]"
-              : line.startsWith("@@")
-                ? "text-[var(--text-muted)]"
-                : "text-[var(--text-secondary)]";
+    <div className="flex flex-col divide-y divide-[var(--border-subtle)]/70 font-mono text-[11.5px]">
+      {parsed.hunks.map((hunk) => {
+        const isReviewed = Boolean(reviewedHunks[hunk.index]);
         return (
-          <div key={row.id} className={`px-1 ${cls}`}>
-            {line || " "}
+          <div key={`${relPath}-h-${hunk.index}`}>
+            {/* Hunk Header Bar */}
+            <div className="flex items-center justify-between gap-2 bg-[var(--ds-tile)]/80 px-2.5 py-1 text-[10.5px]">
+              <button
+                type="button"
+                onClick={() =>
+                  setReviewedHunks((prev) => ({ ...prev, [hunk.index]: !prev[hunk.index] }))
+                }
+                className="flex min-w-0 items-center gap-1.5 text-left text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                {isReviewed ? (
+                  <ChevronRight className="h-3 w-3 shrink-0" />
+                ) : (
+                  <ChevronDown className="h-3 w-3 shrink-0" />
+                )}
+                <span className="truncate">{hunk.header}</span>
+                <span className="shrink-0 text-[var(--status-success)]">+{hunk.addCount}</span>
+                <span className="shrink-0 text-[var(--status-error)]">-{hunk.delCount}</span>
+              </button>
+              <div className="flex shrink-0 items-center gap-1 font-sans">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReviewedHunks((prev) => ({ ...prev, [hunk.index]: !prev[hunk.index] }))
+                  }
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
+                    isReviewed
+                      ? "bg-[var(--status-success)]/15 font-medium text-[var(--status-success)]"
+                      : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Check className="h-2.5 w-2.5" />
+                  <span>{isReviewed ? t("diffHunkReviewed") : t("diffHunkMarkReviewed")}</span>
+                </button>
+                {onRevertHunk && (
+                  <button
+                    type="button"
+                    title={t("diffHunkRevertTooltip")}
+                    onClick={() => onRevertHunk(hunk)}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--status-error)]/10 hover:text-[var(--status-error)]"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" />
+                    <span>{t("diffHunkRevert")}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Hunk Lines */}
+            {!isReviewed && (
+              <div className="overflow-x-auto py-1">
+                {hunk.lines.map((line) => {
+                  const side: "new" | "old" = line.kind === "del" ? "old" : "new";
+                  const effectiveLineNo = side === "old" ? line.oldLineNo : line.newLineNo;
+                  const canComment = effectiveLineNo !== null && line.kind !== "meta";
+                  const lineComments = canComment
+                    ? fileComments.filter((c) => c.lineNo === effectiveLineNo && c.side === side)
+                    : [];
+                  const isDraftHere = draftTarget?.lineId === line.id;
+                  const rowCls =
+                    line.kind === "add"
+                      ? "bg-[var(--status-success)]/10 text-[var(--status-success)]"
+                      : line.kind === "del"
+                        ? "bg-[var(--status-error)]/10 text-[var(--status-error)]"
+                        : "text-[var(--text-secondary)]";
+
+                  return (
+                    <div key={line.id}>
+                      <div
+                        className={`group flex items-start leading-relaxed hover:brightness-110 ${rowCls}`}
+                      >
+                        <div className="flex w-14 shrink-0 select-none items-center justify-end gap-1 pr-1.5 text-[10px] text-[var(--text-muted)]/80 tabular-nums">
+                          {canComment ? (
+                            <button
+                              type="button"
+                              title={t("diffAddInlineComment")}
+                              onClick={() => {
+                                setDraftTarget({
+                                  lineId: line.id,
+                                  lineNo: effectiveLineNo,
+                                  side,
+                                  codeLine: line.content,
+                                });
+                                setDraftText("");
+                              }}
+                              className="flex h-4 w-4 items-center justify-center rounded bg-[var(--accent-neutral)] text-[var(--accent-contrast)] opacity-0 transition-opacity group-hover:opacity-100"
+                            >
+                              <Plus className="h-2.5 w-2.5" />
+                            </button>
+                          ) : (
+                            <span className="w-4" />
+                          )}
+                          <span className="w-8 text-right">{effectiveLineNo ?? ""}</span>
+                        </div>
+                        <span className="selectable-content flex-1 pr-3 whitespace-pre">
+                          {line.text || " "}
+                        </span>
+                      </div>
+
+                      {lineComments.map((item) => (
+                        <div
+                          key={item.id}
+                          className="mx-3 my-1 flex items-start justify-between gap-2 rounded-lg border border-[var(--accent-neutral)]/40 bg-[var(--bg-surface)] px-2.5 py-1.5 font-sans text-[11.5px] text-[var(--text-primary)]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="mr-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+                              {item.side === "old" ? `old L${item.lineNo}` : `L${item.lineNo}`}
+                            </span>
+                            <span className="whitespace-pre-wrap">{item.comment}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveComment(item.id)}
+                            title={t("delete")}
+                            className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+
+                      {isDraftHere && (
+                        <div className="mx-3 my-1.5 rounded-lg border border-[var(--accent-neutral)] bg-[var(--bg-surface)] p-2 font-sans">
+                          <textarea
+                            rows={2}
+                            value={draftText}
+                            onChange={(e) => setDraftText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                setDraftTarget(null);
+                              } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                                e.preventDefault();
+                                submitDraft();
+                              }
+                            }}
+                            placeholder={t("diffCommentPlaceholder")}
+                            className="w-full resize-none rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                          />
+                          <div className="mt-1.5 flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDraftTarget(null)}
+                              className="rounded px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                            >
+                              {t("cancel")}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!draftText.trim()}
+                              onClick={submitDraft}
+                              className="rounded bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+                            >
+                              {t("diffSaveComment")}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         );
       })}
-    </pre>
+    </div>
   );
 }
 
@@ -151,6 +368,7 @@ function ReviewTab({
   const refreshWorktreeStatus = useAppStore((s) => s.refreshWorktreeStatus);
   const refreshProjectsAndSessions = useAppStore((s) => s.refreshProjectsAndSessions);
   const openWorktreeMergeModal = useAppStore((s) => s.openWorktreeMergeModal);
+  const insertComposerText = useAppStore((s) => s.insertComposerText);
   const showToast = useAppStore((s) => s.showToast);
 
   const [subMode, setSubMode] = useState<"turns" | "working">("turns");
@@ -160,6 +378,7 @@ function ReviewTab({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [checkedPaths, setCheckedPaths] = useState<Record<string, boolean>>({});
   const [commitMsg, setCommitMsg] = useState("");
+  const [inlineComments, setInlineComments] = useState<InlineDiffComment[]>([]);
   const [busy, setBusy] = useState(false);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
 
@@ -170,8 +389,41 @@ function ReviewTab({
       setConfirmCleanup(false);
       setSelectedId(null);
       setCommitMsg("");
+      setInlineComments([]);
     }
   }, [sessionId]);
+
+  const handleAddInlineComment = (item: Omit<InlineDiffComment, "id">) => {
+    setInlineComments((prev) => [...prev, { ...item, id: `dc-${Date.now()}-${prev.length}` }]);
+  };
+
+  const handleRemoveInlineComment = (id: string) => {
+    setInlineComments((prev) => prev.filter((c) => c.id !== id));
+  };
+
+  const handleDispatchInlineReview = async (sendImmediately: boolean) => {
+    const prompt = formatInlineReviewPrompt(inlineComments);
+    if (!prompt) return;
+    if (sendImmediately && sessionId) {
+      try {
+        await window.agyDesktop.agent.sendPrompt({ sessionId, text: prompt });
+        setInlineComments([]);
+        showToast(t("diffReviewSentToast"), "success");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    } else {
+      insertComposerText(prompt);
+      setInlineComments([]);
+      showToast(t("diffReviewInsertedToast"), "info");
+    }
+  };
+
+  const handleRevertHunk = (relPath: string, hunk: ParsedDiffHunk) => {
+    const prompt = formatHunkRevertPrompt(relPath, hunk);
+    insertComposerText(prompt);
+    showToast(t("diffHunkRevertInsertedToast"), "info");
+  };
 
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -588,7 +840,14 @@ function ReviewTab({
               </div>
               <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-sidebar)]">
                 {selectedSnap && (
-                  <DiffLinesView diff={selectedSnap.diffHunks.join("\n") || "(empty diff)"} />
+                  <DiffLinesView
+                    diff={selectedSnap.diffHunks.join("\n") || "(empty diff)"}
+                    relPath={selectedSnap.relPath}
+                    comments={inlineComments}
+                    onAddComment={handleAddInlineComment}
+                    onRemoveComment={handleRemoveInlineComment}
+                    onRevertHunk={(hunk) => handleRevertHunk(selectedSnap.relPath, hunk)}
+                  />
                 )}
               </div>
             </>
@@ -669,11 +928,58 @@ function ReviewTab({
               })}
             </div>
             <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-sidebar)]">
-              {selectedWorking && <DiffLinesView diff={selectedWorking.diff || "(no diff)"} />}
+              {selectedWorking && (
+                <DiffLinesView
+                  diff={selectedWorking.diff || "(no diff)"}
+                  relPath={selectedWorking.relPath}
+                  comments={inlineComments}
+                  onAddComment={handleAddInlineComment}
+                  onRemoveComment={handleRemoveInlineComment}
+                  onRevertHunk={(hunk) => handleRevertHunk(selectedWorking.relPath, hunk)}
+                />
+              )}
             </div>
           </>
         )}
       </div>
+
+      {/* Inline Diff Review Comments Queue Bar */}
+      {inlineComments.length > 0 && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--accent-neutral)]/40 bg-[var(--ds-tile)] px-2.5 py-1.5 text-[11px]">
+          <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-primary)]">
+            <MessageSquarePlus className="h-3.5 w-3.5 shrink-0 text-[var(--status-running)]" />
+            <span className="truncate font-medium">
+              {t("diffInlineQueueCount", { count: inlineComments.length })}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => void handleDispatchInlineReview(false)}
+              className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {t("diffInsertToComposer")}
+            </button>
+            <button
+              type="button"
+              disabled={!sessionId}
+              onClick={() => void handleDispatchInlineReview(true)}
+              className="inline-flex items-center gap-1 rounded bg-[var(--accent-neutral)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+            >
+              <Send className="h-2.5 w-2.5" />
+              <span>{t("diffSendReviewToAgent")}</span>
+            </button>
+            <button
+              type="button"
+              title={t("clear")}
+              onClick={() => setInlineComments([])}
+              className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Commit Bar */}
       <div className="shrink-0 border-t border-[var(--border-subtle)] p-2.5">
@@ -1035,6 +1341,9 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
   const { t } = useTranslation();
   const previewUrl = useAppStore((s) => s.workPanelPreviewUrl);
   const setPreviewUrl = useAppStore((s) => s.setWorkPanelPreviewUrl);
+  const insertComposerText = useAppStore((s) => s.insertComposerText);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const showToast = useAppStore((s) => s.showToast);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(false);
@@ -1045,6 +1354,8 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
     tabs: [],
   });
   const [urlInput, setUrlInput] = useState(previewUrl || "http://localhost:5173");
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [consoleEntries, setConsoleEntries] = useState<PreviewConsoleEntry[]>([]);
 
   const activeTab: PreviewTabState | null =
     tabsState.tabs.find((tab) => tab.tabId === tabsState.activeTabId) ?? tabsState.tabs[0] ?? null;
@@ -1061,19 +1372,53 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
         if (active) setTabsState(initial);
       })
       .catch(() => {});
-    const unsub = window.agyDesktop.preview.onStateChange((next) => {
+    const unsubState = window.agyDesktop.preview.onStateChange((next) => {
       if (!active) return;
       setTabsState(next);
     });
+    const unsubPicked = window.agyDesktop.preview.onElementPicked((el) => {
+      if (!active) return;
+      insertComposerText(formatPickedElementPrompt(el));
+      showToast(t("previewElementPickedToast", { selector: el.selector || el.tag }), "success");
+    });
+    const unsubConsole = window.agyDesktop.preview.onConsoleEntry((tabId, entry) => {
+      if (!active) return;
+      setTabsState((curr) => {
+        if (curr.activeTabId === tabId) {
+          setConsoleEntries((prev) => [...prev.slice(-79), entry]);
+        }
+        return curr;
+      });
+    });
     return () => {
       active = false;
-      unsub();
+      unsubState();
+      unsubPicked();
+      unsubConsole();
     };
-  }, []);
+  }, [insertComposerText, showToast, t]);
 
   const activeTabId = activeTab?.tabId ?? null;
   const activeTabUrl = activeTab?.url ?? null;
   const activeTabIsLocalHtml = activeTab?.isLocalHtml ?? false;
+
+  const consoleRefreshKey = activeTabId ? `${activeTabId}:${activeTabUrl ?? ""}` : "";
+  useEffect(() => {
+    if (!consoleRefreshKey || !activeTabId) {
+      setConsoleEntries([]);
+      return;
+    }
+    let active = true;
+    void window.agyDesktop.preview
+      .getConsoleEntries(activeTabId)
+      .then((list) => {
+        if (active) setConsoleEntries(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeTabId, consoleRefreshKey]);
 
   const prevSyncedUrlRef = useRef<string | null>(null);
 
@@ -1267,6 +1612,42 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
         />
         <button
           type="button"
+          disabled={!activeTab || activeTab.url === "about:blank"}
+          onClick={() =>
+            void window.agyDesktop.preview.setElementPicker(
+              !activeTab?.pickerActive,
+              activeTab?.tabId,
+            )
+          }
+          title={activeTab?.pickerActive ? t("previewPickerActiveHint") : t("previewPickerTooltip")}
+          className={`rounded p-1 transition-colors disabled:opacity-30 ${
+            activeTab?.pickerActive
+              ? "bg-[var(--status-running)]/20 text-[var(--status-running)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Crosshair className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          disabled={!activeTab}
+          onClick={() => setConsoleOpen((v) => !v)}
+          title={t("previewConsoleTooltip")}
+          className={`relative rounded p-1 transition-colors disabled:opacity-30 ${
+            consoleOpen
+              ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Bug className="h-3.5 w-3.5" />
+          {(activeTab?.consoleErrorCount ?? 0) > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-error)] px-0.5 font-mono text-[9px] font-semibold text-white">
+              {activeTab?.consoleErrorCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
           onClick={() => void window.agyDesktop.preview.openExternal(activeTab?.url || urlInput)}
           title={t("openExternal")}
           className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -1274,9 +1655,21 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
           <ExternalLink className="h-3.5 w-3.5" />
         </button>
       </div>
+      {activeTab?.pickerActive && (
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--status-running)]/30 bg-[var(--status-running)]/10 px-2.5 py-1 text-[11px] text-[var(--status-running)]">
+          <span>{t("previewPickerActiveHint")}</span>
+          <button
+            type="button"
+            onClick={() => void window.agyDesktop.preview.setElementPicker(false, activeTab.tabId)}
+            className="rounded px-1.5 py-0.5 text-[10.5px] hover:bg-[var(--status-running)]/15"
+          >
+            Esc
+          </button>
+        </div>
+      )}
       <div
         ref={containerRef}
-        className="flex flex-1 items-center justify-center bg-[var(--bg-sidebar)] text-xs text-[var(--text-muted)]"
+        className="flex min-h-0 flex-1 items-center justify-center bg-[var(--bg-sidebar)] text-xs text-[var(--text-muted)]"
       >
         {suspended ? (
           <span>{t("previewPaused")}</span>
@@ -1287,6 +1680,90 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
           </div>
         ) : null}
       </div>
+
+      {/* Collapsible Console Errors Drawer (auto-resizes native WebContentsView above) */}
+      {consoleOpen && (
+        <div className="flex max-h-44 shrink-0 flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-2.5 py-1 text-[11px]">
+            <span className="font-medium text-[var(--text-primary)]">
+              {t("previewConsoleTitle", { count: consoleEntries.length })}
+            </span>
+            <div className="flex items-center gap-1">
+              {consoleEntries.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={!activeSessionId}
+                    onClick={() => {
+                      if (!activeSessionId) return;
+                      const prompt = formatConsoleErrorsPrompt(
+                        activeTab?.url ?? urlInput,
+                        consoleEntries,
+                      );
+                      if (!prompt) return;
+                      void window.agyDesktop.agent
+                        .sendPrompt({ sessionId: activeSessionId, text: prompt })
+                        .then(() => showToast(t("previewConsoleSentToast"), "success"))
+                        .catch((err) =>
+                          showToast(err instanceof Error ? err.message : String(err), "error"),
+                        );
+                    }}
+                    className="inline-flex items-center gap-1 rounded bg-[var(--accent-neutral)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+                  >
+                    <Send className="h-2.5 w-2.5" />
+                    <span>{t("previewSendConsoleErrors")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConsoleEntries([]);
+                      void window.agyDesktop.preview.clearConsoleEntries(activeTab?.tabId);
+                    }}
+                    className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    {t("clear")}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setConsoleOpen(false)}
+                className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 overflow-y-auto p-2 font-mono text-[10.5px]">
+            {consoleEntries.length === 0 ? (
+              <div className="py-3 text-center font-sans text-[11px] text-[var(--text-muted)]">
+                {t("previewConsoleEmpty")}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1">
+                {consoleEntries.map((item) => (
+                  <div
+                    key={item.id}
+                    className={`rounded border px-2 py-1 break-all ${
+                      item.level === "error"
+                        ? "border-[var(--status-error)]/30 bg-[var(--status-error)]/8 text-[var(--status-error)]"
+                        : "border-[var(--status-warning)]/30 bg-[var(--status-warning)]/8 text-[var(--status-warning)]"
+                    }`}
+                  >
+                    <span>{item.message}</span>
+                    {item.sourceId && (
+                      <span className="ml-1.5 text-[9.5px] opacity-75">
+                        {item.sourceId}
+                        {item.line ? `:${item.line}` : ""}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
