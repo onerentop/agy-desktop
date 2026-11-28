@@ -330,6 +330,9 @@ export function ChatPane() {
   const updateConfig = useAppStore((s) => s.updateConfig);
   const updateSession = useAppStore((s) => s.updateSession);
   const compactSession = useAppStore((s) => s.compactSession);
+  const compactingNow = useAppStore((s) =>
+    s.activeSessionId ? s.compactingSessions[s.activeSessionId] === true : false,
+  );
 
   const [liveChatWidth, setLiveChatWidth] = useState(config.chatMaxWidth ?? 760);
   const [radialPos, setRadialPos] = useState<{ x: number; y: number } | null>(null);
@@ -354,7 +357,6 @@ export function ChatPane() {
   const [dismissedCompactBySession, setDismissedCompactBySession] = useState<
     Record<string, boolean>
   >({});
-  const [compactingNow, setCompactingNow] = useState(false);
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [submittingEdit, setSubmittingEdit] = useState(false);
@@ -1306,6 +1308,10 @@ export function ChatPane() {
                     const count = Number(payload.compactedBlockCount ?? 0);
                     const before = Number(payload.estimatedTokensBefore ?? 0);
                     const after = Number(payload.estimatedTokensAfter ?? 0);
+                    const strategy =
+                      payload.strategy === "llm" || payload.strategy === "fallback"
+                        ? payload.strategy
+                        : null;
                     const isOpen = Boolean(expandedCompactions[block.id]);
                     return (
                       <div
@@ -1326,6 +1332,19 @@ export function ChatPane() {
                             className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-sidebar)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                           >
                             <Minimize2 className="h-3 w-3 text-[var(--status-running)]" />
+                            {strategy && (
+                              <span
+                                className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                                  strategy === "llm"
+                                    ? "bg-[var(--status-running)]/15 text-[var(--status-running)]"
+                                    : "bg-[var(--bg-hover)] text-[var(--text-muted)]"
+                                }`}
+                              >
+                                {strategy === "llm"
+                                  ? t("compactStrategyLlm")
+                                  : t("compactStrategyFallback")}
+                              </span>
+                            )}
                             <span>{t("compactDividerLabel", { count, before, after })}</span>
                             {isOpen ? (
                               <ChevronDown className="h-3 w-3" />
@@ -1493,7 +1512,17 @@ export function ChatPane() {
           workspacePath={effectiveWorkspacePath}
           maxWidth={liveChatWidth}
         />
+        {compactingNow && (
+          <div
+            className="mx-auto mb-1.5 flex w-full items-center gap-2 rounded-lg border border-[var(--status-running)]/30 bg-[var(--status-running)]/10 px-3 py-1.5 text-[11.5px] text-[var(--text-primary)]"
+            style={{ maxWidth: liveChatWidth }}
+          >
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
+            <span className="truncate">{t("contextCompactingBanner")}</span>
+          </div>
+        )}
         {(() => {
+          if (compactingNow) return null;
           const tel = activeTelemetry;
           const suggestion = evaluateCompactionSuggestion({
             contextUsed: tel?.contextUsed,
@@ -1522,8 +1551,7 @@ export function ChatPane() {
                   type="button"
                   disabled={compactingNow}
                   onClick={() => {
-                    setCompactingNow(true);
-                    void compactSession(activeSession.id).finally(() => setCompactingNow(false));
+                    void compactSession(activeSession.id);
                   }}
                   className="rounded-md bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
                 >

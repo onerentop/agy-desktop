@@ -718,8 +718,13 @@ const resources = {
         "官方配额仅在你手动点击刷新时通过官方 agy CLI 查询（0 Token、无后台轮询）；本地对话用量为 SQLite 实时统计。",
       compactTitle: "上下文检查点",
       compactCmdLabel: "压缩当前会话上下文 (/compact)",
-      compactBtn: "立即压缩 (/compact)",
+      compactBtn: "AI 语义压缩 (/compact)",
       compactDoneToast: "上下文已压缩（{{before}} → {{after}} 估算 tokens）",
+      compactDoneLlmToast: "AI 语义压缩完成（{{before}} → {{after}} 估算 tokens）",
+      compactDoneFallbackToast:
+        "AI 总结不可用，已用本地规则压缩（{{before}} → {{after}} 估算 tokens）",
+      compactStrategyLlm: "AI 语义摘要",
+      compactStrategyFallback: "本地规则",
       compactDividerLabel: "已压缩 {{count}} 条记录 · {{before}} → {{after}} 估算 tokens",
       contextInspectorTitle: "上下文用量检查器",
       contextUsedPct: "已用 {{pct}}%",
@@ -758,7 +763,9 @@ const resources = {
       contextCompactHint:
         "当前上下文已占用 {{percent}}%（{{used}} / {{window}}），压缩历史可显著降低响应延迟",
       contextCompactNow: "一键压缩提速",
-      contextCompacting: "正在压缩…",
+      contextCompacting: "正在 AI 压缩…",
+      contextCompactingBanner: "正在调用 AI 提炼上下文摘要，完成后将无缝切换至轻量化新会话…",
+      cannotSendWhileCompacting: "正在压缩上下文，请稍候完成后再发送",
       transcriptCollapsedBanner: "已折叠更早的 {{count}} 条历史记录以节省内存",
       transcriptLoadEarlier: "加载更早 {{count}} 条",
       transcriptShowAll: "全部展开",
@@ -2064,8 +2071,14 @@ const resources = {
         "Official quota is queried strictly on manual refresh via official agy CLI (0 tokens, no polling); local usage is tracked in SQLite.",
       compactTitle: "Context Checkpoint",
       compactCmdLabel: "Compact session context (/compact)",
-      compactBtn: "Compact Now (/compact)",
+      compactBtn: "AI Semantic Compact (/compact)",
       compactDoneToast: "Context compacted ({{before}} → {{after}} est. tokens)",
+      compactDoneLlmToast:
+        "Context semantically compacted by AI ({{before}} → {{after}} est. tokens)",
+      compactDoneFallbackToast:
+        "AI summary unavailable; compacted locally ({{before}} → {{after}} est. tokens)",
+      compactStrategyLlm: "AI Semantic",
+      compactStrategyFallback: "Local Rule",
       compactDividerLabel: "Compacted {{count}} blocks · {{before}} → {{after}} est. tokens",
       contextInspectorTitle: "Context Usage Inspector",
       contextUsedPct: "{{pct}}% used",
@@ -2105,7 +2118,10 @@ const resources = {
       contextCompactHint:
         "Context is {{percent}}% full ({{used}} / {{window}}) — compact history to keep replies fast",
       contextCompactNow: "Compact Now",
-      contextCompacting: "Compacting…",
+      contextCompacting: "AI Compacting…",
+      contextCompactingBanner:
+        "Summarizing conversation context with AI to create a clean checkpoint…",
+      cannotSendWhileCompacting: "Context compaction is in progress; please wait a moment.",
       transcriptCollapsedBanner: "{{count}} earlier messages collapsed to save memory",
       transcriptLoadEarlier: "Load {{count}} earlier",
       transcriptShowAll: "Show all",

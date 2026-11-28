@@ -1,5 +1,5 @@
 import type { Session, WorkerMetricsSummary } from "@agy-desktop/shared";
-import { Minimize2 } from "lucide-react";
+import { Loader2, Minimize2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -33,6 +33,7 @@ export function ContextUsagePopover({
   const compactSession = useAppStore((s) => s.compactSession);
   const refreshWorkers = useAppStore((s) => s.refreshWorkers);
   const isRunning = useAppStore((s) => s.runningSessions[sessionId] === true);
+  const compacting = useAppStore((s) => s.compactingSessions[sessionId] === true);
   const liveText = useAppStore((s) => s.streamingTextBySession[sessionId]) ?? "";
   const liveThinking = useAppStore((s) => s.streamingThinkingBySession[sessionId]) ?? "";
   const liveTools = useAppStore((s) => s.streamingToolsBySession[sessionId]) ?? EMPTY_LIVE_TOOLS;
@@ -51,7 +52,6 @@ export function ContextUsagePopover({
 
   // Default to Remaining view (matching PI-Desktop's "剩余 943.5K tokens  94%"), clickable to flip
   const [showUsedMode, setShowUsedMode] = useState(false);
-  const [compacting, setCompacting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Refresh child subagent metrics whenever the inspector popover opens so rolled-up stats stay fresh.
@@ -413,19 +413,18 @@ export function ContextUsagePopover({
             <button
               type="button"
               disabled={isRunning || compacting || blocks.length === 0}
-              onClick={async () => {
-                setCompacting(true);
-                try {
-                  await compactSession(sessionId);
-                  onClose();
-                } finally {
-                  setCompacting(false);
-                }
+              onClick={() => {
+                onClose();
+                void compactSession(sessionId);
               }}
               className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
             >
-              <Minimize2 className="h-3.5 w-3.5" />
-              <span>{t("compactBtn")}</span>
+              {compacting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Minimize2 className="h-3.5 w-3.5" />
+              )}
+              <span>{compacting ? t("contextCompacting") : t("compactBtn")}</span>
             </button>
           </div>
         </div>

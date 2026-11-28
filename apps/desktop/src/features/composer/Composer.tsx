@@ -81,6 +81,7 @@ export function Composer({
   const showToast = useAppStore((s) => s.showToast);
   const blocks = useAppStore((s) => s.blocks);
   const compactSession = useAppStore((s) => s.compactSession);
+  const isCompacting = useAppStore((s) => s.compactingSessions[session.id] === true);
   const [largeTexts, setLargeTexts] = useState<LargeTextChip[]>([]);
   const [clipboardQuery, setClipboardQuery] = useState("");
   const [dictating, setDictating] = useState(false);
@@ -336,6 +337,10 @@ export function Composer({
 
   const handleSend = async (opts?: { steer?: boolean; overrideText?: string }) => {
     if (lockedByPendingPlan) return;
+    if (isCompacting) {
+      showToast(t("cannotSendWhileCompacting"), "info");
+      return;
+    }
     const mergedParts: string[] = [];
     const baseText = (opts?.overrideText ?? text).trim();
     if (baseText) mergedParts.push(baseText);
@@ -370,7 +375,7 @@ export function Composer({
             return;
           }
           clearSessionDraft(session.id);
-          await compactSession(session.id);
+          await compactSession(session.id, rest ? { focus: rest } : undefined);
           return;
         }
 

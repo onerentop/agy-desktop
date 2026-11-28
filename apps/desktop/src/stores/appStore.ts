@@ -160,6 +160,7 @@ interface AppState {
 
   // Live streaming state (keyed by sessionId)
   runningSessions: Record<string, boolean>;
+  compactingSessions: Record<string, boolean>;
   turnStartedAtBySession: Record<string, number>;
   telemetryBySession: Record<string, SessionTelemetry>;
   runtimeStatusBySession: Record<string, { status: string; message?: string }>;
@@ -286,7 +287,7 @@ interface AppState {
   createIsolatedSession: (projectId: string) => Promise<Session | null>;
   refreshWorkers: (parentSessionId: string) => Promise<void>;
   refreshContextCheckpoints: (sessionId: string) => Promise<void>;
-  compactSession: (sessionId: string) => Promise<void>;
+  compactSession: (sessionId: string, options?: { focus?: string }) => Promise<void>;
   refreshAuthProfiles: () => Promise<void>;
   refreshQuotaStatus: () => Promise<void>;
   refreshNotifications: () => Promise<void>;
@@ -663,6 +664,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   reviewStatus: null,
 
   runningSessions: {},
+  compactingSessions: {},
   turnStartedAtBySession: {},
   telemetryBySession: {},
   runtimeStatusBySession: {},
@@ -1105,9 +1107,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  compactSession: async (sessionId) => {
+  compactSession: async (sessionId, options) => {
+    if (get().compactingSessions[sessionId]) return;
+    set((s) => ({
+      compactingSessions: { ...s.compactingSessions, [sessionId]: true },
+    }));
     try {
-      const { checkpoint } = await window.agyDesktop.context.compact(sessionId);
+      const { checkpoint, strategy } = await window.agyDesktop.context.compact(sessionId, options);
       set((s) => {
         const prevTel = s.telemetryBySession[sessionId];
         if (!prevTel) return s;
@@ -1129,15 +1135,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       await get().refreshActiveTranscript();
       await get().refreshContextCheckpoints(sessionId);
+      const toastKey = strategy === "llm" ? "compactDoneLlmToast" : "compactDoneFallbackToast";
       get().showToast(
-        i18n.t("compactDoneToast", {
+        i18n.t(toastKey, {
           before: checkpoint.estimatedTokensBefore,
           after: checkpoint.estimatedTokensAfter,
         }),
-        "success",
+        strategy === "llm" ? "success" : "info",
       );
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      set((s) => {
+        if (!s.compactingSessions[sessionId]) return s;
+        const next = { ...s.compactingSessions };
+        delete next[sessionId];
+        return { compactingSessions: next };
+      });
     }
   },
 
