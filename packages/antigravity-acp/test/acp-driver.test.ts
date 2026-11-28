@@ -1570,4 +1570,160 @@ rl.on("line", async (line) => {
       await pool.stopAll();
     }
   });
+
+  it("keeps turn active and emits usage/completion only after overlapping mid-turn steer prompt finishes", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-steer-acp-"));
+    tempDirs.push(dir);
+    const mockPath = path.join(dir, "mock-steer.mjs");
+    fs.writeFileSync(
+      mockPath,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let primaryReqId = null;
+
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: msg.params.protocolVersion,
+        agentInfo: { name: "mock-steer", version: "1.0.0" },
+        agentCapabilities: {},
+        authMethods: [],
+      },
+    });
+  } else if (msg.method === "session/new") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { sessionId: "steer-acp-1", configOptions: [] },
+    });
+  } else if (msg.method === "session/prompt") {
+    const text = (msg.params.prompt || []).map((b) => b.text || "").join("");
+    if (text === "initial-turn") {
+      primaryReqId = msg.id;
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "steer-acp-1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "pre-steer-chunk " },
+          },
+        },
+      });
+    } else if (text === "steer-guidance") {
+      // Simulate ACP resolving the initial prompt early while continuing the guided response
+      // under the steer prompt request.
+      if (primaryReqId !== null) {
+        send({
+          jsonrpc: "2.0",
+          id: primaryReqId,
+          result: { stopReason: "end_turn" },
+        });
+        primaryReqId = null;
+      }
+      setTimeout(() => {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "steer-acp-1",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "post-steer-final-answer" },
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: {
+            stopReason: "end_turn",
+            usage: { inputTokens: 120, outputTokens: 45, thoughtTokens: 15, totalTokens: 180 },
+          },
+        });
+      }, 60);
+    }
+  }
+});
+`,
+      "utf8",
+    );
+
+    const events: AcpNormalizedEvent[] = [];
+    const profile = prepareProfile(dir);
+    const runtime = new AcpSessionRuntime({
+      sessionId: "desktop-steer-1",
+      cwd: dir,
+      binaryPath: process.execPath,
+      customArgs: [mockPath],
+      profile,
+      authMethod: "oauth-personal",
+      callbacks: {
+        onEvent: (ev) => events.push(ev),
+        evaluatePermission: async () => ({
+          decision: "allow",
+          toolKey: "read:test",
+          reason: "ok",
+        }),
+        awaitUserPermission: async () => ({ decision: "allow_once" }),
+        awaitUserAsk: async () => ({ optionIds: [] }),
+        readWorkspaceTextFile: async () => "",
+      },
+    });
+
+    await runtime.start();
+    const primaryPromise = runtime.sendPrompt("turn-steer-1", "initial-turn");
+
+    // Wait until initial chunk arrives, then issue concurrent mid-turn steer
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (events.some((e) => e.type === "text_delta" && e.delta.includes("pre-steer-chunk"))) {
+          resolve();
+          return;
+        }
+        setTimeout(check, 10);
+      };
+      check();
+    });
+
+    const steerPromise = runtime.sendPrompt("turn-steer-1", "steer-guidance", [], {
+      isSteer: true,
+    });
+    const primaryRes = await primaryPromise;
+    expect(primaryRes.stopReason).toBe("end_turn");
+
+    // Immediately after primary resolves, steer is still running: turn MUST remain active
+    // and `turn_completed` must NOT have fired yet.
+    expect(runtime.isTurnActive).toBe(true);
+    expect(events.some((e) => e.type === "turn_completed")).toBe(false);
+
+    const steerRes = await steerPromise;
+    expect(steerRes.stopReason).toBe("end_turn");
+    expect(runtime.isTurnActive).toBe(false);
+
+    await runtime.stop();
+
+    const fullText = events
+      .filter((e) => e.type === "text_delta")
+      .map((e) => e.delta)
+      .join("");
+    expect(fullText).toBe("pre-steer-chunk post-steer-final-answer");
+    expect(
+      events.some(
+        (e) =>
+          e.type === "usage_updated" &&
+          e.turnId === "turn-steer-1" &&
+          e.outputTokens === 45 &&
+          e.thinkingTokens === 15,
+      ),
+    ).toBe(true);
+    expect(events.filter((e) => e.type === "turn_completed")).toHaveLength(1);
+  });
 });

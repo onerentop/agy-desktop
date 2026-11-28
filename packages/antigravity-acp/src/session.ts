@@ -307,6 +307,7 @@ export class AcpSessionRuntime {
   private appliedNativeSystemPrompt: string | null = null;
   private acpSessionId: string | null = null;
   private activeTurnId: string | null = null;
+  private inFlightPromptCount = 0;
   private models: ModelOption[] = [];
   private currentModelId: string | null = null;
   private currentThoughtLevel: string | null = null;
@@ -374,7 +375,7 @@ export class AcpSessionRuntime {
   }
 
   get isTurnActive(): boolean {
-    return this.activeTurnId !== null;
+    return this.inFlightPromptCount > 0 || this.activeTurnId !== null;
   }
 
   get canSteer(): boolean {
@@ -434,7 +435,7 @@ export class AcpSessionRuntime {
           });
         }
       },
-      isTurnActive: () => this.activeTurnId !== null,
+      isTurnActive: () => this.isTurnActive,
     };
   }
 
@@ -712,6 +713,49 @@ export class AcpSessionRuntime {
     }
   }
 
+  private emitPromptResponseUsage(turnId: string, result: unknown): void {
+    const usageObj = (result as { usage?: Record<string, unknown> | null } | null)?.usage;
+    if (!usageObj || typeof usageObj !== "object") return;
+    const inputTokens = typeof usageObj.inputTokens === "number" ? usageObj.inputTokens : 0;
+    const outputTokens = typeof usageObj.outputTokens === "number" ? usageObj.outputTokens : 0;
+    const thinkingTokens =
+      typeof usageObj.thoughtTokens === "number"
+        ? usageObj.thoughtTokens
+        : typeof usageObj.thinkingTokens === "number"
+          ? usageObj.thinkingTokens
+          : 0;
+    const cachedReadTokens =
+      typeof usageObj.cachedReadTokens === "number"
+        ? usageObj.cachedReadTokens
+        : typeof usageObj.cacheReadTokens === "number"
+          ? usageObj.cacheReadTokens
+          : undefined;
+    const cachedWriteTokens =
+      typeof usageObj.cachedWriteTokens === "number"
+        ? usageObj.cachedWriteTokens
+        : typeof usageObj.cacheWriteTokens === "number"
+          ? usageObj.cacheWriteTokens
+          : undefined;
+    const totalTokens = typeof usageObj.totalTokens === "number" ? usageObj.totalTokens : undefined;
+    if (inputTokens > 0 || outputTokens > 0 || thinkingTokens > 0 || (totalTokens ?? 0) > 0) {
+      // PromptResponse.usage aggregates cumulative tokens across all multi-step tool calls
+      // in the turn (so cachedReadTokens/totalTokens can exceed contextWindow). Never write
+      // it into `contextUsed`, which represents single-request context window occupancy
+      // reported by `session/update` (`usage_update.used`).
+      this.boundCallbacks.onEvent({
+        type: "usage_updated",
+        sessionId: this.boundSessionId,
+        turnId,
+        inputTokens,
+        outputTokens,
+        thinkingTokens,
+        cachedReadTokens,
+        cachedWriteTokens,
+        turnTotalTokens: totalTokens,
+      });
+    }
+  }
+
   async sendPrompt(
     turnId: string,
     text: string,
@@ -727,14 +771,43 @@ export class AcpSessionRuntime {
     }
 
     if (options?.isSteer) {
-      const result = await this.connection.agent.request("session/prompt", {
-        sessionId: this.acpSessionId,
-        prompt: contentBlocks,
-      });
-      return { stopReason: result.stopReason ?? "end_turn" };
+      const effectiveTurnId = this.activeTurnId ?? turnId;
+      this.inFlightPromptCount += 1;
+      if (!this.activeTurnId) {
+        this.activeTurnId = effectiveTurnId;
+      }
+      this.host?.notifyTurnStateChanged();
+      try {
+        const result = await this.connection.agent.request("session/prompt", {
+          sessionId: this.acpSessionId,
+          prompt: contentBlocks,
+        });
+        const stopReason = result.stopReason ?? "end_turn";
+        this.emitPromptResponseUsage(effectiveTurnId, result);
+        if (this.inFlightPromptCount <= 1) {
+          this.boundCallbacks.onEvent({
+            type: "turn_completed",
+            sessionId: this.boundSessionId,
+            turnId: effectiveTurnId,
+            stopReason,
+            status: stopReason === "cancelled" ? "cancelled" : "completed",
+          });
+        }
+        return { stopReason };
+      } finally {
+        this.inFlightPromptCount = Math.max(0, this.inFlightPromptCount - 1);
+        if (this.inFlightPromptCount === 0) {
+          this.readRepair.reset();
+          if (this.activeTurnId === effectiveTurnId) {
+            this.activeTurnId = null;
+          }
+        }
+        this.host?.notifyTurnStateChanged();
+      }
     }
 
     this.activeTurnId = turnId;
+    this.inFlightPromptCount += 1;
     this.readRepair.reset();
     const beforeStepIdx = this.options.customArgs
       ? -1
@@ -746,75 +819,41 @@ export class AcpSessionRuntime {
         prompt: contentBlocks,
       });
       const stopReason = result.stopReason ?? "end_turn";
-      const usageObj = (result as unknown as { usage?: Record<string, unknown> | null }).usage;
-      if (usageObj && typeof usageObj === "object") {
-        const inputTokens = typeof usageObj.inputTokens === "number" ? usageObj.inputTokens : 0;
-        const outputTokens = typeof usageObj.outputTokens === "number" ? usageObj.outputTokens : 0;
-        const thinkingTokens =
-          typeof usageObj.thoughtTokens === "number"
-            ? usageObj.thoughtTokens
-            : typeof usageObj.thinkingTokens === "number"
-              ? usageObj.thinkingTokens
-              : 0;
-        const cachedReadTokens =
-          typeof usageObj.cachedReadTokens === "number"
-            ? usageObj.cachedReadTokens
-            : typeof usageObj.cacheReadTokens === "number"
-              ? usageObj.cacheReadTokens
-              : undefined;
-        const cachedWriteTokens =
-          typeof usageObj.cachedWriteTokens === "number"
-            ? usageObj.cachedWriteTokens
-            : typeof usageObj.cacheWriteTokens === "number"
-              ? usageObj.cacheWriteTokens
-              : undefined;
-        const totalTokens =
-          typeof usageObj.totalTokens === "number" ? usageObj.totalTokens : undefined;
-        if (inputTokens > 0 || outputTokens > 0 || thinkingTokens > 0 || (totalTokens ?? 0) > 0) {
-          // PromptResponse.usage aggregates cumulative tokens across all multi-step tool calls
-          // in the turn (so cachedReadTokens/totalTokens can exceed contextWindow). Never write
-          // it into `contextUsed`, which represents single-request context window occupancy
-          // reported by `session/update` (`usage_update.used`).
-          this.boundCallbacks.onEvent({
-            type: "usage_updated",
-            sessionId: this.boundSessionId,
-            turnId,
-            inputTokens,
-            outputTokens,
-            thinkingTokens,
-            cachedReadTokens,
-            cachedWriteTokens,
-            turnTotalTokens: totalTokens,
-          });
-        }
-      }
+      this.emitPromptResponseUsage(turnId, result);
       const turnFailure =
         !this.options.customArgs && stopReason === "end_turn"
           ? await inspectNativeTurnOutcome(this.options.profile, this.acpSessionId, beforeStepIdx)
           : null;
-      this.boundCallbacks.onEvent({
-        type: "turn_completed",
-        sessionId: this.boundSessionId,
-        turnId,
-        stopReason,
-        status: stopReason === "cancelled" ? "cancelled" : "completed",
-      });
+      if (this.inFlightPromptCount <= 1) {
+        this.boundCallbacks.onEvent({
+          type: "turn_completed",
+          sessionId: this.boundSessionId,
+          turnId,
+          stopReason,
+          status: stopReason === "cancelled" ? "cancelled" : "completed",
+        });
+      }
       return { stopReason, ...(turnFailure ? { turnFailure } : {}) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.boundCallbacks.onEvent({
-        type: "turn_completed",
-        sessionId: this.boundSessionId,
-        turnId,
-        stopReason: "error",
-        status: "error",
-        error: message,
-      });
+      if (this.inFlightPromptCount <= 1) {
+        this.boundCallbacks.onEvent({
+          type: "turn_completed",
+          sessionId: this.boundSessionId,
+          turnId,
+          stopReason: "error",
+          status: "error",
+          error: message,
+        });
+      }
       throw err;
     } finally {
-      this.readRepair.reset();
-      if (this.activeTurnId === turnId) {
-        this.activeTurnId = null;
+      this.inFlightPromptCount = Math.max(0, this.inFlightPromptCount - 1);
+      if (this.inFlightPromptCount === 0) {
+        this.readRepair.reset();
+        if (this.activeTurnId === turnId) {
+          this.activeTurnId = null;
+        }
       }
       this.host?.notifyTurnStateChanged();
     }
