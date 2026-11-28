@@ -207,6 +207,11 @@ code {
   font-weight: 500;
 }
 
+.agy-transcript-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

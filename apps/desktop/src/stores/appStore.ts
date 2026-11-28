@@ -471,6 +471,48 @@ const DEFAULT_CONFIG: AppConfig = {
 
 let appliedPluginTokenKeys: string[] = [];
 
+interface PendingStreamDelta {
+  text: string;
+  thinking: string;
+  firstAt: number;
+  lastAt: number;
+}
+
+const pendingStreamDeltas = new Map<string, PendingStreamDelta>();
+let pendingStreamFlushHandle: number | null = null;
+let pendingStreamFlushUsesTimeout = false;
+
+function scheduleStreamDeltaFlush(flushFn: () => void): void {
+  if (pendingStreamFlushHandle !== null) return;
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+    pendingStreamFlushUsesTimeout = false;
+    pendingStreamFlushHandle = window.requestAnimationFrame(() => {
+      pendingStreamFlushHandle = null;
+      flushFn();
+    });
+  } else {
+    pendingStreamFlushUsesTimeout = true;
+    pendingStreamFlushHandle = setTimeout(() => {
+      pendingStreamFlushHandle = null;
+      flushFn();
+    }, 16) as unknown as number;
+  }
+}
+
+function cancelScheduledStreamDeltaFlush(): void {
+  if (pendingStreamFlushHandle === null) return;
+  if (
+    !pendingStreamFlushUsesTimeout &&
+    typeof window !== "undefined" &&
+    typeof window.cancelAnimationFrame === "function"
+  ) {
+    window.cancelAnimationFrame(pendingStreamFlushHandle);
+  } else {
+    clearTimeout(pendingStreamFlushHandle);
+  }
+  pendingStreamFlushHandle = null;
+}
+
 function applyPluginThemeTokens(
   plugins: InstalledPlugin[],
   activePluginThemeId: string | null,
@@ -1733,6 +1775,121 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
 
   handleAgentEvent: (event) => {
+    const flushPendingDeltas = (onlySessionId?: string) => {
+      if (pendingStreamDeltas.size === 0) return;
+      if (onlySessionId && !pendingStreamDeltas.has(onlySessionId)) return;
+
+      const batch: Array<[string, PendingStreamDelta]> = [];
+      if (onlySessionId) {
+        const entry = pendingStreamDeltas.get(onlySessionId);
+        if (entry) {
+          pendingStreamDeltas.delete(onlySessionId);
+          batch.push([onlySessionId, entry]);
+        }
+        if (pendingStreamDeltas.size === 0) {
+          cancelScheduledStreamDeltaFlush();
+        }
+      } else {
+        cancelScheduledStreamDeltaFlush();
+        for (const pair of pendingStreamDeltas.entries()) {
+          batch.push(pair);
+        }
+        pendingStreamDeltas.clear();
+      }
+      if (batch.length === 0) return;
+
+      set((s) => {
+        const nextRunning = { ...s.runningSessions };
+        let nextTurnStarted = s.turnStartedAtBySession;
+        let nextStreamText = s.streamingTextBySession;
+        let nextStreamThinking = s.streamingThinkingBySession;
+        let nextStreamTimeline = s.streamingTimelineBySession;
+        const nextTelemetry = { ...s.telemetryBySession };
+
+        for (const [sid, delta] of batch) {
+          const prevTel = nextTelemetry[sid] ?? createEmptySessionTelemetry();
+          const turnStart = prevTel.activeTurnStartedAt ?? nextTurnStarted[sid] ?? delta.firstAt;
+          nextRunning[sid] = true;
+          if (!nextTurnStarted[sid]) {
+            if (nextTurnStarted === s.turnStartedAtBySession) {
+              nextTurnStarted = { ...s.turnStartedAtBySession };
+            }
+            nextTurnStarted[sid] = turnStart;
+          }
+
+          if (delta.text) {
+            if (nextStreamText === s.streamingTextBySession) {
+              nextStreamText = { ...s.streamingTextBySession };
+            }
+            nextStreamText[sid] = (nextStreamText[sid] ?? "") + delta.text;
+          }
+
+          if (delta.thinking) {
+            if (nextStreamThinking === s.streamingThinkingBySession) {
+              nextStreamThinking = { ...s.streamingThinkingBySession };
+            }
+            nextStreamThinking[sid] = (nextStreamThinking[sid] ?? "") + delta.thinking;
+
+            if (nextStreamTimeline === s.streamingTimelineBySession) {
+              nextStreamTimeline = { ...s.streamingTimelineBySession };
+            }
+            const prevTimeline = nextStreamTimeline[sid] ?? [];
+            const lastItem = prevTimeline[prevTimeline.length - 1];
+            nextStreamTimeline[sid] =
+              lastItem && lastItem.kind === "thinking"
+                ? [
+                    ...prevTimeline.slice(0, -1),
+                    { ...lastItem, text: lastItem.text + delta.thinking },
+                  ]
+                : [
+                    ...prevTimeline,
+                    {
+                      kind: "thinking",
+                      id: `live-think-${prevTimeline.length}`,
+                      text: delta.thinking,
+                    },
+                  ];
+          }
+
+          nextTelemetry[sid] = {
+            ...prevTel,
+            activeTurnStartedAt: turnStart,
+            activeFirstTokenAt: prevTel.activeFirstTokenAt ?? delta.firstAt,
+            activeLastTokenAt: delta.lastAt,
+            activeLiveOutputChars: prevTel.activeLiveOutputChars + delta.text.length,
+            activeLiveThinkingChars: prevTel.activeLiveThinkingChars + delta.thinking.length,
+          };
+        }
+
+        return {
+          runningSessions: nextRunning,
+          turnStartedAtBySession: nextTurnStarted,
+          streamingTextBySession: nextStreamText,
+          streamingThinkingBySession: nextStreamThinking,
+          streamingTimelineBySession: nextStreamTimeline,
+          telemetryBySession: nextTelemetry,
+        };
+      });
+    };
+
+    // Preserve strict ordering: flush any buffered text/thinking deltas for this session
+    // synchronously before applying non-delta boundary events (tool calls, approvals, turn end).
+    if (event.type !== "text_delta" && event.type !== "thinking_delta") {
+      const targetSid =
+        "sessionId" in event && typeof event.sessionId === "string"
+          ? event.sessionId
+          : "request" in event &&
+              event.request &&
+              typeof event.request === "object" &&
+              "sessionId" in event.request &&
+              typeof event.request.sessionId === "string"
+            ? event.request.sessionId
+            : undefined;
+      if (targetSid) {
+        flushPendingDeltas(targetSid);
+      }
+    }
+
     switch (event.type) {
       case "turn_started":
         set((s) => {
@@ -1779,79 +1936,24 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         break;
       case "text_delta":
-        set((s) => {
-          const now = Date.now();
-          const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
-          const turnStart =
-            prevTel.activeTurnStartedAt ?? s.turnStartedAtBySession[event.sessionId] ?? now;
-          return {
-            runningSessions: { ...s.runningSessions, [event.sessionId]: true },
-            turnStartedAtBySession: s.turnStartedAtBySession[event.sessionId]
-              ? s.turnStartedAtBySession
-              : { ...s.turnStartedAtBySession, [event.sessionId]: turnStart },
-            streamingTextBySession: {
-              ...s.streamingTextBySession,
-              [event.sessionId]: (s.streamingTextBySession[event.sessionId] ?? "") + event.delta,
-            },
-            telemetryBySession: {
-              ...s.telemetryBySession,
-              [event.sessionId]: {
-                ...prevTel,
-                activeTurnStartedAt: turnStart,
-                activeFirstTokenAt: prevTel.activeFirstTokenAt ?? now,
-                activeLastTokenAt: now,
-                activeLiveOutputChars: prevTel.activeLiveOutputChars + event.delta.length,
-              },
-            },
-          };
-        });
+      case "thinking_delta": {
+        const now = Date.now();
+        const existing = pendingStreamDeltas.get(event.sessionId);
+        if (existing) {
+          if (event.type === "text_delta") existing.text += event.delta;
+          else existing.thinking += event.delta;
+          existing.lastAt = now;
+        } else {
+          pendingStreamDeltas.set(event.sessionId, {
+            text: event.type === "text_delta" ? event.delta : "",
+            thinking: event.type === "thinking_delta" ? event.delta : "",
+            firstAt: now,
+            lastAt: now,
+          });
+        }
+        scheduleStreamDeltaFlush(() => flushPendingDeltas());
         break;
-      case "thinking_delta":
-        set((s) => {
-          const now = Date.now();
-          const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
-          const turnStart =
-            prevTel.activeTurnStartedAt ?? s.turnStartedAtBySession[event.sessionId] ?? now;
-          const prevTimeline = s.streamingTimelineBySession[event.sessionId] ?? [];
-          const lastItem = prevTimeline[prevTimeline.length - 1];
-          const nextTimeline: LiveProcessItem[] =
-            lastItem && lastItem.kind === "thinking"
-              ? [...prevTimeline.slice(0, -1), { ...lastItem, text: lastItem.text + event.delta }]
-              : [
-                  ...prevTimeline,
-                  {
-                    kind: "thinking",
-                    id: `live-think-${prevTimeline.length}`,
-                    text: event.delta,
-                  },
-                ];
-          return {
-            runningSessions: { ...s.runningSessions, [event.sessionId]: true },
-            turnStartedAtBySession: s.turnStartedAtBySession[event.sessionId]
-              ? s.turnStartedAtBySession
-              : { ...s.turnStartedAtBySession, [event.sessionId]: turnStart },
-            streamingThinkingBySession: {
-              ...s.streamingThinkingBySession,
-              [event.sessionId]:
-                (s.streamingThinkingBySession[event.sessionId] ?? "") + event.delta,
-            },
-            streamingTimelineBySession: {
-              ...s.streamingTimelineBySession,
-              [event.sessionId]: nextTimeline,
-            },
-            telemetryBySession: {
-              ...s.telemetryBySession,
-              [event.sessionId]: {
-                ...prevTel,
-                activeTurnStartedAt: turnStart,
-                activeFirstTokenAt: prevTel.activeFirstTokenAt ?? now,
-                activeLastTokenAt: now,
-                activeLiveThinkingChars: prevTel.activeLiveThinkingChars + event.delta.length,
-              },
-            },
-          };
-        });
-        break;
+      }
       case "tool_call":
         set((s) => {
           const now = Date.now();

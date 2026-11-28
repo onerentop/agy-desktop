@@ -17,6 +17,44 @@ export const BUILT_IN_BROWSER_MCP_NAME = "agy-browser";
 const MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_SAVED_SCREENSHOTS = 100;
 const MCP_SERVER_VERSION = "0.1.0";
+export const DEFAULT_MAX_MCP_TEXT_CHARS = 12_000;
+
+/**
+ * Compacts oversized MCP text tool outputs using head+tail preservation (70% head + 25% tail)
+ * so huge snapshots or command logs do not bloat the LLM context window and degrade TTFT.
+ */
+export function compactMcpToolText(text: string, maxChars = DEFAULT_MAX_MCP_TEXT_CHARS): string {
+  if (maxChars <= 0 || text.length <= maxChars) return text;
+  const headLen = Math.max(200, Math.floor(maxChars * 0.7));
+  const tailLen = Math.max(120, Math.floor(maxChars * 0.25));
+  if (headLen + tailLen >= text.length) return text;
+  const omitted = text.length - headLen - tailLen;
+  return `${text.slice(0, headLen)}\n\n...[truncated ${omitted} chars to keep context fast]...\n\n${text.slice(-tailLen)}`;
+}
+
+function compactMcpToolResult(result: unknown): unknown {
+  if (!result || typeof result !== "object") return result;
+  const obj = result as { content?: unknown };
+  if (!Array.isArray(obj.content)) return result;
+  let changed = false;
+  const nextContent = obj.content.map((item) => {
+    if (
+      item &&
+      typeof item === "object" &&
+      (item as { type?: unknown }).type === "text" &&
+      typeof (item as { text?: unknown }).text === "string"
+    ) {
+      const original = (item as { text: string }).text;
+      const compacted = compactMcpToolText(original);
+      if (compacted !== original) {
+        changed = true;
+        return { ...(item as Record<string, unknown>), text: compacted };
+      }
+    }
+    return item;
+  });
+  return changed ? { ...(obj as Record<string, unknown>), content: nextContent } : result;
+}
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -1127,16 +1165,17 @@ export class BuiltInBrowserMcpServer {
     callerSessionId: string | null,
     signal?: AbortSignal,
   ): Promise<unknown> {
+    let result: unknown;
     if (this.sessionOrchestration?.isOrchestrationTool(name)) {
-      return await this.sessionOrchestration.handleToolCall(name, args, callerSessionId, signal);
+      result = await this.sessionOrchestration.handleToolCall(name, args, callerSessionId, signal);
+    } else if (this.computerUse && name.startsWith("computer_")) {
+      result = await this.handleComputerUseToolCall(name, args, callerSessionId);
+    } else if (this.remoteSsh && name.startsWith("ssh_")) {
+      result = await this.handleRemoteSshToolCall(name, args, callerSessionId);
+    } else {
+      result = await this.handleToolCall(name, args);
     }
-    if (this.computerUse && name.startsWith("computer_")) {
-      return await this.handleComputerUseToolCall(name, args, callerSessionId);
-    }
-    if (this.remoteSsh && name.startsWith("ssh_")) {
-      return await this.handleRemoteSshToolCall(name, args, callerSessionId);
-    }
-    return await this.handleToolCall(name, args);
+    return compactMcpToolResult(result);
   }
 
   private async handleDeferredToolSearch(
