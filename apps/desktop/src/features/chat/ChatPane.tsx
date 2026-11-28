@@ -812,64 +812,51 @@ export function ChatPane() {
         </div>
       )}
 
-      {/* Inline Parallel Workers Topology Bar (compact single-line, never wraps into multi-row clutter) */}
+      {/* Inline Parallel Workers Status Bar — only shown when workers are actively running or failed so completed history stays out of the chat chrome */}
       {derivedWorkers.length > 0 &&
         (() => {
           const runningWorkers = derivedWorkers.filter((w) => w.workerStatus === "running");
-          const completedWorkersCount = derivedWorkers.filter(
-            (w) => w.workerStatus === "completed",
-          ).length;
-          const failedWorkersCount = derivedWorkers.filter(
-            (w) => w.workerStatus === "failed",
-          ).length;
-          const visibleWorkers =
-            runningWorkers.length > 0 ? runningWorkers.slice(0, 3) : derivedWorkers.slice(-2);
-          const hiddenCount = Math.max(0, derivedWorkers.length - visibleWorkers.length);
+          const failedWorkers = derivedWorkers.filter((w) => w.workerStatus === "failed");
+          if (runningWorkers.length === 0 && failedWorkers.length === 0) {
+            return null;
+          }
+          const attentionWorkers = runningWorkers.length > 0 ? runningWorkers : failedWorkers;
+          const visibleWorkers = attentionWorkers.slice(0, 3);
+          const hiddenCount = Math.max(0, attentionWorkers.length - visibleWorkers.length);
           return (
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 px-4 py-1.5 text-xs">
               <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-                <span className="inline-flex shrink-0 items-center gap-1 font-medium text-[var(--text-secondary)]">
-                  <Bot
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      runningWorkers.length > 0
-                        ? "text-[var(--status-running)]"
-                        : "text-[var(--text-muted)]"
-                    }`}
-                  />
-                  <span>{t("workersTopologyTitle", { count: derivedWorkers.length })}</span>
-                </span>
+                <Bot
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    runningWorkers.length > 0
+                      ? "text-[var(--status-running)]"
+                      : "text-[var(--status-error)]"
+                  }`}
+                />
                 {runningWorkers.length > 0 ? (
-                  <span className="shrink-0 rounded-full bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--status-running)]">
+                  <span className="shrink-0 rounded-full bg-[var(--status-running)]/15 px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap text-[var(--status-running)]">
                     {t("workersSummaryRunning", { count: runningWorkers.length })}
                   </span>
                 ) : (
-                  <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
-                    {completedWorkersCount > 0 &&
-                      t("workersSummaryCompleted", { count: completedWorkersCount })}
-                    {completedWorkersCount > 0 && failedWorkersCount > 0 ? " · " : ""}
-                    {failedWorkersCount > 0 &&
-                      t("workersSummaryFailed", { count: failedWorkersCount })}
+                  <span className="shrink-0 rounded-full bg-[var(--status-error)]/15 px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap text-[var(--status-error)]">
+                    {t("workersSummaryFailed", { count: failedWorkers.length })}
                   </span>
                 )}
                 {visibleWorkers.map((w) => (
                   <button
                     key={w.id}
                     type="button"
-                    onClick={() => setWorkPanelOpen(true, "workers")}
+                    onClick={() => useAppStore.getState().inspectWorkerInPanel(w.id)}
                     className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
                   >
                     <span
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                         w.workerStatus === "running"
                           ? "animate-pulse bg-[var(--status-running)]"
-                          : w.workerStatus === "completed"
-                            ? "bg-[var(--status-success)]"
-                            : w.workerStatus === "failed"
-                              ? "bg-[var(--status-error)]"
-                              : "bg-[var(--text-muted)]"
+                          : "bg-[var(--status-error)]"
                       }`}
                     />
-                    <span className="max-w-[110px] truncate">{w.workerRole ?? w.title}</span>
+                    <span className="max-w-[120px] truncate">{w.workerRole ?? w.title}</span>
                   </button>
                 ))}
                 {hiddenCount > 0 && (
@@ -885,7 +872,7 @@ export function ChatPane() {
               <button
                 type="button"
                 onClick={() => setWorkPanelOpen(true, "workers")}
-                className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 {t("workersOpenPanel")}
               </button>

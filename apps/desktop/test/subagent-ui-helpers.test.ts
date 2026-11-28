@@ -1,4 +1,4 @@
-import type { CustomSubagent, Session } from "@agy-desktop/shared";
+import type { CustomSubagent, Session, TranscriptBlock, Turn } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
 import { evaluateSubagentToolPolicy } from "../electron/main/builtinSubagents.ts";
 import {
@@ -12,6 +12,10 @@ import {
   normalizeSubagentSlug,
   sanitizeSubagentSlugInput,
 } from "../src/features/settings/SubagentsSection.tsx";
+import {
+  dedupeSubagentsByScope,
+  extractWorkerInspectorData,
+} from "../src/features/work-panel/workerInspectorUtils.ts";
 import type { LiveToolCall } from "../src/stores/appStore.ts";
 
 function makeTool(overrides: Partial<LiveToolCall> = {}): LiveToolCall {
@@ -214,5 +218,124 @@ describe("SubagentsSection slug helpers", () => {
     expect(
       evaluateSubagentToolPolicy("execute", "pnpm test", ["Read", "Glob", "Grep", "Bash"]),
     ).toBeNull();
+  });
+
+  it("deduplicates enabled subagents by slug using project > global > builtin precedence", () => {
+    const deduped = dedupeSubagentsByScope([
+      makeSubagent({
+        id: "builtin:explorer",
+        slug: "explorer",
+        name: "Built-in Explorer",
+        scope: "builtin",
+      }),
+      makeSubagent({
+        id: "fs:global:explorer",
+        slug: "explorer",
+        name: "Global Explorer",
+        scope: "global",
+      }),
+      makeSubagent({
+        id: "builtin:code-reviewer",
+        slug: "code-reviewer",
+        name: "Built-in Reviewer",
+        scope: "builtin",
+      }),
+      makeSubagent({
+        id: "fs:project:code-reviewer",
+        slug: "code-reviewer",
+        name: "Project Reviewer",
+        scope: "project",
+      }),
+      makeSubagent({
+        id: "fs:global:disabled",
+        slug: "disabled-one",
+        enabled: false,
+        scope: "global",
+      }),
+    ]);
+
+    expect(deduped.map((s) => `${s.slug}:${s.id}`)).toEqual([
+      "explorer:fs:global:explorer",
+      "code-reviewer:fs:project:code-reviewer",
+    ]);
+  });
+
+  it("extracts structured worker inspector summary, changed files, steps, and isolated task prompt", () => {
+    const turns: Turn[] = [
+      {
+        id: "t1",
+        sessionId: "w1",
+        seq: 1,
+        status: "completed",
+        startedAt: 1_000,
+        endedAt: 16_000,
+        inputTokens: 800,
+        outputTokens: 200,
+        thinkingTokens: 100,
+        preTreeOid: null,
+        postTreeOid: null,
+      },
+    ];
+    const blocks: TranscriptBlock[] = [
+      {
+        id: "u1",
+        sessionId: "w1",
+        turnId: "t1",
+        seq: 1,
+        role: "user",
+        kind: "text",
+        payload: { text: "Refactor WorkersTab and fix duplicate chips" },
+        createdAt: 1_000,
+      },
+      {
+        id: "tc1",
+        sessionId: "w1",
+        turnId: "t1",
+        seq: 2,
+        role: "assistant",
+        kind: "tool_call",
+        payload: {
+          toolCallId: "call-1",
+          title: "Edit apps/desktop/src/features/work-panel/WorkersTab.tsx",
+          kind: "edit",
+          status: "completed",
+          changedPaths: ["D:/repo/apps/desktop/src/features/work-panel/WorkersTab.tsx"],
+        },
+        createdAt: 2_000,
+      },
+      {
+        id: "a1",
+        sessionId: "w1",
+        turnId: "t1",
+        seq: 3,
+        role: "assistant",
+        kind: "text",
+        payload: {
+          text: 'Completed UI refactor. <!-- FOLLOW_UPS: ["next"] -->',
+        },
+        createdAt: 15_000,
+      },
+    ];
+
+    const data = extractWorkerInspectorData({
+      worker: {
+        workerTask: "Refactor WorkersTab and fix duplicate chips",
+        workerSummary: null,
+      },
+      blocks,
+      turns,
+      liveTools: [],
+      streamText: "",
+      isRunning: false,
+      projectPath: "D:/repo",
+    });
+
+    expect(data.summaryText).toBe("Completed UI refactor.");
+    expect(data.taskPrompt).toBe("Refactor WorkersTab and fix duplicate chips");
+    expect(data.changedFiles).toEqual(["apps/desktop/src/features/work-panel/WorkersTab.tsx"]);
+    expect(data.steps).toHaveLength(1);
+    expect(data.steps[0]?.category).toBe("edit");
+    expect(data.totalTokens).toBe(1_100);
+    expect(data.durationMs).toBe(15_000);
   });
 });

@@ -4,6 +4,8 @@ import {
   buildProcessEntries,
   extractUniqueRelativePaths,
   filterSupersededLiveBlocks,
+  formatCompactToolLabel,
+  isSubagentPlumbingTool,
   mergePersistedAndLiveProcessEntries,
   normalizeToolPath,
   projectTranscriptSegments,
@@ -427,5 +429,39 @@ describe("Turn process presentation & deduplication", () => {
         hasSubagentDelegation: false,
       }),
     ).toEqual({ isWorking: true, defaultOpen: true });
+  });
+
+  it("identifies subagent plumbing tools and humanizes deferred MCP tool_call labels", () => {
+    expect(
+      isSubagentPlumbingTool({
+        title: "Run mcp_agy-browser_tool_call",
+        rawInput: { name: "session_wait", arguments: { sessionId: "s-1" } },
+      }),
+    ).toBe(true);
+    expect(
+      isSubagentPlumbingTool({
+        title: "session_wait",
+        rawInput: { sessionIds: ["s-1", "s-2"] },
+      }),
+    ).toBe(true);
+    expect(
+      isSubagentPlumbingTool({
+        title: "Run mcp_agy-browser_tool_call",
+        rawInput: { name: "browser_snapshot", toolSummary: "Capture page snapshot" },
+      }),
+    ).toBe(false);
+
+    expect(
+      formatCompactToolLabel(
+        {
+          title: "Run mcp_agy-browser_tool_call",
+          kind: "other",
+          rawInput: { name: "browser_snapshot", toolSummary: "Capture page snapshot" },
+        },
+        "other",
+        [],
+        null,
+      ),
+    ).toBe("Capture page snapshot");
   });
 });

@@ -139,12 +139,34 @@ export function classifyToolCategory(kind: string, title: string): ToolCategory 
   return "other";
 }
 
+export function isSubagentPlumbingTool(tool: Pick<LiveToolCall, "title" | "rawInput">): boolean {
+  const titleLower = tool.title.toLowerCase();
+  if (/\b(?:session_wait|task_status)\b/.test(titleLower)) {
+    return true;
+  }
+  const rawName =
+    typeof tool.rawInput?.name === "string" ? tool.rawInput.name.trim().toLowerCase() : "";
+  if (rawName === "session_wait" || rawName === "task_status") {
+    return true;
+  }
+  return false;
+}
+
 export function formatCompactToolLabel(
   tool: Pick<LiveToolCall, "title" | "kind" | "rawInput" | "changedPaths">,
   category: ToolCategory,
   relativePaths: string[],
   projectPath: string | null,
 ): string {
+  // For deferred MCP proxy calls like `Run mcp_agy-browser_tool_call`, prefer human-readable
+  // toolSummary or target tool name so raw plumbing names never leak into the UI.
+  if (/(?:^|\s)mcp_[a-z0-9_-]+_tool_call\b/i.test(tool.title) && tool.rawInput) {
+    const summary =
+      typeof tool.rawInput.toolSummary === "string" ? tool.rawInput.toolSummary.trim() : "";
+    const innerName = typeof tool.rawInput.name === "string" ? tool.rawInput.name.trim() : "";
+    if (summary) return summary;
+    if (innerName) return innerName;
+  }
   // For file read/edit tools with a resolved relative path, show the clean relative path instead of `File /E:/.../foo.ts`
   if (
     (category === "read" || category === "edit") &&

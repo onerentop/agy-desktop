@@ -244,6 +244,7 @@ interface AppState {
   workPanelMaximized: boolean;
   workPanelSelectedFile: string | null;
   workPanelPreviewUrl: string;
+  selectedWorkerId: string | null;
   workPanelBySession: Record<string, SessionWorkPanelState>;
   commandPaletteOpen: boolean;
   settingsOpen: boolean;
@@ -359,6 +360,8 @@ interface AppState {
   setWorkPanelSelectedFile: (relPath: string | null) => void;
   setWorkPanelPreviewUrl: (url: string) => void;
   openFileInWorkPanel: (relPath: string) => void;
+  setSelectedWorkerId: (workerId: string | null) => void;
+  inspectWorkerInPanel: (workerId: string) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   openSettings: (section?: SettingsSectionId) => void;
   closeSettings: () => void;
@@ -741,6 +744,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   workPanelMaximized: false,
   workPanelSelectedFile: null,
   workPanelPreviewUrl: "",
+  selectedWorkerId: null,
   workPanelBySession: {},
   commandPaletteOpen: false,
   settingsOpen: false,
@@ -1759,6 +1763,17 @@ export const useAppStore = create<AppState>((set, get) => ({
         open: true,
         activeTab: "files",
         selectedFile: relPath,
+      }),
+    })),
+
+  setSelectedWorkerId: (workerId) => set({ selectedWorkerId: workerId }),
+
+  inspectWorkerInPanel: (workerId) =>
+    set((s) => ({
+      selectedWorkerId: workerId,
+      ...persistWorkPanelForSession(s, {
+        open: true,
+        activeTab: "workers",
       }),
     })),
 

@@ -19,8 +19,9 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CompactSubagentCard, isSubagentDelegationTool } from "./SubagentChatCard.tsx";
+import { isSubagentDelegationTool, SubagentGroupCard } from "./SubagentChatCard.tsx";
 import {
+  isSubagentPlumbingTool,
   type NormalizedProcessTool,
   type ProcessEntry,
   type ProcessSummaryCounts,
@@ -486,9 +487,9 @@ export function TurnProcessDisclosure({
   }, [forceReveal]);
 
   useEffect(() => {
-    if (userChoiceRef.current !== null) return;
+    if (userChoiceRef.current !== null || forceReveal) return;
     setOpen(defaultOpen);
-  }, [defaultOpen]);
+  }, [defaultOpen, forceReveal]);
 
   useEffect(() => {
     if (open && isActive) {
@@ -532,7 +533,46 @@ export function TurnProcessDisclosure({
     return parts;
   }, [summary, t]);
 
-  if (entries.length === 0) return null;
+  const displayEntries = useMemo(() => {
+    type DisplayEntry =
+      | ProcessEntry
+      | { kind: "subagent_group"; id: string; tools: NormalizedProcessTool["tool"][] }
+      | { kind: "subagent_wait"; id: string };
+
+    const out: DisplayEntry[] = [];
+    for (const entry of entries) {
+      if (entry.kind === "tool") {
+        if (isSubagentDelegationTool(entry.item.tool)) {
+          const prev = out[out.length - 1];
+          if (prev && prev.kind === "subagent_group") {
+            prev.tools.push(entry.item.tool);
+          } else {
+            out.push({
+              kind: "subagent_group",
+              id: `subgrp-${entry.id}`,
+              tools: [entry.item.tool],
+            });
+          }
+          continue;
+        }
+        if (isSubagentPlumbingTool(entry.item.tool) && entry.item.tool.status !== "failed") {
+          // Completed session_wait / task_status plumbing calls are silently absorbed.
+          // While actively waiting, show at most one clean human-readable waiting row.
+          if (entry.item.tool.status === "in_progress" || entry.item.tool.status === "pending") {
+            const prev = out[out.length - 1];
+            if (prev?.kind !== "subagent_wait") {
+              out.push({ kind: "subagent_wait", id: `subwait-${entry.id}` });
+            }
+          }
+          continue;
+        }
+      }
+      out.push(entry);
+    }
+    return out;
+  }, [entries]);
+
+  if (displayEntries.length === 0) return null;
 
   const turnErrored = turnStatus === "error";
   const turnCancelled = turnStatus === "cancelled";
@@ -627,13 +667,27 @@ export function TurnProcessDisclosure({
               isActive ? "max-h-56 overflow-y-auto pr-1" : ""
             }`}
           >
-            {entries.map((entry, idx) => {
+            {displayEntries.map((entry, idx) => {
+              if (entry.kind === "subagent_group") {
+                return <SubagentGroupCard key={entry.id} tools={entry.tools} />;
+              }
+              if (entry.kind === "subagent_wait") {
+                return (
+                  <div
+                    key={entry.id}
+                    className="flex items-center gap-1.5 px-2 py-1 text-[11px] text-[var(--text-muted)]"
+                  >
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--status-running)]" />
+                    <span>{t("subagentWaitingPlumbing")}</span>
+                  </div>
+                );
+              }
               if (entry.kind === "thinking") {
                 const isActiveTailThinking =
                   processStillWorking &&
                   summary.runningCount === 0 &&
                   !hasAnswerText &&
-                  idx === entries.length - 1;
+                  idx === displayEntries.length - 1;
                 return (
                   <CompactThinkingRow
                     key={entry.id}
@@ -656,9 +710,6 @@ export function TurnProcessDisclosure({
                 );
               }
               if (entry.kind === "tool") {
-                if (isSubagentDelegationTool(entry.item.tool)) {
-                  return <CompactSubagentCard key={entry.id} tool={entry.item.tool} />;
-                }
                 return (
                   <CompactToolRow
                     key={entry.id}

@@ -15,7 +15,7 @@ import {
   ExternalLink,
   Layers,
   Loader2,
-  Sparkles,
+  PanelRight,
   Square,
   XCircle,
 } from "lucide-react";
@@ -223,29 +223,33 @@ export function DelegatedWakeupBar({ text }: { text: string }) {
   if (!parsed) return null;
 
   return (
-    <div className="my-1 flex flex-col items-center">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-      >
-        <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
-        <span className="font-medium text-[var(--text-primary)]">
-          {t("subagentWakeupSummary", { count: parsed.count })}
-        </span>
-        {parsed.titles.length > 0 && (
-          <span className="hidden max-w-[280px] truncate text-[11px] text-[var(--text-muted)] sm:inline">
-            · {parsed.titles.join(" / ")}
+    <div className="my-1 select-none">
+      <div className="flex items-center gap-2">
+        <div className="h-px flex-1 bg-[var(--border-subtle)]/70" />
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="inline-flex max-w-[85%] items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--status-success)]" />
+          <span className="shrink-0 font-medium text-[var(--text-secondary)]">
+            {t("subagentWakeupSummary", { count: parsed.count })}
           </span>
-        )}
-        {open ? (
-          <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-        ) : (
-          <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-        )}
-      </button>
+          {parsed.titles.length > 0 && (
+            <span className="hidden max-w-[240px] truncate text-[10.5px] text-[var(--text-muted)] sm:inline">
+              · {parsed.titles.join(" / ")}
+            </span>
+          )}
+          {open ? (
+            <ChevronDown className="h-3 w-3 shrink-0" />
+          ) : (
+            <ChevronRight className="h-3 w-3 shrink-0" />
+          )}
+        </button>
+        <div className="h-px flex-1 bg-[var(--border-subtle)]/70" />
+      </div>
       {open && (
-        <pre className="selectable-content mt-1.5 max-h-64 w-full overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+        <pre className="selectable-content mt-1.5 max-h-60 w-full overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
           {parsed.rawText}
         </pre>
       )}
@@ -299,7 +303,48 @@ export function extractInlineSubagentMention(
 
 const EMPTY_LIVE_TOOLS: LiveToolCall[] = [];
 
-export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
+function resolveChildSessionFromState(
+  parsed: ParsedSubagentDelegation,
+  sessions: Session[],
+  workersByParent: Record<string, Session[]>,
+  activeSessionId: string | null,
+  runningSessions: Record<string, boolean>,
+): Session | null {
+  if (parsed.childSessionId) {
+    const direct = sessions.find((item) => item.id === parsed.childSessionId);
+    if (direct) return direct;
+    for (const list of Object.values(workersByParent)) {
+      const hit = list.find((w) => w.id === parsed.childSessionId);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  const candidates = activeSessionId ? workersByParent[activeSessionId] : undefined;
+  if (!candidates || candidates.length === 0) return null;
+  const normTask = parsed.task.trim();
+  const normTitle = parsed.title.trim();
+  if (normTask) {
+    const byTask = candidates.find((w) => (w.workerTask ?? "").trim() === normTask);
+    if (byTask) return byTask;
+  }
+  if (normTitle) {
+    const byTitle = candidates.find(
+      (w) =>
+        (w.workerStatus === "running" || runningSessions[w.id] === true) &&
+        w.title.trim() === normTitle,
+    );
+    if (byTitle) return byTitle;
+  }
+  return null;
+}
+
+export function CompactSubagentCard({
+  tool,
+  embedded = false,
+}: {
+  tool: LiveToolCall;
+  embedded?: boolean;
+}) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -313,39 +358,17 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
   const models = useAppStore((s) => s.models);
   const cachedModels = useAppStore((s) => s.config.cachedModels);
   const selectSession = useAppStore((s) => s.selectSession);
+  const inspectWorkerInPanel = useAppStore((s) => s.inspectWorkerInPanel);
 
-  const childSession: Session | null = useAppStore((s) => {
-    if (parsed.childSessionId) {
-      const direct = s.sessions.find((item) => item.id === parsed.childSessionId);
-      if (direct) return direct;
-      for (const list of Object.values(s.workersByParent)) {
-        const hit = list.find((w) => w.id === parsed.childSessionId);
-        if (hit) return hit;
-      }
-      return null;
-    }
-    // While a blocking `delegate_task` (mode="wait") is in progress, `tool.output` has not
-    // returned `childSessionId` yet — match the live worker session from `workersByParent`
-    // so live step count, timer, expandable steps, Stop button, and "Open child" work immediately.
-    const parentId = s.activeSessionId;
-    const candidates = parentId ? s.workersByParent[parentId] : undefined;
-    if (!candidates || candidates.length === 0) return null;
-    const normTask = parsed.task.trim();
-    const normTitle = parsed.title.trim();
-    if (normTask) {
-      const byTask = candidates.find((w) => (w.workerTask ?? "").trim() === normTask);
-      if (byTask) return byTask;
-    }
-    if (normTitle) {
-      const byTitle = candidates.find(
-        (w) =>
-          (w.workerStatus === "running" || s.runningSessions[w.id] === true) &&
-          w.title.trim() === normTitle,
-      );
-      if (byTitle) return byTitle;
-    }
-    return null;
-  });
+  const childSession: Session | null = useAppStore((s) =>
+    resolveChildSessionFromState(
+      parsed,
+      s.sessions,
+      s.workersByParent,
+      s.activeSessionId,
+      s.runningSessions,
+    ),
+  );
   const childId = parsed.childSessionId ?? childSession?.id ?? null;
 
   const workerMetric: WorkerMetricsSummary | null = useAppStore((s) => {
@@ -475,7 +498,15 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
   const hasDetails = Boolean(
     parsed.task || effectiveSummary || hasLiveText || stepItems.length > 0,
   );
-  const headingName = parsed.subagentName ?? parsed.role ?? parsed.title;
+  const roleLabel = parsed.subagentName ?? parsed.subagentSlug ?? parsed.role ?? "Worker";
+  const primaryTitle =
+    effectiveStatus === "running" && liveLatestTool
+      ? liveLatestTool.title.replace(/\s+/g, " ")
+      : effectiveStatus === "failed" && parsed.error
+        ? parsed.error.replace(/\s+/g, " ").slice(0, 120)
+        : parsed.title !== roleLabel
+          ? parsed.title
+          : parsed.task.replace(/\s+/g, " ").slice(0, 100);
 
   const handleStopChild = async () => {
     if (!childId || stopping) return;
@@ -489,145 +520,117 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
     }
   };
 
-  return (
-    <div
-      className={`my-1 rounded-xl border bg-[var(--ds-tile)] px-3 py-2 text-[11.5px] transition-colors ${
+  const containerCls = embedded
+    ? `group/row px-2.5 py-1.5 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)]/45 ${
+        childPendingApprovalCount > 0 ? "bg-[var(--status-warning)]/6" : ""
+      }`
+    : `group/row my-1 rounded-xl border bg-[var(--ds-tile)]/85 px-2.5 py-1.5 text-[11.5px] transition-colors ${
         childPendingApprovalCount > 0
           ? "border-[var(--status-warning)]/60"
           : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
-      }`}
-    >
+      }`;
+
+  return (
+    <div className={containerCls}>
       <div className="flex items-center gap-2">
         <button
           type="button"
           onClick={() => hasDetails && setExpanded((v) => !v)}
           className="flex min-w-0 flex-1 items-center gap-2 text-left"
         >
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-surface)] text-[var(--text-primary)]">
-            <Bot className="h-3.5 w-3.5" />
+          {/* Minimalist Status Indicator */}
+          {effectiveStatus === "running" ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
+          ) : effectiveStatus === "completed" ? (
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
+          ) : effectiveStatus === "failed" ? (
+            <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-error)]" />
+          ) : (
+            <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+          )}
+
+          <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap text-[var(--text-primary)]">
+            {roleLabel}
           </span>
 
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-semibold text-[var(--text-primary)]">{headingName}</span>
-              {parsed.subagentSlug && (
-                <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                  Task({parsed.subagentSlug})
-                </span>
-              )}
-              {effectiveModelName && (
-                <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                  <Sparkles className="h-2.5 w-2.5 opacity-75" />
-                  <span className="max-w-[120px] truncate">{effectiveModelName}</span>
-                </span>
-              )}
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                  effectiveStatus === "running"
-                    ? "bg-[var(--status-running)]/15 text-[var(--status-running)]"
-                    : effectiveStatus === "completed"
-                      ? "bg-[var(--status-success)]/15 text-[var(--status-success)]"
-                      : effectiveStatus === "failed"
-                        ? "bg-[var(--status-error)]/15 text-[var(--status-error)]"
-                        : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
-                }`}
-              >
-                {effectiveStatus === "running" ? (
-                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                ) : effectiveStatus === "completed" ? (
-                  <CheckCircle2 className="h-2.5 w-2.5" />
-                ) : (
-                  <XCircle className="h-2.5 w-2.5" />
-                )}
-                <span>
-                  {effectiveStatus === "running"
-                    ? t("subagentStatusRunning")
-                    : effectiveStatus === "completed"
-                      ? t("subagentStatusCompleted")
-                      : effectiveStatus === "failed"
-                        ? t("subagentStatusFailed")
-                        : t("processCancelled")}
-                </span>
-              </span>
+          <span
+            className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--text-secondary)]"
+            title={primaryTitle}
+          >
+            {primaryTitle}
+          </span>
 
-              {stepCount > 0 && (
-                <span className="inline-flex items-center gap-0.5 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                  <Layers className="h-2.5 w-2.5 opacity-70" />
-                  <span>{t("subagentStepCount", { count: stepCount })}</span>
-                </span>
-              )}
-
-              {effectiveDurationMs > 0 && (
-                <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                  <Clock className="h-2.5 w-2.5 opacity-70" />
-                  <span>{formatDurationCompact(effectiveDurationMs)}</span>
-                </span>
-              )}
-
-              {totalTokens > 0 && (
-                <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                  {formatCompactTokens(totalTokens)} tok
-                </span>
-              )}
-
-              {childPendingApprovalCount > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-warning)]/20 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-warning)]">
-                  <AlertCircle className="h-2.5 w-2.5" />
-                  <span>{t("subagentNeedsApproval")}</span>
-                </span>
-              )}
-            </div>
-
-            <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
-              {effectiveStatus === "running" && liveLatestTool
-                ? `${liveLatestTool.title}`
-                : effectiveStatus === "failed" && parsed.error
-                  ? parsed.error.replace(/\s+/g, " ").slice(0, 120)
-                  : parsed.title !== headingName
-                    ? parsed.title
-                    : parsed.task.replace(/\s+/g, " ").slice(0, 110)}
-            </div>
-          </div>
+          {childPendingApprovalCount > 0 && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--status-warning)]/20 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--status-warning)]">
+              <AlertCircle className="h-2.5 w-2.5" />
+              <span>{t("subagentNeedsApproval")}</span>
+            </span>
+          )}
         </button>
 
-        <div className="flex shrink-0 items-center gap-1">
+        {/* Compact Telemetry + Subtle Hover Actions */}
+        <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] whitespace-nowrap text-[var(--text-muted)] tabular-nums">
+          {effectiveModelName && (
+            <span
+              className="hidden max-w-[100px] truncate font-sans text-[10px] opacity-80 md:inline"
+              title={effectiveModelName}
+            >
+              {effectiveModelName}
+            </span>
+          )}
+          {stepCount > 0 && <span>{t("subagentStepCount", { count: stepCount })}</span>}
+          {effectiveDurationMs > 0 && <span>{formatDurationCompact(effectiveDurationMs)}</span>}
+          {totalTokens > 0 && <span>{formatCompactTokens(totalTokens)}</span>}
+
           {effectiveStatus === "running" && childId && (
             <button
               type="button"
               disabled={stopping}
               title={t("stop")}
               onClick={() => void handleStopChild()}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-2 py-1 text-[10.5px] font-medium text-[var(--status-error)] hover:bg-[var(--status-error)]/20 disabled:opacity-40"
+              className="rounded p-1 text-[var(--status-error)] hover:bg-[var(--status-error)]/15 disabled:opacity-40"
             >
               <Square className="h-2.5 w-2.5 fill-current" />
-              <span>{t("stop")}</span>
             </button>
           )}
-          {childId && (
+
+          {childId && childPendingApprovalCount > 0 ? (
             <button
               type="button"
-              onClick={() => {
-                void selectSession(childId);
-              }}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-medium ${
-                childPendingApprovalCount > 0
-                  ? "border-[var(--status-warning)]/60 bg-[var(--status-warning)]/15 text-[var(--status-warning)] hover:bg-[var(--status-warning)]/25"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              }`}
+              onClick={() => void selectSession(childId)}
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--status-warning)]/60 bg-[var(--status-warning)]/15 px-1.5 py-0.5 font-sans text-[10.5px] font-medium text-[var(--status-warning)] hover:bg-[var(--status-warning)]/25"
             >
-              <span>
-                {childPendingApprovalCount > 0
-                  ? t("subagentHandleApproval")
-                  : t("subagentOpenChild")}
-              </span>
+              <span>{t("subagentHandleApproval")}</span>
               <ExternalLink className="h-2.5 w-2.5" />
             </button>
+          ) : (
+            childId && (
+              <div className="flex items-center gap-0.5 opacity-60 transition-opacity group-hover/row:opacity-100">
+                <button
+                  type="button"
+                  title={t("subagentInspectInPanel")}
+                  onClick={() => inspectWorkerInPanel(childId)}
+                  className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                >
+                  <PanelRight className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  title={t("subagentOpenChild")}
+                  onClick={() => void selectSession(childId)}
+                  className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              </div>
+            )
           )}
+
           {hasDetails && (
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
-              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               {expanded ? (
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -640,7 +643,7 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
       </div>
 
       {expanded && hasDetails && (
-        <div className="mt-2 space-y-1.5 border-t border-[var(--border-subtle)] pt-2 text-[11px]">
+        <div className="mt-1.5 space-y-1.5 border-t border-[var(--border-subtle)]/70 pt-1.5 text-[11px]">
           {stepItems.length > 0 && (
             <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
               <div className="mb-1 flex items-center justify-between text-[10.5px] font-medium text-[var(--text-muted)]">
@@ -655,7 +658,7 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
                   const el = e.currentTarget;
                   stepsPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
                 }}
-                className="max-h-40 space-y-0.5 overflow-y-auto"
+                className="max-h-36 space-y-0.5 overflow-y-auto"
               >
                 {stepItems.map((st) => (
                   <div
@@ -676,24 +679,209 @@ export function CompactSubagentCard({ tool }: { tool: LiveToolCall }) {
             </div>
           )}
 
-          {parsed.task && (
-            <div className="selectable-content rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 text-[var(--text-secondary)]">
-              <span className="mr-1.5 font-medium text-[var(--text-muted)]">
-                {t("subagentTaskBriefLabel")}:
-              </span>
-              <span className="whitespace-pre-wrap">{parsed.task}</span>
-            </div>
-          )}
           {effectiveStatus === "running" && liveText && (
-            <pre className="selectable-content max-h-36 overflow-auto rounded-lg bg-[var(--bg-sidebar)] p-2 font-mono text-[10.5px] whitespace-pre-wrap text-[var(--text-primary)]">
+            <pre className="selectable-content max-h-32 overflow-auto rounded-lg bg-[var(--bg-sidebar)] p-2 font-mono text-[10.5px] whitespace-pre-wrap text-[var(--text-primary)]">
               {liveText.slice(-1200)}
             </pre>
           )}
           {effectiveSummary && (
-            <div className="selectable-content max-h-48 overflow-auto rounded-lg bg-[var(--bg-sidebar)] p-2 text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)]">
+            <div className="selectable-content max-h-44 overflow-auto rounded-lg bg-[var(--bg-sidebar)] p-2 text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)]">
               {effectiveSummary}
             </div>
           )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Clean grouped container for 2+ parallel `delegate_task` calls in the same turn.
+ * Displays a single concise aggregate header (status counts, merged wall time, total steps/tokens)
+ * with compact single-line rows underneath.
+ */
+export function SubagentGroupCard({ tools }: { tools: LiveToolCall[] }) {
+  const { t } = useTranslation();
+  const subagents = useAppStore((s) => s.subagents);
+  const sessions = useAppStore((s) => s.sessions);
+  const workersByParent = useAppStore((s) => s.workersByParent);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const runningSessions = useAppStore((s) => s.runningSessions);
+  const workerMetricsByParent = useAppStore((s) => s.workerMetricsByParent);
+  const streamingToolsBySession = useAppStore((s) => s.streamingToolsBySession);
+  const turnStartedAtBySession = useAppStore((s) => s.turnStartedAtBySession);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [open, setOpen] = useState(true);
+
+  const stats = useMemo(() => {
+    const metricById = new Map<string, WorkerMetricsSummary>();
+    for (const list of Object.values(workerMetricsByParent)) {
+      for (const m of list) metricById.set(m.sessionId, m);
+    }
+
+    let runningCount = 0;
+    let completedCount = 0;
+    let failedCount = 0;
+    let cancelledCount = 0;
+    let totalSteps = 0;
+    let totalTokens = 0;
+    const intervals: Array<[number, number]> = [];
+    let fallbackDurationMs = 0;
+
+    for (const tool of tools) {
+      const parsed = parseSubagentDelegation(tool, subagents);
+      const childSession = resolveChildSessionFromState(
+        parsed,
+        sessions,
+        workersByParent,
+        activeSessionId,
+        runningSessions,
+      );
+      const childId = parsed.childSessionId ?? childSession?.id ?? null;
+      const childRunning = childId ? runningSessions[childId] === true : false;
+      const status = resolveEffectiveSubagentStatus({
+        toolStatus: tool.status,
+        parsed,
+        childSession,
+        childRunning,
+      });
+
+      if (status === "running") runningCount += 1;
+      else if (status === "completed") completedCount += 1;
+      else if (status === "failed") failedCount += 1;
+      else if (status === "cancelled") cancelledCount += 1;
+
+      const metric = childId ? metricById.get(childId) : undefined;
+      const liveSteps = childId ? (streamingToolsBySession[childId]?.length ?? 0) : 0;
+      totalSteps += Math.max(liveSteps, metric?.stepCount ?? 0);
+      totalTokens += metric?.totalTokens ?? 0;
+
+      const start =
+        (childId ? turnStartedAtBySession[childId] : undefined) ??
+        metric?.activeTurnStartedAt ??
+        metric?.startedAt ??
+        parsed.startedAt ??
+        childSession?.createdAt ??
+        null;
+      const end =
+        status === "running"
+          ? nowMs
+          : (parsed.finishedAt ??
+            (start && metric?.durationMs ? start + metric.durationMs : null) ??
+            (start && parsed.durationMs ? start + parsed.durationMs : null));
+      if (start && end && end > start) {
+        intervals.push([start, end]);
+      } else {
+        fallbackDurationMs = Math.max(
+          fallbackDurationMs,
+          metric?.durationMs ?? parsed.durationMs ?? 0,
+        );
+      }
+    }
+
+    const wallDurationMs =
+      intervals.length > 0 ? mergeTimeIntervalsMs(intervals) : fallbackDurationMs;
+
+    return {
+      total: tools.length,
+      runningCount,
+      completedCount,
+      failedCount,
+      cancelledCount,
+      totalSteps,
+      totalTokens,
+      wallDurationMs,
+    };
+  }, [
+    tools,
+    subagents,
+    sessions,
+    workersByParent,
+    activeSessionId,
+    runningSessions,
+    workerMetricsByParent,
+    streamingToolsBySession,
+    turnStartedAtBySession,
+    nowMs,
+  ]);
+
+  useEffect(() => {
+    if (stats.runningCount === 0) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [stats.runningCount]);
+
+  if (tools.length === 0) return null;
+
+  const isMulti = tools.length > 1;
+  const allCancelled =
+    stats.runningCount === 0 &&
+    stats.failedCount === 0 &&
+    stats.completedCount === 0 &&
+    stats.cancelledCount > 0;
+  const headerText =
+    stats.runningCount > 0
+      ? t("subagentGroupRunning", { running: stats.runningCount, total: stats.total })
+      : stats.failedCount > 0
+        ? t("subagentGroupFailed", { failed: stats.failedCount, total: stats.total })
+        : allCancelled
+          ? `${t("processCancelled")} (${stats.cancelledCount}/${stats.total})`
+          : t("subagentGroupCompleted", { completed: stats.completedCount, total: stats.total });
+
+  return (
+    <div className="my-1 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)]/75">
+      {isMulti && (
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="flex w-full items-center justify-between gap-2 bg-[var(--bg-surface)]/55 px-2.5 py-1.5 text-left text-[11.5px] transition-colors hover:bg-[var(--bg-hover)]/50"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            {stats.runningCount > 0 ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
+            ) : stats.failedCount > 0 ? (
+              <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-error)]" />
+            ) : allCancelled ? (
+              <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
+            )}
+            <span className="truncate font-medium text-[var(--text-primary)]">{headerText}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2 font-mono text-[10.5px] whitespace-nowrap text-[var(--text-muted)] tabular-nums">
+            {stats.totalSteps > 0 && (
+              <span className="inline-flex items-center gap-0.5">
+                <Layers className="h-2.5 w-2.5 opacity-70" />
+                {t("subagentStepCount", { count: stats.totalSteps })}
+              </span>
+            )}
+            {stats.wallDurationMs > 0 && (
+              <span className="inline-flex items-center gap-0.5">
+                <Clock className="h-2.5 w-2.5 opacity-70" />
+                {formatDurationCompact(stats.wallDurationMs)}
+              </span>
+            )}
+            {stats.totalTokens > 0 && <span>{formatCompactTokens(stats.totalTokens)} tok</span>}
+            {open ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+          </div>
+        </button>
+      )}
+
+      {(!isMulti || open) && (
+        <div
+          className={`divide-y divide-[var(--border-subtle)]/60 ${
+            isMulti ? "border-t border-[var(--border-subtle)]/70" : ""
+          }`}
+        >
+          {tools.map((tool) => (
+            <CompactSubagentCard key={tool.toolCallId} tool={tool} embedded />
+          ))}
         </div>
       )}
     </div>
@@ -717,6 +905,7 @@ function ActiveSubagentsStripInner({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const models = useAppStore((s) => s.models);
   const cachedModels = useAppStore((s) => s.config.cachedModels);
+  const inspectWorkerInPanel = useAppStore((s) => s.inspectWorkerInPanel);
   const workerMetrics =
     useAppStore((s) => s.workerMetricsByParent[parentSessionId]) ?? EMPTY_WORKER_METRICS;
   const turnStartedAtBySession = useAppStore((s) => s.turnStartedAtBySession);
@@ -769,7 +958,7 @@ function ActiveSubagentsStripInner({
       style={{ maxWidth }}
       className="mx-auto mb-2 flex w-full flex-wrap items-center gap-1.5 rounded-xl border border-[var(--status-running)]/30 bg-[var(--ds-tile)] px-3 py-1.5 text-xs"
     >
-      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--status-running)]">
+      <span className="inline-flex items-center gap-1.5 font-medium whitespace-nowrap text-[var(--status-running)]">
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
         <span>{t("subagentActiveBanner", { count: runningWorkers.length })}</span>
         {totalRunningSteps > 0 && (
@@ -809,7 +998,7 @@ function ActiveSubagentsStripInner({
             >
               <button
                 type="button"
-                onClick={() => onSelectWorker(w.id)}
+                onClick={() => (needsApproval ? onSelectWorker(w.id) : inspectWorkerInPanel(w.id))}
                 className="flex min-w-0 items-center gap-1.5"
               >
                 <Bot className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
@@ -833,7 +1022,6 @@ function ActiveSubagentsStripInner({
                     </span>
                   )
                 )}
-                <ExternalLink className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
               </button>
               <button
                 type="button"
