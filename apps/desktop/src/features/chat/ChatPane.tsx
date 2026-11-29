@@ -26,11 +26,9 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { formatCompactTokens } from "../../lib/contextUsageMetrics.ts";
 import {
   computeTranscriptWindow,
   DEFAULT_VISIBLE_TRANSCRIPT_SEGMENTS,
-  evaluateCompactionSuggestion,
   TRANSCRIPT_WINDOW_STEP,
 } from "../../lib/markdownStreaming.ts";
 import { stripProtocolMarkers } from "../../lib/protocolMarkers.ts";
@@ -293,9 +291,6 @@ export function ChatPane() {
       ? (s.streamingTimelineBySession[s.activeSessionId] ?? EMPTY_LIVE_TIMELINE)
       : EMPTY_LIVE_TIMELINE,
   );
-  const activeTelemetry = useAppStore((s) =>
-    s.activeSessionId ? s.telemetryBySession[s.activeSessionId] : undefined,
-  );
   const permissionQueue = useAppStore((s) =>
     s.activeSessionId
       ? (s.pendingPermissionsBySession[s.activeSessionId] ?? EMPTY_PERMISSIONS)
@@ -354,9 +349,6 @@ export function ChatPane() {
     preview: string;
   } | null>(null);
   const [dismissedErrorIds, setDismissedErrorIds] = useState<Record<string, boolean>>({});
-  const [dismissedCompactBySession, setDismissedCompactBySession] = useState<
-    Record<string, boolean>
-  >({});
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [submittingEdit, setSubmittingEdit] = useState(false);
@@ -1521,60 +1513,6 @@ export function ChatPane() {
             <span className="truncate">{t("contextCompactingBanner")}</span>
           </div>
         )}
-        {(() => {
-          if (compactingNow) return null;
-          const tel = activeTelemetry;
-          const suggestion = evaluateCompactionSuggestion({
-            contextUsed: tel?.contextUsed,
-            contextWindow: tel?.contextWindow,
-            isRunning,
-            dismissed: dismissedCompactBySession[activeSession.id],
-          });
-          if (!suggestion.shouldSuggest) return null;
-          return (
-            <div
-              className="mx-auto mb-1.5 flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)]"
-              style={{ maxWidth: liveChatWidth }}
-            >
-              <div className="flex min-w-0 items-center gap-1.5">
-                <Minimize2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-running)]" />
-                <span className="truncate">
-                  {t("contextCompactHint", {
-                    percent: suggestion.percent,
-                    used: formatCompactTokens(suggestion.usedTokens),
-                    window: formatCompactTokens(suggestion.windowTokens),
-                  })}
-                </span>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  disabled={compactingNow}
-                  onClick={() => {
-                    void compactSession(activeSession.id);
-                  }}
-                  className="rounded-md bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
-                >
-                  {compactingNow ? t("contextCompacting") : t("contextCompactNow")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setDismissedCompactBySession((prev) => ({
-                      ...prev,
-                      [activeSession.id]: true,
-                    }))
-                  }
-                  title={t("dismiss")}
-                  aria-label={t("dismiss")}
-                  className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            </div>
-          );
-        })()}
         <Composer
           session={activeSession}
           projectPath={effectiveWorkspacePath}
