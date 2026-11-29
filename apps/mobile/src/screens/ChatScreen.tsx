@@ -77,7 +77,90 @@ function formatStepLabel(item: NormalizedToolItem): {
   return { label: rawTitle, category: isCommand ? "command" : "tool" };
 }
 
+function isProcessTranscriptBlock(block: TranscriptBlock): boolean {
+  return (
+    block.kind === "thinking" ||
+    block.kind === "tool_call" ||
+    block.kind === "permission" ||
+    block.kind === "ask"
+  );
+}
+
+/**
+ * Repairs legacy turns where final assistant text was appended into an earlier open text block
+ * before subsequent thinking/tool_call blocks. Hoists trailing process blocks ahead of the single
+ * assistant text block within that turn while preserving chronological order.
+ */
+export function normalizeLegacyTurnBlockOrder(blocks: TranscriptBlock[]): TranscriptBlock[] {
+  const normalized: TranscriptBlock[] = [];
+  let i = 0;
+
+  while (i < blocks.length) {
+    const start = blocks[i];
+    if (!start) break;
+
+    if (!start.turnId || start.role === "user") {
+      normalized.push(start);
+      i += 1;
+      continue;
+    }
+
+    const turnId = start.turnId;
+    const slice: TranscriptBlock[] = [];
+    while (i < blocks.length) {
+      const cur = blocks[i];
+      if (!cur || cur.turnId !== turnId || cur.role === "user") break;
+      slice.push(cur);
+      i += 1;
+    }
+
+    const textIndices: number[] = [];
+    for (let j = 0; j < slice.length; j += 1) {
+      const item = slice[j];
+      if (item && item.role === "assistant" && item.kind === "text") {
+        textIndices.push(j);
+      }
+    }
+
+    if (textIndices.length === 1) {
+      const textIdx = textIndices[0] ?? -1;
+      const hasTrailingProcess = slice
+        .slice(textIdx + 1)
+        .some((item) => isProcessTranscriptBlock(item));
+      if (hasTrailingProcess) {
+        const textBlock = slice[textIdx];
+        const processBlocks: TranscriptBlock[] = [];
+        const otherBefore: TranscriptBlock[] = [];
+        const otherAfter: TranscriptBlock[] = [];
+
+        for (let j = 0; j < slice.length; j += 1) {
+          if (j === textIdx) continue;
+          const item = slice[j];
+          if (!item) continue;
+          if (isProcessTranscriptBlock(item)) {
+            processBlocks.push(item);
+          } else if (j < textIdx) {
+            otherBefore.push(item);
+          } else {
+            otherAfter.push(item);
+          }
+        }
+
+        normalized.push(...otherBefore, ...processBlocks);
+        if (textBlock) normalized.push(textBlock);
+        normalized.push(...otherAfter);
+        continue;
+      }
+    }
+
+    normalized.push(...slice);
+  }
+
+  return normalized;
+}
+
 function groupTranscriptBlocks(blocks: TranscriptBlock[]): GroupedTranscriptEntry[] {
+  const orderedBlocks = normalizeLegacyTurnBlockOrder(blocks);
   const result: GroupedTranscriptEntry[] = [];
   let pendingTools: NormalizedToolItem[] = [];
   let pendingKey = "";
@@ -89,7 +172,7 @@ function groupTranscriptBlocks(blocks: TranscriptBlock[]): GroupedTranscriptEntr
     pendingKey = "";
   };
 
-  for (const block of blocks) {
+  for (const block of orderedBlocks) {
     if (block.kind === "tool_call") {
       const payload = (block.payload ?? {}) as Record<string, unknown>;
       const rawInput =

@@ -3,10 +3,28 @@ import type { HostConnectionKind, ParsedPairInput } from "../types/mobile.ts";
 const SIX_DIGIT_RE = /^\d{6}$/;
 
 function isPrivateLanIpv4(hostname: string): boolean {
-  if (hostname.startsWith("192.168.") || hostname.startsWith("10.")) {
+  if (
+    hostname.startsWith("192.168.") ||
+    hostname.startsWith("10.") ||
+    hostname.startsWith("169.254.")
+  ) {
     return true;
   }
   return /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname);
+}
+
+function isLocalLanHostname(hostname: string): boolean {
+  if (isPrivateLanIpv4(hostname)) return true;
+  if (!hostname.includes(".")) return true;
+  return /\.(local|lan|home|internal|localdomain)$/i.test(hostname);
+}
+
+function isTailscaleHostname(hostname: string): boolean {
+  return (
+    isTailscaleIpv4(hostname) ||
+    hostname.endsWith(".ts.net") ||
+    /\.ts\.[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(hostname)
+  );
 }
 
 function isTailscaleIpv4(hostname: string): boolean {
@@ -74,13 +92,10 @@ export function inferConnectionKind(baseUrl: string): HostConnectionKind {
     if (hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1") {
       return "local";
     }
-    if (isTailscaleIpv4(hostname) || hostname.endsWith(".ts.net")) {
+    if (isTailscaleHostname(hostname)) {
       return "tailscale";
     }
-    if (
-      hostname.endsWith(".trycloudflare.com") ||
-      (parsed.protocol === "https:" && !isPrivateLanIpv4(hostname))
-    ) {
+    if (hostname.endsWith(".trycloudflare.com") || !isLocalLanHostname(hostname)) {
       return "tunnel";
     }
     return "lan";

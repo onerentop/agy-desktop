@@ -28,13 +28,13 @@ function InlineNodes({ nodes }: { nodes: MarkdownInlineNode[] }) {
           case "strong":
             return (
               <strong key={node.id} className="font-semibold text-[var(--text-primary)]">
-                {node.text}
+                <InlineNodes nodes={node.children} />
               </strong>
             );
           case "em":
             return (
               <em key={node.id} className="italic text-[var(--text-secondary)]">
-                {node.text}
+                <InlineNodes nodes={node.children} />
               </em>
             );
           case "link":

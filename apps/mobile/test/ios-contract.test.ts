@@ -74,7 +74,10 @@ describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
     const plist = fs.readFileSync(path.join(iosRoot, "App/Info.plist"), "utf8");
     expect(plist).toContain("NSLocalNetworkUsageDescription");
     expect(plist).toContain("NSCameraUsageDescription");
-    expect(plist).toContain("NSAllowsLocalNetworking");
+    // iOS 10+ ignores NSAllowsArbitraryLoads if NSAllowsLocalNetworking is also present,
+    // which blocks custom/Tailscale HTTP domains like http://host.ts.example.com:39393.
+    expect(plist).toContain("NSAllowsArbitraryLoads");
+    expect(plist).not.toContain("NSAllowsLocalNetworking");
     expect(plist).toContain("UIStatusBarStyleDarkContent");
     expect(plist).toContain("<string>agy</string>");
     expect(plist).toContain("<key>ITSAppUsesNonExemptEncryption</key>");

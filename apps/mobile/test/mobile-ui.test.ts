@@ -16,9 +16,9 @@ import {
 import { BottomNav } from "../src/components/BottomNav.tsx";
 import { MarkdownView } from "../src/components/MarkdownView.tsx";
 import { ApprovalsScreen } from "../src/screens/ApprovalsScreen.tsx";
-import { ChatScreen } from "../src/screens/ChatScreen.tsx";
+import { ChatScreen, normalizeLegacyTurnBlockOrder } from "../src/screens/ChatScreen.tsx";
 import { DiffScreen } from "../src/screens/DiffScreen.tsx";
-import { MUMU_DEFAULT_HOST_URL, PairingScreen } from "../src/screens/PairingScreen.tsx";
+import { PairingScreen } from "../src/screens/PairingScreen.tsx";
 import { resetMobileStoreForTest, useMobileStore } from "../src/stores/mobileStore.ts";
 import { formatRelativeTime, parseUnifiedDiffLines } from "../src/utils/format.ts";
 import { parseSafeMarkdown, sanitizeExternalUrl } from "../src/utils/markdown.ts";
@@ -123,6 +123,73 @@ describe("Safe Markdown parser & MarkdownView (Zero XSS)", () => {
       code: "pnpm --filter @agy-desktop/mobile build",
     });
   });
+
+  it("renders nested bold, inline code, and local file:// links cleanly inside italic text", () => {
+    const sample =
+      "*如果你打算用**自有公网域名 + FRP**，还需要给桌面端 [lanWebUiServer.ts](file:///D:/workspace/projects/agy-desktop/apps/desktop/electron/main/lanWebUiServer.ts#L836-L871) 加白名单，否则返回 `403 Untrusted Host`。*";
+    const html = renderToStaticMarkup(createElement(MarkdownView, { text: sample }));
+    expect(html).toContain("<em");
+    expect(html).toContain("<strong");
+    expect(html).toContain("自有公网域名 + FRP");
+    expect(html).toContain("<code");
+    expect(html).toContain("lanWebUiServer.ts");
+    expect(html).toContain("403 Untrusted Host");
+    expect(html).not.toContain("file:///");
+    expect(html).not.toContain("[lanWebUiServer.ts]");
+  });
+
+  it("hoists trailing thinking/tool_call blocks ahead of the single assistant text block in legacy inverted turns", () => {
+    const now = Date.now();
+    const mk = (
+      id: string,
+      role: "user" | "assistant",
+      kind: "text" | "thinking" | "tool_call",
+      turnId: string,
+      seq: number,
+    ) => ({
+      id,
+      sessionId: "sess-1",
+      turnId,
+      role,
+      kind,
+      payload: { text: id },
+      seq,
+      createdAt: now,
+    });
+
+    const legacy = [
+      mk("u1", "user", "text", "t1", 1),
+      mk("th1", "assistant", "thinking", "t1", 2),
+      mk("a1", "assistant", "text", "t1", 3),
+      mk("tc1", "assistant", "tool_call", "t1", 4),
+      mk("th2", "assistant", "thinking", "t1", 5),
+      mk("tc2", "assistant", "tool_call", "t1", 6),
+    ];
+    expect(normalizeLegacyTurnBlockOrder(legacy).map((b) => b.id)).toEqual([
+      "u1",
+      "th1",
+      "tc1",
+      "th2",
+      "tc2",
+      "a1",
+    ]);
+
+    // Normal sealed turn with multiple assistant text blocks stays strictly chronological
+    const chronological = [
+      mk("u2", "user", "text", "t2", 1),
+      mk("a-pre", "assistant", "text", "t2", 2),
+      mk("tc-mid", "assistant", "tool_call", "t2", 3),
+      mk("th-mid", "assistant", "thinking", "t2", 4),
+      mk("a-final", "assistant", "text", "t2", 5),
+    ];
+    expect(normalizeLegacyTurnBlockOrder(chronological).map((b) => b.id)).toEqual([
+      "u2",
+      "a-pre",
+      "tc-mid",
+      "th-mid",
+      "a-final",
+    ]);
+  });
 });
 
 describe("format utilities & Unified Diff parser", () => {
@@ -153,13 +220,12 @@ describe("format utilities & Unified Diff parser", () => {
 });
 
 describe("Mobile UI Screens & Components", () => {
-  it("renders PairingScreen with paste link, QR scan, and MuMu preset", () => {
+  it("renders PairingScreen with paste link and QR scan without MuMu preset", () => {
     const html = renderToStaticMarkup(createElement(PairingScreen));
     expect(html).toContain("粘贴配对链接");
     expect(html).toContain("原生扫码");
-    expect(html).toContain("MuMu 模拟器本机快捷填入");
-    expect(MUMU_DEFAULT_HOST_URL).toBe("http://10.0.2.2:39393");
-    expect(html).toContain("10.0.2.2:39393");
+    expect(html).not.toContain("MuMu 本机");
+    expect(html).not.toContain("10.0.2.2:39393");
   });
 
   it("renders BottomNav with approval and dirty file badges", () => {

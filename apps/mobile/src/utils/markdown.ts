@@ -1,8 +1,8 @@
 export type MarkdownInlineNode =
   | { id: string; type: "text"; text: string }
   | { id: string; type: "code"; text: string }
-  | { id: string; type: "strong"; text: string }
-  | { id: string; type: "em"; text: string }
+  | { id: string; type: "strong"; children: MarkdownInlineNode[] }
+  | { id: string; type: "em"; children: MarkdownInlineNode[] }
   | { id: string; type: "link"; label: string; href: string };
 
 export interface MarkdownListItem {
@@ -45,19 +45,25 @@ export function sanitizeExternalUrl(rawUrl: string): string | null {
 }
 
 const INLINE_TOKEN_RE =
-  /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(([^)\s]+)\))|(\*[^*\n]+\*)/g;
+  /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[([^\]\n]+)\]\(([^)\s]+)\))|((?<!\*)\*(?!\s)(?:[^*\n]|\*\*[^*\n]+\*\*)+(?<!\s)\*(?!\*))/g;
 
 /**
  * Parses safe inline Markdown into structured AST nodes (no raw HTML is ever interpreted).
+ * Supports nested inline formatting inside bold/italic spans and renders `file://` local path
+ * links as clean inline code labels instead of exposing raw desktop filesystem paths.
  */
-export function parseMarkdownInline(text: string, prefix = "in"): MarkdownInlineNode[] {
+export function parseMarkdownInline(
+  text: string,
+  prefix = "in",
+  depth = 0,
+): MarkdownInlineNode[] {
   if (!text) return [];
   const nodes: MarkdownInlineNode[] = [];
   let cursor = 0;
   let seq = 0;
 
-  INLINE_TOKEN_RE.lastIndex = 0;
-  let match = INLINE_TOKEN_RE.exec(text);
+  const re = new RegExp(INLINE_TOKEN_RE.source, "g");
+  let match = re.exec(text);
   while (match !== null) {
     const start = match.index;
     if (start > cursor) {
@@ -74,11 +80,22 @@ export function parseMarkdownInline(text: string, prefix = "in"): MarkdownInline
     if (codeToken) {
       nodes.push({ id: `${prefix}-${seq++}`, type: "code", text: codeToken.slice(1, -1) });
     } else if (strongToken) {
-      nodes.push({ id: `${prefix}-${seq++}`, type: "strong", text: strongToken.slice(2, -2) });
+      const id = `${prefix}-${seq++}`;
+      const inner = strongToken.slice(2, -2);
+      nodes.push({
+        id,
+        type: "strong",
+        children:
+          depth < 3
+            ? parseMarkdownInline(inner, `${id}-s`, depth + 1)
+            : [{ id: `${id}-t`, type: "text", text: inner }],
+      });
     } else if (linkToken && linkLabel !== undefined && linkHref !== undefined) {
       const safeHref = sanitizeExternalUrl(linkHref);
       if (safeHref) {
         nodes.push({ id: `${prefix}-${seq++}`, type: "link", label: linkLabel, href: safeHref });
+      } else if (/^file:\/\//i.test(linkHref.trim())) {
+        nodes.push({ id: `${prefix}-${seq++}`, type: "code", text: linkLabel });
       } else {
         nodes.push({
           id: `${prefix}-${seq++}`,
@@ -87,11 +104,20 @@ export function parseMarkdownInline(text: string, prefix = "in"): MarkdownInline
         });
       }
     } else if (emToken) {
-      nodes.push({ id: `${prefix}-${seq++}`, type: "em", text: emToken.slice(1, -1) });
+      const id = `${prefix}-${seq++}`;
+      const inner = emToken.slice(1, -1);
+      nodes.push({
+        id,
+        type: "em",
+        children:
+          depth < 3
+            ? parseMarkdownInline(inner, `${id}-e`, depth + 1)
+            : [{ id: `${id}-t`, type: "text", text: inner }],
+      });
     }
 
     cursor = start + match[0].length;
-    match = INLINE_TOKEN_RE.exec(text);
+    match = re.exec(text);
   }
 
   if (cursor < text.length) {

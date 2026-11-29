@@ -1308,6 +1308,10 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       if (/&(?:quot|lt|gt|#39);/i.test(rawUrl)) return label + " (" + rawUrl + ")";
       return '<a href="' + rawUrl + '" target="_blank" rel="noopener noreferrer">' + label + "</a>";
     });
+    // Local file:// links cannot open from mobile browser -> render clean filename badge
+    safe = safe.replace(/\\[([^\\]]+)\\]\\(file:\\/\\/\\/[^\\s)]+\\)/gi, (_, label) => "<code>" + label + "</code>");
+    // Italic
+    safe = safe.replace(/(^|[^*])\\*([^\\n*]+)\\*(?!\\*)/g, "$1<em>$2</em>");
     // Headings & lists line by line
     const lines = safe.split("\\n");
     const out = [];
@@ -1885,10 +1889,52 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     \`;
   }
 
+  function normalizeLegacyTurnBlocks(rawBlocks) {
+    const out = [];
+    const isProc = (b) => b && (b.kind === "thinking" || b.kind === "tool_call" || b.kind === "permission" || b.kind === "ask");
+    let i = 0;
+    while (i < rawBlocks.length) {
+      const start = rawBlocks[i];
+      if (!start || !start.turnId || start.role === "user") {
+        if (start) out.push(start);
+        i += 1;
+        continue;
+      }
+      const tid = start.turnId;
+      const slice = [];
+      while (i < rawBlocks.length && rawBlocks[i] && rawBlocks[i].turnId === tid && rawBlocks[i].role !== "user") {
+        slice.push(rawBlocks[i]);
+        i += 1;
+      }
+      const textIdxs = [];
+      for (let j = 0; j < slice.length; j += 1) {
+        if (slice[j].role === "assistant" && slice[j].kind === "text") textIdxs.push(j);
+      }
+      if (textIdxs.length === 1) {
+        const tIdx = textIdxs[0];
+        if (slice.slice(tIdx + 1).some(isProc)) {
+          const procs = [];
+          const before = [];
+          const after = [];
+          for (let j = 0; j < slice.length; j += 1) {
+            if (j === tIdx) continue;
+            if (isProc(slice[j])) procs.push(slice[j]);
+            else if (j < tIdx) before.push(slice[j]);
+            else after.push(slice[j]);
+          }
+          out.push(...before, ...procs, slice[tIdx], ...after);
+          continue;
+        }
+      }
+      out.push(...slice);
+    }
+    return out;
+  }
+
   function renderBlocks() {
     const slot = document.getElementById("blocksSlot");
     if (!slot) return;
-    const blocks = state.transcript.blocks || [];
+    const blocks = normalizeLegacyTurnBlocks(state.transcript.blocks || []);
     if (blocks.length === 0 && !state.liveStream.active) {
       slot.innerHTML = '<div class="msg system">当前会话暂无消息，在下方输入指令开始交互。</div>';
       return;

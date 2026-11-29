@@ -246,6 +246,64 @@ describe("Turn process presentation & deduplication", () => {
     }
   });
 
+  it("hoists trailing process blocks before the single assistant text block for legacy inverted turns", () => {
+    const turn: Turn = {
+      id: "turn-legacy",
+      sessionId: "sess-1",
+      status: "completed",
+      startedAt: 1000,
+      endedAt: 5000,
+      inputTokens: 100,
+      outputTokens: 50,
+      thinkingTokens: 20,
+      preTreeOid: null,
+      postTreeOid: null,
+    };
+    const mkBlock = (
+      id: string,
+      role: TranscriptBlock["role"],
+      kind: TranscriptBlock["kind"],
+      payload: Record<string, unknown>,
+    ): TranscriptBlock => ({
+      id,
+      sessionId: "sess-1",
+      turnId: "turn-legacy",
+      role,
+      kind,
+      payload,
+      createdAt: 1000,
+    });
+
+    const blocks: TranscriptBlock[] = [
+      mkBlock("u1", "user", "text", { text: "Check network" }),
+      mkBlock("th1", "assistant", "thinking", { text: "Initial thought" }),
+      mkBlock("a1", "assistant", "text", { text: "Final summary appended into early block" }),
+      mkBlock("t1", "assistant", "tool_call", {
+        toolCallId: "tc-1",
+        title: "Read Info.plist",
+        kind: "read",
+        status: "completed",
+        rawInput: { path: "Info.plist" },
+      }),
+      mkBlock("th2", "assistant", "thinking", { text: "Second thought after tool" }),
+    ];
+
+    const segments = projectTranscriptSegments(blocks, {
+      projectPath: null,
+      turnById: new Map([[turn.id, turn]]),
+      showThinking: true,
+    });
+
+    expect(segments).toHaveLength(3);
+    expect(segments[0]?.type).toBe("block");
+    expect(segments[1]?.type).toBe("process");
+    expect(segments[2]?.type).toBe("block");
+    if (segments[1]?.type === "process") {
+      expect(segments[1].summary.thinkingCount).toBe(2);
+      expect(segments[1].summary.readCount).toBe(1);
+    }
+  });
+
   it("suppresses persisted process/text blocks of the active running turn when liveProcess is rendered", () => {
     const mk = (
       id: string,

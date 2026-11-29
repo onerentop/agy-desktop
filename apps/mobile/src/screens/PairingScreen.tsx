@@ -2,7 +2,6 @@ import {
   ArrowLeft,
   ChevronDown,
   ClipboardPaste,
-  Cpu,
   Gauge,
   Link2,
   Loader2,
@@ -23,8 +22,6 @@ import { useMobileStore } from "../stores/mobileStore.ts";
 import type { HostConnectionKind, HostProfile } from "../types/mobile.ts";
 import { formatRelativeTime } from "../utils/format.ts";
 
-export const MUMU_DEFAULT_HOST_URL = "http://10.0.2.2:39393";
-
 interface PairingScreenProps {
   initialBaseUrl?: string;
   initialHostName?: string;
@@ -42,7 +39,7 @@ function getShortKindBadge(kind: HostConnectionKind): string {
     case "tailscale":
       return "Tailscale";
     case "tunnel":
-      return "Tunnel";
+      return "公网";
     case "local":
       return "Local";
   }
@@ -186,17 +183,6 @@ export function PairingScreen({
       setManualLinkText("");
       setManualLinkOpen(false);
     }
-  };
-
-  const handleFillMuMu = () => {
-    void getMobileBridge().haptic({ style: "light" });
-    setBaseUrl(MUMU_DEFAULT_HOST_URL);
-    if (!hostName.trim()) {
-      setHostName("MuMu 宿主机");
-    }
-    setErrorMsg(null);
-    showToast("已填入 MuMu 宿主机地址 10.0.2.2:39393", "default");
-    codeInputRef.current?.focus();
   };
 
   const handleScanQr = async () => {
@@ -447,16 +433,16 @@ export function PairingScreen({
             </button>
           </div>
 
-          {/* 3-Tile Porcelain Quick Actions */}
+          {/* 2-Tile Porcelain Quick Actions */}
           <div className="space-y-2.5">
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => void handlePasteLink()}
                 disabled={submitting}
                 aria-label="粘贴配对链接"
                 title="粘贴配对链接"
-                className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-2 py-3 text-center transition active:scale-[0.97] disabled:opacity-45"
+                className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-3 py-3 text-center transition active:scale-[0.97] disabled:opacity-45"
               >
                 <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
                   <ClipboardPaste className="h-4 w-4" />
@@ -472,7 +458,7 @@ export function PairingScreen({
                 disabled={submitting || scanning}
                 aria-label="原生扫码"
                 title="原生扫码"
-                className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-2 py-3 text-center transition active:scale-[0.97] disabled:opacity-45"
+                className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-3 py-3 text-center transition active:scale-[0.97] disabled:opacity-45"
               >
                 <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[var(--bg-subtle)] text-[var(--text-primary)]">
                   {scanning ? (
@@ -483,22 +469,6 @@ export function PairingScreen({
                 </span>
                 <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
                   原生扫码
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleFillMuMu}
-                disabled={submitting}
-                aria-label="MuMu 模拟器本机快捷填入 10.0.2.2:39393"
-                title="MuMu 模拟器本机快捷填入 10.0.2.2:39393"
-                className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-2 py-3 text-center transition active:scale-[0.97] disabled:opacity-45"
-              >
-                <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[var(--status-success-soft)] text-[var(--status-success)]">
-                  <Cpu className="h-4 w-4" />
-                </span>
-                <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
-                  MuMu 本机
                 </span>
               </button>
             </div>

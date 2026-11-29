@@ -215,6 +215,11 @@ describe("pairLinkParser", () => {
       "https://demo-app.trycloudflare.com",
     );
     expect(inferConnectionKind("http://workstation.tail9a21.ts.net:39393")).toBe("tailscale");
+    expect(inferConnectionKind("http://win-pc.ts.topren.top:39393")).toBe("tailscale");
+    expect(inferConnectionKind("https://agy.example.com")).toBe("tunnel");
+    expect(inferConnectionKind("http://agy.example.com:39393")).toBe("tunnel");
+    expect(inferConnectionKind("http://203.0.113.10:39393")).toBe("tunnel");
+    expect(inferConnectionKind("http://mac-studio.local:39393")).toBe("lan");
     expect(inferConnectionKind("http://localhost:39393")).toBe("local");
     expect(() => normalizeBaseUrl("ftp://192.168.1.1")).toThrow(/不支持的协议/);
   });
