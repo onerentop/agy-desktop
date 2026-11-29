@@ -963,6 +963,10 @@ export interface AgyDesktopApi {
     refreshPairingCode: () => Promise<LanWebUiStatus>;
     revokeDevice: (deviceId: string) => Promise<LanWebUiStatus>;
     revokeAll: () => Promise<LanWebUiStatus>;
+    setQrTarget: (url: string | null) => Promise<LanWebUiStatus>;
+    startTunnel: () => Promise<LanWebUiStatus>;
+    stopTunnel: () => Promise<LanWebUiStatus>;
+    updateSettings: (patch: { allowRemoteFullAccess?: boolean }) => Promise<LanWebUiStatus>;
   };
   voice: {
     getSecretState: () => Promise<{ hasApiKey: boolean }>;

@@ -1,0 +1,153 @@
+import { useEffect, useRef, useState } from "react";
+import { BottomNav } from "./components/BottomNav.tsx";
+import { NewSessionModal } from "./components/NewSessionModal.tsx";
+import { SessionDrawer } from "./components/SessionDrawer.tsx";
+import { ToastHost } from "./components/ToastHost.tsx";
+import { type MobileTabId, TopBar } from "./components/TopBar.tsx";
+import { ApprovalsScreen } from "./screens/ApprovalsScreen.tsx";
+import { ChatScreen } from "./screens/ChatScreen.tsx";
+import { DiffScreen } from "./screens/DiffScreen.tsx";
+import { HostsScreen } from "./screens/HostsScreen.tsx";
+import { PairingScreen } from "./screens/PairingScreen.tsx";
+import { useMobileStore } from "./stores/mobileStore.ts";
+
+interface PairPresetState {
+  baseUrl?: string;
+  name?: string;
+}
+
+export function App() {
+  const hosts = useMobileStore((s) => s.hosts);
+  const activeHostId = useMobileStore((s) => s.activeHostId);
+  const connectionStatus = useMobileStore((s) => s.connectionStatus);
+  const connectionError = useMobileStore((s) => s.connectionError);
+  const pendingApprovalCount = useMobileStore((s) => s.pendingApprovalCount);
+  const dirtyCount = useMobileStore((s) => s.diff.status?.dirtyCount ?? 0);
+
+  const connectActiveHost = useMobileStore((s) => s.connectActiveHost);
+  const selectSession = useMobileStore((s) => s.selectSession);
+  const loadDiff = useMobileStore((s) => s.loadDiff);
+
+  const [activeTab, setActiveTab] = useState<MobileTabId>("chat");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const [newSessionOpen, setNewSessionOpen] = useState(false);
+  const [pairOverlay, setPairOverlay] = useState<PairPresetState | null>(null);
+
+  const bootedRef = useRef(false);
+  const activeHost = hosts.find((h) => h.id === activeHostId) ?? null;
+
+  useEffect(() => {
+    if (bootedRef.current) return;
+    bootedRef.current = true;
+    const state = useMobileStore.getState();
+    const current = state.hosts.find((h) => h.id === state.activeHostId);
+    if (current?.token && state.connectionStatus === "disconnected") {
+      void connectActiveHost();
+    }
+  }, [connectActiveHost]);
+
+  const handleSelectTab = (tab: MobileTabId) => {
+    setActiveTab(tab);
+    if (tab !== "chat") {
+      setControlsOpen(false);
+    }
+    if (tab === "diff") {
+      const hasCachedDiff = Boolean(useMobileStore.getState().diff.status);
+      void loadDiff({ silent: hasCachedDiff });
+    }
+  };
+
+  const handleSelectSession = (sessionId: string) => {
+    setActiveTab("chat");
+    void selectSession(sessionId);
+  };
+
+  const needsInitialPairing = !activeHost?.token || connectionStatus === "unauthorized";
+
+  if (pairOverlay !== null) {
+    return (
+      <>
+        <PairingScreen
+          initialBaseUrl={pairOverlay.baseUrl ?? ""}
+          initialHostName={pairOverlay.name ?? ""}
+          onCancel={() => setPairOverlay(null)}
+          onPaired={() => {
+            setPairOverlay(null);
+            setActiveTab("chat");
+          }}
+        />
+        <ToastHost />
+      </>
+    );
+  }
+
+  if (needsInitialPairing) {
+    return (
+      <>
+        <PairingScreen
+          initialBaseUrl={activeHost?.baseUrl ?? ""}
+          initialHostName={activeHost?.name ?? ""}
+          reasonMessage={connectionStatus === "unauthorized" ? connectionError : null}
+          onPaired={() => setActiveTab("chat")}
+        />
+        <ToastHost />
+      </>
+    );
+  }
+
+  return (
+    <div className="porcelain-shell-bg flex h-full w-full overflow-hidden text-[var(--text-primary)]">
+      <SessionDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        onSelectSession={handleSelectSession}
+        onOpenNewSession={() => setNewSessionOpen(true)}
+      />
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <TopBar
+          activeTab={activeTab}
+          controlsOpen={controlsOpen}
+          onToggleDrawer={() => setDrawerOpen((prev) => !prev)}
+          onToggleControls={() => setControlsOpen((prev) => !prev)}
+          onOpenNewSession={() => setNewSessionOpen(true)}
+        />
+
+        <main className="min-h-0 flex-1 overflow-hidden">
+          {activeTab === "chat" ? (
+            <ChatScreen
+              controlsOpen={controlsOpen}
+              onToggleControls={() => setControlsOpen((prev) => !prev)}
+              onOpenApprovalsTab={() => handleSelectTab("approvals")}
+              onOpenDiffTab={() => handleSelectTab("diff")}
+              onJumpToSession={handleSelectSession}
+              onOpenNewSession={() => setNewSessionOpen(true)}
+            />
+          ) : activeTab === "approvals" ? (
+            <ApprovalsScreen onJumpToSession={handleSelectSession} />
+          ) : activeTab === "diff" ? (
+            <DiffScreen />
+          ) : (
+            <HostsScreen onOpenPairNew={(preset) => setPairOverlay(preset ?? {})} />
+          )}
+        </main>
+
+        <BottomNav
+          activeTab={activeTab}
+          pendingApprovalCount={pendingApprovalCount}
+          dirtyFileCount={dirtyCount}
+          onSelectTab={handleSelectTab}
+        />
+      </div>
+
+      <NewSessionModal
+        open={newSessionOpen}
+        onClose={() => setNewSessionOpen(false)}
+        onCreated={() => setActiveTab("chat")}
+      />
+
+      <ToastHost />
+    </div>
+  );
+}

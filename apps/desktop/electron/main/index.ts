@@ -1,7 +1,7 @@
 import { enableCompileCache } from "node:module";
 import path from "node:path";
 import type { AcpNormalizedEvent, CloseBehavior, LauncherAction } from "@agy-desktop/shared";
-import { app, type BrowserWindow, crashReporter, protocol, session } from "electron";
+import { app, type BrowserWindow, crashReporter, net, protocol, session } from "electron";
 import { AgentBridge } from "./agentBridge.ts";
 import {
   APP_DISPLAY_NAME,
@@ -31,6 +31,7 @@ import { installSessionSecurityPolicies, PREVIEW_SESSION_PARTITION } from "./sec
 import { SessionOrchestrationMcpService } from "./sessionOrchestrationMcp.ts";
 import { applyTaskbarUnreadBadge } from "./taskbarBadge.ts";
 import { TeamCoordinationService } from "./teamCoordinationService.ts";
+import { ThoughtTranslatorService } from "./thoughtTranslator.ts";
 import { TrayService } from "./trayService.ts";
 import { VaultSyncService } from "./vaultSyncService.ts";
 import { VoiceService } from "./voiceService.ts";
@@ -65,6 +66,7 @@ let trayService: TrayService | null = null;
 let launcherService: LauncherService | null = null;
 let powerService: PowerService | null = null;
 let lanWebUiServer: LanWebUiServer | null = null;
+let thoughtTranslatorInstance: ThoughtTranslatorService | null = null;
 let voiceServiceInstance: VoiceService | null = null;
 let isForceQuitting = false;
 
@@ -434,13 +436,22 @@ app
         })
         .catch(() => {});
     });
+    thoughtTranslatorInstance = new ThoughtTranslatorService({
+      fetcher: (url, init) => net.fetch(url, init),
+      cacheFilePath: path.join(userDataDir, "thought-translations-cache.json"),
+    });
+    const activeThoughtTranslator = thoughtTranslatorInstance;
+
     lanWebUiServer = new LanWebUiServer({
       devicesFilePath: path.join(userDataDir, "data", "lan-paired-devices.json"),
+      translateThought: (text, targetLang) =>
+        activeThoughtTranslator.translateThought(text, targetLang),
       listSessions: () => activeHost.call("session.list", { includeArchived: false }),
       getSessionTranscript: async (sessionId) => {
-        const [session, blocks] = await Promise.all([
+        const [session, blocks, allPlans] = await Promise.all([
           activeHost.call("session.get", { id: sessionId }),
           activeHost.call("transcript.list", { sessionId }),
+          activeHost.call("plan.list", { sessionId }).catch(() => []),
         ]);
         const activeIds = new Set(activeAgent.listActiveSessionIds());
         return {
@@ -448,6 +459,7 @@ app
           blocks,
           pendingPermissions: activeAgent.getPendingPermissionsForSession(sessionId),
           pendingAsks: activeAgent.getPendingAsksForSession(sessionId),
+          pendingPlans: allPlans.filter((p) => p.status === "pending"),
           isRunning: activeIds.has(sessionId),
         };
       },
@@ -455,6 +467,80 @@ app
       cancelTurn: (sessionId) => activeAgent.cancelTurn(sessionId),
       respondPermission: (input) => activeAgent.respondPermission(input),
       respondAsk: (input) => activeAgent.respondAsk(input),
+      listProjects: () => activeHost.call("project.list", { includeArchived: false }),
+      listModels: async () => {
+        const latestCfg = await activeAgent.getConfig();
+        return {
+          models: latestCfg.cachedModels ?? [],
+          defaultModelId: latestCfg.defaultModelId ?? null,
+          defaultThoughtLevel: latestCfg.defaultThoughtLevel ?? null,
+        };
+      },
+      createSession: async (input) => {
+        const created = await activeHost.call("session.create", input);
+        void activeAgent.prewarm().catch(() => {});
+        emitEvent({ type: "sessions_updated", sessionId: created.id });
+        void refreshTray();
+        return created;
+      },
+      updateSession: async (input) => {
+        const normalized =
+          input.title !== undefined ? { ...input, titleSource: "user" as const } : input;
+        const updated = await activeHost.call("session.update", normalized);
+        emitEvent({ type: "sessions_updated", sessionId: updated.id });
+        void refreshTray();
+        return updated;
+      },
+      resolvePlan: (input) => activeAgent.resolvePlan(input),
+      getSessionDiff: async (sessionId) => {
+        const session = await activeHost.call("session.get", { id: sessionId });
+        if (!session) {
+          return {
+            status: { isGitRepo: false, branch: null, dirtyCount: 0 },
+            entries: [],
+            projectPath: null,
+          };
+        }
+        let projectPath = session.worktreePath ?? null;
+        if (!projectPath && session.projectId) {
+          const projects = await activeHost
+            .call("project.list", { includeArchived: true })
+            .catch(() => []);
+          const matched = projects.find((p) => p.id === session.projectId);
+          projectPath = matched?.rootPath ?? null;
+        }
+        if (!projectPath) {
+          return {
+            status: { isGitRepo: false, branch: null, dirtyCount: 0 },
+            entries: [],
+            projectPath: null,
+          };
+        }
+        const [status, entries] = await Promise.all([
+          activeHost
+            .call("review.status", { projectPath })
+            .catch(() => ({ isGitRepo: false, branch: null, dirtyCount: 0 })),
+          activeHost.call("review.workingTreeDiff", { projectPath }).catch(() => []),
+        ]);
+        return { status, entries, projectPath };
+      },
+      getAllPendingApprovals: async () => {
+        const sessions = await activeHost.call("session.list", { includeArchived: false });
+        const permissions = sessions.flatMap((s) =>
+          activeAgent.getPendingPermissionsForSession(s.id),
+        );
+        const asks = sessions.flatMap((s) => activeAgent.getPendingAsksForSession(s.id));
+        const planLists = await Promise.all(
+          sessions.map((s) =>
+            activeHost
+              .call("plan.list", { sessionId: s.id })
+              .then((list) => list.filter((p) => p.status === "pending"))
+              .catch(() => []),
+          ),
+        );
+        const plans = planLists.flat();
+        return { permissions, asks, plans };
+      },
       onAudit: (action, summary, detail, severity) => {
         void activeHost
           .call("audit.record", {
@@ -513,6 +599,7 @@ app
       computerUse,
       teamCoordination,
       diagnosticsLogger,
+      thoughtTranslator: activeThoughtTranslator,
       defaultDataDir: defaultUserDataDir,
       activeDataDir: userDataDir,
       onRespondCloseRequest,
@@ -572,6 +659,11 @@ app
       void syncTaskbarBadge();
       void computerUseHydratePromise;
 
+      if (cfg?.lanWebUi?.allowRemoteFullAccess !== undefined) {
+        lanWebUiServer?.setAllowRemoteFullAccess(Boolean(cfg.lanWebUi.allowRemoteFullAccess), {
+          audit: false,
+        });
+      }
       if (cfg?.lanWebUi?.enabled) {
         void lanWebUiServer?.start(cfg.lanWebUi.port).catch((err) => {
           diagnosticsLogger.log(
@@ -638,6 +730,7 @@ app.on("before-quit", (event) => {
       await safeRun(() => trayService?.destroy());
       await safeRun(() => powerService?.dispose());
       await safeRun(() => voiceServiceInstance?.dispose());
+      await safeRun(() => thoughtTranslatorInstance?.flushCacheToDisk());
       await safeRun(() => hostClient?.stop());
     } finally {
       app.exit(0);

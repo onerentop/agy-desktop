@@ -1,0 +1,555 @@
+import {
+  ArrowRightLeft,
+  Check,
+  Gauge,
+  KeyRound,
+  Loader2,
+  Lock,
+  LogOut,
+  Moon,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  Sun,
+  Trash2,
+  Wifi,
+} from "lucide-react";
+import { useState } from "react";
+import { showToast } from "../components/ToastHost.tsx";
+import { getMobileBridge } from "../services/nativeBridge.ts";
+import { useMobileStore } from "../stores/mobileStore.ts";
+import type { HostConnectionKind, HostProfile } from "../types/mobile.ts";
+import {
+  formatRelativeTime,
+  getConnectionKindLabel,
+  getConnectionStatusMeta,
+} from "../utils/format.ts";
+import { useThemeStore } from "../utils/theme.ts";
+
+interface HostsScreenProps {
+  onOpenPairNew: (preset?: { baseUrl?: string; name?: string }) => void;
+}
+
+function getKindPill(kind: HostConnectionKind): { label: string; className: string } {
+  switch (kind) {
+    case "tailscale":
+      return {
+        label: "Tailscale",
+        className:
+          "bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] border-[var(--border-accent)]",
+      };
+    case "tunnel":
+      return {
+        label: "Tunnel",
+        className:
+          "bg-[var(--status-warning-soft)] text-[var(--status-warning-fg)] border-[var(--status-warning-border)]",
+      };
+    case "local":
+      return {
+        label: "Local",
+        className:
+          "bg-[var(--status-success-soft)] text-[var(--status-success-fg)] border-[var(--status-success-border)]",
+      };
+    default:
+      return {
+        label: "LAN",
+        className:
+          "bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)]",
+      };
+  }
+}
+
+function getLatencyBadgeClass(ms: number): string {
+  if (ms < 50) {
+    return "bg-[var(--status-success-soft)] text-[var(--status-success-fg)]";
+  }
+  if (ms <= 200) {
+    return "bg-[var(--status-warning-soft)] text-[var(--status-warning-fg)]";
+  }
+  return "bg-[var(--status-error-soft)] text-[var(--status-error-fg)]";
+}
+
+function getLatencyTextClass(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined) return "text-[var(--text-muted)]";
+  if (ms < 50) return "text-[var(--status-success-fg)]";
+  if (ms <= 200) return "text-[var(--status-warning-fg)]";
+  return "text-[var(--status-error-fg)]";
+}
+
+export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
+  const hosts = useMobileStore((s) => s.hosts);
+  const activeHostId = useMobileStore((s) => s.activeHostId);
+  const connectionStatus = useMobileStore((s) => s.connectionStatus);
+  const connectionError = useMobileStore((s) => s.connectionError);
+  const deviceLabel = useMobileStore((s) => s.deviceLabel);
+  const capabilities = useMobileStore((s) => s.capabilities);
+  const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
+  const syncing = useMobileStore((s) => s.syncing);
+
+  const selectHost = useMobileStore((s) => s.selectHost);
+  const removeHost = useMobileStore((s) => s.removeHost);
+  const probeHostLatency = useMobileStore((s) => s.probeHostLatency);
+  const syncAll = useMobileStore((s) => s.syncAll);
+  const reconnectSse = useMobileStore((s) => s.reconnectSse);
+  const logoutActiveHost = useMobileStore((s) => s.logoutActiveHost);
+
+  const theme = useThemeStore((s) => s.theme);
+  const setTheme = useThemeStore((s) => s.setTheme);
+
+  const [probingId, setProbingId] = useState<string | null>(null);
+  const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const activeHost = hosts.find((h) => h.id === activeHostId) ?? null;
+  const connMeta = getConnectionStatusMeta(connectionStatus);
+  const bridgeMode = getMobileBridge().mode;
+
+  const activeDotClass =
+    connMeta.tone === "ok"
+      ? "bg-[var(--status-success)] animate-agy-breathe"
+      : connMeta.tone === "warn"
+        ? "bg-[var(--status-warning)] animate-agy-pulse"
+        : connMeta.tone === "err"
+          ? "bg-[var(--status-error)]"
+          : "bg-[var(--text-muted)]";
+
+  const handleProbe = async (hostId: string) => {
+    setProbingId(hostId);
+    try {
+      const ms = await probeHostLatency(hostId);
+      if (ms !== null) {
+        showToast(`连通测速：${ms} ms`, "success");
+      } else {
+        showToast("无法连接到该主机", "error");
+      }
+    } finally {
+      setProbingId(null);
+    }
+  };
+
+  const handleSelectHost = async (host: HostProfile) => {
+    if (host.id === activeHostId && connectionStatus === "live") {
+      showToast("当前已连接该主机", "default");
+      return;
+    }
+    if (!host.token) {
+      onOpenPairNew({ baseUrl: host.baseUrl, name: host.name });
+      return;
+    }
+    setSwitchingId(host.id);
+    try {
+      await selectHost(host.id, { autoConnect: true });
+      const status = useMobileStore.getState().connectionStatus;
+      if (status === "live" || status === "connecting") {
+        showToast(`已切换至 ${host.name}`, "success");
+      } else {
+        showToast(useMobileStore.getState().connectionError ?? "连接失败", "error");
+      }
+    } finally {
+      setSwitchingId(null);
+    }
+  };
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    try {
+      await logoutActiveHost(true);
+      showToast("已退出配对并撤销设备令牌", "default");
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  const capabilityItems: Array<{ key: keyof typeof capabilities; label: string }> = [
+    { key: "projects", label: "项目" },
+    { key: "models", label: "模型" },
+    { key: "createSession", label: "新建会话" },
+    { key: "updateSession", label: "配置更新" },
+    { key: "diff", label: "只读 Diff" },
+    { key: "plans", label: "Plan" },
+    { key: "approvals", label: "审批" },
+    { key: "translateThought", label: "中文思考" },
+  ];
+
+  const enabledCapCount = capabilityItems.filter((item) => Boolean(capabilities[item.key])).length;
+
+  return (
+    <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg-canvas)] px-4 py-4">
+      <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 pb-6">
+        {connectionError ? (
+          <div
+            role="alert"
+            className="animate-fade-in rounded-[14px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--status-error-fg)]"
+          >
+            {connectionError}
+          </div>
+        ) : null}
+
+        {/* Appearance Theme Switcher Card */}
+        <section className="porcelain-card flex items-center justify-between gap-3 rounded-[16px] px-3.5 py-3">
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-[var(--text-primary)]">外观主题</div>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              晨雾瓷白浅色默认，支持一键切深夜
+            </div>
+          </div>
+          <div className="grid shrink-0 grid-cols-2 gap-1 rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
+            <button
+              type="button"
+              onClick={() => setTheme("light")}
+              className={`inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-semibold transition ${
+                theme === "light"
+                  ? "bg-[var(--bg-surface)] text-[var(--accent-brand)] shadow-[var(--shadow-card)]"
+                  : "text-[var(--text-muted)]"
+              }`}
+            >
+              <Sun className="h-3.5 w-3.5" />
+              <span>瓷白</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme("dark")}
+              className={`inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-semibold transition ${
+                theme === "dark"
+                  ? "bg-[var(--bg-surface)] text-[var(--accent-brand)] shadow-[var(--shadow-card)]"
+                  : "text-[var(--text-muted)]"
+              }`}
+            >
+              <Moon className="h-3.5 w-3.5" />
+              <span>深夜</span>
+            </button>
+          </div>
+        </section>
+
+        {/* Overview Bento Pair */}
+        <section className="grid grid-cols-2 gap-2.5">
+          <div className="porcelain-card flex flex-col justify-between rounded-[16px] p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-[var(--text-muted)]">实时通道</span>
+              <span className={`h-2 w-2 rounded-full ${activeDotClass}`} />
+            </div>
+            <div className="mt-2.5">
+              <div className="truncate text-[16px] font-bold leading-tight text-[var(--text-primary)]">
+                {connMeta.label}
+              </div>
+              <div className="mt-1 truncate text-[11.5px] text-[var(--text-muted)]">
+                {activeHost ? getConnectionKindLabel(activeHost.connectionKind) : "未选择路由"}
+              </div>
+            </div>
+          </div>
+
+          <div className="porcelain-card flex flex-col justify-between rounded-[16px] p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-[var(--text-muted)]">延迟与能力</span>
+              <span className="rounded-full bg-[var(--accent-brand-soft)] px-2 py-0.5 font-mono text-[10px] font-bold text-[var(--accent-brand)]">
+                {enabledCapCount}/{capabilityItems.length}
+              </span>
+            </div>
+            <div className="mt-2.5">
+              <div
+                className={`font-mono text-[17px] font-bold leading-tight tabular-nums ${getLatencyTextClass(activeHost?.latencyMs)}`}
+              >
+                {activeHost?.latencyMs !== null && activeHost?.latencyMs !== undefined
+                  ? `${activeHost.latencyMs} ms`
+                  : "未测速"}
+              </div>
+              <div className="mt-1 truncate text-[11.5px] text-[var(--text-muted)]">
+                服务端已启能力 {enabledCapCount}/{capabilityItems.length}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Multi-Host Devices List */}
+        <section>
+          <div className="mb-2 flex items-center justify-between px-1">
+            <h2 className="m-0 text-[11.5px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+              已配对主机 · {hosts.length}
+            </h2>
+            <button
+              type="button"
+              onClick={() => onOpenPairNew()}
+              className="inline-flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-semibold text-[var(--accent-brand)] transition hover:bg-[var(--accent-brand-soft)] active:scale-95"
+            >
+              <Plus className="h-3.5 w-3.5 stroke-[2.3]" />
+              <span>新增主机</span>
+            </button>
+          </div>
+
+          {hosts.length === 0 ? (
+            <div className="porcelain-card rounded-[16px] px-4 py-7 text-center">
+              <p className="m-0 text-[13px] text-[var(--text-secondary)]">尚未保存任何桌面主机</p>
+              <button
+                type="button"
+                onClick={() => onOpenPairNew()}
+                className="btn-cobalt mt-3 inline-flex h-9 items-center gap-1.5 rounded-[11px] px-4 text-[12.5px] font-semibold active:scale-95"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>配对第一台主机</span>
+              </button>
+            </div>
+          ) : (
+            <div className="porcelain-card divide-y divide-[var(--border-hairline)] overflow-hidden rounded-[16px]">
+              {hosts.map((host) => {
+                const isCurrent = host.id === activeHostId;
+                const isSwitching = switchingId === host.id;
+                const isProbing = probingId === host.id;
+                const kindPill = getKindPill(host.connectionKind);
+
+                const rowDotClass = isCurrent
+                  ? activeDotClass
+                  : host.token
+                    ? "bg-[var(--status-success)]"
+                    : "bg-[var(--text-muted)]";
+
+                return (
+                  <div
+                    key={host.id}
+                    className={`relative flex flex-col gap-2 px-3.5 py-3 transition-colors ${
+                      isCurrent ? "bg-[var(--accent-brand-soft)]" : ""
+                    }`}
+                  >
+                    {isCurrent ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-y-2.5 left-0 w-[3px] rounded-r-full bg-[var(--accent-brand)]"
+                      />
+                    ) : null}
+
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleSelectHost(host)}
+                        disabled={isSwitching}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left active:opacity-80 disabled:opacity-60"
+                      >
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${rowDotClass}`} />
+                        <span className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
+                          {host.name}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-[6px] border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${kindPill.className}`}
+                        >
+                          {kindPill.label}
+                        </span>
+                        {isCurrent ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] bg-[var(--accent-brand)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+                            <Check className="h-2.5 w-2.5 stroke-[2.8]" />
+                            <span>{connectionStatus === "live" ? "已连接" : "当前"}</span>
+                          </span>
+                        ) : null}
+                      </button>
+
+                      {host.latencyMs !== null ? (
+                        <span
+                          className={`shrink-0 rounded-[6px] px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${getLatencyBadgeClass(host.latencyMs)}`}
+                        >
+                          {host.latencyMs} ms
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pl-4">
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
+                        <span className="truncate font-mono">{host.baseUrl}</span>
+                        <span className="shrink-0">·</span>
+                        <span className="shrink-0">
+                          {host.token ? formatRelativeTime(host.lastConnectedAt) : "未配对"}
+                        </span>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {!isCurrent ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleSelectHost(host)}
+                            disabled={isSwitching}
+                            aria-label={host.token ? `切换至 ${host.name}` : `配对 ${host.name}`}
+                            title={host.token ? "切换主机" : "去配对"}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          >
+                            {isSwitching ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-brand)]" />
+                            ) : (
+                              <ArrowRightLeft className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        ) : null}
+
+                        <button
+                          type="button"
+                          onClick={() => void handleProbe(host.id)}
+                          disabled={isProbing}
+                          aria-label={`测速 ${host.name}`}
+                          title="连通测速"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          {isProbing ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-brand)]" />
+                          ) : (
+                            <Gauge className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onOpenPairNew({ baseUrl: host.baseUrl, name: host.name })}
+                          aria-label={`重新配对 ${host.name}`}
+                          title="重新配对"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            removeHost(host.id);
+                            showToast(`已删除主机 ${host.name}`, "default");
+                          }}
+                          aria-label={`删除 ${host.name}`}
+                          title="删除主机"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-muted)] transition hover:bg-[var(--status-error-soft)] hover:text-[var(--status-error)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Security & Capabilities */}
+        <section>
+          <div className="mb-2 flex items-center justify-between px-1">
+            <h2 className="m-0 text-[11.5px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
+              安全策略与能力矩阵
+            </h2>
+            {activeHost ? (
+              <span className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                {activeHost.name}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="porcelain-card divide-y divide-[var(--border-hairline)] overflow-hidden rounded-[16px]">
+            <div className="flex min-h-[44px] items-center justify-between gap-3 px-3.5 py-2.5">
+              <span className="text-[12.5px] text-[var(--text-secondary)]">连接路由</span>
+              <span className="truncate text-right text-[12.5px] font-medium text-[var(--text-primary)]">
+                {activeHost ? getConnectionKindLabel(activeHost.connectionKind) : "未选择"}
+                <span className="text-[var(--text-muted)]">
+                  {" "}
+                  · {bridgeMode === "native" ? "Android 原生桥" : "Web 模式"}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex min-h-[44px] items-center justify-between gap-3 px-3.5 py-2.5">
+              <span className="text-[12.5px] text-[var(--text-secondary)]">本机标识</span>
+              <span className="truncate font-mono text-[12px] font-medium text-[var(--text-primary)]">
+                {deviceLabel || "未命名设备"}
+              </span>
+            </div>
+
+            <div className="flex min-h-[44px] items-center justify-between gap-3 px-3.5 py-2.5">
+              <span className="text-[12.5px] text-[var(--text-secondary)]">远程 Full Access</span>
+              {allowRemoteFullAccess ? (
+                <span className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] px-2 py-0.5 text-[11.5px] font-semibold text-[var(--status-warning-fg)]">
+                  <ShieldAlert className="h-3 w-3" />
+                  <span>已允许远程放行</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--status-success-border)] bg-[var(--status-success-soft)] px-2 py-0.5 text-[11.5px] font-semibold text-[var(--status-success-fg)]">
+                  <Lock className="h-3 w-3" />
+                  <span>受桌面策略保护</span>
+                </span>
+              )}
+            </div>
+
+            <div className="px-3.5 py-3">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[12.5px] text-[var(--text-secondary)]">服务端能力</span>
+                <span className="font-mono text-[11px] font-semibold text-[var(--accent-brand)]">
+                  {enabledCapCount}/{capabilityItems.length}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {capabilityItems.map((item) => {
+                  const enabled = Boolean(capabilities[item.key]);
+                  return (
+                    <span
+                      key={item.key}
+                      className={`inline-flex items-center gap-1.5 rounded-[8px] border px-2 py-1 text-[11px] font-medium leading-none ${
+                        enabled
+                          ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand-text)]"
+                          : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)] line-through"
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          enabled ? "bg-[var(--accent-brand)]" : "bg-[var(--text-muted)]"
+                        }`}
+                      />
+                      <span>{item.label}</span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Bottom Actions */}
+        <section className="space-y-2.5">
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                void syncAll().then(() => showToast("已同步全部远程状态", "success"));
+              }}
+              disabled={syncing || !activeHost?.token}
+              className="porcelain-card flex h-10 items-center justify-center gap-1.5 rounded-[12px] px-3 text-[12.5px] font-semibold text-[var(--text-primary)] transition active:scale-[0.98] disabled:opacity-40"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-[var(--accent-brand)] ${syncing ? "animate-spin" : ""}`}
+              />
+              <span>全量同步</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                reconnectSse();
+                showToast("已触发实时通道重连", "default");
+              }}
+              disabled={!activeHost?.token}
+              className="porcelain-card flex h-10 items-center justify-center gap-1.5 rounded-[12px] px-3 text-[12.5px] font-semibold text-[var(--text-primary)] transition active:scale-[0.98] disabled:opacity-40"
+            >
+              <Wifi className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+              <span>重连实时流</span>
+            </button>
+          </div>
+
+          {activeHost?.token ? (
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              disabled={loggingOut}
+              className="flex h-10 w-full items-center justify-center gap-1.5 rounded-[12px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-4 text-[12.5px] font-semibold text-[var(--status-error-fg)] transition active:scale-[0.985] disabled:opacity-45"
+            >
+              {loggingOut ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LogOut className="h-3.5 w-3.5" />
+              )}
+              <span>退出配对并吊销令牌</span>
+            </button>
+          ) : null}
+        </section>
+      </div>
+    </div>
+  );
+}

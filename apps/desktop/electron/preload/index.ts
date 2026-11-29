@@ -385,6 +385,10 @@ const agyDesktop: AgyDesktopApi = {
     refreshPairingCode: () => ipcRenderer.invoke("lanWebUi:refreshPairingCode"),
     revokeDevice: (deviceId) => ipcRenderer.invoke("lanWebUi:revokeDevice", deviceId),
     revokeAll: () => ipcRenderer.invoke("lanWebUi:revokeAll"),
+    setQrTarget: (url) => ipcRenderer.invoke("lanWebUi:setQrTarget", url),
+    startTunnel: () => ipcRenderer.invoke("lanWebUi:startTunnel"),
+    stopTunnel: () => ipcRenderer.invoke("lanWebUi:stopTunnel"),
+    updateSettings: (patch) => ipcRenderer.invoke("lanWebUi:updateSettings", patch),
   },
   voice: {
     getSecretState: () => ipcRenderer.invoke("voice:getSecretState"),

@@ -476,6 +476,7 @@ export function registerIpcHandlers(deps: {
   computerUse: ComputerUseService;
   teamCoordination: TeamCoordinationService;
   diagnosticsLogger: DiagnosticsLogger;
+  thoughtTranslator?: ThoughtTranslatorService;
   defaultDataDir: string;
   activeDataDir: string;
   onRespondCloseRequest: (input: {
@@ -3151,29 +3152,81 @@ export function registerIpcHandlers(deps: {
   });
 
   // --- Batch 9: LAN WebUI Control Plane (B9-LAN-1) ---
-  ipcMain.handle("lanWebUi:getStatus", () => lanWebUi.getStatus());
-  ipcMain.handle("lanWebUi:start", async (_ev, port?: number) => {
+  ipcMain.handle("lanWebUi:getStatus", (ev) => {
+    assertTrustedIpcSender(ev);
+    return lanWebUi.getStatusAsync(false);
+  });
+  ipcMain.handle("lanWebUi:start", async (ev, port?: number) => {
+    assertTrustedIpcSender(ev);
     const cfg = await agent.getConfig();
     const targetPort = port ?? cfg.lanWebUi?.port ?? 39393;
     const status = await lanWebUi.start(targetPort);
     await agent.updateConfig({
-      lanWebUi: { enabled: true, port: status.port },
+      lanWebUi: {
+        enabled: true,
+        port: status.port,
+        allowRemoteFullAccess: cfg.lanWebUi?.allowRemoteFullAccess ?? false,
+      },
     });
-    return status;
+    return lanWebUi.getStatusAsync(false);
   });
-  ipcMain.handle("lanWebUi:stop", async () => {
+  ipcMain.handle("lanWebUi:stop", async (ev) => {
+    assertTrustedIpcSender(ev);
     const status = await lanWebUi.stop();
     const cfg = await agent.getConfig();
     await agent.updateConfig({
-      lanWebUi: { enabled: false, port: cfg.lanWebUi?.port ?? 39393 },
+      lanWebUi: {
+        enabled: false,
+        port: cfg.lanWebUi?.port ?? 39393,
+        allowRemoteFullAccess: cfg.lanWebUi?.allowRemoteFullAccess ?? false,
+      },
     });
     return status;
   });
-  ipcMain.handle("lanWebUi:refreshPairingCode", () => lanWebUi.refreshPairingCode());
-  ipcMain.handle("lanWebUi:revokeDevice", (_ev, deviceId: string) =>
-    lanWebUi.revokeDevice(deviceId),
+  ipcMain.handle("lanWebUi:refreshPairingCode", (ev) => {
+    assertTrustedIpcSender(ev);
+    return lanWebUi.refreshPairingCode();
+  });
+  ipcMain.handle("lanWebUi:revokeDevice", (ev, deviceId: string) => {
+    assertTrustedIpcSender(ev);
+    return lanWebUi.revokeDevice(deviceId);
+  });
+  ipcMain.handle("lanWebUi:revokeAll", (ev) => {
+    assertTrustedIpcSender(ev);
+    return lanWebUi.revokeAll();
+  });
+  ipcMain.handle("lanWebUi:setQrTarget", (ev, url: string | null) => {
+    assertTrustedIpcSender(ev);
+    return lanWebUi.setQrTarget(url);
+  });
+  ipcMain.handle("lanWebUi:startTunnel", (ev) => {
+    assertTrustedIpcSender(ev);
+    return lanWebUi.startTunnel();
+  });
+  ipcMain.handle("lanWebUi:stopTunnel", (ev) => {
+    assertTrustedIpcSender(ev);
+    return lanWebUi.stopTunnel();
+  });
+  ipcMain.handle(
+    "lanWebUi:updateSettings",
+    async (ev, patch: { allowRemoteFullAccess?: boolean }) => {
+      assertTrustedIpcSender(ev);
+      const cfg = await agent.getConfig();
+      const nextAllow =
+        patch?.allowRemoteFullAccess !== undefined
+          ? Boolean(patch.allowRemoteFullAccess)
+          : (cfg.lanWebUi?.allowRemoteFullAccess ?? false);
+      const status = lanWebUi.setAllowRemoteFullAccess(nextAllow);
+      await agent.updateConfig({
+        lanWebUi: {
+          enabled: cfg.lanWebUi?.enabled ?? status.running,
+          port: cfg.lanWebUi?.port ?? status.port,
+          allowRemoteFullAccess: nextAllow,
+        },
+      });
+      return status;
+    },
   );
-  ipcMain.handle("lanWebUi:revokeAll", () => lanWebUi.revokeAll());
 
   // --- Batch 9: Voice Dictation & Local/Custom STT (B9-VOICE-1) ---
   ipcMain.handle("voice:getSecretState", () => voiceService.getSecretState());
@@ -3330,10 +3383,12 @@ export function registerIpcHandlers(deps: {
   });
 
   // --- Thinking Process Auto-Translation (uses Electron net.fetch to honor app/system proxy) ---
-  const thoughtTranslator = new ThoughtTranslatorService({
-    fetcher: (url, init) => net.fetch(url, init),
-    cacheFilePath: path.join(activeDataDir, "thought-translations-cache.json"),
-  });
+  const thoughtTranslator =
+    deps.thoughtTranslator ??
+    new ThoughtTranslatorService({
+      fetcher: (url, init) => net.fetch(url, init),
+      cacheFilePath: path.join(activeDataDir, "thought-translations-cache.json"),
+    });
   ipcMain.handle("translate:thought", (_ev, text: string, targetLang?: string) =>
     thoughtTranslator.translateThought(text, targetLang),
   );

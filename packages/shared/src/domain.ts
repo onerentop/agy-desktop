@@ -1134,6 +1134,7 @@ export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
 export const LanWebUiConfigSchema = z.object({
   enabled: z.boolean().default(false),
   port: z.number().int().min(1024).max(65535).default(39393),
+  allowRemoteFullAccess: z.boolean().default(false),
 });
 export type LanWebUiConfig = z.infer<typeof LanWebUiConfigSchema>;
 
@@ -1143,6 +1144,33 @@ export interface LanPairedDevice {
   userAgent: string;
   pairedAt: number;
   lastSeenAt: number;
+  online?: boolean;
+  connectedCount?: number;
+  lastIp?: string;
+}
+
+export type RemoteAccessEndpointKind = "lan" | "tailscale" | "tunnel";
+
+export interface RemoteAccessEndpoint {
+  kind: RemoteAccessEndpointKind;
+  label: string;
+  url: string;
+  secure: boolean;
+}
+
+export interface TailscaleStatus {
+  installed: boolean;
+  connected: boolean;
+  ip: string | null;
+  magicDnsName: string | null;
+}
+
+export interface RemoteTunnelState {
+  provider: "cloudflare";
+  available: boolean;
+  status: "stopped" | "starting" | "running" | "error" | "unavailable";
+  publicUrl: string | null;
+  error: string | null;
 }
 
 export interface LanWebUiStatus {
@@ -1155,6 +1183,12 @@ export interface LanWebUiStatus {
   qrSvg: string | null;
   pairedDevices: LanPairedDevice[];
   error?: string | null;
+  activeConnections?: number;
+  endpoints?: RemoteAccessEndpoint[];
+  tailscale?: TailscaleStatus;
+  tunnel?: RemoteTunnelState;
+  selectedQrUrl?: string | null;
+  allowRemoteFullAccess?: boolean;
 }
 
 export const RemoteHostAuthKindSchema = z.enum(["key", "password", "agent"]);
@@ -1356,6 +1390,7 @@ export const AppConfigSchema = z.object({
   lanWebUi: LanWebUiConfigSchema.default({
     enabled: false,
     port: 39393,
+    allowRemoteFullAccess: false,
   }),
   systemPrompt: SystemPromptPolicySchema.default({
     preset: "antigravity-native",

@@ -1,0 +1,264 @@
+import type { AcpNormalizedEvent } from "@agy-desktop/shared";
+import type { ConnectionStatus } from "../types/mobile.ts";
+import { type MobileApiClient, MobileApiError } from "./apiClient.ts";
+import { getMobileBridge, type MobileBridge, type SseSubscriptionHandle } from "./nativeBridge.ts";
+
+const MAX_BACKOFF_MS = 15_000;
+const BASE_BACKOFF_MS = 1_000;
+const MAX_JITTER_MS = 400;
+
+/**
+ * Computes exponential backoff delay: 1s -> 2s -> 4s -> 8s -> 15s (capped) + random jitter.
+ */
+export function computeReconnectDelayMs(
+  attempt: number,
+  randomFn: () => number = Math.random,
+): number {
+  const safeAttempt = Math.max(0, Math.min(attempt, 10));
+  const base = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** safeAttempt);
+  const jitter = Math.floor(Math.max(0, Math.min(0.9999, randomFn())) * MAX_JITTER_MS);
+  return base + jitter;
+}
+
+export interface SseManagerCallbacks {
+  onStatusChange: (status: ConnectionStatus, detail?: string) => void;
+  onEvent: (event: AcpNormalizedEvent) => void;
+  onReconnectSync: () => void;
+  onUnauthorized: (message: string) => void;
+}
+
+export interface SseManagerOptions {
+  apiClient: MobileApiClient;
+  callbacks: SseManagerCallbacks;
+  bridge?: MobileBridge;
+  randomFn?: () => number;
+  isOnlineFn?: () => boolean;
+}
+
+export class SseManager {
+  private readonly apiClient: MobileApiClient;
+  private readonly callbacks: SseManagerCallbacks;
+  private readonly bridge: MobileBridge;
+  private readonly randomFn: () => number;
+  private readonly isOnlineFn: () => boolean;
+
+  private connectSeq = 0;
+  private reconnectAttempt = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeHandle: SseSubscriptionHandle | null = null;
+  private resumeUnsubscribe: (() => void) | null = null;
+  private everConnected = false;
+  private running = false;
+  private status: ConnectionStatus = "disconnected";
+
+  constructor(options: SseManagerOptions) {
+    this.apiClient = options.apiClient;
+    this.callbacks = options.callbacks;
+    this.bridge = options.bridge ?? getMobileBridge();
+    this.randomFn = options.randomFn ?? Math.random;
+    this.isOnlineFn =
+      options.isOnlineFn ??
+      (() => (typeof navigator !== "undefined" ? navigator.onLine !== false : true));
+  }
+
+  getStatus(): ConnectionStatus {
+    return this.status;
+  }
+
+  getReconnectAttempt(): number {
+    return this.reconnectAttempt;
+  }
+
+  start(): void {
+    this.stopInternal(false);
+    this.running = true;
+    this.reconnectAttempt = 0;
+    this.everConnected = false;
+
+    this.resumeUnsubscribe = this.bridge.onAppResume(() => {
+      if (!this.running) return;
+      if (this.status !== "live") {
+        this.reconnectNow();
+      } else {
+        this.callbacks.onReconnectSync();
+      }
+    });
+
+    void this.connect();
+  }
+
+  reconnectNow(): void {
+    if (!this.running) return;
+    this.clearReconnectTimer();
+    this.reconnectAttempt = 0;
+    void this.connect();
+  }
+
+  stop(): void {
+    this.stopInternal(true);
+  }
+
+  private stopInternal(emitDisconnected: boolean): void {
+    this.running = false;
+    this.connectSeq += 1;
+    this.clearReconnectTimer();
+    if (this.resumeUnsubscribe) {
+      this.resumeUnsubscribe();
+      this.resumeUnsubscribe = null;
+    }
+    const handle = this.activeHandle;
+    this.activeHandle = null;
+    if (handle) {
+      void handle.close().catch(() => {
+        // ignore
+      });
+    }
+    if (emitDisconnected) {
+      this.setStatus("disconnected");
+    }
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private setStatus(next: ConnectionStatus, detail?: string): void {
+    if (this.status === next && detail === undefined) return;
+    this.status = next;
+    this.callbacks.onStatusChange(next, detail);
+  }
+
+  private async connect(): Promise<void> {
+    if (!this.running) return;
+    const seq = ++this.connectSeq;
+    this.clearReconnectTimer();
+
+    const prevHandle = this.activeHandle;
+    this.activeHandle = null;
+    if (prevHandle) {
+      await prevHandle.close().catch(() => {
+        // ignore
+      });
+    }
+    if (!this.running || seq !== this.connectSeq) return;
+
+    this.setStatus(this.everConnected ? "reconnecting" : "connecting");
+
+    let ticket: string;
+    try {
+      const issued = await this.apiClient.issueSseTicket();
+      ticket = issued?.ticket ?? "";
+    } catch (err) {
+      if (!this.running || seq !== this.connectSeq) return;
+      if (err instanceof MobileApiError && err.code === "unauthorized") {
+        this.running = false;
+        this.setStatus("unauthorized", err.message);
+        this.callbacks.onUnauthorized(err.message);
+        return;
+      }
+      this.scheduleReconnect(err instanceof Error ? err.message : String(err));
+      return;
+    }
+
+    if (!this.running || seq !== this.connectSeq) return;
+    if (!ticket) {
+      this.scheduleReconnect("服务端未返回有效 SSE 票据");
+      return;
+    }
+
+    const sseUrl = `${this.apiClient.baseUrl}/api/events?ticket=${encodeURIComponent(ticket)}`;
+    const sseId = `agy-sse-${seq}`;
+
+    try {
+      const handle = await this.bridge.openSse({
+        id: sseId,
+        url: sseUrl,
+        headers: {
+          Accept: "text/event-stream",
+          "Cache-Control": "no-cache",
+        },
+        onOpen: () => {
+          if (!this.running || seq !== this.connectSeq) return;
+          const wasReconnect = this.everConnected || this.reconnectAttempt > 0;
+          this.everConnected = true;
+          this.reconnectAttempt = 0;
+          this.setStatus("live");
+          if (wasReconnect) {
+            this.callbacks.onReconnectSync();
+          }
+        },
+        onEvent: (eventName, data) => {
+          if (!this.running || seq !== this.connectSeq) return;
+          if (eventName === "connected") {
+            if (this.status !== "live") {
+              const wasReconnect = this.everConnected || this.reconnectAttempt > 0;
+              this.everConnected = true;
+              this.reconnectAttempt = 0;
+              this.setStatus("live");
+              if (wasReconnect) {
+                this.callbacks.onReconnectSync();
+              }
+            }
+            return;
+          }
+          if (eventName !== "agy" && eventName !== "message") return;
+          try {
+            const parsed = JSON.parse(data) as AcpNormalizedEvent;
+            if (parsed && typeof parsed === "object" && "type" in parsed) {
+              this.callbacks.onEvent(parsed);
+            }
+          } catch {
+            // Ignore malformed JSON frames
+          }
+        },
+        onError: (message, status) => {
+          if (!this.running || seq !== this.connectSeq) return;
+          const current = this.activeHandle;
+          this.activeHandle = null;
+          if (current) {
+            void current.close().catch(() => {
+              // ignore
+            });
+          }
+          if (status === 401) {
+            this.running = false;
+            this.setStatus("unauthorized", message);
+            this.callbacks.onUnauthorized(message);
+            return;
+          }
+          this.scheduleReconnect(message);
+        },
+      });
+
+      if (!this.running || seq !== this.connectSeq) {
+        await handle.close().catch(() => {
+          // ignore
+        });
+        return;
+      }
+      this.activeHandle = handle;
+    } catch (err) {
+      if (!this.running || seq !== this.connectSeq) return;
+      this.scheduleReconnect(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private scheduleReconnect(reason?: string): void {
+    if (!this.running) return;
+    const online = this.isOnlineFn();
+    this.setStatus(online ? "reconnecting" : "offline", reason);
+
+    const delayMs = computeReconnectDelayMs(this.reconnectAttempt, this.randomFn);
+    this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 5);
+    this.clearReconnectTimer();
+    const expectedSeq = this.connectSeq;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.running || expectedSeq !== this.connectSeq) return;
+      void this.connect();
+    }, delayMs);
+  }
+}

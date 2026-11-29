@@ -1,0 +1,416 @@
+import type {
+  PendingAskRequest,
+  PendingPermissionRequest,
+  PlanApproval,
+  Session,
+} from "@agy-desktop/shared";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../src/App.tsx";
+import {
+  AskApprovalCard,
+  PermissionApprovalCard,
+  PlanApprovalCard,
+} from "../src/components/ApprovalCards.tsx";
+import { BottomNav } from "../src/components/BottomNav.tsx";
+import { MarkdownView } from "../src/components/MarkdownView.tsx";
+import { ApprovalsScreen } from "../src/screens/ApprovalsScreen.tsx";
+import { ChatScreen } from "../src/screens/ChatScreen.tsx";
+import { DiffScreen } from "../src/screens/DiffScreen.tsx";
+import { MUMU_DEFAULT_HOST_URL, PairingScreen } from "../src/screens/PairingScreen.tsx";
+import { resetMobileStoreForTest, useMobileStore } from "../src/stores/mobileStore.ts";
+import { formatRelativeTime, parseUnifiedDiffLines } from "../src/utils/format.ts";
+import { parseSafeMarkdown, sanitizeExternalUrl } from "../src/utils/markdown.ts";
+
+vi.mock("zustand", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("zustand")>();
+  return {
+    ...actual,
+    create: ((initializer: unknown) => {
+      const store = (actual.create as (init: unknown) => unknown)(initializer) as {
+        getState: () => unknown;
+      };
+      const hook = (selector?: (state: unknown) => unknown) =>
+        selector ? selector(store.getState()) : store.getState();
+      return Object.assign(hook, store);
+    }) as typeof actual.create,
+  };
+});
+
+function makeSession(overrides: Partial<Session> = {}): Session {
+  const now = 1_700_000_000_000;
+  return {
+    id: "sess-1",
+    projectId: "proj-1",
+    title: "排查移动端构建",
+    acpSessionId: null,
+    mode: "agent",
+    permissionMode: "ask",
+    modelId: "gemini-2.5-pro",
+    thoughtLevel: "high",
+    pinned: false,
+    archived: false,
+    isScheduled: false,
+    scheduledTaskId: null,
+    worktreePath: null,
+    worktreeBranch: null,
+    worktreeBaseBranch: null,
+    worktreeStatus: null,
+    parentSessionId: null,
+    workerRole: null,
+    workerStatus: null,
+    workerTask: null,
+    workerSummary: null,
+    importSource: null,
+    importExternalId: null,
+    fastMode: false,
+    titleSource: "auto",
+    customModeId: null,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  resetMobileStoreForTest();
+});
+
+describe("Safe Markdown parser & MarkdownView (Zero XSS)", () => {
+  it("sanitizes unsafe URLs and neutralizes raw HTML / script payloads", () => {
+    expect(sanitizeExternalUrl("https://example.com/docs?a=1")).toBe(
+      "https://example.com/docs?a=1",
+    );
+    expect(sanitizeExternalUrl("javascript:alert(1)")).toBeNull();
+    expect(sanitizeExternalUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
+    expect(sanitizeExternalUrl('https://evil.test/" onclick="alert(1)')).toBeNull();
+
+    const md = [
+      "# 标题",
+      "",
+      '普通文本 <script>alert("xss")</script> 和 `inline_code`',
+      "",
+      "[合法外链](https://agy.dev/guide) 与 [恶意链接](javascript:alert(1))",
+      "",
+      "- 列表项 **加粗**",
+      "",
+      "```ts",
+      'const msg = "<b>raw</b>";',
+      "```",
+    ].join("\n");
+
+    const ast = parseSafeMarkdown(md);
+    expect(ast.some((b) => b.type === "code_block" && b.lang === "ts")).toBe(true);
+
+    const html = renderToStaticMarkup(createElement(MarkdownView, { text: md }));
+    expect(html).not.toContain("<script>");
+    expect(html).not.toContain('href="javascript:');
+    expect(html).toContain("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;");
+    expect(html).toContain('href="https://agy.dev/guide"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain("复制");
+    expect(html).toContain("inline_code");
+  });
+
+  it("handles unclosed fenced code blocks safely while streaming", () => {
+    const partial = "```bash\npnpm --filter @agy-desktop/mobile build";
+    const ast = parseSafeMarkdown(partial);
+    expect(ast).toHaveLength(1);
+    expect(ast[0]).toMatchObject({
+      type: "code_block",
+      lang: "bash",
+      code: "pnpm --filter @agy-desktop/mobile build",
+    });
+  });
+});
+
+describe("format utilities & Unified Diff parser", () => {
+  it("classifies diff lines and counts additions/deletions accurately", () => {
+    const sample = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -1,2 +1,3 @@",
+      " const a = 1;",
+      "-const b = 2;",
+      "+const b = 3;",
+      "+const c = 4;",
+    ].join("\n");
+
+    const parsed = parseUnifiedDiffLines(sample);
+    expect(parsed.stats).toEqual({ additions: 2, deletions: 1 });
+    expect(parsed.lines.find((l) => l.kind === "hunk")?.text).toBe("@@ -1,2 +1,3 @@");
+    expect(parsed.lines.filter((l) => l.kind === "meta")).toHaveLength(3);
+  });
+
+  it("formats relative timestamps in Chinese", () => {
+    const base = 1_700_000_100_000;
+    expect(formatRelativeTime(base - 20_000, base)).toBe("刚刚");
+    expect(formatRelativeTime(base - 180_000, base)).toBe("3 分钟前");
+    expect(formatRelativeTime(null, base)).toBe("从未");
+  });
+});
+
+describe("Mobile UI Screens & Components", () => {
+  it("renders PairingScreen with paste link, QR scan, and MuMu preset", () => {
+    const html = renderToStaticMarkup(createElement(PairingScreen));
+    expect(html).toContain("粘贴配对链接");
+    expect(html).toContain("原生扫码");
+    expect(html).toContain("MuMu 模拟器本机快捷填入");
+    expect(MUMU_DEFAULT_HOST_URL).toBe("http://10.0.2.2:39393");
+    expect(html).toContain("10.0.2.2:39393");
+  });
+
+  it("renders BottomNav with approval and dirty file badges", () => {
+    const html = renderToStaticMarkup(
+      createElement(BottomNav, {
+        activeTab: "chat",
+        pendingApprovalCount: 5,
+        dirtyFileCount: 3,
+        onSelectTab: () => {},
+      }),
+    );
+    expect(html).toContain("对话");
+    expect(html).toContain("审批");
+    expect(html).toContain("Diff");
+    expect(html).toContain("主机");
+    expect(html).toContain(">5<");
+    expect(html).toContain(">3<");
+  });
+
+  it("protects Full Access option in PlanApprovalCard when allowRemoteFullAccess is false", () => {
+    const plan: PlanApproval = {
+      id: "plan-1",
+      sessionId: "sess-1",
+      turnId: "turn-1",
+      kind: "plan",
+      version: 2,
+      title: "重构移动端路由",
+      planMarkdown: "## 步骤\n- 迁移导航\n- 验证单测",
+      status: "pending",
+      approvedPermissionMode: null,
+      artifactRelPath: null,
+      artifactSha256: null,
+      executionState: null,
+      createdAt: Date.now(),
+      resolvedAt: null,
+    };
+
+    const protectedHtml = renderToStaticMarkup(
+      createElement(PlanApprovalCard, {
+        plan,
+        allowRemoteFullAccess: false,
+        onResolve: async () => {},
+      }),
+    );
+    expect(protectedHtml).toContain("v2");
+    expect(protectedHtml).toContain("桌面策略保护");
+    expect(protectedHtml).toMatch(/value="full-access"[^>]*disabled/);
+
+    const allowedHtml = renderToStaticMarkup(
+      createElement(PlanApprovalCard, {
+        plan,
+        allowRemoteFullAccess: true,
+        onResolve: async () => {},
+      }),
+    );
+    expect(allowedHtml).not.toContain("桌面策略保护");
+  });
+
+  it("renders PermissionApprovalCard and AskApprovalCard actions", () => {
+    const perm: PendingPermissionRequest = {
+      requestId: "perm-1",
+      sessionId: "sess-1",
+      toolCallId: "tc-1",
+      toolKind: "command",
+      toolTitle: "运行 pnpm test",
+      toolKey: "run_command",
+      reason: "需要执行移动端测试套件",
+      rawInput: { command: "pnpm test" },
+      options: [
+        { optionId: "o1", name: "Allow once", kind: "allow_once" },
+        { optionId: "o2", name: "Allow always", kind: "allow_always" },
+        { optionId: "o3", name: "Deny", kind: "reject_once" },
+      ],
+      createdAt: Date.now(),
+    };
+
+    const permHtml = renderToStaticMarkup(
+      createElement(PermissionApprovalCard, {
+        request: perm,
+        sessionTitle: "修复测试",
+        onJumpToSession: () => {},
+        onRespond: async () => {},
+      }),
+    );
+    expect(permHtml).toContain("允许一次");
+    expect(permHtml).toContain("本会话允许");
+    expect(permHtml).toContain("拒绝");
+    expect(permHtml).toContain("进入会话");
+
+    const ask: PendingAskRequest = {
+      requestId: "ask-1",
+      sessionId: "sess-1",
+      toolCallId: "tc-2",
+      title: "选择目标环境",
+      prompt: "请选择构建渠道",
+      multiSelect: true,
+      options: [
+        { optionId: "debug", label: "Debug APK" },
+        { optionId: "release", label: "Release APK" },
+      ],
+      createdAt: Date.now(),
+    };
+
+    const askHtml = renderToStaticMarkup(
+      createElement(AskApprovalCard, {
+        request: ask,
+        onRespond: async () => {},
+      }),
+    );
+    expect(askHtml).toContain("可多选");
+    expect(askHtml).toContain("Debug APK");
+    expect(askHtml).toContain("提交已选选项");
+  });
+
+  it("renders ChatScreen streaming state, settling anti-flicker, and red stop button", () => {
+    const sess = makeSession();
+    useMobileStore.setState({
+      sessions: [sess],
+      activeSessionId: sess.id,
+      allowRemoteFullAccess: false,
+      transcript: {
+        session: sess,
+        blocks: [
+          {
+            id: "b1",
+            sessionId: sess.id,
+            turnId: "t1",
+            role: "user",
+            kind: "text",
+            payload: { text: "检查构建状态" },
+            seq: 1,
+            createdAt: Date.now(),
+          },
+        ],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        isRunning: true,
+        loading: false,
+        error: null,
+      },
+      liveStream: {
+        active: false,
+        settling: true,
+        turnId: "t1",
+        text: "正在汇总测试结果…",
+        thinking: "先核对依赖版本",
+        toolCalls: [
+          {
+            toolCallId: "tc-run",
+            title: "pnpm typecheck",
+            kind: "command",
+            status: "in_progress",
+          },
+        ],
+        runtimeStatus: "ready",
+        runtimeMessage: null,
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: true,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+
+    expect(html).toContain("检查构建状态");
+    expect(html).toContain("正在汇总测试结果…");
+    expect(html).toContain("先核对依赖版本");
+    expect(html).toContain("pnpm typecheck");
+    expect(html).toContain("停止生成");
+    expect(html).toContain("受桌面保护");
+  });
+
+  it("renders ApprovalsScreen and DiffScreen with branch, dirty count, and diff hunks", () => {
+    const sess = makeSession({ id: "sess-diff", title: "审阅 Diff" });
+    useMobileStore.setState({
+      sessions: [sess],
+      activeSessionId: sess.id,
+      capabilities: {
+        projects: true,
+        models: true,
+        createSession: true,
+        updateSession: true,
+        diff: true,
+        plans: true,
+        approvals: true,
+      },
+      diff: {
+        status: { isGitRepo: true, branch: "feat/mobile-ui", dirtyCount: 1 },
+        entries: [
+          {
+            relPath: "apps/mobile/src/App.tsx",
+            status: "modified",
+            diff: "@@ -1,1 +1,2 @@\n-old\n+new",
+          },
+        ],
+        projectPath: "/repo",
+        loading: false,
+        error: null,
+        fetchedAt: Date.now(),
+      },
+      approvals: { permissions: [], asks: [], plans: [] },
+      pendingApprovalCount: 0,
+    });
+
+    const approvalsHtml = renderToStaticMarkup(
+      createElement(ApprovalsScreen, { onJumpToSession: () => {} }),
+    );
+    expect(approvalsHtml).toContain("全部审批已清空");
+
+    const diffHtml = renderToStaticMarkup(createElement(DiffScreen));
+    expect(diffHtml).toContain("feat/mobile-ui");
+    expect(diffHtml).toContain("apps/mobile/src/App.tsx");
+    expect(diffHtml).toContain("MODIFIED");
+    expect(diffHtml).toContain("+new");
+  });
+
+  it("shows PairingScreen when unpaired and main shell when active host has token", () => {
+    const unpairedHtml = renderToStaticMarkup(createElement(App));
+    expect(unpairedHtml).toContain("AGY Remote · 连接桌面端");
+
+    const now = Date.now();
+    useMobileStore.setState({
+      hosts: [
+        {
+          id: "host-1",
+          name: "LAN · 192.168.1.8",
+          baseUrl: "http://192.168.1.8:39393",
+          connectionKind: "lan",
+          token: "tok_demo",
+          deviceId: "dev-1",
+          deviceLabel: "AGY Android",
+          lastConnectedAt: now,
+          latencyMs: 12,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      activeHostId: "host-1",
+      connectionStatus: "live",
+      sessions: [makeSession()],
+      activeSessionId: "sess-1",
+    });
+
+    const authedHtml = renderToStaticMarkup(createElement(App));
+    expect(authedHtml).toContain("排查移动端构建");
+    expect(authedHtml).toContain("实时");
+    expect(authedHtml).toContain("主导航");
+  });
+});
