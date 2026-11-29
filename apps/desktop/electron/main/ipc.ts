@@ -1643,6 +1643,57 @@ export function registerIpcHandlers(deps: {
       return { ok: true, copiedImages: dataUrls.length };
     },
   );
+  ipcMain.handle("files:copyImageDataUrl", async (ev, dataUrl: string) => {
+    assertTrustedIpcSender(ev);
+    const cleaned = typeof dataUrl === "string" ? dataUrl.trim() : "";
+    if (!/^data:image\/(png|jpeg|jpg|webp|gif|bmp|avif);base64,/i.test(cleaned)) {
+      return { ok: false, error: "Invalid image data URL." };
+    }
+    const img = nativeImage.createFromDataURL(cleaned);
+    if (img.isEmpty()) {
+      return { ok: false, error: "Failed to decode image data." };
+    }
+    await clipboard.write([
+      new ClipboardItem({
+        "image/png": new Blob([new Uint8Array(img.toPNG())], { type: "image/png" }),
+      }),
+    ]);
+    return { ok: true };
+  });
+  ipcMain.handle(
+    "files:saveImageAs",
+    async (ev, input: { dataUrl: string; defaultName?: string }) => {
+      assertTrustedIpcSender(ev);
+      const cleaned = typeof input?.dataUrl === "string" ? input.dataUrl.trim() : "";
+      const match =
+        /^data:image\/(png|jpeg|jpg|webp|gif|bmp|avif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(cleaned);
+      if (!match) {
+        return { ok: false, error: "Invalid image data URL." };
+      }
+      const rawExt =
+        (match[1] ?? "png").toLowerCase() === "jpeg" ? "jpg" : (match[1] ?? "png").toLowerCase();
+      const baseName = (input.defaultName?.trim() || `agy-image-${Date.now()}`)
+        .replace(/[<>:"/\\|?*]+/g, "-")
+        .replace(/\.(png|jpe?g|webp|gif|bmp|avif)$/i, "");
+      const win = getWindow();
+      const saveOpts: Electron.SaveDialogOptions = {
+        defaultPath: `${baseName}.${rawExt}`,
+        filters: [
+          { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif"] },
+          { name: "All Files", extensions: ["*"] },
+        ],
+      };
+      const result = win
+        ? await dialog.showSaveDialog(win, saveOpts)
+        : await dialog.showSaveDialog(saveOpts);
+      if (result.canceled || !result.filePath) {
+        return { ok: false, canceled: true };
+      }
+      const buf = Buffer.from((match[2] ?? "").replace(/\s+/g, ""), "base64");
+      await fs.promises.writeFile(result.filePath, buf);
+      return { ok: true, savedPath: result.filePath };
+    },
+  );
   ipcMain.handle("files:searchNames", (_ev, projectPath: string, query: string, limit?: number) =>
     host.call("files.searchNames", { projectPath, query, limit }),
   );

@@ -582,6 +582,11 @@ export interface AgyDesktopApi {
       imagePaths?: string[];
       workspacePath?: string | null;
     }) => Promise<{ ok: boolean; copiedImages: number }>;
+    copyImageDataUrl: (dataUrl: string) => Promise<{ ok: boolean; error?: string }>;
+    saveImageAs: (input: {
+      dataUrl: string;
+      defaultName?: string;
+    }) => Promise<{ ok: boolean; savedPath?: string; canceled?: boolean; error?: string }>;
     searchNames: (projectPath: string, query: string, limit?: number) => Promise<string[]>;
     searchDirs: (projectPath: string, query: string, limit?: number) => Promise<string[]>;
     getPathForFile: (file: File) => string;

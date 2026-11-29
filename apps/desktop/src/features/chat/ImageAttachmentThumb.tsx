@@ -1,7 +1,11 @@
-import { FolderOpen, ImageOff, X } from "lucide-react";
+import { ImageOff, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useAppStore } from "../../stores/appStore.ts";
+import {
+  ImageLightboxModal,
+  ImageQuickActionBar,
+  type LightboxImageItem,
+} from "./ImageLightboxModal.tsx";
 
 const MAX_CACHE_ENTRIES = 32;
 const imageDataUrlCache = new Map<string, { dataUrl: string; resolvedPath: string | null }>();
@@ -44,8 +48,6 @@ export function ImageAttachmentThumb({
   onRemove?: () => void;
 }) {
   const { t } = useTranslation();
-  const pushLightbox = useAppStore((s) => s.pushLightbox);
-  const popLightbox = useAppStore((s) => s.popLightbox);
 
   const rawPath = attachment.path?.trim() ?? "";
   const label = attachment.name || rawPath || "image";
@@ -55,7 +57,7 @@ export function ImageAttachmentThumb({
   const [dataUrl, setDataUrl] = useState<string | null>(cached?.dataUrl ?? null);
   const [resolvedPath, setResolvedPath] = useState<string | null>(cached?.resolvedPath ?? null);
   const [failed, setFailed] = useState(false);
-  const [zoomed, setZoomed] = useState(false);
+  const [lightboxMode, setLightboxMode] = useState<null | "view" | "annotate">(null);
 
   useEffect(() => {
     if (!rawPath) {
@@ -94,22 +96,6 @@ export function ImageAttachmentThumb({
     };
   }, [cacheKey, rawPath, workspacePath]);
 
-  useEffect(() => {
-    if (!zoomed) return;
-    pushLightbox();
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        setZoomed(false);
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      popLightbox();
-    };
-  }, [zoomed, pushLightbox, popLightbox]);
-
   if (failed || !dataUrl) {
     return (
       <span
@@ -131,6 +117,12 @@ export function ImageAttachmentThumb({
     );
   }
 
+  const lightboxItem: LightboxImageItem = {
+    src: dataUrl,
+    label,
+    resolvedPath: resolvedPath ?? (rawPath || null),
+  };
+
   return (
     <>
       {variant === "composer" ? (
@@ -140,7 +132,7 @@ export function ImageAttachmentThumb({
         >
           <button
             type="button"
-            onClick={() => setZoomed(true)}
+            onClick={() => setLightboxMode("view")}
             className="block h-full w-full cursor-zoom-in border-0 bg-transparent p-0"
           >
             <img
@@ -168,7 +160,7 @@ export function ImageAttachmentThumb({
         <div className="group relative inline-block max-w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
           <button
             type="button"
-            onClick={() => setZoomed(true)}
+            onClick={() => setLightboxMode("view")}
             title={label}
             className="block cursor-zoom-in border-0 bg-transparent p-0 text-left"
           >
@@ -181,62 +173,20 @@ export function ImageAttachmentThumb({
               className="block max-h-[220px] max-w-[300px] object-contain"
             />
           </button>
-          {resolvedPath && (
-            <button
-              type="button"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                void window.agyDesktop.projects.revealInFolder(resolvedPath);
-              }}
-              title={resolvedPath}
-              className="absolute right-1.5 top-1.5 inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 p-1 text-[var(--text-secondary)] opacity-0 backdrop-blur-sm transition-opacity hover:text-[var(--text-primary)] group-hover:opacity-100"
-            >
-              <FolderOpen className="h-3 w-3" />
-            </button>
-          )}
+          <ImageQuickActionBar
+            item={lightboxItem}
+            onAnnotate={() => setLightboxMode("annotate")}
+            compact
+          />
         </div>
       )}
 
-      {zoomed && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={label}
-          className="fixed inset-0 z-50 flex items-center justify-center p-6"
-        >
-          <button
-            type="button"
-            aria-label={t("close")}
-            onClick={() => setZoomed(false)}
-            className="fixed inset-0 bg-black/75 backdrop-blur-[2px]"
-          />
-          <div className="relative z-10 flex max-h-[92vh] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
-            <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-4 py-2 text-xs">
-              <span className="truncate font-medium text-[var(--text-primary)]">{label}</span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {resolvedPath && (
-                  <button
-                    type="button"
-                    onClick={() => void window.agyDesktop.projects.revealInFolder(resolvedPath)}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  >
-                    <FolderOpen className="h-3 w-3" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setZoomed(false)}
-                  className="inline-flex items-center rounded-md border border-[var(--border-subtle)] p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-            <div className="flex items-center justify-center overflow-auto bg-[var(--bg-sidebar)] p-4">
-              <img src={dataUrl} alt={label} className="max-h-[80vh] max-w-[86vw] object-contain" />
-            </div>
-          </div>
-        </div>
+      {lightboxMode && (
+        <ImageLightboxModal
+          items={[lightboxItem]}
+          initialAnnotate={lightboxMode === "annotate"}
+          onClose={() => setLightboxMode(null)}
+        />
       )}
     </>
   );

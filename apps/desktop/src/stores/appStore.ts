@@ -380,6 +380,7 @@ interface AppState {
   insertComposerText: (text: string) => void;
   consumeComposerInsertText: () => void;
   setSessionDraft: (sessionId: string, draft: Partial<SessionDraft>) => void;
+  attachImageToActiveDraft: (attachment: AttachmentInput) => void;
   clearSessionDraft: (sessionId: string) => void;
   beginOptimisticSend: (sessionId: string, text: string, attachments: AttachmentInput[]) => string;
   rollbackOptimisticSend: (sessionId: string, tempBlockId: string) => void;
@@ -1834,6 +1835,21 @@ export const useAppStore = create<AppState>((set, get) => ({
         draftsBySession: {
           ...s.draftsBySession,
           [sessionId]: { ...prev, ...patch },
+        },
+      };
+    }),
+
+  attachImageToActiveDraft: (attachment) =>
+    set((s) => {
+      const sid = s.activeSessionId;
+      if (!sid) return s;
+      const prev = s.draftsBySession[sid] ?? { text: "", attachments: [] };
+      const exists = prev.attachments.some((a) => a.path && a.path === attachment.path);
+      if (exists) return s;
+      return {
+        draftsBySession: {
+          ...s.draftsBySession,
+          [sid]: { ...prev, attachments: [...prev.attachments, attachment] },
         },
       };
     }),

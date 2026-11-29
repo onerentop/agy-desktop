@@ -193,6 +193,8 @@ const agyDesktop: AgyDesktopApi = {
     readImageDataUrl: (src, workspacePath) =>
       ipcRenderer.invoke("files:readImageDataUrl", src, workspacePath ?? null),
     copyRichMessage: (input) => ipcRenderer.invoke("files:copyRichMessage", input),
+    copyImageDataUrl: (dataUrl) => ipcRenderer.invoke("files:copyImageDataUrl", dataUrl),
+    saveImageAs: (input) => ipcRenderer.invoke("files:saveImageAs", input),
     searchNames: (projectPath, query, limit) =>
       ipcRenderer.invoke("files:searchNames", projectPath, query, limit),
     searchDirs: (projectPath, query, limit) =>

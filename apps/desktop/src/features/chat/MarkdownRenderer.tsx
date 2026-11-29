@@ -1,5 +1,16 @@
-import { Check, Copy, Download, FolderOpen, ImageOff, Maximize2, X } from "lucide-react";
-import { memo, useEffect, useId, useMemo, useState } from "react";
+import { Check, Copy, Download, ImageOff, Maximize2, X } from "lucide-react";
+import {
+  Children,
+  createContext,
+  isValidElement,
+  memo,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
@@ -16,32 +27,87 @@ import {
 } from "../../lib/protocolMarkers.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import { GenUiCard } from "./GenUiCard.tsx";
+import {
+  ImageLightboxModal,
+  ImageQuickActionBar,
+  type LightboxImageItem,
+} from "./ImageLightboxModal.tsx";
 
 const WINDOWS_DRIVE_PATH_RE = /^[a-zA-Z]:[\\/]/;
+const GalleryGridContext = createContext(false);
 
 function isRemoteOrInlineImageSrc(src: string): boolean {
   return /^(https?:\/\/|data:image\/|blob:)/i.test(src.trim());
+}
+
+/**
+ * Extracts image sources in document order so opening any image in a chunk can flip through
+ * sibling images via Lightbox Prev/Next without triggering re-renders while loading.
+ */
+function extractOrderedMarkdownImageSources(markdown: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const re = /!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\s*\)/g;
+  for (let m = re.exec(markdown); m !== null; m = re.exec(markdown)) {
+    const raw = (m[1] ?? m[2] ?? "").trim();
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    out.push(raw);
+  }
+  return out;
+}
+
+function isMultiImageParagraphNode(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const children = (
+    node as { children?: Array<{ type?: string; tagName?: string; value?: string }> }
+  ).children;
+  if (!Array.isArray(children) || children.length < 2) return false;
+  let imageCount = 0;
+  for (const child of children) {
+    if (!child) continue;
+    if (child.type === "text") {
+      if ((child.value ?? "").trim().length > 0) return false;
+      continue;
+    }
+    if (child.type === "element" && child.tagName === "br") continue;
+    if (child.type === "element" && child.tagName === "img") {
+      imageCount += 1;
+      continue;
+    }
+    return false;
+  }
+  return imageCount >= 2;
 }
 
 function MarkdownImage({
   src,
   alt,
   workspacePath,
+  onResolved,
+  getGallerySnapshot,
 }: {
   src?: string;
   alt?: string;
   workspacePath: string | null;
+  onResolved?: (rawSrc: string, item: LightboxImageItem) => void;
+  getGallerySnapshot?: (
+    rawSrc: string,
+    fallback: LightboxImageItem,
+  ) => { items: LightboxImageItem[]; index: number };
 }) {
-  const { t } = useTranslation();
-  const pushLightbox = useAppStore((s) => s.pushLightbox);
-  const popLightbox = useAppStore((s) => s.popLightbox);
+  const inGallery = useContext(GalleryGridContext);
   const rawSrc = src?.trim() ?? "";
   const isDirect = isRemoteOrInlineImageSrc(rawSrc);
 
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(isDirect ? rawSrc : null);
   const [resolvedPath, setResolvedPath] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [zoomed, setZoomed] = useState(false);
+  const [lightboxState, setLightboxState] = useState<{
+    items: LightboxImageItem[];
+    index: number;
+    annotate: boolean;
+  } | null>(null);
 
   useEffect(() => {
     if (!rawSrc) {
@@ -53,6 +119,7 @@ function MarkdownImage({
       setResolvedSrc(rawSrc);
       setResolvedPath(null);
       setLoadError(null);
+      onResolved?.(rawSrc, { src: rawSrc, label: alt || rawSrc, resolvedPath: null });
       return;
     }
     let active = true;
@@ -63,9 +130,15 @@ function MarkdownImage({
       .then((res) => {
         if (!active) return;
         if (res.ok && res.dataUrl) {
+          const nextPath = res.resolvedPath ?? null;
           setResolvedSrc(res.dataUrl);
-          setResolvedPath(res.resolvedPath ?? null);
+          setResolvedPath(nextPath);
           setLoadError(null);
+          onResolved?.(rawSrc, {
+            src: res.dataUrl,
+            label: alt || nextPath || rawSrc,
+            resolvedPath: nextPath,
+          });
         } else {
           setLoadError(res.error ?? "Image not found");
         }
@@ -78,23 +151,7 @@ function MarkdownImage({
     return () => {
       active = false;
     };
-  }, [rawSrc, workspacePath]);
-
-  useEffect(() => {
-    if (!zoomed) return;
-    pushLightbox();
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        setZoomed(false);
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      popLightbox();
-    };
-  }, [zoomed, pushLightbox, popLightbox]);
+  }, [rawSrc, workspacePath, alt, onResolved]);
 
   if (loadError) {
     return (
@@ -107,20 +164,49 @@ function MarkdownImage({
 
   if (!resolvedSrc) {
     return (
-      <span className="my-2 inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-2 text-xs text-[var(--text-muted)]">
-        <span>{alt || rawSrc}</span>
+      <span
+        className={
+          inGallery
+            ? "flex aspect-[4/3] w-full items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 text-xs text-[var(--text-muted)]"
+            : "my-2 inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-2 text-xs text-[var(--text-muted)]"
+        }
+      >
+        <span className="truncate">{alt || rawSrc}</span>
       </span>
     );
   }
 
+  const currentItem: LightboxImageItem = {
+    src: resolvedSrc,
+    label: alt || resolvedPath || rawSrc,
+    resolvedPath,
+  };
+
+  const openLightbox = (annotate: boolean) => {
+    const snap = getGallerySnapshot
+      ? getGallerySnapshot(rawSrc, currentItem)
+      : { items: [currentItem], index: 0 };
+    setLightboxState({ items: snap.items, index: snap.index, annotate });
+  };
+
   return (
     <>
-      <span className="group relative my-2 inline-block max-w-full overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+      <span
+        className={
+          inGallery
+            ? "group relative block w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]"
+            : "group relative my-2 inline-block max-w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]"
+        }
+      >
         <button
           type="button"
-          onClick={() => setZoomed(true)}
+          onClick={() => openLightbox(false)}
           title={alt || rawSrc}
-          className="block cursor-zoom-in border-0 bg-transparent p-0 text-left"
+          className={
+            inGallery
+              ? "block aspect-[4/3] w-full cursor-zoom-in border-0 bg-transparent p-0 text-left"
+              : "block cursor-zoom-in border-0 bg-transparent p-0 text-left"
+          }
         >
           <img
             src={resolvedSrc}
@@ -128,70 +214,27 @@ function MarkdownImage({
             loading="lazy"
             decoding="async"
             onError={() => setLoadError("Failed to load image")}
-            className="block max-h-[460px] max-w-full object-contain"
+            className={
+              inGallery
+                ? "block h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+                : "block max-h-[460px] max-w-full object-contain"
+            }
           />
         </button>
-        {resolvedPath && (
-          <button
-            type="button"
-            onClick={(ev) => {
-              ev.stopPropagation();
-              void window.agyDesktop.projects.revealInFolder(resolvedPath);
-            }}
-            title={resolvedPath}
-            className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-2 py-1 text-[10.5px] text-[var(--text-secondary)] opacity-0 backdrop-blur-sm transition-opacity hover:text-[var(--text-primary)] group-hover:opacity-100"
-          >
-            <FolderOpen className="h-3 w-3" />
-          </button>
-        )}
+        <ImageQuickActionBar
+          item={currentItem}
+          onAnnotate={() => openLightbox(true)}
+          compact={inGallery}
+        />
       </span>
 
-      {zoomed && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={alt || "Image preview"}
-          className="fixed inset-0 z-50 flex items-center justify-center p-6"
-        >
-          <button
-            type="button"
-            aria-label={t("close")}
-            onClick={() => setZoomed(false)}
-            className="fixed inset-0 bg-black/75 backdrop-blur-[2px]"
-          />
-          <div className="relative z-10 flex max-h-[92vh] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
-            <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-4 py-2 text-xs">
-              <span className="truncate font-medium text-[var(--text-primary)]">
-                {alt || resolvedPath || rawSrc}
-              </span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {resolvedPath && (
-                  <button
-                    type="button"
-                    onClick={() => void window.agyDesktop.projects.revealInFolder(resolvedPath)}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  >
-                    <FolderOpen className="h-3 w-3" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setZoomed(false)}
-                  className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-            <div className="flex flex-1 items-center justify-center overflow-auto bg-[var(--bg-sidebar)] p-4">
-              <img
-                src={resolvedSrc}
-                alt={alt ?? ""}
-                className="max-h-[82vh] max-w-[88vw] object-contain"
-              />
-            </div>
-          </div>
-        </div>
+      {lightboxState && (
+        <ImageLightboxModal
+          items={lightboxState.items}
+          initialIndex={lightboxState.index}
+          initialAnnotate={lightboxState.annotate}
+          onClose={() => setLightboxState(null)}
+        />
       )}
     </>
   );
@@ -481,14 +524,71 @@ const MarkdownChunk = memo(function MarkdownChunk({
   activeWorkspacePath: string | null;
   deferHighlight?: boolean;
 }) {
+  const orderedImageSources = useMemo(() => extractOrderedMarkdownImageSources(content), [content]);
+  const resolvedImagesRef = useRef<Map<string, LightboxImageItem>>(new Map());
+
+  const handleImageResolved = useMemo(
+    () => (rawSrc: string, item: LightboxImageItem) => {
+      resolvedImagesRef.current.set(rawSrc, item);
+    },
+    [],
+  );
+
+  const getGallerySnapshot = useMemo(
+    () =>
+      (
+        rawSrc: string,
+        fallback: LightboxImageItem,
+      ): { items: LightboxImageItem[]; index: number } => {
+        const map = resolvedImagesRef.current;
+        const items: LightboxImageItem[] = [];
+        let targetIdx = -1;
+        for (const key of orderedImageSources) {
+          const hit = map.get(key);
+          if (!hit) continue;
+          if (key === rawSrc) targetIdx = items.length;
+          items.push(hit);
+        }
+        if (targetIdx < 0) {
+          targetIdx = items.length;
+          items.push(fallback);
+        }
+        return { items: items.length > 0 ? items : [fallback], index: Math.max(0, targetIdx) };
+      },
+    [orderedImageSources],
+  );
+
   return (
     <ReactMarkdown
       remarkPlugins={REMARK_PLUGINS}
       rehypePlugins={REHYPE_PLUGINS}
       urlTransform={(url, key) => markdownUrlTransform(url, key)}
       components={{
+        p({ node, children, ...props }) {
+          if (isMultiImageParagraphNode(node)) {
+            const galleryChildren = Children.toArray(children).filter((child) => {
+              if (typeof child === "string") return child.trim().length > 0;
+              if (isValidElement(child) && child.type === "br") return false;
+              return true;
+            });
+            return (
+              <GalleryGridContext.Provider value={true}>
+                <div className="my-2.5 grid grid-cols-2 gap-2">{galleryChildren}</div>
+              </GalleryGridContext.Provider>
+            );
+          }
+          return <p {...props}>{children}</p>;
+        },
         img({ src, alt }) {
-          return <MarkdownImage src={src} alt={alt} workspacePath={activeWorkspacePath} />;
+          return (
+            <MarkdownImage
+              src={src}
+              alt={alt}
+              workspacePath={activeWorkspacePath}
+              onResolved={handleImageResolved}
+              getGallerySnapshot={getGallerySnapshot}
+            />
+          );
         },
         a({ href, children, ...props }) {
           return (

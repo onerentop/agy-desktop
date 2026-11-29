@@ -17,23 +17,26 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { extractFollowUpSuggestions } from "../../lib/followUpSuggestions.ts";
+import { buildImageGenerationPrompt } from "../../lib/imageControlUtils.ts";
 import { extractEmbeddedClipboardImages } from "../../lib/richClipboard.ts";
 import { insertTextAtCursor } from "../../lib/voiceState.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import { ImageAttachmentThumb } from "../chat/ImageAttachmentThumb.tsx";
 import { VoiceOverlay } from "../voice/VoiceOverlay.tsx";
 import { ContextUsagePopover } from "./ContextUsagePopover.tsx";
+import { ImageGenPopover } from "./ImageGenPopover.tsx";
 
 const BUILTIN_SLASH_COMMANDS: Array<{ name: string; description: string }> = [
   { name: "new", description: "Start a new session" },
   { name: "compact", description: "Compact context into a checkpoint (/compact)" },
+  { name: "image", description: "Generate or edit an image with aspect ratio & style controls" },
   { name: "plan", description: "Switch to Plan mode (/plan [prompt])" },
   { name: "goal", description: "Switch to Goal mode (/goal [prompt])" },
   { name: "agent", description: "Switch to Agent mode (/agent [prompt])" },
   { name: "clear", description: "Start a fresh session context" },
 ];
 
-type OpenPopover = null | "mode" | "perm" | "model" | "context" | "clipboard";
+type OpenPopover = null | "mode" | "perm" | "model" | "context" | "clipboard" | "imageGen";
 
 interface LargeTextChip {
   id: string;
@@ -350,12 +353,31 @@ export function Composer({
     const trimmed = mergedParts.join("\n\n");
     if (!trimmed && attachments.length === 0) return;
 
+    let payloadText = trimmed;
+
     // Built-in slash command handling (supporting aliases & inline prompt arguments)
     if (trimmed.startsWith("/")) {
       const match = /^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
       if (match) {
         const cmd = (match[1] ?? "").toLowerCase();
         const rest = (match[2] ?? "").trim();
+
+        if (cmd === "image") {
+          if (!rest) {
+            setText("");
+            setSlashMatches([]);
+            setOpenPopover("imageGen");
+            return;
+          }
+          payloadText = buildImageGenerationPrompt({
+            prompt: rest,
+            aspectRatio: "1:1",
+            style: "auto",
+            referenceRole: "edit",
+            hasReferenceImages: attachments.some((a) => a.type === "image"),
+            locale: config.locale,
+          });
+        }
 
         if (cmd === "new" || cmd === "clear") {
           clearSessionDraft(session.id);
@@ -432,7 +454,6 @@ export function Composer({
       }
     }
 
-    const payloadText = trimmed;
     const payloadAttachments = [...attachments];
     if (payloadText) pushInputHistory(session.id, payloadText);
     clearSessionDraft(session.id);
@@ -1181,6 +1202,21 @@ export function Composer({
                 </div>
               )}
             </div>
+
+            {/* Image Generation Controls Popover (/image) */}
+            <ImageGenPopover
+              open={openPopover === "imageGen"}
+              disabled={lockedByPendingPlan}
+              initialPrompt={text}
+              hasReferenceImages={attachments.some((a) => a.type === "image")}
+              onToggle={() => setOpenPopover(openPopover === "imageGen" ? null : "imageGen")}
+              onClose={() => setOpenPopover(null)}
+              onSubmitPrompt={(built) => void handleSend({ overrideText: built })}
+              onFillPrompt={(built) => {
+                setText(built);
+                textareaRef.current?.focus();
+              }}
+            />
 
             {/* Mode Chip (Built-in + Custom Modes) */}
             <div className="relative shrink-0" data-composer-popover>
