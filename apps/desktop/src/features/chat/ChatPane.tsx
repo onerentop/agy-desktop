@@ -1,4 +1,5 @@
 import type {
+  ModelOption,
   PendingAskRequest,
   PendingPermissionRequest,
   Session,
@@ -17,11 +18,14 @@ import {
   Copy,
   FolderGit2,
   FolderPlus,
+  History,
   Loader2,
   Minimize2,
   Pencil,
   Play,
   RotateCcw,
+  Sparkles,
+  Star,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -47,6 +51,8 @@ import { FileAttachmentCard } from "./FileAttachmentCard.tsx";
 import { ImageAttachmentThumb } from "./ImageAttachmentThumb.tsx";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
 import { RadialMenu } from "./RadialMenu.tsx";
+import { type RewindScope, type RewindTarget, RewindTurnModal } from "./RewindTurnModal.tsx";
+import { SelectionQuoteBar } from "./SelectionQuoteBar.tsx";
 import {
   ActiveSubagentsStrip,
   DelegatedWakeupBar,
@@ -65,6 +71,7 @@ const EMPTY_LIVE_TIMELINE: LiveProcessItem[] = [];
 const EMPTY_PERMISSIONS: PendingPermissionRequest[] = [];
 const EMPTY_ASKS: PendingAskRequest[] = [];
 const EMPTY_WORKERS: Session[] = [];
+const EMPTY_BOOKMARKS: string[] = [];
 
 function formatDuration(startedAt: number, endedAt: number | null): string {
   if (!endedAt || endedAt <= startedAt) return "";
@@ -346,6 +353,15 @@ export function ChatPane() {
   const highlightBlockId = useAppStore((s) => s.highlightBlockId);
   const branchAndEditPrompt = useAppStore((s) => s.branchAndEditPrompt);
   const regenerateTurn = useAppStore((s) => s.regenerateTurn);
+  const insertComposerText = useAppStore((s) => s.insertComposerText);
+  const refreshProjectsAndSessions = useAppStore((s) => s.refreshProjectsAndSessions);
+  const bookmarkedBlockIds = useAppStore((s) =>
+    s.activeSessionId
+      ? (s.bookmarkedBlockIdsBySession[s.activeSessionId] ?? EMPTY_BOOKMARKS)
+      : EMPTY_BOOKMARKS,
+  );
+  const toggleBookmarkBlock = useAppStore((s) => s.toggleBookmarkBlock);
+  const rewindRequestNonce = useAppStore((s) => s.rewindRequestNonce);
   const updateConfig = useAppStore((s) => s.updateConfig);
   const updateSession = useAppStore((s) => s.updateSession);
   const compactSession = useAppStore((s) => s.compactSession);
@@ -355,6 +371,10 @@ export function ChatPane() {
 
   const [liveChatWidth, setLiveChatWidth] = useState(config.chatMaxWidth ?? 760);
   const [radialPos, setRadialPos] = useState<{ x: number; y: number } | null>(null);
+  const [showBookmarksOnly, setShowBookmarksOnly] = useState(false);
+  const [rewindTarget, setRewindTarget] = useState<RewindTarget | null>(null);
+  const [snapshotTurnIds, setSnapshotTurnIds] = useState<Set<string>>(() => new Set());
+  const handledRewindNonceRef = useRef(rewindRequestNonce);
 
   useEffect(() => {
     setLiveChatWidth(config.chatMaxWidth ?? 760);
@@ -431,6 +451,157 @@ export function ChatPane() {
     }
     return map;
   }, [blocks]);
+
+  const userBlockByTurnId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of blocks) {
+      if (b.turnId && b.role === "user" && b.kind === "text" && !map.has(b.turnId)) {
+        map.set(b.turnId, b.id);
+      }
+    }
+    return map;
+  }, [blocks]);
+
+  const bookmarkedSet = useMemo(() => new Set(bookmarkedBlockIds), [bookmarkedBlockIds]);
+
+  const availableModelCatalog = useMemo<ModelOption[]>(
+    () => (models.length > 0 ? models : config.cachedModels),
+    [models, config.cachedModels],
+  );
+
+  useEffect(() => {
+    if (activeSessionId !== undefined) {
+      setShowBookmarksOnly(false);
+      setRewindTarget(null);
+    }
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    if (!activeSessionId || !effectiveWorkspacePath || turns.length < 0) {
+      setSnapshotTurnIds(new Set());
+      return;
+    }
+    let active = true;
+    void window.agyDesktop.review
+      .listTurnSnapshots(activeSessionId)
+      .then((list) => {
+        if (!active) return;
+        setSnapshotTurnIds(new Set(list.filter((s) => !s.rolledBack).map((s) => s.turnId)));
+      })
+      .catch(() => {
+        if (active) setSnapshotTurnIds(new Set());
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeSessionId, effectiveWorkspacePath, turns.length]);
+
+  useEffect(() => {
+    if (rewindRequestNonce === handledRewindNonceRef.current) return;
+    handledRewindNonceRef.current = rewindRequestNonce;
+    if (!activeSessionId || isRunning) {
+      showToast(t("rewindUnavailable"), "info");
+      return;
+    }
+    const latestUserBlock = userBlocks[userBlocks.length - 1];
+    if (!latestUserBlock) {
+      showToast(t("rewindUnavailable"), "info");
+      return;
+    }
+    const textPreview = String((latestUserBlock.payload as Record<string, unknown>).text ?? "");
+    const turn = latestUserBlock.turnId ? turnById.get(latestUserBlock.turnId) : undefined;
+    setRewindTarget({
+      blockId: latestUserBlock.id,
+      turnId: latestUserBlock.turnId ?? null,
+      turnSeq: turn?.seq ?? userBlocks.length,
+      promptPreview: textPreview.slice(0, 200),
+      hasFileSnapshot: Boolean(
+        effectiveWorkspacePath &&
+          latestUserBlock.turnId &&
+          snapshotTurnIds.has(latestUserBlock.turnId),
+      ),
+    });
+  }, [
+    rewindRequestNonce,
+    activeSessionId,
+    isRunning,
+    userBlocks,
+    turnById,
+    effectiveWorkspacePath,
+    snapshotTurnIds,
+    showToast,
+    t,
+  ]);
+
+  const handleSelectionDirectSend = useCallback(
+    async (prompt: string) => {
+      if (!activeSession || !prompt.trim() || isRunning) return;
+      try {
+        await window.agyDesktop.agent.sendPrompt({
+          sessionId: activeSession.id,
+          text: prompt.trim(),
+        });
+        await refreshActiveTranscript();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+    [activeSession, isRunning, refreshActiveTranscript, showToast],
+  );
+
+  const handleExecuteRewind = useCallback(
+    async (scope: RewindScope) => {
+      if (!activeSession || !rewindTarget) return;
+      try {
+        if (
+          (scope === "both" || scope === "files_only") &&
+          effectiveWorkspacePath &&
+          rewindTarget.turnId
+        ) {
+          const rollbackRes = await window.agyDesktop.review.rollbackTurn(
+            effectiveWorkspacePath,
+            rewindTarget.turnId,
+          );
+          if (!rollbackRes.ok) {
+            showToast(rollbackRes.reason || t("rewindFailedToast"), "error");
+            return;
+          }
+          void window.agyDesktop.review
+            .status(effectiveWorkspacePath)
+            .then((rs) => useAppStore.setState({ reviewStatus: rs }))
+            .catch(() => {});
+        }
+        if (scope === "both" || scope === "chat_only") {
+          await window.agyDesktop.sessions.branchAndTruncate({
+            sessionId: activeSession.id,
+            fromBlockId: rewindTarget.blockId,
+          });
+        }
+        await refreshProjectsAndSessions();
+        await refreshActiveTranscript();
+        if (effectiveWorkspacePath) {
+          void window.agyDesktop.review
+            .listTurnSnapshots(activeSession.id)
+            .then((list) =>
+              setSnapshotTurnIds(new Set(list.filter((s) => !s.rolledBack).map((s) => s.turnId))),
+            )
+            .catch(() => {});
+        }
+        showToast(t("rewindDoneToast"), "success");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : t("rewindFailedToast"), "error");
+      }
+    },
+    [
+      activeSession,
+      rewindTarget,
+      effectiveWorkspacePath,
+      refreshProjectsAndSessions,
+      refreshActiveTranscript,
+      showToast,
+      t,
+    ],
+  );
 
   // Precompute last assistant block ID per completed turn and full assistant text per turn
   const turnFooterByLastBlockId = useMemo(() => {
@@ -903,6 +1074,27 @@ export function ChatPane() {
         <ModeRunStatusBar sessionId={activeSession.id} />
       )}
 
+      {/* Bookmarked Messages Quick Filter Bar */}
+      {bookmarkedBlockIds.length > 0 && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 px-4 py-1.5 text-xs">
+          <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+            <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+            <span>{t("bookmarksFilterBanner", { count: bookmarkedBlockIds.length })}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowBookmarksOnly((v) => !v)}
+            className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+              showBookmarksOnly
+                ? "border-amber-400/50 bg-amber-400/15 text-amber-300"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {showBookmarksOnly ? t("bookmarksShowAll") : t("bookmarksShowOnly")}
+          </button>
+        </div>
+      )}
+
       {/* Main Transcript + Left-edge Minimap */}
       <div className="relative flex min-h-0 flex-1">
         {/* Left-edge Conversation Minimap (only when content overflows) */}
@@ -1062,20 +1254,48 @@ export function ChatPane() {
                   })()}
                 {transcriptWindow.visibleSegments.map((segment) => {
                   if (segment.type === "process") {
+                    if (
+                      showBookmarksOnly &&
+                      !segment.blockIds.some((bid) => bookmarkedSet.has(bid))
+                    ) {
+                      return null;
+                    }
                     const turn = segment.turnId ? turnById.get(segment.turnId) : undefined;
                     const turnFooter = turnFooterByLastBlockId.get(segment.lastBlockId);
                     const hasHighlighted = Boolean(
                       highlightBlockId && segment.blockIds.includes(highlightBlockId),
                     );
+                    const origUserText = turnFooter
+                      ? userTextByTurnId.get(turnFooter.turn.id)
+                      : undefined;
                     const footerRegenerate =
-                      turnFooter && userTextByTurnId.get(turnFooter.turn.id)
-                        ? () => {
-                            const orig = userTextByTurnId.get(turnFooter.turn.id);
-                            if (orig) {
-                              void regenerateTurn(activeSession.id, turnFooter.turn.id, orig);
-                            }
+                      turnFooter && origUserText
+                        ? (modelId?: string) => {
+                            void regenerateTurn(
+                              activeSession.id,
+                              turnFooter.turn.id,
+                              origUserText,
+                              modelId ? { modelId } : undefined,
+                            );
                           }
                         : undefined;
+                    const footerUserBlockId = turnFooter
+                      ? userBlockByTurnId.get(turnFooter.turn.id)
+                      : undefined;
+                    const footerRewind =
+                      turnFooter && footerUserBlockId
+                        ? () =>
+                            setRewindTarget({
+                              blockId: footerUserBlockId,
+                              turnId: turnFooter.turn.id,
+                              turnSeq: turnFooter.turn.seq,
+                              promptPreview: (origUserText ?? "").slice(0, 200),
+                              hasFileSnapshot: Boolean(
+                                effectiveWorkspacePath && snapshotTurnIds.has(turnFooter.turn.id),
+                              ),
+                            })
+                        : undefined;
+                    const isBookmarked = bookmarkedSet.has(segment.lastBlockId);
                     return (
                       <div
                         key={segment.key}
@@ -1113,8 +1333,15 @@ export function ChatPane() {
                           <TurnMetaFooter
                             turn={turnFooter.turn}
                             copyText={turnFooter.copyText}
+                            models={availableModelCatalog}
+                            currentModelId={activeSession.modelId ?? config.defaultModelId}
                             onRegenerate={footerRegenerate}
                             disabledRegenerate={isRunning}
+                            bookmarked={isBookmarked}
+                            onToggleBookmark={() =>
+                              toggleBookmarkBlock(activeSession.id, segment.lastBlockId)
+                            }
+                            onRewind={footerRewind}
                           />
                         )}
                       </div>
@@ -1122,6 +1349,9 @@ export function ChatPane() {
                   }
 
                   const block = segment.block;
+                  if (showBookmarksOnly && !bookmarkedSet.has(block.id)) {
+                    return null;
+                  }
                   const payload = block.payload as Record<string, unknown>;
                   const turnFooter = turnFooterByLastBlockId.get(block.id);
                   const isHighlighted = highlightBlockId === block.id;
@@ -1132,15 +1362,37 @@ export function ChatPane() {
                     if (el) blockRefs.current.set(block.id, el);
                     else blockRefs.current.delete(block.id);
                   };
+                  const origUserText = turnFooter
+                    ? userTextByTurnId.get(turnFooter.turn.id)
+                    : undefined;
                   const footerRegenerate =
-                    turnFooter && userTextByTurnId.get(turnFooter.turn.id)
-                      ? () => {
-                          const orig = userTextByTurnId.get(turnFooter.turn.id);
-                          if (orig) {
-                            void regenerateTurn(activeSession.id, turnFooter.turn.id, orig);
-                          }
+                    turnFooter && origUserText
+                      ? (modelId?: string) => {
+                          void regenerateTurn(
+                            activeSession.id,
+                            turnFooter.turn.id,
+                            origUserText,
+                            modelId ? { modelId } : undefined,
+                          );
                         }
                       : undefined;
+                  const footerUserBlockId = turnFooter
+                    ? userBlockByTurnId.get(turnFooter.turn.id)
+                    : undefined;
+                  const footerRewind =
+                    turnFooter && footerUserBlockId
+                      ? () =>
+                          setRewindTarget({
+                            blockId: footerUserBlockId,
+                            turnId: turnFooter.turn.id,
+                            turnSeq: turnFooter.turn.seq,
+                            promptPreview: (origUserText ?? "").slice(0, 200),
+                            hasFileSnapshot: Boolean(
+                              effectiveWorkspacePath && snapshotTurnIds.has(turnFooter.turn.id),
+                            ),
+                          })
+                      : undefined;
+                  const isBookmarked = bookmarkedSet.has(block.id);
 
                   if (block.role === "user" && block.kind === "text") {
                     const text = typeof payload.text === "string" ? payload.text : "";
@@ -1307,6 +1559,31 @@ export function ChatPane() {
                                 <Pencil className="h-3 w-3" />
                                 <span>{t("editMessage")}</span>
                               </button>
+                              <button
+                                type="button"
+                                disabled={isRunning}
+                                onClick={() => {
+                                  const turn = block.turnId
+                                    ? turnById.get(block.turnId)
+                                    : undefined;
+                                  setRewindTarget({
+                                    blockId: block.id,
+                                    turnId: block.turnId ?? null,
+                                    turnSeq: turn?.seq ?? null,
+                                    promptPreview: text.slice(0, 200),
+                                    hasFileSnapshot: Boolean(
+                                      effectiveWorkspacePath &&
+                                        block.turnId &&
+                                        snapshotTurnIds.has(block.turnId),
+                                    ),
+                                  });
+                                }}
+                                title={t("rewindBtnTooltip")}
+                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                              >
+                                <History className="h-3 w-3" />
+                                <span>{t("rewindBtn")}</span>
+                              </button>
                               <CopyButton
                                 text={text}
                                 imagePaths={
@@ -1441,12 +1718,29 @@ export function ChatPane() {
                           <TurnMetaFooter
                             turn={turnFooter.turn}
                             copyText={turnFooter.copyText}
+                            models={availableModelCatalog}
+                            currentModelId={activeSession.modelId ?? config.defaultModelId}
                             onRegenerate={footerRegenerate}
                             disabledRegenerate={isRunning}
+                            bookmarked={isBookmarked}
+                            onToggleBookmark={() => toggleBookmarkBlock(activeSession.id, block.id)}
+                            onRewind={footerRewind}
                           />
                         ) : (
-                          <div className="mt-1 flex items-center opacity-0 transition-opacity group-hover:opacity-100">
+                          <div className="mt-1 flex items-center gap-1.5 opacity-0 transition-opacity group-hover:opacity-100">
                             <CopyButton text={text} />
+                            <button
+                              type="button"
+                              onClick={() => toggleBookmarkBlock(activeSession.id, block.id)}
+                              title={isBookmarked ? t("bookmarkRemove") : t("bookmarkAdd")}
+                              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] hover:bg-[var(--bg-hover)] ${
+                                isBookmarked
+                                  ? "text-amber-400"
+                                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              <Star className={`h-3 w-3 ${isBookmarked ? "fill-amber-400" : ""}`} />
+                            </button>
                           </div>
                         )}
                       </div>
@@ -1577,6 +1871,22 @@ export function ChatPane() {
           onOpenSettings={() => openSettings("appearance")}
         />
       )}
+
+      <SelectionQuoteBar
+        containerRef={scrollRef}
+        disabled={isRunning}
+        locale={config.locale}
+        onQuote={(quoteBlock) => insertComposerText(quoteBlock)}
+        onSendPrompt={(prompt) => void handleSelectionDirectSend(prompt)}
+      />
+
+      {rewindTarget && (
+        <RewindTurnModal
+          target={rewindTarget}
+          onClose={() => setRewindTarget(null)}
+          onConfirm={handleExecuteRewind}
+        />
+      )}
     </div>
   );
 }
@@ -1584,31 +1894,138 @@ export function ChatPane() {
 function TurnMetaFooter({
   turn,
   copyText,
+  models,
+  currentModelId,
   onRegenerate,
   disabledRegenerate,
+  bookmarked,
+  onToggleBookmark,
+  onRewind,
 }: {
   turn: Turn;
   copyText: string;
-  onRegenerate?: () => void;
+  models: ModelOption[];
+  currentModelId?: string | null;
+  onRegenerate?: (modelId?: string) => void;
   disabledRegenerate?: boolean;
+  bookmarked?: boolean;
+  onToggleBookmark?: () => void;
+  onRewind?: () => void;
 }) {
   const { t } = useTranslation();
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const duration = formatDuration(turn.startedAt, turn.endedAt);
   const hasTokens = turn.inputTokens > 0 || turn.outputTokens > 0 || turn.thinkingTokens > 0;
 
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if ((ev.target as HTMLElement | null)?.closest("[data-retry-model-menu]")) return;
+      setModelMenuOpen(false);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setModelMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [modelMenuOpen]);
+
   return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--text-muted)]">
+    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
       {copyText && <CopyButton text={copyText} />}
       {onRegenerate && (
         <button
           type="button"
           disabled={disabledRegenerate}
-          onClick={onRegenerate}
+          onClick={() => onRegenerate()}
           title={t("regenerateBtn")}
           className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
         >
           <RotateCcw className="h-3 w-3" />
           <span>{t("regenerateBtn")}</span>
+        </button>
+      )}
+      {onRegenerate && models.length > 1 && (
+        <div className="relative" data-retry-model-menu>
+          <button
+            type="button"
+            disabled={disabledRegenerate}
+            onClick={() => setModelMenuOpen((v) => !v)}
+            title={t("retryWithModelBtn")}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          >
+            <Sparkles className="h-3 w-3" />
+            <span>{t("retryWithModelBtn")}</span>
+            <ChevronDown className="h-2.5 w-2.5" />
+          </button>
+          {modelMenuOpen && (
+            <div
+              role="menu"
+              className="absolute bottom-full left-0 z-40 mb-1 max-h-60 w-56 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+            >
+              <div className="px-2 py-1 text-[10px] font-medium text-[var(--text-muted)]">
+                {t("retryWithModelTitle")}
+              </div>
+              {models.map((m) => {
+                const isCurrent = m.id === currentModelId;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setModelMenuOpen(false);
+                      onRegenerate(m.id);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--bg-hover)] ${
+                      isCurrent
+                        ? "font-medium text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    <span className="truncate">{m.name}</span>
+                    {isCurrent && (
+                      <Check className="h-3 w-3 shrink-0 text-[var(--status-running)]" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+      {onToggleBookmark && (
+        <button
+          type="button"
+          onClick={onToggleBookmark}
+          title={bookmarked ? t("bookmarkRemove") : t("bookmarkAdd")}
+          className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] hover:bg-[var(--bg-hover)] ${
+            bookmarked
+              ? "text-amber-400"
+              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Star className={`h-3 w-3 ${bookmarked ? "fill-amber-400" : ""}`} />
+          <span>{bookmarked ? t("bookmarkedLabel") : t("bookmarkAdd")}</span>
+        </button>
+      )}
+      {onRewind && (
+        <button
+          type="button"
+          disabled={disabledRegenerate}
+          onClick={onRewind}
+          title={t("rewindBtnTooltip")}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+        >
+          <History className="h-3 w-3" />
+          <span>{t("rewindBtn")}</span>
         </button>
       )}
       {duration && <span>{duration}</span>}

@@ -75,11 +75,14 @@ import {
   formatSessionAsMarkdown,
   sanitizeExportFilename,
 } from "./sessionExport.ts";
+import { buildSessionExportHtml, exportSessionHtmlToBinary } from "./sessionExportRender.ts";
 import { importExternalSessionsToHost, scanLocalExternalSessions } from "./sessionImport.ts";
+import { InteractiveTerminalService } from "./terminalService.ts";
 import { ThoughtTranslatorService } from "./thoughtTranslator.ts";
 import type { VaultSyncService } from "./vaultSyncService.ts";
 import type { VoiceService } from "./voiceService.ts";
 import { applyWindowTheme } from "./window.ts";
+import { searchWorkspaceContent } from "./workspaceContentSearch.ts";
 import {
   listTrustedWorkspaceScripts,
   revokeWorkspaceScriptTrust,
@@ -1312,7 +1315,7 @@ export function registerIpcHandlers(deps: {
   );
   ipcMain.handle(
     "sessions:exportSession",
-    async (_ev, sessionId: string, format: "markdown" | "json") => {
+    async (_ev, sessionId: string, format: "markdown" | "json" | "pdf" | "png") => {
       const session = await host.call("session.get", { id: sessionId });
       if (!session) throw new Error(`Session not found: ${sessionId}`);
       const [projects, turns, blocks, planApprovals, contextCheckpoints] = await Promise.all([
@@ -1325,16 +1328,28 @@ export function registerIpcHandlers(deps: {
       const project = session.projectId
         ? (projects.find((p) => p.id === session.projectId) ?? null)
         : null;
-      const ext = format === "markdown" ? "md" : "json";
+      const ext =
+        format === "markdown" ? "md" : format === "pdf" ? "pdf" : format === "png" ? "png" : "json";
       const defaultFile = sanitizeExportFilename(session.title, ext);
       const win = getWindow();
       const saveOpts = {
-        title: format === "markdown" ? "Export Session as Markdown" : "Export Session as JSON",
+        title:
+          format === "markdown"
+            ? "Export Session as Markdown"
+            : format === "pdf"
+              ? "Export Session as PDF"
+              : format === "png"
+                ? "Export Session as Long Image (PNG)"
+                : "Export Session as JSON",
         defaultPath: path.join(os.homedir(), defaultFile),
         filters:
           format === "markdown"
             ? [{ name: "Markdown", extensions: ["md"] }]
-            : [{ name: "JSON", extensions: ["json"] }],
+            : format === "pdf"
+              ? [{ name: "PDF Document", extensions: ["pdf"] }]
+              : format === "png"
+                ? [{ name: "PNG Image", extensions: ["png"] }]
+                : [{ name: "JSON", extensions: ["json"] }],
       };
       const dialogRes = win
         ? await dialog.showSaveDialog(win, saveOpts)
@@ -1342,10 +1357,15 @@ export function registerIpcHandlers(deps: {
       if (dialogRes.canceled || !dialogRes.filePath) {
         return { ok: false, canceled: true };
       }
-      const bundle = { session, project, turns, blocks, planApprovals, contextCheckpoints };
-      const output =
-        format === "markdown" ? formatSessionAsMarkdown(bundle) : formatSessionAsJson(bundle);
-      fs.writeFileSync(dialogRes.filePath, output, "utf8");
+      if (format === "pdf" || format === "png") {
+        const html = buildSessionExportHtml(session, blocks);
+        await exportSessionHtmlToBinary(html, format, dialogRes.filePath);
+      } else {
+        const bundle = { session, project, turns, blocks, planApprovals, contextCheckpoints };
+        const output =
+          format === "markdown" ? formatSessionAsMarkdown(bundle) : formatSessionAsJson(bundle);
+        fs.writeFileSync(dialogRes.filePath, output, "utf8");
+      }
       recordAudit(
         "session",
         "session.export",
@@ -1648,6 +1668,34 @@ export function registerIpcHandlers(deps: {
   );
   ipcMain.handle("files:readText", (_ev, projectPath: string, relPath: string) =>
     host.call("files.readText", { projectPath, relPath }),
+  );
+  ipcMain.handle(
+    "files:writeText",
+    async (ev, projectPath: string, relPath: string, content: string) => {
+      assertTrustedIpcSender(ev);
+      try {
+        const res = await host.call("files.writeText", { projectPath, relPath, content });
+        return { ok: true, byteLength: res.byteLength };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  );
+  ipcMain.handle(
+    "files:searchContent",
+    async (
+      ev,
+      input: {
+        projectPath: string;
+        query: string;
+        isRegex?: boolean;
+        caseSensitive?: boolean;
+        maxMatches?: number;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      return searchWorkspaceContent(input);
+    },
   );
   ipcMain.handle(
     "files:readImageDataUrl",
@@ -3019,4 +3067,48 @@ export function registerIpcHandlers(deps: {
       return { ok: true as const };
     },
   );
+
+  // --- Built-in Interactive Terminal Service (P0-4) ---
+  const terminalService = new InteractiveTerminalService({
+    onData: (payload) => {
+      const win = getWindow();
+      if (win && !win.isDestroyed()) {
+        win.webContents.send("terminal:data", payload);
+      }
+    },
+    onExit: (payload) => {
+      const win = getWindow();
+      if (win && !win.isDestroyed()) {
+        win.webContents.send("terminal:exit", payload);
+      }
+    },
+  });
+  app.once("before-quit", () => {
+    terminalService.disposeAll();
+  });
+
+  ipcMain.handle("terminal:create", (ev, cwd?: string | null) => {
+    assertTrustedIpcSender(ev);
+    return terminalService.create(cwd);
+  });
+  ipcMain.handle("terminal:write", (ev, id: string, input: string) => {
+    assertTrustedIpcSender(ev);
+    return terminalService.write(id, input);
+  });
+  ipcMain.handle("terminal:interrupt", (ev, id: string) => {
+    assertTrustedIpcSender(ev);
+    return terminalService.interrupt(id);
+  });
+  ipcMain.handle("terminal:getBuffer", (ev, id: string) => {
+    assertTrustedIpcSender(ev);
+    return terminalService.getBuffer(id);
+  });
+  ipcMain.handle("terminal:clearBuffer", (ev, id: string) => {
+    assertTrustedIpcSender(ev);
+    terminalService.clearBuffer(id);
+  });
+  ipcMain.handle("terminal:close", (ev, id: string) => {
+    assertTrustedIpcSender(ev);
+    terminalService.close(id);
+  });
 }

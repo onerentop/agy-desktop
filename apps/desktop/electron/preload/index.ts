@@ -190,6 +190,9 @@ const agyDesktop: AgyDesktopApi = {
     listTree: (projectPath, relDir, maxDepth) =>
       ipcRenderer.invoke("files:listTree", projectPath, relDir, maxDepth),
     readText: (projectPath, relPath) => ipcRenderer.invoke("files:readText", projectPath, relPath),
+    writeText: (projectPath, relPath, content) =>
+      ipcRenderer.invoke("files:writeText", projectPath, relPath, content),
+    searchContent: (input) => ipcRenderer.invoke("files:searchContent", input),
     readImageDataUrl: (src, workspacePath) =>
       ipcRenderer.invoke("files:readImageDataUrl", src, workspacePath ?? null),
     copyRichMessage: (input) => ipcRenderer.invoke("files:copyRichMessage", input),
@@ -422,6 +425,28 @@ const agyDesktop: AgyDesktopApi = {
     list: () => ipcRenderer.invoke("workspaceTrust:list"),
     trust: (input) => ipcRenderer.invoke("workspaceTrust:trust", input),
     revoke: (input) => ipcRenderer.invoke("workspaceTrust:revoke", input),
+  },
+  terminal: {
+    create: (cwd) => ipcRenderer.invoke("terminal:create", cwd ?? null),
+    write: (id, input) => ipcRenderer.invoke("terminal:write", id, input),
+    interrupt: (id) => ipcRenderer.invoke("terminal:interrupt", id),
+    getBuffer: (id) => ipcRenderer.invoke("terminal:getBuffer", id),
+    clearBuffer: (id) => ipcRenderer.invoke("terminal:clearBuffer", id),
+    close: (id) => ipcRenderer.invoke("terminal:close", id),
+    onData: (listener) => {
+      const wrapped = (_ev: Electron.IpcRendererEvent, data: { id: string; chunk: string }) =>
+        listener(data);
+      ipcRenderer.on("terminal:data", wrapped);
+      return () => ipcRenderer.removeListener("terminal:data", wrapped);
+    },
+    onExit: (listener) => {
+      const wrapped = (
+        _ev: Electron.IpcRendererEvent,
+        data: { id: string; exitCode: number | null },
+      ) => listener(data);
+      ipcRenderer.on("terminal:exit", wrapped);
+      return () => ipcRenderer.removeListener("terminal:exit", wrapped);
+    },
   },
 };
 

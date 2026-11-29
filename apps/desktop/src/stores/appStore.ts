@@ -315,8 +315,22 @@ interface AppState {
   setCloseModalOpen: (open: boolean) => void;
   jumpToSessionBlock: (sessionId: string, blockId?: string) => Promise<void>;
   branchAndEditPrompt: (sessionId: string, blockId: string, newText: string) => Promise<void>;
-  regenerateTurn: (sessionId: string, turnId: string, userText: string) => Promise<void>;
-  exportSession: (sessionId: string, format: "markdown" | "json") => Promise<void>;
+  regenerateTurn: (
+    sessionId: string,
+    turnId: string,
+    userText: string,
+    options?: { modelId?: string },
+  ) => Promise<void>;
+  exportSession: (sessionId: string, format: "markdown" | "json" | "pdf" | "png") => Promise<void>;
+  bookmarkedBlockIdsBySession: Record<string, string[]>;
+  toggleBookmarkBlock: (sessionId: string, blockId: string) => void;
+  terminalOpen: boolean;
+  setTerminalOpen: (open: boolean) => void;
+  toggleTerminalOpen: () => void;
+  workPanelFilesSearchFocusNonce: number;
+  openWorkspaceContentSearch: () => void;
+  rewindRequestNonce: number;
+  requestRewindModal: () => void;
   executeLauncherAction: (action: LauncherAction) => Promise<void>;
   toggleFloatingWidget: (widgetId: string, force?: boolean) => void;
   setActivePluginTheme: (themeKey: string | null) => Promise<void>;
@@ -655,6 +669,35 @@ let transcriptLoadSeq = 0;
 let skillsLoadSeq = 0;
 let highlightTimerId: ReturnType<typeof setTimeout> | null = null;
 
+const BOOKMARKED_BLOCKS_STORAGE_KEY = "agy-bookmarked-blocks";
+
+function loadBookmarkedBlocks(): Record<string, string[]> {
+  try {
+    const raw = window.localStorage.getItem(BOOKMARKED_BLOCKS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const result: Record<string, string[]> = {};
+    for (const [sid, list] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(list)) {
+        const clean = list.filter((x): x is string => typeof x === "string" && x.length > 0);
+        if (clean.length > 0) result[sid] = clean;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function saveBookmarkedBlocks(map: Record<string, string[]>): void {
+  try {
+    window.localStorage.setItem(BOOKMARKED_BLOCKS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota failures
+  }
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
   config: DEFAULT_CONFIG,
@@ -766,6 +809,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   workPanelSelectedFile: null,
   workPanelPreviewUrl: "",
   selectedWorkerId: null,
+  bookmarkedBlockIdsBySession: loadBookmarkedBlocks(),
+  terminalOpen: false,
+  workPanelFilesSearchFocusNonce: 0,
+  rewindRequestNonce: 0,
   workPanelBySession: {},
   commandPaletteOpen: false,
   settingsOpen: false,
@@ -2787,10 +2834,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  regenerateTurn: async (sessionId, turnId, userText) => {
+  regenerateTurn: async (sessionId, turnId, userText, options) => {
     const trimmed = userText.trim();
     if (!trimmed) return;
     try {
+      if (options?.modelId) {
+        await get().updateSession({ id: sessionId, modelId: options.modelId });
+      }
       const { branch } = await window.agyDesktop.sessions.branchAndTruncate({
         sessionId,
         fromTurnId: turnId,
@@ -2814,6 +2864,46 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : i18n.t("exportFailed"), "error");
     }
+  },
+
+  toggleBookmarkBlock: (sessionId, blockId) => {
+    set((state) => {
+      const current = state.bookmarkedBlockIdsBySession[sessionId] ?? [];
+      const exists = current.includes(blockId);
+      const nextList = exists ? current.filter((id) => id !== blockId) : [...current, blockId];
+      const nextMap = { ...state.bookmarkedBlockIdsBySession };
+      if (nextList.length > 0) {
+        nextMap[sessionId] = nextList;
+      } else {
+        delete nextMap[sessionId];
+      }
+      saveBookmarkedBlocks(nextMap);
+      return { bookmarkedBlockIdsBySession: nextMap };
+    });
+  },
+
+  setTerminalOpen: (open) => {
+    set({ terminalOpen: open });
+  },
+
+  toggleTerminalOpen: () => {
+    set((state) => ({ terminalOpen: !state.terminalOpen }));
+  },
+
+  openWorkspaceContentSearch: () => {
+    set((state) => ({
+      mainView: "chat",
+      workPanelOpen: true,
+      workPanelTab: "files",
+      workPanelFilesSearchFocusNonce: state.workPanelFilesSearchFocusNonce + 1,
+    }));
+  },
+
+  requestRewindModal: () => {
+    set((state) => ({
+      mainView: "chat",
+      rewindRequestNonce: state.rewindRequestNonce + 1,
+    }));
   },
 
   executeLauncherAction: async (action) => {

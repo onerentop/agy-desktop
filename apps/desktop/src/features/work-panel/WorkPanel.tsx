@@ -13,16 +13,22 @@ import type {
 } from "@agy-desktop/shared";
 import {
   AlertTriangle,
+  AlignJustify,
   ArrowLeft,
   ArrowRight,
   Bug,
+  CaseSensitive,
   Check,
   ChevronDown,
   ChevronRight,
+  Code,
+  Columns2,
   Copy,
   Crosshair,
   ExternalLink,
+  Eye,
   File,
+  FileSearch,
   Flame,
   Folder,
   FolderOpen,
@@ -30,21 +36,29 @@ import {
   GitCommit,
   GitMerge,
   Globe,
+  Image as ImageIcon,
   Maximize2,
   MessageSquarePlus,
   Minimize2,
+  Pencil,
   Plus,
   RefreshCw,
+  Regex,
   RotateCcw,
+  Save,
   Search,
   Send,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { highlightCodeLazy } from "../../lib/lazyHighlight.ts";
 import { useAppStore, type WorkPanelTab } from "../../stores/appStore.ts";
-import { ShikiCodeView } from "../chat/MarkdownRenderer.tsx";
+import { FileAttachmentCard, isPreviewableDocumentPath } from "../chat/FileAttachmentCard.tsx";
+import { ImageLightboxModal } from "../chat/ImageLightboxModal.tsx";
+import { MarkdownRenderer, ShikiCodeView } from "../chat/MarkdownRenderer.tsx";
 import { SandboxedPluginFrame } from "../extensions/SandboxedPluginFrame.tsx";
 import {
   buildSingleHunkPatch,
@@ -55,6 +69,7 @@ import {
   parseUnifiedDiff,
 } from "./diffReviewUtils.ts";
 import { formatConsoleErrorsPrompt, formatPickedElementPrompt } from "./previewPromptUtils.ts";
+import { buildSplitDiffRows } from "./splitDiffUtils.ts";
 import { WorkersTab } from "./WorkersTab.tsx";
 
 function countDiffStats(diffText: string): { add: number; del: number } {
@@ -122,6 +137,19 @@ function filterTreeNodes(nodes: FileTreeNode[], query: string): FileTreeNode[] {
   return out;
 }
 
+function extractShikiLineHtmls(shikiHtml: string | null): string[] | null {
+  if (!shikiHtml) return null;
+  const codeMatch = shikiHtml.match(/<code[^>]*>([\s\S]*?)<\/code>/);
+  if (!codeMatch) return null;
+  const inner = codeMatch[1] ?? "";
+  const lines: string[] = [];
+  const lineRe = /<span class="line">([\s\S]*?)<\/span>(?=\n|$)/g;
+  for (let m = lineRe.exec(inner); m !== null; m = lineRe.exec(inner)) {
+    lines.push(m[1] ?? "");
+  }
+  return lines.length > 0 ? lines : null;
+}
+
 function DiffLinesView({
   diff,
   relPath,
@@ -138,7 +166,9 @@ function DiffLinesView({
   onRevertHunk?: (hunk: ParsedDiffHunk) => void;
 }) {
   const { t } = useTranslation();
+  const resolvedIsDark = useAppStore((s) => s.resolvedIsDark);
   const parsed = useMemo(() => parseUnifiedDiff(diff), [diff]);
+  const [viewMode, setViewMode] = useState<"unified" | "split">("unified");
   const [draftTarget, setDraftTarget] = useState<{
     lineId: string;
     lineNo: number;
@@ -147,6 +177,7 @@ function DiffLinesView({
   } | null>(null);
   const [draftText, setDraftText] = useState("");
   const [reviewedHunks, setReviewedHunks] = useState<Record<number, boolean>>({});
+  const [highlightedByLineId, setHighlightedByLineId] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (relPath) {
@@ -155,6 +186,47 @@ function DiffLinesView({
       setReviewedHunks({});
     }
   }, [relPath]);
+
+  // Lazily syntax-highlight all code lines of this diff in a single batched Shiki call
+  useEffect(() => {
+    const lang = inferLanguageFromPath(relPath);
+    if (lang === "text" || parsed.hunks.length === 0) {
+      setHighlightedByLineId({});
+      return;
+    }
+    const lineIds: string[] = [];
+    const codeLines: string[] = [];
+    for (const hunk of parsed.hunks) {
+      for (const line of hunk.lines) {
+        if (line.kind === "meta") continue;
+        lineIds.push(line.id);
+        codeLines.push(line.content);
+      }
+    }
+    if (codeLines.length === 0 || codeLines.length > 1500) {
+      setHighlightedByLineId({});
+      return;
+    }
+    let active = true;
+    void highlightCodeLazy(codeLines.join("\n"), lang, resolvedIsDark).then((html) => {
+      if (!active) return;
+      const extracted = extractShikiLineHtmls(html);
+      if (!extracted || extracted.length !== lineIds.length) {
+        setHighlightedByLineId({});
+        return;
+      }
+      const next: Record<string, string> = {};
+      for (let i = 0; i < lineIds.length; i += 1) {
+        const lid = lineIds[i];
+        const seg = extracted[i];
+        if (lid !== undefined && seg !== undefined) next[lid] = seg;
+      }
+      setHighlightedByLineId(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [parsed, relPath, resolvedIsDark]);
 
   const fileComments = useMemo(
     () => comments.filter((c) => c.relPath === relPath),
@@ -178,10 +250,58 @@ function DiffLinesView({
     setDraftText("");
   };
 
+  const renderCodeCellContent = (lineId: string, prefix: string, rawContent: string) => {
+    const html = highlightedByLineId[lineId];
+    if (html !== undefined) {
+      return (
+        <>
+          {prefix && <span className="mr-1 select-none opacity-75">{prefix}</span>}
+          <span
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: Shiki sanitized syntax-highlight span HTML
+            dangerouslySetInnerHTML={{ __html: html || " " }}
+          />
+        </>
+      );
+    }
+    return `${prefix}${rawContent}` || " ";
+  };
+
   return (
     <div className="flex flex-col divide-y divide-[var(--border-subtle)]/70 font-mono text-[11.5px]">
+      {/* Diff View Mode Switcher Header */}
+      <div className="flex items-center justify-between gap-2 bg-[var(--bg-surface)]/80 px-2.5 py-1 font-sans text-[11px]">
+        <span className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">{relPath}</span>
+        <div className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5 text-[10.5px]">
+          <button
+            type="button"
+            onClick={() => setViewMode("unified")}
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+              viewMode === "unified"
+                ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-sm"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <AlignJustify className="h-2.5 w-2.5" />
+            <span>{t("diffViewUnified")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("split")}
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+              viewMode === "split"
+                ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-sm"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Columns2 className="h-2.5 w-2.5" />
+            <span>{t("diffViewSplit")}</span>
+          </button>
+        </div>
+      </div>
+
       {parsed.hunks.map((hunk) => {
         const isReviewed = Boolean(reviewedHunks[hunk.index]);
+        const splitRows = viewMode === "split" ? buildSplitDiffRows(hunk.lines) : [];
         return (
           <div key={`${relPath}-h-${hunk.index}`}>
             {/* Hunk Header Bar */}
@@ -231,8 +351,190 @@ function DiffLinesView({
               </div>
             </div>
 
-            {/* Hunk Lines */}
-            {!isReviewed && (
+            {/* Hunk Lines — Split View */}
+            {!isReviewed && viewMode === "split" && (
+              <div className="overflow-x-auto py-1">
+                {splitRows.map((row) => {
+                  const leftLine = row.left;
+                  const rightLine = row.right;
+                  const leftCls =
+                    leftLine?.kind === "del"
+                      ? "bg-[var(--status-error)]/12"
+                      : leftLine
+                        ? ""
+                        : "bg-[var(--bg-canvas)]/40";
+                  const rightCls =
+                    rightLine?.kind === "add"
+                      ? "bg-[var(--status-success)]/12"
+                      : rightLine
+                        ? ""
+                        : "bg-[var(--bg-canvas)]/40";
+
+                  const leftComments =
+                    leftLine && leftLine.oldLineNo !== null && leftLine.kind === "del"
+                      ? fileComments.filter(
+                          (c) => c.lineNo === leftLine.oldLineNo && c.side === "old",
+                        )
+                      : [];
+                  const rightComments =
+                    rightLine && rightLine.newLineNo !== null && rightLine.kind !== "meta"
+                      ? fileComments.filter(
+                          (c) => c.lineNo === rightLine.newLineNo && c.side === "new",
+                        )
+                      : [];
+                  const rowComments = [...leftComments, ...rightComments];
+                  const isDraftHere =
+                    (leftLine && draftTarget?.lineId === leftLine.id) ||
+                    (rightLine && draftTarget?.lineId === rightLine.id);
+
+                  return (
+                    <div key={row.key}>
+                      <div className="grid min-w-[540px] grid-cols-2 divide-x divide-[var(--border-subtle)]/70 leading-relaxed">
+                        {/* Left (Old) column */}
+                        <div className={`group flex min-w-0 items-start ${leftCls}`}>
+                          <div className="flex w-12 shrink-0 select-none items-center justify-end gap-0.5 pr-1.5 text-[10px] text-[var(--text-muted)]/80 tabular-nums">
+                            {leftLine && leftLine.oldLineNo !== null && leftLine.kind === "del" ? (
+                              <button
+                                type="button"
+                                title={t("diffAddInlineComment")}
+                                onClick={() => {
+                                  if (leftLine.oldLineNo === null) return;
+                                  setDraftTarget({
+                                    lineId: leftLine.id,
+                                    lineNo: leftLine.oldLineNo,
+                                    side: "old",
+                                    codeLine: leftLine.content,
+                                  });
+                                  setDraftText("");
+                                }}
+                                className="flex h-3.5 w-3.5 items-center justify-center rounded bg-[var(--accent-neutral)] text-[var(--accent-contrast)] opacity-0 transition-opacity group-hover:opacity-100"
+                              >
+                                <Plus className="h-2.5 w-2.5" />
+                              </button>
+                            ) : (
+                              <span className="w-3.5" />
+                            )}
+                            <span className="w-7 text-right">{leftLine?.oldLineNo ?? ""}</span>
+                          </div>
+                          <span className="selectable-content min-w-0 flex-1 overflow-x-hidden pr-2 whitespace-pre text-[var(--text-primary)]">
+                            {leftLine
+                              ? renderCodeCellContent(
+                                  leftLine.id,
+                                  leftLine.kind === "del" ? "-" : " ",
+                                  leftLine.content,
+                                )
+                              : " "}
+                          </span>
+                        </div>
+
+                        {/* Right (New) column */}
+                        <div className={`group flex min-w-0 items-start ${rightCls}`}>
+                          <div className="flex w-12 shrink-0 select-none items-center justify-end gap-0.5 pr-1.5 text-[10px] text-[var(--text-muted)]/80 tabular-nums">
+                            {rightLine &&
+                            rightLine.newLineNo !== null &&
+                            rightLine.kind !== "meta" ? (
+                              <button
+                                type="button"
+                                title={t("diffAddInlineComment")}
+                                onClick={() => {
+                                  if (rightLine.newLineNo === null) return;
+                                  setDraftTarget({
+                                    lineId: rightLine.id,
+                                    lineNo: rightLine.newLineNo,
+                                    side: "new",
+                                    codeLine: rightLine.content,
+                                  });
+                                  setDraftText("");
+                                }}
+                                className="flex h-3.5 w-3.5 items-center justify-center rounded bg-[var(--accent-neutral)] text-[var(--accent-contrast)] opacity-0 transition-opacity group-hover:opacity-100"
+                              >
+                                <Plus className="h-2.5 w-2.5" />
+                              </button>
+                            ) : (
+                              <span className="w-3.5" />
+                            )}
+                            <span className="w-7 text-right">{rightLine?.newLineNo ?? ""}</span>
+                          </div>
+                          <span className="selectable-content min-w-0 flex-1 overflow-x-hidden pr-2 whitespace-pre text-[var(--text-primary)]">
+                            {rightLine
+                              ? renderCodeCellContent(
+                                  rightLine.id,
+                                  rightLine.kind === "add" ? "+" : " ",
+                                  rightLine.content,
+                                )
+                              : " "}
+                          </span>
+                        </div>
+                      </div>
+
+                      {rowComments.map((item) => (
+                        <div
+                          key={item.id}
+                          className="mx-3 my-1 flex items-start justify-between gap-2 rounded-lg border border-[var(--accent-neutral)]/40 bg-[var(--bg-surface)] px-2.5 py-1.5 font-sans text-[11.5px] text-[var(--text-primary)]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="mr-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+                              {item.side === "old" ? `old L${item.lineNo}` : `L${item.lineNo}`}
+                            </span>
+                            <span className="whitespace-pre-wrap">{item.comment}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveComment(item.id)}
+                            title={t("delete")}
+                            className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+
+                      {isDraftHere && (
+                        <div className="mx-3 my-1.5 rounded-lg border border-[var(--accent-neutral)] bg-[var(--bg-surface)] p-2 font-sans">
+                          <textarea
+                            rows={2}
+                            value={draftText}
+                            onChange={(e) => setDraftText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                setDraftTarget(null);
+                              } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                                e.preventDefault();
+                                submitDraft();
+                              }
+                            }}
+                            placeholder={t("diffCommentPlaceholder")}
+                            className="w-full resize-none rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                          />
+                          <div className="mt-1.5 flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDraftTarget(null)}
+                              className="rounded px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                            >
+                              {t("cancel")}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!draftText.trim()}
+                              onClick={submitDraft}
+                              className="rounded bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+                            >
+                              {t("diffAddCommentBtn")}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Hunk Lines — Unified View */}
+            {!isReviewed && viewMode === "unified" && (
               <div className="overflow-x-auto py-1">
                 {hunk.lines.map((line) => {
                   const side: "new" | "old" = line.kind === "del" ? "old" : "new";
@@ -244,10 +546,11 @@ function DiffLinesView({
                   const isDraftHere = draftTarget?.lineId === line.id;
                   const rowCls =
                     line.kind === "add"
-                      ? "bg-[var(--status-success)]/10 text-[var(--status-success)]"
+                      ? "bg-[var(--status-success)]/12"
                       : line.kind === "del"
-                        ? "bg-[var(--status-error)]/10 text-[var(--status-error)]"
-                        : "text-[var(--text-secondary)]";
+                        ? "bg-[var(--status-error)]/12"
+                        : "";
+                  const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
 
                   return (
                     <div key={line.id}>
@@ -277,8 +580,20 @@ function DiffLinesView({
                           )}
                           <span className="w-8 text-right">{effectiveLineNo ?? ""}</span>
                         </div>
-                        <span className="selectable-content flex-1 pr-3 whitespace-pre">
-                          {line.text || " "}
+                        <span
+                          className={`selectable-content flex-1 pr-3 whitespace-pre ${
+                            highlightedByLineId[line.id] !== undefined
+                              ? "text-[var(--text-primary)]"
+                              : line.kind === "add"
+                                ? "text-[var(--status-success)]"
+                                : line.kind === "del"
+                                  ? "text-[var(--status-error)]"
+                                  : "text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          {line.kind === "meta"
+                            ? line.text || " "
+                            : renderCodeCellContent(line.id, prefix, line.content)}
                         </span>
                       </div>
 
@@ -1055,6 +1370,16 @@ function ReviewTab({
 }
 
 const EMPTY_ARTIFACTS: SessionArtifact[] = [];
+const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|svg|ico)$/i;
+const MARKDOWN_FILE_EXT_RE = /\.(md|mdx|markdown)$/i;
+
+interface ContentSearchMatchItem {
+  relPath: string;
+  lineNo: number;
+  lineText: string;
+  matchStart: number;
+  matchEnd: number;
+}
 
 function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: ProjectRoot[] }) {
   const { t } = useTranslation();
@@ -1067,22 +1392,56 @@ function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: P
   const setSelectedFile = useAppStore((s) => s.setWorkPanelSelectedFile);
   const revealProjectInFolder = useAppStore((s) => s.revealProjectInFolder);
   const openLocalHtmlInPreview = useAppStore((s) => s.openLocalHtmlInPreview);
+  const previewDocumentInWorkPanel = useAppStore((s) => s.previewDocumentInWorkPanel);
+  const showToast = useAppStore((s) => s.showToast);
+  const searchFocusNonce = useAppStore((s) => s.workPanelFilesSearchFocusNonce);
 
   const [activeRootPath, setActiveRootPath] = useState<string | null>(projectPath);
   const [tree, setTree] = useState<FileTreeNode[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [searchMode, setSearchMode] = useState<"name" | "content">("name");
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchRegex, setSearchRegex] = useState(false);
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [contentSearching, setContentSearching] = useState(false);
+  const [contentMatches, setContentMatches] = useState<ContentSearchMatchItem[]>([]);
+  const [contentSearchMeta, setContentSearchMeta] = useState<{
+    scannedFiles: number;
+    truncated: boolean;
+    error?: string;
+  } | null>(null);
+
   const [fileContent, setFileContent] = useState<string>("");
+  const [editDraft, setEditDraft] = useState<string>("");
+  const [isEditing, setIsEditing] = useState(false);
+  const [savingFile, setSavingFile] = useState(false);
+  const [mdViewMode, setMdViewMode] = useState<"rendered" | "source">("rendered");
+  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+  const [imageLightboxOpen, setImageLightboxOpen] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   const [lineStart, setLineStart] = useState("");
   const [lineEnd, setLineEnd] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const handledSearchNonceRef = useRef(searchFocusNonce);
 
   useEffect(() => {
     setActiveRootPath(projectPath);
   }, [projectPath]);
 
   const effectiveRoot = activeRootPath ?? projectPath;
+
+  // Respond to Ctrl+Shift+F global workspace content search shortcut
+  useEffect(() => {
+    if (searchFocusNonce === handledSearchNonceRef.current) return;
+    handledSearchNonceRef.current = searchFocusNonce;
+    setSearchMode("content");
+    window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  }, [searchFocusNonce]);
 
   const loadTree = useCallback(() => {
     if (!effectiveRoot) {
@@ -1099,19 +1458,90 @@ function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: P
     loadTree();
   }, [loadTree]);
 
-  useEffect(() => {
-    if (!effectiveRoot || !selectedFile) {
-      setFileContent("");
-      setReadError(null);
+  const isSelectedImage = Boolean(selectedFile && IMAGE_FILE_EXT_RE.test(selectedFile));
+  const isSelectedOfficeDoc = Boolean(selectedFile && isPreviewableDocumentPath(selectedFile));
+  const isSelectedMarkdown = Boolean(selectedFile && MARKDOWN_FILE_EXT_RE.test(selectedFile));
+
+  const runContentSearch = useCallback(async () => {
+    const q = searchQuery.trim();
+    if (!effectiveRoot || !q) {
+      setContentMatches([]);
+      setContentSearchMeta(null);
       return;
     }
-    let active = true;
+    setContentSearching(true);
+    try {
+      const res = await window.agyDesktop.files.searchContent({
+        projectPath: effectiveRoot,
+        query: q,
+        isRegex: searchRegex,
+        caseSensitive: searchCaseSensitive,
+        maxMatches: 200,
+      });
+      setContentMatches(res.matches);
+      setContentSearchMeta({
+        scannedFiles: res.scannedFiles,
+        truncated: res.truncated,
+        error: res.error,
+      });
+    } catch (err) {
+      setContentMatches([]);
+      setContentSearchMeta({
+        scannedFiles: 0,
+        truncated: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setContentSearching(false);
+    }
+  }, [effectiveRoot, searchQuery, searchRegex, searchCaseSensitive]);
+
+  useEffect(() => {
+    setIsEditing(false);
+    setEditDraft("");
+    setImagePreviewUrl(null);
+    setImageLightboxOpen(false);
     setReadError(null);
+    if (!effectiveRoot || !selectedFile) {
+      setFileContent("");
+      return;
+    }
+
+    let active = true;
+    if (IMAGE_FILE_EXT_RE.test(selectedFile)) {
+      setFileContent("");
+      void window.agyDesktop.files
+        .readImageDataUrl(selectedFile, effectiveRoot)
+        .then((res) => {
+          if (!active) return;
+          if (res.ok && res.dataUrl) {
+            setImagePreviewUrl(res.dataUrl);
+          } else {
+            setReadError(res.error ?? "Failed to load image preview");
+          }
+        })
+        .catch((err: unknown) => {
+          if (active) setReadError(err instanceof Error ? err.message : String(err));
+        });
+      return () => {
+        active = false;
+      };
+    }
+
+    if (isPreviewableDocumentPath(selectedFile)) {
+      setFileContent("");
+      return () => {
+        active = false;
+      };
+    }
+
     void window.agyDesktop.files
       .readText(effectiveRoot, selectedFile)
       .then((res) => {
         if (!active) return;
-        setFileContent(res.content + (res.truncated ? "\n\n... [truncated]" : ""));
+        const text = res.content + (res.truncated ? "\n\n... [truncated]" : "");
+        setFileContent(text);
+        setEditDraft(res.content);
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -1123,13 +1553,60 @@ function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: P
     };
   }, [effectiveRoot, selectedFile]);
 
-  const visibleTree = useMemo(() => filterTreeNodes(tree, searchQuery), [tree, searchQuery]);
+  const handleSaveEditedFile = useCallback(async () => {
+    if (!effectiveRoot || !selectedFile || savingFile) return;
+    setSavingFile(true);
+    try {
+      const res = await window.agyDesktop.files.writeText(effectiveRoot, selectedFile, editDraft);
+      if (!res.ok) {
+        showToast(res.error || t("filesTabSaveFailedToast"), "error");
+        return;
+      }
+      setFileContent(editDraft);
+      setIsEditing(false);
+      showToast(t("filesTabSavedToast", { path: selectedFile }), "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t("filesTabSaveFailedToast"), "error");
+    } finally {
+      setSavingFile(false);
+    }
+  }, [effectiveRoot, selectedFile, editDraft, savingFile, showToast, t]);
+
+  const handleSendFileSelectionToAi = useCallback(() => {
+    if (!selectedFile) return;
+    const editor = editorRef.current;
+    if (isEditing && editor && editor.selectionStart !== editor.selectionEnd) {
+      const selectedSnippet = editDraft.slice(editor.selectionStart, editor.selectionEnd).trim();
+      if (selectedSnippet) {
+        const before = editDraft.slice(0, editor.selectionStart);
+        const startLine = before.split("\n").length;
+        const endLine = startLine + selectedSnippet.split("\n").length - 1;
+        insertComposerText(
+          `@${selectedFile}:L${startLine}-L${endLine}\n\`\`\`\n${selectedSnippet}\n\`\`\`\n请帮我优化或修改这段代码：`,
+        );
+        return;
+      }
+    }
+    const s = Number.parseInt(lineStart, 10);
+    const e = Number.parseInt(lineEnd, 10);
+    if (Number.isFinite(s) && s >= 1) {
+      const suffix = Number.isFinite(e) && e >= s ? `:L${s}-L${e}` : `:L${s}`;
+      insertComposerText(`@${selectedFile}${suffix} 请帮我改写这部分代码：`);
+    } else {
+      insertComposerText(`@${selectedFile} 请帮我审查并优化这个文件：`);
+    }
+  }, [selectedFile, isEditing, editDraft, lineStart, lineEnd, insertComposerText]);
+
+  const visibleTree = useMemo(
+    () => (searchMode === "name" ? filterTreeNodes(tree, searchQuery) : tree),
+    [tree, searchQuery, searchMode],
+  );
 
   if (!effectiveRoot) {
     return <div className="p-4 text-xs text-[var(--text-secondary)]">{t("noWorkspaceTemp")}</div>;
   }
 
-  const isFiltering = searchQuery.trim().length > 0;
+  const isFiltering = searchMode === "name" && searchQuery.trim().length > 0;
 
   const renderNodes = (nodes: FileTreeNode[], depth = 0) =>
     nodes.map((node) => {
@@ -1164,7 +1641,11 @@ function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: P
             ) : (
               <>
                 <span className="w-3 shrink-0" />
-                <File className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                {IMAGE_FILE_EXT_RE.test(node.name) ? (
+                  <ImageIcon className="h-3.5 w-3.5 shrink-0 text-sky-400/80" />
+                ) : (
+                  <File className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                )}
               </>
             )}
             <span className="truncate font-mono text-[11.5px]">{node.name}</span>
@@ -1238,92 +1719,314 @@ function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: P
         </div>
       )}
 
-      {/* Search + Refresh + Reveal toolbar */}
-      <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2">
-        <div className="flex flex-1 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-1">
-          <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+      {/* Search Mode Switch + Input + Refresh + Reveal toolbar */}
+      <div className="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-0.5 text-[10.5px]">
+            <button
+              type="button"
+              onClick={() => setSearchMode("name")}
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+                searchMode === "name"
+                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <File className="h-2.5 w-2.5" />
+              <span>{t("filesSearchModeName")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchMode("content");
+                window.requestAnimationFrame(() => searchInputRef.current?.focus());
+              }}
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+                searchMode === "content"
+                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <FileSearch className="h-2.5 w-2.5" />
+              <span>{t("filesSearchModeContent")}</span>
+            </button>
+          </div>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={loadTree}
+              title={t("refresh")}
+              className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void revealProjectInFolder(effectiveRoot)}
+              title={t("openInExplorer")}
+              className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-1">
+          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           <input
+            ref={searchInputRef}
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t("searchFilesPlaceholder")}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Enter" && searchMode === "content") {
+                e.preventDefault();
+                void runContentSearch();
+              }
+            }}
+            placeholder={
+              searchMode === "content"
+                ? t("filesContentSearchPlaceholder")
+                : t("searchFilesPlaceholder")
+            }
             className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
           />
+          {searchMode === "content" && (
+            <>
+              <button
+                type="button"
+                onClick={() => setSearchCaseSensitive((v) => !v)}
+                title={t("filesSearchCaseSensitive")}
+                className={`rounded p-0.5 ${
+                  searchCaseSensitive
+                    ? "bg-[var(--accent-neutral)] text-[var(--accent-contrast)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <CaseSensitive className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setSearchRegex((v) => !v)}
+                title={t("filesSearchRegex")}
+                className={`rounded p-0.5 ${
+                  searchRegex
+                    ? "bg-[var(--accent-neutral)] text-[var(--accent-contrast)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Regex className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={contentSearching || !searchQuery.trim()}
+                onClick={() => void runContentSearch()}
+                className="rounded bg-[var(--accent-neutral)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+              >
+                {contentSearching ? "..." : t("search")}
+              </button>
+            </>
+          )}
           {searchQuery && (
             <button
               type="button"
-              onClick={() => setSearchQuery("")}
+              onClick={() => {
+                setSearchQuery("");
+                setContentMatches([]);
+                setContentSearchMeta(null);
+              }}
               className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3 w-3" />
             </button>
           )}
         </div>
-        <button
-          type="button"
-          onClick={loadTree}
-          title={t("refresh")}
-          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => void revealProjectInFolder(effectiveRoot)}
-          title={t("openInExplorer")}
-          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <FolderOpen className="h-3.5 w-3.5" />
-        </button>
       </div>
 
+      {/* Tree OR Full-text Content Search Results */}
       <div className="max-h-56 shrink-0 overflow-y-auto border-b border-[var(--border-subtle)] p-1.5">
-        {visibleTree.length === 0 ? (
+        {searchMode === "content" ? (
+          contentSearchMeta?.error ? (
+            <div className="p-2 text-xs text-[var(--status-error)]">{contentSearchMeta.error}</div>
+          ) : contentMatches.length === 0 ? (
+            <div className="p-3 text-center text-xs text-[var(--text-muted)]">
+              {contentSearching
+                ? t("loading")
+                : contentSearchMeta
+                  ? t("noResults")
+                  : t("filesContentSearchHint")}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-0.5">
+              {contentSearchMeta && (
+                <div className="px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
+                  {t("filesContentSearchSummary", {
+                    matches: contentMatches.length,
+                    files: contentSearchMeta.scannedFiles,
+                  })}
+                  {contentSearchMeta.truncated ? "+" : ""}
+                </div>
+              )}
+              {contentMatches.map((m) => {
+                const before = m.lineText.slice(0, m.matchStart);
+                const hit = m.lineText.slice(m.matchStart, m.matchEnd);
+                const after = m.lineText.slice(m.matchEnd);
+                return (
+                  <button
+                    key={`${m.relPath}:${m.lineNo}:${m.matchStart}:${m.matchEnd}`}
+                    type="button"
+                    onClick={() => {
+                      setSelectedFile(m.relPath);
+                      setLineStart(String(m.lineNo));
+                      setLineEnd(String(m.lineNo));
+                    }}
+                    className={`flex flex-col rounded px-2 py-1 text-left transition-colors ${
+                      selectedFile === m.relPath && lineStart === String(m.lineNo)
+                        ? "bg-[var(--bg-active)]"
+                        : "hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-mono text-[10.5px]">
+                      <span className="truncate font-medium text-[var(--text-primary)]">
+                        {m.relPath}
+                      </span>
+                      <span className="shrink-0 text-[var(--status-running)]">L{m.lineNo}</span>
+                    </div>
+                    <div className="truncate font-mono text-[10.5px] text-[var(--text-secondary)]">
+                      {before}
+                      <mark className="rounded bg-amber-400/25 px-0.5 text-[var(--text-primary)]">
+                        {hit}
+                      </mark>
+                      {after}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )
+        ) : visibleTree.length === 0 ? (
           <div className="p-3 text-center text-xs text-[var(--text-muted)]">{t("noResults")}</div>
         ) : (
           renderNodes(visibleTree)
         )}
       </div>
 
+      {/* Rich File Preview & Inline Canvas Editor Area */}
       <div className="flex min-h-0 flex-1 flex-col bg-[var(--bg-sidebar)]">
         {selectedFile ? (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[11px]">
-              <span className="truncate font-mono text-[var(--text-primary)]">{selectedFile}</span>
+            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[11px]">
+              <span className="min-w-0 truncate font-mono text-[var(--text-primary)]">
+                {selectedFile}
+              </span>
               <div className="flex shrink-0 flex-wrap items-center gap-1">
-                <input
-                  type="number"
-                  min={1}
-                  value={lineStart}
-                  onChange={(e) => setLineStart(e.target.value)}
-                  placeholder={t("lineStartPlaceholder")}
-                  className="w-14 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] outline-none"
-                />
-                <span className="text-[var(--text-muted)]">-</span>
-                <input
-                  type="number"
-                  min={1}
-                  value={lineEnd}
-                  onChange={(e) => setLineEnd(e.target.value)}
-                  placeholder={t("lineEndPlaceholder")}
-                  className="w-14 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const s = Number.parseInt(lineStart, 10);
-                    const e = Number.parseInt(lineEnd, 10);
-                    if (Number.isFinite(s) && s >= 1) {
-                      const suffix = Number.isFinite(e) && e >= s ? `:L${s}-L${e}` : `:L${s}`;
-                      insertComposerText(`@${selectedFile}${suffix}`);
-                    } else {
-                      insertComposerText(`@${selectedFile}`);
-                    }
-                  }}
-                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  {lineStart.trim() ? t("insertLineRangeBtn") : t("insertAtPath")}
-                </button>
+                {!isSelectedImage && !isSelectedOfficeDoc && (
+                  <>
+                    <input
+                      type="number"
+                      min={1}
+                      value={lineStart}
+                      onChange={(e) => setLineStart(e.target.value)}
+                      placeholder={t("lineStartPlaceholder")}
+                      className="w-12 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] outline-none"
+                    />
+                    <span className="text-[var(--text-muted)]">-</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={lineEnd}
+                      onChange={(e) => setLineEnd(e.target.value)}
+                      placeholder={t("lineEndPlaceholder")}
+                      className="w-12 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const s = Number.parseInt(lineStart, 10);
+                        const e = Number.parseInt(lineEnd, 10);
+                        if (Number.isFinite(s) && s >= 1) {
+                          const suffix = Number.isFinite(e) && e >= s ? `:L${s}-L${e}` : `:L${s}`;
+                          insertComposerText(`@${selectedFile}${suffix}`);
+                        } else {
+                          insertComposerText(`@${selectedFile}`);
+                        }
+                      }}
+                      className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      {lineStart.trim() ? t("insertLineRangeBtn") : t("insertAtPath")}
+                    </button>
+
+                    {isSelectedMarkdown && !isEditing && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMdViewMode((m) => (m === "rendered" ? "source" : "rendered"))
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      >
+                        {mdViewMode === "rendered" ? (
+                          <>
+                            <Code className="h-3 w-3" />
+                            <span>{t("filesTabViewSource")}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="h-3 w-3" />
+                            <span>{t("filesTabViewRendered")}</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    {isEditing ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={savingFile}
+                          onClick={() => void handleSaveEditedFile()}
+                          className="inline-flex items-center gap-1 rounded bg-[var(--accent-neutral)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+                        >
+                          <Save className="h-3 w-3" />
+                          <span>{savingFile ? t("saving") : t("save")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsEditing(false);
+                            setEditDraft(fileContent);
+                          }}
+                          className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          {t("cancel")}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditDraft(fileContent);
+                          setIsEditing(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>{t("filesTabEditBtn")}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleSendFileSelectionToAi}
+                      title={t("filesTabAskAiRewrite")}
+                      className="inline-flex items-center gap-1 rounded border border-[var(--accent-neutral)]/40 bg-[var(--accent-neutral)]/12 px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-neutral)]/20"
+                    >
+                      <Sparkles className="h-3 w-3 text-amber-400" />
+                      <span>{t("filesTabAskAiRewrite")}</span>
+                    </button>
+                  </>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -1353,8 +2056,95 @@ function FilesTab({ projectPath, roots }: { projectPath: string | null; roots: P
                 )}
               </div>
             </div>
+
             {readError ? (
               <div className="p-3 text-xs text-[var(--status-error)]">{readError}</div>
+            ) : isSelectedImage ? (
+              <div className="flex flex-1 flex-col items-center justify-center overflow-auto p-4">
+                {imagePreviewUrl ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setImageLightboxOpen(true)}
+                      className="group relative overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] shadow-md transition-transform hover:scale-[1.01]"
+                    >
+                      <img
+                        src={imagePreviewUrl}
+                        alt={selectedFile}
+                        className="max-h-[420px] max-w-full object-contain"
+                      />
+                    </button>
+                    <span className="mt-2 text-[11px] text-[var(--text-muted)]">
+                      {t("filesTabClickImageLightbox")}
+                    </span>
+                    {imageLightboxOpen && (
+                      <ImageLightboxModal
+                        items={[
+                          {
+                            src: imagePreviewUrl,
+                            label: selectedFile,
+                            resolvedPath: selectedFile,
+                          },
+                        ]}
+                        initialIndex={0}
+                        onClose={() => setImageLightboxOpen(false)}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <div className="text-xs text-[var(--text-muted)]">{t("loading")}</div>
+                )}
+              </div>
+            ) : isSelectedOfficeDoc ? (
+              <div className="flex flex-1 flex-col items-start gap-3 overflow-auto p-4">
+                <FileAttachmentCard
+                  attachment={{
+                    name: selectedFile.split("/").pop() ?? selectedFile,
+                    path: selectedFile,
+                    type: "file",
+                  }}
+                  workspacePath={effectiveRoot}
+                  variant="bubble"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    void previewDocumentInWorkPanel({
+                      filePath: selectedFile,
+                      workspacePath: effectiveRoot,
+                      title: selectedFile.split("/").pop() ?? selectedFile,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>{t("docPreviewBtn")}</span>
+                </button>
+              </div>
+            ) : isEditing ? (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <textarea
+                  ref={editorRef}
+                  value={editDraft}
+                  onChange={(e) => setEditDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+                      e.preventDefault();
+                      void handleSaveEditedFile();
+                    }
+                  }}
+                  spellCheck={false}
+                  className="min-h-0 flex-1 resize-none bg-[var(--bg-canvas)] p-3 font-mono text-[12px] leading-relaxed text-[var(--text-primary)] outline-none"
+                />
+                <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[10.5px] text-[var(--text-muted)]">
+                  <span>{t("filesTabEditorHint")}</span>
+                  <span className="font-mono">{editDraft.split("\n").length} lines</span>
+                </div>
+              </div>
+            ) : isSelectedMarkdown && mdViewMode === "rendered" ? (
+              <div className="selectable-content min-h-0 flex-1 overflow-auto p-4">
+                <MarkdownRenderer content={fileContent} />
+              </div>
             ) : (
               <ShikiCodeView
                 code={fileContent}

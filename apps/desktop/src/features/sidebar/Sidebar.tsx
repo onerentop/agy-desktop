@@ -21,6 +21,7 @@ import {
   GitBranch,
   GitFork,
   GitMerge,
+  Image as ImageIcon,
   MessageSquare,
   MoreHorizontal,
   PanelLeftClose,
@@ -614,6 +615,30 @@ export function Sidebar() {
             >
               <FileCode className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
               <span>{t("exportJson")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenSessionMenuId(null);
+                void exportSession(sess.id, "pdf");
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <FileText className="h-3.5 w-3.5 text-rose-400" />
+              <span>{t("exportPdf")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenSessionMenuId(null);
+                void exportSession(sess.id, "png");
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <ImageIcon className="h-3.5 w-3.5 text-sky-400" />
+              <span>{t("exportPng")}</span>
             </button>
             <button
               type="button"

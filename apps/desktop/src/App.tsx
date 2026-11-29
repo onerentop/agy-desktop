@@ -60,6 +60,11 @@ const StartupGuideDialog = lazy(() =>
 const WorkPanel = lazy(() =>
   import("./features/work-panel/WorkPanel.tsx").then((m) => ({ default: m.WorkPanel })),
 );
+const TerminalDrawer = lazy(() =>
+  import("./features/work-panel/TerminalDrawer.tsx").then((m) => ({
+    default: m.TerminalDrawer,
+  })),
+);
 const WorktreeModalsHost = lazy(() =>
   import("./features/worktree/WorktreeModals.tsx").then((m) => ({
     default: m.WorktreeModalsHost,
@@ -73,6 +78,11 @@ export function App() {
   const mainView = useAppStore((s) => s.mainView);
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
   const workPanelMaximized = useAppStore((s) => s.workPanelMaximized);
+  const terminalOpen = useAppStore((s) => s.terminalOpen);
+  const setTerminalOpen = useAppStore((s) => s.setTerminalOpen);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const sessions = useAppStore((s) => s.sessions);
+  const allProjects = useAppStore((s) => s.allProjects);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const cloneModalOpen = useAppStore((s) => s.cloneModalOpen);
@@ -266,6 +276,20 @@ export function App() {
       if (matchesKeybinding(ev, resolveKeybinding("navForward", kb, platform), platform)) {
         ev.preventDefault();
         if (!ev.repeat) state.navigateForward();
+        return;
+      }
+
+      // Built-in interactive terminal toggle (Ctrl+`)
+      if (ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey && ev.code === "Backquote") {
+        ev.preventDefault();
+        state.toggleTerminalOpen();
+        return;
+      }
+
+      // Workspace full-text code search (Ctrl/Cmd+Shift+F)
+      if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "f") {
+        ev.preventDefault();
+        state.openWorkspaceContentSearch();
       }
     };
 
@@ -274,28 +298,44 @@ export function App() {
   }, []);
 
   const hideChatForMaximizedPanel = workPanelOpen && workPanelMaximized;
+  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
+  const activeProject = activeSession?.projectId
+    ? (allProjects.find((p) => p.id === activeSession.projectId) ?? null)
+    : null;
+  const effectiveWorkspacePath = activeSession?.worktreePath ?? activeProject?.rootPath ?? null;
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Titlebar />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
-        <main className="relative flex min-w-0 flex-1 overflow-hidden">
+        <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
           <ToastHost />
-          <Suspense fallback={null}>
-            {mainView === "extensions" ? (
-              <ExtensionsCenter />
-            ) : mainView === "scheduled" ? (
-              <ScheduledPage />
-            ) : mainView === "projects" ? (
-              <ProjectsPage />
-            ) : (
-              <>
-                {!hideChatForMaximizedPanel && <ChatPane />}
-                {workPanelMounted && <WorkPanel />}
-              </>
-            )}
-          </Suspense>
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            <Suspense fallback={null}>
+              {mainView === "extensions" ? (
+                <ExtensionsCenter />
+              ) : mainView === "scheduled" ? (
+                <ScheduledPage />
+              ) : mainView === "projects" ? (
+                <ProjectsPage />
+              ) : (
+                <>
+                  {!hideChatForMaximizedPanel && <ChatPane />}
+                  {workPanelMounted && <WorkPanel />}
+                </>
+              )}
+            </Suspense>
+          </div>
+          {terminalOpen && (
+            <Suspense fallback={null}>
+              <TerminalDrawer
+                open={terminalOpen}
+                workspacePath={effectiveWorkspacePath}
+                onClose={() => setTerminalOpen(false)}
+              />
+            </Suspense>
+          )}
         </main>
       </div>
 

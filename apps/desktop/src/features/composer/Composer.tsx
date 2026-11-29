@@ -30,6 +30,10 @@ import { ImageGenPopover } from "./ImageGenPopover.tsx";
 const BUILTIN_SLASH_COMMANDS: Array<{ name: string; description: string }> = [
   { name: "new", description: "Start a new session" },
   { name: "compact", description: "Compact context into a checkpoint (/compact)" },
+  {
+    name: "rewind",
+    description: "Rewind chat and/or workspace files to a previous turn (/rewind)",
+  },
   { name: "image", description: "Generate or edit an image with aspect ratio & style controls" },
   { name: "plan", description: "Switch to Plan mode (/plan [prompt])" },
   { name: "goal", description: "Switch to Goal mode (/goal [prompt])" },
@@ -384,6 +388,12 @@ export function Composer({
           clearSessionDraft(session.id);
           await createSession(session.projectId, { reuseEmpty: false });
           showToast(t("clearedContext"), "info");
+          return;
+        }
+
+        if (cmd === "rewind") {
+          clearSessionDraft(session.id);
+          useAppStore.getState().requestRewindModal();
           return;
         }
 

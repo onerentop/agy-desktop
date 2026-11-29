@@ -17,7 +17,7 @@ export interface SessionExportBundle {
   exportedAt?: number;
 }
 
-export function sanitizeExportFilename(title: string, ext: "md" | "json"): string {
+export function sanitizeExportFilename(title: string, ext: "md" | "json" | "pdf" | "png"): string {
   const cleaned = title
     .trim()
     .replace(/[<>:"/\\|?*\p{Cc}]/gu, "-")

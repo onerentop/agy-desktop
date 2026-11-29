@@ -482,8 +482,8 @@ export interface AgyDesktopApi {
     }) => Promise<{ session: Session; branch: Session }>;
     exportSession: (
       sessionId: string,
-      format: "markdown" | "json",
-    ) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean }>;
+      format: "markdown" | "json" | "pdf" | "png",
+    ) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
     scanImportSources: () => Promise<ScannedExternalSession[]>;
     importSessions: (
       items: Array<{ source: ImportSourceKind; filePath: string; externalId?: string }>,
@@ -573,6 +573,29 @@ export interface AgyDesktopApi {
       projectPath: string,
       relPath: string,
     ) => Promise<{ content: string; truncated: boolean; byteLength: number }>;
+    writeText: (
+      projectPath: string,
+      relPath: string,
+      content: string,
+    ) => Promise<{ ok: boolean; byteLength?: number; error?: string }>;
+    searchContent: (input: {
+      projectPath: string;
+      query: string;
+      isRegex?: boolean;
+      caseSensitive?: boolean;
+      maxMatches?: number;
+    }) => Promise<{
+      matches: Array<{
+        relPath: string;
+        lineNo: number;
+        lineText: string;
+        matchStart: number;
+        matchEnd: number;
+      }>;
+      truncated: boolean;
+      scannedFiles: number;
+      error?: string;
+    }>;
     readImageDataUrl: (
       src: string,
       workspacePath?: string | null,
@@ -953,5 +976,23 @@ export interface AgyDesktopApi {
       trustedAt: number;
     }>;
     revoke: (input: { projectPath: string; fileRelPath?: string }) => Promise<{ ok: true }>;
+  };
+  terminal: {
+    create: (cwd?: string | null) => Promise<{
+      id: string;
+      cwd: string;
+      shell: string;
+      running: boolean;
+      startedAt: number;
+    }>;
+    write: (id: string, input: string) => Promise<{ ok: boolean; error?: string }>;
+    interrupt: (id: string) => Promise<{ ok: boolean }>;
+    getBuffer: (
+      id: string,
+    ) => Promise<{ ok: boolean; buffer: string; running: boolean; cwd?: string }>;
+    clearBuffer: (id: string) => Promise<void>;
+    close: (id: string) => Promise<void>;
+    onData: (listener: (event: { id: string; chunk: string }) => void) => () => void;
+    onExit: (listener: (event: { id: string; exitCode: number | null }) => void) => () => void;
   };
 }

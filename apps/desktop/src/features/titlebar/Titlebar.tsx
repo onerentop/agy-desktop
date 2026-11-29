@@ -5,12 +5,14 @@ import {
   FileCode,
   FileText,
   GitBranch,
+  Image as ImageIcon,
   OctagonAlert,
   PanelLeft,
   PanelRight,
   Radio,
   Search,
   Server,
+  Terminal,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -54,6 +56,7 @@ export function Titlebar() {
   const navHistory = useAppStore((s) => s.navHistory);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
+  const terminalOpen = useAppStore((s) => s.terminalOpen);
   const remoteHosts = useAppStore((s) => s.remoteHosts);
   const computerPolicy = useAppStore((s) => s.computerPolicy);
   const liveVoiceOpen = useAppStore((s) => s.liveVoiceOpen);
@@ -62,6 +65,7 @@ export function Titlebar() {
   const navigateBack = useAppStore((s) => s.navigateBack);
   const navigateForward = useAppStore((s) => s.navigateForward);
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen);
+  const toggleTerminalOpen = useAppStore((s) => s.toggleTerminalOpen);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const setLiveVoiceOpen = useAppStore((s) => s.setLiveVoiceOpen);
   const openSettings = useAppStore((s) => s.openSettings);
@@ -364,10 +368,49 @@ export function Titlebar() {
                   <FileCode className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                   <span>{t("exportJson")}</span>
                 </button>
+                <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void exportSession(activeSession.id, "pdf");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <FileText className="h-3.5 w-3.5 text-rose-400" />
+                  <span>{t("exportPdf")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void exportSession(activeSession.id, "png");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <ImageIcon className="h-3.5 w-3.5 text-sky-400" />
+                  <span>{t("exportPng")}</span>
+                </button>
               </div>
             )}
           </div>
         )}
+
+        <button
+          type="button"
+          onClick={toggleTerminalOpen}
+          title={`${t("terminalTitle")} (Ctrl+\`)`}
+          aria-label={t("terminalTitle")}
+          className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+            terminalOpen
+              ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Terminal className="h-3.5 w-3.5" />
+        </button>
 
         <NotificationCenter />
 
