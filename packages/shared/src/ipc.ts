@@ -152,6 +152,25 @@ export interface PreviewPickedElement {
   outerHtmlSnippet: string;
 }
 
+export interface PreviewChoiceSelection {
+  tabId: string;
+  url: string;
+  title: string;
+  choiceId: string;
+  label: string;
+  prompt?: string;
+  autoSend?: boolean;
+}
+
+export interface OpenPreviewHtmlInput {
+  html?: string;
+  filePath?: string;
+  title?: string;
+  newTab?: boolean;
+  tabId?: string;
+  workspacePath?: string | null;
+}
+
 export interface PreviewTabState {
   tabId: string;
   url: string;
@@ -664,6 +683,7 @@ export interface AgyDesktopApi {
       relPath: string,
       tabId?: string,
     ) => Promise<PreviewTabsState>;
+    openPreviewHtml: (input: OpenPreviewHtmlInput) => Promise<PreviewTabsState>;
     goBack: (tabId?: string) => Promise<void>;
     goForward: (tabId?: string) => Promise<void>;
     reload: (tabId?: string) => Promise<void>;
@@ -673,6 +693,7 @@ export interface AgyDesktopApi {
     clearConsoleEntries: (tabId?: string) => Promise<void>;
     onStateChange: (listener: (state: PreviewTabsState) => void) => () => void;
     onElementPicked: (listener: (element: PreviewPickedElement) => void) => () => void;
+    onChoiceSelected: (listener: (choice: PreviewChoiceSelection) => void) => () => void;
     onConsoleEntry: (listener: (tabId: string, entry: PreviewConsoleEntry) => void) => () => void;
   };
   scheduled: {

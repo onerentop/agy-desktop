@@ -1,7 +1,7 @@
 import { enableCompileCache } from "node:module";
 import path from "node:path";
 import type { AcpNormalizedEvent, CloseBehavior, LauncherAction } from "@agy-desktop/shared";
-import { app, type BrowserWindow, crashReporter, session } from "electron";
+import { app, type BrowserWindow, crashReporter, protocol, session } from "electron";
 import { AgentBridge } from "./agentBridge.ts";
 import {
   APP_DISPLAY_NAME,
@@ -22,6 +22,7 @@ import { applyElectronProxy } from "./networkProxy.ts";
 import { NotificationService } from "./notificationService.ts";
 import { OrchestratorService } from "./orchestratorService.ts";
 import { PowerService } from "./powerService.ts";
+import { PREVIEW_ARTIFACT_SCHEME, PreviewArtifactRegistry } from "./previewArtifactProtocol.ts";
 import { PreviewViewManager } from "./previewView.ts";
 import { RemoteSshService } from "./remoteSshService.ts";
 import { SchedulerService } from "./schedulerService.ts";
@@ -72,6 +73,19 @@ function showAndFocusMainWindow(): void {
   mainWindow.show();
   mainWindow.focus();
 }
+
+// Register secure custom protocol for built-in interactive HTML previews (no open TCP port)
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: PREVIEW_ARTIFACT_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+]);
 
 // Preserve existing userData directory before setting display name / Windows AUMID
 const preservedDefaultUserDataDir = app.getPath("userData");
@@ -176,6 +190,12 @@ app
       }
     };
 
+    const previewArtifactRegistry = new PreviewArtifactRegistry(
+      path.join(userDataDir, "preview-artifacts"),
+      () => [path.join(userDataDir, "profiles"), path.join(userDataDir, "antigravity-acp")],
+    );
+    previewArtifactRegistry.installOnSession(session.fromPartition(PREVIEW_SESSION_PARTITION));
+
     previewManager = new PreviewViewManager(
       () => mainWindow,
       (state) => {
@@ -184,9 +204,15 @@ app
         }
       },
       {
+        artifactRegistry: previewArtifactRegistry,
         onElementPicked: (element) => {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send("preview:elementPicked", element);
+          }
+        },
+        onChoiceSelected: (choice) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("preview:choiceSelected", choice);
           }
         },
         onConsoleEntry: (tabId, entry) => {

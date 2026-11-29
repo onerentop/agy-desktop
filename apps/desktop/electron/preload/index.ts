@@ -1,6 +1,7 @@
 import type {
   AcpNormalizedEvent,
   AgyDesktopApi,
+  PreviewChoiceSelection,
   PreviewConsoleEntry,
   PreviewPickedElement,
   PreviewTabsState,
@@ -255,6 +256,7 @@ const agyDesktop: AgyDesktopApi = {
     navigate: (url, tabId) => ipcRenderer.invoke("preview:navigate", url, tabId),
     openLocalHtml: (workspacePath, relPath, tabId) =>
       ipcRenderer.invoke("preview:openLocalHtml", workspacePath, relPath, tabId),
+    openPreviewHtml: (input) => ipcRenderer.invoke("preview:openPreviewHtml", input),
     goBack: (tabId) => ipcRenderer.invoke("preview:goBack", tabId),
     goForward: (tabId) => ipcRenderer.invoke("preview:goForward", tabId),
     reload: (tabId) => ipcRenderer.invoke("preview:reload", tabId),
@@ -279,6 +281,15 @@ const agyDesktop: AgyDesktopApi = {
       ipcRenderer.on("preview:elementPicked", handler);
       return () => {
         ipcRenderer.removeListener("preview:elementPicked", handler);
+      };
+    },
+    onChoiceSelected: (listener) => {
+      const handler = (_ev: Electron.IpcRendererEvent, choice: PreviewChoiceSelection) => {
+        listener(choice);
+      };
+      ipcRenderer.on("preview:choiceSelected", handler);
+      return () => {
+        ipcRenderer.removeListener("preview:choiceSelected", handler);
       };
     },
     onConsoleEntry: (listener) => {

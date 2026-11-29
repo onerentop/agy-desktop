@@ -1815,6 +1815,20 @@ export function registerIpcHandlers(deps: {
     (_ev, workspacePath: string, relPath: string, tabId?: string) =>
       preview.openLocalHtml(workspacePath, relPath, tabId),
   );
+  ipcMain.handle(
+    "preview:openPreviewHtml",
+    (
+      _ev,
+      input: {
+        html?: string;
+        filePath?: string;
+        title?: string;
+        newTab?: boolean;
+        tabId?: string;
+        workspacePath?: string | null;
+      },
+    ) => preview.openPreviewHtml(input),
+  );
   ipcMain.handle("preview:goBack", (_ev, tabId?: string) => preview.goBack(tabId));
   ipcMain.handle("preview:goForward", (_ev, tabId?: string) => preview.goForward(tabId));
   ipcMain.handle("preview:reload", (_ev, tabId?: string) => preview.reload(tabId));

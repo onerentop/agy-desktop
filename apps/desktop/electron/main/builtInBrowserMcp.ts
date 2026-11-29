@@ -83,7 +83,7 @@ const BROWSER_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "browser_open",
     description:
-      "Open and show AGY Desktop's built-in right-side Preview browser panel so the user can watch live. Optionally navigate to a URL (reuses the active tab unless newTab is true).",
+      'Open and show AGY Desktop\'s built-in right-side Preview browser panel so the user can watch or interact live. Supports remote http(s) URLs, inline interactive HTML (`html`), or local `.html` files (`filePath`, rendered via secure `agy-preview://` with no open port). For option comparisons or prototypes, add `data-agy-choice`, `data-agy-label`, `data-agy-prompt`, and optional `data-agy-auto-send="true"` on clickable buttons so the user can pick directly in Preview and send their choice back to chat.',
     inputSchema: {
       type: "object",
       properties: {
@@ -91,6 +91,20 @@ const BROWSER_MCP_TOOLS: McpToolDefinition[] = [
           type: "string",
           description:
             "Optional http(s) URL to load immediately (e.g. https://www.baidu.com or http://localhost:5173).",
+        },
+        html: {
+          type: "string",
+          description:
+            "Optional self-contained HTML string to render directly inside the right-side Preview browser via secure `agy-preview://` protocol.",
+        },
+        filePath: {
+          type: "string",
+          description:
+            "Optional local `.html`/`.htm` file path (inside workspace or session scratch directory) to open directly in the right-side Preview browser with hot reload.",
+        },
+        title: {
+          type: "string",
+          description: "Optional tab title when opening `html` or `filePath`.",
         },
         newTab: {
           type: "boolean",
@@ -1716,6 +1730,9 @@ export class BuiltInBrowserMcpServer {
           await this.revealAndWaitIfNeeded();
           const tab = await this.browser.openForAutomation({
             url: asString(args.url),
+            html: asString(args.html),
+            filePath: asString(args.filePath),
+            title: asString(args.title),
             newTab: asBoolean(args.newTab),
             timeoutMs: asNumber(args.timeoutMs),
           });

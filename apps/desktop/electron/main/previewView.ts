@@ -3,13 +3,21 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type {
+  OpenPreviewHtmlInput,
   PreviewBounds,
+  PreviewChoiceSelection,
   PreviewConsoleEntry,
   PreviewPickedElement,
   PreviewTabState,
   PreviewTabsState,
 } from "@agy-desktop/shared";
 import { type BrowserWindow, type WebContents, WebContentsView } from "electron";
+import {
+  buildPreviewChoiceBridgeScript,
+  isPreviewArtifactUrl,
+  type PreviewArtifactRegistry,
+  parseChoiceConsoleMessage,
+} from "./previewArtifactProtocol.ts";
 import { PREVIEW_SESSION_PARTITION } from "./security.ts";
 
 const TITLEBAR_HEIGHT = 46;
@@ -63,6 +71,9 @@ export interface PreviewBrowserController {
   getState(): PreviewTabsState;
   openForAutomation(input?: {
     url?: string;
+    html?: string;
+    filePath?: string;
+    title?: string;
     newTab?: boolean;
     timeoutMs?: number;
   }): Promise<PreviewTabState>;
@@ -153,6 +164,7 @@ export function sanitizePreviewUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "about:blank";
   if (trimmed === "about:blank") return "about:blank";
+  if (isPreviewArtifactUrl(trimmed)) return trimmed;
 
   const hasExplicitScheme =
     /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^[a-zA-Z0-9.-]+:\d+(?:[/?#]|$)/.test(trimmed);
@@ -234,6 +246,9 @@ export function isAllowedPreviewNavigation(url: string, allowedLocalDir: string 
   const trimmed = url.trim();
   if (!trimmed) return false;
   if (trimmed === "about:blank") return true;
+  if (isPreviewArtifactUrl(trimmed)) {
+    return true;
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -270,10 +285,13 @@ interface PreviewTabEntry {
   consoleEntries: PreviewConsoleEntry[];
   pickerActive: boolean;
   pickerNonce: string | null;
+  choiceNonce: string | null;
 }
 
 export interface PreviewViewCallbacks {
+  artifactRegistry?: PreviewArtifactRegistry;
   onElementPicked?: (element: PreviewPickedElement) => void;
+  onChoiceSelected?: (choice: PreviewChoiceSelection) => void;
   onConsoleEntry?: (tabId: string, entry: PreviewConsoleEntry) => void;
 }
 
@@ -427,6 +445,7 @@ export class PreviewViewManager implements PreviewBrowserController {
       consoleEntries: [],
       pickerActive: false,
       pickerNonce: null,
+      choiceNonce: null,
     };
 
     const pushConsoleEntry = (item: Omit<PreviewConsoleEntry, "id" | "timestamp">) => {
@@ -460,12 +479,32 @@ export class PreviewViewManager implements PreviewBrowserController {
     });
     view.webContents.on("did-start-loading", sync);
     view.webContents.on("did-stop-loading", sync);
+    view.webContents.on("did-finish-load", () => {
+      const currentUrl =
+        (!view.webContents.isDestroyed() && view.webContents.getURL()) || entry.url;
+      if (isPreviewArtifactUrl(currentUrl)) {
+        const nonce = crypto.randomBytes(12).toString("hex");
+        entry.choiceNonce = nonce;
+        void view.webContents
+          .executeJavaScript(buildPreviewChoiceBridgeScript(nonce), true)
+          .catch(() => {});
+      } else {
+        entry.choiceNonce = null;
+      }
+    });
     view.webContents.on("did-navigate", (_ev, url) => {
       entry.url = url;
       entry.consoleEntries = [];
       entry.pickerActive = false;
       entry.pickerNonce = null;
-      if (entry.localFilePath !== null && !url.startsWith("file://")) {
+      if (!isPreviewArtifactUrl(url)) {
+        entry.choiceNonce = null;
+      }
+      if (
+        entry.localFilePath !== null &&
+        !url.startsWith("file://") &&
+        !isPreviewArtifactUrl(url)
+      ) {
         this.closeTabWatcher(entry);
       }
       sync();
@@ -565,6 +604,23 @@ export class PreviewViewManager implements PreviewBrowserController {
           }
         }
         return;
+      }
+
+      if (entry.choiceNonce) {
+        const wc = entry.view.webContents;
+        const currentUrl = (!wc.isDestroyed() && wc.getURL()) || entry.url;
+        if (isPreviewArtifactUrl(currentUrl)) {
+          const parsedChoice = parseChoiceConsoleMessage(msg, entry.choiceNonce);
+          if (parsedChoice) {
+            this.callbacks.onChoiceSelected?.({
+              tabId,
+              url: currentUrl,
+              title: (!wc.isDestroyed() && wc.getTitle()) || entry.title || "Preview",
+              ...parsedChoice,
+            });
+            return;
+          }
+        }
       }
 
       const level: PreviewConsoleEntry["level"] | null =
@@ -757,6 +813,88 @@ export class PreviewViewManager implements PreviewBrowserController {
     return this.getState();
   }
 
+  /**
+   * Opens either inline HTML or an allowlisted local `.html` file inside the right-side Preview
+   * browser via the zero-port `agy-preview://artifact/<id>/index.html` custom protocol, with
+   * automatic file hot reload and nonce-authenticated choice selection bridge.
+   */
+  async openPreviewHtml(input: OpenPreviewHtmlInput): Promise<PreviewTabsState> {
+    const registry = this.callbacks.artifactRegistry;
+    if (!registry) {
+      throw new Error("Built-in preview artifact protocol is not initialized.");
+    }
+    const html = typeof input.html === "string" ? input.html : "";
+    const rawFilePath = typeof input.filePath === "string" ? input.filePath.trim() : "";
+    if (!html && !rawFilePath) {
+      throw new Error("Either 'html' or 'filePath' is required to open HTML preview.");
+    }
+
+    const extraRoots = input.workspacePath ? [input.workspacePath] : [];
+    const artifact = html
+      ? registry.registerHtml(html, input.title)
+      : registry.registerLocalFile(rawFilePath, extraRoots, input.title);
+
+    let entry = input.tabId ? this.tabs.get(input.tabId) : null;
+    if (!entry && !input.newTab) {
+      for (const existing of this.tabs.values()) {
+        if (existing.localFilePath === artifact.filePath || existing.url === artifact.url) {
+          entry = existing;
+          break;
+        }
+      }
+    }
+    if (!entry && !input.newTab && this.activeTabId) {
+      const active = this.tabs.get(this.activeTabId);
+      if (active && (active.url === "about:blank" || isPreviewArtifactUrl(active.url))) {
+        entry = active;
+      }
+    }
+    if (!entry) {
+      entry = this.createTabEntry(artifact.url);
+    }
+
+    this.activeTabId = entry.tabId;
+    if (this.lastBounds) {
+      this.attachActive();
+    }
+
+    this.closeTabWatcher(entry);
+    entry.localFilePath = artifact.filePath;
+    entry.workspaceRoot = path.dirname(artifact.filePath);
+    entry.title = artifact.title;
+    entry.url = artifact.url;
+
+    const dirToWatch = path.dirname(artifact.filePath);
+    const targetBasename = path.basename(artifact.filePath).toLowerCase();
+    try {
+      const currentEntry = entry;
+      currentEntry.watcher = fs.watch(dirToWatch, (_eventType, filename) => {
+        if (filename && filename.toString().toLowerCase() !== targetBasename) {
+          const ext = path.extname(filename.toString()).toLowerCase();
+          if (ext !== ".css" && ext !== ".js" && ext !== ".html" && ext !== ".htm") {
+            return;
+          }
+        }
+        if (currentEntry.reloadTimer) clearTimeout(currentEntry.reloadTimer);
+        currentEntry.reloadTimer = setTimeout(() => {
+          currentEntry.reloadTimer = null;
+          if (!currentEntry.view.webContents.isDestroyed()) {
+            currentEntry.view.webContents.reload();
+          }
+        }, HOT_RELOAD_DEBOUNCE_MS);
+      });
+      currentEntry.watcher.on("error", () => {
+        this.closeTabWatcher(currentEntry);
+      });
+    } catch {
+      // Non-fatal if OS watch limit hit
+    }
+
+    await entry.view.webContents.loadURL(artifact.url).catch(() => {});
+    this.emit();
+    return this.getState();
+  }
+
   goBack(tabId?: string): void {
     const entry = this.tabs.get(tabId ?? this.activeTabId ?? "");
     if (
@@ -869,9 +1007,29 @@ export class PreviewViewManager implements PreviewBrowserController {
 
   async openForAutomation(input?: {
     url?: string;
+    html?: string;
+    filePath?: string;
+    title?: string;
     newTab?: boolean;
     timeoutMs?: number;
   }): Promise<PreviewTabState> {
+    if (input?.html || input?.filePath) {
+      const state = await this.openPreviewHtml({
+        html: input.html,
+        filePath: input.filePath,
+        title: input.title,
+        newTab: input.newTab,
+      });
+      const activeEntry = state.activeTabId ? this.tabs.get(state.activeTabId) : null;
+      if (activeEntry) {
+        await this.waitForWebContentsLoad(activeEntry.view.webContents, input.timeoutMs);
+        this.emit();
+        return this.serializeTab(activeEntry);
+      }
+      const first = state.tabs[0];
+      if (first) return first;
+      throw new Error("Failed to open HTML preview tab.");
+    }
     const rawUrl = input?.url?.trim();
     const activeId = this.activeTabId;
     const shouldCreateNew = Boolean(input?.newTab) || this.tabs.size === 0 || !activeId;
