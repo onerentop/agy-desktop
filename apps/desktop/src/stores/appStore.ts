@@ -283,6 +283,11 @@ interface AppState {
     newTab?: boolean;
     workspacePath?: string | null;
   }) => Promise<void>;
+  previewDocumentInWorkPanel: (input: {
+    filePath: string;
+    workspacePath?: string | null;
+    title?: string;
+  }) => Promise<void>;
   openScheduled: (taskId?: string | null) => void;
   closeScheduled: () => void;
   setSelectedScheduledTaskId: (taskId: string | null) => void;
@@ -991,6 +996,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       get().setWorkPanelOpen(true, "preview");
       await window.agyDesktop.preview.openPreviewHtml(input);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  },
+
+  previewDocumentInWorkPanel: async (input) => {
+    try {
+      const res = await window.agyDesktop.files.previewDocument({
+        filePath: input.filePath,
+        workspacePath: input.workspacePath ?? null,
+        title: input.title,
+        isDark: get().resolvedIsDark,
+      });
+      if (!res.ok) {
+        get().showToast(res.error ?? "Failed to preview document", "error");
+        return;
+      }
+      get().setWorkPanelOpen(true, "preview");
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err), "error");
     }
@@ -1757,7 +1780,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setWorkPanelWidth: (width) => {
     const state = get();
-    const minMainWidth = 450;
+    const minMainWidth = 340;
     const currentSidebar = state.sidebarCollapsed ? 48 : state.sidebarWidth;
     const availableForPanel = window.innerWidth - currentSidebar - minMainWidth;
     let collapseSidebar = state.sidebarCollapsed;
@@ -1765,13 +1788,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (width > availableForPanel && !state.sidebarCollapsed) {
       const availableCollapsed = window.innerWidth - 48 - minMainWidth;
-      if (width <= availableCollapsed) {
+      if (width > maxPanel) {
         collapseSidebar = true;
         maxPanel = Math.max(300, availableCollapsed);
       }
     }
 
-    const clamped = Math.min(Math.min(820, maxPanel), Math.max(300, width));
+    const clamped = Math.min(maxPanel, Math.max(300, width));
     set({ workPanelWidth: clamped, sidebarCollapsed: collapseSidebar });
   },
 

@@ -895,6 +895,50 @@ export class PreviewViewManager implements PreviewBrowserController {
     return this.getState();
   }
 
+  async openLocalPdf(input: {
+    filePath: string;
+    title?: string;
+    newTab?: boolean;
+    extraRoots?: string[];
+  }): Promise<PreviewTabsState> {
+    const registry = this.callbacks.artifactRegistry;
+    if (!registry) {
+      throw new Error("Built-in preview artifact protocol is not initialized.");
+    }
+    const artifact = registry.registerLocalPdf(input.filePath, input.extraRoots ?? [], input.title);
+    let entry: PreviewTabEntry | null = null;
+    if (!input.newTab) {
+      for (const existing of this.tabs.values()) {
+        if (existing.localFilePath === artifact.filePath || existing.url === artifact.url) {
+          entry = existing;
+          break;
+        }
+      }
+    }
+    if (!entry && !input.newTab && this.activeTabId) {
+      const active = this.tabs.get(this.activeTabId);
+      if (active && (active.url === "about:blank" || isPreviewArtifactUrl(active.url))) {
+        entry = active;
+      }
+    }
+    if (!entry) {
+      entry = this.createTabEntry(artifact.url);
+    }
+    this.activeTabId = entry.tabId;
+    if (this.lastBounds) {
+      this.attachActive();
+    }
+    this.closeTabWatcher(entry);
+    entry.localFilePath = artifact.filePath;
+    entry.workspaceRoot = path.dirname(artifact.filePath);
+    entry.title = artifact.title;
+    entry.url = artifact.url;
+
+    await entry.view.webContents.loadURL(artifact.url).catch(() => {});
+    this.emit();
+    return this.getState();
+  }
+
   goBack(tabId?: string): void {
     const entry = this.tabs.get(tabId ?? this.activeTabId ?? "");
     if (

@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
@@ -26,6 +27,11 @@ import {
   stripProtocolMarkers,
 } from "../../lib/protocolMarkers.ts";
 import { useAppStore } from "../../stores/appStore.ts";
+import {
+  FileAttachmentCard,
+  isPreviewableDocumentPath,
+  resolveMarkdownDocumentLink,
+} from "./FileAttachmentCard.tsx";
 import { GenUiCard } from "./GenUiCard.tsx";
 import {
   ImageLightboxModal,
@@ -335,48 +341,54 @@ function MermaidBlock({ code, isDark }: { code: string; isDark: boolean }) {
         />
       </div>
 
-      {zoomed && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={t("mermaidZoom")}
-          className="fixed inset-0 z-50 flex items-center justify-center p-6"
-        >
-          <button
-            type="button"
-            aria-label={t("close")}
-            onClick={() => setZoomed(false)}
-            className="fixed inset-0 bg-black/65 backdrop-blur-[2px]"
-          />
-          <div className="relative z-10 flex max-h-[90vh] w-[min(1120px,92vw)] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs">
-              <span className="font-mono font-semibold text-[var(--text-primary)]">mermaid</span>
-              <div className="flex items-center gap-2">
+      {zoomed &&
+        (typeof document !== "undefined"
+          ? createPortal(
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={t("mermaidZoom")}
+                className="fixed inset-0 z-50 flex items-center justify-center p-6"
+              >
                 <button
                   type="button"
-                  onClick={handleDownloadSvg}
-                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  <Download className="h-3 w-3" />
-                  <span>{t("mermaidDownloadSvg")}</span>
-                </button>
-                <button
-                  type="button"
+                  aria-label={t("close")}
                   onClick={() => setZoomed(false)}
-                  className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-            <div
-              className="flex flex-1 items-center justify-center overflow-auto bg-[var(--bg-sidebar)] p-6"
-              // biome-ignore lint/security/noDangerouslySetInnerHtml: Mermaid renders local SVG
-              dangerouslySetInnerHTML={{ __html: svg }}
-            />
-          </div>
-        </div>
-      )}
+                  className="fixed inset-0 bg-black/65 backdrop-blur-[2px]"
+                />
+                <div className="relative z-10 flex max-h-[90vh] w-[min(1120px,92vw)] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
+                  <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs">
+                    <span className="font-mono font-semibold text-[var(--text-primary)]">
+                      mermaid
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleDownloadSvg}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>{t("mermaidDownloadSvg")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setZoomed(false)}
+                        className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                  <div
+                    className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[var(--bg-sidebar)] p-6"
+                    // biome-ignore lint/security/noDangerouslySetInnerHtml: Mermaid renders local SVG
+                    dangerouslySetInnerHTML={{ __html: svg }}
+                  />
+                </div>
+              </div>,
+              document.body,
+            )
+          : null)}
     </>
   );
 }
@@ -591,6 +603,31 @@ const MarkdownChunk = memo(function MarkdownChunk({
           );
         },
         a({ href, children, ...props }) {
+          const docLink = resolveMarkdownDocumentLink(href, activeWorkspacePath);
+          if (docLink) {
+            const rawLabel = Children.toArray(children)
+              .map((child) => {
+                if (typeof child === "string" || typeof child === "number") return String(child);
+                if (isValidElement<{ children?: unknown }>(child)) {
+                  const inner = child.props?.children;
+                  if (typeof inner === "string" || typeof inner === "number") return String(inner);
+                }
+                return "";
+              })
+              .join("")
+              .trim();
+            return (
+              <FileAttachmentCard
+                attachment={{
+                  name: rawLabel || docLink.fileName,
+                  path: docLink.filePath,
+                  type: "file",
+                }}
+                workspacePath={activeWorkspacePath}
+                variant="markdown"
+              />
+            );
+          }
           return (
             <a
               {...props}
@@ -614,6 +651,11 @@ const MarkdownChunk = memo(function MarkdownChunk({
                       filePath: cleanPath,
                       workspacePath: activeWorkspacePath,
                     });
+                  } else if (isPreviewableDocumentPath(cleanPath)) {
+                    void useAppStore.getState().previewDocumentInWorkPanel({
+                      filePath: cleanPath,
+                      workspacePath: activeWorkspacePath,
+                    });
                   } else {
                     void window.agyDesktop.projects.revealInFolder(cleanPath);
                   }
@@ -621,6 +663,11 @@ const MarkdownChunk = memo(function MarkdownChunk({
                   const cleanPath = rawTarget.replace(/#.*$/, "");
                   if (/\.html?$/i.test(cleanPath)) {
                     void useAppStore.getState().openPreviewHtmlInWorkPanel({
+                      filePath: cleanPath,
+                      workspacePath: activeWorkspacePath,
+                    });
+                  } else if (isPreviewableDocumentPath(cleanPath)) {
+                    void useAppStore.getState().previewDocumentInWorkPanel({
                       filePath: cleanPath,
                       workspacePath: activeWorkspacePath,
                     });
@@ -639,6 +686,11 @@ const MarkdownChunk = memo(function MarkdownChunk({
                     const joined = `${base}${sep}${cleanRel.replace(/[/\\]+/g, sep)}`;
                     if (/\.html?$/i.test(cleanRel)) {
                       void useAppStore.getState().openPreviewHtmlInWorkPanel({
+                        filePath: joined,
+                        workspacePath: activeWorkspacePath,
+                      });
+                    } else if (isPreviewableDocumentPath(cleanRel)) {
+                      void useAppStore.getState().previewDocumentInWorkPanel({
                         filePath: joined,
                         workspacePath: activeWorkspacePath,
                       });

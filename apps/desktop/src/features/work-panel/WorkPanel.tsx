@@ -1527,10 +1527,11 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
     let cancelled = false;
     const readBounds = () => {
       const rect = el.getBoundingClientRect();
+      // Inset left edge by 2px so native WebContentsView never occludes the left resize handle
       return {
-        x: Math.round(rect.left),
+        x: Math.round(rect.left) + 2,
         y: Math.round(rect.top),
-        width: Math.round(rect.width),
+        width: Math.max(0, Math.round(rect.width) - 2),
         height: Math.round(rect.height),
       };
     };
@@ -1931,6 +1932,7 @@ export function WorkPanel() {
 
   const dragging = useRef(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const [isResizing, setIsResizing] = useState(false);
   const [tabMenu, setTabMenu] = useState<{ tab: WorkPanelTab; x: number; y: number } | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
 
@@ -2006,28 +2008,40 @@ export function WorkPanel() {
     releaseNotesOpen ||
     liveVoiceOpen ||
     tabMenu !== null ||
+    isResizing ||
     Object.values(openFloatingWidgets).some(Boolean) ||
     mainView !== "chat";
 
   const activePluginView = pluginViews.find((v) => v.tabId === workPanelTab) ?? null;
 
-  const onMouseDownResize = () => {
+  const onMouseDownResize = (ev: React.MouseEvent) => {
     if (workPanelMaximized) return;
+    ev.preventDefault();
     dragging.current = true;
-    const onMove = (ev: MouseEvent) => {
+    setIsResizing(true);
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    const onMove = (moveEv: MouseEvent) => {
       if (!dragging.current) return;
-      setWorkPanelWidth(window.innerWidth - ev.clientX);
+      setWorkPanelWidth(window.innerWidth - moveEv.clientX);
     };
     const cleanup = () => {
       dragging.current = false;
+      setIsResizing(false);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", cleanup);
+      window.removeEventListener("blur", cleanup);
       dragCleanupRef.current = null;
     };
     dragCleanupRef.current?.();
     dragCleanupRef.current = cleanup;
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", cleanup);
+    window.addEventListener("blur", cleanup);
   };
 
   return (
@@ -2037,13 +2051,17 @@ export function WorkPanel() {
         workPanelMaximized ? "min-w-0 flex-1" : "shrink-0"
       }`}
     >
-      {/* Resize handle (double-click resets to 360px) */}
+      {/* Full-height resize handle extending slightly left so native WebContentsView never steals hover/drag */}
       {!workPanelMaximized && (
         <hr
           aria-orientation="vertical"
           onMouseDown={onMouseDownResize}
           onDoubleClick={resetWorkPanelWidth}
-          className="absolute top-0 left-0 z-10 m-0 h-full w-1 cursor-col-resize border-0 bg-transparent hover:bg-[var(--border-strong)]"
+          className={`absolute top-0 -left-2 z-30 m-0 h-full w-3 cursor-col-resize border-0 bg-transparent select-none after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] after:-translate-x-1/2 after:transition-colors after:content-[''] ${
+            isResizing
+              ? "after:bg-[var(--accent-neutral)]"
+              : "after:bg-transparent hover:after:bg-[var(--border-strong)]"
+          }`}
         />
       )}
 

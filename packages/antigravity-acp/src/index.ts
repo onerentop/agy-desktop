@@ -1,6 +1,7 @@
 export * from "./attachments.ts";
 export * from "./auth.ts";
 export * from "./binary.ts";
+export * from "./officeParser.ts";
 export * from "./pool.ts";
 export * from "./processHost.ts";
 export * from "./profile.ts";

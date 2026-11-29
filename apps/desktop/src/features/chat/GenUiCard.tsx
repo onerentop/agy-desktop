@@ -1,5 +1,6 @@
 import { Check, Code2, Copy, ExternalLink, Eye, Maximize2, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { buildGenUiSrcDoc } from "../../lib/genUiUtils.ts";
 import { useAppStore } from "../../stores/appStore.ts";
@@ -157,39 +158,45 @@ export function GenUiCard({
         )}
       </div>
 
-      {fullscreen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={t("genUiTitle")}
-          className="fixed inset-0 z-50 flex items-center justify-center p-6"
-        >
-          <button
-            type="button"
-            aria-label={t("close")}
-            onClick={() => setFullscreen(false)}
-            className="fixed inset-0 bg-black/65 backdrop-blur-[2px]"
-          />
-          <div className="relative z-10 flex h-[88vh] w-[min(1180px,92vw)] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs">
-              <span className="font-semibold text-[var(--text-primary)]">{t("genUiTitle")}</span>
-              <button
-                type="button"
-                onClick={() => setFullscreen(false)}
-                className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      {fullscreen &&
+        (typeof document !== "undefined"
+          ? createPortal(
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={t("genUiTitle")}
+                className="fixed inset-0 z-50 flex items-center justify-center p-6"
               >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <iframe
-              title={t("genUiTitle")}
-              sandbox="allow-scripts"
-              srcDoc={srcDoc}
-              className="min-h-0 w-full flex-1 border-0"
-            />
-          </div>
-        </div>
-      )}
+                <button
+                  type="button"
+                  aria-label={t("close")}
+                  onClick={() => setFullscreen(false)}
+                  className="fixed inset-0 bg-black/65 backdrop-blur-[2px]"
+                />
+                <div className="relative z-10 flex h-[88vh] w-[min(1180px,92vw)] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
+                  <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {t("genUiTitle")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFullscreen(false)}
+                      className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <iframe
+                    title={t("genUiTitle")}
+                    sandbox="allow-scripts"
+                    srcDoc={srcDoc}
+                    className="min-h-0 w-full flex-1 border-0"
+                  />
+                </div>
+              </div>,
+              document.body,
+            )
+          : null)}
     </>
   );
 }

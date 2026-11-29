@@ -195,6 +195,10 @@ const agyDesktop: AgyDesktopApi = {
     copyRichMessage: (input) => ipcRenderer.invoke("files:copyRichMessage", input),
     copyImageDataUrl: (dataUrl) => ipcRenderer.invoke("files:copyImageDataUrl", dataUrl),
     saveImageAs: (input) => ipcRenderer.invoke("files:saveImageAs", input),
+    previewDocument: (input) => ipcRenderer.invoke("files:previewDocument", input),
+    openWithSystemApp: (filePath, workspacePath) =>
+      ipcRenderer.invoke("files:openWithSystemApp", filePath, workspacePath ?? null),
+    saveDocumentAs: (input) => ipcRenderer.invoke("files:saveDocumentAs", input),
     searchNames: (projectPath, query, limit) =>
       ipcRenderer.invoke("files:searchNames", projectPath, query, limit),
     searchDirs: (projectPath, query, limit) =>

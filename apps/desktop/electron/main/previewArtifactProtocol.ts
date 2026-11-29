@@ -32,6 +32,8 @@ interface RegisteredPreviewArtifact {
   filePath: string;
   title: string;
   managedTempFile: boolean;
+  entryFileName?: string;
+  contentType?: string;
 }
 
 /**
@@ -188,11 +190,74 @@ export class PreviewArtifactRegistry {
       filePath: realFile,
       title: resolvedTitle,
       managedTempFile: false,
+      entryFileName: "index.html",
+      contentType: "text/html; charset=utf-8",
     });
     this.evictIfNeeded();
     return {
       id,
       url: `${PREVIEW_ARTIFACT_SCHEME}://${PREVIEW_ARTIFACT_HOST}/${id}/index.html`,
+      filePath: realFile,
+      title: resolvedTitle,
+    };
+  }
+
+  /**
+   * Registers an allowlisted local `.pdf` file for rendering in Chromium's built-in PDF viewer
+   * via `agy-preview://artifact/<id>/document.pdf`.
+   */
+  registerLocalPdf(
+    rawFilePath: string,
+    extraRoots: string[] = [],
+    title?: string,
+  ): { id: string; url: string; filePath: string; title: string } {
+    const candidate = normalizeLocalPreviewFilePath(rawFilePath);
+    if (!candidate) {
+      throw new Error("PDF file path is required.");
+    }
+    if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+      throw new Error(`PDF file not found: ${rawFilePath}`);
+    }
+    const ext = path.extname(candidate).toLowerCase();
+    if (ext !== ".pdf") {
+      throw new Error("Only .pdf files can be opened in built-in PDF preview.");
+    }
+
+    const roots = [this.artifactsDir, ...this.getExtraAllowedRoots(), ...extraRoots].filter(
+      (r) => typeof r === "string" && r.trim().length > 0,
+    );
+    const allowed = roots.some((root) => isPathWithinAllowedRoot(root, candidate));
+    if (!allowed) {
+      throw new Error(`Access denied: "${rawFilePath}" is outside allowed preview directories.`);
+    }
+
+    const realFile = fs.realpathSync(candidate);
+    for (const existing of this.artifacts.values()) {
+      if (existing.filePath === realFile && existing.contentType === "application/pdf") {
+        if (title?.trim()) existing.title = title.trim();
+        return {
+          id: existing.id,
+          url: `${PREVIEW_ARTIFACT_SCHEME}://${PREVIEW_ARTIFACT_HOST}/${existing.id}/document.pdf`,
+          filePath: existing.filePath,
+          title: existing.title,
+        };
+      }
+    }
+
+    const id = crypto.randomBytes(8).toString("hex");
+    const resolvedTitle = title?.trim() || path.basename(realFile);
+    this.artifacts.set(id, {
+      id,
+      filePath: realFile,
+      title: resolvedTitle,
+      managedTempFile: false,
+      entryFileName: "document.pdf",
+      contentType: "application/pdf",
+    });
+    this.evictIfNeeded();
+    return {
+      id,
+      url: `${PREVIEW_ARTIFACT_SCHEME}://${PREVIEW_ARTIFACT_HOST}/${id}/document.pdf`,
       filePath: realFile,
       title: resolvedTitle,
     };
@@ -226,10 +291,20 @@ export class PreviewArtifactRegistry {
       }
     });
 
-    if (restPath.length === 0 || (restPath.length === 1 && restPath[0] === "index.html")) {
+    const expectedEntry = entry.entryFileName ?? "index.html";
+    if (
+      restPath.length === 0 ||
+      (restPath.length === 1 && (restPath[0] === expectedEntry || restPath[0] === "index.html"))
+    ) {
       if (!fs.existsSync(entry.filePath) || !fs.statSync(entry.filePath).isFile()) return null;
-      return { filePath: entry.filePath, contentType: "text/html; charset=utf-8" };
+      return {
+        filePath: entry.filePath,
+        contentType: entry.contentType ?? "text/html; charset=utf-8",
+      };
     }
+
+    // PDF entries never expose sibling files
+    if (entry.contentType === "application/pdf") return null;
 
     // Subresource requests are strictly confined to the artifact's containing directory
     const baseDir = path.dirname(entry.filePath);

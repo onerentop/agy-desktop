@@ -21,6 +21,7 @@ import { buildImageGenerationPrompt } from "../../lib/imageControlUtils.ts";
 import { extractEmbeddedClipboardImages } from "../../lib/richClipboard.ts";
 import { insertTextAtCursor } from "../../lib/voiceState.ts";
 import { useAppStore } from "../../stores/appStore.ts";
+import { FileAttachmentCard } from "../chat/FileAttachmentCard.tsx";
 import { ImageAttachmentThumb } from "../chat/ImageAttachmentThumb.tsx";
 import { VoiceOverlay } from "../voice/VoiceOverlay.tsx";
 import { ContextUsagePopover } from "./ContextUsagePopover.tsx";
@@ -1035,23 +1036,18 @@ export function Composer({
                   }
                 />
               ) : (
-                <span
+                <FileAttachmentCard
                   key={att.path}
-                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
-                >
-                  <span className="max-w-[160px] truncate">{att.name}</span>
-                  {!lockedByPendingPlan && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setAttachments((prev) => prev.filter((item) => item.path !== att.path))
-                      }
-                      className="hover:text-[var(--text-primary)]"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </span>
+                  attachment={att}
+                  workspacePath={projectPath}
+                  variant="composer"
+                  onRemove={
+                    lockedByPendingPlan
+                      ? undefined
+                      : () =>
+                          setAttachments((prev) => prev.filter((item) => item.path !== att.path))
+                  }
+                />
               ),
             )}
           </div>

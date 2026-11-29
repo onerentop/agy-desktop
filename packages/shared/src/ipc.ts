@@ -587,6 +587,21 @@ export interface AgyDesktopApi {
       dataUrl: string;
       defaultName?: string;
     }) => Promise<{ ok: boolean; savedPath?: string; canceled?: boolean; error?: string }>;
+    previewDocument: (input: {
+      filePath: string;
+      workspacePath?: string | null;
+      title?: string;
+      isDark?: boolean;
+    }) => Promise<{ ok: boolean; url?: string; title?: string; kind?: string; error?: string }>;
+    openWithSystemApp: (
+      filePath: string,
+      workspacePath?: string | null,
+    ) => Promise<{ ok: boolean; error?: string }>;
+    saveDocumentAs: (input: {
+      filePath: string;
+      workspacePath?: string | null;
+      defaultName?: string;
+    }) => Promise<{ ok: boolean; savedPath?: string; canceled?: boolean; error?: string }>;
     searchNames: (projectPath: string, query: string, limit?: number) => Promise<string[]>;
     searchDirs: (projectPath: string, query: string, limit?: number) => Promise<string[]>;
     getPathForFile: (file: File) => string;

@@ -4,6 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  parseDelimitedText,
+  parseDocxBuffer,
+  parsePptxBuffer,
+  parseXlsxBuffer,
+} from "@agy-desktop/antigravity-acp";
 import type {
   AppConfig,
   AttachmentInput,
@@ -49,8 +55,17 @@ import type { LanWebUiServer } from "./lanWebUiServer.ts";
 import type { LauncherService } from "./launcherService.ts";
 import type { LocalAppsService } from "./localApps.ts";
 import { applyElectronProxy, testProxyConnectivity } from "./networkProxy.ts";
+import {
+  renderPresentationPreviewHtml,
+  renderSpreadsheetPreviewHtml,
+  renderWordPreviewHtml,
+} from "./officePreviewHtml.ts";
 import { checkConcurrencyBudget, type OrchestratorService } from "./orchestratorService.ts";
 import type { PowerService } from "./powerService.ts";
+import {
+  isPathWithinAllowedRoot,
+  normalizeLocalPreviewFilePath,
+} from "./previewArtifactProtocol.ts";
 import type { PreviewViewManager } from "./previewView.ts";
 import type { RemoteSshService } from "./remoteSshService.ts";
 import type { SchedulerService } from "./schedulerService.ts";
@@ -212,14 +227,73 @@ function mimeFromExt(filePath: string): { mimeType: string; type: "image" | "fil
       return { mimeType: "image/jpeg", type: "image" };
     case ".webp":
       return { mimeType: "image/webp", type: "image" };
+    case ".gif":
+      return { mimeType: "image/gif", type: "image" };
+    case ".bmp":
+      return { mimeType: "image/bmp", type: "image" };
     case ".pdf":
       return { mimeType: "application/pdf", type: "file" };
+    case ".xlsx":
+      return {
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        type: "file",
+      };
+    case ".xls":
+      return { mimeType: "application/vnd.ms-excel", type: "file" };
+    case ".docx":
+      return {
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        type: "file",
+      };
+    case ".doc":
+      return { mimeType: "application/msword", type: "file" };
+    case ".pptx":
+      return {
+        mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        type: "file",
+      };
+    case ".ppt":
+      return { mimeType: "application/vnd.ms-powerpoint", type: "file" };
+    case ".csv":
+      return { mimeType: "text/csv", type: "file" };
+    case ".tsv":
+      return { mimeType: "text/tab-separated-values", type: "file" };
     case ".json":
       return { mimeType: "application/json", type: "file" };
     case ".md":
       return { mimeType: "text/markdown", type: "file" };
-    default:
+    case ".html":
+    case ".htm":
+      return { mimeType: "text/html", type: "file" };
+    case ".xml":
+      return { mimeType: "application/xml", type: "file" };
+    case ".yaml":
+    case ".yml":
+      return { mimeType: "application/yaml", type: "file" };
+    case ".zip":
+      return { mimeType: "application/zip", type: "file" };
+    case ".txt":
+    case ".log":
+    case ".sql":
+    case ".js":
+    case ".jsx":
+    case ".ts":
+    case ".tsx":
+    case ".py":
+    case ".rs":
+    case ".go":
+    case ".java":
+    case ".c":
+    case ".cpp":
+    case ".h":
+    case ".css":
+    case ".sh":
+    case ".toml":
+    case ".diff":
+    case ".patch":
       return { mimeType: "text/plain", type: "file" };
+    default:
+      return { mimeType: "application/octet-stream", type: "file" };
   }
 }
 
@@ -1473,6 +1547,7 @@ export function registerIpcHandlers(deps: {
     ) => agent.resolvePlan(input),
   );
   const approvedImageAttachmentPaths = new Set<string>();
+  const approvedFileAttachmentPaths = new Set<string>();
 
   ipcMain.handle("agent:pickAttachments", async (): Promise<AttachmentInput[]> => {
     const win = getWindow();
@@ -1488,8 +1563,11 @@ export function registerIpcHandlers(deps: {
     if (res.canceled) return [];
     return res.filePaths.map((filePath) => {
       const { mimeType, type } = mimeFromExt(filePath);
+      const resolved = path.resolve(filePath);
       if (type === "image") {
-        approvedImageAttachmentPaths.add(path.resolve(filePath));
+        approvedImageAttachmentPaths.add(resolved);
+      } else {
+        approvedFileAttachmentPaths.add(resolved);
       }
       return {
         name: path.basename(filePath),
@@ -1542,8 +1620,11 @@ export function registerIpcHandlers(deps: {
           const stat = fs.statSync(filePath);
           if (!stat.isFile()) continue;
           const { mimeType, type } = mimeFromExt(filePath);
+          const resolved = path.resolve(filePath);
           if (type === "image") {
-            approvedImageAttachmentPaths.add(path.resolve(filePath));
+            approvedImageAttachmentPaths.add(resolved);
+          } else {
+            approvedFileAttachmentPaths.add(resolved);
           }
           out.push({
             name: path.basename(filePath),
@@ -1691,6 +1772,222 @@ export function registerIpcHandlers(deps: {
       }
       const buf = Buffer.from((match[2] ?? "").replace(/\s+/g, ""), "base64");
       await fs.promises.writeFile(result.filePath, buf);
+      return { ok: true, savedPath: result.filePath };
+    },
+  );
+
+  const SAFE_PREVIEW_DOC_EXTS = new Set([
+    ".xlsx",
+    ".csv",
+    ".tsv",
+    ".docx",
+    ".pptx",
+    ".pdf",
+    ".html",
+    ".htm",
+  ]);
+  const SAFE_SYSTEM_OPEN_DOC_EXTS = new Set([
+    ".xlsx",
+    ".xls",
+    ".csv",
+    ".tsv",
+    ".docx",
+    ".doc",
+    ".pptx",
+    ".ppt",
+    ".pdf",
+    ".txt",
+    ".md",
+    ".rtf",
+  ]);
+
+  const resolveAllowedDocumentPath = async (
+    rawFilePath: string,
+    workspacePath: string | null | undefined,
+    allowedExts: Set<string>,
+  ): Promise<{ ok: true; filePath: string; ext: string } | { ok: false; error: string }> => {
+    const trimmed = typeof rawFilePath === "string" ? rawFilePath.trim() : "";
+    if (!trimmed) return { ok: false, error: "File path is required." };
+
+    let candidate: string;
+    if (/^file:\/\//i.test(trimmed) || path.isAbsolute(trimmed)) {
+      candidate = normalizeLocalPreviewFilePath(trimmed);
+    } else if (workspacePath) {
+      if (trimmed.split(/[/\\]/).includes("..")) {
+        return { ok: false, error: "Invalid relative document path." };
+      }
+      candidate = path.resolve(workspacePath, trimmed);
+    } else {
+      return { ok: false, error: "Relative path requires an active workspace." };
+    }
+
+    if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+      return { ok: false, error: `Document not found: ${path.basename(candidate)}` };
+    }
+    const ext = path.extname(candidate).toLowerCase();
+    if (!allowedExts.has(ext)) {
+      return { ok: false, error: `Unsupported document format: ${ext || "unknown"}` };
+    }
+
+    const resolved = path.resolve(candidate);
+    const projects = await host.call("project.list", { includeArchived: true }).catch(() => []);
+    const projectRoots = projects.flatMap((p) => [p.rootPath, ...p.roots.map((r) => r.path)]);
+    const allowedRoots = [
+      ...(workspacePath ? [workspacePath] : []),
+      ...projectRoots,
+      path.join(activeDataDir, "profiles"),
+      path.join(activeDataDir, "pasted-images"),
+      path.join(activeDataDir, "preview-artifacts"),
+      os.homedir(),
+    ].filter((r) => typeof r === "string" && r.trim().length > 0);
+
+    const isApproved =
+      approvedFileAttachmentPaths.has(resolved) ||
+      allowedRoots.some((root) => isPathWithinAllowedRoot(root, resolved));
+    if (!isApproved) {
+      return { ok: false, error: "Access denied: file is outside allowed directories." };
+    }
+
+    return { ok: true, filePath: fs.realpathSync(resolved), ext };
+  };
+
+  ipcMain.handle(
+    "files:previewDocument",
+    async (
+      ev,
+      input: { filePath: string; workspacePath?: string | null; title?: string; isDark?: boolean },
+    ) => {
+      assertTrustedIpcSender(ev);
+      const checked = await resolveAllowedDocumentPath(
+        input?.filePath ?? "",
+        input?.workspacePath,
+        SAFE_PREVIEW_DOC_EXTS,
+      );
+      if (!checked.ok) return { ok: false, error: checked.error };
+
+      const { filePath, ext } = checked;
+      const title = input?.title?.trim() || path.basename(filePath);
+      const isDark = input?.isDark ?? true;
+
+      try {
+        if (ext === ".html" || ext === ".htm") {
+          const state = await preview.openPreviewHtml({
+            filePath,
+            title,
+            workspacePath: path.dirname(filePath),
+          });
+          const active = state.tabs.find((t) => t.tabId === state.activeTabId);
+          return { ok: true, url: active?.url, title, kind: "html" };
+        }
+
+        if (ext === ".pdf") {
+          const state = await preview.openLocalPdf({
+            filePath,
+            title,
+            extraRoots: [path.dirname(filePath)],
+          });
+          const active = state.tabs.find((t) => t.tabId === state.activeTabId);
+          return { ok: true, url: active?.url, title, kind: "pdf" };
+        }
+
+        const stat = fs.statSync(filePath);
+        if (stat.size > 25 * 1024 * 1024) {
+          return {
+            ok: false,
+            error: "Document exceeds 25MB preview limit. Use system app to open.",
+          };
+        }
+
+        let html = "";
+        let kind = "document";
+        if (ext === ".xlsx") {
+          const parsed = parseXlsxBuffer(await fs.promises.readFile(filePath), {
+            maxRowsPerSheet: 500,
+            maxCols: 60,
+          });
+          html = renderSpreadsheetPreviewHtml(parsed, title, filePath, isDark);
+          kind = "excel";
+        } else if (ext === ".csv" || ext === ".tsv") {
+          const rawText = await fs.promises.readFile(filePath, "utf8");
+          const parsed = parseDelimitedText(rawText, ext === ".tsv" ? "\t" : ",", {
+            maxRows: 500,
+            maxCols: 60,
+            sheetName: path.basename(filePath),
+          });
+          html = renderSpreadsheetPreviewHtml(parsed, title, filePath, isDark);
+          kind = "excel";
+        } else if (ext === ".docx") {
+          const parsed = parseDocxBuffer(await fs.promises.readFile(filePath));
+          html = renderWordPreviewHtml(parsed, title, filePath, isDark);
+          kind = "word";
+        } else if (ext === ".pptx") {
+          const parsed = parsePptxBuffer(await fs.promises.readFile(filePath));
+          html = renderPresentationPreviewHtml(parsed, title, filePath, isDark);
+          kind = "ppt";
+        }
+
+        if (!html) {
+          return { ok: false, error: `Preview not available for ${ext}` };
+        }
+
+        const state = await preview.openPreviewHtml({ html, title });
+        const active = state.tabs.find((t) => t.tabId === state.activeTabId);
+        return { ok: true, url: active?.url, title, kind };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    "files:openWithSystemApp",
+    async (ev, filePath: string, workspacePath?: string | null) => {
+      assertTrustedIpcSender(ev);
+      const checked = await resolveAllowedDocumentPath(
+        filePath,
+        workspacePath,
+        SAFE_SYSTEM_OPEN_DOC_EXTS,
+      );
+      if (!checked.ok) return { ok: false, error: checked.error };
+      const errMsg = await shell.openPath(checked.filePath);
+      if (errMsg) return { ok: false, error: errMsg };
+      return { ok: true };
+    },
+  );
+
+  ipcMain.handle(
+    "files:saveDocumentAs",
+    async (
+      ev,
+      input: { filePath: string; workspacePath?: string | null; defaultName?: string },
+    ) => {
+      assertTrustedIpcSender(ev);
+      const checked = await resolveAllowedDocumentPath(
+        input?.filePath ?? "",
+        input?.workspacePath,
+        SAFE_SYSTEM_OPEN_DOC_EXTS,
+      );
+      if (!checked.ok) return { ok: false, error: checked.error };
+      const extNoDot = checked.ext.replace(/^\./, "");
+      const suggestedName = (input?.defaultName?.trim() || path.basename(checked.filePath)).replace(
+        /[<>:"/\\|?*]+/g,
+        "-",
+      );
+      const win = getWindow();
+      const saveOpts: Electron.SaveDialogOptions = {
+        defaultPath: suggestedName,
+        filters: [
+          ...(extNoDot ? [{ name: extNoDot.toUpperCase(), extensions: [extNoDot] }] : []),
+          { name: "All Files", extensions: ["*"] },
+        ],
+      };
+      const result = win
+        ? await dialog.showSaveDialog(win, saveOpts)
+        : await dialog.showSaveDialog(saveOpts);
+      if (result.canceled || !result.filePath) {
+        return { ok: false, canceled: true };
+      }
+      await fs.promises.copyFile(checked.filePath, result.filePath);
       return { ok: true, savedPath: result.filePath };
     },
   );

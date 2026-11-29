@@ -43,6 +43,7 @@ import { Composer } from "../composer/Composer.tsx";
 import { TaskDock } from "../composer/TaskDock.tsx";
 import { ModeRunStatusBar } from "../modes/ModeRunStatusBar.tsx";
 import { ConversationWidthHandles } from "./ConversationWidthHandles.tsx";
+import { FileAttachmentCard } from "./FileAttachmentCard.tsx";
 import { ImageAttachmentThumb } from "./ImageAttachmentThumb.tsx";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
 import { RadialMenu } from "./RadialMenu.tsx";
@@ -1278,16 +1279,12 @@ export function ChatPane() {
                                               variant="bubble"
                                             />
                                           ) : (
-                                            <span
+                                            <FileAttachmentCard
                                               key={`${att.type ?? "file"}:${att.path ?? att.name ?? ""}`}
-                                              title={att.path || att.name}
-                                              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
-                                            >
-                                              <span>📎</span>
-                                              <span className="max-w-[180px] truncate">
-                                                {att.name || att.path || "attachment"}
-                                              </span>
-                                            </span>
+                                              attachment={att}
+                                              workspacePath={effectiveWorkspacePath}
+                                              variant="bubble"
+                                            />
                                           ),
                                         )}
                                       </div>
