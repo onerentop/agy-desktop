@@ -1,11 +1,13 @@
 import {
   ArrowLeft,
   ArrowRight,
+  ClipboardCopy,
   Download,
   FileCode,
   FileText,
   GitBranch,
   Image as ImageIcon,
+  Link2,
   OctagonAlert,
   PanelLeft,
   PanelRight,
@@ -72,6 +74,8 @@ export function Titlebar() {
   const refreshComputerPolicy = useAppStore((s) => s.refreshComputerPolicy);
   const updateSession = useAppStore((s) => s.updateSession);
   const exportSession = useAppStore((s) => s.exportSession);
+  const copySessionRef = useAppStore((s) => s.copySessionRef);
+  const copySessionContext = useAppStore((s) => s.copySessionContext);
   const showToast = useAppStore((s) => s.showToast);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
@@ -344,6 +348,33 @@ export function Titlebar() {
                 role="menu"
                 className="absolute top-full right-0 z-50 mt-1 w-48 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void copySessionRef(activeSession.id);
+                  }}
+                  title={t("copySessionRefTooltip")}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Link2 className="h-3.5 w-3.5 text-indigo-400" />
+                  <span>{t("copySessionRef")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void copySessionContext(activeSession.id);
+                  }}
+                  title={t("copySessionContextTooltip")}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <ClipboardCopy className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>{t("copySessionContext")}</span>
+                </button>
+                <div className="my-1 h-px bg-[var(--border-subtle)]" />
                 <button
                   type="button"
                   role="menuitem"

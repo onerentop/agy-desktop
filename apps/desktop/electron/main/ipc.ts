@@ -70,6 +70,7 @@ import type { PreviewViewManager } from "./previewView.ts";
 import type { RemoteSshService } from "./remoteSshService.ts";
 import type { SchedulerService } from "./schedulerService.ts";
 import { isAppRendererOrigin } from "./security.ts";
+import { buildSessionHandoffContext } from "./sessionContextHandoff.ts";
 import {
   formatSessionAsJson,
   formatSessionAsMarkdown,
@@ -1375,6 +1376,97 @@ export function registerIpcHandlers(deps: {
         sessionId,
       );
       return { ok: true, filePath: dialogRes.filePath };
+    },
+  );
+  ipcMain.handle(
+    "sessions:buildContextPayload",
+    async (ev, input: { sessionId: string; blockId?: string | null; maxChars?: number }) => {
+      assertTrustedIpcSender(ev);
+      const session = await host.call("session.get", { id: input.sessionId });
+      if (!session) throw new Error(`Session not found: ${input.sessionId}`);
+      const [projects, blocks, cfg] = await Promise.all([
+        host.call("project.list", { includeArchived: true }).catch(() => []),
+        host.call("transcript.list", { sessionId: input.sessionId }),
+        agent.getConfig(),
+      ]);
+      const project = session.projectId
+        ? (projects.find((p) => p.id === session.projectId) ?? null)
+        : null;
+      const built = buildSessionHandoffContext({
+        session,
+        blocks,
+        project,
+        focusBlockId: input.blockId ?? null,
+        isRunning: agent.isSessionRunning(session.id),
+        maxTotalChars: input.maxChars,
+        locale: cfg.locale,
+      });
+      return {
+        uri: built.uri,
+        title: built.title,
+        messageCount: built.messageCount,
+        includedCount: built.includedCount,
+        omittedCount: built.omittedCount,
+        clipboardMarkdown: built.clipboardMarkdown,
+        previewText: built.previewText,
+      };
+    },
+  );
+  ipcMain.handle(
+    "sessions:dispatchToSession",
+    async (
+      ev,
+      input: {
+        sourceSessionId?: string | null;
+        targetSessionId: string;
+        message: string;
+        mode?: "auto" | "queue" | "steer";
+        includeSourceContext?: boolean;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      const target = await host.call("session.get", { id: input.targetSessionId });
+      if (!target) {
+        return { ok: false, error: `Target session not found: ${input.targetSessionId}` };
+      }
+      if (target.archived) {
+        return { ok: false, error: "Target session is archived and cannot receive messages." };
+      }
+      const trimmedMsg = input.message.trim();
+      if (!trimmedMsg) {
+        return { ok: false, error: "Message cannot be empty." };
+      }
+      let finalText = trimmedMsg;
+      if (
+        input.includeSourceContext &&
+        input.sourceSessionId &&
+        input.sourceSessionId !== input.targetSessionId
+      ) {
+        finalText = `agy-context://v1/session/${input.sourceSessionId}\n\n${trimmedMsg}`;
+      }
+      const mode = input.mode ?? "auto";
+      const targetRunning = agent.isSessionRunning(target.id);
+      const steer = mode === "steer" || (mode === "auto" && targetRunning);
+      const res = await agent.sendPrompt({
+        sessionId: target.id,
+        text: finalText,
+        steer,
+      });
+      recordAudit(
+        "session",
+        "session.cross_dispatch",
+        `Dispatched message to session "${target.title}"${input.sourceSessionId ? ` from ${input.sourceSessionId}` : ""}`,
+        {
+          sourceSessionId: input.sourceSessionId ?? null,
+          targetSessionId: target.id,
+          mode,
+          includeSourceContext: Boolean(input.includeSourceContext),
+          queued: Boolean(res.queued),
+        },
+        "info",
+        target.id,
+      );
+      return { ok: true, turnId: res.turnId, queued: res.queued };
     },
   );
   ipcMain.handle("sessions:scanImportSources", async () => {

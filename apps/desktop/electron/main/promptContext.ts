@@ -735,6 +735,7 @@ export interface BuildEffectivePromptInput {
   forceSubagentRoster?: boolean;
   activeCustomMode?: CustomMode | null;
   referencedSnippets?: string;
+  referencedSessionContexts?: string;
   preferredLocale?: "zh-CN" | "en-US" | null;
   showFollowUpSuggestions?: boolean;
   /**
@@ -1004,6 +1005,15 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
     .trim();
   if (snippets) {
     sections.push(`[REFERENCED WORKSPACE SNIPPETS]\n${snippets}`);
+  }
+
+  const sessionContexts = (input.referencedSessionContexts ?? "").trim();
+  if (sessionContexts) {
+    sections.push(
+      isZh
+        ? `[跨会话引用交谈上下文]\n用户引用了以下其他会话的交谈记录，请直接结合这些历史交谈内容来理解背景并回答；如需要读取更早历史或向原会话派发任务，可使用内置的 \`session_read\` / \`session_send\` / \`session_wait\` MCP 工具：\n\n${sessionContexts}`
+        : `[CROSS-SESSION REFERENCED CONTEXT]\nThe user referenced the following conversation(s) from other sessions. Use their transcript context directly to answer; if you need older history or want to coordinate with the source session, use the built-in \`session_read\` / \`session_send\` / \`session_wait\` MCP tools:\n\n${sessionContexts}`,
+    );
   }
 
   if (input.remoteWorkspace) {

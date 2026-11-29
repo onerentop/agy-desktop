@@ -484,6 +484,26 @@ export interface AgyDesktopApi {
       sessionId: string,
       format: "markdown" | "json" | "pdf" | "png",
     ) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
+    buildContextPayload: (input: {
+      sessionId: string;
+      blockId?: string | null;
+      maxChars?: number;
+    }) => Promise<{
+      uri: string;
+      title: string;
+      messageCount: number;
+      includedCount: number;
+      omittedCount: number;
+      clipboardMarkdown: string;
+      previewText: string;
+    }>;
+    dispatchToSession: (input: {
+      sourceSessionId?: string | null;
+      targetSessionId: string;
+      message: string;
+      mode?: "auto" | "queue" | "steer";
+      includeSourceContext?: boolean;
+    }) => Promise<{ ok: boolean; turnId?: string; queued?: boolean; error?: string }>;
     scanImportSources: () => Promise<ScannedExternalSession[]>;
     importSessions: (
       items: Array<{ source: ImportSourceKind; filePath: string; externalId?: string }>,

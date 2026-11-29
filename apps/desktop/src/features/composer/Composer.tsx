@@ -1,10 +1,20 @@
-import type { AttachmentInput, PermissionMode, Session, SessionMode } from "@agy-desktop/shared";
+import {
+  type AttachmentInput,
+  formatSessionContextUri,
+  type PermissionMode,
+  parseSessionContextRefs,
+  type Session,
+  type SessionMode,
+  stripSessionContextRefTokens,
+} from "@agy-desktop/shared";
 import {
   ArrowUp,
   ChevronDown,
   ClipboardList,
   FileText,
   Folder,
+  Link2,
+  MessageSquare,
   Mic,
   Paperclip,
   Search,
@@ -49,6 +59,14 @@ interface LargeTextChip {
   expanded: boolean;
 }
 
+interface SessionContextChip {
+  key: string;
+  sessionId: string;
+  blockId?: string;
+  title: string;
+  uri: string;
+}
+
 export function Composer({
   session,
   projectPath,
@@ -63,6 +81,8 @@ export function Composer({
   const { t } = useTranslation();
   const config = useAppStore((s) => s.config);
   const models = useAppStore((s) => s.models);
+  const sessions = useAppStore((s) => s.sessions);
+  const jumpToSessionBlock = useAppStore((s) => s.jumpToSessionBlock);
   const availableCommands = useAppStore((s) => s.availableCommands);
   const skills = useAppStore((s) => s.skills);
   const subagents = useAppStore((s) => s.subagents);
@@ -92,6 +112,7 @@ export function Composer({
   const compactSession = useAppStore((s) => s.compactSession);
   const isCompacting = useAppStore((s) => s.compactingSessions[session.id] === true);
   const [largeTexts, setLargeTexts] = useState<LargeTextChip[]>([]);
+  const [sessionChips, setSessionChips] = useState<SessionContextChip[]>([]);
   const [clipboardQuery, setClipboardQuery] = useState("");
   const [dictating, setDictating] = useState(false);
 
@@ -112,7 +133,8 @@ export function Composer({
       value: string;
       label: string;
       description?: string;
-      group: "subagents" | "folders" | "files";
+      group: "subagents" | "sessions" | "folders" | "files";
+      sessionId?: string;
     }>
   >([]);
   const [fileIndex, setFileIndex] = useState(0);
@@ -135,7 +157,11 @@ export function Composer({
     thoughtLevels.find((l) => l.value === (session.thoughtLevel ?? config.defaultThoughtLevel)) ??
     thoughtLevels[0] ??
     null;
-  const hasContent = text.trim().length > 0 || attachments.length > 0 || largeTexts.length > 0;
+  const hasContent =
+    text.trim().length > 0 ||
+    attachments.length > 0 ||
+    largeTexts.length > 0 ||
+    sessionChips.length > 0;
 
   const setText = useCallback(
     (next: string | ((prev: string) => string)) => {
@@ -182,10 +208,28 @@ export function Composer({
       setSlashDismissed(false);
       setFileDismissed(false);
       setLargeTexts([]);
+      setSessionChips([]);
       setClipboardQuery("");
       setDictating(false);
     }
   }, [session.id]);
+
+  const addSessionChip = useCallback(
+    (refSessionId: string, refBlockId?: string, overrideTitle?: string) => {
+      const cleanSid = refSessionId.trim();
+      if (!cleanSid || cleanSid === session.id) return false;
+      const key = refBlockId ? `${cleanSid}#${refBlockId}` : cleanSid;
+      const matched = sessions.find((s) => s.id === cleanSid);
+      const title = overrideTitle?.trim() || matched?.title || cleanSid.slice(0, 12);
+      const uri = formatSessionContextUri(cleanSid, refBlockId);
+      setSessionChips((prev) => {
+        if (prev.some((c) => c.key === key)) return prev;
+        return [...prev, { key, sessionId: cleanSid, blockId: refBlockId, title, uri }].slice(0, 5);
+      });
+      return true;
+    },
+    [session.id, sessions],
+  );
 
   // Close inline dictation if voice is disabled or plan approval locks the composer
   useEffect(() => {
@@ -200,14 +244,25 @@ export function Composer({
     }
   }, [openPopover]);
 
-  // Consume external text insertions (e.g., Insert @path from Work Panel)
+  // Consume external text insertions (e.g., Insert @path or cross-session URI from Work Panel)
   useEffect(() => {
     if (composerInsertText) {
-      setText((prev) => (prev ? `${prev} ${composerInsertText}` : composerInsertText));
+      const refs = parseSessionContextRefs(composerInsertText);
+      if (refs.length > 0) {
+        for (const r of refs) {
+          addSessionChip(r.sessionId, r.blockId);
+        }
+        const remainder = stripSessionContextRefTokens(composerInsertText);
+        if (remainder) {
+          setText((prev) => (prev ? `${prev} ${remainder}` : remainder));
+        }
+      } else {
+        setText((prev) => (prev ? `${prev} ${composerInsertText}` : composerInsertText));
+      }
       consumeComposerInsertText();
       textareaRef.current?.focus();
     }
-  }, [composerInsertText, consumeComposerInsertText, setText]);
+  }, [composerInsertText, consumeComposerInsertText, setText, addSessionChip]);
 
   // Close custom popovers on outside click / Escape
   useEffect(() => {
@@ -299,8 +354,34 @@ export function Composer({
           };
         });
 
+      const sessionHits = sessions
+        .filter((s) => {
+          if (s.id === session.id || s.archived) return false;
+          if (!query) return true;
+          return (
+            `session:${s.id}`.toLowerCase().includes(query) ||
+            s.title.toLowerCase().includes(query) ||
+            s.id.toLowerCase().includes(query) ||
+            "session".includes(query)
+          );
+        })
+        .sort((a, b) => {
+          const aSame = a.projectId === session.projectId ? 1 : 0;
+          const bSame = b.projectId === session.projectId ? 1 : 0;
+          if (aSame !== bSame) return bSame - aSame;
+          return b.updatedAt - a.updatedAt;
+        })
+        .slice(0, 6)
+        .map((s) => ({
+          value: `session:${s.id}`,
+          label: s.title,
+          description: s.worktreeBranch ? `branch: ${s.worktreeBranch}` : s.id.slice(0, 8),
+          group: "sessions" as const,
+          sessionId: s.id,
+        }));
+
       if (!projectPath) {
-        setAtMatches(subHits);
+        setAtMatches([...subHits, ...sessionHits]);
         setFileIndex(0);
         return;
       }
@@ -321,7 +402,7 @@ export function Composer({
           label: relPath,
           group: "files" as const,
         }));
-        setAtMatches([...subHits, ...folderHits, ...fileHits]);
+        setAtMatches([...subHits, ...sessionHits, ...folderHits, ...fileHits]);
         setFileIndex(0);
       });
       return () => {
@@ -334,6 +415,9 @@ export function Composer({
     mergedCommands,
     skills,
     subagents,
+    sessions,
+    session.id,
+    session.projectId,
     models,
     projectPath,
     slashDismissed,
@@ -348,6 +432,9 @@ export function Composer({
       return;
     }
     const mergedParts: string[] = [];
+    if (!opts?.overrideText && sessionChips.length > 0) {
+      mergedParts.push(sessionChips.map((chip) => chip.uri).join("\n"));
+    }
     const baseText = (opts?.overrideText ?? text).trim();
     if (baseText) mergedParts.push(baseText);
     if (!opts?.overrideText && largeTexts.length > 0) {
@@ -469,6 +556,7 @@ export function Composer({
     if (payloadText) pushInputHistory(session.id, payloadText);
     clearSessionDraft(session.id);
     setLargeTexts([]);
+    setSessionChips([]);
     setHistoryCursor(null);
     setSlashMatches([]);
     setAtMatches([]);
@@ -525,6 +613,37 @@ export function Composer({
     if (imageItems.length === 0 && embeddedImages.length === 0) {
       if (plain && plain.trim().length > 0) {
         recordClipboardEntry(plain);
+        const pastedRefs = parseSessionContextRefs(plain).filter((r) => r.sessionId !== session.id);
+        if (pastedRefs.length > 0) {
+          e.preventDefault();
+          const titles: string[] = [];
+          for (const r of pastedRefs) {
+            addSessionChip(r.sessionId, r.blockId);
+            const matched = sessions.find((s) => s.id === r.sessionId);
+            titles.push(matched?.title ?? r.sessionId.slice(0, 10));
+          }
+          // If the pasted text is a full clipboard handoff dump (`> agy-context://...`), absorb it into the live chip
+          // so the composer stays clean while the backend auto-injects fresh budgeted context on send.
+          const isClipboardHandoffDump =
+            plain.trimStart().startsWith("> agy-context://v1/session/") ||
+            stripSessionContextRefTokens(plain).length === 0;
+          if (!isClipboardHandoffDump) {
+            const remainder = stripSessionContextRefTokens(plain);
+            if (remainder) {
+              const el = textareaRef.current;
+              const start = el?.selectionStart ?? text.length;
+              const end = el?.selectionEnd ?? text.length;
+              const { nextText, nextCursor } = insertTextAtCursor(text, remainder, start, end);
+              setText(nextText);
+              window.requestAnimationFrame(() => {
+                textareaRef.current?.focus();
+                textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
+              });
+            }
+          }
+          showToast(t("composerSessionRefPastedToast", { title: titles.join(", ") }), "info");
+          return;
+        }
         if (plain.length > 600) {
           e.preventDefault();
           setLargeTexts((prev) => [
@@ -692,7 +811,12 @@ export function Composer({
         e.preventDefault();
         const picked = atMatches[fileIndex];
         if (picked) {
-          setText((prev) => prev.replace(/@([^\s@]*)$/, `@${picked.value} `));
+          if (picked.group === "sessions" && picked.sessionId) {
+            setText((prev) => prev.replace(/@([^\s@]*)$/, ""));
+            addSessionChip(picked.sessionId, undefined, picked.label);
+          } else {
+            setText((prev) => prev.replace(/@([^\s@]*)$/, `@${picked.value} `));
+          }
           setAtMatches([]);
         }
         return;
@@ -903,10 +1027,10 @@ export function Composer({
         </div>
       )}
 
-      {/* @ Subagent, Folder & File Mention Popover */}
+      {/* @ Subagent, Session, Folder & File Mention Popover */}
       {atMatches.length > 0 && (
         <div className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-96 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
-          {(["subagents", "folders", "files"] as const).map((groupKey) => {
+          {(["subagents", "sessions", "folders", "files"] as const).map((groupKey) => {
             const items = atMatches
               .map((entry, idx) => ({ entry, idx }))
               .filter((x) => x.entry.group === groupKey);
@@ -916,9 +1040,11 @@ export function Composer({
                 <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
                   {groupKey === "subagents"
                     ? t("subagentAtGroup")
-                    : groupKey === "folders"
-                      ? t("atFoldersGroup")
-                      : t("files")}
+                    : groupKey === "sessions"
+                      ? t("composerAtSessionsGroup")
+                      : groupKey === "folders"
+                        ? t("atFoldersGroup")
+                        : t("files")}
                 </div>
                 {items.map(({ entry, idx }) => (
                   <button
@@ -926,7 +1052,12 @@ export function Composer({
                     type="button"
                     onMouseEnter={() => setFileIndex(idx)}
                     onClick={() => {
-                      setText((prev) => prev.replace(/@([^\s@]*)$/, `@${entry.value} `));
+                      if (entry.group === "sessions" && entry.sessionId) {
+                        setText((prev) => prev.replace(/@([^\s@]*)$/, ""));
+                        addSessionChip(entry.sessionId, undefined, entry.label);
+                      } else {
+                        setText((prev) => prev.replace(/@([^\s@]*)$/, `@${entry.value} `));
+                      }
                       setAtMatches([]);
                       textareaRef.current?.focus();
                     }}
@@ -936,6 +1067,9 @@ export function Composer({
                   >
                     <span className="flex min-w-0 items-center gap-1.5 truncate font-mono">
                       {groupKey === "folders" && <Folder className="h-3 w-3 shrink-0 opacity-70" />}
+                      {groupKey === "sessions" && (
+                        <MessageSquare className="h-3 w-3 shrink-0 text-indigo-400" />
+                      )}
                       <span className="truncate">{entry.label}</span>
                     </span>
                     {entry.description && (
@@ -962,6 +1096,43 @@ export function Composer({
         {isDraggingOver && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-[var(--ds-bg-popover)]/90 text-xs font-medium text-[var(--text-primary)]">
             {t("dropFilesHint")}
+          </div>
+        )}
+
+        {/* Cross-Session Context Chips (T3 Code inspired) */}
+        {sessionChips.length > 0 && (
+          <div className="mb-2 flex flex-wrap items-center gap-1.5">
+            {sessionChips.map((chip) => (
+              <div
+                key={chip.key}
+                title={t("composerSessionChipHint")}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/12 px-2 py-1 text-[11px] text-indigo-200"
+              >
+                <button
+                  type="button"
+                  onClick={() => void jumpToSessionBlock(chip.sessionId, chip.blockId)}
+                  className="inline-flex min-w-0 items-center gap-1 text-left hover:underline"
+                >
+                  <Link2 className="h-3 w-3 shrink-0 text-indigo-400" />
+                  <span className="max-w-[180px] truncate font-medium">{chip.title}</span>
+                  {chip.blockId && (
+                    <span className="shrink-0 rounded bg-indigo-500/25 px-1 text-[9.5px]">
+                      {t("composerSessionChipFocused")}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={lockedByPendingPlan}
+                  onClick={() =>
+                    setSessionChips((prev) => prev.filter((item) => item.key !== chip.key))
+                  }
+                  className="rounded p-0.5 text-indigo-300/70 hover:bg-indigo-500/20 hover:text-indigo-100 disabled:opacity-40"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
           </div>
         )}
 

@@ -1,9 +1,11 @@
-import type {
-  ModelOption,
-  PendingAskRequest,
-  PendingPermissionRequest,
-  Session,
-  Turn,
+import {
+  type ModelOption,
+  type PendingAskRequest,
+  type PendingPermissionRequest,
+  parseSessionContextRefs,
+  type Session,
+  stripSessionContextRefTokens,
+  type Turn,
 } from "@agy-desktop/shared";
 import {
   AlertTriangle,
@@ -19,6 +21,7 @@ import {
   FolderGit2,
   FolderPlus,
   History,
+  Link2,
   Loader2,
   Minimize2,
   Pencil,
@@ -353,6 +356,8 @@ export function ChatPane() {
   const highlightBlockId = useAppStore((s) => s.highlightBlockId);
   const branchAndEditPrompt = useAppStore((s) => s.branchAndEditPrompt);
   const regenerateTurn = useAppStore((s) => s.regenerateTurn);
+  const copySessionRef = useAppStore((s) => s.copySessionRef);
+  const jumpToSessionBlock = useAppStore((s) => s.jumpToSessionBlock);
   const insertComposerText = useAppStore((s) => s.insertComposerText);
   const refreshProjectsAndSessions = useAppStore((s) => s.refreshProjectsAndSessions);
   const bookmarkedBlockIds = useAppStore((s) =>
@@ -1342,6 +1347,9 @@ export function ChatPane() {
                               toggleBookmarkBlock(activeSession.id, segment.lastBlockId)
                             }
                             onRewind={footerRewind}
+                            onCopySessionRef={() =>
+                              void copySessionRef(activeSession.id, segment.lastBlockId)
+                            }
                           />
                         )}
                       </div>
@@ -1488,9 +1496,44 @@ export function ChatPane() {
                                 subagents,
                                 modelCatalog,
                               );
-                              const displayUserText = inlineSub?.cleanedText || text;
+                              const sessionRefs = parseSessionContextRefs(text);
+                              const baseDisplayText = inlineSub?.cleanedText || text;
+                              const displayUserText =
+                                sessionRefs.length > 0
+                                  ? stripSessionContextRefTokens(baseDisplayText)
+                                  : baseDisplayText;
                               return (
                                 <div className="selectable-content max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-2.5 text-[14px] whitespace-pre-wrap text-[var(--text-primary)]">
+                                  {sessionRefs.length > 0 && (
+                                    <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                                      {sessionRefs.map((ref) => {
+                                        const refSess = sessions.find(
+                                          (s) => s.id === ref.sessionId,
+                                        );
+                                        return (
+                                          <button
+                                            key={`${ref.sessionId}:${ref.blockId ?? ""}`}
+                                            type="button"
+                                            title={t("crossSessionRefBadgeTooltip")}
+                                            onClick={() =>
+                                              void jumpToSessionBlock(ref.sessionId, ref.blockId)
+                                            }
+                                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/12 px-2 py-0.5 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20"
+                                          >
+                                            <Link2 className="h-3 w-3 shrink-0" />
+                                            <span className="max-w-[200px] truncate">
+                                              {refSess?.title ?? ref.sessionId.slice(0, 12)}
+                                            </span>
+                                            {ref.blockId && (
+                                              <span className="rounded bg-indigo-500/20 px-1 text-[9.5px]">
+                                                {t("composerSessionChipFocused")}
+                                              </span>
+                                            )}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
                                   {inlineSub && (
                                     <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                                       <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
@@ -1583,6 +1626,15 @@ export function ChatPane() {
                               >
                                 <History className="h-3 w-3" />
                                 <span>{t("rewindBtn")}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void copySessionRef(activeSession.id, block.id)}
+                                title={t("copyMessageSessionRefTooltip")}
+                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                              >
+                                <Link2 className="h-3 w-3" />
+                                <span>{t("copyMessageSessionRef")}</span>
                               </button>
                               <CopyButton
                                 text={text}
@@ -1725,10 +1777,20 @@ export function ChatPane() {
                             bookmarked={isBookmarked}
                             onToggleBookmark={() => toggleBookmarkBlock(activeSession.id, block.id)}
                             onRewind={footerRewind}
+                            onCopySessionRef={() => void copySessionRef(activeSession.id, block.id)}
                           />
                         ) : (
                           <div className="mt-1 flex items-center gap-1.5 opacity-0 transition-opacity group-hover:opacity-100">
                             <CopyButton text={text} />
+                            <button
+                              type="button"
+                              onClick={() => void copySessionRef(activeSession.id, block.id)}
+                              title={t("copyMessageSessionRefTooltip")}
+                              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                              <Link2 className="h-3 w-3" />
+                              <span>{t("copyMessageSessionRef")}</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => toggleBookmarkBlock(activeSession.id, block.id)}
@@ -1901,6 +1963,7 @@ function TurnMetaFooter({
   bookmarked,
   onToggleBookmark,
   onRewind,
+  onCopySessionRef,
 }: {
   turn: Turn;
   copyText: string;
@@ -1911,6 +1974,7 @@ function TurnMetaFooter({
   bookmarked?: boolean;
   onToggleBookmark?: () => void;
   onRewind?: () => void;
+  onCopySessionRef?: () => void;
 }) {
   const { t } = useTranslation();
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -2026,6 +2090,17 @@ function TurnMetaFooter({
         >
           <History className="h-3 w-3" />
           <span>{t("rewindBtn")}</span>
+        </button>
+      )}
+      {onCopySessionRef && (
+        <button
+          type="button"
+          onClick={onCopySessionRef}
+          title={t("copyMessageSessionRefTooltip")}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <Link2 className="h-3 w-3" />
+          <span>{t("copyMessageSessionRef")}</span>
         </button>
       )}
       {duration && <span>{duration}</span>}

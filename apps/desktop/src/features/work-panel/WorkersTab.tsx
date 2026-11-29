@@ -31,6 +31,7 @@ import { formatCompactTokens, formatDurationCompact } from "../../lib/contextUsa
 import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
 import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
 import type { ToolCategory } from "../chat/turnProcessModel.ts";
+import { SessionsHubPanel } from "./SessionsHubPanel.tsx";
 import {
   dedupeSubagentsByScope,
   extractWorkerInspectorData,
@@ -411,6 +412,7 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
   ]);
   const [composerOpen, setComposerOpen] = useState(false);
   const [summarizeMenuOpen, setSummarizeMenuOpen] = useState(false);
+  const [panelView, setPanelView] = useState<"workers" | "hub">("workers");
   const [filter, setFilter] = useState<WorkerFilter>("all");
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -489,8 +491,54 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
     sortedWorkers[0] ??
     null;
 
+  const modeSwitcherBar = (
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5">
+      <div className="inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
+        <button
+          type="button"
+          onClick={() => setPanelView("workers")}
+          className={`rounded-md px-2 py-0.5 transition-colors ${
+            panelView === "workers"
+              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          {t("workersTabSubagents")}
+          {workers.length > 0 && (
+            <span className="ml-1 font-mono text-[10px] opacity-75">{workers.length}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setPanelView("hub")}
+          className={`rounded-md px-2 py-0.5 transition-colors ${
+            panelView === "hub"
+              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          {t("workersTabSessionsHub")}
+        </button>
+      </div>
+    </div>
+  );
+
+  if (panelView === "hub") {
+    return (
+      <div className="flex h-full flex-col overflow-hidden">
+        {modeSwitcherBar}
+        <SessionsHubPanel />
+      </div>
+    );
+  }
+
   if (!parentSessionId) {
-    return <div className="p-4 text-xs text-[var(--text-muted)]">{t("workersEmpty")}</div>;
+    return (
+      <div className="flex h-full flex-col overflow-hidden">
+        {modeSwitcherBar}
+        <div className="p-4 text-xs text-[var(--text-muted)]">{t("workersEmpty")}</div>
+      </div>
+    );
   }
 
   const handleAddRow = () => {
@@ -568,6 +616,7 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
+      {modeSwitcherBar}
       {/* Compact Header Toolbar — Launcher Drawer Collapsed by Default */}
       <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-2">
         <div className="flex items-center justify-between gap-1.5">

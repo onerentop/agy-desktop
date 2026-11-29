@@ -9,6 +9,7 @@ import {
   CalendarClock,
   ChevronDown,
   ChevronRight,
+  ClipboardCopy,
   Download,
   ExternalLink,
   FileCode,
@@ -22,6 +23,7 @@ import {
   GitFork,
   GitMerge,
   Image as ImageIcon,
+  Link2,
   MessageSquare,
   MoreHorizontal,
   PanelLeftClose,
@@ -98,6 +100,8 @@ export function Sidebar() {
   const deleteSession = useAppStore((s) => s.deleteSession);
   const forkSession = useAppStore((s) => s.forkSession);
   const exportSession = useAppStore((s) => s.exportSession);
+  const copySessionRef = useAppStore((s) => s.copySessionRef);
+  const copySessionContext = useAppStore((s) => s.copySessionContext);
   const updateSession = useAppStore((s) => s.updateSession);
   const openProjectDialog = useAppStore((s) => s.openProjectDialog);
   const openProjectEditor = useAppStore((s) => s.openProjectEditor);
@@ -591,6 +595,32 @@ export function Sidebar() {
             >
               <GitFork className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
               <span>{t("createBranch")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenSessionMenuId(null);
+                void copySessionRef(sess.id);
+              }}
+              title={t("copySessionRefTooltip")}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Link2 className="h-3.5 w-3.5 text-indigo-400" />
+              <span>{t("copySessionRef")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpenSessionMenuId(null);
+                void copySessionContext(sess.id);
+              }}
+              title={t("copySessionContextTooltip")}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <ClipboardCopy className="h-3.5 w-3.5 text-emerald-400" />
+              <span>{t("copySessionContext")}</span>
             </button>
             <button
               type="button"

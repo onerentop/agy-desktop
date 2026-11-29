@@ -139,6 +139,8 @@ const agyDesktop: AgyDesktopApi = {
     branchAndTruncate: (input) => ipcRenderer.invoke("sessions:branchAndTruncate", input),
     exportSession: (sessionId, format) =>
       ipcRenderer.invoke("sessions:exportSession", sessionId, format),
+    buildContextPayload: (input) => ipcRenderer.invoke("sessions:buildContextPayload", input),
+    dispatchToSession: (input) => ipcRenderer.invoke("sessions:dispatchToSession", input),
     scanImportSources: () => ipcRenderer.invoke("sessions:scanImportSources"),
     importSessions: (items) => ipcRenderer.invoke("sessions:importSessions", items),
     importFile: (source) => ipcRenderer.invoke("sessions:importFile", source),

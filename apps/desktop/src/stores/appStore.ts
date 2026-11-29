@@ -322,6 +322,8 @@ interface AppState {
     options?: { modelId?: string },
   ) => Promise<void>;
   exportSession: (sessionId: string, format: "markdown" | "json" | "pdf" | "png") => Promise<void>;
+  copySessionRef: (sessionId: string, blockId?: string | null) => Promise<void>;
+  copySessionContext: (sessionId: string, blockId?: string | null) => Promise<void>;
   bookmarkedBlockIdsBySession: Record<string, string[]>;
   toggleBookmarkBlock: (sessionId: string, blockId: string) => void;
   terminalOpen: boolean;
@@ -2863,6 +2865,37 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : i18n.t("exportFailed"), "error");
+    }
+  },
+
+  copySessionRef: async (sessionId, blockId) => {
+    try {
+      const uri = blockId
+        ? `agy-context://v1/session/${sessionId}/block/${blockId}`
+        : `agy-context://v1/session/${sessionId}`;
+      await navigator.clipboard.writeText(uri);
+      get().showToast(i18n.t("sessionRefCopiedToast"), "success");
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  },
+
+  copySessionContext: async (sessionId, blockId) => {
+    try {
+      const payload = await window.agyDesktop.sessions.buildContextPayload({
+        sessionId,
+        blockId: blockId ?? null,
+      });
+      await navigator.clipboard.writeText(payload.clipboardMarkdown);
+      get().showToast(
+        i18n.t("sessionContextCopiedToast", {
+          title: payload.title,
+          count: payload.includedCount,
+        }),
+        "success",
+      );
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
     }
   },
 

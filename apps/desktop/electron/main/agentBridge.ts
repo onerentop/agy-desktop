@@ -43,6 +43,7 @@ import {
   type PermissionMode,
   type PlanApproval,
   type Project,
+  parseSessionContextRefs,
   type QueuedPromptItem,
   type QuotaStatus,
   type RateLimitNotice,
@@ -82,6 +83,7 @@ import {
   sanitizeLlmAutoTitle,
 } from "./promptContext.ts";
 import type { SecretStore } from "./secrets.ts";
+import { buildSessionHandoffContext } from "./sessionContextHandoff.ts";
 
 const API_KEY_SECRET_NAME = "gemini-api-key";
 const RATE_LIMIT_COOLDOWN_MS = 15 * 60 * 1000;
@@ -2535,6 +2537,44 @@ export class AgentBridge {
 
           const referencedSnippets = resolveFileLineReferences(workingText, effectiveWorkspacePath);
 
+          // T3-Code-inspired automatic cross-session context resolution (`agy-context://v1/session/...` or `@session:<id>`)
+          let referencedSessionContexts = "";
+          const crossSessionRefs = parseSessionContextRefs(workingText).filter(
+            (ref) => ref.sessionId !== session.id,
+          );
+          if (crossSessionRefs.length > 0) {
+            const perRefBudget = Math.max(2_500, Math.floor(14_000 / crossSessionRefs.length));
+            const allProjects = await this.getCachedProjects().catch(() => []);
+            const resolvedBlocks = await Promise.all(
+              crossSessionRefs.map(async (ref) => {
+                try {
+                  const targetSess = await this.host.call("session.get", { id: ref.sessionId });
+                  if (!targetSess) return null;
+                  const targetBlocks = await this.host.call("transcript.list", {
+                    sessionId: ref.sessionId,
+                  });
+                  const targetProj = targetSess.projectId
+                    ? (allProjects.find((p) => p.id === targetSess.projectId) ?? null)
+                    : null;
+                  return buildSessionHandoffContext({
+                    session: targetSess,
+                    blocks: targetBlocks,
+                    project: targetProj,
+                    focusBlockId: ref.blockId ?? null,
+                    isRunning: this.isSessionRunning(targetSess.id),
+                    maxTotalChars: perRefBudget,
+                    locale: cfg.locale,
+                  }).promptBlock;
+                } catch {
+                  return null;
+                }
+              }),
+            );
+            referencedSessionContexts = resolvedBlocks
+              .filter((item): item is string => Boolean(item))
+              .join("\n\n---\n\n");
+          }
+
           const resumedExistingSession = Boolean(
             session.acpSessionId && (!started || started.acpSessionId === session.acpSessionId),
           );
@@ -2653,6 +2693,7 @@ export class AgentBridge {
             forceSubagentRoster,
             activeCustomMode,
             referencedSnippets,
+            referencedSessionContexts,
             preferredLocale: cfg.locale,
             showFollowUpSuggestions: Boolean(cfg.showFollowUpSuggestions),
             compactSubsequentTurn,
