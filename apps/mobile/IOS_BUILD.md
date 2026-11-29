@@ -24,11 +24,11 @@ open apps/mobile/ios/App/App.xcworkspace
 
 在 Xcode 中选择 `App` Target → `Signing & Capabilities` 勾选 `Automatically manage signing` 并选择你的 Apple ID（免费个人账号即可真机调试）→ 连接 iPhone 点击 Run（⌘R）。
 
-## 方式二：无 Mac 时通过 GitHub Actions 云端自动打包 `.ipa`
+## 方式二：无 Mac 时通过 GitHub Actions 云端自动打包（支持 Android + iOS 双端）
 
-仓库已内置 [build-mobile-ios.yml](../../.github/workflows/build-mobile-ios.yml)：
+仓库已内置 [build-mobile.yml](../../.github/workflows/build-mobile.yml)：
 
-1. 将代码推送到 GitHub 仓库。
-2. 在 GitHub 仓库进入 **Actions → Build Mobile iOS (Unsigned IPA) → Run workflow**。
-3. 构建完成后下载 Artifact 中的 `AGY-Remote-unsigned.ipa`。
-4. 在 Windows 上使用 **AltStore / Sideloadly / 爱思助手** 等工具使用个人 Apple ID 签名并安装到 iPhone。
+1. 在 GitHub 仓库进入 **Actions → Build Mobile Apps (Android & iOS) → Run workflow**（可选 `all` / `android` / `ios`，以及是否自动发布到 Release），或者推送 `mobile-v*` 标签自动发布 Release。
+2. 构建完成后在 Artifact 或 Release 中下载：
+   - Android：`AGY-Remote-android.apk`（直接安装到安卓手机 / 模拟器）
+   - iOS：`AGY-Remote-ios-unsigned.ipa`（在 Windows 上配合 **AltStore / Sideloadly / 爱思助手** 使用个人 Apple ID 签名安装到 iPhone）。
