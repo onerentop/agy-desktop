@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { patchPbxprojForRelease } from "../scripts/apply-ios-signing.mjs";
 import { HostsScreen } from "../src/screens/HostsScreen.tsx";
 import { setMobileBridgeForTest } from "../src/services/nativeBridge.ts";
 import { resetMobileStoreForTest, useMobileStore } from "../src/stores/mobileStore.ts";
@@ -76,6 +77,68 @@ describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
     expect(plist).toContain("NSAllowsLocalNetworking");
     expect(plist).toContain("UIStatusBarStyleDarkContent");
     expect(plist).toContain("<string>agy</string>");
+    expect(plist).toContain("<key>ITSAppUsesNonExemptEncryption</key>");
+    expect(plist).toMatch(/<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/);
+  });
+
+  it("patches only the App Release configuration for manual, automatic, and unsigned signing", () => {
+    const pbxproj = fs.readFileSync(path.join(iosRoot, "App.xcodeproj/project.pbxproj"), "utf8");
+
+    const manualPatched = patchPbxprojForRelease(pbxproj, {
+      mode: "manual",
+      version: "1.2.3",
+      buildNumber: "42",
+      bundleId: "com.example.agyremote",
+      teamId: "ABCDE12345",
+      signIdentity: "Apple Distribution: Example Inc (ABCDE12345)",
+      profileName: "AGY Remote AppStore",
+    });
+    expect(manualPatched).toContain("MARKETING_VERSION = 1.2.3;");
+    expect(manualPatched).toContain("CURRENT_PROJECT_VERSION = 42;");
+    expect(manualPatched).toContain("PRODUCT_BUNDLE_IDENTIFIER = com.example.agyremote;");
+    expect(manualPatched).toContain("DEVELOPMENT_TEAM = ABCDE12345;");
+    expect(manualPatched).toContain("CODE_SIGN_STYLE = Manual;");
+    expect(manualPatched).toContain(
+      'PROVISIONING_PROFILE_SPECIFIER = "AGY Remote AppStore";',
+    );
+    expect(manualPatched).toContain(
+      '"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution: Example Inc (ABCDE12345)";',
+    );
+    // Debug configuration should remain untouched with default bundle ID and version
+    expect(manualPatched).toContain("PRODUCT_BUNDLE_IDENTIFIER = com.agydesktop.mobile;");
+    expect(manualPatched).toContain("MARKETING_VERSION = 1.0;");
+
+    const autoPatched = patchPbxprojForRelease(manualPatched, {
+      mode: "automatic",
+      version: "1.2.4",
+      buildNumber: "43",
+      bundleId: "com.example.agyremote",
+      teamId: "ABCDE12345",
+    });
+    expect(autoPatched).toContain("CODE_SIGN_STYLE = Automatic;");
+    expect(autoPatched).toContain('CODE_SIGN_IDENTITY = "Apple Distribution";');
+    expect(autoPatched).not.toContain("PROVISIONING_PROFILE_SPECIFIER");
+
+    const unsignedPatched = patchPbxprojForRelease(pbxproj, {
+      mode: "unsigned",
+      version: "0.2.0",
+      buildNumber: "7",
+      bundleId: "com.agydesktop.mobile",
+    });
+    expect(unsignedPatched).toContain("MARKETING_VERSION = 0.2.0;");
+    expect(unsignedPatched).toContain("CURRENT_PROJECT_VERSION = 7;");
+    expect(unsignedPatched).not.toContain("DEVELOPMENT_TEAM =");
+  });
+
+  it("configures GitHub Actions workflow with automatic/manual signing, TestFlight upload, and credential cleanup", () => {
+    const workflowPath = path.resolve(__dirname, "../../../.github/workflows/build-mobile.yml");
+    const yaml = fs.readFileSync(workflowPath, "utf8");
+    expect(yaml).toContain("upload_testflight:");
+    expect(yaml).toContain("ios_signing:");
+    expect(yaml).toContain("apply-ios-signing.mjs");
+    expect(yaml).toContain("-allowProvisioningUpdates");
+    expect(yaml).toContain("xcrun altool --upload-app");
+    expect(yaml).toContain("Cleanup Apple signing credentials");
   });
 
   it("bundles valid 1024x1024 opaque RGB PNG AppIcons for both Porcelain Light and Dark appearances", () => {

@@ -11,6 +11,22 @@ on:
           - all
           - android
           - ios
+      ios_signing:
+        description: iOS signing mode (auto uses secrets when present, else unsigned)
+        type: choice
+        default: auto
+        options:
+          - auto
+          - signed
+          - unsigned
+      upload_testflight:
+        description: Upload signed iOS IPA to App Store Connect (TestFlight)
+        type: boolean
+        default: false
+      ios_build_number:
+        description: Optional iOS CFBundleVersion override (defaults to github.run_number)
+        type: string
+        default: ""
       create_release:
         description: Publish artifacts as a GitHub Release
         type: boolean
@@ -85,12 +101,103 @@ jobs:
           retention-days: 14
 
   build-ios:
-    name: Build iOS IPA (Unsigned)
+    name: Build iOS IPA & TestFlight
     if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'ios'
     runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve iOS signing mode & version metadata
+        id: ios_meta
+        shell: bash
+        env:
+          REQUESTED_SIGNING: ${{ inputs.ios_signing || 'auto' }}
+          REQUESTED_TESTFLIGHT: ${{ inputs.upload_testflight || false }}
+          INPUT_BUILD_NUMBER: ${{ inputs.ios_build_number || '' }}
+          IOS_BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 }}
+          IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+
+          HAS_ASC_API=false
+          if [[ -n "${APP_STORE_CONNECT_API_KEY_ID}" && -n "${APP_STORE_CONNECT_API_ISSUER_ID}" && -n "${APP_STORE_CONNECT_API_KEY_BASE64}" ]]; then
+            HAS_ASC_API=true
+          fi
+
+          HAS_MANUAL_SIGNING=false
+          if [[ -n "${IOS_BUILD_CERTIFICATE_BASE64}" && -n "${IOS_PROVISION_PROFILE_BASE64}" ]]; then
+            HAS_MANUAL_SIGNING=true
+          fi
+
+          HAS_CLOUD_SIGNING=false
+          if [[ "${HAS_ASC_API}" == "true" && -n "${APPLE_TEAM_ID}" ]]; then
+            HAS_CLOUD_SIGNING=true
+          fi
+
+          WANT_TESTFLIGHT=false
+          if [[ "${REQUESTED_TESTFLIGHT}" == "true" ]]; then
+            WANT_TESTFLIGHT=true
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/mobile-v* && "${HAS_ASC_API}" == "true" && ( "${HAS_MANUAL_SIGNING}" == "true" || "${HAS_CLOUD_SIGNING}" == "true" ) ]]; then
+            WANT_TESTFLIGHT=true
+          fi
+
+          if [[ "${WANT_TESTFLIGHT}" == "true" && "${REQUESTED_SIGNING}" == "unsigned" ]]; then
+            echo "::error::upload_testflight=true cannot be combined with ios_signing=unsigned."
+            exit 1
+          fi
+
+          SIGNING_MODE="unsigned"
+          if [[ "${REQUESTED_SIGNING}" == "unsigned" ]]; then
+            SIGNING_MODE="unsigned"
+          elif [[ "${HAS_MANUAL_SIGNING}" == "true" ]]; then
+            SIGNING_MODE="manual"
+          elif [[ "${HAS_CLOUD_SIGNING}" == "true" ]]; then
+            SIGNING_MODE="automatic"
+          elif [[ "${REQUESTED_SIGNING}" == "signed" || "${WANT_TESTFLIGHT}" == "true" ]]; then
+            echo "::error::Missing Apple signing secrets. Configure either (1) APPLE_TEAM_ID + APP_STORE_CONNECT_API_KEY_ID + APP_STORE_CONNECT_API_ISSUER_ID + APP_STORE_CONNECT_API_KEY_BASE64 for automatic cloud signing, or (2) IOS_BUILD_CERTIFICATE_BASE64 + IOS_P12_PASSWORD + IOS_PROVISION_PROFILE_BASE64 for manual signing."
+            exit 1
+          fi
+
+          if [[ "${WANT_TESTFLIGHT}" == "true" && "${HAS_ASC_API}" != "true" ]]; then
+            echo "::error::TestFlight upload requires APP_STORE_CONNECT_API_KEY_ID, APP_STORE_CONNECT_API_ISSUER_ID, and APP_STORE_CONNECT_API_KEY_BASE64 secrets."
+            exit 1
+          fi
+
+          APP_VERSION=$(python3 -c "import json; print(json.load(open('apps/mobile/package.json')).get('version', '1.0.0'))")
+          if [[ "${GITHUB_REF_NAME}" =~ ^mobile-v([0-9]+\.[0-9]+(\.[0-9]+)?)$ ]]; then
+            APP_VERSION="${BASH_REMATCH[1]}"
+          fi
+
+          BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
+          if [[ -n "${INPUT_BUILD_NUMBER}" ]]; then
+            if [[ ! "${INPUT_BUILD_NUMBER}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+              echo "::error::Invalid ios_build_number '${INPUT_BUILD_NUMBER}'. Must be numeric (e.g. 42 or 1.0.42)."
+              exit 1
+            fi
+            BUILD_NUMBER="${INPUT_BUILD_NUMBER}"
+          fi
+
+          BUNDLE_ID="${IOS_BUNDLE_ID:-com.agydesktop.mobile}"
+
+          echo "signing_mode=${SIGNING_MODE}" >> "${GITHUB_OUTPUT}"
+          echo "upload_testflight=${WANT_TESTFLIGHT}" >> "${GITHUB_OUTPUT}"
+          echo "app_version=${APP_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "build_number=${BUILD_NUMBER}" >> "${GITHUB_OUTPUT}"
+          echo "bundle_id=${BUNDLE_ID}" >> "${GITHUB_OUTPUT}"
+          echo "has_asc_api=${HAS_ASC_API}" >> "${GITHUB_OUTPUT}"
+
+          echo "Resolved iOS build configuration:"
+          echo "  signing_mode      = ${SIGNING_MODE}"
+          echo "  upload_testflight = ${WANT_TESTFLIGHT}"
+          echo "  app_version       = ${APP_VERSION}"
+          echo "  build_number      = ${BUILD_NUMBER}"
+          echo "  bundle_id         = ${BUNDLE_ID}"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -115,8 +222,272 @@ jobs:
           cd apps/mobile/ios/App
           pod install --repo-update
 
-      - name: Build iOS Release .app (unsigned)
+      - name: Install App Store Connect API Key (.p8)
+        id: asc_key
+        if: steps.ios_meta.outputs.signing_mode == 'automatic' || steps.ios_meta.outputs.upload_testflight == 'true'
+        shell: bash
+        env:
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
         run: |
+          set -euo pipefail
+          KEY_DIR="${HOME}/.appstoreconnect/private_keys"
+          KEY_PATH="${KEY_DIR}/AuthKey_${KEY_ID}.p8"
+          mkdir -p "${KEY_DIR}"
+          printf '%s' "${KEY_BASE64}" | tr -d '\r\n' | base64 --decode > "${KEY_PATH}"
+          chmod 600 "${KEY_PATH}"
+          if ! grep -q "BEGIN PRIVATE KEY" "${KEY_PATH}"; then
+            echo "::error::Decoded APP_STORE_CONNECT_API_KEY_BASE64 does not look like a valid Apple .p8 private key."
+            exit 1
+          fi
+          echo "key_path=${KEY_PATH}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install Apple signing certificate & provisioning profile (Manual mode)
+        id: manual_sign
+        if: steps.ios_meta.outputs.signing_mode == 'manual'
+        shell: bash
+        env:
+          CERT_BASE64: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          OVERRIDE_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID }}
+          FALLBACK_BUNDLE_ID: ${{ steps.ios_meta.outputs.bundle_id }}
+        run: |
+          set -euo pipefail
+
+          KEYCHAIN_PATH="${RUNNER_TEMP}/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          CERT_PATH="${RUNNER_TEMP}/build_certificate.p12"
+          PROFILE_TMP="${RUNNER_TEMP}/profile.mobileprovision"
+          PROFILE_PLIST="${RUNNER_TEMP}/profile.plist"
+
+          printf '%s' "${CERT_BASE64}" | tr -d '\r\n' | base64 --decode > "${CERT_PATH}"
+          printf '%s' "${PROFILE_BASE64}" | tr -d '\r\n' | base64 --decode > "${PROFILE_TMP}"
+
+          security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+          security import "${CERT_PATH}" -P "${P12_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+          security list-keychains -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+          security default-keychain -d user -s "${KEYCHAIN_PATH}"
+
+          echo "Available code signing identities:"
+          security find-identity -v -p codesigning "${KEYCHAIN_PATH}"
+
+          SIGN_IDENTITY=$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | sed -n 's/.*"\(.*Distribution[^"]*\)".*/\1/p' | head -n 1 || true)
+          if [[ -z "${SIGN_IDENTITY}" ]]; then
+            SIGN_IDENTITY=$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | sed -n 's/.*"\([^"]*\)".*/\1/p' | head -n 1 || true)
+          fi
+          if [[ -z "${SIGN_IDENTITY}" ]]; then
+            echo "::error::No valid code signing identity found inside IOS_BUILD_CERTIFICATE_BASE64."
+            exit 1
+          fi
+
+          security cms -D -i "${PROFILE_TMP}" > "${PROFILE_PLIST}"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c "Print :UUID" "${PROFILE_PLIST}")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c "Print :Name" "${PROFILE_PLIST}")
+          TEAM_ID=$(/usr/libexec/PlistBuddy -c "Print :TeamIdentifier:0" "${PROFILE_PLIST}")
+          APP_IDENTIFIER=$(/usr/libexec/PlistBuddy -c "Print :Entitlements:application-identifier" "${PROFILE_PLIST}")
+          PROFILE_BUNDLE_ID="${APP_IDENTIFIER#${TEAM_ID}.}"
+
+          RESOLVED_BUNDLE_ID="${FALLBACK_BUNDLE_ID}"
+          if [[ -n "${OVERRIDE_BUNDLE_ID}" ]]; then
+            RESOLVED_BUNDLE_ID="${OVERRIDE_BUNDLE_ID}"
+          elif [[ -n "${PROFILE_BUNDLE_ID}" && "${PROFILE_BUNDLE_ID}" != *"*"* ]]; then
+            RESOLVED_BUNDLE_ID="${PROFILE_BUNDLE_ID}"
+          fi
+
+          PROFILE_DIR="${HOME}/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "${PROFILE_DIR}"
+          cp "${PROFILE_TMP}" "${PROFILE_DIR}/${PROFILE_UUID}.mobileprovision"
+
+          echo "keychain_path=${KEYCHAIN_PATH}" >> "${GITHUB_OUTPUT}"
+          echo "profile_path=${PROFILE_DIR}/${PROFILE_UUID}.mobileprovision" >> "${GITHUB_OUTPUT}"
+          echo "profile_uuid=${PROFILE_UUID}" >> "${GITHUB_OUTPUT}"
+          echo "profile_name=${PROFILE_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "team_id=${TEAM_ID}" >> "${GITHUB_OUTPUT}"
+          echo "bundle_id=${RESOLVED_BUNDLE_ID}" >> "${GITHUB_OUTPUT}"
+          echo "sign_identity=${SIGN_IDENTITY}" >> "${GITHUB_OUTPUT}"
+
+          echo "Imported Provisioning Profile:"
+          echo "  Name      = ${PROFILE_NAME}"
+          echo "  UUID      = ${PROFILE_UUID}"
+          echo "  Team ID   = ${TEAM_ID}"
+          echo "  Bundle ID = ${RESOLVED_BUNDLE_ID}"
+          echo "  Identity  = ${SIGN_IDENTITY}"
+
+      - name: Archive & export signed iOS IPA (Manual signing)
+        if: steps.ios_meta.outputs.signing_mode == 'manual'
+        shell: bash
+        env:
+          APP_VERSION: ${{ steps.ios_meta.outputs.app_version }}
+          BUILD_NUMBER: ${{ steps.ios_meta.outputs.build_number }}
+          BUNDLE_ID: ${{ steps.manual_sign.outputs.bundle_id }}
+          TEAM_ID: ${{ steps.manual_sign.outputs.team_id }}
+          PROFILE_NAME: ${{ steps.manual_sign.outputs.profile_name }}
+          SIGN_IDENTITY: ${{ steps.manual_sign.outputs.sign_identity }}
+        run: |
+          set -euo pipefail
+
+          ARCHIVE_PATH="${RUNNER_TEMP}/App.xcarchive"
+          EXPORT_DIR="${RUNNER_TEMP}/export"
+          EXPORT_PLIST="${RUNNER_TEMP}/ExportOptions.plist"
+
+          cat > "${EXPORT_PLIST}" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>${TEAM_ID}</string>
+            <key>signingCertificate</key>
+            <string>${SIGN_IDENTITY}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${BUNDLE_ID}</key>
+              <string>${PROFILE_NAME}</string>
+            </dict>
+            <key>uploadSymbols</key>
+            <true/>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+          </dict>
+          </plist>
+          EOF
+
+          node apps/mobile/scripts/apply-ios-signing.mjs \
+            --mode manual \
+            --version "${APP_VERSION}" \
+            --build-number "${BUILD_NUMBER}" \
+            --bundle-id "${BUNDLE_ID}" \
+            --team-id "${TEAM_ID}" \
+            --sign-identity "${SIGN_IDENTITY}" \
+            --profile-name "${PROFILE_NAME}"
+
+          cd apps/mobile/ios/App
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath "${ARCHIVE_PATH}" \
+            clean archive
+
+          xcodebuild \
+            -exportArchive \
+            -archivePath "${ARCHIVE_PATH}" \
+            -exportOptionsPlist "${EXPORT_PLIST}" \
+            -exportPath "${EXPORT_DIR}"
+
+          IPA_SOURCE=$(find "${EXPORT_DIR}" -maxdepth 1 -name "*.ipa" | head -n 1)
+          if [[ -z "${IPA_SOURCE}" ]]; then
+            echo "::error::xcodebuild -exportArchive succeeded but no .ipa file was produced."
+            exit 1
+          fi
+
+          mkdir -p "${GITHUB_WORKSPACE}/apps/mobile/output/ios"
+          cp "${IPA_SOURCE}" "${GITHUB_WORKSPACE}/apps/mobile/output/ios/AGY-Remote-ios-signed.ipa"
+          ls -lh "${GITHUB_WORKSPACE}/apps/mobile/output/ios/AGY-Remote-ios-signed.ipa"
+
+      - name: Archive & export signed iOS IPA (Automatic Cloud Signing)
+        if: steps.ios_meta.outputs.signing_mode == 'automatic'
+        shell: bash
+        env:
+          APP_VERSION: ${{ steps.ios_meta.outputs.app_version }}
+          BUILD_NUMBER: ${{ steps.ios_meta.outputs.build_number }}
+          BUNDLE_ID: ${{ steps.ios_meta.outputs.bundle_id }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_PATH: ${{ steps.asc_key.outputs.key_path }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+
+          ARCHIVE_PATH="${RUNNER_TEMP}/App.xcarchive"
+          EXPORT_DIR="${RUNNER_TEMP}/export"
+          EXPORT_PLIST="${RUNNER_TEMP}/ExportOptions.plist"
+
+          cat > "${EXPORT_PLIST}" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${TEAM_ID}</string>
+            <key>uploadSymbols</key>
+            <true/>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+          </dict>
+          </plist>
+          EOF
+
+          node apps/mobile/scripts/apply-ios-signing.mjs \
+            --mode automatic \
+            --version "${APP_VERSION}" \
+            --build-number "${BUILD_NUMBER}" \
+            --bundle-id "${BUNDLE_ID}" \
+            --team-id "${TEAM_ID}"
+
+          cd apps/mobile/ios/App
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath "${ARCHIVE_PATH}" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "${ASC_KEY_PATH}" \
+            -authenticationKeyID "${ASC_KEY_ID}" \
+            -authenticationKeyIssuerID "${ASC_ISSUER_ID}" \
+            clean archive
+
+          xcodebuild \
+            -exportArchive \
+            -archivePath "${ARCHIVE_PATH}" \
+            -exportOptionsPlist "${EXPORT_PLIST}" \
+            -exportPath "${EXPORT_DIR}" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "${ASC_KEY_PATH}" \
+            -authenticationKeyID "${ASC_KEY_ID}" \
+            -authenticationKeyIssuerID "${ASC_ISSUER_ID}"
+
+          IPA_SOURCE=$(find "${EXPORT_DIR}" -maxdepth 1 -name "*.ipa" | head -n 1)
+          if [[ -z "${IPA_SOURCE}" ]]; then
+            echo "::error::xcodebuild -exportArchive succeeded but no .ipa file was produced."
+            exit 1
+          fi
+
+          mkdir -p "${GITHUB_WORKSPACE}/apps/mobile/output/ios"
+          cp "${IPA_SOURCE}" "${GITHUB_WORKSPACE}/apps/mobile/output/ios/AGY-Remote-ios-signed.ipa"
+          ls -lh "${GITHUB_WORKSPACE}/apps/mobile/output/ios/AGY-Remote-ios-signed.ipa"
+
+      - name: Build & package unsigned iOS IPA (Fallback mode)
+        if: steps.ios_meta.outputs.signing_mode == 'unsigned'
+        shell: bash
+        env:
+          APP_VERSION: ${{ steps.ios_meta.outputs.app_version }}
+          BUILD_NUMBER: ${{ steps.ios_meta.outputs.build_number }}
+          BUNDLE_ID: ${{ steps.ios_meta.outputs.bundle_id }}
+        run: |
+          set -euo pipefail
+          node apps/mobile/scripts/apply-ios-signing.mjs \
+            --mode unsigned \
+            --version "${APP_VERSION}" \
+            --build-number "${BUILD_NUMBER}" \
+            --bundle-id "${BUNDLE_ID}"
+
           cd apps/mobile/ios/App
           xcodebuild \
             -workspace App.xcworkspace \
@@ -129,19 +500,74 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             clean build
 
-      - name: Package unsigned IPA
-        run: |
-          mkdir -p apps/mobile/output/ios/Payload
-          cp -R apps/mobile/ios/App/build/Build/Products/Release-iphoneos/App.app apps/mobile/output/ios/Payload/
-          cd apps/mobile/output/ios
+          mkdir -p "${GITHUB_WORKSPACE}/apps/mobile/output/ios/Payload"
+          cp -R "${GITHUB_WORKSPACE}/apps/mobile/ios/App/build/Build/Products/Release-iphoneos/App.app" "${GITHUB_WORKSPACE}/apps/mobile/output/ios/Payload/"
+          cd "${GITHUB_WORKSPACE}/apps/mobile/output/ios"
           zip -qry AGY-Remote-ios-unsigned.ipa Payload
           ls -lh AGY-Remote-ios-unsigned.ipa
+
+      - name: Upload signed IPA to TestFlight
+        if: steps.ios_meta.outputs.upload_testflight == 'true'
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          IPA_PATH="${GITHUB_WORKSPACE}/apps/mobile/output/ios/AGY-Remote-ios-signed.ipa"
+          if [[ ! -f "${IPA_PATH}" ]]; then
+            echo "::error::Signed IPA not found at ${IPA_PATH}."
+            exit 1
+          fi
+          xcrun altool --upload-app \
+            --type ios \
+            --file "${IPA_PATH}" \
+            --apiKey "${ASC_KEY_ID}" \
+            --apiIssuer "${ASC_ISSUER_ID}" \
+            --verbose
+
+      - name: Write iOS build summary
+        if: always()
+        shell: bash
+        env:
+          SIGNING_MODE: ${{ steps.ios_meta.outputs.signing_mode }}
+          UPLOAD_TF: ${{ steps.ios_meta.outputs.upload_testflight }}
+          APP_VERSION: ${{ steps.ios_meta.outputs.app_version }}
+          BUILD_NUMBER: ${{ steps.ios_meta.outputs.build_number }}
+          BUNDLE_ID: ${{ steps.manual_sign.outputs.bundle_id || steps.ios_meta.outputs.bundle_id }}
+        run: |
+          {
+            echo "### iOS Build Summary"
+            echo "- **Signing Mode**: \`${SIGNING_MODE}\`"
+            echo "- **Bundle ID**: \`${BUNDLE_ID}\`"
+            echo "- **Version / Build**: \`${APP_VERSION} (${BUILD_NUMBER})\`"
+            echo "- **TestFlight Upload**: \`${UPLOAD_TF}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Cleanup Apple signing credentials
+        if: always()
+        shell: bash
+        env:
+          KEYCHAIN_PATH: ${{ steps.manual_sign.outputs.keychain_path }}
+          PROFILE_PATH: ${{ steps.manual_sign.outputs.profile_path }}
+          ASC_KEY_PATH: ${{ steps.asc_key.outputs.key_path }}
+        run: |
+          if [[ -n "${KEYCHAIN_PATH}" && -f "${KEYCHAIN_PATH}" ]]; then
+            security delete-keychain "${KEYCHAIN_PATH}" || true
+          fi
+          if [[ -n "${PROFILE_PATH}" && -f "${PROFILE_PATH}" ]]; then
+            rm -f "${PROFILE_PATH}" || true
+          fi
+          if [[ -n "${ASC_KEY_PATH}" && -f "${ASC_KEY_PATH}" ]]; then
+            rm -f "${ASC_KEY_PATH}" || true
+          fi
+          rm -f "${RUNNER_TEMP}/build_certificate.p12" "${RUNNER_TEMP}/profile.mobileprovision" "${RUNNER_TEMP}/profile.plist" || true
 
       - name: Upload iOS IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: AGY-Remote-iOS-IPA
-          path: apps/mobile/output/ios/AGY-Remote-ios-unsigned.ipa
+          path: apps/mobile/output/ios/*.ipa
           retention-days: 14
 
   publish-release:
@@ -176,5 +602,5 @@ jobs:
           else
             gh release create "${TAG}" "${FILES[@]}" \
               --title "AGY Remote ${TAG}" \
-              --notes "Automated Android APK & iOS unsigned IPA build from commit \`${GITHUB_SHA}\`."
+              --notes "Automated Android APK & iOS IPA build from commit \`${GITHUB_SHA}\`."
           fi
