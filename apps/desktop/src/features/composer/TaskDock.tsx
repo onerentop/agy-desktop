@@ -48,8 +48,6 @@ export function TaskDock({
     useAppStore((s) => s.streamingToolsBySession[sessionId]) ?? EMPTY_STREAMING_TOOLS;
   const workers = useAppStore((s) => s.workersByParent[sessionId]) ?? EMPTY_WORKERS;
   const runningSessions = useAppStore((s) => s.runningSessions);
-  const blocks = useAppStore((s) => s.blocks);
-  const activeSessionId = useAppStore((s) => s.activeSessionId);
   const isSessionRunning = Boolean(runningSessions[sessionId]);
   const refreshTodos = useAppStore((s) => s.refreshTodos);
   const refreshBgTasks = useAppStore((s) => s.refreshBgTasks);
@@ -72,25 +70,19 @@ export function TaskDock({
     }
   }, [sessionId]);
 
-  const sessionBlocks = useMemo(
-    () => (activeSessionId === sessionId ? blocks : []),
-    [activeSessionId, sessionId, blocks],
-  );
-
   const unifiedTasks = useMemo(
     () =>
       buildUnifiedBackgroundTasks({
         manualTasks: bgTasks,
         streamingTools,
-        blocks: sessionBlocks,
         workers,
         runningSessions,
       }),
-    [bgTasks, streamingTools, sessionBlocks, workers, runningSessions],
+    [bgTasks, streamingTools, workers, runningSessions],
   );
 
   const runningManualCount = bgTasks.filter((task) => task.status === "running").length;
-  const runningUnifiedCount = unifiedTasks.filter((task) => task.status === "running").length;
+  const runningUnifiedCount = unifiedTasks.length;
 
   const selectedTask: UnifiedBackgroundTask | null = useMemo(
     () => unifiedTasks.find((item) => item.id === selectedTaskId) ?? null,
@@ -166,8 +158,7 @@ export function TaskDock({
   const showCompactTriggerOnly =
     !open &&
     runningUnifiedCount === 0 &&
-    (effectiveTodos.length === 0 || (!isSessionRunning && allTodosSettled)) &&
-    bgTasks.length === 0;
+    (effectiveTodos.length === 0 || (!isSessionRunning && allTodosSettled));
 
   const handleAddTodo = async () => {
     const trimmed = newTodoText.trim();
@@ -507,15 +498,7 @@ export function TaskDock({
                       }}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                     >
-                      {task.status === "running" ? (
-                        <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--status-running)]" />
-                      ) : task.status === "completed" ? (
-                        <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--status-success)]" />
-                      ) : task.status === "stopped" ? (
-                        <Square className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                      ) : (
-                        <XCircle className="h-3 w-3 shrink-0 text-[var(--status-error)]" />
-                      )}
+                      <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--status-running)]" />
                       {renderSourceBadge(task.source)}
                       <span className="truncate font-mono text-[11.5px]" title={task.command}>
                         {task.command}
@@ -525,30 +508,23 @@ export function TaskDock({
                           · {task.subtitle}
                         </span>
                       )}
-                      {task.exitCode !== null && (
-                        <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                          {t("bgExitCode", { code: task.exitCode })}
-                        </span>
-                      )}
                     </button>
 
                     <div className="flex shrink-0 items-center gap-1">
                       {task.source === "manual" && task.manualTask && (
                         <>
-                          {task.status === "running" && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (!task.manualTask) return;
-                                await window.agyDesktop.bg.stop(task.manualTask.id);
-                                await refreshBgTasks(sessionId);
-                              }}
-                              title={t("bgStopBtn")}
-                              className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
-                            >
-                              <Square className="h-3 w-3" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!task.manualTask) return;
+                              await window.agyDesktop.bg.stop(task.manualTask.id);
+                              await refreshBgTasks(sessionId);
+                            }}
+                            title={t("bgStopBtn")}
+                            className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                          >
+                            <Square className="h-3 w-3" />
+                          </button>
                           <button
                             type="button"
                             onClick={async () => {
@@ -568,7 +544,7 @@ export function TaskDock({
                         </>
                       )}
 
-                      {task.source === "agent" && task.status === "running" && (
+                      {task.source === "agent" && (
                         <button
                           type="button"
                           onClick={() => void window.agyDesktop.agent.cancelTurn(sessionId)}
