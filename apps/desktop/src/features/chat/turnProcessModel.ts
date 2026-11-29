@@ -701,3 +701,90 @@ export function resolveProcessDisclosureState(
     keepExpandedForActive || keepExpandedForThinking || input.hasSubagentDelegation;
   return { isWorking, defaultOpen };
 }
+
+/**
+ * Splits a relative or normalized file path into a muted directory prefix and highlighted basename
+ * so scannable filenames stand out in timeline rows.
+ */
+export function splitPathForDisplay(rawPath: string): { dir: string; file: string } {
+  const normalized = rawPath.replace(/\\/g, "/").trim();
+  const idx = normalized.lastIndexOf("/");
+  if (idx < 0) return { dir: "", file: normalized };
+  return {
+    dir: normalized.slice(0, idx + 1),
+    file: normalized.slice(idx + 1),
+  };
+}
+
+function countNonEmptyLines(text: string): number {
+  if (!text) return 0;
+  return text.split(/\r?\n/).length;
+}
+
+/**
+ * Extracts compact added/removed line counts for an edit tool call from either its structured
+ * output summary (e.g. `(+12/-4 lines)`) or its `rawInput` replacement payload.
+ */
+export function extractToolDiffSummary(
+  tool: Pick<LiveToolCall, "rawInput" | "output">,
+): { added: number; removed: number } | null {
+  if (typeof tool.output === "string" && tool.output.length > 0) {
+    const match = /\(\+(\d+)\s*\/\s*-(\d+)\s+lines?\)/i.exec(tool.output);
+    if (match) {
+      const added = Number(match[1]);
+      const removed = Number(match[2]);
+      if (added > 0 || removed > 0) return { added, removed };
+    }
+  }
+  const input = tool.rawInput;
+  if (!input) return null;
+
+  const target =
+    typeof input.Target === "string"
+      ? input.Target
+      : typeof input.old_string === "string"
+        ? input.old_string
+        : typeof input.targetContent === "string"
+          ? input.targetContent
+          : null;
+  const replacement =
+    typeof input.Replacement === "string"
+      ? input.Replacement
+      : typeof input.new_string === "string"
+        ? input.new_string
+        : typeof input.replacementContent === "string"
+          ? input.replacementContent
+          : null;
+
+  if (target !== null && replacement !== null) {
+    const oldLines = target.split(/\r?\n/);
+    const newLines = replacement.split(/\r?\n/);
+    let prefix = 0;
+    const minLen = Math.min(oldLines.length, newLines.length);
+    while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
+      prefix += 1;
+    }
+    let suffix = 0;
+    while (
+      suffix < minLen - prefix &&
+      oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+    ) {
+      suffix += 1;
+    }
+    const removed = Math.max(0, oldLines.length - prefix - suffix);
+    const added = Math.max(0, newLines.length - prefix - suffix);
+    if (added > 0 || removed > 0) return { added, removed };
+    return null;
+  }
+
+  const createdContent =
+    typeof input.Content === "string"
+      ? input.Content
+      : typeof input.content === "string"
+        ? input.content
+        : null;
+  if (createdContent && createdContent.length > 0) {
+    return { added: countNonEmptyLines(createdContent), removed: 0 };
+  }
+  return null;
+}

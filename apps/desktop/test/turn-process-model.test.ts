@@ -2,6 +2,7 @@ import type { TranscriptBlock, Turn } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
 import {
   buildProcessEntries,
+  extractToolDiffSummary,
   extractUniqueRelativePaths,
   filterSupersededLiveBlocks,
   formatCompactToolLabel,
@@ -10,6 +11,7 @@ import {
   normalizeToolPath,
   projectTranscriptSegments,
   resolveProcessDisclosureState,
+  splitPathForDisplay,
   toProjectRelativePath,
 } from "../src/features/chat/turnProcessModel.ts";
 
@@ -525,5 +527,36 @@ describe("Turn process presentation & deduplication", () => {
     expect(mergedLive.map((e) => (e.kind === "tool" ? e.tool.toolCallId : e.id))).toEqual([
       "tc-post",
     ]);
+  });
+
+  it("splits file paths for scannable display and extracts edit diff line counts", () => {
+    expect(splitPathForDisplay("apps/desktop/src/features/chat/ChatPane.tsx")).toEqual({
+      dir: "apps/desktop/src/features/chat/",
+      file: "ChatPane.tsx",
+    });
+    expect(splitPathForDisplay("README.md")).toEqual({ dir: "", file: "README.md" });
+
+    expect(
+      extractToolDiffSummary({
+        output: "Made 1 replacement in ChatPane.tsx starting at line 1507 (+0/-54 lines).",
+      }),
+    ).toEqual({ added: 0, removed: 54 });
+
+    expect(
+      extractToolDiffSummary({
+        rawInput: {
+          Target: "const a = 1;\nconst b = 2;\nconst c = 3;",
+          Replacement: "const a = 1;\nconst b = 20;\nconst d = 4;\nconst c = 3;",
+        },
+      }),
+    ).toEqual({ added: 2, removed: 1 });
+
+    expect(
+      extractToolDiffSummary({
+        rawInput: {
+          Content: "line1\nline2\nline3",
+        },
+      }),
+    ).toEqual({ added: 3, removed: 0 });
   });
 });
