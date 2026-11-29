@@ -508,9 +508,25 @@ const MarkdownChunk = memo(function MarkdownChunk({
                     void window.agyDesktop.preview.openExternal(cleanTarget);
                   }
                 } else if (/^file:\/\//i.test(rawTarget)) {
-                  void window.agyDesktop.projects.revealInFolder(rawTarget.replace(/#.*$/, ""));
+                  const cleanPath = rawTarget.replace(/#.*$/, "");
+                  if (/\.html?$/i.test(cleanPath)) {
+                    void useAppStore.getState().openPreviewHtmlInWorkPanel({
+                      filePath: cleanPath,
+                      workspacePath: activeWorkspacePath,
+                    });
+                  } else {
+                    void window.agyDesktop.projects.revealInFolder(cleanPath);
+                  }
                 } else if (WINDOWS_DRIVE_PATH_RE.test(rawTarget)) {
-                  void window.agyDesktop.projects.revealInFolder(rawTarget.replace(/#.*$/, ""));
+                  const cleanPath = rawTarget.replace(/#.*$/, "");
+                  if (/\.html?$/i.test(cleanPath)) {
+                    void useAppStore.getState().openPreviewHtmlInWorkPanel({
+                      filePath: cleanPath,
+                      workspacePath: activeWorkspacePath,
+                    });
+                  } else {
+                    void window.agyDesktop.projects.revealInFolder(cleanPath);
+                  }
                 } else if (
                   activeWorkspacePath &&
                   !rawTarget.startsWith("#") &&
@@ -521,7 +537,14 @@ const MarkdownChunk = memo(function MarkdownChunk({
                     const sep = activeWorkspacePath.includes("\\") ? "\\" : "/";
                     const base = activeWorkspacePath.replace(/[/\\]+$/, "");
                     const joined = `${base}${sep}${cleanRel.replace(/[/\\]+/g, sep)}`;
-                    void window.agyDesktop.projects.revealInFolder(joined);
+                    if (/\.html?$/i.test(cleanRel)) {
+                      void useAppStore.getState().openPreviewHtmlInWorkPanel({
+                        filePath: joined,
+                        workspacePath: activeWorkspacePath,
+                      });
+                    } else {
+                      void window.agyDesktop.projects.revealInFolder(joined);
+                    }
                   }
                 }
               }}

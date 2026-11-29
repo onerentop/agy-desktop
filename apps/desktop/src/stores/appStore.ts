@@ -276,6 +276,13 @@ interface AppState {
   refreshLocalApps: (forceRefresh?: boolean) => Promise<void>;
   deleteProject: (projectId: string) => Promise<boolean>;
   openLocalHtmlInPreview: (workspacePath: string, relPath: string) => Promise<void>;
+  openPreviewHtmlInWorkPanel: (input: {
+    html?: string;
+    filePath?: string;
+    title?: string;
+    newTab?: boolean;
+    workspacePath?: string | null;
+  }) => Promise<void>;
   openScheduled: (taskId?: string | null) => void;
   closeScheduled: () => void;
   setSelectedScheduledTaskId: (taskId: string | null) => void;
@@ -974,6 +981,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().setWorkPanelOpen(true, "preview");
       await window.agyDesktop.preview.openLocalHtml(workspacePath, relPath);
       get().showToast(i18n.t("previewLocalHtmlOpened"), "success");
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  },
+
+  openPreviewHtmlInWorkPanel: async (input) => {
+    try {
+      get().setWorkPanelOpen(true, "preview");
+      await window.agyDesktop.preview.openPreviewHtml(input);
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err), "error");
     }

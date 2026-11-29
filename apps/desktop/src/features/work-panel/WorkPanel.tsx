@@ -1,5 +1,6 @@
 import type {
   FileTreeNode,
+  PreviewChoiceSelection,
   PreviewConsoleEntry,
   PreviewTabState,
   PreviewTabsState,
@@ -1376,12 +1377,15 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
   const setPreviewUrl = useAppStore((s) => s.setWorkPanelPreviewUrl);
   const insertComposerText = useAppStore((s) => s.insertComposerText);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
   const showToast = useAppStore((s) => s.showToast);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(false);
   const previewUrlRef = useRef(previewUrl);
   previewUrlRef.current = previewUrl;
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
   const [tabsState, setTabsState] = useState<PreviewTabsState>({
     activeTabId: null,
     tabs: [],
@@ -1389,6 +1393,8 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
   const [urlInput, setUrlInput] = useState(previewUrl || "http://localhost:5173");
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [consoleEntries, setConsoleEntries] = useState<PreviewConsoleEntry[]>([]);
+  const [selectedChoice, setSelectedChoice] = useState<PreviewChoiceSelection | null>(null);
+  const [sendingChoice, setSendingChoice] = useState(false);
 
   const activeTab: PreviewTabState | null =
     tabsState.tabs.find((tab) => tab.tabId === tabsState.activeTabId) ?? tabsState.tabs[0] ?? null;
@@ -1396,6 +1402,38 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
   const hasTabs = tabsState.tabs.length > 0;
   const hasActiveUrl = previewUrl.trim().length > 0;
   const shouldMount = !suspended && (hasTabs || hasActiveUrl);
+
+  const sendChoiceToActiveSession = useCallback(
+    async (choice: PreviewChoiceSelection) => {
+      const promptText = (choice.prompt || choice.label).trim();
+      if (!promptText) return;
+      const targetSessionId = activeSessionIdRef.current;
+      if (!targetSessionId) {
+        insertComposerText(promptText);
+        showToast(t("previewChoiceFilledToast", { label: choice.label }), "success");
+        setSelectedChoice(null);
+        return;
+      }
+      setSendingChoice(true);
+      try {
+        const res = await window.agyDesktop.agent.sendPrompt({
+          sessionId: targetSessionId,
+          text: promptText,
+        });
+        await refreshActiveTranscript();
+        setSelectedChoice(null);
+        showToast(
+          res.queued ? t("promptQueued") : t("previewChoiceSentToast", { label: choice.label }),
+          "success",
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      } finally {
+        setSendingChoice(false);
+      }
+    },
+    [insertComposerText, refreshActiveTranscript, showToast, t],
+  );
 
   useEffect(() => {
     let active = true;
@@ -1414,6 +1452,14 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
       insertComposerText(formatPickedElementPrompt(el));
       showToast(t("previewElementPickedToast", { selector: el.selector || el.tag }), "success");
     });
+    const unsubChoice = window.agyDesktop.preview.onChoiceSelected((choice) => {
+      if (!active) return;
+      if (choice.autoSend) {
+        void sendChoiceToActiveSession(choice);
+      } else {
+        setSelectedChoice(choice);
+      }
+    });
     const unsubConsole = window.agyDesktop.preview.onConsoleEntry((tabId, entry) => {
       if (!active) return;
       setTabsState((curr) => {
@@ -1427,9 +1473,10 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
       active = false;
       unsubState();
       unsubPicked();
+      unsubChoice();
       unsubConsole();
     };
-  }, [insertComposerText, showToast, t]);
+  }, [insertComposerText, sendChoiceToActiveSession, showToast, t]);
 
   const activeTabId = activeTab?.tabId ?? null;
   const activeTabUrl = activeTab?.url ?? null;
@@ -1698,6 +1745,52 @@ function PreviewTab({ suspended }: { suspended: boolean }) {
           >
             Esc
           </button>
+        </div>
+      )}
+      {selectedChoice && (!activeTab || selectedChoice.tabId === activeTab.tabId) && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--status-success)]/30 bg-[var(--status-success)]/10 px-2.5 py-1.5 text-[11.5px]">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
+            <span className="shrink-0 text-[var(--text-secondary)]">
+              {t("previewChoiceSelectedLabel")}:
+            </span>
+            <strong className="truncate font-medium text-[var(--text-primary)]">
+              {selectedChoice.label}
+            </strong>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              disabled={sendingChoice}
+              onClick={() => void sendChoiceToActiveSession(selectedChoice)}
+              className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-neutral)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+            >
+              <Send className="h-3 w-3" />
+              <span>{t("previewChoiceSendNow")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                insertComposerText((selectedChoice.prompt || selectedChoice.label).trim());
+                showToast(
+                  t("previewChoiceFilledToast", { label: selectedChoice.label }),
+                  "success",
+                );
+                setSelectedChoice(null);
+              }}
+              className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              {t("previewChoiceFillComposer")}
+            </button>
+            <button
+              type="button"
+              aria-label={t("dismiss")}
+              onClick={() => setSelectedChoice(null)}
+              className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
         </div>
       )}
       <div
