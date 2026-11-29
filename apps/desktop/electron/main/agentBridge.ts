@@ -2479,19 +2479,17 @@ export class AgentBridge {
             return activeModelObj.thoughtLevels[0]?.value ?? norm;
           };
           const balancedDefaultThought = resolveModelThought("medium");
-          const desiredThought = session.fastMode
-            ? fastThought
-            : (resolveModelThought(activeSubagent?.thoughtLevel) ??
-              resolveModelThought(session.thoughtLevel) ??
-              resolveModelThought(cfg.defaultThoughtLevel) ??
-              balancedDefaultThought);
+          const desiredThought =
+            resolveModelThought(activeSubagent?.thoughtLevel) ??
+            resolveModelThought(session.thoughtLevel) ??
+            resolveModelThought(cfg.defaultThoughtLevel) ??
+            balancedDefaultThought;
           if (desiredThought && desiredThought !== runtime.currentThought) {
             await runtime.setThoughtLevel(desiredThought).catch(() => {});
             // Persist settled default thought level back to SQLite when not temporarily overridden
             // so resumed/subsequent turns don't repeat redundant `setThoughtLevel` RPC round-trips.
             if (
               !activeSubagent &&
-              !session.fastMode &&
               runtime.currentThought === desiredThought &&
               session.thoughtLevel !== desiredThought
             ) {
@@ -2624,7 +2622,6 @@ export class AgentBridge {
             forceSubagentRoster,
             activeCustomMode,
             referencedSnippets,
-            fastMode: session.fastMode,
             preferredLocale: cfg.locale,
             showFollowUpSuggestions: Boolean(cfg.showFollowUpSuggestions),
             compactSubsequentTurn,

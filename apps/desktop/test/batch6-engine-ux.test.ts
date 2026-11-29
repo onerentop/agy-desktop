@@ -74,7 +74,7 @@ describe("Batch 6 engine & UX utilities", () => {
     }
   });
 
-  it("injects custom mode, referenced snippets, and fast mode cleanly without breaking /goal", () => {
+  it("injects custom mode and referenced snippets cleanly without breaking /goal", () => {
     const prompt = buildEffectivePrompt({
       userText: "Check API latency",
       sessionMode: "goal",
@@ -91,12 +91,10 @@ describe("Batch 6 engine & UX utilities", () => {
         updatedAt: 0,
       },
       referencedSnippets: "### @src/api.ts:L1-L2\n```\n1: foo\n```",
-      fastMode: true,
     });
     expect(prompt.startsWith("/goal ")).toBe(true);
     expect(prompt).toContain("[CUSTOM EXECUTION MODE: Performance Mode (perf)]");
     expect(prompt).toContain("[REFERENCED WORKSPACE SNIPPETS]");
-    expect(prompt).toContain("[FAST MODE]");
   });
 
   it("identifies Gen-UI languages and builds theme-aware sandboxed srcDoc with height postMessage", () => {

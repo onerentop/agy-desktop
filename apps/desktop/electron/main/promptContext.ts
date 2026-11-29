@@ -735,7 +735,6 @@ export interface BuildEffectivePromptInput {
   forceSubagentRoster?: boolean;
   activeCustomMode?: CustomMode | null;
   referencedSnippets?: string;
-  fastMode?: boolean;
   preferredLocale?: "zh-CN" | "en-US" | null;
   showFollowUpSuggestions?: boolean;
   /**
@@ -1010,14 +1009,6 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
   if (input.remoteWorkspace) {
     sections.push(
       `[REMOTE SSH WORKSPACE]\nThis project is bound to a remote SSH server.\n- Remote Host ID: ${input.remoteWorkspace.hostId}${input.remoteWorkspace.label ? ` (${input.remoteWorkspace.label})` : ""}\n- Remote Directory: ${input.remoteWorkspace.remotePath}\nUse the built-in \`ssh_list_dir\`, \`ssh_read_file\`, and \`ssh_exec\` MCP tools with \`hostId="${input.remoteWorkspace.hostId}"\` and \`cwd="${input.remoteWorkspace.remotePath}"\` to inspect files and run commands on the remote machine instead of assuming local paths.`,
-    );
-  }
-
-  if (input.fastMode) {
-    sections.push(
-      isZh
-        ? "[快速模式]\n保持回复简洁直接，优先快速执行并减少冗长推演。"
-        : `[FAST MODE]\nBe concise, direct, and prioritize quick execution over lengthy deliberation.`,
     );
   }
 

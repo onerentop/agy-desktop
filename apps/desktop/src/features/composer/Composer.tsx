@@ -13,7 +13,6 @@ import {
   Sparkles,
   Square,
   X,
-  Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -123,13 +122,10 @@ export function Composer({
   const activeModel =
     models.find((m) => m.id === (session.modelId ?? config.defaultModelId)) ?? models[0] ?? null;
   const thoughtLevels = activeModel?.thoughtLevels ?? [];
-  const fastThoughtOption =
-    thoughtLevels.find((l) => /low|minimal|none|off/i.test(l.value)) ?? thoughtLevels[0] ?? null;
-  const savedThought =
+  const activeThought =
     thoughtLevels.find((l) => l.value === (session.thoughtLevel ?? config.defaultThoughtLevel)) ??
     thoughtLevels[0] ??
     null;
-  const activeThought = session.fastMode ? (fastThoughtOption ?? savedThought) : savedThought;
   const hasContent = text.trim().length > 0 || attachments.length > 0 || largeTexts.length > 0;
 
   const setText = useCallback(
@@ -1225,22 +1221,6 @@ export function Composer({
               )}
             </div>
 
-            {/* Fast Mode Pill */}
-            <button
-              type="button"
-              disabled={lockedByPendingPlan}
-              title={t("fastModeTooltip")}
-              onClick={() => void updateSession({ id: session.id, fastMode: !session.fastMode })}
-              className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-1.5 text-xs font-medium transition-colors disabled:opacity-40 ${
-                session.fastMode
-                  ? "border-[var(--status-warning)]/60 bg-[var(--status-warning)]/15 text-[var(--status-warning)]"
-                  : "border-[var(--border-subtle)] bg-[var(--ds-tile)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Zap className="h-3 w-3 shrink-0" />
-              <span>{t("fastModeLabel")}</span>
-            </button>
-
             {/* Permission Chip */}
             <div className="relative min-w-0 shrink" data-composer-popover>
               <button
@@ -1321,13 +1301,7 @@ export function Composer({
                 <Sparkles className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
                 <span className="truncate">{activeModel?.name ?? t("defaultModelLabel")}</span>
                 {activeThought && (
-                  <span
-                    className={`shrink-0 rounded px-1 text-[10px] ${
-                      session.fastMode
-                        ? "bg-[var(--status-warning)]/15 font-medium text-[var(--status-warning)]"
-                        : "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                    }`}
-                  >
+                  <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
                     {activeThought.label}
                   </span>
                 )}
@@ -1407,18 +1381,14 @@ export function Composer({
                               key={lvl.value}
                               type="button"
                               onClick={() => {
-                                const isFastTarget = fastThoughtOption?.value === lvl.value;
                                 void updateSession({
                                   id: session.id,
                                   thoughtLevel: lvl.value,
-                                  ...(session.fastMode && !isFastTarget ? { fastMode: false } : {}),
                                 });
                               }}
                               className={`rounded-md border px-2 py-0.5 text-[11px] ${
                                 isSelected
-                                  ? session.fastMode
-                                    ? "border-[var(--status-warning)]/60 bg-[var(--status-warning)]/15 font-medium text-[var(--status-warning)]"
-                                    : "border-[var(--accent-neutral)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                  ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
                                   : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
                               }`}
                             >
