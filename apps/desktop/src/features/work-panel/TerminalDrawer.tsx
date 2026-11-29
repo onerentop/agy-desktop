@@ -1,5 +1,12 @@
 import { CornerDownLeft, RotateCcw, Sparkles, Square, Terminal, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type MouseEvent as ReactMouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 
@@ -10,23 +17,27 @@ export interface AnsiSegment {
 }
 
 const ANSI_FG_MAP: Record<number, string> = {
-  30: "text-zinc-500",
+  30: "text-[var(--text-muted)]",
   31: "text-rose-400",
   32: "text-emerald-400",
   33: "text-amber-400",
   34: "text-sky-400",
   35: "text-fuchsia-400",
   36: "text-cyan-400",
-  37: "text-zinc-200",
-  90: "text-zinc-500",
+  37: "text-[var(--text-secondary)]",
+  90: "text-[var(--text-muted)]",
   91: "text-rose-300",
   92: "text-emerald-300",
   93: "text-amber-300",
   94: "text-sky-300",
   95: "text-fuchsia-300",
   96: "text-cyan-300",
-  97: "text-white",
+  97: "text-[var(--text-primary)]",
 };
+
+const TERMINAL_DEFAULT_HEIGHT = 240;
+const TERMINAL_MIN_HEIGHT = 180;
+const TERMINAL_MAX_HEIGHT = 520;
 
 /**
  * Lightweight ANSI SGR parser turning terminal escape codes into styled text runs
@@ -94,7 +105,8 @@ export function stripAnsiCodes(raw: string): string {
 
 /**
  * Collapsible interactive terminal drawer (toggled via `Ctrl+\`` or toolbar button) with ANSI
- * coloring, command history, Ctrl+C interrupt, and one-click "Send error/output to AI to fix".
+ * coloring, vertical drag-to-resize handle, command history, Ctrl+C interrupt, and one-click
+ * "Send error/output to AI to fix".
  */
 export function TerminalDrawer({
   open,
@@ -116,10 +128,13 @@ export function TerminalDrawer({
   const [cmdInput, setCmdInput] = useState("");
   const [cmdHistory, setCmdHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState<number | null>(null);
+  const [drawerHeight, setDrawerHeight] = useState(TERMINAL_DEFAULT_HEIGHT);
+  const [resizing, setResizing] = useState(false);
 
   const outputRef = useRef<HTMLPreElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const termIdRef = useRef<string | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   termIdRef.current = termId;
 
   const startFreshTerminal = useCallback(async () => {
@@ -160,12 +175,60 @@ export function TerminalDrawer({
   }, []);
 
   useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!open || buffer.length < 0) return;
     const el = outputRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [buffer, open]);
 
   const segments = useMemo(() => parseAnsiSegments(buffer), [buffer]);
+
+  const handleResizePointerDown = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight = drawerHeight;
+    setResizing(true);
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = "none";
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const nextHeight = Math.min(
+        TERMINAL_MAX_HEIGHT,
+        Math.max(TERMINAL_MIN_HEIGHT, Math.round(startHeight + (startY - moveEvent.clientY))),
+      );
+      setDrawerHeight(nextHeight);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", cleanup);
+      document.body.style.userSelect = prevUserSelect;
+      setResizing(false);
+      dragCleanupRef.current = null;
+    };
+
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", cleanup);
+  };
+
+  const handleToggleHalfHeight = () => {
+    const halfHeight = Math.min(
+      TERMINAL_MAX_HEIGHT,
+      Math.max(360, Math.round(window.innerHeight * 0.45)),
+    );
+    setDrawerHeight((prev) =>
+      Math.abs(prev - TERMINAL_DEFAULT_HEIGHT) > 40 ? TERMINAL_DEFAULT_HEIGHT : halfHeight,
+    );
+  };
 
   const handleSubmit = async () => {
     const trimmed = cmdInput.trim();
@@ -199,39 +262,65 @@ export function TerminalDrawer({
   if (!open) return null;
 
   return (
-    <div className="flex h-60 shrink-0 flex-col border-t border-[var(--border-strong)] bg-[#141416] text-zinc-200">
-      <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#1c1c1f] px-3 py-1.5 text-[11px]">
-        <div className="flex min-w-0 items-center gap-2">
-          <Terminal className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-          <span className="font-semibold text-zinc-100">{t("terminalTitle")}</span>
-          <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+    <div
+      style={{ height: drawerHeight }}
+      className={`flex shrink-0 flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] ${
+        resizing ? "" : "transition-[height] duration-150 ease-out"
+      }`}
+    >
+      {/* Top Vertical Drag-to-Resize Handle */}
+      <hr
+        aria-orientation="horizontal"
+        aria-valuenow={drawerHeight}
+        aria-valuemin={TERMINAL_MIN_HEIGHT}
+        aria-valuemax={TERMINAL_MAX_HEIGHT}
+        onMouseDown={handleResizePointerDown}
+        onDoubleClick={handleToggleHalfHeight}
+        className={`relative m-0 h-2 w-full shrink-0 cursor-row-resize border-0 bg-[var(--bg-sidebar)] transition-colors select-none after:pointer-events-none after:absolute after:top-1/2 after:left-1/2 after:h-0.5 after:w-9 after:-translate-x-1/2 after:-translate-y-1/2 after:rounded-full after:transition-colors after:content-[''] hover:bg-[var(--bg-hover)] ${
+          resizing
+            ? "after:bg-indigo-400"
+            : "after:bg-[var(--border-strong)]/70 hover:after:bg-[var(--text-muted)]"
+        }`}
+      />
+
+      {/* Single-Row Minimal Header Bar */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 pb-1.5 pt-0.5 text-[11px]">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+              running ? "bg-[var(--status-success)]" : "bg-[var(--text-muted)]/50"
+            }`}
+          />
+          <Terminal className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+          <span className="shrink-0 font-semibold text-[var(--text-primary)]">
+            {t("terminalTitle")}
+          </span>
+          <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-px font-mono text-[10px] text-[var(--text-secondary)]">
             {shellLabel}
           </span>
           {workspacePath && (
-            <span className="truncate font-mono text-[10px] text-zinc-400" title={workspacePath}>
+            <span
+              className="truncate font-mono text-[10px] text-[var(--text-muted)]"
+              title={workspacePath}
+            >
               {workspacePath}
             </span>
           )}
         </div>
+
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={handleSendToAiFix}
             title={t("terminalAskAiFixTooltip")}
-            className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-500/15 px-2 py-0.5 text-[10.5px] font-medium text-violet-300 hover:bg-violet-500/25"
+            className="inline-flex items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/12 px-2.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap text-indigo-600 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
           >
-            <Sparkles className="h-3 w-3" />
+            <Sparkles className="h-3 w-3 shrink-0" />
             <span>{t("terminalAskAiFixBtn")}</span>
           </button>
-          <button
-            type="button"
-            disabled={!termId || !running}
-            onClick={() => termId && void window.agyDesktop.terminal.interrupt(termId)}
-            title="Ctrl+C"
-            className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-rose-400 disabled:opacity-30"
-          >
-            <Square className="h-3 w-3" />
-          </button>
+
+          <span className="mx-0.5 h-3.5 w-px bg-[var(--border-subtle)]" />
+
           <button
             type="button"
             onClick={() => {
@@ -239,15 +328,24 @@ export function TerminalDrawer({
               setBuffer("");
             }}
             title={t("terminalClearBtn")}
-            className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+            className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <Trash2 className="h-3 w-3" />
           </button>
           <button
             type="button"
+            disabled={!termId || !running}
+            onClick={() => termId && void window.agyDesktop.terminal.interrupt(termId)}
+            title="Ctrl+C"
+            className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--status-error)]/10 hover:text-[var(--status-error)] disabled:opacity-30"
+          >
+            <Square className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
             onClick={() => void startFreshTerminal()}
             title={t("terminalRestartBtn")}
-            className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+            className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <RotateCcw className="h-3 w-3" />
           </button>
@@ -255,16 +353,17 @@ export function TerminalDrawer({
             type="button"
             onClick={onClose}
             aria-label={t("close")}
-            className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+            className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
+      {/* Terminal Output Stream */}
       <pre
         ref={outputRef}
-        className="selectable-content min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words"
+        className="selectable-content min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--text-primary)]"
       >
         {segments.map((seg, idx) => (
           <span
@@ -277,8 +376,9 @@ export function TerminalDrawer({
         ))}
       </pre>
 
-      <div className="flex items-center gap-2 border-t border-white/10 bg-[#19191c] px-3 py-1.5">
-        <span className="font-mono text-xs font-bold text-emerald-400">$</span>
+      {/* Command Input Row */}
+      <div className="flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
+        <span className="font-mono text-xs font-semibold text-[var(--status-success)]">$</span>
         <input
           ref={inputRef}
           type="text"
@@ -314,13 +414,13 @@ export function TerminalDrawer({
             }
           }}
           placeholder={t("terminalInputPlaceholder")}
-          className="min-w-0 flex-1 bg-transparent font-mono text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
+          className="min-w-0 flex-1 bg-transparent font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
         />
         <button
           type="button"
           onClick={() => void handleSubmit()}
           disabled={!cmdInput.trim()}
-          className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-0.5 text-[10.5px] text-zinc-200 hover:bg-white/20 disabled:opacity-30"
+          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
         >
           <CornerDownLeft className="h-3 w-3" />
         </button>

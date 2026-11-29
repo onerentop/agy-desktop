@@ -4,7 +4,7 @@ import {
   Bot,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
+  ChevronRight,
   Clock,
   ExternalLink,
   FileCode2,
@@ -22,10 +22,9 @@ import {
   Terminal,
   Trash2,
   Wrench,
-  X,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatCompactTokens, formatDurationCompact } from "../../lib/contextUsageMetrics.ts";
 import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
@@ -67,41 +66,89 @@ function stepCategoryIcon(category: ToolCategory) {
   }
 }
 
-function WorkerStatusBadge({ status }: { status: Session["workerStatus"] }) {
+function workerStatusMeta(
+  status: Session["workerStatus"],
+  isRunning: boolean,
+  t: ReturnType<typeof useTranslation>["t"],
+) {
+  const effective = isRunning ? "running" : status;
+  if (effective === "running") {
+    return {
+      label: t("workersStatusRunning"),
+      dotCls: "bg-[var(--status-running)] animate-pulse",
+      badgeCls: "bg-[var(--status-running)]/15 text-[var(--status-running)]",
+    };
+  }
+  if (effective === "completed") {
+    return {
+      label: t("workersStatusCompleted"),
+      dotCls: "bg-[var(--status-success)]",
+      badgeCls: "bg-[var(--status-success)]/15 text-[var(--status-success)]",
+    };
+  }
+  if (effective === "failed") {
+    return {
+      label: t("workersStatusFailed"),
+      dotCls: "bg-[var(--status-error)]",
+      badgeCls: "bg-[var(--status-error)]/15 text-[var(--status-error)]",
+    };
+  }
+  if (effective === "cancelled") {
+    return {
+      label: t("workersStatusCancelled"),
+      dotCls: "bg-[var(--text-muted)]/50",
+      badgeCls: "bg-[var(--ds-tile)] text-[var(--text-muted)]",
+    };
+  }
+  return {
+    label: t("workersStatusIdle"),
+    dotCls: "bg-[var(--text-muted)]/50",
+    badgeCls: "bg-[var(--ds-tile)] text-[var(--text-secondary)]",
+  };
+}
+
+function WorkerStatusBadge({
+  status,
+  isRunning = false,
+}: {
+  status: Session["workerStatus"];
+  isRunning?: boolean;
+}) {
   const { t } = useTranslation();
-  if (status === "running") {
+  const effective = isRunning ? "running" : status;
+  if (effective === "running") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--status-running)]">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--status-running)]/15 px-2 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--status-running)]">
         <Loader2 className="h-2.5 w-2.5 animate-spin" />
         <span>{t("workersStatusRunning")}</span>
       </span>
     );
   }
-  if (status === "completed") {
+  if (effective === "completed") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--status-success)]/15 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--status-success)]">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--status-success)]/15 px-2 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--status-success)]">
         <CheckCircle2 className="h-2.5 w-2.5" />
         <span>{t("workersStatusCompleted")}</span>
       </span>
     );
   }
-  if (status === "failed") {
+  if (effective === "failed") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--status-error)]/15 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--status-error)]">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--status-error)]/15 px-2 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--status-error)]">
         <XCircle className="h-2.5 w-2.5" />
         <span>{t("workersStatusFailed")}</span>
       </span>
     );
   }
-  if (status === "cancelled") {
+  if (effective === "cancelled") {
     return (
-      <span className="shrink-0 rounded-full bg-[var(--ds-tile)] px-1.5 py-0.5 text-[10px] whitespace-nowrap text-[var(--text-muted)]">
+      <span className="shrink-0 rounded-full bg-[var(--ds-tile)] px-2 py-0.5 text-[10px] whitespace-nowrap text-[var(--text-muted)]">
         {t("workersStatusCancelled")}
       </span>
     );
   }
   return (
-    <span className="shrink-0 rounded-full bg-[var(--ds-tile)] px-1.5 py-0.5 text-[10px] whitespace-nowrap text-[var(--text-secondary)]">
+    <span className="shrink-0 rounded-full bg-[var(--ds-tile)] px-2 py-0.5 text-[10px] whitespace-nowrap text-[var(--text-secondary)]">
       {t("workersStatusIdle")}
     </span>
   );
@@ -110,11 +157,19 @@ function WorkerStatusBadge({ status }: { status: Session["workerStatus"] }) {
 function WorkerLiveInspector({
   worker,
   projectPath,
+  busy,
+  onBack,
   onOpenChat,
+  onStop,
+  onRerun,
 }: {
   worker: Session;
   projectPath: string | null;
+  busy: boolean;
+  onBack: () => void;
   onOpenChat: (workerId: string) => void;
+  onStop: (workerId: string) => void;
+  onRerun: (workerId: string) => void;
 }) {
   const { t } = useTranslation();
   const isRunning = useAppStore(
@@ -184,38 +239,81 @@ function WorkerLiveInspector({
   const hasWorktree = Boolean(worker.worktreePath);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-      {/* Inspector Header */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/55 px-3 py-1.5 text-[11px]">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      {/* Slide-in Drawer Top Bar */}
+      <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate font-medium text-[var(--text-primary)]" title={displayLabel}>
-            {displayLabel}
-          </span>
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>{t("workersTabSubagents")}</span>
+          </button>
           {roleBadge && (
-            <span className="shrink-0 rounded bg-[var(--ds-tile)] px-1.5 py-0.5 text-[9.5px] whitespace-nowrap text-[var(--text-muted)]">
+            <span className="max-w-[110px] shrink-0 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
               {roleBadge}
             </span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2 font-mono text-[10.5px] whitespace-nowrap text-[var(--text-muted)] tabular-nums">
-          {inspectorData.durationMs > 0 && (
-            <span className="inline-flex items-center gap-0.5">
-              <Clock className="h-2.5 w-2.5 opacity-70" />
-              {formatDurationCompact(inspectorData.durationMs)}
-            </span>
-          )}
-          {inspectorData.totalTokens > 0 && (
-            <span>{formatCompactTokens(inspectorData.totalTokens)} tok</span>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {isRunning ? (
+            <button
+              type="button"
+              disabled={busy}
+              title={t("workersStop")}
+              onClick={() => onStop(worker.id)}
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/10 disabled:opacity-40"
+            >
+              <Square className="h-3 w-3 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              title={t("workersRerun")}
+              onClick={() => onRerun(worker.id)}
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
           )}
           <button
             type="button"
             title={t("workersOpenChat")}
             onClick={() => onOpenChat(worker.id)}
-            className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium whitespace-nowrap text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <ExternalLink className="h-3 w-3" />
+            <span>{t("workersOpenChat")}</span>
           </button>
         </div>
+      </div>
+
+      {/* Worker Meta Header */}
+      <div className="shrink-0 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-sidebar)]/40 px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <WorkerStatusBadge status={worker.workerStatus} isRunning={isRunning} />
+          <div className="flex shrink-0 items-center gap-2 font-mono text-[10.5px] whitespace-nowrap text-[var(--text-muted)] tabular-nums">
+            {inspectorData.durationMs > 0 && (
+              <span className="inline-flex items-center gap-0.5">
+                <Clock className="h-2.5 w-2.5 opacity-70" />
+                {formatDurationCompact(inspectorData.durationMs)}
+              </span>
+            )}
+            {inspectorData.totalTokens > 0 && (
+              <span>{formatCompactTokens(inspectorData.totalTokens)} tok</span>
+            )}
+          </div>
+        </div>
+        <h3
+          className="mt-1.5 break-words text-[13px] font-semibold leading-snug text-[var(--text-primary)]"
+          title={displayLabel}
+        >
+          {displayLabel}
+        </h3>
       </div>
 
       {/* Worktree Quick Review & Merge Bar (when worker runs in isolated worktree) */}
@@ -249,7 +347,7 @@ function WorkerLiveInspector({
       )}
 
       {/* Structured 3-Tab Switcher: Summary / Trace / Prompt */}
-      <div className="flex shrink-0 items-center gap-1 border-b border-[var(--border-subtle)] px-2.5 py-1 text-[11px]">
+      <div className="flex shrink-0 items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/25 px-3 py-1.5 text-[11px]">
         {(
           [
             {
@@ -270,7 +368,7 @@ function WorkerLiveInspector({
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
               activeTab === tab.id
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -286,23 +384,23 @@ function WorkerLiveInspector({
         ))}
       </div>
 
-      {/* Tab Body */}
-      <div ref={traceScrollRef} className="flex-1 overflow-y-auto p-3">
+      {/* Full-Height Tab Body */}
+      <div ref={traceScrollRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
         {activeTab === "summary" && (
-          <div className="flex flex-col gap-2.5">
+          <div className="flex flex-col gap-3">
             {inspectorData.changedFiles.length > 0 && (
-              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
                 <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">
                   {t("workersChangedFiles", { count: inspectorData.changedFiles.length })}
                 </div>
-                <div className="flex flex-wrap gap-1">
+                <div className="flex flex-wrap gap-1.5">
                   {inspectorData.changedFiles.map((relPath) => (
                     <button
                       key={relPath}
                       type="button"
                       title={relPath}
                       onClick={() => openFileInWorkPanel(relPath)}
-                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                     >
                       <FileCode2 className="h-3 w-3 shrink-0 text-[var(--status-running)]" />
                       <span className="truncate">{relPath}</span>
@@ -317,12 +415,12 @@ function WorkerLiveInspector({
                 <MarkdownRenderer content={inspectorData.summaryText} streaming={isRunning} />
               </div>
             ) : isRunning && latestLiveStep ? (
-              <div className="flex items-center gap-2 rounded-lg border border-[var(--status-running)]/30 bg-[var(--status-running)]/8 px-2.5 py-2 text-xs text-[var(--text-primary)]">
+              <div className="flex items-center gap-2 rounded-xl border border-[var(--status-running)]/30 bg-[var(--status-running)]/8 px-3 py-2.5 text-xs text-[var(--text-primary)]">
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
                 <span className="truncate font-mono text-[11px]">{latestLiveStep.label}</span>
               </div>
             ) : (
-              <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+              <div className="py-8 text-center text-xs text-[var(--text-muted)]">
                 {isRunning ? t("workersNoSummaryYet") : t("workersNoTrace")}
               </div>
             )}
@@ -331,15 +429,15 @@ function WorkerLiveInspector({
 
         {activeTab === "trace" &&
           (inspectorData.steps.length === 0 ? (
-            <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+            <div className="py-8 text-center text-xs text-[var(--text-muted)]">
               {t("workersNoTrace")}
             </div>
           ) : (
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1.5">
               {inspectorData.steps.map((step) => (
                 <div
                   key={step.id}
-                  className={`flex items-center gap-2 rounded-md border px-2 py-1 text-[11px] ${
+                  className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
                     step.status === "in_progress" || step.status === "pending"
                       ? "border-[var(--status-running)]/35 bg-[var(--status-running)]/8"
                       : "border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/75"
@@ -380,11 +478,11 @@ function WorkerLiveInspector({
 
         {activeTab === "prompt" &&
           (inspectorData.taskPrompt ? (
-            <pre className="selectable-content rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+            <pre className="selectable-content rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
               {inspectorData.taskPrompt}
             </pre>
           ) : (
-            <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+            <div className="py-8 text-center text-xs text-[var(--text-muted)]">
               {t("workersNoTrace")}
             </div>
           ))}
@@ -415,8 +513,10 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
   const [summarizeMenuOpen, setSummarizeMenuOpen] = useState(false);
   const [panelView, setPanelView] = useState<"workers" | "hub" | "team">("workers");
   const [filter, setFilter] = useState<WorkerFilter>("all");
+  const [completedExpanded, setCompletedExpanded] = useState(false);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [busy, setBusy] = useState(false);
+  const summarizeMenuRef = useRef<HTMLDivElement | null>(null);
 
   const isViewingChildSession = Boolean(parentSessionId && activeSessionId !== parentSessionId);
   const workers = parentSessionId ? (workersByParent[parentSessionId] ?? []) : [];
@@ -441,6 +541,24 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
     }
   }, [parentSessionId, refreshWorkers]);
 
+  useEffect(() => {
+    if (!summarizeMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (summarizeMenuRef.current && !summarizeMenuRef.current.contains(e.target as Node)) {
+        setSummarizeMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSummarizeMenuOpen(false);
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [summarizeMenuOpen]);
+
   const sortedWorkers = useMemo(() => {
     const rank = (w: Session) => {
       if (w.workerStatus === "running" || runningSessions[w.id] === true) return 0;
@@ -464,55 +582,74 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
     [workers],
   );
 
+  const isDoneWorker = useCallback(
+    (w: Session) =>
+      !(w.workerStatus === "running" || runningSessions[w.id] === true) &&
+      (w.workerStatus === "completed" || w.workerStatus === "cancelled"),
+    [runningSessions],
+  );
+
+  const activeWorkers = useMemo(
+    () => sortedWorkers.filter((w) => !isDoneWorker(w)),
+    [sortedWorkers, isDoneWorker],
+  );
+  const doneWorkers = useMemo(
+    () => sortedWorkers.filter((w) => isDoneWorker(w)),
+    [sortedWorkers, isDoneWorker],
+  );
+
   const filteredWorkers = useMemo(() => {
-    if (filter === "active") {
-      return sortedWorkers.filter(
-        (w) =>
-          w.workerStatus === "running" ||
-          runningSessions[w.id] === true ||
-          w.workerStatus === "failed",
-      );
-    }
-    if (filter === "done") {
-      return sortedWorkers.filter(
-        (w) => w.workerStatus === "completed" || w.workerStatus === "cancelled",
-      );
-    }
+    if (filter === "active") return activeWorkers;
+    if (filter === "done") return doneWorkers;
     return sortedWorkers;
-  }, [sortedWorkers, filter, runningSessions]);
+  }, [sortedWorkers, activeWorkers, doneWorkers, filter]);
 
-  const visibleWorkers =
-    showAllHistory || filteredWorkers.length <= COLLAPSED_HISTORY_LIMIT
-      ? filteredWorkers
-      : filteredWorkers.slice(0, COLLAPSED_HISTORY_LIMIT);
+  const visibleDoneWorkers =
+    showAllHistory || doneWorkers.length <= COLLAPSED_HISTORY_LIMIT
+      ? doneWorkers
+      : doneWorkers.slice(0, COLLAPSED_HISTORY_LIMIT);
 
-  const selectedWorker =
-    workers.find((w) => w.id === selectedWorkerId) ??
-    (isViewingChildSession ? workers.find((w) => w.id === activeSessionId) : undefined) ??
-    sortedWorkers[0] ??
-    null;
+  // Slide-in inspector drawer opens only when a worker is explicitly selected
+  const inspectedWorker = useMemo(
+    () => (selectedWorkerId ? (workers.find((w) => w.id === selectedWorkerId) ?? null) : null),
+    [workers, selectedWorkerId],
+  );
+
+  const validDraftCount = useMemo(
+    () => rows.filter((r) => r.task.trim().length > 0).length,
+    [rows],
+  );
 
   const modeSwitcherBar = (
     <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5">
-      <div className="inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
+      <div className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
         <button
           type="button"
           onClick={() => setPanelView("workers")}
-          className={`rounded-md px-2 py-0.5 transition-colors ${
+          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
             panelView === "workers"
               ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           }`}
         >
-          {t("workersTabSubagents")}
-          {workers.length > 0 && (
-            <span className="ml-1 font-mono text-[10px] opacity-75">{workers.length}</span>
+          <span>{t("workersTabSubagents")}</span>
+          {runningCount > 0 ? (
+            <span className="inline-flex items-center gap-0.5 font-mono text-[9.5px] font-medium text-[var(--status-running)]">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--status-running)]" />
+              {runningCount}
+            </span>
+          ) : (
+            workers.length > 0 && (
+              <span className="font-mono text-[9.5px] text-[var(--text-muted)]">
+                {workers.length}
+              </span>
+            )
           )}
         </button>
         <button
           type="button"
           onClick={() => setPanelView("hub")}
-          className={`rounded-md px-2 py-0.5 transition-colors ${
+          className={`rounded px-2 py-0.5 transition-colors ${
             panelView === "hub"
               ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -523,7 +660,7 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
         <button
           type="button"
           onClick={() => setPanelView("team")}
-          className={`rounded-md px-2 py-0.5 transition-colors ${
+          className={`rounded px-2 py-0.5 transition-colors ${
             panelView === "team"
               ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -558,7 +695,11 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
       });
       setRows([{ id: `row-${Date.now()}`, role: "", task: "", subagentId: "" }]);
       setComposerOpen(false);
-      if (created[0]) setSelectedWorkerId(created[0].id);
+      if (created.length === 1 && created[0]) {
+        setSelectedWorkerId(created[0].id);
+      } else {
+        setSelectedWorkerId(null);
+      }
       await refreshWorkers(parentSessionId);
       showToast(t("workersSpawnedToast", { count: created.length }), "success");
     } catch (err) {
@@ -610,8 +751,104 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
     }
   };
 
+  const renderWorkerRow = (w: Session) => {
+    const isRunning = w.workerStatus === "running" || runningSessions[w.id] === true;
+    const isDone = isDoneWorker(w);
+    const { label, roleBadge } = formatWorkerDisplayName(w);
+    const meta = workerStatusMeta(w.workerStatus, isRunning, t);
+
+    return (
+      <div
+        key={w.id}
+        className="group flex w-full items-center gap-2 rounded-xl border border-transparent px-2.5 py-2 transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]"
+      >
+        <button
+          type="button"
+          onClick={() => setSelectedWorkerId(w.id)}
+          onDoubleClick={() => void selectSession(w.id)}
+          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left"
+        >
+          {/* Line 1: Status dot + Worker display title + Worktree indicator */}
+          <div className="flex items-center gap-1.5">
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotCls}`} />
+            <span
+              className={`min-w-0 flex-1 truncate text-[12px] font-medium ${
+                isDone ? "text-[var(--text-secondary)]" : "text-[var(--text-primary)]"
+              }`}
+              title={label}
+            >
+              {label}
+            </span>
+            {w.worktreePath && (
+              <GitBranch
+                className="h-3 w-3 shrink-0 text-[var(--status-running)]"
+                aria-label={w.worktreeBranch ?? "worktree"}
+              />
+            )}
+          </div>
+
+          {/* Line 2: Status label + Role badge + Worktree branch */}
+          <div className="flex items-center gap-1.5 truncate pl-3 text-[10.5px] text-[var(--text-muted)]">
+            <span
+              className={
+                isRunning
+                  ? "font-medium text-[var(--status-running)]"
+                  : w.workerStatus === "failed"
+                    ? "font-medium text-[var(--status-error)]"
+                    : ""
+              }
+            >
+              {meta.label}
+            </span>
+            {roleBadge && (
+              <span className="max-w-[120px] shrink-0 truncate rounded bg-[var(--ds-tile)] px-1.5 py-px text-[9.5px] text-[var(--text-secondary)]">
+                {roleBadge}
+              </span>
+            )}
+            {w.worktreeBranch && (
+              <span className="truncate font-mono text-[9.5px] opacity-80">{w.worktreeBranch}</span>
+            )}
+          </div>
+        </button>
+
+        {/* Hover Quick Actions — Zero Clutter at Rest */}
+        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+          {isRunning ? (
+            <button
+              type="button"
+              disabled={busy}
+              title={t("workersStop")}
+              onClick={() => void handleStopWorker(w.id)}
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--status-error)] hover:bg-[var(--status-error)]/10 disabled:opacity-40"
+            >
+              <Square className="h-3 w-3 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              title={t("workersRerun")}
+              onClick={() => void handleRerunWorker(w.id)}
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
+          )}
+          <button
+            type="button"
+            title={t("workersOpenChat")}
+            onClick={() => void selectSession(w.id)}
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <ExternalLink className="h-3 w-3" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
       {modeSwitcherBar}
 
       {/* Keep Hub & TeamBoard mounted via CSS hidden so broadcast receipts & multi-selections survive tab switches */}
@@ -628,354 +865,344 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
 
       {panelView === "workers" &&
         (!parentSessionId ? (
-          <div className="p-4 text-xs text-[var(--text-muted)]">{t("workersEmpty")}</div>
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            {/* Compact Header Toolbar — Launcher Drawer Collapsed by Default */}
-            <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-2">
-              <div className="flex items-center justify-between gap-1.5">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  {isViewingChildSession && (
-                    <button
-                      type="button"
-                      title={t("workersBackToParent")}
-                      onClick={() => void selectSession(parentSessionId)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                    >
-                      <ArrowLeft className="h-3 w-3" />
-                    </button>
-                  )}
-                  <div className="flex items-center gap-0.5 rounded-lg bg-[var(--bg-surface)] p-0.5 text-[10.5px]">
-                    {(
-                      [
-                        { id: "all", label: t("workersFilterAll"), count: workers.length },
-                        { id: "active", label: t("workersFilterActive"), count: runningCount },
-                        { id: "done", label: t("workersFilterDone"), count: completedCount },
-                      ] as const
-                    ).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setFilter(item.id)}
-                        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 whitespace-nowrap transition-colors ${
-                          filter === item.id
-                            ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        <span>{item.label}</span>
-                        {item.count > 0 && (
-                          <span className="font-mono text-[9.5px] opacity-75">{item.count}</span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-[var(--text-muted)]">
+            <Bot className="h-6 w-6 opacity-35" />
+            <p className="max-w-[220px]">{t("workersEmpty")}</p>
+          </div>
+        ) : composerOpen ? (
+          /* Slide-in Batch Dispatch Panel */
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+            <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-2">
+              <button
+                type="button"
+                onClick={() => setComposerOpen(false)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>{t("workersTabSubagents")}</span>
+              </button>
+              <span className="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
+                {t("workersTitle")}
+              </span>
+              <button
+                type="button"
+                onClick={handleAddRow}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Plus className="h-3 w-3" />
+                <span>{t("workersAddRow")}</span>
+              </button>
+            </div>
 
-                <div className="relative flex shrink-0 items-center gap-1">
-                  {completedCount > 0 && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setSummarizeMenuOpen((v) => !v)}
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] whitespace-nowrap text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                    >
-                      <GitMerge className="h-3 w-3" />
-                      <span>{t("workersSummarizeMenu")}</span>
-                    </button>
-                  )}
+            <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+              <div className="flex flex-col gap-2.5">
+                {rows.map((row, idx) => (
+                  <div
+                    key={row.id}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                        #{idx + 1}
+                      </span>
+                      <input
+                        type="text"
+                        value={row.role}
+                        onChange={(e) =>
+                          setRows((prev) =>
+                            prev.map((r) => (r.id === row.id ? { ...r, role: e.target.value } : r)),
+                          )
+                        }
+                        placeholder={t("workersRolePlaceholder")}
+                        className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)]"
+                      />
+                      {rows.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setRows((prev) => prev.filter((r) => r.id !== row.id))}
+                          className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {enabledSubagents.length > 0 && (
+                      <div className="mt-2">
+                        <select
+                          value={row.subagentId}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            const chosen = enabledSubagents.find((sa) => sa.id === nextId);
+                            setRows((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id
+                                  ? {
+                                      ...r,
+                                      subagentId: nextId,
+                                      role: chosen ? r.role || chosen.name : r.role,
+                                    }
+                                  : r,
+                              ),
+                            );
+                          }}
+                          className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] outline-none focus:border-[var(--border-strong)] focus:text-[var(--text-primary)]"
+                        >
+                          <option value="">{t("workersSubagentNone")}</option>
+                          {enabledSubagents.map((sa) => (
+                            <option key={sa.slug} value={sa.id}>
+                              @{sa.slug} — {sa.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <textarea
+                      rows={3}
+                      value={row.task}
+                      onChange={(e) =>
+                        setRows((prev) =>
+                          prev.map((r) => (r.id === row.id ? { ...r, task: e.target.value } : r)),
+                        )
+                      }
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                          e.preventDefault();
+                          void handleLaunch();
+                        }
+                      }}
+                      placeholder={t("workersTaskPlaceholder")}
+                      className="mt-2 w-full resize-none rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)]"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center justify-end gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2.5">
+              <button
+                type="button"
+                onClick={() => setComposerOpen(false)}
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                {t("cancel")}
+              </button>
+              <button
+                type="button"
+                disabled={busy || validDraftCount === 0}
+                onClick={() => void handleLaunch()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+              >
+                <Play className="h-3 w-3" />
+                <span>{t("workersSpawnBtn")}</span>
+                {validDraftCount > 1 && (
+                  <span className="rounded-full bg-black/15 px-1.5 font-mono text-[10px]">
+                    {validDraftCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+        ) : inspectedWorker ? (
+          /* Slide-in Full-Height Worker Live Inspector Drawer */
+          <WorkerLiveInspector
+            worker={inspectedWorker}
+            projectPath={projectPath}
+            busy={busy}
+            onBack={() => setSelectedWorkerId(null)}
+            onOpenChat={(workerId) => void selectSession(workerId)}
+            onStop={(workerId) => void handleStopWorker(workerId)}
+            onRerun={(workerId) => void handleRerunWorker(workerId)}
+          />
+        ) : (
+          /* Main T3-Code-Style Minimal Inbox View */
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+            {/* Compact Single-Row Toolbar */}
+            <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {isViewingChildSession && (
                   <button
                     type="button"
-                    onClick={() => setComposerOpen((v) => !v)}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                      composerOpen
-                        ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                        : "bg-[var(--accent-neutral)] text-[var(--accent-contrast)] hover:opacity-90"
-                    }`}
+                    title={t("workersBackToParent")}
+                    onClick={() => void selectSession(parentSessionId)}
+                    className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
-                    {composerOpen ? <X className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
-                    <span>{t("workersDispatchBtn")}</span>
+                    <ArrowLeft className="h-3.5 w-3.5" />
                   </button>
-
-                  {summarizeMenuOpen && (
-                    <div className="absolute top-8 right-0 z-30 w-48 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-[11.5px] shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
-                      <button
-                        type="button"
-                        onClick={() => void handleSummarize(false)}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                      >
-                        <GitMerge className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                        <span>{t("workersSummarizeBtn")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleSummarize(true)}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                      >
-                        <Send className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                        <span>{t("workersSummarizeAndSend")}</span>
-                      </button>
-                    </div>
-                  )}
+                )}
+                <div className="inline-flex min-w-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[10.5px]">
+                  {(
+                    [
+                      { id: "all", label: t("workersFilterAll"), count: workers.length },
+                      {
+                        id: "active",
+                        label: t("workersFilterActive"),
+                        count: activeWorkers.length,
+                      },
+                      { id: "done", label: t("workersFilterDone"), count: doneWorkers.length },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setFilter(item.id)}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 whitespace-nowrap transition-colors ${
+                        filter === item.id
+                          ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                      {item.count > 0 && (
+                        <span
+                          className={`font-mono text-[9.5px] ${
+                            item.id === "active" && runningCount > 0
+                              ? "font-medium text-[var(--status-running)]"
+                              : "text-[var(--text-muted)]"
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      )}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              {/* Collapsible Parallel Worker Dispatch Drawer */}
-              {composerOpen && (
-                <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <span className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                      <Bot className="h-3 w-3 text-[var(--status-running)]" />
-                      <span>{t("workersTitle")}</span>
-                    </span>
+              <div ref={summarizeMenuRef} className="relative flex shrink-0 items-center gap-1">
+                {completedCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setSummarizeMenuOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] whitespace-nowrap text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    <GitMerge className="h-3 w-3" />
+                    <span>{t("workersSummarizeMenu")}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setComposerOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-neutral)] px-2 py-1 text-[11px] font-medium whitespace-nowrap text-[var(--accent-contrast)] transition-opacity hover:opacity-90"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>{t("workersDispatchBtn")}</span>
+                </button>
+
+                {summarizeMenuOpen && (
+                  <div className="absolute top-8 right-0 z-30 w-48 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-[11.5px] shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
                     <button
                       type="button"
-                      onClick={handleAddRow}
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      onClick={() => void handleSummarize(false)}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
-                      <Plus className="h-2.5 w-2.5" />
-                      <span>{t("workersAddRow")}</span>
+                      <GitMerge className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                      <span>{t("workersSummarizeBtn")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSummarize(true)}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Send className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                      <span>{t("workersSummarizeAndSend")}</span>
                     </button>
                   </div>
+                )}
+              </div>
+            </div>
 
-                  <div className="flex max-h-48 flex-col gap-2 overflow-y-auto">
-                    {rows.map((row) => (
-                      <div
-                        key={row.id}
-                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+            {/* Minimal Inbox List Body */}
+            <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+              {filteredWorkers.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2.5 py-12 text-center text-xs text-[var(--text-muted)]">
+                  <Bot className="h-6 w-6 opacity-35" />
+                  <p className="max-w-[230px] leading-relaxed">{t("workersEmpty")}</p>
+                  <button
+                    type="button"
+                    onClick={() => setComposerOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{t("workersDispatchBtn")}</span>
+                  </button>
+                </div>
+              ) : filter === "all" ? (
+                <div className="flex flex-col gap-1">
+                  {/* Active / Running / Failed Workers */}
+                  {activeWorkers.map((w) => renderWorkerRow(w))}
+
+                  {/* Collapsible Completed / Historical Workers */}
+                  {doneWorkers.length > 0 && (
+                    <div
+                      className={
+                        activeWorkers.length > 0
+                          ? "mt-2 border-t border-[var(--border-subtle)]/70 pt-2"
+                          : ""
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setCompletedExpanded((v) => !v)}
+                        className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            value={row.role}
-                            onChange={(e) =>
-                              setRows((prev) =>
-                                prev.map((r) =>
-                                  r.id === row.id ? { ...r, role: e.target.value } : r,
-                                ),
-                              )
-                            }
-                            placeholder={t("workersRolePlaceholder")}
-                            className="min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-                          />
-                          {rows.length > 1 && (
+                        {completedExpanded || activeWorkers.length === 0 ? (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span>{t("workersFilterDone")}</span>
+                        <span className="font-mono text-[10px] opacity-75">
+                          {doneWorkers.length}
+                        </span>
+                      </button>
+
+                      {(completedExpanded || activeWorkers.length === 0) && (
+                        <div className="mt-0.5 flex flex-col gap-0.5">
+                          {visibleDoneWorkers.map((w) => renderWorkerRow(w))}
+
+                          {doneWorkers.length > COLLAPSED_HISTORY_LIMIT && (
                             <button
                               type="button"
-                              onClick={() => setRows((prev) => prev.filter((r) => r.id !== row.id))}
-                              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
+                              onClick={() => setShowAllHistory((v) => !v)}
+                              className="mt-1 flex w-full items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                             >
-                              <Trash2 className="h-3 w-3" />
+                              <span>
+                                {showAllHistory
+                                  ? t("workersCollapseHistory")
+                                  : t("workersShowAllHistory", { count: doneWorkers.length })}
+                              </span>
                             </button>
                           )}
                         </div>
-
-                        {enabledSubagents.length > 0 && (
-                          <div className="mt-1.5 flex flex-wrap gap-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setRows((prev) =>
-                                  prev.map((r) => (r.id === row.id ? { ...r, subagentId: "" } : r)),
-                                )
-                              }
-                              className={`rounded px-1.5 py-0.5 text-[10px] ${
-                                !row.subagentId
-                                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                                  : "bg-[var(--ds-tile)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              {t("workersSubagentNone")}
-                            </button>
-                            {enabledSubagents.map((sa) => (
-                              <button
-                                key={sa.slug}
-                                type="button"
-                                onClick={() =>
-                                  setRows((prev) =>
-                                    prev.map((r) =>
-                                      r.id === row.id
-                                        ? { ...r, subagentId: sa.id, role: r.role || sa.name }
-                                        : r,
-                                    ),
-                                  )
-                                }
-                                className={`rounded px-1.5 py-0.5 text-[10px] ${
-                                  row.subagentId === sa.id
-                                    ? "bg-[var(--accent-neutral)] font-medium text-[var(--accent-contrast)]"
-                                    : "bg-[var(--ds-tile)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                }`}
-                              >
-                                @{sa.slug}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-
-                        <textarea
-                          rows={2}
-                          value={row.task}
-                          onChange={(e) =>
-                            setRows((prev) =>
-                              prev.map((r) =>
-                                r.id === row.id ? { ...r, task: e.target.value } : r,
-                              ),
-                            )
-                          }
-                          placeholder={t("workersTaskPlaceholder")}
-                          className="mt-1.5 w-full resize-none rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-                        />
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="mt-2 flex items-center justify-end gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setComposerOpen(false)}
-                      className="rounded-lg px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                    >
-                      {t("cancel")}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || rows.every((r) => !r.task.trim())}
-                      onClick={() => void handleLaunch()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
-                    >
-                      <Play className="h-3 w-3" />
-                      <span>{t("workersSpawnBtn")}</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Compact Worker List — Always Front & Center */}
-            <div className="max-h-[42%] shrink-0 overflow-y-auto p-2">
-              {filteredWorkers.length === 0 ? (
-                <div className="flex flex-col items-center gap-2 py-6 text-center text-xs text-[var(--text-muted)]">
-                  <Bot className="h-5 w-5 opacity-40" />
-                  <p className="max-w-[240px]">{t("workersEmpty")}</p>
-                  {!composerOpen && (
-                    <button
-                      type="button"
-                      onClick={() => setComposerOpen(true)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>{t("workersDispatchBtn")}</span>
-                    </button>
+                      )}
+                    </div>
                   )}
                 </div>
               ) : (
-                <div className="flex flex-col gap-1">
-                  {visibleWorkers.map((w) => {
-                    const isSelected = selectedWorker?.id === w.id;
-                    const isRunning =
-                      w.workerStatus === "running" || runningSessions[w.id] === true;
-                    const { label, roleBadge } = formatWorkerDisplayName(w);
-                    return (
-                      <div
-                        key={w.id}
-                        className={`group flex items-center gap-1.5 rounded-lg border px-2 py-1.5 transition-colors ${
-                          isSelected
-                            ? "border-[var(--accent-neutral)] bg-[var(--bg-active)]"
-                            : "border-[var(--border-subtle)] bg-[var(--ds-tile)]/80 hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]/50"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setSelectedWorkerId(w.id)}
-                          onDoubleClick={() => void selectSession(w.id)}
-                          className="min-w-0 flex-1 cursor-pointer text-left"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--text-primary)]"
-                              title={label}
-                            >
-                              {label}
-                            </span>
-                            {w.worktreePath && (
-                              <GitBranch
-                                className="h-3 w-3 shrink-0 text-[var(--status-running)]"
-                                aria-label={w.worktreeBranch ?? "worktree"}
-                              />
-                            )}
-                            {roleBadge && (
-                              <span className="hidden max-w-[76px] shrink-0 truncate rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-muted)] sm:inline">
-                                {roleBadge}
-                              </span>
-                            )}
-                            <WorkerStatusBadge status={isRunning ? "running" : w.workerStatus} />
-                          </div>
-                        </button>
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-70 transition-opacity group-hover:opacity-100">
-                          {isRunning ? (
-                            <button
-                              type="button"
-                              title={t("workersStop")}
-                              onClick={() => void handleStopWorker(w.id)}
-                              className="rounded p-1 text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
-                            >
-                              <Square className="h-3 w-3 fill-current" />
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              title={t("workersRerun")}
-                              onClick={() => void handleRerunWorker(w.id)}
-                              className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            title={t("workersOpenChat")}
-                            onClick={() => void selectSession(w.id)}
-                            className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                          >
-                            <ExternalLink className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                  {filteredWorkers.length > COLLAPSED_HISTORY_LIMIT && (
+                <div className="flex flex-col gap-0.5">
+                  {(filter === "done" ? visibleDoneWorkers : activeWorkers).map((w) =>
+                    renderWorkerRow(w),
+                  )}
+                  {filter === "done" && doneWorkers.length > COLLAPSED_HISTORY_LIMIT && (
                     <button
                       type="button"
                       onClick={() => setShowAllHistory((v) => !v)}
-                      className="mt-0.5 flex w-full items-center justify-center gap-1 rounded-md py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="mt-1 flex w-full items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
-                      {showAllHistory ? (
-                        <>
-                          <ChevronUp className="h-3 w-3" />
-                          <span>{t("workersCollapseHistory")}</span>
-                        </>
-                      ) : (
-                        <>
-                          <ChevronDown className="h-3 w-3" />
-                          <span>
-                            {t("workersShowAllHistory", { count: filteredWorkers.length })}
-                          </span>
-                        </>
-                      )}
+                      <span>
+                        {showAllHistory
+                          ? t("workersCollapseHistory")
+                          : t("workersShowAllHistory", { count: doneWorkers.length })}
+                      </span>
                     </button>
                   )}
                 </div>
               )}
             </div>
-
-            {/* Structured 3-Tab Worker Inspector */}
-            {selectedWorker && (
-              <WorkerLiveInspector
-                worker={selectedWorker}
-                projectPath={projectPath}
-                onOpenChat={(workerId) => void selectSession(workerId)}
-              />
-            )}
           </div>
         ))}
     </div>
