@@ -17,6 +17,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { extractFollowUpSuggestions } from "../../lib/followUpSuggestions.ts";
+import { extractEmbeddedClipboardImages } from "../../lib/richClipboard.ts";
 import { insertTextAtCursor } from "../../lib/voiceState.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import { ImageAttachmentThumb } from "../chat/ImageAttachmentThumb.tsx";
@@ -485,8 +486,11 @@ export function Composer({
     if (lockedByPendingPlan) return;
     const items = Array.from(e.clipboardData.items);
     const imageItems = items.filter((item) => item.type.startsWith("image/"));
-    if (imageItems.length === 0) {
-      const plain = e.clipboardData.getData("text/plain");
+    const plain = e.clipboardData.getData("text/plain");
+    const html = e.clipboardData.getData("text/html");
+    const embeddedImages = extractEmbeddedClipboardImages(html);
+
+    if (imageItems.length === 0 && embeddedImages.length === 0) {
       if (plain && plain.trim().length > 0) {
         recordClipboardEntry(plain);
         if (plain.length > 600) {
@@ -505,6 +509,48 @@ export function Composer({
     }
 
     e.preventDefault();
+
+    // Preserve accompanying text when pasting mixed text + image clipboard content
+    if (plain && plain.trim().length > 0) {
+      recordClipboardEntry(plain);
+      if (plain.length > 600) {
+        setLargeTexts((prev) => [
+          ...prev,
+          {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            text: plain,
+            expanded: false,
+          },
+        ]);
+      } else {
+        const el = textareaRef.current;
+        const start = el?.selectionStart ?? text.length;
+        const end = el?.selectionEnd ?? text.length;
+        const { nextText, nextCursor } = insertTextAtCursor(text, plain, start, end);
+        setText(nextText);
+        window.requestAnimationFrame(() => {
+          textareaRef.current?.focus();
+          textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
+        });
+      }
+    }
+
+    // Prefer HTML-embedded data images when present so multi-image messages restore all images
+    if (embeddedImages.length > 0) {
+      for (const img of embeddedImages) {
+        try {
+          const saved = await window.agyDesktop.agent.savePastedImage({
+            dataBase64: img.dataBase64,
+            mimeType: img.mimeType,
+          });
+          setAttachments((prev) => [...prev, saved]);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : String(err), "error");
+        }
+      }
+      return;
+    }
+
     for (const item of imageItems) {
       const file = item.getAsFile();
       if (!file) continue;

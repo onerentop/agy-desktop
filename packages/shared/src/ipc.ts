@@ -577,6 +577,11 @@ export interface AgyDesktopApi {
       src: string,
       workspacePath?: string | null,
     ) => Promise<{ ok: boolean; dataUrl?: string; resolvedPath?: string; error?: string }>;
+    copyRichMessage: (input: {
+      text: string;
+      imagePaths?: string[];
+      workspacePath?: string | null;
+    }) => Promise<{ ok: boolean; copiedImages: number }>;
     searchNames: (projectPath: string, query: string, limit?: number) => Promise<string[]>;
     searchDirs: (projectPath: string, query: string, limit?: number) => Promise<string[]>;
     getPathForFile: (file: File) => string;

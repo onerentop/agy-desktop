@@ -26,7 +26,18 @@ import type {
   SessionStrategy,
   ThemeMode,
 } from "@agy-desktop/shared";
-import { app, type BrowserWindow, dialog, ipcMain, net, shell } from "electron";
+import {
+  app,
+  type BrowserWindow,
+  ClipboardItem,
+  clipboard,
+  dialog,
+  ipcMain,
+  nativeImage,
+  net,
+  shell,
+} from "electron";
+import { buildRichClipboardHtml } from "../../src/lib/richClipboard.ts";
 import type { AgentBridge } from "./agentBridge.ts";
 import type { ComputerUseService } from "./computerUseService.ts";
 import { computeStorageInfo, relocateDataDir, resetDataDirToDefault } from "./dataRelocation.ts";
@@ -1571,6 +1582,65 @@ export function registerIpcHandlers(deps: {
         ],
         approvedFiles: approvedImageAttachmentPaths,
       });
+    },
+  );
+  ipcMain.handle(
+    "files:copyRichMessage",
+    async (
+      ev,
+      input: {
+        text: string;
+        imagePaths?: string[];
+        workspacePath?: string | null;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      const cleanText = typeof input.text === "string" ? input.text : "";
+      const rawPaths = Array.isArray(input.imagePaths)
+        ? input.imagePaths
+            .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+            .slice(0, 10)
+        : [];
+      const dataUrls: string[] = [];
+      if (rawPaths.length > 0) {
+        const projects = await host.call("project.list", { includeArchived: true }).catch(() => []);
+        const projectRoots = projects.flatMap((p) => [p.rootPath, ...p.roots.map((r) => r.path)]);
+        const allowedRoots = [
+          path.join(activeDataDir, "browser-screenshots"),
+          path.join(activeDataDir, "pasted-images"),
+          path.join(activeDataDir, "profiles"),
+          ...projectRoots,
+        ];
+        for (const src of rawPaths) {
+          const resolved = resolveLocalImageToDataUrl(src, {
+            workspacePath: input.workspacePath ?? null,
+            allowedRoots,
+            approvedFiles: approvedImageAttachmentPaths,
+          });
+          if (resolved.ok && resolved.dataUrl) {
+            dataUrls.push(resolved.dataUrl);
+          }
+        }
+      }
+      if (dataUrls.length === 0) {
+        await clipboard.writeText(cleanText);
+        return { ok: true, copiedImages: 0 };
+      }
+      const html = buildRichClipboardHtml(cleanText, dataUrls);
+      const firstImage = nativeImage.createFromDataURL(dataUrls[0] ?? "");
+      const itemData: Record<string, string | Blob> = {
+        "text/plain": cleanText,
+      };
+      if (html) {
+        itemData["text/html"] = html;
+      }
+      if (!firstImage.isEmpty()) {
+        itemData["image/png"] = new Blob([new Uint8Array(firstImage.toPNG())], {
+          type: "image/png",
+        });
+      }
+      await clipboard.write([new ClipboardItem(itemData)]);
+      return { ok: true, copiedImages: dataUrls.length };
     },
   );
   ipcMain.handle("files:searchNames", (_ev, projectPath: string, query: string, limit?: number) =>

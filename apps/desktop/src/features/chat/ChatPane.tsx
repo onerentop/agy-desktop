@@ -76,7 +76,17 @@ function formatDuration(startedAt: number, endedAt: number | null): string {
   return `${min}m ${rem}s`;
 }
 
-function CopyButton({ text, label }: { text: string; label?: string }) {
+function CopyButton({
+  text,
+  label,
+  imagePaths,
+  workspacePath,
+}: {
+  text: string;
+  label?: string;
+  imagePaths?: string[];
+  workspacePath?: string | null;
+}) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
 
@@ -84,7 +94,20 @@ function CopyButton({ text, label }: { text: string; label?: string }) {
     <button
       type="button"
       onClick={() => {
-        void navigator.clipboard.writeText(stripProtocolMarkers(text));
+        const cleanText = stripProtocolMarkers(text);
+        if (imagePaths && imagePaths.length > 0 && window.agyDesktop?.files?.copyRichMessage) {
+          void window.agyDesktop.files
+            .copyRichMessage({
+              text: cleanText,
+              imagePaths,
+              workspacePath: workspacePath ?? null,
+            })
+            .catch(() => {
+              void navigator.clipboard.writeText(cleanText);
+            });
+        } else {
+          void navigator.clipboard.writeText(cleanText);
+        }
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1500);
       }}
@@ -1287,7 +1310,27 @@ export function ChatPane() {
                                 <Pencil className="h-3 w-3" />
                                 <span>{t("editMessage")}</span>
                               </button>
-                              <CopyButton text={text} />
+                              <CopyButton
+                                text={text}
+                                imagePaths={
+                                  Array.isArray(payload.attachments)
+                                    ? (
+                                        payload.attachments as Array<{
+                                          type?: string;
+                                          path?: string;
+                                        }>
+                                      )
+                                        .filter(
+                                          (att): att is { type: "image"; path: string } =>
+                                            att.type === "image" &&
+                                            typeof att.path === "string" &&
+                                            att.path.trim().length > 0,
+                                        )
+                                        .map((att) => att.path)
+                                    : undefined
+                                }
+                                workspacePath={effectiveWorkspacePath}
+                              />
                             </div>
                           </>
                         )}
