@@ -124,6 +124,9 @@ importers:
       '@capacitor/core':
         specifier: ^6.2.4
         version: 6.2.4
+      '@capacitor/ios':
+        specifier: ^6.2.4
+        version: 6.2.4(@capacitor/core@6.2.4)
       lucide-react:
         specifier: ^0.511.0
         version: 0.511.0(react@19.3.1)
@@ -357,6 +360,11 @@ packages:
 
   '@capacitor/core@6.2.4':
     resolution: {integrity: sha512-9AvlC4PE4KErHfVsYNTTQT71gVfKZVk3N4SDYme0fyFbmgL3enjzwJYZxabMuVAcXbGTCzo48SjEcRYg1ByQbw==}
+
+  '@capacitor/ios@6.2.4':
+    resolution: {integrity: sha512-aZVNpfs1UKhuDpOGt9ZB7wOU4hY2yHkKwhL8jT5TkoTznt5oX13WoyAI7ojDMb1yawtCmNUm0k40X4Y2TVUl7A==}
+    peerDependencies:
+      '@capacitor/core': ^6.2.0
 
   '@chevrotain/cst-dts-gen@13.2.0':
     resolution: {integrity: sha512-bA9dvWlhAUcHkNwU+8w9yiUxJPlj/Lm3VqS7MD+NbIR/7LmpNLuK/AWNFdCo/T3SK5ND0/UHf3IJvl/Jn/i6yg==}
@@ -3492,6 +3500,10 @@ snapshots:
   '@capacitor/core@6.2.4':
     dependencies:
       tslib: 2.9.1
+
+  '@capacitor/ios@6.2.4(@capacitor/core@6.2.4)':
+    dependencies:
+      '@capacitor/core': 6.2.4
 
   '@chevrotain/cst-dts-gen@13.2.0':
     dependencies:

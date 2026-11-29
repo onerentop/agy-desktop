@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { type ClipboardEvent, type FormEvent, useRef, useState } from "react";
+import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from "react";
 import { showToast } from "../components/ToastHost.tsx";
 import { getMobileBridge } from "../services/nativeBridge.ts";
 import {
@@ -84,6 +84,15 @@ export function PairingScreen({
   const [manualLinkText, setManualLinkText] = useState("");
 
   const codeInputRef = useRef<HTMLInputElement | null>(null);
+  const applyUrlRef = useRef<((rawText: string) => void) | null>(null);
+
+  useEffect(() => {
+    const bridge = getMobileBridge();
+    if (!bridge.onAppUrlOpen) return;
+    return bridge.onAppUrlOpen((openedUrl) => {
+      applyUrlRef.current?.(openedUrl);
+    });
+  }, []);
 
   const inferredKind = baseUrl.trim() ? inferConnectionKind(baseUrl.trim()) : null;
   const activeOtpIndex = Math.min(code.length, 5);
@@ -150,6 +159,10 @@ export function PairingScreen({
     return true;
   };
 
+  applyUrlRef.current = (openedUrl: string) => {
+    void applyParsedInput(openedUrl, "配对深链");
+  };
+
   const handlePasteLink = async () => {
     void getMobileBridge().haptic({ style: "light" });
     try {
@@ -197,7 +210,10 @@ export function PairingScreen({
         return;
       }
       if (res.cancelled) {
-        if (res.reason === "camera_unavailable" || res.reason === "web_unsupported") {
+        if (res.reason === "permission_denied") {
+          showToast("相机权限未开启，请在系统设置中允许访问相机或改用粘贴链接", "warn");
+          setManualLinkOpen(true);
+        } else if (res.reason === "camera_unavailable" || res.reason === "web_unsupported") {
           showToast("当前环境不支持相机扫码，请使用「粘贴配对链接」或输入 6 位码", "warn");
           setManualLinkOpen(true);
         } else if (res.reason && res.reason !== "user_cancelled") {
@@ -563,7 +579,7 @@ export function PairingScreen({
                     type="text"
                     value={deviceLabel}
                     onChange={(e) => setDeviceLabel(e.target.value)}
-                    placeholder="我的 Android"
+                    placeholder="我的 iPhone / Android"
                     className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)]"
                   />
                 </div>

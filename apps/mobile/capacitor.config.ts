@@ -6,11 +6,19 @@ const config: CapacitorConfig = {
   webDir: "dist",
   server: {
     androidScheme: "http",
+    iosScheme: "capacitor",
     cleartext: true,
   },
   android: {
     allowMixedContent: true,
     backgroundColor: "#F6F7F9",
+  },
+  ios: {
+    backgroundColor: "#F6F7F9",
+    contentInset: "never",
+    allowsLinkPreview: false,
+    scrollEnabled: false,
+    preferredContentMode: "mobile",
   },
 };
 

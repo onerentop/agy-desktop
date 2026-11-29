@@ -61,7 +61,8 @@ export interface ScanQrCodeResult {
 }
 
 /**
- * Native Capacitor plugin contract mirrored by Android `AgyNativePlugin.java`.
+ * Native Capacitor plugin contract mirrored by Android `AgyNativePlugin.java`
+ * and iOS `AgyNativePlugin.swift`.
  */
 export interface AgyNativePlugin {
   nativeFetch(options: NativeFetchRequest): Promise<NativeFetchResponse>;
@@ -99,14 +100,30 @@ export interface OpenSseOptions {
   onError: (message: string, status?: number) => void;
 }
 
+export type MobileRuntimePlatform = "ios" | "android" | "web";
+
 export interface MobileBridge {
   readonly mode: "native" | "web";
+  readonly platform?: MobileRuntimePlatform;
   fetch(request: NativeFetchRequest): Promise<NativeFetchResponse>;
   openSse(options: OpenSseOptions): Promise<SseSubscriptionHandle>;
   notifyApproval(options: NotifyApprovalOptions): Promise<void>;
   haptic(options: HapticOptions): Promise<void>;
   scanQrCode(): Promise<ScanQrCodeResult>;
   onAppResume(listener: () => void): () => void;
+  onAppUrlOpen?: (listener: (url: string) => void) => () => void;
+}
+
+export function getMobilePlatform(): MobileRuntimePlatform {
+  try {
+    const raw = Capacitor.getPlatform();
+    if (raw === "ios" || raw === "android") {
+      return raw;
+    }
+  } catch {
+    // ignore in non-Capacitor environments
+  }
+  return "web";
 }
 
 export function isNativeCapacitorRuntime(): boolean {
@@ -128,6 +145,7 @@ function normalizeHeaders(headers: Headers): Record<string, string> {
 function createWebBridge(): MobileBridge {
   return {
     mode: "web",
+    platform: "web",
     async fetch(request: NativeFetchRequest): Promise<NativeFetchResponse> {
       const controller = new AbortController();
       const timeoutMs = request.timeoutMs ?? 15_000;
@@ -276,8 +294,10 @@ function createWebBridge(): MobileBridge {
 }
 
 function createNativeBridge(): MobileBridge {
+  const platform = getMobilePlatform();
   return {
     mode: "native",
+    platform: platform === "web" ? "android" : platform,
     async fetch(request: NativeFetchRequest): Promise<NativeFetchResponse> {
       const res = await AgyNative.nativeFetch(request);
       const lowerHeaders: Record<string, string> = {};
@@ -400,6 +420,34 @@ function createNativeBridge(): MobileBridge {
         }
         if (typeof window !== "undefined") {
           window.removeEventListener("online", onOnline);
+        }
+      };
+    },
+
+    onAppUrlOpen(listener: (url: string) => void): () => void {
+      let disposed = false;
+      let capHandle: PluginListenerHandle | null = null;
+      void CapacitorApp.addListener("appUrlOpen", ({ url }) => {
+        if (!disposed && url) {
+          listener(url);
+        }
+      })
+        .then((handle) => {
+          if (disposed) {
+            void handle.remove();
+          } else {
+            capHandle = handle;
+          }
+        })
+        .catch(() => {
+          // ignore if Capacitor App plugin unavailable
+        });
+
+      return () => {
+        disposed = true;
+        if (capHandle) {
+          void capHandle.remove();
+          capHandle = null;
         }
       };
     },

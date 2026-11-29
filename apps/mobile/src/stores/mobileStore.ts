@@ -187,7 +187,8 @@ function countApprovals(snapshot: ApprovalsSnapshot): number {
 
 function getDefaultDeviceLabel(): string {
   const bridge = getMobileBridge();
-  return bridge.mode === "native" ? "AGY Android" : "AGY Mobile Web";
+  if (bridge.mode !== "native") return "AGY Mobile Web";
+  return bridge.platform === "ios" ? "AGY iPhone" : "AGY Android";
 }
 
 function extractEventSessionId(event: AcpNormalizedEvent): string | null {

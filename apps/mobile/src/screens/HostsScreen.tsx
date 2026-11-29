@@ -102,7 +102,13 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
 
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? null;
   const connMeta = getConnectionStatusMeta(connectionStatus);
-  const bridgeMode = getMobileBridge().mode;
+  const bridge = getMobileBridge();
+  const bridgeLabel =
+    bridge.mode === "native"
+      ? bridge.platform === "ios"
+        ? "iOS 原生桥"
+        : "Android 原生桥"
+      : "Web 模式";
 
   const activeDotClass =
     connMeta.tone === "ok"
@@ -440,10 +446,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               <span className="text-[12.5px] text-[var(--text-secondary)]">连接路由</span>
               <span className="truncate text-right text-[12.5px] font-medium text-[var(--text-primary)]">
                 {activeHost ? getConnectionKindLabel(activeHost.connectionKind) : "未选择"}
-                <span className="text-[var(--text-muted)]">
-                  {" "}
-                  · {bridgeMode === "native" ? "Android 原生桥" : "Web 模式"}
-                </span>
+                <span className="text-[var(--text-muted)]"> · {bridgeLabel}</span>
               </span>
             </div>
 
