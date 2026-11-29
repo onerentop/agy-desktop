@@ -124,7 +124,7 @@ function CopyButton({
         window.setTimeout(() => setCopied(false), 1500);
       }}
       title={copied ? t("copied") : (label ?? t("copy"))}
-      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
     >
       {copied ? (
         <Check className="h-3 w-3 text-[var(--status-success)]" />
@@ -174,10 +174,10 @@ function LiveWorkingRow({
 
   return (
     <div
-      className={`inline-flex w-fit items-center gap-2 rounded-xl border px-3 py-1.5 text-xs ${
+      className={`inline-flex w-fit items-center gap-2 rounded-full border px-3 py-1 text-[11.5px] shadow-2xs ${
         isRetryingWarning
           ? "border-[var(--status-warning)]/40 bg-[var(--status-warning)]/10 text-[var(--status-warning)]"
-          : "border-[var(--border-subtle)] bg-[var(--ds-tile)] text-[var(--text-secondary)]"
+          : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 text-[var(--text-secondary)]"
       }`}
     >
       <Loader2
@@ -195,7 +195,9 @@ function LiveWorkingRow({
         {stageLabel}
       </span>
       {showSeparateTimer && elapsedSec > 0 && (
-        <span className="font-mono text-[11px] text-[var(--text-muted)]">{elapsedSec}s</span>
+        <span className="font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+          {elapsedSec}s
+        </span>
       )}
     </div>
   );
@@ -233,7 +235,7 @@ function ProjectHeroSwitcher({ activeProjectName }: { activeProjectName: string 
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="inline-flex items-center gap-1 border-b border-dashed border-[var(--border-strong)] pb-0.5 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--text-primary)]"
+        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[13px] font-medium text-[var(--text-primary)] shadow-2xs transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
       >
         <span>{activeProjectName ?? t("temporary")}</span>
         <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -253,7 +255,7 @@ function ProjectHeroSwitcher({ activeProjectName }: { activeProjectName: string 
                 setOpen(false);
                 void createSession(p.id, { reuseEmpty: true });
               }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
             >
               <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
               <div className="min-w-0 flex-1">
@@ -271,7 +273,7 @@ function ProjectHeroSwitcher({ activeProjectName }: { activeProjectName: string 
               setOpen(false);
               void createSession(null, { reuseEmpty: true });
             }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <span>{t("temporary")}</span>
           </button>
@@ -283,7 +285,7 @@ function ProjectHeroSwitcher({ activeProjectName }: { activeProjectName: string 
               setOpen(false);
               void openProjectDialog();
             }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
           >
             <FolderPlus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
             <span>{t("addProject")}</span>
@@ -935,14 +937,18 @@ export function ChatPane() {
 
   if (!activeSession) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-        <h2 className="text-xl font-semibold text-[var(--text-primary)]">{t("heroTitle")}</h2>
-        <p className="mt-2 max-w-md text-sm text-[var(--text-secondary)]">{t("heroSubtitle")}</p>
-        <div className="mt-6 flex items-center gap-3">
+      <div className="flex flex-1 flex-col items-center justify-center bg-[var(--bg-canvas)] p-8 text-center">
+        <h2 className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
+          {t("heroTitle")}
+        </h2>
+        <p className="mt-2 max-w-md text-sm leading-relaxed text-[var(--text-secondary)]">
+          {t("heroSubtitle")}
+        </p>
+        <div className="mt-6 flex items-center gap-2.5">
           <button
             type="button"
             onClick={() => void openProjectDialog()}
-            className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-neutral)] px-4 py-2 text-sm font-medium text-[var(--accent-contrast)] hover:opacity-90"
+            className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent-neutral)] px-4 py-2 text-sm font-medium text-[var(--accent-contrast)] shadow-xs transition-opacity hover:opacity-90"
           >
             <FolderPlus className="h-4 w-4" />
             <span>{t("addProject")}</span>
@@ -950,7 +956,7 @@ export function ChatPane() {
           <button
             type="button"
             onClick={() => void createSession(null, { reuseEmpty: true })}
-            className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
           >
             <span>{t("newTemporarySession")}</span>
           </button>
@@ -1105,10 +1111,10 @@ export function ChatPane() {
       <div className="relative flex min-h-0 flex-1">
         {/* Left-edge Conversation Minimap (only when content overflows) */}
         {userBlocks.length > 1 && hasOverflow && (
-          <div className="relative hidden w-6 shrink-0 flex-col items-center justify-center py-3 pl-1.5 lg:flex">
+          <div className="relative hidden w-6 shrink-0 flex-col items-center justify-center py-3 pl-1.5 opacity-65 transition-opacity hover:opacity-100 focus-within:opacity-100 lg:flex">
             {hoveredMinimap && (
               <div className="pointer-events-none absolute left-7 z-30 w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-2.5 text-left text-[11.5px] shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
-                <div className="mb-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                <div className="mb-0.5 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
                   #{hoveredMinimap.idx + 1}
                 </div>
                 <div className="line-clamp-2 text-[var(--text-primary)]">
@@ -1154,7 +1160,7 @@ export function ChatPane() {
                     className={`h-1.5 shrink-0 rounded-full transition-all ${
                       isCurrent
                         ? "w-4 bg-[var(--text-primary)]"
-                        : "w-2.5 bg-[var(--border-strong)] hover:w-3.5 hover:bg-[var(--text-secondary)]"
+                        : "w-2 bg-[var(--border-strong)]/80 hover:w-3.5 hover:bg-[var(--text-secondary)]"
                     }`}
                   />
                 );
@@ -1190,17 +1196,17 @@ export function ChatPane() {
               onCommit={(w) => void updateConfig({ chatMaxWidth: w })}
             />
             {blocks.length === 0 && !isRunning ? (
-              <div className="flex min-h-[45vh] flex-col items-center justify-center py-12 text-center">
+              <div className="flex min-h-[46vh] flex-col items-center justify-center py-14 text-center">
                 <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
                   {t("heroTitle")}
                 </h1>
-                <div className="mt-3 flex items-center justify-center gap-1.5 text-sm text-[var(--text-secondary)]">
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-sm text-[var(--text-secondary)]">
                   <span>{t("heroWorkingIn")}</span>
                   <ProjectHeroSwitcher activeProjectName={activeProject?.name ?? null} />
                 </div>
 
                 {needsSetupBanner && (
-                  <div className="mt-6 flex max-w-lg items-center justify-between gap-3 rounded-xl border border-[var(--status-warning)]/35 bg-[var(--ds-tile)] px-4 py-2.5 text-left text-xs">
+                  <div className="mt-6 flex max-w-lg items-center justify-between gap-3 rounded-xl border border-[var(--status-warning)]/35 bg-[var(--bg-surface)]/90 px-4 py-2.5 text-left text-xs shadow-xs">
                     <div className="flex items-center gap-2 text-[var(--text-secondary)]">
                       <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--status-warning)]" />
                       <span>{t("heroSetupBanner")}</span>
@@ -1208,7 +1214,7 @@ export function ChatPane() {
                     <button
                       type="button"
                       onClick={() => openSettings("models-auth")}
-                      className="shrink-0 rounded-lg bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90"
+                      className="shrink-0 rounded-lg bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90"
                     >
                       {t("heroOpenAuthSettings")}
                     </button>
@@ -1216,7 +1222,7 @@ export function ChatPane() {
                 )}
               </div>
             ) : (
-              <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-4">
                 {(transcriptWindow.hiddenCount > 0 || transcriptHasMoreBlocks) &&
                   (() => {
                     const dbHiddenCount = transcriptHasMoreBlocks
@@ -1228,8 +1234,8 @@ export function ChatPane() {
                         ? Math.min(TRANSCRIPT_WINDOW_STEP, transcriptWindow.hiddenCount)
                         : Math.min(120, dbHiddenCount);
                     return (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/80 px-3.5 py-2 text-xs text-[var(--text-secondary)]">
-                        <span className="inline-flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-3.5 py-2 text-xs text-[var(--text-secondary)] shadow-2xs">
+                        <span className="inline-flex items-center gap-1.5 tabular-nums">
                           {transcriptLoadingOlder ? (
                             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--text-muted)]" />
                           ) : (
@@ -1242,7 +1248,7 @@ export function ChatPane() {
                             type="button"
                             disabled={transcriptLoadingOlder}
                             onClick={() => expandOlderSegments(false)}
-                            className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
                           >
                             {t("transcriptLoadEarlier", { count: loadStep })}
                           </button>
@@ -1250,7 +1256,7 @@ export function ChatPane() {
                             type="button"
                             disabled={transcriptLoadingOlder}
                             onClick={() => expandOlderSegments(true)}
-                            className="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                            className="rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
                           >
                             {t("transcriptShowAll")}
                           </button>
@@ -1314,8 +1320,8 @@ export function ChatPane() {
                         }}
                         className={
                           hasHighlighted
-                            ? "rounded-xl ring-2 ring-[var(--status-running)] bg-[var(--status-running)]/10 transition-all"
-                            : ""
+                            ? "group rounded-xl ring-2 ring-[var(--status-running)] bg-[var(--status-running)]/10 transition-all"
+                            : "group"
                         }
                       >
                         <TurnProcessDisclosure
@@ -1432,7 +1438,7 @@ export function ChatPane() {
                         className={`group flex flex-col items-end gap-1 ${highlightClass}`}
                       >
                         {isEditingHere ? (
-                          <div className="w-full max-w-[85%] rounded-2xl border border-[var(--accent-neutral)] bg-[var(--bg-surface)] p-3 shadow-sm">
+                          <div className="w-full max-w-[85%] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 pt-3 pb-2.5 shadow-sm transition-colors focus-within:border-[var(--accent-neutral)]">
                             <textarea
                               rows={3}
                               value={editDraft}
@@ -1457,7 +1463,7 @@ export function ChatPane() {
                                   ).finally(() => setSubmittingEdit(false));
                                 }
                               }}
-                              className="w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                              className="w-full resize-y rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3 py-2 text-[13.5px] leading-relaxed text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-strong)]"
                             />
                             <div className="mt-2 flex items-center justify-between gap-2">
                               <span className="text-[11px] text-[var(--text-muted)]">
@@ -1470,7 +1476,7 @@ export function ChatPane() {
                                     setEditingBlockId(null);
                                     setEditDraft("");
                                   }}
-                                  className="rounded-md px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                  className="rounded-md px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                 >
                                   {t("cancel")}
                                 </button>
@@ -1488,7 +1494,7 @@ export function ChatPane() {
                                       nextText,
                                     ).finally(() => setSubmittingEdit(false));
                                   }}
-                                  className="rounded-md bg-[var(--accent-neutral)] px-3 py-1 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+                                  className="rounded-md bg-[var(--accent-neutral)] px-3 py-1 text-xs font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-40"
                                 >
                                   {t("editSaveAndResend")}
                                 </button>
@@ -1511,7 +1517,7 @@ export function ChatPane() {
                                   ? stripSessionContextRefTokens(baseDisplayText)
                                   : baseDisplayText;
                               return (
-                                <div className="selectable-content max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-2.5 text-[14px] whitespace-pre-wrap text-[var(--text-primary)]">
+                                <div className="selectable-content max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] shadow-2xs">
                                   {sessionRefs.length > 0 && (
                                     <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                                       {sessionRefs.map((ref) => {
@@ -1526,14 +1532,14 @@ export function ChatPane() {
                                             onClick={() =>
                                               void jumpToSessionBlock(ref.sessionId, ref.blockId)
                                             }
-                                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/40 bg-indigo-500/12 px-2 py-0.5 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20"
+                                            className="inline-flex max-w-full items-center gap-1 rounded-full border border-indigo-400/35 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-medium text-indigo-300 transition-colors hover:border-indigo-400/55 hover:bg-indigo-500/15"
                                           >
-                                            <Link2 className="h-3 w-3 shrink-0" />
+                                            <Link2 className="h-3 w-3 shrink-0 text-indigo-400" />
                                             <span className="max-w-[200px] truncate">
                                               {refSess?.title ?? ref.sessionId.slice(0, 12)}
                                             </span>
                                             {ref.blockId && (
-                                              <span className="rounded bg-indigo-500/20 px-1 text-[9.5px]">
+                                              <span className="shrink-0 rounded-full bg-indigo-500/25 px-1.5 py-px text-[9.5px] font-medium text-indigo-200">
                                                 {t("composerSessionChipFocused")}
                                               </span>
                                             )}
@@ -1544,8 +1550,8 @@ export function ChatPane() {
                                   )}
                                   {inlineSub && (
                                     <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                                      <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
-                                        <Bot className="h-3 w-3 shrink-0" />
+                                      <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/90 px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
+                                        <Bot className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
                                         <span>{inlineSub.name}</span>
                                         <span className="font-mono text-[10px] text-[var(--text-muted)]">
                                           Task({inlineSub.slug})
@@ -1559,7 +1565,7 @@ export function ChatPane() {
                                     </div>
                                   )}
                                   {steered && (
-                                    <span className="mr-1.5 inline-block rounded bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
+                                    <span className="mr-1.5 inline-block rounded-full bg-[var(--status-running)]/15 px-2 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
                                       {t("steeredBadge")}
                                     </span>
                                   )}
@@ -1596,7 +1602,7 @@ export function ChatPane() {
                                 </div>
                               );
                             })()}
-                            <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                            <div className="mt-0.5 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
                               <button
                                 type="button"
                                 disabled={isRunning || submittingEdit}
@@ -1605,7 +1611,7 @@ export function ChatPane() {
                                   setEditDraft(text);
                                 }}
                                 title={t("editMessage")}
-                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                               >
                                 <Pencil className="h-3 w-3" />
                                 <span>{t("editMessage")}</span>
@@ -1630,7 +1636,7 @@ export function ChatPane() {
                                   });
                                 }}
                                 title={t("rewindBtnTooltip")}
-                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                               >
                                 <History className="h-3 w-3" />
                                 <span>{t("rewindBtn")}</span>
@@ -1639,7 +1645,7 @@ export function ChatPane() {
                                 type="button"
                                 onClick={() => void copySessionRef(activeSession.id, block.id)}
                                 title={t("copyMessageSessionRefTooltip")}
-                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                               >
                                 <Link2 className="h-3 w-3" />
                                 <span>{t("copyMessageSessionRef")}</span>
@@ -1689,7 +1695,7 @@ export function ChatPane() {
                         className={`my-2 select-none ${highlightClass}`}
                       >
                         <div className="flex items-center gap-2">
-                          <div className="h-px flex-1 bg-[var(--border-subtle)]" />
+                          <div className="h-px flex-1 bg-[var(--border-subtle)]/70" />
                           <button
                             type="button"
                             onClick={() =>
@@ -1698,7 +1704,7 @@ export function ChatPane() {
                                 [block.id]: !prev[block.id],
                               }))
                             }
-                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-sidebar)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-3 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                           >
                             <Minimize2 className="h-3 w-3 text-[var(--status-running)]" />
                             {strategy && (
@@ -1714,14 +1720,16 @@ export function ChatPane() {
                                   : t("compactStrategyFallback")}
                               </span>
                             )}
-                            <span>{t("compactDividerLabel", { count, before, after })}</span>
+                            <span className="tabular-nums">
+                              {t("compactDividerLabel", { count, before, after })}
+                            </span>
                             {isOpen ? (
                               <ChevronDown className="h-3 w-3" />
                             ) : (
                               <ChevronRight className="h-3 w-3" />
                             )}
                           </button>
-                          <div className="h-px flex-1 bg-[var(--border-subtle)]" />
+                          <div className="h-px flex-1 bg-[var(--border-subtle)]/70" />
                         </div>
                         {isOpen && summary && (
                           <div className="selectable-content mt-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3 text-xs text-[var(--text-secondary)]">
@@ -1788,13 +1796,13 @@ export function ChatPane() {
                             onCopySessionRef={() => void copySessionRef(activeSession.id, block.id)}
                           />
                         ) : (
-                          <div className="mt-1 flex items-center gap-1.5 opacity-0 transition-opacity group-hover:opacity-100">
+                          <div className="mt-1.5 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
                             <CopyButton text={text} />
                             <button
                               type="button"
                               onClick={() => void copySessionRef(activeSession.id, block.id)}
                               title={t("copyMessageSessionRefTooltip")}
-                              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                             >
                               <Link2 className="h-3 w-3" />
                               <span>{t("copyMessageSessionRef")}</span>
@@ -1803,7 +1811,7 @@ export function ChatPane() {
                               type="button"
                               onClick={() => toggleBookmarkBlock(activeSession.id, block.id)}
                               title={isBookmarked ? t("bookmarkRemove") : t("bookmarkAdd")}
-                              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] hover:bg-[var(--bg-hover)] ${
+                              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)] ${
                                 isBookmarked
                                   ? "text-amber-400"
                                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1867,7 +1875,7 @@ export function ChatPane() {
             onClick={() => scrollToBottom(true)}
             title={t("scrollToBottom")}
             aria-label={t("scrollToBottom")}
-            className="absolute right-8 bottom-4 z-20 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] text-[var(--text-primary)] shadow-[var(--ds-shadow-popover)] hover:bg-[var(--ds-tile-hover)]"
+            className="absolute right-7 bottom-4 z-20 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--ds-bg-popover)]/95 text-[var(--text-secondary)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
           >
             <ArrowDown className="h-4 w-4" />
           </button>
@@ -2010,115 +2018,127 @@ function TurnMetaFooter({
   }, [modelMenuOpen]);
 
   return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
-      {copyText && <CopyButton text={copyText} />}
-      {onRegenerate && (
-        <button
-          type="button"
-          disabled={disabledRegenerate}
-          onClick={() => onRegenerate()}
-          title={t("regenerateBtn")}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-        >
-          <RotateCcw className="h-3 w-3" />
-          <span>{t("regenerateBtn")}</span>
-        </button>
-      )}
-      {onRegenerate && models.length > 1 && (
-        <div className="relative" data-retry-model-menu>
+    <div
+      className={`mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[var(--text-muted)] transition-opacity duration-150 ${
+        modelMenuOpen
+          ? "opacity-100"
+          : "opacity-70 group-hover:opacity-100 focus-within:opacity-100"
+      }`}
+    >
+      <div className="flex flex-wrap items-center gap-0.5">
+        {copyText && <CopyButton text={copyText} />}
+        {onRegenerate && (
           <button
             type="button"
             disabled={disabledRegenerate}
-            onClick={() => setModelMenuOpen((v) => !v)}
-            title={t("retryWithModelBtn")}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            onClick={() => onRegenerate()}
+            title={t("regenerateBtn")}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
-            <Sparkles className="h-3 w-3" />
-            <span>{t("retryWithModelBtn")}</span>
-            <ChevronDown className="h-2.5 w-2.5" />
+            <RotateCcw className="h-3 w-3" />
+            <span>{t("regenerateBtn")}</span>
           </button>
-          {modelMenuOpen && (
-            <div
-              role="menu"
-              className="absolute bottom-full left-0 z-40 mb-1 max-h-60 w-56 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+        )}
+        {onRegenerate && models.length > 1 && (
+          <div className="relative" data-retry-model-menu>
+            <button
+              type="button"
+              disabled={disabledRegenerate}
+              onClick={() => setModelMenuOpen((v) => !v)}
+              title={t("retryWithModelBtn")}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
-              <div className="px-2 py-1 text-[10px] font-medium text-[var(--text-muted)]">
-                {t("retryWithModelTitle")}
+              <Sparkles className="h-3 w-3" />
+              <span>{t("retryWithModelBtn")}</span>
+              <ChevronDown className="h-2.5 w-2.5" />
+            </button>
+            {modelMenuOpen && (
+              <div
+                role="menu"
+                className="absolute bottom-full left-0 z-40 mb-1.5 max-h-60 w-56 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+              >
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  {t("retryWithModelTitle")}
+                </div>
+                {models.map((m) => {
+                  const isCurrent = m.id === currentModelId;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setModelMenuOpen(false);
+                        onRegenerate(m.id);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)] ${
+                        isCurrent
+                          ? "font-medium text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      <span className="truncate">{m.name}</span>
+                      {isCurrent && (
+                        <Check className="h-3 w-3 shrink-0 text-[var(--status-running)]" />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
-              {models.map((m) => {
-                const isCurrent = m.id === currentModelId;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setModelMenuOpen(false);
-                      onRegenerate(m.id);
-                    }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--bg-hover)] ${
-                      isCurrent
-                        ? "font-medium text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)]"
-                    }`}
-                  >
-                    <span className="truncate">{m.name}</span>
-                    {isCurrent && (
-                      <Check className="h-3 w-3 shrink-0 text-[var(--status-running)]" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+            )}
+          </div>
+        )}
+        {onToggleBookmark && (
+          <button
+            type="button"
+            onClick={onToggleBookmark}
+            title={bookmarked ? t("bookmarkRemove") : t("bookmarkAdd")}
+            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)] ${
+              bookmarked
+                ? "text-amber-400"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Star className={`h-3 w-3 ${bookmarked ? "fill-amber-400" : ""}`} />
+            <span>{bookmarked ? t("bookmarkedLabel") : t("bookmarkAdd")}</span>
+          </button>
+        )}
+        {onRewind && (
+          <button
+            type="button"
+            disabled={disabledRegenerate}
+            onClick={onRewind}
+            title={t("rewindBtnTooltip")}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          >
+            <History className="h-3 w-3" />
+            <span>{t("rewindBtn")}</span>
+          </button>
+        )}
+        {onCopySessionRef && (
+          <button
+            type="button"
+            onClick={onCopySessionRef}
+            title={t("copyMessageSessionRefTooltip")}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <Link2 className="h-3 w-3" />
+            <span>{t("copyMessageSessionRef")}</span>
+          </button>
+        )}
+      </div>
+      {(duration || hasTokens) && (
+        <div className="ml-auto flex items-center gap-2 tabular-nums text-[10.5px] text-[var(--text-muted)]">
+          {duration && <span>{duration}</span>}
+          {hasTokens && (
+            <span className="font-mono">
+              {t("tokensSummary", { input: turn.inputTokens, output: turn.outputTokens })}
+              {turn.thinkingTokens > 0
+                ? ` · ${t("thinkingTokensSummary", { thinking: turn.thinkingTokens })}`
+                : ""}
+            </span>
           )}
         </div>
-      )}
-      {onToggleBookmark && (
-        <button
-          type="button"
-          onClick={onToggleBookmark}
-          title={bookmarked ? t("bookmarkRemove") : t("bookmarkAdd")}
-          className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] hover:bg-[var(--bg-hover)] ${
-            bookmarked
-              ? "text-amber-400"
-              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <Star className={`h-3 w-3 ${bookmarked ? "fill-amber-400" : ""}`} />
-          <span>{bookmarked ? t("bookmarkedLabel") : t("bookmarkAdd")}</span>
-        </button>
-      )}
-      {onRewind && (
-        <button
-          type="button"
-          disabled={disabledRegenerate}
-          onClick={onRewind}
-          title={t("rewindBtnTooltip")}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-        >
-          <History className="h-3 w-3" />
-          <span>{t("rewindBtn")}</span>
-        </button>
-      )}
-      {onCopySessionRef && (
-        <button
-          type="button"
-          onClick={onCopySessionRef}
-          title={t("copyMessageSessionRefTooltip")}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Link2 className="h-3 w-3" />
-          <span>{t("copyMessageSessionRef")}</span>
-        </button>
-      )}
-      {duration && <span>{duration}</span>}
-      {hasTokens && (
-        <span className="font-mono">
-          {t("tokensSummary", { input: turn.inputTokens, output: turn.outputTokens })}
-          {turn.thinkingTokens > 0
-            ? ` · ${t("thinkingTokensSummary", { thinking: turn.thinkingTokens })}`
-            : ""}
-        </span>
       )}
     </div>
   );

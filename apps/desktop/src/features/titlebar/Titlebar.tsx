@@ -149,11 +149,11 @@ export function Titlebar() {
 
   return (
     <header
-      className={`titlebar-drag flex h-[46px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 ${
+      className={`titlebar-drag flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 ${
         isMac ? "pl-[80px]" : "pr-[144px]"
       }`}
     >
-      <div className="titlebar-no-drag flex min-w-0 items-center gap-1.5">
+      <div className="titlebar-no-drag flex min-w-0 items-center gap-1">
         {sidebarCollapsed && (
           <button
             type="button"
@@ -161,9 +161,9 @@ export function Titlebar() {
             title={
               sidebarShortcut ? `${t("toggleSidebar")} (${sidebarShortcut})` : t("toggleSidebar")
             }
-            className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
-            <PanelLeft className="h-4 w-4" />
+            <PanelLeft className="h-3.5 w-3.5" />
           </button>
         )}
 
@@ -172,7 +172,7 @@ export function Titlebar() {
           onClick={navigateBack}
           disabled={navIndex <= 0}
           title={backShortcut ? `${t("back")} (${backShortcut})` : t("back")}
-          className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
+          className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--text-secondary)]"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
         </button>
@@ -181,13 +181,15 @@ export function Titlebar() {
           onClick={navigateForward}
           disabled={navIndex >= navHistory.length - 1}
           title={fwdShortcut ? `${t("forward")} (${fwdShortcut})` : t("forward")}
-          className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
+          className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--text-secondary)]"
         >
           <ArrowRight className="h-3.5 w-3.5" />
         </button>
 
+        <div className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
+
         {/* Project breadcrumb / Inline editable session title */}
-        <div className="ml-1.5 flex min-w-0 items-center gap-1.5 text-[13px]">
+        <div className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
           {activeSession ? (
             <>
               {activeProject && (
@@ -199,14 +201,14 @@ export function Titlebar() {
                     {activeProject.name}
                   </span>
                   {activeRemoteHost && (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--status-running)]/40 bg-[var(--status-running)]/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--status-running)]/12 px-2 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
                       <Server className="h-2.5 w-2.5" />
                       <span>
                         {t("sshBadgePrefix")} · {activeRemoteHost.name}
                       </span>
                     </span>
                   )}
-                  <span className="shrink-0 text-[var(--text-muted)]">/</span>
+                  <span className="shrink-0 select-none text-[var(--text-muted)]/60">/</span>
                 </>
               )}
 
@@ -228,14 +230,14 @@ export function Titlebar() {
                       setEditingTitle(false);
                     }
                   }}
-                  className="w-60 min-w-[120px] rounded bg-[var(--ds-tile)] px-1.5 py-0.5 text-[13px] font-medium text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
+                  className="w-60 min-w-[120px] rounded-lg bg-[var(--bg-canvas)] px-2 py-0.5 text-[12.5px] font-medium text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
                 />
               ) : (
                 <button
                   type="button"
                   onClick={startEditingTitle}
                   title={t("rename")}
-                  className="truncate rounded px-1.5 py-0.5 text-left font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="truncate rounded-lg px-1.5 py-0.5 text-left font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   {activeSession.title}
                 </button>
@@ -246,6 +248,10 @@ export function Titlebar() {
           )}
         </div>
 
+        {(reviewStatus?.isGitRepo && reviewStatus.branch) || effectiveWorkspacePath ? (
+          <div className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
+        ) : null}
+
         {reviewStatus?.isGitRepo && reviewStatus.branch && (
           <button
             type="button"
@@ -253,12 +259,14 @@ export function Titlebar() {
               useAppStore.setState({ mainView: "chat" });
               setWorkPanelOpen(true, "review");
             }}
-            className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
-            <GitBranch className="h-3 w-3" />
+            <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
             <span className="max-w-[120px] truncate">{reviewStatus.branch}</span>
             {reviewStatus.dirtyCount > 0 && (
-              <span className="text-[var(--status-running)]">*{reviewStatus.dirtyCount}</span>
+              <span className="rounded-full bg-[var(--status-running)]/12 px-1.5 py-0 font-mono text-[10px] leading-4 text-[var(--status-running)]">
+                *{reviewStatus.dirtyCount}
+              </span>
             )}
           </button>
         )}
@@ -266,14 +274,14 @@ export function Titlebar() {
         {effectiveWorkspacePath && <OpenInAppMenu workspacePath={effectiveWorkspacePath} compact />}
       </div>
 
-      <div className="titlebar-no-drag flex shrink-0 items-center gap-1.5">
+      <div className="titlebar-no-drag flex shrink-0 items-center gap-1">
         <QuotaPopover />
         {activeGrant && (
-          <div className="inline-flex items-center overflow-hidden rounded-md border border-[var(--status-error)]/50 bg-[var(--status-error)]/12 text-[11px]">
+          <div className="inline-flex h-7 items-center overflow-hidden rounded-lg border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 text-[11px]">
             <button
               type="button"
               onClick={() => openSettings("computer-use")}
-              className="px-2 py-1 font-medium text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+              className="h-full px-2 font-medium text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/10"
             >
               {t("computerIndicatorLabel", { remaining: remainingComputerSteps })}
             </button>
@@ -289,7 +297,7 @@ export function Titlebar() {
                   showToast(err instanceof Error ? err.message : String(err), "error");
                 }
               }}
-              className="inline-flex items-center gap-1 bg-[var(--status-error)] px-2 py-1 font-semibold text-white hover:opacity-90"
+              className="inline-flex h-full items-center gap-1 bg-[var(--status-error)] px-2 font-semibold text-white transition-opacity hover:opacity-90"
             >
               <OctagonAlert className="h-3 w-3" />
               <span>{t("computerEmergencyStopBtn")}</span>
@@ -303,10 +311,10 @@ export function Titlebar() {
             onClick={() => setLiveVoiceOpen(!liveVoiceOpen)}
             title={t("liveVoiceBtnTooltip")}
             aria-label={t("liveVoiceBtnTooltip")}
-            className={`flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors ${
+            className={`flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium transition-colors ${
               liveVoiceOpen
-                ? "border-[var(--status-running)]/60 bg-[var(--status-running)]/15 text-[var(--status-running)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                ? "bg-[var(--status-running)]/15 text-[var(--status-running)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
             <Radio className={`h-3.5 w-3.5 ${liveVoiceOpen ? "animate-pulse" : ""}`} />
@@ -317,16 +325,18 @@ export function Titlebar() {
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          className="flex h-7 items-center gap-1.5 rounded-lg bg-[var(--bg-hover)]/45 px-2.5 text-[11.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
-          <Search className="h-3.5 w-3.5" />
+          <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           <span>{t("search")}</span>
           {searchShortcut && (
-            <kbd className="rounded bg-[var(--bg-elevated)] px-1 text-[10px] text-[var(--text-muted)]">
+            <kbd className="rounded-md bg-[var(--bg-canvas)]/80 px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--text-muted)]">
               {searchShortcut}
             </kbd>
           )}
         </button>
+
+        <div className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
 
         {activeSession && (
           <div className="relative" data-export-menu>
@@ -335,9 +345,9 @@ export function Titlebar() {
               onClick={() => setExportMenuOpen((v) => !v)}
               title={t("exportMarkdown")}
               aria-label={t("exportMarkdown")}
-              className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+              className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
                 exportMenuOpen
-                  ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                  ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -346,7 +356,7 @@ export function Titlebar() {
             {exportMenuOpen && (
               <div
                 role="menu"
-                className="absolute top-full right-0 z-50 mt-1 w-48 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                className="absolute top-full right-0 z-50 mt-1.5 w-48 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
               >
                 <button
                   type="button"
@@ -356,7 +366,7 @@ export function Titlebar() {
                     void copySessionRef(activeSession.id);
                   }}
                   title={t("copySessionRefTooltip")}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <Link2 className="h-3.5 w-3.5 text-indigo-400" />
                   <span>{t("copySessionRef")}</span>
@@ -369,7 +379,7 @@ export function Titlebar() {
                     void copySessionContext(activeSession.id);
                   }}
                   title={t("copySessionContextTooltip")}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <ClipboardCopy className="h-3.5 w-3.5 text-emerald-400" />
                   <span>{t("copySessionContext")}</span>
@@ -382,7 +392,7 @@ export function Titlebar() {
                     setExportMenuOpen(false);
                     void exportSession(activeSession.id, "markdown");
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <FileText className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                   <span>{t("exportMarkdown")}</span>
@@ -394,7 +404,7 @@ export function Titlebar() {
                     setExportMenuOpen(false);
                     void exportSession(activeSession.id, "json");
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <FileCode className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                   <span>{t("exportJson")}</span>
@@ -407,7 +417,7 @@ export function Titlebar() {
                     setExportMenuOpen(false);
                     void exportSession(activeSession.id, "pdf");
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <FileText className="h-3.5 w-3.5 text-rose-400" />
                   <span>{t("exportPdf")}</span>
@@ -419,7 +429,7 @@ export function Titlebar() {
                     setExportMenuOpen(false);
                     void exportSession(activeSession.id, "png");
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <ImageIcon className="h-3.5 w-3.5 text-sky-400" />
                   <span>{t("exportPng")}</span>
@@ -434,9 +444,9 @@ export function Titlebar() {
           onClick={toggleTerminalOpen}
           title={`${t("terminalTitle")} (Ctrl+\`)`}
           aria-label={t("terminalTitle")}
-          className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+          className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
             terminalOpen
-              ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+              ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
@@ -445,6 +455,8 @@ export function Titlebar() {
 
         <NotificationCenter />
 
+        <div className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
+
         <button
           type="button"
           onClick={() => {
@@ -452,13 +464,13 @@ export function Titlebar() {
             setWorkPanelOpen(!workPanelOpen);
           }}
           title={panelShortcut ? `${t("workPanel")} (${panelShortcut})` : t("workPanel")}
-          className={`flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${
+          className={`flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium transition-colors ${
             workPanelOpen
-              ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+              ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <PanelRight className="h-4 w-4" />
+          <PanelRight className="h-3.5 w-3.5 shrink-0" />
           <span className="hidden sm:inline">{t("workPanel")}</span>
         </button>
       </div>
