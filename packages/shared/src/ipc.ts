@@ -93,6 +93,15 @@ import type {
   RollbackResult,
   WorkingTreeDiffEntry,
 } from "./rpc.ts";
+import type {
+  IdleNotifyMode,
+  IdleNotifySubscription,
+  TeamBoardSnapshot,
+  TeamFileClaim,
+  TeamFileClaimConflict,
+  TeamTaskItem,
+  TeamTaskStatus,
+} from "./teamBoard.ts";
 
 export interface AgyBinaryStatus {
   found: boolean;
@@ -503,7 +512,48 @@ export interface AgyDesktopApi {
       message: string;
       mode?: "auto" | "queue" | "steer";
       includeSourceContext?: boolean;
+      notifyWhenIdle?: boolean;
     }) => Promise<{ ok: boolean; turnId?: string; queued?: boolean; error?: string }>;
+    broadcastToSessions: (input: {
+      sourceSessionId?: string | null;
+      targetSessionIds: string[];
+      message: string;
+      mode?: "auto" | "queue" | "steer";
+      includeSourceContext?: boolean;
+      notifyWhenIdle?: boolean;
+      notifyMode?: IdleNotifyMode;
+    }) => Promise<{
+      ok: boolean;
+      succeeded: number;
+      queued: number;
+      failed: number;
+      results: Array<{
+        sessionId: string;
+        title?: string;
+        ok: boolean;
+        turnId?: string;
+        queued?: boolean;
+        error?: string;
+      }>;
+    }>;
+    collectRepliesSummary: (input: {
+      targetSessionId?: string | null;
+      sourceSessionIds: string[];
+      turnIdBySession?: Record<string, string>;
+      broadcastPrompt?: string | null;
+      action: "preview" | "insert_record" | "synthesize_with_ai";
+    }) => Promise<{
+      ok: boolean;
+      totalSessions: number;
+      completedCount: number;
+      runningCount: number;
+      emptyCount: number;
+      digestMarkdown: string;
+      synthesisPrompt: string;
+      turnId?: string;
+      queued?: boolean;
+      error?: string;
+    }>;
     scanImportSources: () => Promise<ScannedExternalSession[]>;
     importSessions: (
       items: Array<{ source: ImportSourceKind; filePath: string; externalId?: string }>,
@@ -1014,5 +1064,61 @@ export interface AgyDesktopApi {
     close: (id: string) => Promise<void>;
     onData: (listener: (event: { id: string; chunk: string }) => void) => () => void;
     onExit: (listener: (event: { id: string; exitCode: number | null }) => void) => () => void;
+  };
+  team: {
+    getSnapshot: (projectId?: string | null) => Promise<TeamBoardSnapshot>;
+    createTask: (input: {
+      projectId?: string | null;
+      title: string;
+      description?: string;
+      files?: string[];
+      blockedBy?: string[];
+      ownerSessionId?: string | null;
+    }) => Promise<TeamTaskItem>;
+    claimTask: (input: {
+      taskId: string;
+      sessionId: string;
+      force?: boolean;
+      claimFiles?: boolean;
+    }) => Promise<{
+      ok: boolean;
+      task?: TeamTaskItem;
+      conflicts?: TeamFileClaimConflict[];
+      error?: string;
+    }>;
+    updateTask: (input: {
+      taskId: string;
+      status?: TeamTaskStatus;
+      notes?: string;
+      title?: string;
+      description?: string;
+      files?: string[];
+      blockedBy?: string[];
+      ownerSessionId?: string | null;
+    }) => Promise<TeamTaskItem>;
+    deleteTask: (taskId: string) => Promise<{ ok: boolean }>;
+    claimFiles: (input: {
+      projectId?: string | null;
+      sessionId: string;
+      files: string[];
+      reason?: string;
+      force?: boolean;
+    }) => Promise<{
+      ok: boolean;
+      claimed: TeamFileClaim[];
+      conflicts: TeamFileClaimConflict[];
+    }>;
+    releaseFiles: (input: {
+      projectId?: string | null;
+      sessionId?: string | null;
+      claimId?: string | null;
+      files?: string[];
+    }) => Promise<{ releasedCount: number }>;
+    subscribeIdle: (input: {
+      subscriberSessionId: string;
+      targetSessionId: string;
+      note?: string;
+    }) => Promise<IdleNotifySubscription>;
+    unsubscribeIdle: (subscriptionId: string) => Promise<{ ok: boolean }>;
   };
 }

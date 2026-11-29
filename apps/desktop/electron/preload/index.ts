@@ -141,6 +141,8 @@ const agyDesktop: AgyDesktopApi = {
       ipcRenderer.invoke("sessions:exportSession", sessionId, format),
     buildContextPayload: (input) => ipcRenderer.invoke("sessions:buildContextPayload", input),
     dispatchToSession: (input) => ipcRenderer.invoke("sessions:dispatchToSession", input),
+    broadcastToSessions: (input) => ipcRenderer.invoke("sessions:broadcastToSessions", input),
+    collectRepliesSummary: (input) => ipcRenderer.invoke("sessions:collectRepliesSummary", input),
     scanImportSources: () => ipcRenderer.invoke("sessions:scanImportSources"),
     importSessions: (items) => ipcRenderer.invoke("sessions:importSessions", items),
     importFile: (source) => ipcRenderer.invoke("sessions:importFile", source),
@@ -449,6 +451,17 @@ const agyDesktop: AgyDesktopApi = {
       ipcRenderer.on("terminal:exit", wrapped);
       return () => ipcRenderer.removeListener("terminal:exit", wrapped);
     },
+  },
+  team: {
+    getSnapshot: (projectId) => ipcRenderer.invoke("team:getSnapshot", projectId ?? null),
+    createTask: (input) => ipcRenderer.invoke("team:createTask", input),
+    claimTask: (input) => ipcRenderer.invoke("team:claimTask", input),
+    updateTask: (input) => ipcRenderer.invoke("team:updateTask", input),
+    deleteTask: (taskId) => ipcRenderer.invoke("team:deleteTask", taskId),
+    claimFiles: (input) => ipcRenderer.invoke("team:claimFiles", input),
+    releaseFiles: (input) => ipcRenderer.invoke("team:releaseFiles", input),
+    subscribeIdle: (input) => ipcRenderer.invoke("team:subscribeIdle", input),
+    unsubscribeIdle: (subscriptionId) => ipcRenderer.invoke("team:unsubscribeIdle", subscriptionId),
   },
 };
 

@@ -7,10 +7,16 @@ import type {
   Project,
   Session,
   SessionMode,
+  TeamTaskStatus,
   TranscriptBlock,
 } from "@agy-desktop/shared";
 import { resolveSubagentExecutionSpec } from "./builtinSubagents.ts";
 import { checkConcurrencyBudget } from "./orchestratorService.ts";
+import {
+  type IdleWakeupDelivery,
+  resolveTeamProjectKey,
+  type TeamCoordinationService,
+} from "./teamCoordinationService.ts";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
 const MAX_WAIT_TIMEOUT_MS = 170_000;
@@ -190,6 +196,7 @@ export interface SessionOrchestrationDeps {
     sessionId: string,
     timeoutMs: number,
   ) => Promise<{ settled: boolean; status?: string; error?: string }>;
+  teamCoordination?: TeamCoordinationService;
   emitEvent: (event: AcpNormalizedEvent) => void;
 }
 
@@ -387,20 +394,37 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
   {
     name: "session_send",
     description:
-      "Send a prompt/instruction to another existing desktop session. Target session cannot run with broader permissions or write mode than the caller. mode='auto' (default) starts an idle session, steers a running one if supported, or queues; 'queue' enqueues a new turn; 'steer' sends mid-turn guidance; 'restart' cancels the active turn and starts fresh.",
+      "Send a prompt/instruction to one or multiple existing desktop sessions in parallel (pass `sessionId` for a single target or `sessionIds` to broadcast to up to 12 targets at once). Target sessions cannot run with broader permissions or write mode than the caller. mode='auto' (default) starts an idle session, steers a running one if supported, or queues; 'queue' enqueues a new turn; 'steer' sends mid-turn guidance; 'restart' cancels the active turn and starts fresh.",
     inputSchema: {
       type: "object",
-      required: ["sessionId", "message"],
+      required: ["message"],
       properties: {
-        sessionId: { type: "string", description: "Target desktop session ID." },
+        sessionId: { type: "string", description: "Single target desktop session ID." },
+        sessionIds: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Multiple target desktop session IDs to broadcast the same message concurrently.",
+        },
         message: {
           type: "string",
-          description: "Instruction or prompt to send to the target session.",
+          description: "Instruction or prompt to send to the target session(s).",
         },
         mode: {
           type: "string",
           enum: ["auto", "queue", "steer", "restart"],
           description: "Dispatch behavior (default 'auto').",
+        },
+        notifyWhenIdle: {
+          type: "boolean",
+          description:
+            "Claude Code Agent Teams `notify_when_idle`: automatically push a completion receipt back to this calling session once the target session finishes its turn (zero polling).",
+        },
+        notifyMode: {
+          type: "string",
+          enum: ["all", "each"],
+          description:
+            "When broadcasting to multiple `sessionIds` with `notifyWhenIdle=true`: 'all' (default for multi-target) coalesces all peers in this broadcast into a single Fan-In wakeup once all finish; 'each' pushes an individual notification per peer.",
         },
       },
       additionalProperties: false,
@@ -475,6 +499,145 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "team_task_create",
+    description:
+      "Create a shared task on the project's Agent Teams board so parallel peer sessions can discover, self-claim, and coordinate work without duplicate effort.",
+    inputSchema: {
+      type: "object",
+      required: ["title"],
+      properties: {
+        title: { type: "string", description: "Concise task title." },
+        description: {
+          type: "string",
+          description: "Detailed scope, acceptance criteria, or notes.",
+        },
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional relative file/folder paths owned by this task.",
+        },
+        blockedBy: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional prerequisite task IDs (DAG dependencies). While any prerequisite is not completed, this task stays `blocked` and automatically unlocks to `open` once all prerequisites finish.",
+        },
+        claimForSelf: {
+          type: "boolean",
+          description: "Set true to immediately claim the task for the calling session.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "team_task_list",
+    description:
+      "Inspect the project's Shared Team Task Board, active cooperative file ownership claims, and pending `notify_when_idle` peer subscriptions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: {
+          type: "string",
+          enum: ["open", "in_progress", "completed", "blocked"],
+          description: "Optional task status filter.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "team_task_claim",
+    description:
+      "Atomically self-claim an open task from the shared team board for the calling session (and claim its declared files to prevent parallel edit collisions).",
+    inputSchema: {
+      type: "object",
+      required: ["taskId"],
+      properties: {
+        taskId: { type: "string", description: "Task ID from `team_task_list`." },
+        force: {
+          type: "boolean",
+          description: "Optional override if reassigning from another session.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "team_task_update",
+    description:
+      "Update a shared team task's status (`open`, `in_progress`, `completed`, `blocked`) and progress notes. Completing a task automatically releases its claimed files.",
+    inputSchema: {
+      type: "object",
+      required: ["taskId"],
+      properties: {
+        taskId: { type: "string", description: "Task ID to update." },
+        status: {
+          type: "string",
+          enum: ["open", "in_progress", "completed", "blocked"],
+        },
+        notes: {
+          type: "string",
+          description: "Progress summary, handoff note, or blocker reason.",
+        },
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional updated list of owned files.",
+        },
+        blockedBy: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional updated list of prerequisite task IDs (validated against circular dependencies).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "team_claim_files",
+    description:
+      "Declare cooperative file/directory ownership locks for the calling session before editing in parallel multi-session workflows. Detects exact and parent/child path overlaps with other active sessions.",
+    inputSchema: {
+      type: "object",
+      required: ["files"],
+      properties: {
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Relative file or directory paths to claim (e.g. ['src/api/auth.ts']).",
+        },
+        reason: { type: "string", description: "Short note explaining what edits you are making." },
+        ttlMinutes: {
+          type: "number",
+          description: "Optional lock TTL in minutes (default 30, range 1..240).",
+        },
+        force: {
+          type: "boolean",
+          description: "Set true only when explicitly taking over a stale lock.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "team_release_files",
+    description:
+      "Release specific file ownership locks (or all locks held by the calling session when `files` is omitted) after finishing edits.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional subset of paths to release; omit to release all own claims.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function asString(v: unknown): string | undefined {
@@ -514,6 +677,7 @@ export class SessionOrchestrationMcpService {
   private readonly delegationDepthBySession = new Map<string, number>();
   private readonly cancelledTaskIds = new Set<string>();
   private readonly syncWaitTaskIds = new Set<string>();
+  private readonly activeSyncIdleWaitPairs = new Map<string, number>();
   private pendingReservations = 0;
   private readonly activeTaskCount = () =>
     [...this.tasksById.values()].filter((t) => t.status === "running").length +
@@ -680,6 +844,18 @@ export class SessionOrchestrationMcpService {
           return this.ok(await this.sessionLaunch(callerSessionId, args));
         case "session_interrupt":
           return this.ok(await this.sessionInterrupt(callerSessionId, args));
+        case "team_task_create":
+          return this.ok(await this.teamTaskCreate(callerSessionId, args));
+        case "team_task_list":
+          return this.ok(await this.teamTaskList(callerSessionId, args));
+        case "team_task_claim":
+          return this.ok(await this.teamTaskClaim(callerSessionId, args));
+        case "team_task_update":
+          return this.ok(await this.teamTaskUpdate(callerSessionId, args));
+        case "team_claim_files":
+          return this.ok(await this.teamClaimFiles(callerSessionId, args));
+        case "team_release_files":
+          return this.ok(await this.teamReleaseFiles(callerSessionId, args));
         default:
           return {
             content: [{ type: "text", text: `Unknown orchestration tool: ${name}` }],
@@ -1259,56 +1435,148 @@ export class SessionOrchestrationMcpService {
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const caller = await this.requireLiveCaller(callerSessionId);
-    const sessionId = asString(args.sessionId)?.trim();
     const message = asString(args.message)?.trim();
-    if (!sessionId) throw new Error("'sessionId' is required.");
     if (!message) throw new Error("'message' is required and must be non-empty.");
-    if (sessionId === caller.id) {
-      throw new Error("Cannot send a message to the calling session itself.");
-    }
-
-    const target = await this.deps.getSession(sessionId);
-    if (!target) {
-      throw new Error(`Target session not found: ${sessionId}`);
-    }
-    if (target.archived) {
-      throw new Error(`Target session "${sessionId}" is archived and cannot receive messages.`);
-    }
-
-    assertTargetWithinCallerLimits(caller, target);
 
     const dispatchMode =
       args.mode === "queue" || args.mode === "steer" || args.mode === "restart"
         ? args.mode
         : "auto";
-    const running = this.deps.isSessionRunning(sessionId);
+    const notifyWhenIdle = asBoolean(args.notifyWhenIdle) ?? false;
 
-    if (dispatchMode === "steer" && !running) {
-      throw new Error(
-        `Session "${sessionId}" is idle and has no active turn to steer. Use mode="auto" or mode="queue" instead.`,
-      );
+    const batchIds = new Set<string>();
+    const singleId = asString(args.sessionId)?.trim();
+    if (singleId) batchIds.add(singleId);
+    if (Array.isArray(args.sessionIds)) {
+      for (const raw of args.sessionIds) {
+        if (typeof raw === "string" && raw.trim()) {
+          batchIds.add(raw.trim());
+          if (batchIds.size >= 12) break;
+        }
+      }
     }
 
-    if (dispatchMode === "restart" && running) {
-      await this.deps.cancelTurn(sessionId);
-      await this.deps.waitForSessionIdle(sessionId, 5_000);
+    if (batchIds.size === 0) {
+      throw new Error("Provide 'sessionId' or 'sessionIds' to session_send.");
     }
 
-    const res = await this.deps.sendPrompt({
-      sessionId,
-      text: message,
-      steer: dispatchMode === "steer" || (dispatchMode === "auto" && running),
-    });
+    const isMultiTarget = batchIds.size > 1 || Array.isArray(args.sessionIds);
+    const effectiveNotifyMode: "all" | "each" =
+      args.notifyMode === "each" || args.notifyMode === "all"
+        ? args.notifyMode
+        : batchIds.size > 1
+          ? "all"
+          : "each";
+    const broadcastBatchId =
+      notifyWhenIdle && effectiveNotifyMode === "all" && batchIds.size > 1
+        ? `batch_${crypto.randomBytes(4).toString("hex")}`
+        : null;
 
-    this.deps.emitEvent({ type: "sessions_updated", sessionId });
+    const sendSingle = async (targetSessionId: string): Promise<Record<string, unknown>> => {
+      if (targetSessionId === caller.id) {
+        throw new Error("Cannot send a message to the calling session itself.");
+      }
+      const target = await this.deps.getSession(targetSessionId);
+      if (!target) {
+        throw new Error(`Target session not found: ${targetSessionId}`);
+      }
+      if (target.archived) {
+        throw new Error(
+          `Target session "${targetSessionId}" is archived and cannot receive messages.`,
+        );
+      }
 
+      assertTargetWithinCallerLimits(caller, target);
+
+      const running = this.deps.isSessionRunning(targetSessionId);
+      if (dispatchMode === "steer" && !running) {
+        throw new Error(
+          `Session "${targetSessionId}" is idle and has no active turn to steer. Use mode="auto" or mode="queue" instead.`,
+        );
+      }
+      if (dispatchMode === "restart" && running) {
+        await this.deps.cancelTurn(targetSessionId);
+        await this.deps.waitForSessionIdle(targetSessionId, 5_000);
+      }
+
+      let idleSubscriptionId: string | undefined;
+      if (notifyWhenIdle && this.deps.teamCoordination) {
+        const sub = this.deps.teamCoordination.subscribeWhenIdle({
+          subscriberSessionId: caller.id,
+          subscriberTitle: caller.title,
+          targetSessionId: target.id,
+          targetTitle: target.title,
+          note: message.slice(0, 120),
+          batchId: broadcastBatchId,
+          notifyMode: broadcastBatchId ? "all" : "each",
+        });
+        idleSubscriptionId = sub.id;
+      }
+
+      let res: { turnId: string; queued?: boolean };
+      try {
+        res = await this.deps.sendPrompt({
+          sessionId: targetSessionId,
+          text: message,
+          steer: dispatchMode === "steer" || (dispatchMode === "auto" && running),
+        });
+      } catch (err) {
+        if (idleSubscriptionId) {
+          this.deps.teamCoordination?.unsubscribeIdle(idleSubscriptionId);
+        }
+        throw err;
+      }
+
+      this.deps.emitEvent({ type: "sessions_updated", sessionId: targetSessionId });
+
+      return {
+        sessionId: target.id,
+        title: target.title,
+        turnId: res.turnId,
+        queued: Boolean(res.queued),
+        dispatchedMode: dispatchMode,
+        status: res.queued ? "queued" : "running",
+        ...(idleSubscriptionId
+          ? {
+              notifyWhenIdle: true,
+              notifyMode: broadcastBatchId ? "all" : "each",
+              subscriptionId: idleSubscriptionId,
+              ...(broadcastBatchId ? { batchId: broadcastBatchId } : {}),
+            }
+          : {}),
+      };
+    };
+
+    // Preserve exact single-target return payload when only `sessionId` is supplied
+    if (!isMultiTarget) {
+      const onlyId = [...batchIds][0];
+      if (!onlyId) throw new Error("'sessionId' is required.");
+      return await sendSingle(onlyId);
+    }
+
+    const results = await Promise.all(
+      [...batchIds].map(async (tid) => {
+        try {
+          return { ok: true, ...(await sendSingle(tid)) };
+        } catch (err) {
+          return {
+            ok: false,
+            sessionId: tid,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }),
+    );
+
+    const succeeded = results.filter((r) => r.ok).length;
     return {
-      sessionId: target.id,
-      title: target.title,
-      turnId: res.turnId,
-      queued: Boolean(res.queued),
+      broadcast: true,
       dispatchedMode: dispatchMode,
-      status: res.queued ? "queued" : "running",
+      ...(broadcastBatchId ? { batchId: broadcastBatchId, notifyMode: effectiveNotifyMode } : {}),
+      total: results.length,
+      succeeded,
+      failed: results.length - succeeded,
+      results,
     };
   }
 
@@ -1337,10 +1605,19 @@ export class SessionOrchestrationMcpService {
     const timeoutMs = clampTimeout(asNumber(args.timeoutMs));
     const targetList = [...ids];
 
-    // Hold caller-owned delegated tasks in syncWaitTaskIds while session_wait is actively waiting
-    // so maybeAutoWakeParent does not race ahead and inject a duplicate [DELEGATED TASKS SETTLED] message.
+    // Hold caller-owned delegated tasks in syncWaitTaskIds AND mark (caller, target) pairs
+    // in activeSyncIdleWaitPairs so neither maybeAutoWakeParent nor notify_when_idle races
+    // ahead with duplicate wakeups while session_wait is actively waiting.
     const heldSyncTaskIds: string[] = [];
+    const heldIdleWaitKeys: string[] = [];
     for (const id of targetList) {
+      const pairKey = `${caller.id}::${id}`;
+      this.activeSyncIdleWaitPairs.set(
+        pairKey,
+        (this.activeSyncIdleWaitPairs.get(pairKey) ?? 0) + 1,
+      );
+      heldIdleWaitKeys.push(pairKey);
+
       const mappedTaskId = this.taskIdByChildSession.get(id);
       if (!mappedTaskId) continue;
       const rec = this.tasksById.get(mappedTaskId);
@@ -1350,7 +1627,7 @@ export class SessionOrchestrationMcpService {
       }
     }
 
-    let results: Array<Record<string, unknown>>;
+    let results: Array<Record<string, unknown>> = [];
     try {
       results = await Promise.all(
         targetList.map(async (id) => {
@@ -1402,6 +1679,32 @@ export class SessionOrchestrationMcpService {
         }),
       );
     } finally {
+      // Deduplicate notify_when_idle subscriptions for every target that settled during this wait
+      const settledTargetIds = results
+        .filter((r) => Boolean(r.settled) && typeof r.sessionId === "string")
+        .map((r) => r.sessionId as string);
+      let flushedDeliveries: IdleWakeupDelivery[] = [];
+      if (settledTargetIds.length > 0 && this.deps.teamCoordination) {
+        const res = this.deps.teamCoordination.cancelIdleSubscriptionsForSubscriber(
+          caller.id,
+          settledTargetIds,
+        );
+        flushedDeliveries = res.flushedDeliveries;
+      }
+
+      for (const pairKey of heldIdleWaitKeys) {
+        const nextCount = (this.activeSyncIdleWaitPairs.get(pairKey) ?? 1) - 1;
+        if (nextCount <= 0) {
+          this.activeSyncIdleWaitPairs.delete(pairKey);
+        } else {
+          this.activeSyncIdleWaitPairs.set(pairKey, nextCount);
+        }
+      }
+
+      if (flushedDeliveries.length > 0) {
+        void this.dispatchIdleWakeupDeliveries(flushedDeliveries);
+      }
+
       let hasUndeliveredSettled = false;
       for (const taskId of heldSyncTaskIds) {
         this.syncWaitTaskIds.delete(taskId);
@@ -1524,5 +1827,275 @@ export class SessionOrchestrationMcpService {
       interrupted: wasRunning,
       status: "idle",
     };
+  }
+
+  private requireTeamService(): TeamCoordinationService {
+    if (!this.deps.teamCoordination) {
+      throw new Error("Team coordination service is not initialized.");
+    }
+    return this.deps.teamCoordination;
+  }
+
+  private asStringArray(raw: unknown): string[] {
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+  }
+
+  private asTeamTaskStatus(raw: unknown): TeamTaskStatus | undefined {
+    if (raw === "open" || raw === "in_progress" || raw === "completed" || raw === "blocked") {
+      return raw;
+    }
+    return undefined;
+  }
+
+  private async teamTaskCreate(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const team = this.requireTeamService();
+    const title = asString(args.title)?.trim();
+    if (!title) throw new Error("'title' is required.");
+    const claimForSelf = asBoolean(args.claimForSelf) ?? false;
+    const files = this.asStringArray(args.files);
+    const blockedBy = this.asStringArray(args.blockedBy);
+
+    const task = team.createTask({
+      projectId: caller.projectId,
+      title,
+      description: asString(args.description) ?? "",
+      files,
+      blockedBy,
+      createdBySessionId: caller.id,
+      ownerSessionId: null,
+      ownerTitle: null,
+    });
+
+    if (claimForSelf) {
+      const claimRes = team.claimTask({
+        taskId: task.id,
+        sessionId: caller.id,
+        sessionTitle: caller.title,
+        expectedProjectKey: resolveTeamProjectKey(caller.projectId),
+        claimFiles: true,
+      });
+      return {
+        task: claimRes.task ?? task,
+        claimed: claimRes.ok,
+        ...(claimRes.conflicts ? { conflicts: claimRes.conflicts } : {}),
+        ...(claimRes.error ? { warning: claimRes.error } : {}),
+      };
+    }
+
+    return { task };
+  }
+
+  private async teamTaskList(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const team = this.requireTeamService();
+    const snap = team.getSnapshot(caller.projectId);
+    const statusFilter = this.asTeamTaskStatus(args.status);
+    const tasks = statusFilter ? snap.tasks.filter((t) => t.status === statusFilter) : snap.tasks;
+    return {
+      projectKey: snap.projectKey,
+      currentSessionId: caller.id,
+      tasks,
+      fileClaims: snap.fileClaims,
+      idleSubscriptions: snap.idleSubscriptions,
+    };
+  }
+
+  private async teamTaskClaim(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const team = this.requireTeamService();
+    const taskId = asString(args.taskId)?.trim();
+    if (!taskId) throw new Error("'taskId' is required.");
+    return team.claimTask({
+      taskId,
+      sessionId: caller.id,
+      sessionTitle: caller.title,
+      expectedProjectKey: resolveTeamProjectKey(caller.projectId),
+      force: asBoolean(args.force) ?? false,
+      claimFiles: true,
+    });
+  }
+
+  private async teamTaskUpdate(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const team = this.requireTeamService();
+    const taskId = asString(args.taskId)?.trim();
+    if (!taskId) throw new Error("'taskId' is required.");
+    const status = this.asTeamTaskStatus(args.status);
+    const files = args.files !== undefined ? this.asStringArray(args.files) : undefined;
+    const blockedBy = args.blockedBy !== undefined ? this.asStringArray(args.blockedBy) : undefined;
+    const { task, unlockedTasks } = team.updateTaskWithEffects({
+      taskId,
+      expectedProjectKey: resolveTeamProjectKey(caller.projectId),
+      status,
+      notes: asString(args.notes),
+      files,
+      blockedBy,
+      ownerSessionId: status === "in_progress" ? caller.id : undefined,
+      ownerTitle: status === "in_progress" ? caller.title : undefined,
+      releaseFilesOnComplete: true,
+    });
+    return {
+      task,
+      ...(unlockedTasks.length > 0
+        ? {
+            unlockedTasks: unlockedTasks.map((t) => ({
+              id: t.id,
+              title: t.title,
+              status: t.status,
+              files: t.files,
+            })),
+          }
+        : {}),
+    };
+  }
+
+  private async teamClaimFiles(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const team = this.requireTeamService();
+    const files = this.asStringArray(args.files);
+    if (files.length === 0) throw new Error("'files' must be a non-empty array of relative paths.");
+    const ttlMinutes = asNumber(args.ttlMinutes);
+    return team.claimFiles({
+      projectId: caller.projectId,
+      sessionId: caller.id,
+      sessionTitle: caller.title,
+      files,
+      reason: asString(args.reason) ?? "",
+      ttlMs: ttlMinutes ? ttlMinutes * 60 * 1000 : undefined,
+      force: asBoolean(args.force) ?? false,
+    });
+  }
+
+  private async teamReleaseFiles(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const team = this.requireTeamService();
+    const files = args.files !== undefined ? this.asStringArray(args.files) : undefined;
+    return team.releaseFiles({
+      projectId: caller.projectId,
+      sessionId: caller.id,
+      files,
+    });
+  }
+
+  private async dispatchIdleWakeupDeliveries(deliveries: IdleWakeupDelivery[]): Promise<void> {
+    for (const delivery of deliveries) {
+      const subscriber = await this.deps.getSession(delivery.subscriberSessionId).catch(() => null);
+      if (!subscriber || subscriber.archived) continue;
+
+      let text = "";
+      if (delivery.kind === "single") {
+        const { entry } = delivery;
+        const cleanedPreview = stripInternalHtmlComments(entry.replyPreview);
+        const clipped =
+          cleanedPreview.length > 2_000
+            ? `${cleanedPreview.slice(0, 2_000)}\n...[truncated]`
+            : cleanedPreview;
+        text = [
+          `[PEER SESSION IDLE NOTIFICATION — "${entry.title}"]`,
+          `agy-context://v1/session/${entry.sessionId}`,
+          `- Peer Session ID: \`${entry.sessionId}\``,
+          `- Turn Status: \`${entry.status}\``,
+          ...(entry.note ? [`- Watched Context: ${entry.note}`] : []),
+          "",
+          entry.status === "error"
+            ? `Error: ${entry.error ?? "Unknown error"}`
+            : clipped || "(Peer session finished without text output.)",
+          "",
+          `Use \`session_read(sessionId="${entry.sessionId}")\` if you need full details, or continue coordinating.`,
+        ].join("\n");
+      } else {
+        const lines: string[] = [
+          `[PEER BROADCAST BATCH SETTLED — ${delivery.entries.length} session(s) finished]`,
+          `- Batch ID: \`${delivery.batchId}\``,
+          "All peer sessions in this broadcast batch have settled. Review their consolidated results below:",
+          "",
+        ];
+        for (const entry of delivery.entries) {
+          const cleaned = stripInternalHtmlComments(entry.replyPreview);
+          const clipped =
+            cleaned.length > 1_400 ? `${cleaned.slice(0, 1_400)}\n...[truncated]` : cleaned;
+          lines.push(`### "${entry.title}" (\`${entry.sessionId}\` · \`${entry.status}\`)`);
+          lines.push(`agy-context://v1/session/${entry.sessionId}`);
+          lines.push(
+            entry.status === "error"
+              ? `Error: ${entry.error ?? "Unknown error"}`
+              : clipped || "(Peer session finished without text output.)",
+          );
+          lines.push("");
+        }
+        lines.push(
+          "Use `session_read(sessionId=...)` if you need fuller details from any peer, or synthesize and continue.",
+        );
+        text = lines.join("\n");
+      }
+
+      void this.deps
+        .sendPrompt({
+          sessionId: delivery.subscriberSessionId,
+          text,
+        })
+        .catch(() => {});
+    }
+  }
+
+  /**
+   * Event-driven `notify_when_idle` dispatcher: called by AgentBridge whenever a session's turn
+   * settles. Supports Fan-In coalescing (`notifyMode="all"` waits until the whole broadcast batch
+   * settles and sends one merged wakeup) and skips subscribers actively waiting via `session_wait`.
+   */
+  async handleSessionTurnSettled(event: {
+    sessionId: string;
+    turnId: string;
+    status: "completed" | "cancelled" | "error";
+    replyPreview: string;
+    error?: string;
+  }): Promise<void> {
+    const team = this.deps.teamCoordination;
+    if (!team) return;
+
+    const skipSubscribers = new Set<string>();
+    const suffix = `::${event.sessionId}`;
+    for (const [pairKey, count] of this.activeSyncIdleWaitPairs.entries()) {
+      if (count > 0 && pairKey.endsWith(suffix)) {
+        skipSubscribers.add(pairKey.slice(0, pairKey.length - suffix.length));
+      }
+    }
+
+    const target = await this.deps.getSession(event.sessionId).catch(() => null);
+    const targetTitle = target?.title ?? event.sessionId;
+    const deliveries = team.recordAndResolveIdleSettlement(
+      {
+        targetSessionId: event.sessionId,
+        targetTitle,
+        turnId: event.turnId,
+        status: event.status,
+        replyPreview: event.replyPreview,
+        error: event.error,
+      },
+      { skipSubscribers },
+    );
+    if (deliveries.length === 0) return;
+
+    await this.dispatchIdleWakeupDeliveries(deliveries);
   }
 }

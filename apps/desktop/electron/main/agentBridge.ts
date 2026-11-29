@@ -120,7 +120,7 @@ interface TurnToolState {
 }
 
 const READ_ONLY_TOOL_PATTERN =
-  /\b(read|read_file|view|list|search|grep|find|glob|stat|inspect|cat|head|tail|outline|ls|browser_status|browser_snapshot|browser_screenshot|session_list|session_read|session_wait|task_status|tool_search|ask_question|update_steps|search_web|list_resources|read_resource)\b/i;
+  /\b(read|read_file|view|list|search|grep|find|glob|stat|inspect|cat|head|tail|outline|ls|browser_status|browser_snapshot|browser_screenshot|session_list|session_read|session_wait|task_status|team_task_list|tool_search|ask_question|update_steps|search_web|list_resources|read_resource)\b/i;
 const MUTATING_TOOL_PATTERN =
   /\b(write|edit|patch|replace|create|delete|remove|move|rename|save|run|exec|execute|bash|shell|terminal|command|delegate|spawn|apply|commit|checkout|merge|rebase|install|uninstall)\b/i;
 
@@ -274,6 +274,13 @@ export class AgentBridge {
   private readonly onReleasePrewarmSession?: (prewarmSessionId: string) => void;
   private readonly onSessionClosed?: (sessionId: string) => void;
   private readonly onTurnCancelled?: (sessionId: string) => void;
+  private readonly onTurnSettled?: (event: {
+    sessionId: string;
+    turnId: string;
+    status: "completed" | "cancelled" | "error";
+    replyPreview: string;
+    error?: string;
+  }) => void;
   private readonly logger?: DiagnosticsLogger;
   private readonly compactionSummarizer?: (input: {
     sessionId: string;
@@ -352,6 +359,13 @@ export class AgentBridge {
     onReleasePrewarmSession?: (prewarmSessionId: string) => void;
     onSessionClosed?: (sessionId: string) => void;
     onTurnCancelled?: (sessionId: string) => void;
+    onTurnSettled?: (event: {
+      sessionId: string;
+      turnId: string;
+      status: "completed" | "cancelled" | "error";
+      replyPreview: string;
+      error?: string;
+    }) => void;
     logger?: DiagnosticsLogger;
     compactionSummarizer?: (input: {
       sessionId: string;
@@ -376,6 +390,7 @@ export class AgentBridge {
     this.onReleasePrewarmSession = options.onReleasePrewarmSession;
     this.onSessionClosed = options.onSessionClosed;
     this.onTurnCancelled = options.onTurnCancelled;
+    this.onTurnSettled = options.onTurnSettled;
     this.logger = options.logger;
     this.compactionSummarizer = options.compactionSummarizer;
     this.titleGenerator = options.titleGenerator;
@@ -3076,7 +3091,7 @@ export class AgentBridge {
           alwaysRecord: true,
         });
       } else {
-        const preview = acc.textContent.trim();
+        const preview = (acc.totalTextContent || acc.textContent).trim();
         this.onNotify({
           kind: "turn_completed",
           title: isZh ? `已完成 · ${sessTitle}` : `Completed · ${sessTitle}`,
@@ -3093,7 +3108,8 @@ export class AgentBridge {
       await this.pool.closeSession(acc.sessionId).catch(() => {});
     }
 
-    // Drain queued prompts for this session
+    // Drain queued prompts for this session; only fire `notify_when_idle` once the session
+    // genuinely settles to idle (no remaining queued turn immediately starting).
     const queue = this.promptQueues.get(acc.sessionId);
     if (queue && queue.length > 0 && (status !== "cancelled" || acc.preserveQueueOnCancel)) {
       const [next, ...rest] = queue;
@@ -3109,8 +3125,17 @@ export class AgentBridge {
           text: next.text,
           attachments: next.attachments,
         });
+        return;
       }
     }
+
+    this.onTurnSettled?.({
+      sessionId: acc.sessionId,
+      turnId: acc.turnId,
+      status,
+      replyPreview: (acc.totalTextContent || acc.textContent).trim(),
+      error: errorMessage,
+    });
   }
 
   async cancelTurn(sessionId: string): Promise<void> {

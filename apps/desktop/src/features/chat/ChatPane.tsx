@@ -53,6 +53,7 @@ import { ConversationWidthHandles } from "./ConversationWidthHandles.tsx";
 import { FileAttachmentCard } from "./FileAttachmentCard.tsx";
 import { ImageAttachmentThumb } from "./ImageAttachmentThumb.tsx";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
+import { PeerWakeupBar, parsePeerWakeupMessage } from "./PeerWakeupCard.tsx";
 import { RadialMenu } from "./RadialMenu.tsx";
 import { type RewindScope, type RewindTarget, RewindTurnModal } from "./RewindTurnModal.tsx";
 import { SelectionQuoteBar } from "./SelectionQuoteBar.tsx";
@@ -1408,6 +1409,13 @@ export function ChatPane() {
                       return (
                         <div key={block.id} ref={setBlockRef} className={highlightClass}>
                           <DelegatedWakeupBar text={text} />
+                        </div>
+                      );
+                    }
+                    if (parsePeerWakeupMessage(text)) {
+                      return (
+                        <div key={block.id} ref={setBlockRef} className={highlightClass}>
+                          <PeerWakeupBar text={text} />
                         </div>
                       );
                     }

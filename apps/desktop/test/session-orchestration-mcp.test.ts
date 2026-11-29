@@ -222,7 +222,9 @@ describe("Cross-session orchestration MCP (T3-Code-inspired)", () => {
     expect(tools.map((t) => t.name)).toContain("delegate_task");
     expect(tools.map((t) => t.name)).toContain("session_send");
     expect(tools.map((t) => t.name)).toContain("session_wait");
-    expect(tools).toHaveLength(21);
+    expect(tools.map((t) => t.name)).toContain("team_task_create");
+    expect(tools.map((t) => t.name)).toContain("team_claim_files");
+    expect(tools).toHaveLength(27);
 
     // Delegate two parallel async workers (explicit mode: "async")
     const d1 = await callRpc(2, "tools/call", {
@@ -700,7 +702,7 @@ describe("Cross-session orchestration MCP (T3-Code-inspired)", () => {
     expect(normalParent.includeOrchestration).toBe(true);
     expect(normalParent.includeComputerUse).toBe(false);
     expect(normalParent.includeRemoteSsh).toBe(false);
-    expect(normalParent.tools).toHaveLength(21);
+    expect(normalParent.tools).toHaveLength(27);
   });
 
   it("marks delegated tasks delivered during session_wait so settled children do not trigger duplicate parent wakeups", async () => {

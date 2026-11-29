@@ -30,6 +30,7 @@ import { SecretStore } from "./secrets.ts";
 import { installSessionSecurityPolicies, PREVIEW_SESSION_PARTITION } from "./security.ts";
 import { SessionOrchestrationMcpService } from "./sessionOrchestrationMcp.ts";
 import { applyTaskbarUnreadBadge } from "./taskbarBadge.ts";
+import { TeamCoordinationService } from "./teamCoordinationService.ts";
 import { TrayService } from "./trayService.ts";
 import { VaultSyncService } from "./vaultSyncService.ts";
 import { VoiceService } from "./voiceService.ts";
@@ -242,6 +243,12 @@ app
     });
 
     let sessionOrchestrationMcpRef: SessionOrchestrationMcpService | null = null;
+    const teamCoordination = new TeamCoordinationService({
+      persistPath: path.join(userDataDir, "team-coordination.json"),
+      onChanged: () => {
+        emitEvent({ type: "sessions_updated", sessionId: "" });
+      },
+    });
     agentBridge = new AgentBridge({
       userDataDir,
       host: hostClient,
@@ -266,10 +273,14 @@ app
       },
       onSessionClosed: (sessionId) => {
         builtInBrowserMcp?.revokeSessionToken(sessionId);
+        teamCoordination.releaseAllForSession(sessionId);
         void sessionOrchestrationMcpRef?.cancelWaitingTasksForParent(sessionId);
       },
       onTurnCancelled: (sessionId) => {
         void sessionOrchestrationMcpRef?.cancelWaitingTasksForParent(sessionId);
+      },
+      onTurnSettled: (event) => {
+        void sessionOrchestrationMcpRef?.handleSessionTurnSettled(event);
       },
       logger: diagnosticsLogger,
     });
@@ -306,6 +317,7 @@ app
       isSessionRunning: (sessionId) => activeAgentRef.isSessionRunning(sessionId),
       waitForSessionIdle: (sessionId, timeoutMs) =>
         activeAgentRef.waitForSessionIdle(sessionId, timeoutMs),
+      teamCoordination,
       emitEvent,
     });
     sessionOrchestrationMcpRef = sessionOrchestrationMcp;
@@ -499,6 +511,7 @@ app
       voiceService,
       remoteSsh,
       computerUse,
+      teamCoordination,
       diagnosticsLogger,
       defaultDataDir: defaultUserDataDir,
       activeDataDir: userDataDir,

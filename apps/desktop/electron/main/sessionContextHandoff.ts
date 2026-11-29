@@ -257,3 +257,269 @@ export function buildSessionHandoffContext(input: BuildSessionHandoffInput): Ses
     previewText,
   };
 }
+
+export const MAX_BROADCAST_TARGETS = 12;
+
+export interface BroadcastTargetResult {
+  sessionId: string;
+  title?: string;
+  ok: boolean;
+  turnId?: string;
+  queued?: boolean;
+  error?: string;
+}
+
+export interface BroadcastDispatchSummary {
+  ok: boolean;
+  succeeded: number;
+  queued: number;
+  failed: number;
+  results: BroadcastTargetResult[];
+}
+
+/**
+ * Concurrently broadcasts a single prompt/instruction to multiple target sessions with
+ * deduplication, self-exclusion, target cap, per-session failure isolation, and optional
+ * `agy-context://v1/session/<sourceSessionId>` auto-injection.
+ */
+export async function dispatchBroadcastToSessions(input: {
+  sourceSessionId?: string | null;
+  targetSessionIds: readonly string[];
+  message: string;
+  mode?: "auto" | "queue" | "steer";
+  includeSourceContext?: boolean;
+  getSession: (id: string) => Promise<Session | null>;
+  isSessionRunning: (id: string) => boolean;
+  sendPrompt: (args: {
+    sessionId: string;
+    text: string;
+    steer?: boolean;
+  }) => Promise<{ turnId: string; queued?: boolean }>;
+}): Promise<BroadcastDispatchSummary> {
+  const trimmedMsg = input.message.trim();
+  if (!trimmedMsg) {
+    return { ok: false, succeeded: 0, queued: 0, failed: 0, results: [] };
+  }
+
+  const sourceId = input.sourceSessionId?.trim() || null;
+  const dedupedTargets: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of input.targetSessionIds) {
+    const id = rawId.trim();
+    if (!id || id === sourceId || seen.has(id)) continue;
+    seen.add(id);
+    dedupedTargets.push(id);
+    if (dedupedTargets.length >= MAX_BROADCAST_TARGETS) break;
+  }
+
+  if (dedupedTargets.length === 0) {
+    return { ok: false, succeeded: 0, queued: 0, failed: 0, results: [] };
+  }
+
+  const mode = input.mode ?? "auto";
+  const prefixUri = input.includeSourceContext && sourceId ? formatSessionContextUri(sourceId) : "";
+  const finalText = prefixUri ? `${prefixUri}\n\n${trimmedMsg}` : trimmedMsg;
+
+  const results = await Promise.all(
+    dedupedTargets.map(async (targetId): Promise<BroadcastTargetResult> => {
+      try {
+        const target = await input.getSession(targetId);
+        if (!target) {
+          return { sessionId: targetId, ok: false, error: `Session not found: ${targetId}` };
+        }
+        if (target.archived) {
+          return {
+            sessionId: target.id,
+            title: target.title,
+            ok: false,
+            error: "Target session is archived",
+          };
+        }
+        const running = input.isSessionRunning(target.id);
+        const steer = mode === "steer" || (mode === "auto" && running);
+        const res = await input.sendPrompt({
+          sessionId: target.id,
+          text: finalText,
+          steer,
+        });
+        return {
+          sessionId: target.id,
+          title: target.title,
+          ok: true,
+          turnId: res.turnId,
+          queued: Boolean(res.queued),
+        };
+      } catch (err) {
+        return {
+          sessionId: targetId,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }),
+  );
+
+  const succeeded = results.filter((r) => r.ok).length;
+  const queued = results.filter((r) => r.ok && r.queued).length;
+  const failed = results.length - succeeded;
+
+  return {
+    ok: succeeded > 0,
+    succeeded,
+    queued,
+    failed,
+    results,
+  };
+}
+
+export interface MultiSessionReplySource {
+  session: Session;
+  blocks: readonly TranscriptBlock[];
+  isRunning: boolean;
+  turnId?: string | null;
+}
+
+export interface MultiSessionRepliesDigest {
+  totalSessions: number;
+  completedCount: number;
+  runningCount: number;
+  emptyCount: number;
+  digestMarkdown: string;
+  synthesisPrompt: string;
+}
+
+/**
+ * Aggregates the latest (or broadcast-turn-specific) assistant replies across multiple sessions
+ * into a clean Markdown digest and a ready-to-send AI synthesis prompt.
+ */
+export function buildMultiSessionRepliesDigest(input: {
+  entries: readonly MultiSessionReplySource[];
+  broadcastPrompt?: string | null;
+  locale?: "zh-CN" | "en-US" | null;
+  maxCharsPerSession?: number;
+}): MultiSessionRepliesDigest {
+  const isZh = (input.locale ?? "zh-CN").toLowerCase().startsWith("zh");
+  const maxChars = Math.max(400, Math.min(8_000, input.maxCharsPerSession ?? 3_000));
+  const cleanPrompt = input.broadcastPrompt ? cleanMessageText(input.broadcastPrompt, 600) : "";
+
+  let completedCount = 0;
+  let runningCount = 0;
+  let emptyCount = 0;
+
+  const sections: string[] = [];
+
+  for (const entry of input.entries) {
+    const { session, blocks, isRunning, turnId } = entry;
+    const uri = formatSessionContextUri(session.id);
+
+    const extractReply = (filterTurnId?: string | null): string => {
+      const matched: string[] = [];
+      for (const b of blocks) {
+        if (b.role !== "assistant" || b.kind !== "text" || typeof b.payload.text !== "string") {
+          continue;
+        }
+        if (filterTurnId && b.turnId !== filterTurnId) continue;
+        const cleaned = cleanMessageText(b.payload.text, maxChars);
+        if (cleaned) matched.push(cleaned);
+      }
+      if (filterTurnId) {
+        return matched.join("\n\n").slice(0, maxChars);
+      }
+      return matched[matched.length - 1] ?? "";
+    };
+
+    const matchedTurnReply = turnId ? extractReply(turnId) : "";
+    const latestAnyReply = matchedTurnReply || extractReply(null);
+    const hasFreshReplyForTurn = turnId ? Boolean(matchedTurnReply) : Boolean(latestAnyReply);
+
+    let statusTag: string;
+    if (isRunning) {
+      runningCount += 1;
+      statusTag = isZh ? "⏳ 运行中" : "⏳ Running";
+    } else if (hasFreshReplyForTurn) {
+      completedCount += 1;
+      statusTag = isZh ? "✅ 已回复" : "✅ Replied";
+    } else {
+      emptyCount += 1;
+      statusTag = isZh ? "⚪ 暂无新回复" : "⚪ No new reply";
+    }
+
+    let body: string;
+    if (hasFreshReplyForTurn) {
+      body = matchedTurnReply || latestAnyReply;
+    } else if (turnId && isRunning && latestAnyReply) {
+      body = `${
+        isZh
+          ? "> （本次广播轮次仍在生成中，以下为该会话此前最新回复）\n\n"
+          : "> (Current broadcast turn is still running; showing previous latest reply)\n\n"
+      }${latestAnyReply}`;
+    } else if (isRunning) {
+      body = isZh
+        ? "_该会话仍在执行中，暂未产出文本回复。_"
+        : "_Still running; no text output yet._";
+    } else if (turnId) {
+      body = isZh
+        ? "_本次广播轮次暂未产出新回复（可能仍在排队、已取消或执行出错）。_"
+        : "_No new reply produced for this broadcast turn yet (may still be queued, cancelled, or failed)._";
+    } else {
+      body = isZh ? "_该会话暂未产出助手文本回复。_" : "_No assistant text reply yet._";
+    }
+
+    const branchInfo = session.worktreeBranch ? ` · branch \`${session.worktreeBranch}\`` : "";
+    const modelInfo = session.modelId ? ` · \`${session.modelId}\`` : "";
+
+    sections.push(
+      [
+        `### ${session.title} (${statusTag})`,
+        `- Session ID: \`${session.id}\` · Ref: \`${uri}\`${modelInfo}${branchInfo}`,
+        "",
+        body,
+      ].join("\n"),
+    );
+  }
+
+  const headerTitle = isZh
+    ? `## 多会话广播回复汇总（${input.entries.length} 个会话）`
+    : `## Multi-Session Broadcast Replies Summary (${input.entries.length} sessions)`;
+
+  const statsLine = isZh
+    ? `> 已回复：${completedCount} · 运行中：${runningCount} · 暂无回复：${emptyCount}`
+    : `> Replied: ${completedCount} · Running: ${runningCount} · Empty: ${emptyCount}`;
+
+  const promptQuote = cleanPrompt
+    ? isZh
+      ? `**广播指令**：${cleanPrompt}`
+      : `**Broadcast Prompt**: ${cleanPrompt}`
+    : "";
+
+  const digestMarkdown = [headerTitle, statsLine, promptQuote, "", ...sections]
+    .filter((line, idx) => idx === 3 || Boolean(line))
+    .join("\n\n");
+
+  const synthesisPrompt = isZh
+    ? [
+        `请综合汇总并对比分析以下 ${input.entries.length} 个广播会话的回复结果：`,
+        "1. 提炼各会话的共同结论与核心成果；",
+        "2. 指出不同会话之间的差异、潜在冲突或遗漏点；",
+        "3. 给出清晰整合后的最终建议与下一步行动方案。",
+        "",
+        digestMarkdown,
+      ].join("\n")
+    : [
+        `Please synthesize and compare the replies from these ${input.entries.length} broadcast sessions:`,
+        "1. Highlight key consensus findings and completed outcomes;",
+        "2. Call out differences, conflicts, or gaps across sessions;",
+        "3. Provide a clear consolidated recommendation and next steps.",
+        "",
+        digestMarkdown,
+      ].join("\n");
+
+  return {
+    totalSessions: input.entries.length,
+    completedCount,
+    runningCount,
+    emptyCount,
+    digestMarkdown,
+    synthesisPrompt,
+  };
+}

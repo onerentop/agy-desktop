@@ -8,7 +8,13 @@ import {
 } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
 import { buildEffectivePrompt } from "../electron/main/promptContext.ts";
-import { buildSessionHandoffContext } from "../electron/main/sessionContextHandoff.ts";
+import {
+  buildMultiSessionRepliesDigest,
+  buildSessionHandoffContext,
+  dispatchBroadcastToSessions,
+  MAX_BROADCAST_TARGETS,
+} from "../electron/main/sessionContextHandoff.ts";
+import { parsePeerWakeupMessage } from "../src/features/chat/PeerWakeupCard.tsx";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -182,5 +188,214 @@ describe("Budgeted cross-session handoff builder", () => {
     expect(prompt).toContain('[REFERENCED SESSION CONTEXT: "Auth" (sess_1)]');
     expect(prompt).toContain("session_read");
     expect(prompt).toContain("session_send");
+  });
+});
+
+describe("Multi-session broadcast orchestration", () => {
+  it("broadcasts concurrently, deduplicates/excludes self, attaches source URI, and isolates failures", async () => {
+    const sessionsMap = new Map<string, Session>([
+      ["sess_src", makeSession({ id: "sess_src", title: "Source" })],
+      ["sess_a", makeSession({ id: "sess_a", title: "Frontend" })],
+      ["sess_b", makeSession({ id: "sess_b", title: "Backend" })],
+      ["sess_archived", makeSession({ id: "sess_archived", title: "Old", archived: true })],
+    ]);
+    const sentPayloads: Array<{ sessionId: string; text: string; steer?: boolean }> = [];
+
+    const summary = await dispatchBroadcastToSessions({
+      sourceSessionId: "sess_src",
+      targetSessionIds: ["sess_src", "sess_a", "sess_a", "sess_b", "sess_archived", "sess_missing"],
+      message: "Sync API schema to v2",
+      mode: "auto",
+      includeSourceContext: true,
+      getSession: async (id) => sessionsMap.get(id) ?? null,
+      isSessionRunning: (id) => id === "sess_b",
+      sendPrompt: async (args) => {
+        sentPayloads.push(args);
+        return { turnId: `t_${args.sessionId}`, queued: args.sessionId === "sess_b" };
+      },
+    });
+
+    expect(summary.ok).toBe(true);
+    expect(summary.succeeded).toBe(2);
+    expect(summary.queued).toBe(1);
+    expect(summary.failed).toBe(2);
+    expect(summary.results).toHaveLength(4);
+    expect(sentPayloads).toHaveLength(2);
+    expect(sentPayloads[0]?.text).toBe(
+      "agy-context://v1/session/sess_src\n\nSync API schema to v2",
+    );
+    expect(sentPayloads[0]?.steer).toBe(false);
+    expect(sentPayloads[1]?.steer).toBe(true);
+  });
+
+  it("caps broadcast fan-out at MAX_BROADCAST_TARGETS", async () => {
+    const ids = Array.from({ length: MAX_BROADCAST_TARGETS + 5 }, (_, i) => `s_${i}`);
+    const summary = await dispatchBroadcastToSessions({
+      targetSessionIds: ids,
+      message: "Ping all",
+      getSession: async (id) => makeSession({ id, title: id }),
+      isSessionRunning: () => false,
+      sendPrompt: async ({ sessionId }) => ({ turnId: `t_${sessionId}` }),
+    });
+    expect(summary.results).toHaveLength(MAX_BROADCAST_TARGETS);
+    expect(summary.succeeded).toBe(MAX_BROADCAST_TARGETS);
+  });
+});
+
+describe("Multi-session broadcast replies digest", () => {
+  it("extracts broadcast-turn-specific replies, flags running sessions, and redacts secrets", () => {
+    const sessA = makeSession({
+      id: "sess_a",
+      title: "Frontend Session",
+      modelId: "gemini-2.5-pro",
+    });
+    const sessB = makeSession({
+      id: "sess_b",
+      title: "Backend Session",
+      worktreeBranch: "feat/api",
+    });
+    const sessC = makeSession({ id: "sess_c", title: "QA Session" });
+
+    const digest = buildMultiSessionRepliesDigest({
+      broadcastPrompt: "Audit auth token refresh flow",
+      locale: "zh-CN",
+      entries: [
+        {
+          session: sessA,
+          isRunning: false,
+          turnId: "turn_2",
+          blocks: [
+            makeTextBlock("a1", "assistant", "Old unrelated reply", 1),
+            makeTextBlock(
+              "a2",
+              "assistant",
+              'Frontend updated refresh interceptor cleanly. <!-- FOLLOW_UPS: ["x"] -->',
+              2,
+            ),
+          ],
+        },
+        {
+          session: sessB,
+          isRunning: true,
+          turnId: "turn_9",
+          blocks: [
+            makeTextBlock(
+              "b1",
+              "assistant",
+              "Earlier note with sk-abcdefghijklmnopqrstuvwxyz123",
+              1,
+            ),
+          ],
+        },
+        {
+          session: sessC,
+          isRunning: false,
+          turnId: "turn_5",
+          blocks: [],
+        },
+      ],
+    });
+
+    expect(digest.totalSessions).toBe(3);
+    expect(digest.completedCount).toBe(1);
+    expect(digest.runningCount).toBe(1);
+    expect(digest.emptyCount).toBe(1);
+
+    // turnId=turn_2 selects a2 rather than a1
+    expect(digest.digestMarkdown).toContain("Frontend updated refresh interceptor cleanly.");
+    expect(digest.digestMarkdown).not.toContain("Old unrelated reply");
+    expect(digest.digestMarkdown).not.toContain("FOLLOW_UPS");
+
+    // Secret redacted and running fallback notice included
+    expect(digest.digestMarkdown).not.toContain("sk-abcdefghijklmnopqrstuvwxyz123");
+    expect(digest.digestMarkdown).toContain("[REDACTED_KEY]");
+    expect(digest.digestMarkdown).toContain("⏳ 运行中");
+    expect(digest.digestMarkdown).toContain("⚪ 暂无新回复");
+
+    // Synthesis prompt wraps the digest with comparison instructions
+    expect(digest.synthesisPrompt).toContain("Audit auth token refresh flow");
+    expect(digest.synthesisPrompt).toContain("agy-context://v1/session/sess_a");
+  });
+
+  it("does not mistake older historical replies for a new broadcast turn when the specified turnId has no assistant reply yet", () => {
+    const sessA = makeSession({ id: "sess_a", title: "Frontend Session" });
+    const digest = buildMultiSessionRepliesDigest({
+      broadcastPrompt: "Check new API contract",
+      locale: "zh-CN",
+      entries: [
+        {
+          session: sessA,
+          isRunning: false,
+          turnId: "turn_99",
+          blocks: [makeTextBlock("old_1", "assistant", "Historical reply from an earlier turn", 1)],
+        },
+      ],
+    });
+
+    expect(digest.completedCount).toBe(0);
+    expect(digest.runningCount).toBe(0);
+    expect(digest.emptyCount).toBe(1);
+    expect(digest.digestMarkdown).not.toContain("Historical reply from an earlier turn");
+    expect(digest.digestMarkdown).toContain("⚪ 暂无新回复");
+  });
+});
+
+describe("Peer wakeup message parser (chat stream collapsible pill)", () => {
+  it("parses coalesced Fan-In broadcast batch wakeups and strips raw protocol hints", () => {
+    const raw = [
+      "[PEER BROADCAST BATCH SETTLED — 2 session(s) finished]",
+      "- Batch ID: `batch_23ee9e06`",
+      "All peer sessions in this broadcast batch have settled. Review their consolidated results below:",
+      "",
+      '### "[实测] 同伴会话 B（后端视角）" (`b81c057a` · `completed`)',
+      "agy-context://v1/session/b81c057a",
+      "Fan-In合并完成，会话B",
+      "",
+      '### "[实测] 同伴会话 A（前端视角）" (`3467f700` · `error`)',
+      "agy-context://v1/session/3467f700",
+      "Error: timeout",
+      "",
+      "Use `session_read(sessionId=...)` if you need fuller details from any peer, or synthesize and continue.",
+    ].join("\n");
+
+    const parsed = parsePeerWakeupMessage(raw);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.kind).toBe("batch");
+    expect(parsed?.batchId).toBe("batch_23ee9e06");
+    expect(parsed?.entries).toHaveLength(2);
+    expect(parsed?.entries[0]).toEqual({
+      title: "[实测] 同伴会话 B（后端视角）",
+      sessionId: "b81c057a",
+      status: "completed",
+      body: "Fan-In合并完成，会话B",
+    });
+    expect(parsed?.entries[1]?.status).toBe("error");
+    expect(parsed?.entries[1]?.body).toBe("Error: timeout");
+  });
+
+  it("parses single peer idle notifications and ignores regular user prompts", () => {
+    const singleRaw = [
+      '[PEER SESSION IDLE NOTIFICATION — "Backend Peer"]',
+      "agy-context://v1/session/sess_peer",
+      "- Peer Session ID: `sess_peer`",
+      "- Turn Status: `completed`",
+      "- Watched Context: Check migrations",
+      "",
+      "Migration check passed cleanly.",
+      "",
+      'Use `session_read(sessionId="sess_peer")` if you need full details, or continue coordinating.',
+    ].join("\n");
+
+    const parsed = parsePeerWakeupMessage(singleRaw);
+    expect(parsed?.kind).toBe("single");
+    expect(parsed?.entries).toHaveLength(1);
+    expect(parsed?.entries[0]).toEqual({
+      sessionId: "sess_peer",
+      title: "Backend Peer",
+      status: "completed",
+      body: "Migration check passed cleanly.",
+    });
+
+    expect(parsePeerWakeupMessage("帮我重构一下登录接口")).toBeNull();
   });
 });

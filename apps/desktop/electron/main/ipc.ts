@@ -70,7 +70,11 @@ import type { PreviewViewManager } from "./previewView.ts";
 import type { RemoteSshService } from "./remoteSshService.ts";
 import type { SchedulerService } from "./schedulerService.ts";
 import { isAppRendererOrigin } from "./security.ts";
-import { buildSessionHandoffContext } from "./sessionContextHandoff.ts";
+import {
+  buildMultiSessionRepliesDigest,
+  buildSessionHandoffContext,
+  dispatchBroadcastToSessions,
+} from "./sessionContextHandoff.ts";
 import {
   formatSessionAsJson,
   formatSessionAsMarkdown,
@@ -78,6 +82,7 @@ import {
 } from "./sessionExport.ts";
 import { buildSessionExportHtml, exportSessionHtmlToBinary } from "./sessionExportRender.ts";
 import { importExternalSessionsToHost, scanLocalExternalSessions } from "./sessionImport.ts";
+import type { TeamCoordinationService } from "./teamCoordinationService.ts";
 import { InteractiveTerminalService } from "./terminalService.ts";
 import { ThoughtTranslatorService } from "./thoughtTranslator.ts";
 import type { VaultSyncService } from "./vaultSyncService.ts";
@@ -469,6 +474,7 @@ export function registerIpcHandlers(deps: {
   voiceService: VoiceService;
   remoteSsh: RemoteSshService;
   computerUse: ComputerUseService;
+  teamCoordination: TeamCoordinationService;
   diagnosticsLogger: DiagnosticsLogger;
   defaultDataDir: string;
   activeDataDir: string;
@@ -496,6 +502,7 @@ export function registerIpcHandlers(deps: {
     voiceService,
     remoteSsh,
     computerUse,
+    teamCoordination,
     diagnosticsLogger,
     defaultDataDir,
     activeDataDir,
@@ -1422,6 +1429,7 @@ export function registerIpcHandlers(deps: {
         message: string;
         mode?: "auto" | "queue" | "steer";
         includeSourceContext?: boolean;
+        notifyWhenIdle?: boolean;
       },
     ) => {
       assertTrustedIpcSender(ev);
@@ -1447,11 +1455,28 @@ export function registerIpcHandlers(deps: {
       const mode = input.mode ?? "auto";
       const targetRunning = agent.isSessionRunning(target.id);
       const steer = mode === "steer" || (mode === "auto" && targetRunning);
-      const res = await agent.sendPrompt({
-        sessionId: target.id,
-        text: finalText,
-        steer,
-      });
+      let idleSubId: string | null = null;
+      if (input.notifyWhenIdle && input.sourceSessionId && input.sourceSessionId !== target.id) {
+        const src = await host.call("session.get", { id: input.sourceSessionId }).catch(() => null);
+        idleSubId = teamCoordination.subscribeWhenIdle({
+          subscriberSessionId: input.sourceSessionId,
+          subscriberTitle: src?.title ?? input.sourceSessionId,
+          targetSessionId: target.id,
+          targetTitle: target.title,
+          note: trimmedMsg.slice(0, 120),
+        }).id;
+      }
+      let res: { turnId: string; queued?: boolean };
+      try {
+        res = await agent.sendPrompt({
+          sessionId: target.id,
+          text: finalText,
+          steer,
+        });
+      } catch (err) {
+        if (idleSubId) teamCoordination.unsubscribeIdle(idleSubId);
+        throw err;
+      }
       recordAudit(
         "session",
         "session.cross_dispatch",
@@ -1461,12 +1486,224 @@ export function registerIpcHandlers(deps: {
           targetSessionId: target.id,
           mode,
           includeSourceContext: Boolean(input.includeSourceContext),
+          notifyWhenIdle: Boolean(input.notifyWhenIdle),
           queued: Boolean(res.queued),
         },
         "info",
         target.id,
       );
       return { ok: true, turnId: res.turnId, queued: res.queued };
+    },
+  );
+  ipcMain.handle(
+    "sessions:broadcastToSessions",
+    async (
+      ev,
+      input: {
+        sourceSessionId?: string | null;
+        targetSessionIds: string[];
+        message: string;
+        mode?: "auto" | "queue" | "steer";
+        includeSourceContext?: boolean;
+        notifyWhenIdle?: boolean;
+        notifyMode?: "all" | "each";
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      const srcSession =
+        input.notifyWhenIdle && input.sourceSessionId
+          ? await host.call("session.get", { id: input.sourceSessionId }).catch(() => null)
+          : null;
+      const targetList = Array.isArray(input.targetSessionIds) ? input.targetSessionIds : [];
+      const effectiveNotifyMode: "all" | "each" =
+        input.notifyMode === "each" || input.notifyMode === "all"
+          ? input.notifyMode
+          : targetList.length > 1
+            ? "all"
+            : "each";
+      const batchId =
+        input.notifyWhenIdle && effectiveNotifyMode === "all" && targetList.length > 1
+          ? `batch_${crypto.randomBytes(4).toString("hex")}`
+          : null;
+      const summary = await dispatchBroadcastToSessions({
+        sourceSessionId: input.sourceSessionId,
+        targetSessionIds: targetList,
+        message: input.message,
+        mode: input.mode,
+        includeSourceContext: input.includeSourceContext,
+        getSession: (id) => host.call("session.get", { id }),
+        isSessionRunning: (id) => agent.isSessionRunning(id),
+        sendPrompt: async (args) => {
+          let preSubId: string | null = null;
+          if (
+            input.notifyWhenIdle &&
+            input.sourceSessionId &&
+            args.sessionId !== input.sourceSessionId
+          ) {
+            const tSess = await host.call("session.get", { id: args.sessionId }).catch(() => null);
+            preSubId = teamCoordination.subscribeWhenIdle({
+              subscriberSessionId: input.sourceSessionId,
+              subscriberTitle: srcSession?.title ?? input.sourceSessionId,
+              targetSessionId: args.sessionId,
+              targetTitle: tSess?.title ?? args.sessionId,
+              note: input.message.trim().slice(0, 120),
+              batchId,
+              notifyMode: batchId ? "all" : "each",
+            }).id;
+          }
+          try {
+            return await agent.sendPrompt(args);
+          } catch (err) {
+            if (preSubId) teamCoordination.unsubscribeIdle(preSubId);
+            throw err;
+          }
+        },
+      });
+      recordAudit(
+        "session",
+        "session.cross_broadcast",
+        `Broadcast message to ${summary.results.length} session(s): ${summary.succeeded} succeeded, ${summary.queued} queued, ${summary.failed} failed`,
+        {
+          sourceSessionId: input.sourceSessionId ?? null,
+          targetCount: summary.results.length,
+          succeeded: summary.succeeded,
+          queued: summary.queued,
+          failed: summary.failed,
+          mode: input.mode ?? "auto",
+          includeSourceContext: Boolean(input.includeSourceContext),
+        },
+        summary.failed > 0 ? "warn" : "info",
+        input.sourceSessionId ?? undefined,
+      );
+      return summary;
+    },
+  );
+  ipcMain.handle(
+    "sessions:collectRepliesSummary",
+    async (
+      ev,
+      input: {
+        targetSessionId?: string | null;
+        sourceSessionIds: string[];
+        turnIdBySession?: Record<string, string>;
+        broadcastPrompt?: string | null;
+        action: "preview" | "insert_record" | "synthesize_with_ai";
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      const uniqueIds: string[] = [];
+      const seen = new Set<string>();
+      for (const rawId of Array.isArray(input.sourceSessionIds) ? input.sourceSessionIds : []) {
+        const id = rawId.trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        uniqueIds.push(id);
+        if (uniqueIds.length >= 12) break;
+      }
+      if (uniqueIds.length === 0) {
+        return {
+          ok: false,
+          totalSessions: 0,
+          completedCount: 0,
+          runningCount: 0,
+          emptyCount: 0,
+          digestMarkdown: "",
+          synthesisPrompt: "",
+          error: "No source sessions provided.",
+        };
+      }
+
+      const cfg = await agent.getConfig();
+      const loaded = await Promise.all(
+        uniqueIds.map(async (sid) => {
+          const sess = await host.call("session.get", { id: sid }).catch(() => null);
+          if (!sess) return null;
+          const blocks = await host.call("transcript.list", { sessionId: sid }).catch(() => []);
+          return {
+            session: sess,
+            blocks,
+            isRunning: agent.isSessionRunning(sid),
+            turnId: input.turnIdBySession?.[sid] ?? null,
+          };
+        }),
+      );
+      const entries = loaded.filter((e): e is NonNullable<typeof e> => e !== null);
+      if (entries.length === 0) {
+        return {
+          ok: false,
+          totalSessions: 0,
+          completedCount: 0,
+          runningCount: 0,
+          emptyCount: 0,
+          digestMarkdown: "",
+          synthesisPrompt: "",
+          error: "None of the source sessions could be loaded.",
+        };
+      }
+
+      const digest = buildMultiSessionRepliesDigest({
+        entries,
+        broadcastPrompt: input.broadcastPrompt ?? null,
+        locale: cfg.locale,
+      });
+
+      if (input.action === "insert_record") {
+        const targetId = input.targetSessionId?.trim();
+        if (!targetId) {
+          return { ok: false, ...digest, error: "targetSessionId is required." };
+        }
+        const targetSess = await host.call("session.get", { id: targetId }).catch(() => null);
+        if (!targetSess) {
+          return { ok: false, ...digest, error: `Target session not found: ${targetId}` };
+        }
+        if (targetSess.archived) {
+          return { ok: false, ...digest, error: "Target session is archived." };
+        }
+        await host.call("transcript.appendBlock", {
+          sessionId: targetId,
+          role: "assistant",
+          kind: "text",
+          payload: { text: digest.digestMarkdown },
+        });
+        recordAudit(
+          "session",
+          "session.broadcast_summary_inserted",
+          `Inserted multi-session replies digest (${entries.length} sessions) into ${targetId}`,
+          { targetSessionId: targetId, sourceCount: entries.length },
+          "info",
+          targetId,
+        );
+        return { ok: true, ...digest };
+      }
+
+      if (input.action === "synthesize_with_ai") {
+        const targetId = input.targetSessionId?.trim();
+        if (!targetId) {
+          return { ok: false, ...digest, error: "targetSessionId is required." };
+        }
+        const targetSess = await host.call("session.get", { id: targetId }).catch(() => null);
+        if (!targetSess) {
+          return { ok: false, ...digest, error: `Target session not found: ${targetId}` };
+        }
+        if (targetSess.archived) {
+          return { ok: false, ...digest, error: "Target session is archived." };
+        }
+        const res = await agent.sendPrompt({
+          sessionId: targetId,
+          text: digest.synthesisPrompt,
+        });
+        recordAudit(
+          "session",
+          "session.broadcast_summary_synthesized",
+          `Sent multi-session replies synthesis (${entries.length} sessions) to ${targetId}`,
+          { targetSessionId: targetId, sourceCount: entries.length, queued: Boolean(res.queued) },
+          "info",
+          targetId,
+        );
+        return { ok: true, ...digest, turnId: res.turnId, queued: Boolean(res.queued) };
+      }
+
+      return { ok: true, ...digest };
     },
   );
   ipcMain.handle("sessions:scanImportSources", async () => {
@@ -3202,5 +3439,168 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("terminal:close", (ev, id: string) => {
     assertTrustedIpcSender(ev);
     terminalService.close(id);
+  });
+
+  // --- Claude-Code-Agent-Teams-inspired Shared Task Board, File Claims & notify_when_idle ---
+  ipcMain.handle("team:getSnapshot", (ev, projectId?: string | null) => {
+    assertTrustedIpcSender(ev);
+    return teamCoordination.getSnapshot(projectId);
+  });
+  ipcMain.handle(
+    "team:createTask",
+    async (
+      ev,
+      input: {
+        projectId?: string | null;
+        title: string;
+        description?: string;
+        files?: string[];
+        blockedBy?: string[];
+        ownerSessionId?: string | null;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      let ownerTitle: string | null = null;
+      if (input.ownerSessionId) {
+        const owner = await host
+          .call("session.get", { id: input.ownerSessionId })
+          .catch(() => null);
+        ownerTitle = owner?.title ?? input.ownerSessionId;
+      }
+      const task = teamCoordination.createTask({
+        projectId: input.projectId,
+        title: input.title,
+        description: input.description,
+        files: input.files,
+        blockedBy: input.blockedBy,
+        ownerSessionId: null,
+        ownerTitle: null,
+      });
+      if (input.ownerSessionId && task.status !== "blocked") {
+        const claimRes = teamCoordination.claimTask({
+          taskId: task.id,
+          sessionId: input.ownerSessionId,
+          sessionTitle: ownerTitle ?? input.ownerSessionId,
+          claimFiles: true,
+        });
+        return claimRes.task ?? task;
+      }
+      return task;
+    },
+  );
+  ipcMain.handle(
+    "team:claimTask",
+    async (
+      ev,
+      input: { taskId: string; sessionId: string; force?: boolean; claimFiles?: boolean },
+    ) => {
+      assertTrustedIpcSender(ev);
+      const sess = await host.call("session.get", { id: input.sessionId }).catch(() => null);
+      return teamCoordination.claimTask({
+        taskId: input.taskId,
+        sessionId: input.sessionId,
+        sessionTitle: sess?.title ?? input.sessionId,
+        force: input.force,
+        claimFiles: input.claimFiles,
+      });
+    },
+  );
+  ipcMain.handle(
+    "team:updateTask",
+    async (
+      ev,
+      input: {
+        taskId: string;
+        status?: "open" | "in_progress" | "completed" | "blocked";
+        notes?: string;
+        title?: string;
+        description?: string;
+        files?: string[];
+        blockedBy?: string[];
+        ownerSessionId?: string | null;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      let ownerTitle: string | null | undefined;
+      if (input.ownerSessionId !== undefined) {
+        if (input.ownerSessionId) {
+          const owner = await host
+            .call("session.get", { id: input.ownerSessionId })
+            .catch(() => null);
+          ownerTitle = owner?.title ?? input.ownerSessionId;
+        } else {
+          ownerTitle = null;
+        }
+      }
+      return teamCoordination.updateTask({
+        ...input,
+        ownerTitle,
+        releaseFilesOnComplete: true,
+      });
+    },
+  );
+  ipcMain.handle("team:deleteTask", (ev, taskId: string) => {
+    assertTrustedIpcSender(ev);
+    return { ok: teamCoordination.deleteTask(taskId) };
+  });
+  ipcMain.handle(
+    "team:claimFiles",
+    async (
+      ev,
+      input: {
+        projectId?: string | null;
+        sessionId: string;
+        files: string[];
+        reason?: string;
+        force?: boolean;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      const sess = await host.call("session.get", { id: input.sessionId }).catch(() => null);
+      return teamCoordination.claimFiles({
+        projectId: input.projectId,
+        sessionId: input.sessionId,
+        sessionTitle: sess?.title ?? input.sessionId,
+        files: input.files,
+        reason: input.reason,
+        force: input.force,
+      });
+    },
+  );
+  ipcMain.handle(
+    "team:releaseFiles",
+    (
+      ev,
+      input: {
+        projectId?: string | null;
+        sessionId?: string | null;
+        claimId?: string | null;
+        files?: string[];
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      return teamCoordination.releaseFiles(input);
+    },
+  );
+  ipcMain.handle(
+    "team:subscribeIdle",
+    async (ev, input: { subscriberSessionId: string; targetSessionId: string; note?: string }) => {
+      assertTrustedIpcSender(ev);
+      const [subSess, targetSess] = await Promise.all([
+        host.call("session.get", { id: input.subscriberSessionId }).catch(() => null),
+        host.call("session.get", { id: input.targetSessionId }).catch(() => null),
+      ]);
+      return teamCoordination.subscribeWhenIdle({
+        subscriberSessionId: input.subscriberSessionId,
+        subscriberTitle: subSess?.title ?? input.subscriberSessionId,
+        targetSessionId: input.targetSessionId,
+        targetTitle: targetSess?.title ?? input.targetSessionId,
+        note: input.note,
+      });
+    },
+  );
+  ipcMain.handle("team:unsubscribeIdle", (ev, subscriptionId: string) => {
+    assertTrustedIpcSender(ev);
+    return { ok: teamCoordination.unsubscribeIdle(subscriptionId) };
   });
 }
