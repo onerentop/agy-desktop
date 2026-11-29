@@ -947,7 +947,7 @@ export function Composer({
               key={suggestion}
               type="button"
               onClick={() => void handleSend({ overrideText: suggestion })}
-              className="rounded-full border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--ds-tile-hover)] hover:text-[var(--text-primary)]"
+              className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               {suggestion}
             </button>
@@ -956,16 +956,19 @@ export function Composer({
       )}
       {/* Queued Prompts Bar */}
       {queuedPrompts.length > 0 && (
-        <div className="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-2 text-xs">
-          <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)]">
-            <span>{t("queuedPromptsTitle", { count: queuedPrompts.length })}</span>
+        <div className="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/95 px-3 py-2 text-xs shadow-xs backdrop-blur-sm">
+          <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)]">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
+              <span>{t("queuedPromptsTitle", { count: queuedPrompts.length })}</span>
+            </span>
             <span className="text-[10.5px] text-[var(--text-muted)]">{t("steerHint")}</span>
           </div>
           <div className="flex flex-col gap-1">
             {queuedPrompts.map((item) => (
               <div
                 key={item.id}
-                className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5"
+                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)] px-2.5 py-1.5 transition-colors hover:border-[var(--border-strong)]"
               >
                 <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
                   {item.text || `[${item.attachments.length} attachment(s)]`}
@@ -974,7 +977,7 @@ export function Composer({
                   type="button"
                   title={t("removeFromQueue")}
                   onClick={() => void removeQueuedPrompt(session.id, item.id)}
-                  className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
+                  className="shrink-0 rounded-md p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -986,7 +989,7 @@ export function Composer({
 
       {/* Slash Command & Skills Popover */}
       {slashMatches.length > 0 && (
-        <div className="absolute bottom-full left-0 z-30 mb-2 max-h-72 w-80 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
+        <div className="absolute bottom-full left-0 z-30 mb-2 max-h-72 w-80 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1.5 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
           {(["commands", "skills"] as const).map((groupKey) => {
             const items = slashMatches
               .map((cmd, idx) => ({ cmd, idx }))
@@ -994,7 +997,7 @@ export function Composer({
             if (items.length === 0) return null;
             return (
               <div key={groupKey} className="mb-1 last:mb-0">
-                <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   {groupKey === "commands" ? t("paletteCommands") : t("skillSlashGroup")}
                 </div>
                 {items.map(({ cmd, idx }) => (
@@ -1007,7 +1010,7 @@ export function Composer({
                       setSlashMatches([]);
                       textareaRef.current?.focus();
                     }}
-                    className={`flex w-full flex-col items-start rounded-lg px-3 py-1.5 text-left text-xs ${
+                    className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
                       idx === slashIndex ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]"
                     }`}
                   >
@@ -1029,7 +1032,7 @@ export function Composer({
 
       {/* @ Subagent, Session, Folder & File Mention Popover */}
       {atMatches.length > 0 && (
-        <div className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-96 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
+        <div className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-96 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1.5 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
           {(["subagents", "sessions", "folders", "files"] as const).map((groupKey) => {
             const items = atMatches
               .map((entry, idx) => ({ entry, idx }))
@@ -1037,7 +1040,7 @@ export function Composer({
             if (items.length === 0) return null;
             return (
               <div key={groupKey} className="mb-1 last:mb-0">
-                <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   {groupKey === "subagents"
                     ? t("subagentAtGroup")
                     : groupKey === "sessions"
@@ -1061,7 +1064,7 @@ export function Composer({
                       setAtMatches([]);
                       textareaRef.current?.focus();
                     }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-xs text-[var(--text-primary)] ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors ${
                       idx === fileIndex ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]"
                     }`}
                   >
@@ -1085,16 +1088,16 @@ export function Composer({
         </div>
       )}
 
-      {/* Floating Capsule */}
+      {/* Floating Command Capsule */}
       <div
-        className={`relative rounded-2xl border bg-[var(--ds-bg-composer)] px-3.5 pt-3 pb-2.5 shadow-[var(--ds-shadow-composer)] transition-colors ${
+        className={`relative rounded-2xl border bg-[var(--bg-surface)] px-3.5 pt-3 pb-2.5 shadow-sm transition-colors ${
           isDraggingOver
             ? "border-[var(--accent-neutral)] ring-2 ring-[var(--accent-neutral)]/20"
-            : "border-[var(--border-strong)]"
+            : "border-[var(--border-subtle)] focus-within:border-[var(--border-strong)]"
         } ${lockedByPendingPlan ? "opacity-60" : ""}`}
       >
         {isDraggingOver && (
-          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-[var(--ds-bg-popover)]/90 text-xs font-medium text-[var(--text-primary)]">
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-[var(--ds-bg-popover)]/90 text-xs font-medium text-[var(--text-primary)] backdrop-blur-sm">
             {t("dropFilesHint")}
           </div>
         )}
@@ -1106,7 +1109,7 @@ export function Composer({
               <div
                 key={chip.key}
                 title={t("composerSessionChipHint")}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/12 px-2 py-1 text-[11px] text-indigo-200"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-indigo-400/35 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] text-indigo-300 transition-colors hover:border-indigo-400/55 hover:bg-indigo-500/15"
               >
                 <button
                   type="button"
@@ -1116,7 +1119,7 @@ export function Composer({
                   <Link2 className="h-3 w-3 shrink-0 text-indigo-400" />
                   <span className="max-w-[180px] truncate font-medium">{chip.title}</span>
                   {chip.blockId && (
-                    <span className="shrink-0 rounded bg-indigo-500/25 px-1 text-[9.5px]">
+                    <span className="shrink-0 rounded-full bg-indigo-500/25 px-1.5 py-px text-[9.5px] font-medium text-indigo-200">
                       {t("composerSessionChipFocused")}
                     </span>
                   )}
@@ -1127,7 +1130,7 @@ export function Composer({
                   onClick={() =>
                     setSessionChips((prev) => prev.filter((item) => item.key !== chip.key))
                   }
-                  className="rounded p-0.5 text-indigo-300/70 hover:bg-indigo-500/20 hover:text-indigo-100 disabled:opacity-40"
+                  className="rounded-full p-0.5 text-indigo-300/75 transition-colors hover:bg-indigo-500/25 hover:text-indigo-100 disabled:opacity-40"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -1144,7 +1147,7 @@ export function Composer({
               return (
                 <div
                   key={chip.id}
-                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2.5 py-1.5 text-[11px]"
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/85 px-2.5 py-1.5 text-[11px]"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
@@ -1153,7 +1156,7 @@ export function Composer({
                         {t("largeTextChipLabel", { chars: chip.text.length, lines: linesCount })}
                       </span>
                     </span>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-0.5">
                       <button
                         type="button"
                         onClick={() =>
@@ -1163,7 +1166,7 @@ export function Composer({
                             ),
                           )
                         }
-                        className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         {chip.expanded ? t("largeTextCollapse") : t("largeTextExpand")}
                       </button>
@@ -1173,7 +1176,7 @@ export function Composer({
                           setText((prev) => (prev ? `${prev}\n${chip.text}` : chip.text));
                           setLargeTexts((prev) => prev.filter((c) => c.id !== chip.id));
                         }}
-                        className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         {t("largeTextToPlain")}
                       </button>
@@ -1182,14 +1185,14 @@ export function Composer({
                         onClick={() =>
                           setLargeTexts((prev) => prev.filter((c) => c.id !== chip.id))
                         }
-                        className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--status-error)]"
+                        className="rounded-md p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
                       >
                         <X className="h-3 w-3" />
                       </button>
                     </div>
                   </div>
                   {chip.expanded && (
-                    <pre className="selectable-content mt-1.5 max-h-36 overflow-auto rounded bg-[var(--bg-sidebar)] p-2 font-mono text-[11px] whitespace-pre-wrap text-[var(--text-secondary)]">
+                    <pre className="selectable-content mt-1.5 max-h-36 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
                       {chip.text}
                     </pre>
                   )}
@@ -1201,7 +1204,7 @@ export function Composer({
 
         {/* Attachments Chips & Image Thumbnails */}
         {attachments.length > 0 && (
-          <div className="mb-2 flex flex-wrap items-center gap-2">
+          <div className="mb-2 flex flex-wrap items-center gap-1.5">
             {attachments.map((att) =>
               att.type === "image" ? (
                 <ImageAttachmentThumb
@@ -1278,14 +1281,14 @@ export function Composer({
         />
 
         {/* Control Bar (Custom Anchored Menus, zero native <select>) */}
-        <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] pt-2">
-          <div className="flex min-w-0 shrink items-center gap-1">
+        <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-[var(--border-subtle)]/80 pt-2">
+          <div className="flex min-w-0 shrink items-center gap-0.5">
             <button
               type="button"
               disabled={lockedByPendingPlan}
               onClick={() => void handlePickAttachments()}
               title={t("attachFiles")}
-              className="flex h-7 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <Paperclip className="h-3.5 w-3.5" />
             </button>
@@ -1297,7 +1300,7 @@ export function Composer({
                 onClick={() => setDictating((v) => !v)}
                 title={dictating ? t("voiceMicStop") : t("voiceMicStart")}
                 aria-label={dictating ? t("voiceMicStop") : t("voiceMicStart")}
-                className={`flex h-7 w-6 shrink-0 items-center justify-center rounded-md transition-colors disabled:opacity-40 ${
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${
                   dictating
                     ? "bg-[var(--status-running)]/15 text-[var(--status-running)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1319,7 +1322,11 @@ export function Composer({
                 title={t("clipboardHistoryTitle", {
                   count: (config.clipboardHistory ?? []).length,
                 })}
-                className="flex h-7 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${
+                  openPopover === "clipboard"
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
               >
                 <ClipboardList className="h-3.5 w-3.5" />
               </button>
@@ -1338,7 +1345,7 @@ export function Composer({
                       <button
                         type="button"
                         onClick={() => void updateConfig({ clipboardHistory: [] })}
-                        className="text-[10.5px] text-[var(--text-muted)] hover:text-[var(--status-error)]"
+                        className="text-[10.5px] text-[var(--text-muted)] transition-colors hover:text-[var(--status-error)]"
                       >
                         {t("clipboardHistoryClear")}
                       </button>
@@ -1354,7 +1361,7 @@ export function Composer({
                       className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
                     />
                   </div>
-                  <div className="max-h-56 overflow-y-auto p-1">
+                  <div className="max-h-56 overflow-y-auto p-1.5">
                     {filteredClipboard.length === 0 ? (
                       <div className="px-3 py-4 text-center text-xs text-[var(--text-muted)]">
                         {t("clipboardHistoryEmpty")}
@@ -1369,7 +1376,7 @@ export function Composer({
                             setOpenPopover(null);
                             textareaRef.current?.focus();
                           }}
-                          className="mb-0.5 line-clamp-2 w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          className="mb-0.5 line-clamp-2 w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                           {entry}
                         </button>
@@ -1395,21 +1402,29 @@ export function Composer({
               }}
             />
 
+            <div className="mx-1 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
+
             {/* Mode Chip (Built-in + Custom Modes) */}
             <div className="relative shrink-0" data-composer-popover>
               <button
                 type="button"
                 disabled={lockedByPendingPlan}
                 onClick={() => setOpenPopover(openPopover === "mode" ? null : "mode")}
-                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-40"
+                className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium transition-colors disabled:opacity-40 ${
+                  openPopover === "mode"
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : activeCustomMode || session.mode !== "agent"
+                      ? "bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/15"
+                      : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
               >
-                <span className="max-w-[84px] truncate">{modeLabel}</span>
-                <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                <span className="max-w-[88px] truncate">{modeLabel}</span>
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
               </button>
               {openPopover === "mode" && (
                 <div
                   role="menu"
-                  className="absolute bottom-full left-0 z-40 mb-2 max-h-80 w-64 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                  className="absolute bottom-full left-0 z-40 mb-2 max-h-80 w-64 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1.5 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
                 >
                   {(
                     [
@@ -1441,7 +1456,7 @@ export function Composer({
                   {customModes.length > 0 && (
                     <>
                       <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                      <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+                      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                         {t("modesCustomGroup")}
                       </div>
                       {customModes.map((cm) => (
@@ -1487,16 +1502,20 @@ export function Composer({
                 disabled={lockedByPendingPlan}
                 title={session.mode === "goal" ? t("permGoalHint") : permLabel}
                 onClick={() => setOpenPopover(openPopover === "perm" ? null : "perm")}
-                className="inline-flex h-7 max-w-full items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-1.5 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                className={`inline-flex h-7 max-w-full items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
+                  openPopover === "perm"
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
               >
                 <Shield className="h-3 w-3 shrink-0 opacity-75" />
                 <span className="truncate">{permLabel}</span>
-                <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
               </button>
               {openPopover === "perm" && (
                 <div
                   role="menu"
-                  className="absolute bottom-full left-0 z-40 mb-2 w-52 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                  className="absolute bottom-full left-0 z-40 mb-2 w-52 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1.5 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
                 >
                   {session.mode === "goal" && (
                     <div className="mb-1 rounded-lg bg-[var(--status-warning)]/10 px-2.5 py-1.5 text-[10.5px] text-[var(--status-warning)]">
@@ -1519,7 +1538,7 @@ export function Composer({
                         setOpenPopover(null);
                         void updateSession({ id: session.id, permissionMode: perm });
                       }}
-                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
                         session.permissionMode === perm
                           ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1533,7 +1552,7 @@ export function Composer({
             </div>
           </div>
 
-          <div className="flex min-w-0 shrink items-center gap-1.5">
+          <div className="flex min-w-0 shrink items-center gap-1">
             {/* Context Usage Ring, Live Token Speed & Inspector Popover */}
             <div className="shrink-0">
               <ContextUsagePopover
@@ -1555,16 +1574,22 @@ export function Composer({
                   setModelSearch("");
                   setOpenPopover(openPopover === "model" ? null : "model");
                 }}
-                className="inline-flex h-7 max-w-[185px] min-w-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-40"
+                className={`inline-flex h-7 max-w-[195px] min-w-0 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
+                  openPopover === "model"
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
               >
                 <Sparkles className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
-                <span className="truncate">{activeModel?.name ?? t("defaultModelLabel")}</span>
+                <span className="truncate font-medium">
+                  {activeModel?.name ?? t("defaultModelLabel")}
+                </span>
                 {activeThought && (
-                  <span className="shrink-0 rounded bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
+                  <span className="shrink-0 rounded-md bg-[var(--bg-hover)] px-1.5 py-px text-[10px] font-medium text-[var(--text-secondary)]">
                     {activeThought.label}
                   </span>
                 )}
-                <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
               </button>
 
               {openPopover === "model" && (
@@ -1586,7 +1611,7 @@ export function Composer({
                     </div>
                   )}
 
-                  <div className="max-h-52 overflow-y-auto p-1">
+                  <div className="max-h-52 overflow-y-auto p-1.5">
                     {filteredModels.length === 0 ? (
                       <div className="px-3 py-2 text-xs text-[var(--text-muted)]">
                         {models.length === 0 ? t("defaultModelLabel") : t("noResults")}
@@ -1610,7 +1635,7 @@ export function Composer({
                                 : {}),
                             });
                           }}
-                          className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                          className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
                             (session.modelId ?? activeModel?.id) === m.id
                               ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
                               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1629,7 +1654,7 @@ export function Composer({
 
                   {thoughtLevels.length > 0 && (
                     <div className="border-t border-[var(--border-subtle)] px-2.5 py-2">
-                      <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                         {t("reasoningLevel")}
                       </div>
                       <div className="flex flex-wrap gap-1">
@@ -1645,10 +1670,10 @@ export function Composer({
                                   thoughtLevel: lvl.value,
                                 });
                               }}
-                              className={`rounded-md border px-2 py-0.5 text-[11px] ${
+                              className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
                                 isSelected
-                                  ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                                  : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                                  ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                  : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                               }`}
                             >
                               {lvl.label}
@@ -1659,14 +1684,14 @@ export function Composer({
                     </div>
                   )}
 
-                  <div className="border-t border-[var(--border-subtle)] p-1">
+                  <div className="border-t border-[var(--border-subtle)] p-1.5">
                     <button
                       type="button"
                       onClick={() => {
                         setOpenPopover(null);
                         openSettings("models-auth");
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       <Settings className="h-3.5 w-3.5" />
                       <span>{t("manageModelsInSettings")}</span>
@@ -1682,7 +1707,7 @@ export function Composer({
                 type="button"
                 onClick={() => void handleStop()}
                 title={t("stop")}
-                className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--status-error)]/15 px-2.5 text-xs font-medium text-[var(--status-error)] hover:bg-[var(--status-error)]/25"
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--status-error)]/30 bg-[var(--status-error)]/12 px-2.5 text-xs font-medium text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/20"
               >
                 <Square className="h-3 w-3 fill-current" />
                 <span>{t("stop")}</span>
@@ -1694,7 +1719,7 @@ export function Composer({
                     type="button"
                     onClick={() => void handleStop()}
                     title={t("stop")}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--status-error)]/40 text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--status-error)]/35 bg-[var(--status-error)]/10 text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/20"
                   >
                     <Square className="h-3 w-3 fill-current" />
                   </button>
@@ -1704,7 +1729,7 @@ export function Composer({
                   onClick={() => void handleSend()}
                   disabled={lockedByPendingPlan || !hasContent}
                   title={isRunning ? `${t("queueSend")} (${t("steerHint")})` : t("send")}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-neutral)] text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-30"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-neutral)] text-[var(--accent-contrast)] shadow-xs transition-all hover:opacity-90 active:scale-95 disabled:opacity-30 disabled:active:scale-100"
                 >
                   <ArrowUp className="h-4 w-4" />
                 </button>

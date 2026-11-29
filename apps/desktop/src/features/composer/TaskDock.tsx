@@ -230,20 +230,20 @@ export function TaskDock({
   const renderSourceBadge = (source: UnifiedBackgroundTask["source"]) => {
     if (source === "agent") {
       return (
-        <span className="shrink-0 rounded bg-violet-500/15 px-1 py-px text-[9.5px] font-medium text-violet-400">
+        <span className="shrink-0 rounded-full border border-indigo-400/30 bg-indigo-500/12 px-1.5 py-px text-[9.5px] font-medium text-indigo-300">
           {t("bgSourceAgent")}
         </span>
       );
     }
     if (source === "worker") {
       return (
-        <span className="shrink-0 rounded bg-amber-500/15 px-1 py-px text-[9.5px] font-medium text-amber-500">
+        <span className="shrink-0 rounded-full border border-amber-400/30 bg-amber-500/12 px-1.5 py-px text-[9.5px] font-medium text-amber-400">
           {t("bgSourceWorker")}
         </span>
       );
     }
     return (
-      <span className="shrink-0 rounded bg-emerald-500/15 px-1 py-px text-[9.5px] font-medium text-emerald-500">
+      <span className="shrink-0 rounded-full border border-emerald-400/30 bg-emerald-500/12 px-1.5 py-px text-[9.5px] font-medium text-emerald-400">
         {t("bgSourceManual")}
       </span>
     );
@@ -253,7 +253,7 @@ export function TaskDock({
     return (
       <div
         style={{ maxWidth }}
-        className="mx-auto mb-1 flex w-full items-center justify-end gap-2 px-1 text-[11px] text-[var(--text-muted)]"
+        className="mx-auto mb-1.5 flex w-full items-center justify-end gap-1.5 px-1 text-[11px] text-[var(--text-muted)]"
       >
         <button
           type="button"
@@ -261,14 +261,14 @@ export function TaskDock({
             setTab("todos");
             setOpen(true);
           }}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
+          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-0.5 transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           {effectiveTodos.length > 0 && allTodosSettled ? (
-            <CheckCircle2 className="h-3 w-3 text-[var(--status-success)]" />
+            <CheckCircle2 className="h-3 w-3 text-emerald-400" />
           ) : (
-            <ListChecks className="h-3 w-3" />
+            <ListChecks className="h-3 w-3 opacity-80" />
           )}
-          <span>
+          <span className="tabular-nums">
             {t("taskDockTodosTab")}
             {effectiveTodos.length > 0 ? ` (${doneCount}/${effectiveTodos.length})` : ""}
           </span>
@@ -279,10 +279,10 @@ export function TaskDock({
             setTab("bg");
             setOpen(true);
           }}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
+          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-0.5 transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
-          <Terminal className="h-3 w-3" />
-          <span>
+          <Terminal className="h-3 w-3 opacity-80" />
+          <span className="tabular-nums">
             {t("taskDockBgTab")}
             {unifiedTasks.length > 0 ? ` (${unifiedTasks.length})` : ""}
           </span>
@@ -296,25 +296,38 @@ export function TaskDock({
       ? (manualTaskOutput?.output ?? "")
       : (selectedTask?.output ?? "");
 
+  const hasActiveRun = runningUnifiedCount > 0 || (Boolean(activeTodo) && isSessionRunning);
+
   return (
     <div
       style={{ maxWidth }}
-      className="mx-auto mb-2 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)]"
+      className={`mx-auto mb-2 w-full border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/95 backdrop-blur-sm transition-colors ${
+        open ? "rounded-xl shadow-sm" : "rounded-full shadow-xs hover:border-[var(--border-strong)]"
+      }`}
     >
       {/* Collapsed / Expanded Header Bar */}
       <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          className="flex min-w-0 flex-1 items-center gap-2 text-left text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
         >
           {open ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           )}
-          <ListChecks className="h-3.5 w-3.5 shrink-0 text-[var(--text-primary)]" />
-          <span className="font-medium text-[var(--text-primary)]">
+          <span
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+              hasActiveRun
+                ? "animate-pulse bg-[var(--status-running)]"
+                : allTodosSettled
+                  ? "bg-emerald-400"
+                  : "bg-[var(--text-muted)]/60"
+            }`}
+          />
+          <ListChecks className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+          <span className="shrink-0 font-medium tabular-nums text-[var(--text-primary)]">
             {t("taskDockTodosTab")} ({doneCount}/{effectiveTodos.length})
           </span>
           {!open && activeTodo && isSessionRunning && (
@@ -330,22 +343,22 @@ export function TaskDock({
             </span>
           )}
           {runningUnifiedCount > 0 && (
-            <span className="shrink-0 rounded-full bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
+            <span className="shrink-0 rounded-full border border-[var(--status-running)]/30 bg-[var(--status-running)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
               {t("bgRunningBadge", { count: runningUnifiedCount })}
             </span>
           )}
         </button>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 p-0.5">
           <button
             type="button"
             onClick={() => {
               setTab("todos");
               setOpen(true);
             }}
-            className={`rounded-md px-2 py-0.5 text-[11px] ${
+            className={`rounded-full px-2 py-0.5 text-[11px] transition-colors ${
               open && tab === "todos"
-                ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -357,14 +370,14 @@ export function TaskDock({
               setTab("bg");
               setOpen(true);
             }}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] ${
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-colors ${
               open && tab === "bg"
-                ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
             <Terminal className="h-3 w-3" />
-            <span>
+            <span className="tabular-nums">
               {t("taskDockBgTab")}
               {unifiedTasks.length > 0 ? ` (${unifiedTasks.length})` : ""}
             </span>
@@ -373,7 +386,7 @@ export function TaskDock({
       </div>
 
       {open && tab === "todos" && (
-        <div className="border-t border-[var(--border-subtle)] px-3 py-2">
+        <div className="border-t border-[var(--border-subtle)] px-3 py-2.5">
           <div className="mb-2 flex items-center gap-1.5">
             <input
               type="text"
@@ -387,21 +400,21 @@ export function TaskDock({
                 }
               }}
               placeholder={t("todoAddPlaceholder")}
-              className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)]"
+              className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--border-strong)]"
             />
             <button
               type="button"
               disabled={busy || !newTodoText.trim()}
               onClick={() => void handleAddTodo()}
-              className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-2 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-2.5 text-[11px] font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-40"
             >
-              <Plus className="h-3 w-3" />
+              <Plus className="h-3.5 w-3.5" />
             </button>
             {persistedTodos.length > 0 && (
               <button
                 type="button"
                 onClick={() => void handleClearTodos()}
-                className="rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--status-error)]"
+                className="h-7 rounded-lg px-2 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
               >
                 {t("todoClearAll")}
               </button>
@@ -409,18 +422,20 @@ export function TaskDock({
           </div>
 
           {effectiveTodos.length === 0 ? (
-            <div className="py-1.5 text-[11.5px] text-[var(--text-muted)]">{t("todoEmpty")}</div>
+            <div className="py-2 text-center text-[11.5px] text-[var(--text-muted)]">
+              {t("todoEmpty")}
+            </div>
           ) : (
-            <div className="flex max-h-40 flex-col gap-1 overflow-y-auto">
+            <div className="flex max-h-40 flex-col gap-0.5 overflow-y-auto">
               {effectiveTodos.map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => void handleToggleTodo(item.id)}
-                  className="flex items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs hover:bg-[var(--bg-hover)]"
+                  className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   {item.status === "completed" ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                   ) : item.status === "in_progress" && isSessionRunning ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
                   ) : item.status === "cancelled" ? (
@@ -445,7 +460,7 @@ export function TaskDock({
       )}
 
       {open && tab === "bg" && (
-        <div className="border-t border-[var(--border-subtle)] px-3 py-2">
+        <div className="border-t border-[var(--border-subtle)] px-3 py-2.5">
           <div className="mb-2 flex items-center gap-1.5">
             <input
               type="text"
@@ -460,13 +475,13 @@ export function TaskDock({
               }}
               placeholder={workspacePath ? t("bgCmdPlaceholder") : t("bgNoWorkspace")}
               disabled={!workspacePath}
-              className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)] disabled:opacity-50"
+              className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors focus:border-[var(--border-strong)] disabled:opacity-50"
             />
             <button
               type="button"
               disabled={busy || !workspacePath || !newCmd.trim()}
               onClick={() => void handleStartBg()}
-              className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-2.5 text-[11px] font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               <Play className="h-3 w-3" />
               <span>{t("bgRunBtn")}</span>
@@ -474,17 +489,19 @@ export function TaskDock({
           </div>
 
           {unifiedTasks.length === 0 ? (
-            <div className="py-1.5 text-[11.5px] text-[var(--text-muted)]">{t("bgEmpty")}</div>
+            <div className="py-2 text-center text-[11.5px] text-[var(--text-muted)]">
+              {t("bgEmpty")}
+            </div>
           ) : (
             <div className="flex flex-col gap-2">
               <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
                 {unifiedTasks.map((task) => (
                   <div
                     key={task.id}
-                    className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs ${
+                    className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
                       selectedTaskId === task.id
-                        ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                        : "bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        ? "border-[var(--border-strong)] bg-[var(--bg-active)] text-[var(--text-primary)]"
+                        : "border-transparent bg-[var(--bg-surface)]/80 text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]"
                     }`}
                   >
                     <button
@@ -510,7 +527,7 @@ export function TaskDock({
                       )}
                     </button>
 
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-0.5">
                       {task.source === "manual" && task.manualTask && (
                         <>
                           <button
@@ -521,7 +538,7 @@ export function TaskDock({
                               await refreshBgTasks(sessionId);
                             }}
                             title={t("bgStopBtn")}
-                            className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                            className="rounded-md p-1 text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/12"
                           >
                             <Square className="h-3 w-3" />
                           </button>
@@ -537,7 +554,7 @@ export function TaskDock({
                               await refreshBgTasks(sessionId);
                             }}
                             title={t("bgRemoveBtn")}
-                            className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--status-error)]"
+                            className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
                           >
                             <Trash2 className="h-3 w-3" />
                           </button>
@@ -549,7 +566,7 @@ export function TaskDock({
                           type="button"
                           onClick={() => void window.agyDesktop.agent.cancelTurn(sessionId)}
                           title={t("bgCancelTurn")}
-                          className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                          className="rounded-md p-1 text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/12"
                         >
                           <Square className="h-3 w-3" />
                         </button>
@@ -562,7 +579,7 @@ export function TaskDock({
                             if (task.workerSessionId) inspectWorkerInPanel(task.workerSessionId);
                           }}
                           title={t("bgInspectWorker")}
-                          className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          className="rounded-md p-1 text-indigo-300 transition-colors hover:bg-indigo-500/15"
                         >
                           <ExternalLink className="h-3 w-3" />
                         </button>
@@ -573,13 +590,13 @@ export function TaskDock({
               </div>
 
               {selectedTask && selectedTask.source !== "worker" && (
-                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2">
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 p-2.5">
                   {selectedTask.source === "manual" && manualTaskOutput?.truncated && (
-                    <div className="mb-1 text-[10px] text-[var(--status-warning)]">
+                    <div className="mb-1.5 text-[10px] font-medium text-[var(--status-warning)]">
                       {t("bgTruncatedHint")}
                     </div>
                   )}
-                  <pre className="selectable-content max-h-40 overflow-auto font-mono text-[11px] whitespace-pre-wrap text-[var(--text-secondary)]">
+                  <pre className="selectable-content max-h-40 overflow-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
                     {activeLogOutput ||
                       (selectedTask.status === "running"
                         ? t("bgRunningOutputHint")
