@@ -1,6 +1,7 @@
 import type {
   BackgroundTaskOutput,
   BackgroundTaskSummary,
+  Session,
   SessionTodo,
   TodoStep,
 } from "@agy-desktop/shared";
@@ -9,6 +10,7 @@ import {
   ChevronDown,
   ChevronRight,
   Circle,
+  ExternalLink,
   ListChecks,
   Loader2,
   Play,
@@ -18,13 +20,16 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useAppStore } from "../../stores/appStore.ts";
+import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
+import { buildUnifiedBackgroundTasks, type UnifiedBackgroundTask } from "./backgroundTaskModel.ts";
 
 const EMPTY_TODOS: SessionTodo[] = [];
 const EMPTY_LIVE_STEPS: TodoStep[] = [];
 const EMPTY_BG_TASKS: BackgroundTaskSummary[] = [];
+const EMPTY_STREAMING_TOOLS: LiveToolCall[] = [];
+const EMPTY_WORKERS: Session[] = [];
 
 export function TaskDock({
   sessionId,
@@ -39,9 +44,16 @@ export function TaskDock({
   const persistedTodos = useAppStore((s) => s.todosBySession[sessionId]) ?? EMPTY_TODOS;
   const liveSteps = useAppStore((s) => s.todoStepsBySession[sessionId]) ?? EMPTY_LIVE_STEPS;
   const bgTasks = useAppStore((s) => s.bgTasksBySession[sessionId]) ?? EMPTY_BG_TASKS;
-  const isSessionRunning = useAppStore((s) => Boolean(s.runningSessions[sessionId]));
+  const streamingTools =
+    useAppStore((s) => s.streamingToolsBySession[sessionId]) ?? EMPTY_STREAMING_TOOLS;
+  const workers = useAppStore((s) => s.workersByParent[sessionId]) ?? EMPTY_WORKERS;
+  const runningSessions = useAppStore((s) => s.runningSessions);
+  const blocks = useAppStore((s) => s.blocks);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const isSessionRunning = Boolean(runningSessions[sessionId]);
   const refreshTodos = useAppStore((s) => s.refreshTodos);
   const refreshBgTasks = useAppStore((s) => s.refreshBgTasks);
+  const inspectWorkerInPanel = useAppStore((s) => s.inspectWorkerInPanel);
   const showToast = useAppStore((s) => s.showToast);
 
   const [open, setOpen] = useState(false);
@@ -49,43 +61,80 @@ export function TaskDock({
   const [newTodoText, setNewTodoText] = useState("");
   const [newCmd, setNewCmd] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [taskOutput, setTaskOutput] = useState<BackgroundTaskOutput | null>(null);
+  const [manualTaskOutput, setManualTaskOutput] = useState<BackgroundTaskOutput | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Clear selected background task output when switching sessions so logs never leak across sessions
   useEffect(() => {
     if (sessionId) {
       setSelectedTaskId(null);
-      setTaskOutput(null);
+      setManualTaskOutput(null);
     }
   }, [sessionId]);
 
-  const runningBgCount = bgTasks.filter((task) => task.status === "running").length;
+  const sessionBlocks = useMemo(
+    () => (activeSessionId === sessionId ? blocks : []),
+    [activeSessionId, sessionId, blocks],
+  );
 
-  // Poll running background tasks & selected output while dock is open or tasks are running
+  const unifiedTasks = useMemo(
+    () =>
+      buildUnifiedBackgroundTasks({
+        manualTasks: bgTasks,
+        streamingTools,
+        blocks: sessionBlocks,
+        workers,
+        runningSessions,
+      }),
+    [bgTasks, streamingTools, sessionBlocks, workers, runningSessions],
+  );
+
+  const runningManualCount = bgTasks.filter((task) => task.status === "running").length;
+  const runningUnifiedCount = unifiedTasks.filter((task) => task.status === "running").length;
+
+  const selectedTask: UnifiedBackgroundTask | null = useMemo(
+    () => unifiedTasks.find((item) => item.id === selectedTaskId) ?? null,
+    [unifiedTasks, selectedTaskId],
+  );
+
+  // Auto-select the top task when opening the Background Tasks tab so logs show immediately
   useEffect(() => {
-    if (runningBgCount === 0 && !(open && tab === "bg")) return;
+    if (!open || tab !== "bg") return;
+    if (selectedTask) return;
+    const first = unifiedTasks[0];
+    if (first) setSelectedTaskId(first.id);
+  }, [open, tab, selectedTask, unifiedTasks]);
+
+  const selectedManualId =
+    selectedTask?.source === "manual" ? (selectedTask.manualTask?.id ?? null) : null;
+
+  // Poll running manual background tasks & selected manual output while dock is open or tasks are running
+  useEffect(() => {
+    if (runningManualCount === 0 && !(open && tab === "bg")) return;
     const poll = () => {
       void refreshBgTasks(sessionId);
-      if (open && tab === "bg" && selectedTaskId) {
+      if (open && tab === "bg" && selectedManualId) {
         void window.agyDesktop.bg
-          .getOutput(selectedTaskId)
-          .then(setTaskOutput)
-          .catch(() => setTaskOutput(null));
+          .getOutput(selectedManualId)
+          .then(setManualTaskOutput)
+          .catch(() => setManualTaskOutput(null));
       }
     };
     poll();
     const id = window.setInterval(poll, 1500);
     return () => window.clearInterval(id);
-  }, [sessionId, runningBgCount, open, tab, selectedTaskId, refreshBgTasks]);
+  }, [sessionId, runningManualCount, open, tab, selectedManualId, refreshBgTasks]);
 
   useEffect(() => {
-    if (!selectedTaskId || !open || tab !== "bg") return;
+    if (!selectedManualId || !open || tab !== "bg") {
+      setManualTaskOutput(null);
+      return;
+    }
     void window.agyDesktop.bg
-      .getOutput(selectedTaskId)
-      .then(setTaskOutput)
-      .catch(() => setTaskOutput(null));
-  }, [selectedTaskId, open, tab]);
+      .getOutput(selectedManualId)
+      .then(setManualTaskOutput)
+      .catch(() => setManualTaskOutput(null));
+  }, [selectedManualId, open, tab]);
 
   const effectiveTodos =
     persistedTodos.length > 0
@@ -113,12 +162,10 @@ export function TaskDock({
     effectiveTodos.length > 0 &&
     effectiveTodos.every((item) => item.status === "completed" || item.status === "cancelled");
 
-  // Show the prominent dock card while there are open/in-progress todos or running bg tasks;
-  // once the turn is idle and all todos are finished, collapse down to the slim trigger row
-  // so it does not crowd the bottom of the transcript.
+  // Keep the dock compact when idle and all todos/running processes have settled so it never crowds chat.
   const showCompactTriggerOnly =
     !open &&
-    runningBgCount === 0 &&
+    runningUnifiedCount === 0 &&
     (effectiveTodos.length === 0 || (!isSessionRunning && allTodosSettled)) &&
     bgTasks.length === 0;
 
@@ -180,13 +227,35 @@ export function TaskDock({
         command: cmd,
       });
       setNewCmd("");
-      setSelectedTaskId(started.id);
+      setSelectedTaskId(`manual:${started.id}`);
       await refreshBgTasks(sessionId);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setBusy(false);
     }
+  };
+
+  const renderSourceBadge = (source: UnifiedBackgroundTask["source"]) => {
+    if (source === "agent") {
+      return (
+        <span className="shrink-0 rounded bg-violet-500/15 px-1 py-px text-[9.5px] font-medium text-violet-400">
+          {t("bgSourceAgent")}
+        </span>
+      );
+    }
+    if (source === "worker") {
+      return (
+        <span className="shrink-0 rounded bg-amber-500/15 px-1 py-px text-[9.5px] font-medium text-amber-500">
+          {t("bgSourceWorker")}
+        </span>
+      );
+    }
+    return (
+      <span className="shrink-0 rounded bg-emerald-500/15 px-1 py-px text-[9.5px] font-medium text-emerald-500">
+        {t("bgSourceManual")}
+      </span>
+    );
   };
 
   if (showCompactTriggerOnly) {
@@ -222,11 +291,19 @@ export function TaskDock({
           className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
         >
           <Terminal className="h-3 w-3" />
-          <span>{t("taskDockBgTab")}</span>
+          <span>
+            {t("taskDockBgTab")}
+            {unifiedTasks.length > 0 ? ` (${unifiedTasks.length})` : ""}
+          </span>
         </button>
       </div>
     );
   }
+
+  const activeLogOutput =
+    selectedTask?.source === "manual"
+      ? (manualTaskOutput?.output ?? "")
+      : (selectedTask?.output ?? "");
 
   return (
     <div
@@ -261,9 +338,9 @@ export function TaskDock({
               <span className="truncate">{activeTodo.content}</span>
             </span>
           )}
-          {runningBgCount > 0 && (
+          {runningUnifiedCount > 0 && (
             <span className="shrink-0 rounded-full bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
-              {t("bgRunningBadge", { count: runningBgCount })}
+              {t("bgRunningBadge", { count: runningUnifiedCount })}
             </span>
           )}
         </button>
@@ -298,7 +375,7 @@ export function TaskDock({
             <Terminal className="h-3 w-3" />
             <span>
               {t("taskDockBgTab")}
-              {bgTasks.length > 0 ? ` (${bgTasks.length})` : ""}
+              {unifiedTasks.length > 0 ? ` (${unifiedTasks.length})` : ""}
             </span>
           </button>
         </div>
@@ -405,12 +482,12 @@ export function TaskDock({
             </button>
           </div>
 
-          {bgTasks.length === 0 ? (
+          {unifiedTasks.length === 0 ? (
             <div className="py-1.5 text-[11.5px] text-[var(--text-muted)]">{t("bgEmpty")}</div>
           ) : (
             <div className="flex flex-col gap-2">
-              <div className="flex max-h-32 flex-col gap-1 overflow-y-auto">
-                {bgTasks.map((task) => (
+              <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
+                {unifiedTasks.map((task) => (
                   <div
                     key={task.id}
                     className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs ${
@@ -421,7 +498,13 @@ export function TaskDock({
                   >
                     <button
                       type="button"
-                      onClick={() => setSelectedTaskId(task.id)}
+                      onClick={() => {
+                        if (task.source === "worker" && task.workerSessionId) {
+                          inspectWorkerInPanel(task.workerSessionId);
+                        } else {
+                          setSelectedTaskId(task.id);
+                        }
+                      }}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                     >
                       {task.status === "running" ? (
@@ -433,56 +516,98 @@ export function TaskDock({
                       ) : (
                         <XCircle className="h-3 w-3 shrink-0 text-[var(--status-error)]" />
                       )}
-                      <span className="truncate font-mono text-[11.5px]">{task.command}</span>
+                      {renderSourceBadge(task.source)}
+                      <span className="truncate font-mono text-[11.5px]" title={task.command}>
+                        {task.command}
+                      </span>
+                      {task.subtitle && (
+                        <span className="hidden shrink-0 truncate text-[10.5px] text-[var(--text-muted)] sm:inline">
+                          · {task.subtitle}
+                        </span>
+                      )}
                       {task.exitCode !== null && (
                         <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
                           {t("bgExitCode", { code: task.exitCode })}
                         </span>
                       )}
                     </button>
+
                     <div className="flex shrink-0 items-center gap-1">
-                      {task.status === "running" && (
+                      {task.source === "manual" && task.manualTask && (
+                        <>
+                          {task.status === "running" && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!task.manualTask) return;
+                                await window.agyDesktop.bg.stop(task.manualTask.id);
+                                await refreshBgTasks(sessionId);
+                              }}
+                              title={t("bgStopBtn")}
+                              className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                            >
+                              <Square className="h-3 w-3" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!task.manualTask) return;
+                              await window.agyDesktop.bg.remove(task.manualTask.id);
+                              if (selectedTaskId === task.id) {
+                                setSelectedTaskId(null);
+                                setManualTaskOutput(null);
+                              }
+                              await refreshBgTasks(sessionId);
+                            }}
+                            title={t("bgRemoveBtn")}
+                            className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--status-error)]"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+
+                      {task.source === "agent" && task.status === "running" && (
                         <button
                           type="button"
-                          onClick={async () => {
-                            await window.agyDesktop.bg.stop(task.id);
-                            await refreshBgTasks(sessionId);
-                          }}
-                          title={t("bgStopBtn")}
+                          onClick={() => void window.agyDesktop.agent.cancelTurn(sessionId)}
+                          title={t("bgCancelTurn")}
                           className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
                         >
                           <Square className="h-3 w-3" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await window.agyDesktop.bg.remove(task.id);
-                          if (selectedTaskId === task.id) {
-                            setSelectedTaskId(null);
-                            setTaskOutput(null);
-                          }
-                          await refreshBgTasks(sessionId);
-                        }}
-                        title={t("bgRemoveBtn")}
-                        className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--status-error)]"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
+
+                      {task.source === "worker" && task.workerSessionId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (task.workerSessionId) inspectWorkerInPanel(task.workerSessionId);
+                          }}
+                          title={t("bgInspectWorker")}
+                          className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
               </div>
 
-              {selectedTaskId && taskOutput && (
+              {selectedTask && selectedTask.source !== "worker" && (
                 <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2">
-                  {taskOutput.truncated && (
+                  {selectedTask.source === "manual" && manualTaskOutput?.truncated && (
                     <div className="mb-1 text-[10px] text-[var(--status-warning)]">
                       {t("bgTruncatedHint")}
                     </div>
                   )}
-                  <pre className="selectable-content max-h-36 overflow-auto font-mono text-[11px] whitespace-pre-wrap text-[var(--text-secondary)]">
-                    {taskOutput.output || t("bgOutputEmpty")}
+                  <pre className="selectable-content max-h-40 overflow-auto font-mono text-[11px] whitespace-pre-wrap text-[var(--text-secondary)]">
+                    {activeLogOutput ||
+                      (selectedTask.status === "running"
+                        ? t("bgRunningOutputHint")
+                        : t("bgOutputEmpty"))}
                   </pre>
                 </div>
               )}
