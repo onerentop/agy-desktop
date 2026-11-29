@@ -1,5 +1,6 @@
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { type ToastItem, useAppStore } from "../../stores/appStore.ts";
 
@@ -65,11 +66,13 @@ export function ToastHost() {
 
   if (toasts.length === 0) return null;
 
-  return (
-    <div className="pointer-events-none absolute top-3 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2 px-4">
+  const hostNode = (
+    <div className="pointer-events-none fixed top-12 left-1/2 z-[100] flex -translate-x-1/2 flex-col items-center gap-2 px-4">
       {toasts.map((item) => (
         <ToastCard key={item.id} item={item} onDismiss={dismissToast} />
       ))}
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(hostNode, document.body) : hostNode;
 }
