@@ -11,7 +11,14 @@ import {
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
-import { OfficialQuotaBars, summarizeOfficialPillMetrics } from "./OfficialQuotaBars.tsx";
+import {
+  buildPillTooltipSummary,
+  formatFetchedAgo,
+  OfficialQuotaBars,
+  summarizeOfficialPillMetrics,
+} from "./OfficialQuotaBars.tsx";
+
+const POPOVER_SWR_FRESH_MS = 60_000;
 
 function formatCompactTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return "0";
@@ -42,21 +49,25 @@ function getShortTierBadge(quota: QuotaStatus | null, t: (k: string) => string):
 }
 
 export function QuotaPopover() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = i18n.language.startsWith("zh");
   const quotaStatus = useAppStore((s) => s.quotaStatus);
   const authStatus = useAppStore((s) => s.authStatus);
   const refreshQuotaStatus = useAppStore((s) => s.refreshQuotaStatus);
+  const applyOfficialQuotaSnapshot = useAppStore((s) => s.applyOfficialQuotaSnapshot);
   const openSettings = useAppStore((s) => s.openSettings);
   const showToast = useAppStore((s) => s.showToast);
 
   const [open, setOpen] = useState(false);
-  const [refreshingLocal, setRefreshingLocal] = useState(false);
   const [fetchingOfficial, setFetchingOfficial] = useState(false);
   const [launchingCli, setLaunchingCli] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     if (!open) return;
+    setNowMs(Date.now());
     void refreshQuotaStatus();
+    const tick = window.setInterval(() => setNowMs(Date.now()), 30_000);
     const onDown = (ev: MouseEvent) => {
       if ((ev.target as HTMLElement | null)?.closest("[data-quota-popover]")) return;
       setOpen(false);
@@ -70,6 +81,7 @@ export function QuotaPopover() {
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey, true);
     return () => {
+      window.clearInterval(tick);
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey, true);
     };
@@ -82,15 +94,26 @@ export function QuotaPopover() {
     (quotaStatus === null && authStatus !== null && !authStatus.authenticated);
   const tokens5h = quotaStatus?.window5h?.totalTokens ?? 0;
   const shortTier = getShortTierBadge(quotaStatus, t);
-  const pillMetrics = summarizeOfficialPillMetrics(quotaStatus?.officialQuota);
+  const officialSnapshot = quotaStatus?.officialQuota ?? null;
+  const pillMetrics = summarizeOfficialPillMetrics(officialSnapshot);
   const lowestOfficialPct =
     pillMetrics.length > 0 ? Math.min(...pillMetrics.map((m) => m.pct)) : null;
 
-  const handleFetchOfficialQuota = async (silentSuccess = false) => {
+  const pillTooltip =
+    buildPillTooltipSummary(officialSnapshot, isZh, nowMs) ?? t("quotaPillTooltip");
+
+  const handleFetchOfficialQuota = async (opts?: { force?: boolean; silentSuccess?: boolean }) => {
+    const force = opts?.force === true;
+    const silentSuccess = opts?.silentSuccess === true;
     setFetchingOfficial(true);
     try {
-      const res = await window.agyDesktop.auth.fetchOfficialQuota();
-      await refreshQuotaStatus();
+      const res = await window.agyDesktop.auth.fetchOfficialQuota({ force });
+      if (res.ok && res.snapshot) {
+        // Optimistic immediate merge (0ms UI paint) without blocking on SQLite re-query
+        applyOfficialQuotaSnapshot(res.snapshot);
+        setNowMs(Date.now());
+      }
+      void refreshQuotaStatus();
       if (res.ok) {
         if (!silentSuccess && !res.cached) {
           showToast(t("quotaOfficialUpdatedToast"), "success");
@@ -109,20 +132,20 @@ export function QuotaPopover() {
     const next = !open;
     setOpen(next);
     if (next && !isUnauth) {
-      void handleFetchOfficialQuota(true);
+      // Stale-While-Revalidate: skip spawning CLI when persisted/memory cache is <60s fresh
+      const isFresh =
+        officialSnapshot != null && Date.now() - officialSnapshot.fetchedAt < POPOVER_SWR_FRESH_MS;
+      if (!isFresh) {
+        void handleFetchOfficialQuota({ force: false, silentSuccess: true });
+      }
     }
   };
 
-  const handleRefreshAll = async () => {
-    setRefreshingLocal(true);
-    try {
-      if (!isUnauth) {
-        await handleFetchOfficialQuota(false);
-      } else {
-        await refreshQuotaStatus();
-      }
-    } finally {
-      setRefreshingLocal(false);
+  const handleManualRefresh = async () => {
+    if (!isUnauth) {
+      await handleFetchOfficialQuota({ force: true, silentSuccess: false });
+    } else {
+      await refreshQuotaStatus();
     }
   };
 
@@ -161,7 +184,7 @@ export function QuotaPopover() {
       <button
         type="button"
         onClick={handleToggleOpen}
-        title={t("quotaPillTooltip")}
+        title={pillTooltip}
         aria-label={t("quotaPillTooltip")}
         aria-expanded={open}
         className={`flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11.5px] transition-colors ${
@@ -204,58 +227,57 @@ export function QuotaPopover() {
         <div
           role="dialog"
           aria-label={t("quotaPopoverTitle")}
-          className="absolute top-full right-0 z-50 mt-1.5 max-h-[82vh] w-[368px] overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-3 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+          className="absolute top-full right-0 z-50 mt-1.5 max-h-[82vh] w-[364px] overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-2.5 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
         >
-          {/* Header: Official Tier + Refresh local */}
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <Gauge className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
-                <span className="truncate font-semibold text-[var(--text-primary)]">
-                  {t("quotaPopoverTitle")}
+          {/* Unified Header: Tier + Single Smart Refresh Action */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Gauge className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+              {quotaStatus?.tierName ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-success)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-success)]">
+                  <Sparkles className="h-2.5 w-2.5" />
+                  <span className="truncate">{quotaStatus.tierName}</span>
                 </span>
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                {quotaStatus?.tierName ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-success)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-success)]">
-                    <Sparkles className="h-2.5 w-2.5" />
-                    <span>{quotaStatus.tierName}</span>
-                  </span>
-                ) : (
-                  <span className="rounded-full bg-[var(--ds-tile)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
-                    {shortTier}
-                  </span>
-                )}
-                {quotaStatus?.profileName && (
-                  <span className="truncate text-[10.5px] text-[var(--text-muted)]">
-                    {quotaStatus.profileName}
-                  </span>
-                )}
-              </div>
+              ) : (
+                <span className="rounded-full bg-[var(--ds-tile)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
+                  {shortTier}
+                </span>
+              )}
+              {quotaStatus?.profileName && (
+                <span className="truncate text-[10.5px] text-[var(--text-muted)]">
+                  {quotaStatus.profileName}
+                </span>
+              )}
             </div>
+
             <button
               type="button"
-              onClick={() => void handleRefreshAll()}
-              disabled={refreshingLocal || fetchingOfficial}
-              title={t("quotaRefresh")}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              onClick={() => void handleManualRefresh()}
+              disabled={fetchingOfficial}
+              title={t("quotaOfficialRefreshBtn")}
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${refreshingLocal || fetchingOfficial ? "animate-spin" : ""}`}
-              />
+              <RefreshCw className={`h-3 w-3 ${fetchingOfficial ? "animate-spin" : ""}`} />
+              <span>
+                {fetchingOfficial
+                  ? t("quotaOfficialLoading")
+                  : officialSnapshot
+                    ? formatFetchedAgo(officialSnapshot.fetchedAt, isZh, nowMs)
+                    : t("quotaRefresh")}
+              </span>
             </button>
           </div>
 
           {/* Live HTTP 429 Cooldown Banner */}
           {hasRateLimit && (
-            <div className="mt-2.5 rounded-lg border border-[var(--status-warning)]/45 bg-[var(--status-warning)]/10 p-2.5">
+            <div className="mt-2 rounded-lg border border-[var(--status-warning)]/45 bg-[var(--status-warning)]/10 p-2">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--status-warning)]">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span>{t("quotaRateLimitBannerTitle")}</span>
               </div>
-              <div className="mt-1.5 flex flex-col gap-1">
+              <div className="mt-1 flex flex-col gap-0.5">
                 {rateLimited.map((item) => {
-                  const remainMins = Math.max(1, Math.ceil((item.expiresAt - Date.now()) / 60_000));
+                  const remainMins = Math.max(1, Math.ceil((item.expiresAt - nowMs) / 60_000));
                   return (
                     <div
                       key={item.modelId}
@@ -269,73 +291,67 @@ export function QuotaPopover() {
                   );
                 })}
               </div>
-              <p className="mt-1 text-[10.5px] text-[var(--text-secondary)]">
-                {t("quotaRateLimitHint")}
-              </p>
             </div>
           )}
 
-          {/* Graphical Official Quota Bars (on-demand via `agy -p /usage --output-format json`) */}
+          {/* Compact Graphical Official Quota Bars */}
           {!isUnauth && (
-            <div className="mt-2.5">
+            <div className="mt-2">
               <OfficialQuotaBars
-                snapshot={quotaStatus?.officialQuota}
+                snapshot={officialSnapshot}
                 loading={fetchingOfficial}
-                onFetch={() => void handleFetchOfficialQuota()}
+                onFetch={() => void handleManualRefresh()}
                 compact
+                hideHeaderAction
               />
             </div>
           )}
 
-          {/* Local SQLite 5h / 24h / 7d Rolling Window KPIs */}
-          <div className="mt-2.5">
-            <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
-              {t("quotaLocalTrackingTitle")}
+          {/* Unified Compact Local SQLite Usage & Model Breakdown Card */}
+          <div className="mt-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+            <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-medium text-[var(--text-secondary)]">
+              <span>{t("quotaLocalTrackingTitle")}</span>
+              {groups.length > 0 && (
+                <span className="font-mono text-[9.5px] text-[var(--text-muted)]">5h / 7d</span>
+              )}
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-                <div className="text-[10px] text-[var(--text-muted)]">{t("quotaWindow5h")}</div>
-                <div className="mt-0.5 font-mono text-[12.5px] font-semibold text-[var(--text-primary)]">
+            <div className="grid grid-cols-3 divide-x divide-[var(--border-subtle)] rounded-md bg-[var(--ds-tile)] py-1.5">
+              <div className="px-2">
+                <div className="text-[9.5px] text-[var(--text-muted)]">{t("quotaWindow5h")}</div>
+                <div className="mt-0.5 font-mono text-[12px] font-semibold text-[var(--text-primary)]">
                   {formatCompactTokens(quotaStatus?.window5h?.totalTokens ?? 0)}
                 </div>
-                <div className="text-[10px] text-[var(--text-muted)]">
+                <div className="text-[9.5px] text-[var(--text-muted)]">
                   {t("quotaTurnsCount", { count: quotaStatus?.window5h?.turns ?? 0 })}
                 </div>
               </div>
-              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-                <div className="text-[10px] text-[var(--text-muted)]">{t("quotaWindow24h")}</div>
-                <div className="mt-0.5 font-mono text-[12.5px] font-semibold text-[var(--text-primary)]">
+              <div className="px-2">
+                <div className="text-[9.5px] text-[var(--text-muted)]">{t("quotaWindow24h")}</div>
+                <div className="mt-0.5 font-mono text-[12px] font-semibold text-[var(--text-primary)]">
                   {formatCompactTokens(quotaStatus?.window24h?.totalTokens ?? 0)}
                 </div>
-                <div className="text-[10px] text-[var(--text-muted)]">
+                <div className="text-[9.5px] text-[var(--text-muted)]">
                   {t("quotaTurnsCount", { count: quotaStatus?.window24h?.turns ?? 0 })}
                 </div>
               </div>
-              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-                <div className="text-[10px] text-[var(--text-muted)]">{t("quotaWindow7d")}</div>
-                <div className="mt-0.5 font-mono text-[12.5px] font-semibold text-[var(--text-primary)]">
+              <div className="px-2">
+                <div className="text-[9.5px] text-[var(--text-muted)]">{t("quotaWindow7d")}</div>
+                <div className="mt-0.5 font-mono text-[12px] font-semibold text-[var(--text-primary)]">
                   {formatCompactTokens(quotaStatus?.window7d?.totalTokens ?? 0)}
                 </div>
-                <div className="text-[10px] text-[var(--text-muted)]">
+                <div className="text-[9.5px] text-[var(--text-muted)]">
                   {t("quotaTurnsCount", { count: quotaStatus?.window7d?.turns ?? 0 })}
                 </div>
               </div>
             </div>
-          </div>
 
-          {/* Local Per Model Group Breakdown */}
-          {groups.length > 0 && (
-            <div className="mt-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
-              <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-medium text-[var(--text-secondary)]">
-                <span>{t("quotaByModelGroupTitle")}</span>
-                <span className="font-mono text-[10px] text-[var(--text-muted)]">5h / 7d</span>
-              </div>
-              <div className="flex flex-col gap-1.5">
+            {groups.length > 0 && (
+              <div className="mt-2 flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">
                 {groups.map((g) => {
                   const widthPct = Math.max(6, Math.round((g.tokens7d / maxGroup7d) * 100));
                   const groupRateLimited = rateLimitedGroups.has(g.group);
                   return (
-                    <div key={g.group} className="flex flex-col gap-1">
+                    <div key={g.group} className="flex flex-col gap-0.5">
                       <div className="flex items-center justify-between gap-2 text-[10.5px]">
                         <div className="flex items-center gap-1.5">
                           <span className="font-medium text-[var(--text-primary)]">{g.label}</span>
@@ -349,7 +365,7 @@ export function QuotaPopover() {
                           {formatCompactTokens(g.tokens5h)} / {formatCompactTokens(g.tokens7d)}
                         </span>
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--ds-tile)]">
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--ds-tile)]">
                         <div
                           style={{ width: `${widthPct}%` }}
                           className={`h-full rounded-full transition-all ${
@@ -363,18 +379,18 @@ export function QuotaPopover() {
                   );
                 })}
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
           {/* Footer Actions */}
-          <div className="mt-2.5 flex items-center gap-1.5">
+          <div className="mt-2 flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
                 setOpen(false);
                 openSettings("models-auth");
               }}
-              className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+              className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
             >
               <span>{t("quotaOpenSettingsFullBtn")}</span>
               <ArrowUpRight className="h-3 w-3" />
@@ -391,9 +407,12 @@ export function QuotaPopover() {
             </button>
           </div>
 
-          <div className="mt-2 flex items-start gap-1.5 text-[10px] leading-relaxed text-[var(--text-muted)]">
-            <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-success)]" />
-            <span>{t("quotaComplianceFootnote")}</span>
+          <div
+            title={t("quotaComplianceFootnote")}
+            className="mt-1.5 flex items-center gap-1 truncate text-[10px] text-[var(--text-muted)]"
+          >
+            <ShieldCheck className="h-3 w-3 shrink-0 text-[var(--status-success)]" />
+            <span className="truncate">{t("quotaComplianceFootnote")}</span>
           </div>
         </div>
       )}

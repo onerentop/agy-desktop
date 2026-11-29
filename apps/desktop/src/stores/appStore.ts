@@ -17,6 +17,7 @@ import {
   type McpServer,
   type ModelOption,
   type ModeRun,
+  type OfficialQuotaSnapshot,
   type PendingAskRequest,
   type PendingPermissionRequest,
   type PermissionMode,
@@ -305,6 +306,7 @@ interface AppState {
   compactSession: (sessionId: string, options?: { focus?: string }) => Promise<void>;
   refreshAuthProfiles: () => Promise<void>;
   refreshQuotaStatus: () => Promise<void>;
+  applyOfficialQuotaSnapshot: (snapshot: OfficialQuotaSnapshot) => void;
   refreshNotifications: () => Promise<void>;
   setNotificationsOpen: (open: boolean) => void;
   markNotificationRead: (id: string) => Promise<void>;
@@ -1208,6 +1210,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     const quotaStatus = await window.agyDesktop.auth.getQuotaStatus().catch(() => null);
     set({ quotaStatus });
   },
+
+  applyOfficialQuotaSnapshot: (snapshot) =>
+    set((s) => {
+      if (!s.quotaStatus) return s;
+      return {
+        quotaStatus: {
+          ...s.quotaStatus,
+          officialQuota: snapshot,
+          checkedAt: Date.now(),
+        },
+      };
+    }),
 
   toggleFloatingWidget: (widgetId, force) =>
     set((s) => ({

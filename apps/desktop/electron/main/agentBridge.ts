@@ -85,7 +85,8 @@ import type { SecretStore } from "./secrets.ts";
 
 const API_KEY_SECRET_NAME = "gemini-api-key";
 const RATE_LIMIT_COOLDOWN_MS = 15 * 60 * 1000;
-const OFFICIAL_QUOTA_MIN_INTERVAL_MS = 15 * 1000;
+const OFFICIAL_QUOTA_SWR_MS = 60 * 1000;
+const OFFICIAL_QUOTA_FORCE_MIN_MS = 3 * 1000;
 const PREATTACH_DEBOUNCE_MS = 180;
 const MAX_IDLE_PREATTACHED_SESSIONS = 4;
 const LLM_COMPACTION_TIMEOUT_MS = 45_000;
@@ -954,16 +955,17 @@ export class AgentBridge {
   }
 
   /**
-   * Manually fetches official 5h / weekly quota percentages via the documented
-   * `agy -p /usage --output-format json` CLI flag (0 tokens consumed, strictly
-   * on-demand when clicked by the user, deduplicated + 15s cooldown guard).
+   * Fetches official 5h / weekly quota percentages via the documented
+   * `agy -p /usage --output-format json` CLI flag (0 tokens consumed, deduplicated,
+   * SWR cached across memory + persisted config, with early JSON-stream resolution).
    */
-  async fetchOfficialQuota(): Promise<{
+  async fetchOfficialQuota(options?: { force?: boolean }): Promise<{
     ok: boolean;
     snapshot: OfficialQuotaSnapshot | null;
     cached?: boolean;
     error?: string;
   }> {
+    const force = options?.force === true;
     const [cfg, active, authStatus] = await Promise.all([
       this.getConfig(),
       this.getActiveProfileRecord(),
@@ -979,8 +981,19 @@ export class AgentBridge {
       return await existingInFlight;
     }
 
-    const memCached = this.officialQuotaByProfile.get(slug);
-    if (memCached && Date.now() - memCached.fetchedAt < OFFICIAL_QUOTA_MIN_INTERVAL_MS) {
+    // Hydrate memory cache from persisted config so cold-start opens stay instant
+    let memCached = this.officialQuotaByProfile.get(slug) ?? null;
+    if (
+      !memCached &&
+      cfg.cachedOfficialQuota &&
+      (!cfg.cachedOfficialQuota.profileSlug || cfg.cachedOfficialQuota.profileSlug === slug)
+    ) {
+      memCached = cfg.cachedOfficialQuota;
+      this.officialQuotaByProfile.set(slug, memCached);
+    }
+
+    const minWindow = force ? OFFICIAL_QUOTA_FORCE_MIN_MS : OFFICIAL_QUOTA_SWR_MS;
+    if (memCached && Date.now() - memCached.fetchedAt < minWindow) {
       return { ok: true, snapshot: memCached, cached: true };
     }
 
@@ -1013,10 +1026,11 @@ export class AgentBridge {
         });
         const { env } = prepareCliQuotaEnv(profileDir, baseEnv);
 
-        const { stdout, stderr, exitCode } = await new Promise<{
+        const { stdout, stderr, exitCode, earlySnapshot } = await new Promise<{
           stdout: string;
           stderr: string;
           exitCode: number | null;
+          earlySnapshot: OfficialQuotaSnapshot | null;
         }>((resolve, reject) => {
           const child = spawn(
             resolved.path as string,
@@ -1044,7 +1058,24 @@ export class AgentBridge {
           }, 20_000);
 
           child.stdout.on("data", (chunk: Buffer) => {
-            out += chunk.toString("utf8");
+            if (settled) return;
+            const piece = chunk.toString("utf8");
+            out += piece;
+            // Early-resolve as soon as a complete, valid JSON usage snapshot arrives
+            // instead of waiting for CLI teardown/exit overhead.
+            if (piece.includes("}")) {
+              const parsed = parseAgyUsageJson(out, Date.now(), slug);
+              if (parsed && parsed.groups.length > 0) {
+                settled = true;
+                clearTimeout(timer);
+                try {
+                  child.kill();
+                } catch {
+                  // ignore
+                }
+                resolve({ stdout: out, stderr: errText, exitCode: 0, earlySnapshot: parsed });
+              }
+            }
           });
           child.stderr.on("data", (chunk: Buffer) => {
             errText += chunk.toString("utf8");
@@ -1059,11 +1090,11 @@ export class AgentBridge {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
-            resolve({ stdout: out, stderr: errText, exitCode: code });
+            resolve({ stdout: out, stderr: errText, exitCode: code, earlySnapshot: null });
           });
         });
 
-        const snapshot = parseAgyUsageJson(stdout, Date.now(), slug);
+        const snapshot = earlySnapshot ?? parseAgyUsageJson(stdout, Date.now(), slug);
         if (!snapshot) {
           const errDetail = stderr.trim() || stdout.trim().slice(0, 200);
           return {
@@ -1078,7 +1109,7 @@ export class AgentBridge {
         this.logger?.log(
           "acp",
           "info",
-          `Fetched official /usage quota (${snapshot.groups.length} groups, profile=${slug})`,
+          `Fetched official /usage quota (${snapshot.groups.length} groups, profile=${slug}, early=${Boolean(earlySnapshot)})`,
         );
         return { ok: true, snapshot };
       } catch (err) {

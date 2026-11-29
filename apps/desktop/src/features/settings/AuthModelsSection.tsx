@@ -903,8 +903,11 @@ export function AuthModelsSection({
                   onFetch={async () => {
                     setFetchingOfficialQuota(true);
                     try {
-                      const res = await window.agyDesktop.auth.fetchOfficialQuota();
-                      await refreshQuotaStatus();
+                      const res = await window.agyDesktop.auth.fetchOfficialQuota({ force: true });
+                      if (res.ok && res.snapshot) {
+                        useAppStore.getState().applyOfficialQuotaSnapshot(res.snapshot);
+                      }
+                      void refreshQuotaStatus();
                       if (res.ok) {
                         if (!res.cached) showToast(t("quotaOfficialUpdatedToast"), "success");
                       } else {

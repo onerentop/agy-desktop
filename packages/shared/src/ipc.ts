@@ -212,7 +212,7 @@ export interface AgyDesktopApi {
     getBinaryStatus: () => Promise<AgyBinaryStatus>;
     getStatus: () => Promise<AuthStatus>;
     getQuotaStatus: () => Promise<QuotaStatus>;
-    fetchOfficialQuota: () => Promise<{
+    fetchOfficialQuota: (options?: { force?: boolean }) => Promise<{
       ok: boolean;
       snapshot: OfficialQuotaSnapshot | null;
       cached?: boolean;
