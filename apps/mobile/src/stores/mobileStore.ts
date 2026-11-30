@@ -31,6 +31,7 @@ import {
   type LiveProcessTimelineItem,
   type LiveStreamState,
   type LiveToolCallItem,
+  type QuotaViewState,
   type RemoteServerCapabilities,
   type ResolvePlanPayload,
   type RespondAskPayload,
@@ -40,6 +41,7 @@ import {
   type TranscriptViewState,
   type TranslateThoughtResponse,
   type UpdateSessionPayload,
+  type UploadedAttachmentResult,
   type VoiceEngineMode,
   type VoiceLanguageCode,
   type VoiceTranscribeResponse,
@@ -182,6 +184,13 @@ const EMPTY_APPROVALS: ApprovalsSnapshot = {
   permissions: [],
   asks: [],
   plans: [],
+};
+
+const EMPTY_QUOTA: QuotaViewState = {
+  data: null,
+  loading: false,
+  error: null,
+  fetchedAt: null,
 };
 
 // Runtime-scoped non-reactive controllers & sequence guards
@@ -393,6 +402,9 @@ export interface MobileStoreState {
   approvals: ApprovalsSnapshot;
   pendingApprovalCount: number;
 
+  // Desktop account & model quota snapshot
+  quota: QuotaViewState;
+
   // Voice dictation & TTS preferences / runtime state
   voiceEngine: VoiceEngineMode;
   voiceLanguage: VoiceLanguageCode;
@@ -439,11 +451,22 @@ export interface MobileStoreState {
   createSession: (input: CreateSessionPayload) => Promise<Session>;
   updateSession: (sessionId: string, patch: UpdateSessionPayload) => Promise<Session>;
   loadTranscript: (sessionId?: string) => Promise<void>;
-  sendPrompt: (text: string, sessionId?: string) => Promise<SendPromptResponse>;
+  sendPrompt: (
+    text: string,
+    sessionId?: string,
+    attachmentIds?: string[],
+  ) => Promise<SendPromptResponse>;
+  uploadAttachment: (input: {
+    name: string;
+    mimeType: string;
+    dataBase64: string;
+    type: "image" | "file";
+  }) => Promise<UploadedAttachmentResult>;
   cancelTurn: (sessionId?: string) => Promise<void>;
 
-  // Actions: Diff & Approvals
+  // Actions: Diff, Quota & Approvals
   loadDiff: (options?: { sessionId?: string; silent?: boolean }) => Promise<void>;
+  loadQuota: (options?: { force?: boolean; silent?: boolean }) => Promise<void>;
   loadApprovals: () => Promise<ApprovalsSnapshot>;
   respondPermission: (requestId: string, payload: RespondPermissionPayload) => Promise<void>;
   respondAsk: (requestId: string, payload: RespondAskPayload) => Promise<void>;
@@ -562,6 +585,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
     approvals: { ...EMPTY_APPROVALS },
     pendingApprovalCount: 0,
+    quota: { ...EMPTY_QUOTA },
 
     voiceEngine: initialVoicePrefs.voiceEngine,
     voiceLanguage: initialVoicePrefs.voiceLanguage,
@@ -995,6 +1019,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         diff: { ...EMPTY_DIFF },
         approvals: { ...EMPTY_APPROVALS },
         pendingApprovalCount: 0,
+        quota: { ...EMPTY_QUOTA },
       });
     },
 
@@ -1027,6 +1052,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
               .catch(() => {})
           : Promise.resolve();
         await Promise.all([statusTask, get().loadSessions(), get().loadApprovals()]);
+        if (get().capabilities.quota) {
+          void get().loadQuota({ silent: true });
+        }
         const sid = get().activeSessionId;
         if (sid) {
           await get().loadTranscript(sid);
@@ -1153,17 +1181,22 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       }
     },
 
-    async sendPrompt(text: string, sessionId?: string): Promise<SendPromptResponse> {
+    async sendPrompt(
+      text: string,
+      sessionId?: string,
+      attachmentIds?: string[],
+    ): Promise<SendPromptResponse> {
       const targetSid = sessionId ?? get().activeSessionId;
       if (!targetSid) {
         throw new Error("请先选择或创建一个会话");
       }
       const trimmed = text.trim();
-      if (!trimmed) {
-        throw new Error("发送内容不能为空");
+      const hasAttachments = Array.isArray(attachmentIds) && attachmentIds.length > 0;
+      if (!trimmed && !hasAttachments) {
+        throw new Error("发送内容或附件不能为空");
       }
       const client = ensureClientForActiveHost();
-      const result = await client.sendPrompt(targetSid, trimmed);
+      const result = await client.sendPrompt(targetSid, trimmed, attachmentIds);
       if (get().activeSessionId === targetSid) {
         set((state) => ({
           transcript: { ...state.transcript, isRunning: true },
@@ -1171,6 +1204,41 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         void get().loadTranscript(targetSid);
       }
       return result;
+    },
+
+    async uploadAttachment(input) {
+      const client = ensureClientForActiveHost();
+      return client.uploadAttachment(input);
+    },
+
+    async loadQuota(options) {
+      const force = Boolean(options?.force);
+      const silent = Boolean(options?.silent);
+      if (!activeApiClient && !getActiveHost()?.token) return;
+      if (!silent) {
+        set((state) => ({
+          quota: { ...state.quota, loading: true, error: null },
+        }));
+      }
+      try {
+        const client = ensureClientForActiveHost();
+        const data = await client.getQuota(force);
+        set({
+          quota: {
+            data,
+            loading: false,
+            error: null,
+            fetchedAt: Date.now(),
+          },
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!silent) {
+          set((state) => ({
+            quota: { ...state.quota, loading: false, error: msg },
+          }));
+        }
+      }
     },
 
     async cancelTurn(sessionId?: string) {
@@ -1666,6 +1734,7 @@ export function resetMobileStoreForTest(): void {
     diff: { ...EMPTY_DIFF },
     approvals: { ...EMPTY_APPROVALS },
     pendingApprovalCount: 0,
+    quota: { ...EMPTY_QUOTA },
     voiceEngine: DEFAULT_VOICE_PREFS.voiceEngine,
     voiceLanguage: DEFAULT_VOICE_PREFS.voiceLanguage,
     voiceTtsRate: DEFAULT_VOICE_PREFS.voiceTtsRate,

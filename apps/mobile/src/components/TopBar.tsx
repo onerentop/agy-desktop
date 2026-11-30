@@ -1,25 +1,26 @@
-import { ChevronDown, Menu, Moon, Plus, Sun } from "lucide-react";
+import { Gauge, Menu, Moon, Plus, Sun } from "lucide-react";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import { getConnectionStatusMeta } from "../utils/format.ts";
 import { useThemeStore } from "../utils/theme.ts";
+import { getMinQuotaPercent } from "./QuotaSheet.tsx";
 import { showToast } from "./ToastHost.tsx";
 
 export type MobileTabId = "chat" | "approvals" | "diff" | "hosts";
 
 interface TopBarProps {
   activeTab: MobileTabId;
-  controlsOpen: boolean;
+  controlsOpen?: boolean;
   onToggleDrawer: () => void;
-  onToggleControls: () => void;
+  onToggleControls?: () => void;
   onOpenNewSession: () => void;
+  onOpenQuota?: () => void;
 }
 
 export function TopBar({
   activeTab,
-  controlsOpen,
   onToggleDrawer,
-  onToggleControls,
   onOpenNewSession,
+  onOpenQuota,
 }: TopBarProps) {
   const connectionStatus = useMobileStore((s) => s.connectionStatus);
   const reconnectSse = useMobileStore((s) => s.reconnectSse);
@@ -31,6 +32,7 @@ export function TopBar({
   const isRunning = useMobileStore((s) => s.transcript.isRunning);
   const liveStream = useMobileStore((s) => s.liveStream);
   const pendingApprovalCount = useMobileStore((s) => s.pendingApprovalCount);
+  const quotaData = useMobileStore((s) => s.quota.data);
 
   const theme = useThemeStore((s) => s.theme);
   const toggleTheme = useThemeStore((s) => s.toggleTheme);
@@ -38,6 +40,7 @@ export function TopBar({
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? null;
   const activeSession = transcriptSession ?? sessions.find((s) => s.id === activeSessionId) ?? null;
   const connMeta = getConnectionStatusMeta(connectionStatus);
+  const minQuotaPct = getMinQuotaPercent(quotaData);
 
   const dotClass =
     connMeta.tone === "ok"
@@ -47,6 +50,15 @@ export function TopBar({
         : connMeta.tone === "err"
           ? "bg-[var(--status-error)]"
           : "bg-[var(--text-muted)]";
+
+  const quotaToneClass =
+    minQuotaPct === null
+      ? "text-[var(--text-secondary)]"
+      : minQuotaPct <= 15
+        ? "text-[var(--status-error)]"
+        : minQuotaPct <= 40
+          ? "text-[var(--status-warning-fg)]"
+          : "text-[var(--status-success-fg)]";
 
   const tabTitles: Record<MobileTabId, string> = {
     chat: activeSession?.title || "选择或新建会话",
@@ -69,8 +81,8 @@ export function TopBar({
 
   return (
     <header className="glass-bar hairline-b safe-pt safe-px sticky top-0 z-20 shrink-0">
-      <div className="flex h-[56px] items-center justify-between gap-2 px-3.5">
-        {/* Left: Porcelain Menu Button + Session / Page Title */}
+      <div className="flex h-[54px] items-center justify-between gap-2 px-3">
+        {/* Left: Menu Button + Clean Session / Page Title */}
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <button
             type="button"
@@ -89,40 +101,27 @@ export function TopBar({
           {activeTab === "chat" ? (
             <button
               type="button"
-              onClick={onToggleControls}
-              disabled={!activeSession}
-              aria-expanded={controlsOpen}
-              className="group flex min-h-[40px] min-w-0 flex-1 items-center gap-1.5 rounded-[11px] px-1 py-0.5 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-65"
+              onClick={handleStatusClick}
+              className="flex min-h-[38px] min-w-0 flex-1 flex-col justify-center rounded-[10px] px-1 text-left transition-colors active:bg-[var(--bg-hover)]"
             >
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[15px] font-bold leading-tight tracking-[-0.015em] text-[var(--text-primary)]">
-                  {tabTitles.chat}
-                </div>
-                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight text-[var(--text-muted)]">
-                  <span
-                    className={`h-[7px] w-[7px] shrink-0 rounded-full ${
-                      agentRunning ? "bg-[var(--accent-brand)] animate-agy-pulse" : dotClass
-                    }`}
-                  />
-                  <span className="shrink-0 whitespace-nowrap font-medium text-[var(--text-secondary)]">
-                    {agentRunning ? "执行中" : connMeta.label}
-                  </span>
-                  {activeSession ? (
-                    <>
-                      <span className="shrink-0 opacity-45">·</span>
-                      <span className="min-w-0 truncate uppercase">
-                        {activeSession.mode} · {activeSession.permissionMode}
-                      </span>
-                      <ChevronDown
-                        className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
-                          controlsOpen
-                            ? "rotate-180 text-[var(--accent-brand)]"
-                            : "text-[var(--text-muted)]"
-                        }`}
-                      />
-                    </>
-                  ) : null}
-                </div>
+              <div className="truncate text-[14.5px] font-bold leading-tight tracking-[-0.015em] text-[var(--text-primary)]">
+                {tabTitles.chat}
+              </div>
+              <div className="mt-0.5 flex items-center gap-1.5 text-[11px] leading-tight text-[var(--text-muted)]">
+                <span
+                  className={`h-[7px] w-[7px] shrink-0 rounded-full ${
+                    agentRunning ? "bg-[var(--accent-brand)] animate-agy-pulse" : dotClass
+                  }`}
+                />
+                <span className="shrink-0 whitespace-nowrap font-medium text-[var(--text-secondary)]">
+                  {agentRunning ? "执行中" : connMeta.label}
+                </span>
+                {activeHost?.name ? (
+                  <>
+                    <span className="shrink-0 opacity-45">·</span>
+                    <span className="truncate">{activeHost.name}</span>
+                  </>
+                ) : null}
               </div>
             </button>
           ) : (
@@ -139,17 +138,20 @@ export function TopBar({
           )}
         </div>
 
-        {/* Right: Connection Status (non-chat) + Theme Toggle + New Session */}
+        {/* Right: Quota Pill + Theme Toggle + New Session */}
         <div className="flex shrink-0 items-center gap-1.5">
-          {activeTab !== "chat" ? (
+          {onOpenQuota ? (
             <button
               type="button"
-              onClick={handleStatusClick}
-              aria-label={`连接状态：${connMeta.label}`}
-              className="porcelain-card inline-flex h-9 items-center gap-1.5 rounded-[11px] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition active:scale-95"
+              onClick={onOpenQuota}
+              aria-label="查看模型额度"
+              title="查看模型剩余额度"
+              className={`porcelain-icon-btn inline-flex h-9 items-center gap-1 rounded-[11px] px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${quotaToneClass}`}
             >
-              <span className={`h-2 w-2 rounded-full ${dotClass}`} />
-              <span>{connMeta.label}</span>
+              <Gauge className="h-3.5 w-3.5 shrink-0" />
+              <span className="font-mono tabular-nums">
+                {minQuotaPct !== null ? `${minQuotaPct}%` : "额度"}
+              </span>
             </button>
           ) : null}
 
@@ -159,24 +161,19 @@ export function TopBar({
               toggleTheme();
               showToast(theme === "light" ? "已切换至深夜模式" : "已切换至晨雾瓷白", "default");
             }}
-            aria-label={theme === "light" ? "切换至深色主题" : "切换至晨雾瓷白浅色主题"}
-            title={theme === "light" ? "切换深夜模式" : "切换晨雾瓷白"}
-            className="porcelain-icon-btn inline-flex h-9 w-9 items-center justify-center rounded-[11px] transition hover:text-[var(--accent-brand)] active:scale-95"
+            aria-label={theme === "light" ? "切换深夜模式" : "切换晨雾瓷白"}
+            className="porcelain-icon-btn inline-flex h-9 w-9 items-center justify-center rounded-[11px] transition hover:text-[var(--text-primary)] active:scale-95"
           >
-            {theme === "light" ? (
-              <Moon className="h-[16px] w-[16px] stroke-[1.9]" />
-            ) : (
-              <Sun className="h-[16px] w-[16px] stroke-[1.9] text-[var(--status-warning)]" />
-            )}
+            {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
           </button>
 
           <button
             type="button"
             onClick={onOpenNewSession}
             aria-label="新建会话"
-            className="porcelain-icon-btn inline-flex h-9 w-9 items-center justify-center rounded-[11px] text-[var(--text-primary)] transition hover:text-[var(--accent-brand)] active:scale-95"
+            className="porcelain-icon-btn inline-flex h-9 w-9 items-center justify-center rounded-[11px] transition hover:text-[var(--accent-brand)] active:scale-95"
           >
-            <Plus className="h-[18px] w-[18px] stroke-[2.2]" />
+            <Plus className="h-[18px] w-[18px] stroke-[2.1]" />
           </button>
         </div>
       </div>

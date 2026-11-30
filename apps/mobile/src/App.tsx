@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BottomNav } from "./components/BottomNav.tsx";
 import { NewSessionModal } from "./components/NewSessionModal.tsx";
+import { QuotaSheet } from "./components/QuotaSheet.tsx";
 import { SessionDrawer } from "./components/SessionDrawer.tsx";
 import { ToastHost } from "./components/ToastHost.tsx";
 import { type MobileTabId, TopBar } from "./components/TopBar.tsx";
@@ -32,6 +33,13 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [newSessionOpen, setNewSessionOpen] = useState(false);
+  const [newSessionProjectId, setNewSessionProjectId] = useState<string | null>(null);
+  const [quotaSheetOpen, setQuotaSheetOpen] = useState(false);
+
+  const openNewSessionFor = (projectId?: string | null) => {
+    setNewSessionProjectId(projectId ?? null);
+    setNewSessionOpen(true);
+  };
   const [pairOverlay, setPairOverlay] = useState<PairPresetState | null>(null);
 
   const bootedRef = useRef(false);
@@ -102,7 +110,7 @@ export function App() {
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         onSelectSession={handleSelectSession}
-        onOpenNewSession={() => setNewSessionOpen(true)}
+        onOpenNewSession={(projectId) => openNewSessionFor(projectId)}
       />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -111,7 +119,8 @@ export function App() {
           controlsOpen={controlsOpen}
           onToggleDrawer={() => setDrawerOpen((prev) => !prev)}
           onToggleControls={() => setControlsOpen((prev) => !prev)}
-          onOpenNewSession={() => setNewSessionOpen(true)}
+          onOpenNewSession={() => openNewSessionFor(null)}
+          onOpenQuota={() => setQuotaSheetOpen(true)}
         />
 
         <main className="min-h-0 flex-1 overflow-hidden">
@@ -122,7 +131,7 @@ export function App() {
               onOpenApprovalsTab={() => handleSelectTab("approvals")}
               onOpenDiffTab={() => handleSelectTab("diff")}
               onJumpToSession={handleSelectSession}
-              onOpenNewSession={() => setNewSessionOpen(true)}
+              onOpenNewSession={() => openNewSessionFor(null)}
             />
           ) : activeTab === "approvals" ? (
             <ApprovalsScreen onJumpToSession={handleSelectSession} />
@@ -143,9 +152,12 @@ export function App() {
 
       <NewSessionModal
         open={newSessionOpen}
+        initialProjectId={newSessionProjectId}
         onClose={() => setNewSessionOpen(false)}
         onCreated={() => setActiveTab("chat")}
       />
+
+      <QuotaSheet open={quotaSheetOpen} onClose={() => setQuotaSheetOpen(false)} />
 
       <ToastHost />
     </div>

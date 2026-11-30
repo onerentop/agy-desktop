@@ -1,4 +1,4 @@
-import type { PlanApproval, Project, Session } from "@agy-desktop/shared";
+import type { PlanApproval, Project, QuotaStatus, Session } from "@agy-desktop/shared";
 import type {
   ApprovalsSnapshot,
   CreateSessionPayload,
@@ -15,6 +15,7 @@ import type {
   SseTicketResponse,
   TranslateThoughtResponse,
   UpdateSessionPayload,
+  UploadedAttachmentResult,
   VoiceTranscribeResponse,
 } from "../types/mobile.ts";
 import { getMobileBridge, type MobileBridge } from "./nativeBridge.ts";
@@ -336,12 +337,39 @@ export class MobileApiClient {
     };
   }
 
-  async sendPrompt(sessionId: string, text: string): Promise<SendPromptResponse> {
+  async sendPrompt(
+    sessionId: string,
+    text: string,
+    attachmentIds?: string[],
+  ): Promise<SendPromptResponse> {
     return this.request<SendPromptResponse>(
       "POST",
       `/api/sessions/${encodeURIComponent(sessionId)}/prompt`,
-      { body: { text } },
+      {
+        body: {
+          text,
+          ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
+        },
+      },
     );
+  }
+
+  async uploadAttachment(input: {
+    name: string;
+    mimeType: string;
+    dataBase64: string;
+    type: "image" | "file";
+  }): Promise<UploadedAttachmentResult> {
+    return this.request<UploadedAttachmentResult>("POST", "/api/attachments/upload", {
+      body: input,
+      timeoutMs: 30_000,
+    });
+  }
+
+  async getQuota(force = false): Promise<QuotaStatus> {
+    return this.request<QuotaStatus>("GET", force ? "/api/quota?force=1" : "/api/quota", {
+      timeoutMs: 25_000,
+    });
   }
 
   async cancelTurn(sessionId: string): Promise<{ ok: true }> {

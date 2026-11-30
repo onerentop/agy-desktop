@@ -2,31 +2,58 @@ import type { PermissionMode, SessionMode, TranscriptBlock } from "@agy-desktop/
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
-  FileDiff,
+  ChevronDown,
+  ChevronRight,
+  FileText,
   Loader2,
+  Network,
+  Paperclip,
   Plus,
+  Shield,
   SlidersHorizontal,
   Sparkles,
   Square,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ApprovalDock } from "../components/ApprovalDock.tsx";
+import {
+  AttachmentPickerSheet,
+  ModePermissionSheet,
+  ModelPickerSheet,
+} from "../components/ComposerBottomSheets.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
 import {
   isLikelyEnglishThought,
   MobileProcessDisclosure,
 } from "../components/MobileProcessDisclosure.tsx";
+import { SessionTopologySheet } from "../components/MobileTopologyGraph.tsx";
 import { showToast } from "../components/ToastHost.tsx";
 import {
   useVoiceDictation,
   VoiceDictationTray,
   VoiceMicButton,
 } from "../components/VoiceComposerBar.tsx";
+import {
+  formatFileSize,
+  MAX_MOBILE_ATTACHMENTS,
+  prepareFileForMobileUpload,
+} from "../services/attachmentHelper.ts";
 import { mergeDictatedText } from "../services/voiceService.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
+import { buildSessionFamilyTree } from "../utils/topologyLayout.ts";
 import {
   buildProcessSummary,
   filterSupersededLiveBlocks,
@@ -133,11 +160,21 @@ function TranscriptBlockView({ block }: { block: TranscriptBlock }) {
   return null;
 }
 
+interface ComposerAttachmentDraft {
+  localId: string;
+  remoteId: string | null;
+  name: string;
+  type: "image" | "file";
+  sizeBytes: number;
+  previewDataUrl?: string;
+  uploading: boolean;
+  error?: string;
+}
+
 export function ChatScreen({
   controlsOpen,
   onToggleControls,
   onOpenApprovalsTab,
-  onOpenDiffTab,
   onJumpToSession,
   onOpenNewSession,
 }: ChatScreenProps) {
@@ -146,13 +183,14 @@ export function ChatScreen({
   const models = useMobileStore((s) => s.models);
   const defaultModelId = useMobileStore((s) => s.defaultModelId);
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
+  const canUploadAttachments = useMobileStore((s) => Boolean(s.capabilities.attachments));
   const transcript = useMobileStore((s) => s.transcript);
   const liveStream = useMobileStore((s) => s.liveStream);
   const approvals = useMobileStore((s) => s.approvals);
-  const dirtyCount = useMobileStore((s) => s.diff.status?.dirtyCount ?? 0);
 
   const updateSession = useMobileStore((s) => s.updateSession);
   const sendPrompt = useMobileStore((s) => s.sendPrompt);
+  const uploadAttachment = useMobileStore((s) => s.uploadAttachment);
   const cancelTurn = useMobileStore((s) => s.cancelTurn);
   const setVoiceEngine = useMobileStore((s) => s.setVoiceEngine);
 
@@ -160,6 +198,13 @@ export function ChatScreen({
     transcript.session ?? sessions.find((s) => s.id === activeSessionId) ?? null;
 
   const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
+  const [attachmentsBySession, setAttachmentsBySession] = useState<
+    Record<string, ComposerAttachmentDraft[]>
+  >({});
+  const [attachmentSheetOpen, setAttachmentSheetOpen] = useState(false);
+  const [modeSheetOpen, setModeSheetOpen] = useState(false);
+  const [modelSheetOpen, setModelSheetOpen] = useState(false);
+  const [topologySheetOpen, setTopologySheetOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -172,8 +217,114 @@ export function ChatScreen({
   const userScrolledUpRef = useRef(false);
   const touchStartYRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const draftKey = activeSessionId ?? "__none__";
   const promptValue = draftsBySession[draftKey] ?? "";
+  const activeAttachments = attachmentsBySession[draftKey] ?? [];
+  const uploadingAttachmentCount = activeAttachments.filter((a) => a.uploading).length;
+  const readyAttachmentIds = activeAttachments
+    .filter((a) => !a.uploading && !a.error && a.remoteId)
+    .map((a) => a.remoteId as string);
+
+  const handleRemoveAttachment = useCallback(
+    (localId: string) => {
+      setAttachmentsBySession((prev) => ({
+        ...prev,
+        [draftKey]: (prev[draftKey] ?? []).filter((a) => a.localId !== localId),
+      }));
+    },
+    [draftKey],
+  );
+
+  const handleFilesSelected = useCallback(
+    async (ev: ChangeEvent<HTMLInputElement>) => {
+      const files = Array.from(ev.target.files ?? []);
+      ev.target.value = "";
+      if (files.length === 0) return;
+
+      const existingCount = (attachmentsBySession[draftKey] ?? []).length;
+      const availableSlots = Math.max(0, MAX_MOBILE_ATTACHMENTS - existingCount);
+      if (availableSlots === 0) {
+        showToast(`单次最多添加 ${MAX_MOBILE_ATTACHMENTS} 个附件`, "warn");
+        return;
+      }
+      const selected = files.slice(0, availableSlots);
+      if (files.length > selected.length) {
+        showToast(`已截取前 ${selected.length} 个附件（上限 ${MAX_MOBILE_ATTACHMENTS} 个）`, "warn");
+      }
+
+      for (const file of selected) {
+        const localId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const isImg =
+          (file.type || "").startsWith("image/") ||
+          /\.(png|jpe?g|webp|gif|bmp|heic)$/i.test(file.name);
+        setAttachmentsBySession((prev) => ({
+          ...prev,
+          [draftKey]: [
+            ...(prev[draftKey] ?? []),
+            {
+              localId,
+              remoteId: null,
+              name: file.name || (isImg ? "图片.jpg" : "附件"),
+              type: isImg ? "image" : "file",
+              sizeBytes: file.size,
+              uploading: true,
+            },
+          ],
+        }));
+
+        try {
+          const prepared = await prepareFileForMobileUpload(file);
+          setAttachmentsBySession((prev) => ({
+            ...prev,
+            [draftKey]: (prev[draftKey] ?? []).map((item) =>
+              item.localId === localId
+                ? {
+                    ...item,
+                    name: prepared.name,
+                    sizeBytes: prepared.sizeBytes,
+                    previewDataUrl: prepared.previewDataUrl,
+                  }
+                : item,
+            ),
+          }));
+
+          const uploaded = await uploadAttachment({
+            name: prepared.name,
+            mimeType: prepared.mimeType,
+            dataBase64: prepared.dataBase64,
+            type: prepared.type,
+          });
+          setAttachmentsBySession((prev) => ({
+            ...prev,
+            [draftKey]: (prev[draftKey] ?? []).map((item) =>
+              item.localId === localId
+                ? {
+                    ...item,
+                    remoteId: uploaded.id,
+                    name: uploaded.name,
+                    sizeBytes: uploaded.sizeBytes,
+                    uploading: false,
+                  }
+                : item,
+            ),
+          }));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          showToast(msg || "附件上传失败", "error");
+          setAttachmentsBySession((prev) => ({
+            ...prev,
+            [draftKey]: (prev[draftKey] ?? []).map((item) =>
+              item.localId === localId ? { ...item, uploading: false, error: msg } : item,
+            ),
+          }));
+        }
+      }
+    },
+    [attachmentsBySession, draftKey, uploadAttachment],
+  );
 
   const voiceDictation = useVoiceDictation({
     disabled: !activeSessionId || sending,
@@ -264,6 +415,39 @@ export function ChatScreen({
     return ids;
   }, [approvals, activeSessionId]);
 
+  const runningSessionIds = useMemo(() => {
+    const set = new Set<string>();
+    if (activeSessionId && (transcript.isRunning || liveStream.active)) {
+      set.add(activeSessionId);
+    }
+    for (const s of sessions) {
+      if (s.workerStatus === "running") set.add(s.id);
+    }
+    return set;
+  }, [sessions, activeSessionId, transcript.isRunning, liveStream.active]);
+
+  const pendingApprovalCountBySession = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const p of approvals.permissions) {
+      map[p.sessionId] = (map[p.sessionId] ?? 0) + 1;
+    }
+    for (const a of approvals.asks) {
+      map[a.sessionId] = (map[a.sessionId] ?? 0) + 1;
+    }
+    return map;
+  }, [approvals.permissions, approvals.asks]);
+
+  const sessionFamily = useMemo(
+    () =>
+      buildSessionFamilyTree({
+        sessions,
+        activeSessionId,
+        runningSessionIds,
+        pendingApprovalCountBySession,
+      }),
+    [sessions, activeSessionId, runningSessionIds, pendingApprovalCountBySession],
+  );
+
   const scrollToBottom = useCallback(() => {
     const el = msgListRef.current;
     if (!el) return;
@@ -313,6 +497,7 @@ export function ChatScreen({
     userScrolledUpRef.current = false;
     programmaticScrollUntilRef.current = performance.now() + 200;
     setAutoScroll(true);
+    setTopologySheetOpen(false);
   }, [activeSessionId]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: resize textarea whenever draft text changes
@@ -387,12 +572,24 @@ export function ChatScreen({
       return;
     }
 
+    if (uploadingAttachmentCount > 0) {
+      showToast("附件正在上传，请稍候…", "default");
+      return;
+    }
+
     const trimmed = promptValue.trim();
-    if (!trimmed || sending) return;
+    if ((!trimmed && readyAttachmentIds.length === 0) || sending) return;
     setSending(true);
     try {
-      await sendPrompt(trimmed, activeSessionId);
+      await sendPrompt(
+        trimmed,
+        activeSessionId,
+        readyAttachmentIds.length > 0 ? readyAttachmentIds : undefined,
+      );
       setDraftsBySession((prev) => ({ ...prev, [draftKey]: "" }));
+      if (activeAttachments.length > 0) {
+        setAttachmentsBySession((prev) => ({ ...prev, [draftKey]: [] }));
+      }
       isPinnedRef.current = true;
       userScrolledUpRef.current = false;
       setAutoScroll(true);
@@ -406,102 +603,33 @@ export function ChatScreen({
 
   const selectedModel =
     models.find((m) => m.id === (activeSession?.modelId ?? defaultModelId)) ?? models[0] ?? null;
-  const thoughtLevels = selectedModel?.thoughtLevels ?? [];
-  const fullAccessDisabled =
-    !allowRemoteFullAccess && activeSession?.permissionMode !== "full-access";
 
   const shortModelName = selectedModel?.name
-    ? selectedModel.name.length > 14
-      ? `${selectedModel.name.slice(0, 12)}…`
+    ? selectedModel.name.length > 15
+      ? `${selectedModel.name.slice(0, 13)}…`
       : selectedModel.name
     : "模型";
 
+  const modeDisplayLabel =
+    activeSession?.mode === "plan"
+      ? "Plan"
+      : activeSession?.mode === "goal"
+        ? "Goal"
+        : "Agent";
+
+  const permissionShortLabel =
+    activeSession?.permissionMode === "full-access"
+      ? "Full"
+      : activeSession?.permissionMode === "accept-edits"
+        ? "Edits"
+        : activeSession?.permissionMode === "auto"
+          ? "Auto"
+          : "Ask";
+
+  const effectiveModeSheetOpen = modeSheetOpen || Boolean(controlsOpen && activeSession);
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
-      {/* Session Quick Controls Strip */}
-      {controlsOpen && activeSession ? (
-        <section
-          aria-label="会话配置"
-          className="animate-fade-in hairline-b shrink-0 space-y-2.5 bg-[var(--bg-surface)] px-3.5 py-3 shadow-[var(--shadow-card)]"
-        >
-          <div className="grid grid-cols-3 gap-1 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
-            {(["agent", "plan", "goal"] as SessionMode[]).map((mode) => {
-              const active = activeSession.mode === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => void handlePatchSession({ mode })}
-                  className={`h-8 rounded-[9px] text-[11.5px] uppercase tracking-[0.04em] transition active:opacity-80 ${
-                    active
-                      ? "bg-[var(--bg-surface)] font-bold text-[var(--accent-brand)] shadow-[var(--shadow-card)]"
-                      : "font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  {mode}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--text-muted)]">
-              <span>权限模式</span>
-              <select
-                value={activeSession.permissionMode}
-                onChange={(e) =>
-                  void handlePatchSession({ permissionMode: e.target.value as PermissionMode })
-                }
-                className="h-9 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none transition focus:border-[var(--accent-brand)]"
-              >
-                <option value="ask">Ask（逐次确认）</option>
-                <option value="accept-edits">Accept Edits</option>
-                <option value="auto">Auto</option>
-                <option value="full-access" disabled={fullAccessDisabled}>
-                  Full Access{fullAccessDisabled ? "（受桌面保护）" : ""}
-                </option>
-              </select>
-            </label>
-
-            <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--text-muted)]">
-              <span>模型</span>
-              <select
-                value={activeSession.modelId ?? ""}
-                onChange={(e) => void handlePatchSession({ modelId: e.target.value || null })}
-                className="h-9 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none transition focus:border-[var(--accent-brand)]"
-              >
-                <option value="">默认模型</option>
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {thoughtLevels.length > 0 ? (
-              <label className="col-span-2 flex flex-col gap-1 text-[11px] font-medium text-[var(--text-muted)] sm:col-span-1">
-                <span>思考深度</span>
-                <select
-                  value={activeSession.thoughtLevel ?? ""}
-                  onChange={(e) =>
-                    void handlePatchSession({ thoughtLevel: e.target.value || null })
-                  }
-                  className="h-9 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none transition focus:border-[var(--accent-brand)]"
-                >
-                  <option value="">默认</option>
-                  {thoughtLevels.map((tl) => (
-                    <option key={tl.value} value={tl.value}>
-                      {tl.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-          </div>
-        </section>
-      ) : null}
-
       {/* Cross-session Pending Approval Banner */}
       {otherSessionApprovalIds.length > 0 ? (
         <button
@@ -522,6 +650,58 @@ export function ChatScreen({
           </span>
           <span className="shrink-0 font-semibold">前往处理 →</span>
         </button>
+      ) : null}
+
+      {/* Session Multi-Agent Topology Strip (appears when current session has parent/child tree) */}
+      {sessionFamily ? (
+        <div
+          data-testid="chat-topology-banner"
+          className="hairline-b flex min-h-[38px] shrink-0 items-center justify-between gap-2 bg-[var(--bg-surface)]/92 px-3 py-1.5 text-[11.5px]"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            {sessionFamily.isViewingChild ? (
+              <button
+                type="button"
+                onClick={() => onJumpToSession(sessionFamily.rootSessionId)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] active:scale-95"
+              >
+                <ArrowLeft className="h-3 w-3" />
+                <span>主会话</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setTopologySheetOpen(true)}
+              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+            >
+              <Network className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
+              <span className="truncate font-semibold text-[var(--text-primary)]">
+                会话拓扑 · {sessionFamily.totalNodes} 节点
+              </span>
+              {sessionFamily.runningNodes > 0 ? (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-brand-soft)] px-1.5 py-px text-[10px] font-semibold text-[var(--accent-brand-text)]">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-brand)]" />
+                  {sessionFamily.runningNodes} 运行中
+                </span>
+              ) : null}
+              {sessionFamily.pendingApprovalNodes > 0 ? (
+                <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--status-warning-soft)] px-1.5 py-px text-[10px] font-semibold text-[var(--status-warning-fg)]">
+                  <AlertTriangle className="h-2.5 w-2.5" />
+                  {sessionFamily.pendingApprovalNodes}
+                </span>
+              ) : null}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setTopologySheetOpen(true)}
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-accent)] bg-[var(--accent-brand-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-brand-text)] transition active:scale-95"
+          >
+            <span>拓扑图</span>
+            <ChevronRight className="h-3 w-3" />
+          </button>
+        </div>
       ) : null}
 
       {/* Transcript & Live Stream Container */}
@@ -604,6 +784,7 @@ export function ChatScreen({
                       isRunning={segment.isRunning}
                       hasAnswerText={!segment.isRunning}
                       durationMs={segment.durationMs}
+                      onSelectSession={onJumpToSession}
                     />
                   ) : (
                     <TranscriptBlockView key={segment.key} block={segment.block} />
@@ -621,6 +802,7 @@ export function ChatScreen({
                         hasAnswerText={Boolean(liveStream.text) && !liveStream.settling}
                         startedAt={liveStream.startedAt ?? null}
                         defaultExpanded={liveStream.settling ? true : undefined}
+                        onSelectSession={onJumpToSession}
                       />
                     ) : null}
 
@@ -667,62 +849,8 @@ export function ChatScreen({
       {/* Sticky Priority Approval Dock */}
       <ApprovalDock />
 
-      {/* Quick Chips + Porcelain Floating Capsule Composer */}
+      {/* Modern Two-Tier Mobile Composer Card + Voice Tray + Bottom Sheets */}
       <div className="shrink-0 bg-[var(--bg-canvas)] px-3 pb-2.5 pt-1.5">
-        {activeSession ? (
-          <div className="no-scrollbar mx-auto mb-1.5 flex w-full max-w-2xl items-center gap-1.5 overflow-x-auto px-0.5">
-            <button
-              type="button"
-              onClick={() =>
-                void handlePatchSession({
-                  mode: activeSession.mode === "plan" ? "agent" : "plan",
-                })
-              }
-              className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold transition active:scale-95 ${
-                activeSession.mode === "plan"
-                  ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-[var(--shadow-card)]"
-              }`}
-            >
-              <span className="font-mono">
-                {activeSession.mode === "plan" ? "/agent" : "/plan"}
-              </span>
-              <span>{activeSession.mode === "plan" ? "切回执行" : "规划"}</span>
-            </button>
-
-            {onOpenDiffTab ? (
-              <button
-                type="button"
-                onClick={onOpenDiffTab}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] shadow-[var(--shadow-card)] transition active:scale-95"
-              >
-                <FileDiff className="h-3 w-3 text-[var(--accent-brand)]" />
-                <span>Diff</span>
-                {dirtyCount > 0 ? (
-                  <span className="rounded-full bg-[var(--accent-brand-soft)] px-1.5 font-mono text-[10px] font-semibold text-[var(--accent-brand)]">
-                    {dirtyCount}
-                  </span>
-                ) : null}
-              </button>
-            ) : null}
-
-            {onToggleControls ? (
-              <button
-                type="button"
-                onClick={onToggleControls}
-                className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition active:scale-95 ${
-                  controlsOpen
-                    ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-[var(--shadow-card)]"
-                }`}
-              >
-                <SlidersHorizontal className="h-3 w-3" />
-                <span>{shortModelName}</span>
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-
         <VoiceDictationTray
           controller={voiceDictation}
           onSwitchToDevice={() => {
@@ -732,7 +860,85 @@ export function ChatScreen({
           }}
         />
 
-        <div className="composer-porcelain mx-auto flex w-full max-w-2xl items-end gap-1.5 rounded-[24px] py-1.5 pl-4 pr-1.5 transition-colors focus-within:border-[var(--accent-brand)]">
+        {/* Hidden file inputs for gallery / camera / code & document picker */}
+        <input
+          ref={galleryInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          onChange={(ev) => void handleFilesSelected(ev)}
+          className="hidden"
+        />
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          onChange={(ev) => void handleFilesSelected(ev)}
+          className="hidden"
+        />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".ts,.tsx,.js,.jsx,.mjs,.cjs,.py,.go,.rs,.java,.kt,.swift,.c,.cpp,.h,.json,.md,.txt,.yaml,.yml,.toml,.sql,.css,.html,.xml,.csv,.log,.pdf,text/*"
+          multiple
+          onChange={(ev) => void handleFilesSelected(ev)}
+          className="hidden"
+        />
+
+        <div className="composer-porcelain mx-auto flex w-full max-w-2xl flex-col rounded-[22px] px-3 pb-2 pt-2.5 transition-colors focus-within:border-[var(--accent-brand)]">
+          {/* Selected Attachment Chips Strip */}
+          {activeAttachments.length > 0 ? (
+            <div className="no-scrollbar mb-2 flex items-center gap-2 overflow-x-auto pb-0.5">
+              {activeAttachments.map((att) => (
+                <div
+                  key={att.localId}
+                  className={`relative flex shrink-0 items-center gap-2 rounded-[12px] border px-2 py-1.5 text-[11.5px] ${
+                    att.error
+                      ? "border-[var(--status-error-border)] bg-[var(--status-error-soft)] text-[var(--status-error-fg)]"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-primary)]"
+                  }`}
+                >
+                  {att.type === "image" && att.previewDataUrl ? (
+                    <img
+                      src={att.previewDataUrl}
+                      alt={att.name}
+                      className="h-8 w-8 shrink-0 rounded-[7px] object-cover"
+                    />
+                  ) : (
+                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[7px] bg-[var(--bg-surface)] text-[var(--accent-brand)]">
+                      <FileText className="h-4 w-4" />
+                    </span>
+                  )}
+                  <div className="min-w-0 max-w-[120px]">
+                    <div className="truncate font-medium leading-tight">{att.name}</div>
+                    <div className="mt-0.5 flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                      {att.uploading ? (
+                        <>
+                          <Loader2 className="h-2.5 w-2.5 animate-spin text-[var(--accent-brand)]" />
+                          <span>上传中…</span>
+                        </>
+                      ) : att.error ? (
+                        <span className="truncate text-[var(--status-error)]">失败</span>
+                      ) : (
+                        <span className="font-mono">{formatFileSize(att.sizeBytes)}</span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`移除附件 ${att.name}`}
+                    onClick={() => handleRemoveAttachment(att.localId)}
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-surface)] text-[var(--text-muted)] active:scale-90"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          {/* Multiline Input */}
           <textarea
             ref={textareaRef}
             rows={1}
@@ -750,46 +956,164 @@ export function ChatScreen({
               }
             }}
             placeholder={activeSessionId ? "输入或语音听写指令…" : "请先选择或新建会话…"}
-            className="min-h-[34px] max-h-[132px] min-w-0 flex-1 resize-none border-0 bg-transparent py-[6px] text-[14.5px] leading-[1.48] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+            className="min-h-[34px] max-h-[132px] w-full resize-none border-0 bg-transparent px-1 py-[4px] text-[14.5px] leading-[1.48] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
           />
 
-          <VoiceMicButton controller={voiceDictation} disabled={!activeSessionId || sending} />
+          {/* Unified Bottom Action Bar: Left (+ Attachment, Mode/Perm, Model) | Right (Mic, Send/Stop) */}
+          <div className="mt-1.5 flex items-center justify-between gap-1.5">
+            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+              <button
+                type="button"
+                disabled={!activeSessionId || sending}
+                aria-label="添加附件"
+                title="上传图片、拍照或代码文件"
+                onClick={() => {
+                  if (!canUploadAttachments) {
+                    showToast("请先更新并重启桌面端以启用附件上传", "warn");
+                    return;
+                  }
+                  setAttachmentSheetOpen(true);
+                }}
+                className="inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition active:scale-95 disabled:opacity-40"
+              >
+                <Paperclip className="h-[15px] w-[15px]" />
+              </button>
 
-          {transcript.isRunning ? (
-            <button
-              type="button"
-              disabled={cancelling}
-              aria-label="停止生成"
-              title="停止生成"
-              onClick={() => void handleSendOrCancel()}
-              className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full border border-[var(--status-error-border)] bg-[var(--status-error-soft)] text-[var(--status-error)] transition active:scale-95 disabled:opacity-45"
-            >
-              {cancelling ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+              {activeSession ? (
+                <>
+                  <button
+                    type="button"
+                    aria-label="切换模式与权限"
+                    onClick={() => setModeSheetOpen(true)}
+                    className={`inline-flex h-[32px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${
+                      activeSession.mode === "plan"
+                        ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <Shield className="h-3 w-3 shrink-0 text-[var(--accent-brand)]" />
+                    <span>{modeDisplayLabel}</span>
+                    <span className="text-[10px] font-medium text-[var(--text-muted)]">
+                      · {permissionShortLabel}
+                    </span>
+                    <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label="切换模型与思考深度"
+                    onClick={() => setModelSheetOpen(true)}
+                    className="inline-flex h-[32px] max-w-[152px] shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition active:scale-95"
+                  >
+                    <SlidersHorizontal className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                    <span className="truncate">{shortModelName}</span>
+                    <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  </button>
+                </>
+              ) : null}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <VoiceMicButton controller={voiceDictation} disabled={!activeSessionId || sending} />
+
+              {transcript.isRunning ? (
+                <button
+                  type="button"
+                  disabled={cancelling}
+                  aria-label="停止生成"
+                  title="停止生成"
+                  onClick={() => void handleSendOrCancel()}
+                  className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full border border-[var(--status-error-border)] bg-[var(--status-error-soft)] text-[var(--status-error)] transition active:scale-95 disabled:opacity-45"
+                >
+                  {cancelling ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Square className="h-3 w-3 fill-current" />
+                  )}
+                  <span className="sr-only">停止生成</span>
+                </button>
               ) : (
-                <Square className="h-3 w-3 fill-current" />
+                <button
+                  type="button"
+                  disabled={
+                    sending ||
+                    uploadingAttachmentCount > 0 ||
+                    (!promptValue.trim() && readyAttachmentIds.length === 0) ||
+                    !activeSessionId
+                  }
+                  aria-label="发送"
+                  title="发送"
+                  onClick={() => void handleSendOrCancel()}
+                  className="btn-cobalt inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:bg-[var(--bg-active)] disabled:text-[var(--text-muted)] disabled:shadow-none"
+                >
+                  {sending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ArrowUp className="h-[17px] w-[17px] stroke-[2.5]" />
+                  )}
+                  <span className="sr-only">发送</span>
+                </button>
               )}
-              <span className="sr-only">停止生成</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={sending || !promptValue.trim() || !activeSessionId}
-              aria-label="发送"
-              title="发送"
-              onClick={() => void handleSendOrCancel()}
-              className="btn-cobalt inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:bg-[var(--bg-active)] disabled:text-[var(--text-muted)] disabled:shadow-none"
-            >
-              {sending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <ArrowUp className="h-[17px] w-[17px] stroke-[2.5]" />
-              )}
-              <span className="sr-only">发送</span>
-            </button>
-          )}
+            </div>
+          </div>
         </div>
       </div>
+
+      {/* Native-feel Bottom Sheets */}
+      <AttachmentPickerSheet
+        open={attachmentSheetOpen}
+        onClose={() => setAttachmentSheetOpen(false)}
+        onPickGallery={() => galleryInputRef.current?.click()}
+        onPickCamera={() => cameraInputRef.current?.click()}
+        onPickDocument={() => fileInputRef.current?.click()}
+      />
+
+      {activeSession ? (
+        <>
+          <ModePermissionSheet
+            open={effectiveModeSheetOpen}
+            mode={activeSession.mode}
+            permissionMode={activeSession.permissionMode}
+            allowRemoteFullAccess={allowRemoteFullAccess}
+            onClose={() => {
+              setModeSheetOpen(false);
+              if (controlsOpen && onToggleControls) onToggleControls();
+            }}
+            onChangeMode={(nextMode) => void handlePatchSession({ mode: nextMode })}
+            onChangePermission={(nextPerm) => void handlePatchSession({ permissionMode: nextPerm })}
+          />
+
+          <ModelPickerSheet
+            open={modelSheetOpen}
+            models={models}
+            selectedModelId={activeSession.modelId ?? defaultModelId ?? ""}
+            selectedThoughtLevel={activeSession.thoughtLevel ?? ""}
+            onClose={() => setModelSheetOpen(false)}
+            onSelectModel={(modelId, defaultThoughtLevel) =>
+              void handlePatchSession({
+                modelId,
+                ...(defaultThoughtLevel !== undefined ? { thoughtLevel: defaultThoughtLevel } : {}),
+              })
+            }
+            onSelectThoughtLevel={(level) => void handlePatchSession({ thoughtLevel: level })}
+          />
+        </>
+      ) : null}
+
+      <SessionTopologySheet
+        open={topologySheetOpen}
+        onClose={() => setTopologySheetOpen(false)}
+        family={sessionFamily}
+        runningSessionIds={runningSessionIds}
+        activeSessionId={activeSessionId}
+        pendingApprovalCountBySession={pendingApprovalCountBySession}
+        onSelectSession={onJumpToSession}
+        onStopSession={(sid) => {
+          void cancelTurn(sid)
+            .then(() => showToast("已发送停止子智能体信号", "default"))
+            .catch((err) => showToast(err instanceof Error ? err.message : String(err), "error"));
+        }}
+      />
     </div>
   );
 }

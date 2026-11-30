@@ -4,6 +4,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import type {
   AcpNormalizedEvent,
+  AttachmentInput,
   LanPairedDevice,
   LanWebUiStatus,
   ModelOption,
@@ -12,6 +13,7 @@ import type {
   PermissionMode,
   PlanApproval,
   Project,
+  QuotaStatus,
   ReviewStatusResult,
   Session,
   SessionMode,
@@ -44,6 +46,10 @@ const MAX_BODY_BYTES = 256 * 1024;
 const MAX_VOICE_BODY_BYTES = 1_800_000;
 const MAX_VOICE_AUDIO_BASE64_CHARS = 1_750_000;
 const MAX_VOICE_PROMPT_CHARS = 512;
+const MAX_ATTACHMENT_BODY_BYTES = 1_850_000;
+const MAX_ATTACHMENT_DECODED_BYTES = 1_350_000;
+const MAX_REMOTE_ATTACHMENTS_PER_PROMPT = 6;
+const MAX_REMOTE_ATTACHMENT_CACHE = 128;
 const MAX_PROMPT_CHARS = 64 * 1024;
 const MAX_THOUGHT_TRANSLATE_CHARS = 32 * 1024;
 const MAX_DIFF_ENTRY_CHARS = 120 * 1024;
@@ -90,7 +96,11 @@ export interface LanWebUiDelegate {
     pendingPlans?: PlanApproval[];
     isRunning: boolean;
   }>;
-  sendPrompt: (sessionId: string, text: string) => Promise<{ turnId: string; queued?: boolean }>;
+  sendPrompt: (
+    sessionId: string,
+    text: string,
+    attachments?: AttachmentInput[],
+  ) => Promise<{ turnId: string; queued?: boolean }>;
   cancelTurn: (sessionId: string) => Promise<void>;
   respondPermission: (input: {
     requestId: string;
@@ -157,6 +167,13 @@ export interface LanWebUiDelegate {
     language?: string;
     prompt?: string;
   }) => Promise<{ text: string; provider: string }>;
+  saveRemoteAttachment?: (input: {
+    name: string;
+    mimeType: string;
+    bytes: Buffer;
+    type: "image" | "file";
+  }) => Promise<AttachmentInput>;
+  getQuotaStatus?: (options?: { force?: boolean }) => Promise<QuotaStatus>;
   isRemoteFullAccessAllowed?: () => boolean;
 }
 
@@ -395,6 +412,10 @@ export class LanWebUiServer {
   private pairingExpiresAt: number | null = null;
   private devices = new Map<string, StoredDevice>();
   private relayDevices = new Map<string, StoredDevice>();
+  private remoteAttachments = new Map<
+    string,
+    { deviceId: string; attachment: AttachmentInput; createdAt: number }
+  >();
   private sseClients = new Map<ServerResponse, string>();
   private sseTickets = new Map<string, { deviceId: string; expiresAt: number }>();
   private readonly relayBridgeToken = crypto.randomBytes(32).toString("hex");
@@ -1432,6 +1453,8 @@ export class LanWebUiServer {
               approvals: Boolean(this.delegate.getAllPendingApprovals),
               translateThought: Boolean(this.delegate.translateThought),
               voiceTranscribe: Boolean(this.delegate.transcribeVoice),
+              attachments: Boolean(this.delegate.saveRemoteAttachment),
+              quota: Boolean(this.delegate.getQuotaStatus),
             },
           });
           return;
@@ -1590,6 +1613,88 @@ export class LanWebUiServer {
             const message = err instanceof Error ? err.message : "Voice transcription failed";
             sendJson(res, 503, { error: message });
           }
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/quota") {
+          if (!this.delegate.getQuotaStatus) {
+            sendJson(res, 501, { error: "Quota endpoint is not configured" });
+            return;
+          }
+          const force = url.searchParams.get("force") === "1" || url.searchParams.get("force") === "true";
+          try {
+            const quota = await this.delegate.getQuotaStatus({ force });
+            sendJson(res, 200, quota);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : "Failed to fetch quota status";
+            sendJson(res, 503, { error: message });
+          }
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/attachments/upload") {
+          if (!this.delegate.saveRemoteAttachment) {
+            sendJson(res, 501, { error: "Remote attachment upload is not configured" });
+            return;
+          }
+          const body = await readJsonBody(req, MAX_ATTACHMENT_BODY_BYTES);
+          const rawName = typeof body.name === "string" ? body.name.trim() : "";
+          const rawMime = typeof body.mimeType === "string" ? body.mimeType.trim().toLowerCase() : "";
+          let dataBase64 = typeof body.dataBase64 === "string" ? body.dataBase64.trim() : "";
+          if (dataBase64.startsWith("data:")) {
+            const commaIdx = dataBase64.indexOf(",");
+            if (commaIdx !== -1) {
+              dataBase64 = dataBase64.slice(commaIdx + 1).trim();
+            }
+          }
+          if (!dataBase64) {
+            sendJson(res, 400, { error: "dataBase64 is required" });
+            return;
+          }
+          const maxB64Chars = Math.ceil((MAX_ATTACHMENT_DECODED_BYTES * 4) / 3) + 32;
+          if (dataBase64.length > maxB64Chars) {
+            sendJson(res, 413, { error: "Attachment exceeds 1.3MB mobile transfer limit" });
+            return;
+          }
+          const bytes = Buffer.from(dataBase64, "base64");
+          if (bytes.length === 0) {
+            sendJson(res, 400, { error: "Attachment payload is empty" });
+            return;
+          }
+          if (bytes.length > MAX_ATTACHMENT_DECODED_BYTES) {
+            sendJson(res, 413, { error: "Attachment exceeds 1.3MB mobile transfer limit" });
+            return;
+          }
+          const mimeType = rawMime || "application/octet-stream";
+          const explicitType = body.type === "image" || body.type === "file" ? body.type : null;
+          const kind: "image" | "file" =
+            explicitType ?? (mimeType.startsWith("image/") ? "image" : "file");
+          const safeName = (rawName || (kind === "image" ? "image.jpg" : "attachment.txt")).slice(0, 120);
+
+          const saved = await this.delegate.saveRemoteAttachment({
+            name: safeName,
+            mimeType,
+            bytes,
+            type: kind,
+          });
+          const attachmentId = crypto.randomUUID();
+          while (this.remoteAttachments.size >= MAX_REMOTE_ATTACHMENT_CACHE) {
+            const oldestKey = this.remoteAttachments.keys().next().value;
+            if (!oldestKey) break;
+            this.remoteAttachments.delete(oldestKey);
+          }
+          this.remoteAttachments.set(attachmentId, {
+            deviceId: authed.id,
+            attachment: saved,
+            createdAt: Date.now(),
+          });
+          sendJson(res, 200, {
+            id: attachmentId,
+            name: saved.name,
+            mimeType: saved.mimeType,
+            type: saved.type,
+            sizeBytes: bytes.length,
+          });
           return;
         }
 
@@ -1796,16 +1901,51 @@ export class LanWebUiServer {
         if (method === "POST" && promptMatch?.[1]) {
           const sessionId = safeDecodePathParam(promptMatch[1]);
           const body = await readJsonBody(req);
-          const text = typeof body.text === "string" ? body.text.trim() : "";
-          if (!text) {
-            sendJson(res, 400, { error: "Prompt text is required" });
-            return;
-          }
-          if (text.length > MAX_PROMPT_CHARS) {
+          const rawText = typeof body.text === "string" ? body.text.trim() : "";
+          if (rawText.length > MAX_PROMPT_CHARS) {
             sendJson(res, 400, { error: "Prompt text exceeds maximum allowed length" });
             return;
           }
-          const result = await this.delegate.sendPrompt(sessionId, text);
+
+          const resolvedAttachments: AttachmentInput[] = [];
+          const consumedIds: string[] = [];
+          if (Array.isArray(body.attachmentIds) && body.attachmentIds.length > 0) {
+            if (body.attachmentIds.length > MAX_REMOTE_ATTACHMENTS_PER_PROMPT) {
+              sendJson(res, 400, {
+                error: `At most ${MAX_REMOTE_ATTACHMENTS_PER_PROMPT} attachments per prompt`,
+              });
+              return;
+            }
+            for (const rawId of body.attachmentIds) {
+              if (typeof rawId !== "string" || !rawId.trim()) {
+                sendJson(res, 400, { error: "Invalid attachmentId" });
+                return;
+              }
+              const entry = this.remoteAttachments.get(rawId.trim());
+              if (!entry || entry.deviceId !== authed.id) {
+                sendJson(res, 404, { error: "Attachment not found or expired, please re-upload" });
+                return;
+              }
+              resolvedAttachments.push(entry.attachment);
+              consumedIds.push(rawId.trim());
+            }
+          }
+
+          const effectiveText =
+            rawText || (resolvedAttachments.length > 0 ? "请查看附件并处理。" : "");
+          if (!effectiveText) {
+            sendJson(res, 400, { error: "Prompt text or attachments required" });
+            return;
+          }
+
+          const result = await this.delegate.sendPrompt(
+            sessionId,
+            effectiveText,
+            resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
+          );
+          for (const id of consumedIds) {
+            this.remoteAttachments.delete(id);
+          }
           sendJson(res, 200, { ok: true, ...result });
           return;
         }

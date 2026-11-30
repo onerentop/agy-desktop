@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { enableCompileCache } from "node:module";
 import path from "node:path";
 import type {
@@ -497,7 +498,51 @@ app
           isRunning: activeIds.has(sessionId),
         };
       },
-      sendPrompt: (sessionId, text) => activeAgent.sendPrompt({ sessionId, text }),
+      sendPrompt: (sessionId, text, attachments) =>
+        activeAgent.sendPrompt({
+          sessionId,
+          text,
+          ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        }),
+      saveRemoteAttachment: async ({ name, mimeType, bytes, type }) => {
+        const dir = path.join(userDataDir, "remote-attachments");
+        await fs.promises.mkdir(dir, { recursive: true });
+        const extFromName = path.extname(name).replace(/[^a-zA-Z0-9.]/g, "").slice(0, 12);
+        const ext =
+          extFromName ||
+          (mimeType.includes("png")
+            ? ".png"
+            : mimeType.includes("webp")
+              ? ".webp"
+              : mimeType.includes("jpeg") || mimeType.includes("jpg")
+                ? ".jpg"
+                : mimeType.includes("pdf")
+                  ? ".pdf"
+                  : ".txt");
+        const base = path
+          .basename(name, path.extname(name))
+          .replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "_")
+          .slice(0, 40) || "attachment";
+        const filePath = path.join(dir, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${base}${ext}`);
+        await fs.promises.writeFile(filePath, bytes);
+        return {
+          name: `${base}${ext}`,
+          path: filePath,
+          mimeType,
+          type,
+        };
+      },
+      getQuotaStatus: async (opts) => {
+        if (opts?.force) {
+          await activeAgent.fetchOfficialQuota({ force: true }).catch(() => {});
+        }
+        const status = await activeAgent.getQuotaStatus();
+        if (!status.officialQuota && !opts?.force) {
+          await activeAgent.fetchOfficialQuota({ force: false }).catch(() => {});
+          return activeAgent.getQuotaStatus();
+        }
+        return status;
+      },
       cancelTurn: (sessionId) => activeAgent.cancelTurn(sessionId),
       respondPermission: (input) => activeAgent.respondPermission(input),
       respondAsk: (input) => activeAgent.respondAsk(input),

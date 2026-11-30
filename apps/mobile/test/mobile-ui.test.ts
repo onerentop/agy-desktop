@@ -15,6 +15,10 @@ import {
 } from "../src/components/ApprovalCards.tsx";
 import { BottomNav } from "../src/components/BottomNav.tsx";
 import { MarkdownView } from "../src/components/MarkdownView.tsx";
+import { SessionTopologySheet } from "../src/components/MobileTopologyGraph.tsx";
+import { QuotaSheet } from "../src/components/QuotaSheet.tsx";
+import { SessionDrawer } from "../src/components/SessionDrawer.tsx";
+import { TopBar } from "../src/components/TopBar.tsx";
 import { ApprovalsScreen } from "../src/screens/ApprovalsScreen.tsx";
 import { ChatScreen, normalizeLegacyTurnBlockOrder } from "../src/screens/ChatScreen.tsx";
 import { DiffScreen } from "../src/screens/DiffScreen.tsx";
@@ -28,6 +32,12 @@ import {
 import { resetMobileStoreForTest, useMobileStore } from "../src/stores/mobileStore.ts";
 import { formatRelativeTime, parseUnifiedDiffLines } from "../src/utils/format.ts";
 import { parseSafeMarkdown, sanitizeExternalUrl } from "../src/utils/markdown.ts";
+import {
+  buildSessionFamilyTree,
+  computeDelegationFlowLayout,
+  computeSessionForestLayout,
+  expandDelegationTools,
+} from "../src/utils/topologyLayout.ts";
 import {
   filterSupersededLiveBlocks,
   mergePersistedAndLiveProcessEntries,
@@ -775,5 +785,465 @@ describe("Mobile UI Screens & Components", () => {
     expect(steeredHtml).toContain("引导");
     expect(steeredHtml).toContain("已完成执行");
     expect(steeredHtml).toContain("已完成双端检查。");
+  });
+
+  it("renders Desktop-identical SessionDrawer with Pinned section, collapsible Projects, subagent tree, and Temporary section", () => {
+    const now = Date.now();
+    useMobileStore.setState({
+      projects: [
+        {
+          id: "proj-main",
+          name: "agy-desktop",
+          rootPath: "/repo/agy-desktop",
+          roots: [
+            {
+              id: "root-1",
+              projectId: "proj-main",
+              path: "/repo/agy-desktop",
+              isPrimary: true,
+              sortOrder: 0,
+              createdAt: now - 10_000,
+            },
+          ],
+          pinned: true,
+          archived: false,
+          sortOrder: 0,
+          instructionsEnabled: true,
+          remoteHostId: null,
+          remotePath: null,
+          createdAt: now - 10_000,
+          updatedAt: now,
+        },
+      ],
+      sessions: [
+        makeSession({
+          id: "sess-pinned",
+          projectId: "proj-main",
+          title: "置顶主线任务",
+          pinned: true,
+          updatedAt: now - 1_000,
+        }),
+        makeSession({
+          id: "sess-parent",
+          projectId: "proj-main",
+          title: "多智能体重构",
+          worktreePath: "/repo/.wt/feat-tree",
+          worktreeBranch: "feat/sidebar-tree",
+          updatedAt: now - 2_000,
+        }),
+        makeSession({
+          id: "sess-child-1",
+          projectId: "proj-main",
+          parentSessionId: "sess-parent",
+          title: "子任务：前端排查",
+          workerRole: "代码探索者",
+          workerStatus: "running",
+          createdAt: now - 1_500,
+          updatedAt: now - 500,
+        }),
+        makeSession({
+          id: "sess-temp",
+          projectId: null,
+          title: "随手问个问题",
+          updatedAt: now - 3_000,
+        }),
+        makeSession({
+          id: "sess-sched",
+          projectId: "proj-main",
+          title: "定时巡检任务",
+          isScheduled: true,
+          updatedAt: now - 4_000,
+        }),
+      ],
+      activeSessionId: "sess-parent",
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(SessionDrawer, {
+        open: true,
+        onClose: () => {},
+        onSelectSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+
+    // Pinned section -> Projects section -> Temporary section order matches Desktop Sidebar
+    const idxPinned = html.indexOf("已置顶");
+    const idxProjects = html.indexOf("agy-desktop");
+    const idxTemp = html.indexOf("临时会话");
+    expect(idxPinned).toBeGreaterThan(-1);
+    expect(idxProjects).toBeGreaterThan(idxPinned);
+    expect(idxTemp).toBeGreaterThan(idxProjects);
+
+    // Worktree branch pill, subagent running badge, child role badge & auto-expanded child row
+    expect(html).toContain("置顶主线任务");
+    expect(html).toContain("feat/sidebar-tree");
+    expect(html).toContain("1/1");
+    expect(html).toContain("子任务：前端排查");
+    expect(html).toContain("代码探索者");
+    expect(html).toContain("随手问个问题");
+    // Scheduled sessions must be excluded from main sidebar list like Desktop
+    expect(html).not.toContain("定时巡检任务");
+    // Sort trigger exists
+    expect(html).toContain("排序会话");
+  });
+
+  it("renders unified two-tier mobile Composer (attachment + mode/perm + model), TopBar quota pill, and QuotaSheet", () => {
+    const sess = makeSession({
+      id: "sess-composer",
+      mode: "agent",
+      permissionMode: "auto",
+      modelId: "gemini-4-neon",
+    });
+    const now = Date.now();
+    useMobileStore.setState({
+      sessions: [sess],
+      activeSessionId: sess.id,
+      models: [
+        {
+          id: "gemini-4-neon",
+          name: "Gemini 4 Neon",
+          thoughtLevels: [
+            { value: "low", label: "低" },
+            { value: "high", label: "高" },
+          ],
+        },
+      ],
+      capabilities: {
+        projects: true,
+        models: true,
+        createSession: true,
+        updateSession: true,
+        diff: true,
+        plans: true,
+        approvals: true,
+        attachments: true,
+        quota: true,
+      },
+      quota: {
+        data: {
+          state: "available",
+          authMethod: "oauth-personal",
+          profileName: "pro-user",
+          credentialSource: "cli",
+          summary: "额度正常",
+          details: "ok",
+          checkedAt: now,
+          tierName: "Antigravity Pro",
+          officialQuota: {
+            groups: [
+              {
+                name: "Gemini 旗舰组",
+                buckets: [
+                  {
+                    id: "b1",
+                    name: "Gemini 4 Neon",
+                    window: "5 小时滚动配额",
+                    remainingFraction: 0.42,
+                    resetTime: new Date(now + 2 * 3_600_000).toISOString(),
+                  },
+                ],
+              },
+            ],
+            fetchedAt: now,
+            profileSlug: "pro-user",
+          },
+        },
+        loading: false,
+        error: null,
+        fetchedAt: now,
+      },
+      transcript: {
+        session: sess,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        isRunning: false,
+        loading: false,
+        error: null,
+      },
+    });
+
+    // ChatScreen unified bottom bar includes attachment button, mode/perm pill, and model pill
+    const chatHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(chatHtml).toContain("添加附件");
+    expect(chatHtml).toContain("切换模式与权限");
+    expect(chatHtml).toContain("切换模型与思考深度");
+    expect(chatHtml).toContain("Agent");
+    expect(chatHtml).toContain("Auto");
+    expect(chatHtml).toContain("Gemini 4 Neon");
+    // No redundant /plan chip or Diff chip above composer anymore
+    expect(chatHtml).not.toContain("/plan");
+
+    // TopBar shows clean quota pill with lowest remaining percent (42%)
+    const topBarHtml = renderToStaticMarkup(
+      createElement(TopBar, {
+        activeTab: "chat",
+        onToggleDrawer: () => {},
+        onOpenNewSession: () => {},
+        onOpenQuota: () => {},
+      }),
+    );
+    expect(topBarHtml).toContain("42%");
+    expect(topBarHtml).toContain("查看模型额度");
+
+    // QuotaSheet displays tier, group, bar percent, and reset countdown
+    const quotaHtml = renderToStaticMarkup(
+      createElement(QuotaSheet, { open: true, onClose: () => {} }),
+    );
+    expect(quotaHtml).toContain("模型剩余额度");
+    expect(quotaHtml).toContain("Antigravity Pro");
+    expect(quotaHtml).toContain("Gemini 旗舰组");
+    expect(quotaHtml).toContain("42%");
+    expect(quotaHtml).toContain("后重置");
+
+    // HostsScreen also includes quota panel & new capabilities
+    const hostsHtml = renderToStaticMarkup(createElement(HostsScreen, { onOpenPairNew: () => {} }));
+    expect(hostsHtml).toContain("模型剩余额度");
+    expect(hostsHtml).toContain("附件上传");
+    expect(hostsHtml).toContain("额度查询");
+  });
+
+  it("renders inline delegation topology graphs in ChatScreen and full family SessionTopologySheet", () => {
+    const now = Date.now();
+    const rootSess = makeSession({
+      id: "sess-topo-root",
+      projectId: "proj-1",
+      title: "重构手机端架构",
+      mode: "agent",
+      permissionMode: "auto",
+      modelId: "gemini-4",
+      createdAt: now - 120_000,
+      updatedAt: now - 2_000,
+    });
+    const childA = makeSession({
+      ...rootSess,
+      id: "sess-topo-child-a",
+      title: "前端目录结构分析",
+      parentSessionId: rootSess.id,
+      workerRole: "前端分析",
+      workerTask: "分析前端组件",
+      workerStatus: "completed",
+      workerSummary: "已梳理 12 个页面组件",
+      worktreeBranch: "feat/ui-scan",
+      createdAt: now - 90_000,
+      updatedAt: now - 30_000,
+    });
+    const childB = makeSession({
+      ...rootSess,
+      id: "sess-topo-child-b",
+      title: "后端接口审计",
+      parentSessionId: rootSess.id,
+      workerRole: "后端审计",
+      workerTask: "审计 API 接口",
+      workerStatus: "running",
+      createdAt: now - 80_000,
+      updatedAt: now - 1_000,
+    });
+    const grandChild = makeSession({
+      ...rootSess,
+      id: "sess-topo-grand-1",
+      title: "权限中间件深查",
+      parentSessionId: childB.id,
+      workerRole: "安全审查",
+      workerStatus: "running",
+      createdAt: now - 40_000,
+      updatedAt: now - 1_000,
+    });
+
+    const allSessions = [rootSess, childA, childB, grandChild];
+    const runningSet = new Set([childB.id, grandChild.id]);
+
+    // 1. Pure topology layout & family tree contracts
+    const family = buildSessionFamilyTree({
+      sessions: allSessions,
+      activeSessionId: childB.id,
+      runningSessionIds: runningSet,
+      pendingApprovalCountBySession: { [grandChild.id]: 1 },
+    });
+    expect(family).not.toBeNull();
+    expect(family!.rootSessionId).toBe(rootSess.id);
+    expect(family!.totalNodes).toBe(4);
+    expect(family!.runningNodes).toBe(2);
+    expect(family!.pendingApprovalNodes).toBe(1);
+    expect(family!.isViewingChild).toBe(true);
+
+    const forestLayout = computeSessionForestLayout({
+      roots: [family!.root],
+      runningSessionIds: runningSet,
+    });
+    expect(forestLayout.placements).toHaveLength(4);
+    expect(forestLayout.edges).toHaveLength(3);
+    expect(forestLayout.width).toBeGreaterThan(500);
+
+    const expanded = expandDelegationTools([
+      {
+        kind: "tool",
+        id: "b-del",
+        toolCallId: "tc-batch-1",
+        title: "delegate_task",
+        rawTitle: "mcp_agy-browser_delegate_task",
+        category: "agent",
+        status: "in_progress",
+        rawInput: {
+          tasks: [
+            { title: "前端目录结构分析", role: "前端分析", task: "分析前端组件" },
+            { title: "后端接口审计", role: "后端审计", task: "审计 API 接口" },
+          ],
+        },
+        output: JSON.stringify({
+          batch: true,
+          results: [
+            {
+              title: "前端目录结构分析",
+              role: "前端分析",
+              childSessionId: childA.id,
+              status: "completed",
+              durationMs: 14_000,
+            },
+            {
+              title: "后端接口审计",
+              role: "后端审计",
+              childSessionId: childB.id,
+              status: "running",
+            },
+          ],
+        }),
+      },
+    ]);
+    expect(expanded).toHaveLength(2);
+
+    const flowLayout = computeDelegationFlowLayout({
+      workers: [
+        { id: "w1", childSessionId: childA.id, title: "前端目录结构分析", role: "前端分析", status: "completed" },
+        { id: "w2", childSessionId: childB.id, title: "后端接口审计", role: "后端审计", status: "running" },
+      ],
+    });
+    expect(flowLayout.workerBoxes).toHaveLength(2);
+    expect(flowLayout.edges).toHaveLength(4);
+
+    // 2. ChatScreen displays inline delegation topology graph & top family banner
+    useMobileStore.setState({
+      sessions: allSessions,
+      activeSessionId: rootSess.id,
+      transcript: {
+        session: rootSess,
+        blocks: [
+          {
+            id: "u1",
+            sessionId: rootSess.id,
+            turnId: "turn-1",
+            role: "user",
+            kind: "text",
+            payload: { text: "并行分析前后端模块" },
+            seq: 1,
+            createdAt: now - 100_000,
+          },
+          {
+            id: "t1",
+            sessionId: rootSess.id,
+            turnId: "turn-1",
+            role: "assistant",
+            kind: "tool_call",
+            payload: {
+              toolCallId: "tc-batch-1",
+              title: "delegate_task",
+              kind: "other",
+              status: "completed",
+              rawInput: {
+                tasks: [
+                  { title: "前端目录结构分析", role: "前端分析", task: "分析前端组件" },
+                  { title: "后端接口审计", role: "后端审计", task: "审计 API 接口" },
+                ],
+              },
+              output: JSON.stringify({
+                batch: true,
+                results: [
+                  {
+                    title: "前端目录结构分析",
+                    role: "前端分析",
+                    childSessionId: childA.id,
+                    status: "completed",
+                    durationMs: 14_000,
+                  },
+                  {
+                    title: "后端接口审计",
+                    role: "后端审计",
+                    childSessionId: childB.id,
+                    status: "running",
+                  },
+                ],
+              }),
+            },
+            seq: 2,
+            createdAt: now - 95_000,
+          },
+          {
+            id: "a1",
+            sessionId: rootSess.id,
+            turnId: "turn-1",
+            role: "assistant",
+            kind: "text",
+            payload: { text: "已启动两个并行子智能体分析模块。" },
+            seq: 3,
+            createdAt: now - 10_000,
+          },
+        ],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        isRunning: false,
+        loading: false,
+        error: null,
+      },
+    });
+
+    const chatHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    // Top session family topology banner
+    expect(chatHtml).toContain("chat-topology-banner");
+    expect(chatHtml).toContain("会话拓扑 · 4 节点");
+    expect(chatHtml).toContain("2 运行中");
+    // Inline delegation topology graph stays directly visible even when process pill is collapsed
+    expect(chatHtml).toContain("mobile-subagent-group-card");
+    expect(chatHtml).toContain("mobile-delegation-topology-graph");
+    expect(chatHtml).toContain("前端目录结构分析");
+    expect(chatHtml).toContain("后端接口审计");
+    expect(chatHtml).toContain("权限中间件深查");
+    expect(chatHtml).toContain("等待子智能体返回");
+
+    // 3. Full SessionTopologySheet renders parent -> child -> grandchild forest with return button
+    const sheetHtml = renderToStaticMarkup(
+      createElement(SessionTopologySheet, {
+        open: true,
+        onClose: () => {},
+        family,
+        runningSessionIds: runningSet,
+        activeSessionId: childB.id,
+        pendingApprovalCountBySession: { [grandChild.id]: 1 },
+        onSelectSession: () => {},
+        onStopSession: () => {},
+      }),
+    );
+    expect(sheetHtml).toContain("mobile-session-forest-graph");
+    expect(sheetHtml).toContain("会话拓扑图");
+    expect(sheetHtml).toContain("4 节点");
+    expect(sheetHtml).toContain("重构手机端架构");
+    expect(sheetHtml).toContain("权限中间件深查");
+    expect(sheetHtml).toContain("返回主会话");
   });
 });

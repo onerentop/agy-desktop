@@ -5,6 +5,7 @@ import type {
   PendingPermissionRequest,
   PermissionMode,
   PlanApproval,
+  QuotaStatus,
   ReviewStatusResult,
   Session,
   SessionMode,
@@ -56,6 +57,8 @@ export interface RemoteServerCapabilities {
   approvals: boolean;
   translateThought?: boolean;
   voiceTranscribe?: boolean;
+  attachments?: boolean;
+  quota?: boolean;
 }
 
 export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
@@ -68,7 +71,24 @@ export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
   approvals: false,
   translateThought: false,
   voiceTranscribe: false,
+  attachments: false,
+  quota: false,
 };
+
+export interface UploadedAttachmentResult {
+  id: string;
+  name: string;
+  mimeType: string;
+  type: "image" | "file";
+  sizeBytes: number;
+}
+
+export interface QuotaViewState {
+  data: QuotaStatus | null;
+  loading: boolean;
+  error: string | null;
+  fetchedAt: number | null;
+}
 
 export type VoiceEngineMode = "desktop" | "device";
 export type VoiceLanguageCode = "auto" | "zh-CN" | "en-US" | "ja-JP";

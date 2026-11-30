@@ -12,13 +12,19 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMobileStore } from "../stores/mobileStore.ts";
+import {
+  isSubagentDelegationTool,
+  isSubagentPlumbingTool,
+  type MobileToolEntry,
+} from "../utils/topologyLayout.ts";
 import type {
   MobileProcessEntry,
   MobileProcessSummary,
   MobileProcessToolCategory,
 } from "../utils/turnProcessModel.ts";
+import { MobileSubagentGroupCard } from "./MobileTopologyGraph.tsx";
 
 export function isLikelyEnglishThought(text: string): boolean {
   const trimmed = text.trim();
@@ -312,6 +318,7 @@ export function MobileProcessDisclosure({
   durationMs = null,
   startedAt = null,
   defaultExpanded,
+  onSelectSession,
 }: {
   entries: MobileProcessEntry[];
   summary: MobileProcessSummary;
@@ -320,6 +327,7 @@ export function MobileProcessDisclosure({
   durationMs?: number | null;
   startedAt?: number | null;
   defaultExpanded?: boolean;
+  onSelectSession?: (sessionId: string) => void;
 }) {
   // Desktop-identical auto-disclosure: expand while running before answer text arrives,
   // auto-collapse into a clean pill once answer text streams or turn finishes.
@@ -345,7 +353,52 @@ export function MobileProcessDisclosure({
     return () => window.clearInterval(timer);
   }, [isRunning, startedAt, durationMs]);
 
-  if (entries.length === 0) return null;
+  type DisplayEntry =
+    | MobileProcessEntry
+    | { kind: "subagent_group"; id: string; tools: MobileToolEntry[] }
+    | { kind: "subagent_wait"; id: string };
+
+  const displayEntries = useMemo(() => {
+    const out: DisplayEntry[] = [];
+    for (const entry of entries) {
+      if (entry.kind === "tool") {
+        if (isSubagentDelegationTool(entry)) {
+          const prev = out[out.length - 1];
+          if (prev && prev.kind === "subagent_group") {
+            prev.tools.push(entry);
+          } else {
+            out.push({
+              kind: "subagent_group",
+              id: `subgrp-${entry.id}`,
+              tools: [entry],
+            });
+          }
+          continue;
+        }
+        if (isSubagentPlumbingTool(entry) && entry.status !== "failed") {
+          if (entry.status === "in_progress" || entry.status === "pending") {
+            const prev = out[out.length - 1];
+            if (prev?.kind !== "subagent_wait") {
+              out.push({ kind: "subagent_wait", id: `subwait-${entry.id}` });
+            }
+          }
+          continue;
+        }
+      }
+      out.push(entry);
+    }
+    return out;
+  }, [entries]);
+
+  const subagentGroups = useMemo(
+    () =>
+      displayEntries.filter(
+        (e): e is Extract<DisplayEntry, { kind: "subagent_group" }> => e.kind === "subagent_group",
+      ),
+    [displayEntries],
+  );
+
+  if (displayEntries.length === 0) return null;
 
   const elapsedLabel = formatElapsed(liveElapsedMs);
   const statusLabel = isRunning
@@ -354,7 +407,7 @@ export function MobileProcessDisclosure({
       ? "执行含异常"
       : "已完成执行";
 
-  const lastEntryIdx = entries.length - 1;
+  const lastEntryIdx = displayEntries.length - 1;
 
   return (
     <div className="min-w-0">
@@ -399,10 +452,46 @@ export function MobileProcessDisclosure({
         />
       </button>
 
+      {/* Keep delegation topology graphs visible directly in chat even when process pill is collapsed */}
+      {!open && subagentGroups.length > 0 ? (
+        <div className="mt-2 space-y-2">
+          {subagentGroups.map((group) => (
+            <MobileSubagentGroupCard
+              key={group.id}
+              tools={group.tools}
+              onSelectSession={onSelectSession}
+            />
+          ))}
+        </div>
+      ) : null}
+
       {/* Desktop-style vertical timeline rail */}
       {open ? (
         <div className="ml-3 mt-2 border-l border-[var(--border-hairline)] pl-3.5">
-          {entries.map((entry, idx) => {
+          {displayEntries.map((entry, idx) => {
+            if (entry.kind === "subagent_group") {
+              return (
+                <div key={entry.id} className="relative py-1">
+                  <TimelineNodeDot tone="neutral" />
+                  <MobileSubagentGroupCard
+                    tools={entry.tools}
+                    onSelectSession={onSelectSession}
+                  />
+                </div>
+              );
+            }
+            if (entry.kind === "subagent_wait") {
+              return (
+                <div
+                  key={entry.id}
+                  className="relative flex items-center gap-1.5 py-1 text-[11.5px] text-[var(--text-muted)]"
+                >
+                  <TimelineNodeDot tone="neutral" running />
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-brand)]" />
+                  <span>正在等待子智能体返回…</span>
+                </div>
+              );
+            }
             if (entry.kind === "thinking") {
               return (
                 <ThinkingTimelineStep

@@ -20,6 +20,7 @@ import {
   Wifi,
 } from "lucide-react";
 import { useState } from "react";
+import { QuotaSummaryPanel } from "../components/QuotaSheet.tsx";
 import { showToast } from "../components/ToastHost.tsx";
 import { getMobileBridge } from "../services/nativeBridge.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
@@ -200,6 +201,8 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
     { key: "approvals", label: "审批" },
     { key: "translateThought", label: "中文思考" },
     { key: "voiceTranscribe", label: "语音听写" },
+    { key: "attachments", label: "附件上传" },
+    { key: "quota", label: "额度查询" },
   ];
 
   const enabledCapCount = capabilityItems.filter((item) => Boolean(capabilities[item.key])).length;
@@ -367,6 +370,24 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               </button>
             </div>
           </div>
+        </section>
+
+        {/* Account & Model Quota Card */}
+        <section className="porcelain-card flex flex-col gap-3 rounded-[16px] px-3.5 py-3">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
+              <Gauge className="h-3.5 w-3.5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                模型剩余额度
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                实时同步桌面端账号配额与重置周期
+              </div>
+            </div>
+          </div>
+          <QuotaSummaryPanel compact={false} />
         </section>
 
         {/* Overview Bento Pair */}

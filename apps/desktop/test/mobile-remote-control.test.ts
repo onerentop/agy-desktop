@@ -1311,4 +1311,124 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     expect(html).toContain("renderProcessDisclosureHtml");
     expect(html).toContain('ev.type === "turn_steered"');
   });
+
+  it("supports remote attachment upload scoped per device, prompt forwarding with attachments, and GET /api/quota", async () => {
+    const sendPromptSpy = vi.fn(async (_sid: string, _text: string, _atts?: unknown[]) => ({
+      turnId: "t-att",
+    }));
+    const quotaSpy = vi.fn(async (opts?: { force?: boolean }) => ({
+      state: "available" as const,
+      authMethod: "oauth-personal" as const,
+      profileName: "default",
+      credentialSource: "cli",
+      summary: opts?.force ? "已强制刷新" : "缓存额度",
+      details: "ok",
+      checkedAt: Date.now(),
+      tierName: "Pro",
+      officialQuota: {
+        groups: [
+          {
+            name: "Gemini",
+            buckets: [
+              {
+                id: "g-pro",
+                name: "Gemini 3 Pro",
+                window: "5h",
+                remainingFraction: 0.72,
+                resetTime: new Date(Date.now() + 3_600_000).toISOString(),
+              },
+            ],
+          },
+        ],
+        fetchedAt: Date.now(),
+        profileSlug: "default",
+      },
+    }));
+
+    const srv = new LanWebUiServer({
+      listSessions: async () => [],
+      getSessionTranscript: async () => ({
+        session: null,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        isRunning: false,
+      }),
+      sendPrompt: sendPromptSpy,
+      cancelTurn: async () => {},
+      respondPermission: async () => {},
+      respondAsk: async () => {},
+      saveRemoteAttachment: async ({ name, mimeType, type }) => ({
+        name,
+        path: `/tmp/remote-attachments/${name}`,
+        mimeType,
+        type,
+      }),
+      getQuotaStatus: quotaSpy,
+    });
+    activeServers.push(srv);
+    const st = await srv.start(0);
+    const base = `http://127.0.0.1:${st.port}`;
+
+    // Pair device A
+    const pairA = await (
+      await fetch(`${base}/api/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: st.pairingCode, label: "iPhone A" }),
+      })
+    ).json();
+    const headersA = {
+      Authorization: `Bearer ${(pairA as { token: string }).token}`,
+      "Content-Type": "application/json",
+    };
+
+    // Capabilities include attachments & quota
+    const statusBody = (await (await fetch(`${base}/api/status`, { headers: headersA })).json()) as {
+      capabilities: { attachments: boolean; quota: boolean };
+    };
+    expect(statusBody.capabilities.attachments).toBe(true);
+    expect(statusBody.capabilities.quota).toBe(true);
+
+    // Upload image attachment -> returns opaque id without leaking desktop path
+    const uploadRes = await fetch(`${base}/api/attachments/upload`, {
+      method: "POST",
+      headers: headersA,
+      body: JSON.stringify({
+        name: "screen.png",
+        mimeType: "image/png",
+        type: "image",
+        dataBase64: Buffer.from("fake-png-bytes").toString("base64"),
+      }),
+    });
+    expect(uploadRes.status).toBe(200);
+    const uploaded = (await uploadRes.json()) as { id: string; name: string; path?: string };
+    expect(uploaded.id).toBeTruthy();
+    expect(uploaded.path).toBeUndefined();
+
+    // Send prompt with attachmentId (even empty text falls back gracefully)
+    const promptRes = await fetch(`${base}/api/sessions/sess-1/prompt`, {
+      method: "POST",
+      headers: headersA,
+      body: JSON.stringify({ text: "", attachmentIds: [uploaded.id] }),
+    });
+    expect(promptRes.status).toBe(200);
+    expect(sendPromptSpy).toHaveBeenCalledTimes(1);
+    expect(sendPromptSpy.mock.calls[0]?.[2]).toEqual([
+      {
+        name: "screen.png",
+        path: "/tmp/remote-attachments/screen.png",
+        mimeType: "image/png",
+        type: "image",
+      },
+    ]);
+
+    // GET /api/quota and force=1
+    const quotaRes = await fetch(`${base}/api/quota?force=1`, { headers: headersA });
+    expect(quotaRes.status).toBe(200);
+    const quotaJson = (await quotaRes.json()) as { summary: string; tierName: string };
+    expect(quotaJson.summary).toBe("已强制刷新");
+    expect(quotaJson.tierName).toBe("Pro");
+    expect(quotaSpy).toHaveBeenCalledWith({ force: true });
+  });
 });

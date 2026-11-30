@@ -1,11 +1,12 @@
 import type { PermissionMode, SessionMode } from "@agy-desktop/shared";
 import { ChevronDown, FolderGit2, Loader2, Lock, Plus, X } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import { showToast } from "./ToastHost.tsx";
 
 interface NewSessionModalProps {
   open: boolean;
+  initialProjectId?: string | null;
   onClose: () => void;
   onCreated: () => void;
 }
@@ -23,16 +24,27 @@ const PERMISSION_MODES: Array<{ value: PermissionMode; label: string; desc: stri
   { value: "full-access", label: "Full Access", desc: "完全放行权限" },
 ];
 
-export function NewSessionModal({ open, onClose, onCreated }: NewSessionModalProps) {
+export function NewSessionModal({
+  open,
+  initialProjectId,
+  onClose,
+  onCreated,
+}: NewSessionModalProps) {
   const projects = useMobileStore((s) => s.projects);
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
   const createSession = useMobileStore((s) => s.createSession);
 
-  const [projectId, setProjectId] = useState<string>("");
+  const [projectId, setProjectId] = useState<string>(initialProjectId ?? "");
   const [title, setTitle] = useState("");
   const [mode, setMode] = useState<SessionMode>("agent");
   const [permissionMode, setPermissionMode] = useState<PermissionMode>("ask");
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setProjectId(initialProjectId ?? "");
+    }
+  }, [open, initialProjectId]);
 
   if (!open) return null;
 
