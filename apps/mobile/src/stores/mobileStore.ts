@@ -28,6 +28,7 @@ import {
   type HostConnectionKind,
   type HostProfile,
   type HostProfileInput,
+  type LiveProcessTimelineItem,
   type LiveStreamState,
   type LiveToolCallItem,
   type RemoteServerCapabilities,
@@ -100,12 +101,62 @@ const EMPTY_LIVE_STREAM: LiveStreamState = {
   active: false,
   settling: false,
   turnId: null,
+  startedAt: null,
   text: "",
   thinking: "",
   toolCalls: [],
+  timeline: [],
   runtimeStatus: null,
   runtimeMessage: null,
 };
+
+function appendThinkingToTimeline(
+  prev: LiveProcessTimelineItem[] | undefined,
+  delta: string,
+): LiveProcessTimelineItem[] {
+  const list = prev ? prev.slice() : [];
+  const last = list[list.length - 1];
+  if (last && last.kind === "thinking") {
+    list[list.length - 1] = { ...last, text: last.text + delta };
+    return list;
+  }
+  list.push({
+    kind: "thinking",
+    id: `live-think-${list.length}`,
+    text: delta,
+  });
+  return list;
+}
+
+function upsertToolInTimeline(
+  prev: LiveProcessTimelineItem[] | undefined,
+  item: LiveToolCallItem,
+): LiveProcessTimelineItem[] {
+  const list = prev ? prev.slice() : [];
+  const idx = list.findIndex((entry) => entry.kind === "tool" && entry.tool.toolCallId === item.toolCallId);
+  if (idx === -1) {
+    list.push({
+      kind: "tool",
+      id: `live-tool-${item.toolCallId}`,
+      tool: item,
+    });
+    return list;
+  }
+  const existing = list[idx];
+  if (existing && existing.kind === "tool") {
+    list[idx] = {
+      ...existing,
+      tool: {
+        ...existing.tool,
+        ...item,
+        rawInput: item.rawInput ?? existing.tool.rawInput,
+        output: item.output ?? existing.tool.output,
+        changedPaths: item.changedPaths ?? existing.tool.changedPaths,
+      },
+    };
+  }
+  return list;
+}
 
 const EMPTY_TRANSCRIPT: TranscriptViewState = {
   session: null,
@@ -1250,35 +1301,46 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
       if (event.type === "text_delta") {
         if (sid !== activeSid) return;
-        set((state) => ({
-          transcript: state.transcript.isRunning
-            ? state.transcript
-            : { ...state.transcript, isRunning: true },
-          liveStream: {
-            ...state.liveStream,
-            active: true,
-            settling: false,
-            turnId: event.turnId,
-            text: state.liveStream.text + event.delta,
-          },
-        }));
+        set((state) => {
+          const isNewTurn = Boolean(state.liveStream.turnId && state.liveStream.turnId !== event.turnId);
+          const base = isNewTurn ? EMPTY_LIVE_STREAM : state.liveStream;
+          return {
+            transcript: state.transcript.isRunning
+              ? state.transcript
+              : { ...state.transcript, isRunning: true },
+            liveStream: {
+              ...base,
+              active: true,
+              settling: false,
+              turnId: event.turnId,
+              startedAt: base.startedAt ?? Date.now(),
+              text: base.text + event.delta,
+            },
+          };
+        });
         return;
       }
 
       if (event.type === "thinking_delta") {
         if (sid !== activeSid) return;
-        set((state) => ({
-          transcript: state.transcript.isRunning
-            ? state.transcript
-            : { ...state.transcript, isRunning: true },
-          liveStream: {
-            ...state.liveStream,
-            active: true,
-            settling: false,
-            turnId: event.turnId,
-            thinking: state.liveStream.thinking + event.delta,
-          },
-        }));
+        set((state) => {
+          const isNewTurn = Boolean(state.liveStream.turnId && state.liveStream.turnId !== event.turnId);
+          const base = isNewTurn ? EMPTY_LIVE_STREAM : state.liveStream;
+          return {
+            transcript: state.transcript.isRunning
+              ? state.transcript
+              : { ...state.transcript, isRunning: true },
+            liveStream: {
+              ...base,
+              active: true,
+              settling: false,
+              turnId: event.turnId,
+              startedAt: base.startedAt ?? Date.now(),
+              thinking: base.thinking + event.delta,
+              timeline: appendThinkingToTimeline(base.timeline, event.delta),
+            },
+          };
+        });
         return;
       }
 
@@ -1293,15 +1355,42 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           output: event.output,
           changedPaths: event.changedPaths,
         };
-        set((state) => ({
-          liveStream: {
-            ...state.liveStream,
-            active: true,
-            settling: false,
-            turnId: event.turnId,
-            toolCalls: upsertToolCall(state.liveStream.toolCalls, toolItem),
-          },
-        }));
+        set((state) => {
+          const isNewTurn = Boolean(state.liveStream.turnId && state.liveStream.turnId !== event.turnId);
+          const base = isNewTurn ? EMPTY_LIVE_STREAM : state.liveStream;
+          return {
+            transcript: state.transcript.isRunning
+              ? state.transcript
+              : { ...state.transcript, isRunning: true },
+            liveStream: {
+              ...base,
+              active: true,
+              settling: false,
+              turnId: event.turnId,
+              startedAt: base.startedAt ?? Date.now(),
+              toolCalls: upsertToolCall(base.toolCalls, toolItem),
+              timeline: upsertToolInTimeline(base.timeline, toolItem),
+            },
+          };
+        });
+        return;
+      }
+
+      if (event.type === "turn_steered") {
+        if (sid === activeSid) {
+          set((state) => ({
+            transcript: { ...state.transcript, isRunning: true },
+            liveStream: {
+              ...EMPTY_LIVE_STREAM,
+              active: true,
+              turnId: event.turnId,
+              startedAt: Date.now(),
+            },
+          }));
+          if (sid) {
+            scheduleTranscriptReload(sid);
+          }
+        }
         return;
       }
 
@@ -1326,6 +1415,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
               ...EMPTY_LIVE_STREAM,
               active: true,
               turnId: event.turnId,
+              startedAt: Date.now(),
             },
           }));
         }
@@ -1344,7 +1434,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
               settling: Boolean(
                 state.liveStream.text ||
                   state.liveStream.thinking ||
-                  state.liveStream.toolCalls.length > 0,
+                  state.liveStream.toolCalls.length > 0 ||
+                  (state.liveStream.timeline?.length ?? 0) > 0,
               ),
               runtimeStatus: event.type === "error" ? "error" : null,
               runtimeMessage: event.type === "error" ? event.message : null,

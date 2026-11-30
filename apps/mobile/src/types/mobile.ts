@@ -177,14 +177,21 @@ export interface LiveToolCallItem {
   changedPaths?: string[];
 }
 
+export type LiveProcessTimelineItem =
+  | { kind: "thinking"; id: string; text: string }
+  | { kind: "tool"; id: string; tool: LiveToolCallItem };
+
 export interface LiveStreamState {
   active: boolean;
   /** True between turn_completed and the subsequent transcript sync to prevent flicker. */
   settling: boolean;
   turnId: string | null;
+  startedAt?: number | null;
   text: string;
   thinking: string;
   toolCalls: LiveToolCallItem[];
+  /** Unified chronological process timeline matching Desktop's streamingTimeline. */
+  timeline?: LiveProcessTimelineItem[];
   runtimeStatus: string | null;
   runtimeMessage: string | null;
 }

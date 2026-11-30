@@ -3,25 +3,22 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
-  CheckCircle2,
-  ChevronRight,
-  FileCode2,
   FileDiff,
-  Lightbulb,
   Loader2,
   Plus,
   SlidersHorizontal,
   Sparkles,
   Square,
-  Terminal,
   Volume2,
   VolumeX,
-  Wrench,
-  XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApprovalDock } from "../components/ApprovalDock.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
+import {
+  isLikelyEnglishThought,
+  MobileProcessDisclosure,
+} from "../components/MobileProcessDisclosure.tsx";
 import { showToast } from "../components/ToastHost.tsx";
 import {
   useVoiceDictation,
@@ -30,7 +27,16 @@ import {
 } from "../components/VoiceComposerBar.tsx";
 import { mergeDictatedText } from "../services/voiceService.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
-import type { LiveToolCallItem } from "../types/mobile.ts";
+import {
+  buildProcessSummary,
+  filterSupersededLiveBlocks,
+  mergePersistedAndLiveProcessEntries,
+  normalizeLegacyTurnBlockOrder,
+  projectMobileTranscriptSegments,
+  resolveEffectiveLiveTimeline,
+} from "../utils/turnProcessModel.ts";
+
+export { isLikelyEnglishThought, normalizeLegacyTurnBlockOrder };
 
 interface ChatScreenProps {
   controlsOpen: boolean;
@@ -39,402 +45,6 @@ interface ChatScreenProps {
   onOpenDiffTab?: () => void;
   onJumpToSession: (sessionId: string) => void;
   onOpenNewSession: () => void;
-}
-
-interface NormalizedToolItem {
-  id: string;
-  title: string;
-  kind: string;
-  status: string;
-  rawInput?: Record<string, unknown>;
-  output?: string;
-  changedPaths?: string[];
-}
-
-type GroupedTranscriptEntry =
-  | { type: "block"; key: string; block: TranscriptBlock }
-  | { type: "tool_group"; key: string; items: NormalizedToolItem[] };
-
-function formatStepLabel(item: NormalizedToolItem): {
-  label: string;
-  category: "file" | "command" | "tool";
-} {
-  const rawTitle = (item.title || item.kind || "工具调用").trim();
-  const kindLower = item.kind.toLowerCase();
-  const isCommand =
-    kindLower.includes("command") ||
-    kindLower.includes("exec") ||
-    kindLower.includes("bash") ||
-    kindLower.includes("shell") ||
-    /^(pnpm|npm|yarn|git|adb|cargo|python|node|pytest|vitest|gradlew)/i.test(rawTitle);
-
-  if (item.changedPaths?.[0]) {
-    const segs = item.changedPaths[0].replace(/\\/g, "/").split("/").filter(Boolean);
-    return { label: segs[segs.length - 1] ?? item.changedPaths[0], category: "file" };
-  }
-
-  if (/^File\s+/i.test(rawTitle) || rawTitle.includes("/") || rawTitle.includes("\\")) {
-    const cleaned = rawTitle.replace(/^File\s+/i, "").trim();
-    const segs = cleaned.replace(/\\/g, "/").split("/").filter(Boolean);
-    const tail = segs[segs.length - 1];
-    if (tail?.includes(".")) {
-      return { label: tail, category: "file" };
-    }
-  }
-
-  return { label: rawTitle, category: isCommand ? "command" : "tool" };
-}
-
-function isProcessTranscriptBlock(block: TranscriptBlock): boolean {
-  return (
-    block.kind === "thinking" ||
-    block.kind === "tool_call" ||
-    block.kind === "permission" ||
-    block.kind === "ask"
-  );
-}
-
-/**
- * Repairs legacy turns where final assistant text was appended into an earlier open text block
- * before subsequent thinking/tool_call blocks. Hoists trailing process blocks ahead of the single
- * assistant text block within that turn while preserving chronological order.
- */
-export function normalizeLegacyTurnBlockOrder(blocks: TranscriptBlock[]): TranscriptBlock[] {
-  const normalized: TranscriptBlock[] = [];
-  let i = 0;
-
-  while (i < blocks.length) {
-    const start = blocks[i];
-    if (!start) break;
-
-    if (!start.turnId || start.role === "user") {
-      normalized.push(start);
-      i += 1;
-      continue;
-    }
-
-    const turnId = start.turnId;
-    const slice: TranscriptBlock[] = [];
-    while (i < blocks.length) {
-      const cur = blocks[i];
-      if (!cur || cur.turnId !== turnId || cur.role === "user") break;
-      slice.push(cur);
-      i += 1;
-    }
-
-    const textIndices: number[] = [];
-    for (let j = 0; j < slice.length; j += 1) {
-      const item = slice[j];
-      if (item && item.role === "assistant" && item.kind === "text") {
-        textIndices.push(j);
-      }
-    }
-
-    if (textIndices.length === 1) {
-      const textIdx = textIndices[0] ?? -1;
-      const hasTrailingProcess = slice
-        .slice(textIdx + 1)
-        .some((item) => isProcessTranscriptBlock(item));
-      if (hasTrailingProcess) {
-        const textBlock = slice[textIdx];
-        const processBlocks: TranscriptBlock[] = [];
-        const otherBefore: TranscriptBlock[] = [];
-        const otherAfter: TranscriptBlock[] = [];
-
-        for (let j = 0; j < slice.length; j += 1) {
-          if (j === textIdx) continue;
-          const item = slice[j];
-          if (!item) continue;
-          if (isProcessTranscriptBlock(item)) {
-            processBlocks.push(item);
-          } else if (j < textIdx) {
-            otherBefore.push(item);
-          } else {
-            otherAfter.push(item);
-          }
-        }
-
-        normalized.push(...otherBefore, ...processBlocks);
-        if (textBlock) normalized.push(textBlock);
-        normalized.push(...otherAfter);
-        continue;
-      }
-    }
-
-    normalized.push(...slice);
-  }
-
-  return normalized;
-}
-
-function groupTranscriptBlocks(blocks: TranscriptBlock[]): GroupedTranscriptEntry[] {
-  const orderedBlocks = normalizeLegacyTurnBlockOrder(blocks);
-  const result: GroupedTranscriptEntry[] = [];
-  let pendingTools: NormalizedToolItem[] = [];
-  let pendingKey = "";
-
-  const flushTools = () => {
-    if (pendingTools.length === 0) return;
-    result.push({ type: "tool_group", key: pendingKey, items: pendingTools });
-    pendingTools = [];
-    pendingKey = "";
-  };
-
-  for (const block of orderedBlocks) {
-    if (block.kind === "tool_call") {
-      const payload = (block.payload ?? {}) as Record<string, unknown>;
-      const rawInput =
-        payload.rawInput && typeof payload.rawInput === "object"
-          ? (payload.rawInput as Record<string, unknown>)
-          : undefined;
-      const changedPaths = Array.isArray(payload.changedPaths)
-        ? payload.changedPaths.map((p) => String(p))
-        : undefined;
-      if (!pendingKey) pendingKey = `tg-${block.id}`;
-      pendingTools.push({
-        id: block.id,
-        title: String(payload.title ?? payload.name ?? "Tool"),
-        kind: String(payload.kind ?? ""),
-        status: String(payload.status ?? "completed"),
-        rawInput,
-        output: payload.output ? String(payload.output) : undefined,
-        changedPaths,
-      });
-      continue;
-    }
-
-    flushTools();
-    result.push({ type: "block", key: block.id, block });
-  }
-
-  flushTools();
-  return result;
-}
-
-function StepSummaryCard({
-  items,
-  defaultOpen = false,
-}: {
-  items: NormalizedToolItem[];
-  defaultOpen?: boolean;
-}) {
-  if (items.length === 0) return null;
-
-  const completedCount = items.filter((it) => it.status === "completed").length;
-  const failedCount = items.filter((it) => it.status === "failed").length;
-  const runningItem = items.find((it) => it.status !== "completed" && it.status !== "failed");
-  const latestItem = runningItem ?? items[items.length - 1];
-  const latestMeta = latestItem ? formatStepLabel(latestItem) : null;
-
-  const summaryTitle = runningItem
-    ? `正在执行 · ${latestMeta?.label || "操作步骤"}`
-    : failedCount > 0
-      ? `已完成 ${items.length} 个步骤（${failedCount} 项异常）`
-      : items.length === 1 && latestMeta
-        ? `已完成 · ${latestMeta.label}`
-        : `已完成 ${items.length} 个操作步骤`;
-
-  return (
-    <details open={defaultOpen} className="porcelain-card group overflow-hidden rounded-[14px]">
-      <summary className="flex min-h-[42px] cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2.5 transition-colors hover:bg-[var(--bg-hover)]">
-        <span className="inline-flex min-w-0 flex-1 items-center gap-2">
-          {runningItem ? (
-            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent-brand)]" />
-          ) : failedCount > 0 ? (
-            <XCircle className="h-4 w-4 shrink-0 text-[var(--status-error)]" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--status-success)]" />
-          )}
-          <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
-            {summaryTitle}
-          </span>
-        </span>
-
-        <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">
-          <span>{runningItem ? `${completedCount}/${items.length}` : "详情"}</span>
-          <ChevronRight className="h-3.5 w-3.5 transition-transform duration-150 group-open:rotate-90" />
-        </span>
-      </summary>
-
-      <div className="hairline-t divide-y divide-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-1">
-        {items.map((item) => {
-          const { label, category } = formatStepLabel(item);
-          const Icon = category === "file" ? FileCode2 : category === "command" ? Terminal : Wrench;
-          const isCompleted = item.status === "completed";
-          const isFailed = item.status === "failed";
-          const isRunning = !isCompleted && !isFailed;
-
-          const detailsParts: string[] = [];
-          if (item.rawInput && Object.keys(item.rawInput).length > 0) {
-            detailsParts.push(`Input:\n${JSON.stringify(item.rawInput, null, 2).slice(0, 1600)}`);
-          }
-          if (Array.isArray(item.changedPaths) && item.changedPaths.length > 0) {
-            detailsParts.push(`Files:\n${item.changedPaths.join("\n")}`);
-          }
-          if (item.output) {
-            detailsParts.push(`Output:\n${String(item.output).slice(0, 2200)}`);
-          }
-          const hasDetails = detailsParts.length > 0;
-
-          return (
-            <details key={item.id} className="group/item py-1.5">
-              <summary
-                title={item.title}
-                className={`flex min-h-[28px] list-none items-center justify-between gap-2 rounded-[8px] px-1 ${
-                  hasDetails ? "cursor-pointer hover:bg-[var(--bg-hover)]" : "cursor-default"
-                }`}
-              >
-                <span className="inline-flex min-w-0 flex-1 items-center gap-2">
-                  <Icon
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      isRunning
-                        ? "text-[var(--accent-brand)]"
-                        : isFailed
-                          ? "text-[var(--status-error)]"
-                          : "text-[var(--text-muted)]"
-                    }`}
-                  />
-                  <span className="truncate font-mono text-[12px] font-medium text-[var(--text-primary)]">
-                    {label}
-                  </span>
-                </span>
-
-                <span className="inline-flex shrink-0 items-center gap-1.5">
-                  <span
-                    className={`rounded-full px-2 py-[2px] text-[10px] font-semibold leading-none ${
-                      isCompleted
-                        ? "bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
-                        : isFailed
-                          ? "bg-[var(--status-error-soft)] text-[var(--status-error-fg)]"
-                          : "bg-[var(--accent-brand-soft)] text-[var(--accent-brand-text)]"
-                    }`}
-                  >
-                    {isCompleted ? "完成" : isFailed ? "失败" : "运行中"}
-                  </span>
-                  {hasDetails ? (
-                    <ChevronRight className="h-3 w-3 text-[var(--text-muted)] transition-transform duration-150 group-open/item:rotate-90" />
-                  ) : null}
-                </span>
-              </summary>
-
-              {hasDetails ? (
-                <pre className="selectable-content mt-1.5 max-h-52 overflow-auto rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2.5 font-mono text-[11px] leading-[1.55] text-[var(--text-secondary)]">
-                  {detailsParts.join("\n\n")}
-                </pre>
-              ) : null}
-            </details>
-          );
-        })}
-      </div>
-    </details>
-  );
-}
-
-export function isLikelyEnglishThought(text: string): boolean {
-  const trimmed = text.trim();
-  if (trimmed.length < 12) return false;
-  let latinLetters = 0;
-  let cjkChars = 0;
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const code = trimmed.charCodeAt(i);
-    if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf)) {
-      cjkChars += 1;
-    } else if ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) {
-      latinLetters += 1;
-    }
-  }
-  if (latinLetters < 12) return false;
-  const totalAlpha = latinLetters + cjkChars;
-  if (totalAlpha === 0) return false;
-  return cjkChars / totalAlpha < 0.18;
-}
-
-function ThinkingTimelineRow({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  const canTranslate = useMobileStore((s) => Boolean(s.capabilities.translateThought));
-  const translateThought = useMobileStore((s) => s.translateThought);
-  const [translatedText, setTranslatedText] = useState<string | null>(null);
-  const [showOriginal, setShowOriginal] = useState(false);
-  const lastRequestedLenRef = useRef(0);
-
-  const needsTranslation = canTranslate && isLikelyEnglishThought(text);
-
-  useEffect(() => {
-    if (!needsTranslation) {
-      setTranslatedText(null);
-      return;
-    }
-    let cancelled = false;
-    const run = () => {
-      lastRequestedLenRef.current = text.length;
-      void translateThought(text, "zh-CN").then((res) => {
-        if (cancelled || !res.translated || !res.text) return;
-        setTranslatedText(res.text);
-      });
-    };
-
-    if (!streaming) {
-      run();
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const delta = text.length - lastRequestedLenRef.current;
-    const delayMs = delta >= 160 ? 500 : 1200;
-    const timer = window.setTimeout(run, delayMs);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [text, streaming, needsTranslation, translateThought]);
-
-  const effectiveText = needsTranslation && translatedText && !showOriginal ? translatedText : text;
-
-  return (
-    <details
-      open={streaming}
-      className="group overflow-hidden rounded-[14px] border border-[var(--thought-border)] border-l-[3px] border-l-[var(--thought-accent)] bg-[var(--thought-bg)]"
-    >
-      <summary className="flex min-h-[38px] cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 transition-colors hover:bg-[var(--bg-hover)]">
-        <span className="inline-flex min-w-0 items-center gap-2">
-          <Lightbulb className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
-          <span className="truncate text-[12px] font-bold text-[var(--accent-brand)]">
-            {streaming ? "正在思考…" : translatedText ? "思考摘要（中文）" : "思考摘要"}
-          </span>
-        </span>
-
-        <span className="inline-flex shrink-0 items-center gap-1.5">
-          {translatedText ? (
-            <button
-              type="button"
-              onClick={(ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                setShowOriginal((v) => !v);
-              }}
-              className="rounded-full border border-[var(--border-accent)] bg-[var(--bg-surface)] px-2 py-[2px] text-[10px] font-semibold text-[var(--accent-brand)] transition-opacity active:opacity-80"
-            >
-              {showOriginal ? "译文" : "原文"}
-            </button>
-          ) : null}
-          {streaming ? (
-            <span className="animate-agy-pulse h-1.5 w-1.5 rounded-full bg-[var(--accent-brand)]" />
-          ) : (
-            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-              {effectiveText.length} 字
-            </span>
-          )}
-          <ChevronRight className="h-3.5 w-3.5 text-[var(--accent-brand)] transition-transform duration-150 group-open:rotate-90" />
-        </span>
-      </summary>
-
-      <div className="hairline-t bg-[var(--thought-body-bg)] px-3 py-2.5">
-        <div className="selectable-content max-h-64 overflow-y-auto text-[12.5px] leading-[1.6] whitespace-pre-wrap text-[var(--thought-fg)]">
-          {effectiveText}
-        </div>
-      </div>
-    </details>
-  );
 }
 
 function TranscriptBlockView({ block }: { block: TranscriptBlock }) {
@@ -446,10 +56,16 @@ function TranscriptBlockView({ block }: { block: TranscriptBlock }) {
     const text = String(payload.text ?? "");
     if (!text) return null;
     if (block.role === "user") {
+      const isSteered = payload.steered === true;
       return (
         <div className="flex justify-end pt-1">
-          <div className="selectable-content max-w-[84%] rounded-[20px] rounded-br-[6px] bg-[var(--user-bubble-bg)] px-4 py-2.5 text-[14.5px] leading-[1.56] tracking-[-0.005em] whitespace-pre-wrap break-words text-[var(--user-bubble-fg)] shadow-[var(--shadow-user)]">
-            {text}
+          <div className="selectable-content max-w-[85%] rounded-[20px] rounded-br-[6px] bg-[var(--user-bubble-bg)] px-4 py-2.5 text-[14.5px] leading-[1.56] tracking-[-0.005em] whitespace-pre-wrap break-words text-[var(--user-bubble-fg)] shadow-[var(--shadow-user)]">
+            {isSteered ? (
+              <span className="mr-1.5 inline-flex items-center rounded-full bg-amber-500/20 px-2 py-0.5 align-middle text-[10px] font-semibold text-amber-200">
+                引导
+              </span>
+            ) : null}
+            <span>{text}</span>
           </div>
         </div>
       );
@@ -493,12 +109,6 @@ function TranscriptBlockView({ block }: { block: TranscriptBlock }) {
         </div>
       </div>
     );
-  }
-
-  if (block.kind === "thinking") {
-    const text = String(payload.text ?? "");
-    if (!text) return null;
-    return <ThinkingTimelineRow text={text} />;
   }
 
   if (block.kind === "compaction") {
@@ -578,24 +188,67 @@ export function ChatScreen({
     },
   });
 
-  const groupedTranscript = useMemo(
-    () => groupTranscriptBlocks(transcript.blocks),
-    [transcript.blocks],
+  const activeRunningTurnId = useMemo(() => {
+    if (liveStream.turnId) return liveStream.turnId;
+    if (!transcript.isRunning) return null;
+    for (let i = transcript.blocks.length - 1; i >= 0; i -= 1) {
+      const tid = transcript.blocks[i]?.turnId;
+      if (tid) return tid;
+    }
+    return null;
+  }, [liveStream.turnId, transcript.isRunning, transcript.blocks]);
+
+  const effectiveLiveTimeline = useMemo(
+    () => resolveEffectiveLiveTimeline(liveStream),
+    [liveStream],
   );
 
-  const liveToolItems = useMemo<NormalizedToolItem[]>(
-    () =>
-      liveStream.toolCalls.map((tc: LiveToolCallItem) => ({
-        id: tc.toolCallId,
-        title: tc.title,
-        kind: tc.kind,
-        status: tc.status,
-        rawInput: tc.rawInput,
-        output: tc.output,
-        changedPaths: tc.changedPaths,
-      })),
-    [liveStream.toolCalls],
+  const showLiveArea =
+    liveStream.active ||
+    liveStream.settling ||
+    Boolean(liveStream.text) ||
+    effectiveLiveTimeline.length > 0;
+
+  const mergedLiveEntries = useMemo(() => {
+    if (!showLiveArea) return [];
+    return mergePersistedAndLiveProcessEntries(
+      transcript.blocks,
+      activeRunningTurnId,
+      effectiveLiveTimeline,
+      !liveStream.active,
+    );
+  }, [
+    showLiveArea,
+    transcript.blocks,
+    activeRunningTurnId,
+    effectiveLiveTimeline,
+    liveStream.active,
+  ]);
+
+  const mergedLiveSummary = useMemo(
+    () => buildProcessSummary(mergedLiveEntries),
+    [mergedLiveEntries],
   );
+
+  const visibleSegments = useMemo(() => {
+    const filtered = showLiveArea
+      ? filterSupersededLiveBlocks(transcript.blocks, {
+          activeRunningTurnId,
+          hasLiveProcess: mergedLiveEntries.length > 0,
+          hasLiveText: Boolean(liveStream.text),
+        })
+      : transcript.blocks;
+    return projectMobileTranscriptSegments(filtered, {
+      activeRunningTurnId: transcript.isRunning ? activeRunningTurnId : null,
+    });
+  }, [
+    showLiveArea,
+    transcript.blocks,
+    transcript.isRunning,
+    activeRunningTurnId,
+    mergedLiveEntries.length,
+    liveStream.text,
+  ]);
 
   const otherSessionApprovalIds = useMemo(() => {
     const ids: string[] = [];
@@ -610,13 +263,6 @@ export function ChatScreen({
     }
     return ids;
   }, [approvals, activeSessionId]);
-
-  const showLiveArea =
-    liveStream.active ||
-    liveStream.settling ||
-    Boolean(liveStream.text) ||
-    Boolean(liveStream.thinking) ||
-    liveStream.toolCalls.length > 0;
 
   const scrollToBottom = useCallback(() => {
     const el = msgListRef.current;
@@ -640,6 +286,7 @@ export function ChatScreen({
     liveStream.text,
     liveStream.thinking,
     liveStream.toolCalls.length,
+    mergedLiveEntries.length,
     liveStream.active,
     liveStream.settling,
   ]);
@@ -948,25 +595,32 @@ export function ChatScreen({
               </div>
             ) : (
               <>
-                {groupedTranscript.map((entry) =>
-                  entry.type === "tool_group" ? (
-                    <StepSummaryCard key={entry.key} items={entry.items} />
+                {visibleSegments.map((segment) =>
+                  segment.type === "process" ? (
+                    <MobileProcessDisclosure
+                      key={segment.key}
+                      entries={segment.entries}
+                      summary={segment.summary}
+                      isRunning={segment.isRunning}
+                      hasAnswerText={!segment.isRunning}
+                      durationMs={segment.durationMs}
+                    />
                   ) : (
-                    <TranscriptBlockView key={entry.key} block={entry.block} />
+                    <TranscriptBlockView key={segment.key} block={segment.block} />
                   ),
                 )}
 
-                {/* Zero-flicker Live Stream Area */}
+                {/* Zero-flicker Live Stream Area (matches Desktop chronological timeline) */}
                 {showLiveArea ? (
                   <div className="flex flex-col gap-3">
-                    {liveToolItems.length > 0 ? (
-                      <StepSummaryCard items={liveToolItems} defaultOpen />
-                    ) : null}
-
-                    {liveStream.thinking ? (
-                      <ThinkingTimelineRow
-                        text={liveStream.thinking}
-                        streaming={liveStream.active}
+                    {mergedLiveEntries.length > 0 ? (
+                      <MobileProcessDisclosure
+                        entries={mergedLiveEntries}
+                        summary={mergedLiveSummary}
+                        isRunning={liveStream.active}
+                        hasAnswerText={Boolean(liveStream.text) && !liveStream.settling}
+                        startedAt={liveStream.startedAt ?? null}
+                        defaultExpanded={liveStream.settling ? true : undefined}
                       />
                     ) : null}
 
@@ -980,7 +634,7 @@ export function ChatScreen({
                           </div>
                         ) : null}
                       </div>
-                    ) : liveStream.active ? (
+                    ) : liveStream.active && mergedLiveEntries.length === 0 ? (
                       <div className="porcelain-card inline-flex w-fit items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
                         <span className="animate-agy-breathe h-2 w-2 rounded-full bg-[var(--accent-brand)]" />
                         <span>{liveStream.runtimeMessage || "Agent 正在响应…"}</span>

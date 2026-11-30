@@ -28,6 +28,12 @@ import {
 import { resetMobileStoreForTest, useMobileStore } from "../src/stores/mobileStore.ts";
 import { formatRelativeTime, parseUnifiedDiffLines } from "../src/utils/format.ts";
 import { parseSafeMarkdown, sanitizeExternalUrl } from "../src/utils/markdown.ts";
+import {
+  filterSupersededLiveBlocks,
+  mergePersistedAndLiveProcessEntries,
+  projectMobileTranscriptSegments,
+  resolveEffectiveLiveTimeline,
+} from "../src/utils/turnProcessModel.ts";
 
 vi.mock("zustand", async (importOriginal) => {
   const actual = await importOriginal<typeof import("zustand")>();
@@ -570,5 +576,204 @@ describe("Mobile UI Screens & Components", () => {
     expect(hostsHtml).toContain("桌面引擎就绪");
     expect(hostsHtml).toContain("听写语言");
     expect(hostsHtml).toContain("朗读语速");
+  });
+
+  it("matches Desktop chronological thinking/tool interleaving, persisted+live dedup merge, and steered badge", () => {
+    const sess = makeSession({ id: "sess-order" });
+    useMobileStore.setState({
+      sessions: [sess],
+      activeSessionId: sess.id,
+      transcript: {
+        session: sess,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        isRunning: false,
+        loading: false,
+        error: null,
+      },
+    });
+
+    const store = useMobileStore.getState();
+    // Simulate realistic Desktop event stream: thinking1 -> read_file -> thinking2 -> edit_file
+    store.handleAgyEvent({
+      type: "turn_started",
+      sessionId: sess.id,
+      turnId: "t-live",
+      startedAt: Date.now(),
+    });
+    store.handleAgyEvent({
+      type: "thinking_delta",
+      sessionId: sess.id,
+      turnId: "t-live",
+      delta: "第一步先检查配置文件",
+    });
+    store.handleAgyEvent({
+      type: "tool_call",
+      sessionId: sess.id,
+      turnId: "t-live",
+      toolCallId: "tc-read-1",
+      title: "read_file",
+      kind: "read",
+      status: "completed",
+      rawInput: { Path: "/repo/package.json" },
+    });
+    store.handleAgyEvent({
+      type: "thinking_delta",
+      sessionId: sess.id,
+      turnId: "t-live",
+      delta: "第二步更新移动端组件",
+    });
+    store.handleAgyEvent({
+      type: "tool_call",
+      sessionId: sess.id,
+      turnId: "t-live",
+      toolCallId: "tc-edit-1",
+      title: "edit_file",
+      kind: "edit",
+      status: "in_progress",
+      rawInput: { Path: "/repo/apps/mobile/src/screens/ChatScreen.tsx" },
+    });
+
+    const liveState = useMobileStore.getState().liveStream;
+    const timeline = resolveEffectiveLiveTimeline(liveState);
+    expect(timeline.map((i) => i.kind)).toEqual(["thinking", "tool", "thinking", "tool"]);
+
+    const html = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+
+    const idxThink1 = html.indexOf("第一步先检查配置文件");
+    const idxRead = html.indexOf("读取 package.json");
+    const idxThink2 = html.indexOf("第二步更新移动端组件");
+    const idxEdit = html.indexOf("编辑 ChatScreen.tsx");
+    expect(idxThink1).toBeGreaterThan(-1);
+    expect(idxRead).toBeGreaterThan(idxThink1);
+    expect(idxThink2).toBeGreaterThan(idxRead);
+    expect(idxEdit).toBeGreaterThan(idxThink2);
+
+    // Persisted + live dedup merge should not duplicate tc-read-1 or thinking1
+    const persistedBlocks = [
+      {
+        id: "p-u1",
+        sessionId: sess.id,
+        turnId: "t-live",
+        role: "user" as const,
+        kind: "text" as const,
+        payload: { text: "帮我查配置并修改" },
+        seq: 1,
+        createdAt: 1000,
+      },
+      {
+        id: "p-th1",
+        sessionId: sess.id,
+        turnId: "t-live",
+        role: "assistant" as const,
+        kind: "thinking" as const,
+        payload: { text: "第一步先检查配置文件" },
+        seq: 2,
+        createdAt: 1010,
+      },
+      {
+        id: "p-tc1",
+        sessionId: sess.id,
+        turnId: "t-live",
+        role: "assistant" as const,
+        kind: "tool_call" as const,
+        payload: {
+          toolCallId: "tc-read-1",
+          title: "read_file",
+          kind: "read",
+          status: "completed",
+          rawInput: { Path: "/repo/package.json" },
+        },
+        seq: 3,
+        createdAt: 1020,
+      },
+    ];
+    const merged = mergePersistedAndLiveProcessEntries(persistedBlocks, "t-live", timeline, false);
+    expect(merged).toHaveLength(4);
+    expect(merged.map((m) => m.kind)).toEqual(["thinking", "tool", "thinking", "tool"]);
+
+    const filtered = filterSupersededLiveBlocks(persistedBlocks, {
+      activeRunningTurnId: "t-live",
+      hasLiveProcess: true,
+      hasLiveText: false,
+    });
+    expect(filtered.map((b) => b.id)).toEqual(["p-u1"]);
+
+    // Steered turn seals prior process segment and renders "引导" badge on steered user bubble
+    const steeredBlocks = [
+      ...persistedBlocks,
+      {
+        id: "p-steer-u2",
+        sessionId: sess.id,
+        turnId: "t-live",
+        role: "user" as const,
+        kind: "text" as const,
+        payload: { text: "顺便检查 iOS", steered: true },
+        seq: 4,
+        createdAt: 2000,
+      },
+      {
+        id: "p-ans",
+        sessionId: sess.id,
+        turnId: "t-live",
+        role: "assistant" as const,
+        kind: "text" as const,
+        payload: { text: "已完成双端检查。" },
+        seq: 5,
+        createdAt: 3000,
+      },
+    ];
+    const segments = projectMobileTranscriptSegments(steeredBlocks, {
+      activeRunningTurnId: "t-live",
+    });
+    expect(segments.map((s) => s.type)).toEqual(["block", "process", "block", "block"]);
+    const preSteerProc = segments[1];
+    expect(preSteerProc?.type === "process" && preSteerProc.sealedBySteer).toBe(true);
+    expect(preSteerProc?.type === "process" && preSteerProc.isRunning).toBe(false);
+
+    useMobileStore.setState({
+      transcript: {
+        session: sess,
+        blocks: steeredBlocks,
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        isRunning: false,
+        loading: false,
+        error: null,
+      },
+      liveStream: {
+        active: false,
+        settling: false,
+        turnId: null,
+        startedAt: null,
+        text: "",
+        thinking: "",
+        toolCalls: [],
+        timeline: [],
+        runtimeStatus: null,
+        runtimeMessage: null,
+      },
+    });
+    const steeredHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(steeredHtml).toContain("引导");
+    expect(steeredHtml).toContain("已完成执行");
+    expect(steeredHtml).toContain("已完成双端检查。");
   });
 });
