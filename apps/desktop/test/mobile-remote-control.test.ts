@@ -1276,4 +1276,39 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     });
     expect(badLangRes.status).toBe(400);
   });
+
+  it("serves syntactically valid LAN WebUI SPA with Desktop-aligned process timeline, dedup merge, and steered badge", async () => {
+    const srv = new LanWebUiServer({
+      listSessions: async () => [],
+      getSessionTranscript: async () => ({
+        session: null,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        isRunning: false,
+      }),
+      sendPrompt: async () => ({ turnId: "t1" }),
+      cancelTurn: async () => {},
+      respondPermission: async () => {},
+      respondAsk: async () => {},
+    });
+    activeServers.push(srv);
+    const st = await srv.start(0);
+    const html = await (await fetch(`http://127.0.0.1:${st.port}/`)).text();
+
+    // Extract inline <script> and verify browser-parseable JS syntax via Function constructor
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch?.[1]).toBeTruthy();
+    expect(() => new Function(scriptMatch![1]!)).not.toThrow();
+
+    // Verify Desktop-aligned timeline styling & chronological merge primitives exist
+    expect(html).toContain(".process-disclosure");
+    expect(html).toContain(".process-pill");
+    expect(html).toContain(".process-rail");
+    expect(html).toContain(".steered-badge");
+    expect(html).toContain("mergePersistedAndLiveEntries");
+    expect(html).toContain("filterSupersededBlocks");
+    expect(html).toContain("renderProcessDisclosureHtml");
+    expect(html).toContain('ev.type === "turn_steered"');
+  });
 });

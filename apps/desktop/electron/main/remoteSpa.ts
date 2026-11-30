@@ -701,11 +701,164 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     box-shadow: var(--shadow-card);
   }
   .msg.live {
-    padding: 10px 12px;
-    border-radius: 14px;
+    padding: 2px 2px;
+    border: none;
+    background: transparent;
+    box-shadow: none;
+  }
+  .steered-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    margin-right: 6px;
+    border-radius: 999px;
+    background: rgba(245, 158, 11, 0.22);
+    color: #fde68a;
+    font-size: 10.5px;
+    font-weight: 600;
+    vertical-align: middle;
+  }
+  .process-disclosure {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    max-width: 100%;
+  }
+  .process-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 100%;
+    min-height: 30px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
     background: var(--surface);
-    border: 1px solid var(--border-accent);
+    color: var(--fg);
+    font-size: 12px;
     box-shadow: var(--shadow-card);
+    cursor: pointer;
+    text-align: left;
+  }
+  .process-pill.running {
+    border-color: var(--border-accent);
+  }
+  .process-pill-title {
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+  .process-pill-summary {
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .process-pill-time {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10.5px;
+    color: var(--muted);
+    padding-left: 7px;
+    border-left: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .process-pill-chev {
+    color: var(--muted);
+    flex-shrink: 0;
+    transition: transform 0.15s ease;
+  }
+  .process-disclosure.open .process-pill-chev {
+    transform: rotate(90deg);
+  }
+  .process-rail {
+    width: 100%;
+    margin: 7px 0 0 11px;
+    padding-left: 14px;
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    box-sizing: border-box;
+  }
+  .process-step {
+    position: relative;
+    padding: 3px 0;
+    font-size: 12.5px;
+  }
+  .process-dot {
+    position: absolute;
+    left: -19px;
+    top: 9px;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    border: 1.75px solid var(--muted);
+    background: var(--bg);
+    box-sizing: border-box;
+  }
+  .process-dot.thinking { border-color: #a78bfa; }
+  .process-dot.read { border-color: #38bdf8; }
+  .process-dot.edit { border-color: #fbbf24; }
+  .process-dot.command { border-color: #10b981; }
+  .process-dot.search { border-color: #818cf8; }
+  .process-dot.failed { border-color: var(--danger); background: var(--danger); }
+  .process-dot.running {
+    border-color: var(--accent);
+    background: var(--accent);
+    box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+  .process-step-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 24px;
+  }
+  .process-think-preview {
+    color: var(--muted);
+    font-style: italic;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    flex: 1;
+    min-width: 0;
+  }
+  .process-think-body {
+    margin-top: 6px;
+    max-height: 220px;
+    overflow-y: auto;
+    border-radius: 10px;
+    border: 1px solid var(--border-accent);
+    background: var(--thought-bg);
+    padding: 8px 10px;
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    color: var(--fg);
+  }
+  .process-tool-label {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .process-tool-details {
+    margin: 6px 0 0;
+    max-height: 200px;
+    overflow: auto;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    padding: 8px 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    color: var(--muted);
   }
   .msg-body p { margin: 0 0 9px; }
   .msg-body p:last-child { margin-bottom: 0; }
@@ -1129,6 +1282,57 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   }
   applyTheme(currentTheme);
 
+  function createEmptyLiveStream() {
+    return {
+      active: false,
+      settling: false,
+      turnId: null,
+      startedAt: null,
+      text: "",
+      thinking: "",
+      toolCalls: new Map(),
+      timeline: [],
+    };
+  }
+
+  function appendLiveThinking(delta) {
+    const d = String(delta || "");
+    if (!d) return;
+    state.liveStream.thinking += d;
+    const tl = state.liveStream.timeline;
+    const last = tl[tl.length - 1];
+    if (last && last.kind === "thinking") {
+      last.text += d;
+    } else {
+      tl.push({ kind: "thinking", id: "live-think-" + tl.length, text: d });
+    }
+  }
+
+  function upsertLiveTool(toolObj) {
+    state.liveStream.toolCalls.set(toolObj.toolCallId, toolObj);
+    const tl = state.liveStream.timeline;
+    const idx = tl.findIndex((e) => e.kind === "tool" && e.tool.toolCallId === toolObj.toolCallId);
+    if (idx === -1) {
+      tl.push({ kind: "tool", id: "live-tool-" + toolObj.toolCallId, tool: toolObj });
+    } else {
+      const prev = tl[idx].tool;
+      tl[idx] = {
+        kind: "tool",
+        id: tl[idx].id,
+        tool: {
+          ...prev,
+          ...toolObj,
+          rawInput: toolObj.rawInput || prev.rawInput,
+          output: toolObj.output !== undefined ? toolObj.output : prev.output,
+          changedPaths: toolObj.changedPaths || prev.changedPaths,
+        },
+      };
+    }
+  }
+
+  const processOpenOverrides = new Map();
+  const thinkExpandedIds = new Set();
+
   const state = {
     authed: false,
     memToken: "",
@@ -1156,12 +1360,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     controlsOpen: false,
     newSessionOpen: false,
     connState: "connecting", // "live" | "connecting" | "offline"
-    liveStream: {
-      active: false,
-      text: "",
-      thinking: "",
-      toolCalls: new Map(),
-    },
+    liveStream: createEmptyLiveStream(),
     autoScroll: true,
     expandedDiffFiles: new Set(),
     askMultiSelected: new Map(),
@@ -1997,69 +2196,331 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     return out;
   }
 
-  function renderBlocks() {
-    const slot = document.getElementById("blocksSlot");
-    if (!slot) return;
-    const blocks = normalizeLegacyTurnBlocks(state.transcript.blocks || []);
-    if (blocks.length === 0 && !state.liveStream.active) {
-      slot.innerHTML = '<div class="msg system">当前会话暂无消息，在下方输入指令开始交互。</div>';
-      return;
+  function isProcBlock(b) {
+    return Boolean(b && (b.kind === "thinking" || b.kind === "tool_call" || b.kind === "permission" || b.kind === "ask"));
+  }
+
+  function classifyProcToolCategory(kind, title) {
+    const k = String(kind || "").toLowerCase();
+    const t = String(title || "").toLowerCase();
+    if (k === "read" || t.includes("read_file") || t.includes("view_file") || t.includes("list_dir")) return "read";
+    if (k === "edit" || k === "delete" || k === "move" || t.includes("edit_file") || t.includes("write_file") || t.includes("apply_patch")) return "edit";
+    if (k === "execute" || k === "command" || t.includes("run_command") || t.includes("bash") || t.includes("shell")) return "command";
+    if (k === "search" || k === "fetch" || t.includes("grep") || t.includes("glob") || t.includes("search_web")) return "search";
+    return "other";
+  }
+
+  function formatProcToolTitle(tool) {
+    const cat = classifyProcToolCategory(tool.kind, tool.title);
+    const input = tool.rawInput && typeof tool.rawInput === "object" ? tool.rawInput : {};
+    const rawPath = input.Path || input.path || input.file_path || input.AbsolutePath || (Array.isArray(tool.changedPaths) && tool.changedPaths[0]) || "";
+    const baseName = rawPath ? String(rawPath).trim().split(/[\\\\/]/).filter(Boolean).pop() : "";
+    const cmd = input.CommandLine || input.command || input.cmd || "";
+    const query = input.query || input.Query || input.pattern || "";
+    if (cat === "read" && baseName) return { label: "读取 " + baseName, category: cat };
+    if (cat === "edit" && baseName) return { label: "编辑 " + baseName, category: cat };
+    if (cat === "command" && cmd) {
+      const firstLine = String(cmd).trim().split(/\\r?\\n/)[0] || "";
+      return { label: "执行 " + firstLine.slice(0, 56) + (firstLine.length > 56 ? "…" : ""), category: cat };
+    }
+    if (cat === "search" && query) {
+      const clean = String(query).trim();
+      return { label: "搜索 " + clean.slice(0, 44) + (clean.length > 44 ? "…" : ""), category: cat };
+    }
+    return { label: String(tool.title || tool.name || "执行步骤"), category: cat };
+  }
+
+  function normalizeProcStatus(raw, settled) {
+    const v = String(raw || "");
+    if (v === "failed" || v === "error") return "failed";
+    if (v === "completed" || v === "done" || v === "succeeded") return "completed";
+    return settled ? "completed" : "in_progress";
+  }
+
+  function blockToProcEntry(b, settled) {
+    const payload = b.payload || {};
+    if (b.kind === "thinking") {
+      const text = String(payload.text || "").trim();
+      return text ? { kind: "thinking", id: String(b.id || text.slice(0, 24)), text } : null;
+    }
+    if (b.kind === "tool_call") {
+      const tool = {
+        toolCallId: String(payload.toolCallId || b.id || ""),
+        title: String(payload.title || payload.name || "工具调用"),
+        kind: String(payload.kind || ""),
+        status: normalizeProcStatus(payload.status, settled),
+        rawInput: payload.rawInput && typeof payload.rawInput === "object" ? payload.rawInput : null,
+        output: payload.output !== undefined ? String(payload.output) : "",
+        changedPaths: Array.isArray(payload.changedPaths) ? payload.changedPaths.map(String) : [],
+      };
+      const meta = formatProcToolTitle(tool);
+      return { kind: "tool", id: String(b.id || tool.toolCallId), tool, label: meta.label, category: meta.category };
+    }
+    if (b.kind === "permission") {
+      return { kind: "permission", id: String(b.id || "perm"), title: String(payload.toolTitle || payload.title || "权限审批"), decision: payload.decision ? String(payload.decision) : "" };
+    }
+    if (b.kind === "ask") {
+      return { kind: "ask", id: String(b.id || "ask"), title: String(payload.title || payload.prompt || "交互确认"), answer: payload.answer ? String(payload.answer) : "" };
+    }
+    return null;
+  }
+
+  function liveItemToProcEntry(item, settled) {
+    if (item.kind === "thinking") {
+      return item.text && item.text.trim() ? { kind: "thinking", id: item.id, text: item.text } : null;
+    }
+    const tool = {
+      ...item.tool,
+      status: normalizeProcStatus(item.tool.status, settled),
+    };
+    const meta = formatProcToolTitle(tool);
+    return { kind: "tool", id: item.id, tool, label: meta.label, category: meta.category };
+  }
+
+  function summarizeProcEntries(entries) {
+    let think = 0, read = 0, edit = 0, cmd = 0, search = 0, other = 0, failed = 0;
+    for (const e of entries) {
+      if (e.kind === "thinking") { think += 1; continue; }
+      if (e.kind === "tool") {
+        if (e.tool.status === "failed") failed += 1;
+        if (e.category === "read") read += 1;
+        else if (e.category === "edit") edit += 1;
+        else if (e.category === "command") cmd += 1;
+        else if (e.category === "search") search += 1;
+        else other += 1;
+      } else {
+        other += 1;
+      }
     }
     const parts = [];
-    let toolBuf = [];
-    const flushTools = () => {
-      if (toolBuf.length > 0) {
-        parts.push(renderStepGroup(toolBuf, false));
-        toolBuf = [];
-      }
-    };
-    for (const b of blocks) {
-      const payload = b.payload || {};
-      if (b.kind === "tool_call") {
-        toolBuf.push({
-          title: payload.title || payload.name || "tool",
-          kind: payload.kind || "",
-          status: payload.status || "completed",
-          rawInput: payload.rawInput,
-          output: payload.output,
-          changedPaths: payload.changedPaths,
-        });
+    if (read > 0) parts.push("读取 " + read + " 个文件");
+    if (edit > 0) parts.push("编辑 " + edit + " 处");
+    if (cmd > 0) parts.push(cmd + " 条命令");
+    if (search > 0) parts.push(search + " 次检索");
+    if (other > 0) parts.push(other + " 项操作");
+    if (parts.length === 0 && think > 0) parts.push(think > 1 ? think + " 段思考" : "思考过程");
+    return { headline: parts.join(" · ") || (entries.length + " 步操作"), failed };
+  }
+
+  function resolveActiveTurnId() {
+    if (state.liveStream.turnId) return state.liveStream.turnId;
+    if (!state.transcript.isRunning) return null;
+    const blocks = state.transcript.blocks || [];
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      if (blocks[i] && blocks[i].turnId) return blocks[i].turnId;
+    }
+    return null;
+  }
+
+  function findLiveSegStart(blocks, tid) {
+    if (!tid) return 0;
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      if (blocks[i] && blocks[i].turnId === tid && blocks[i].role === "user") return i + 1;
+    }
+    return 0;
+  }
+
+  function filterSupersededBlocks(blocks, tid, hasLiveProc, hasLiveText) {
+    if (!tid || (!hasLiveProc && !hasLiveText)) return blocks;
+    const segStart = findLiveSegStart(blocks, tid);
+    return blocks.filter((b, idx) => {
+      if (!b || b.turnId !== tid || b.role === "user" || idx < segStart) return true;
+      if (hasLiveProc && isProcBlock(b)) return false;
+      if (hasLiveText && b.role === "assistant" && b.kind === "text") return false;
+      return true;
+    });
+  }
+
+  function mergePersistedAndLiveEntries(blocks, tid, liveTimeline, settled) {
+    const segStart = findLiveSegStart(blocks, tid);
+    const persisted = tid
+      ? blocks.slice(segStart).filter((b) => b && b.turnId === tid && isProcBlock(b)).map((b) => blockToProcEntry(b, settled)).filter(Boolean)
+      : [];
+    const live = (liveTimeline || []).map((item) => liveItemToProcEntry(item, settled)).filter(Boolean);
+    if (persisted.length === 0) return live;
+    if (live.length === 0) return persisted;
+    const merged = persisted.slice();
+    const toolIdx = new Map();
+    const thinkIdxs = [];
+    for (let i = 0; i < merged.length; i += 1) {
+      if (merged[i].kind === "tool") toolIdx.set(merged[i].tool.toolCallId, i);
+      else if (merged[i].kind === "thinking") thinkIdxs.push(i);
+    }
+    let thinkCursor = 0;
+    for (const item of live) {
+      if (item.kind === "tool") {
+        const idx = toolIdx.get(item.tool.toolCallId);
+        if (idx !== undefined) {
+          const prev = merged[idx];
+          merged[idx] = {
+            ...prev,
+            ...item,
+            tool: {
+              ...prev.tool,
+              ...item.tool,
+              rawInput: item.tool.rawInput || prev.tool.rawInput,
+              output: item.tool.output || prev.tool.output,
+              changedPaths: (item.tool.changedPaths && item.tool.changedPaths.length) ? item.tool.changedPaths : prev.tool.changedPaths,
+            },
+          };
+        } else {
+          toolIdx.set(item.tool.toolCallId, merged.length);
+          merged.push(item);
+        }
         continue;
       }
-      flushTools();
-      if (b.kind === "text") {
-        const text = String(payload.text || "");
-        if (!text) continue;
-        if (b.role === "user") {
-          parts.push('<div class="msg ' + escapeHtml(b.role) + '">' + escapeHtml(text) + '</div>');
-        } else {
-          parts.push('<div class="msg ' + escapeHtml(b.role) + '"><div class="msg-body">' + renderSafeMarkdown(text) + '</div></div>');
+      if (item.kind !== "thinking") continue;
+      const liveTrim = item.text.trim();
+      if (!liveTrim) continue;
+      let matched = -1;
+      for (let j = thinkCursor; j < thinkIdxs.length; j += 1) {
+        const idx = thinkIdxs[j];
+        const exTrim = merged[idx].text.trim();
+        if (exTrim === liveTrim || liveTrim.startsWith(exTrim) || exTrim.startsWith(liveTrim)) {
+          matched = idx;
+          thinkCursor = j + 1;
+          break;
         }
-      } else if (b.kind === "thinking") {
-        const t = String(payload.text || "");
-        if (!t) continue;
-        const bid = String(b.id || t.slice(0, 32));
-        const translated = thoughtTransCache.get(t);
-        if (!translated && state.capabilities.translateThought && isLikelyEnglishThought(t)) {
-          requestThoughtTranslation(t, () => renderBlocks());
-        }
-        const showOrig = thoughtShowOriginal.has(bid);
-        const display = translated && !showOrig ? translated : t;
-        const toggleBtn = translated
-          ? '<button type="button" class="compact" style="min-height:22px;padding:1px 8px;font-size:10.5px;border-radius:999px;border-color:var(--border-accent);color:var(--accent)" data-thought-toggle="' + escapeHtml(bid) + '">' + (showOrig ? "译文" : "原文") + "</button>"
-          : "";
-        parts.push(
-          '<details class="fold-card thought-card"><summary><span>💡 ' + (translated ? "思考摘要（中文）" : "思考摘要") + '</span><span style="display:inline-flex;align-items:center;gap:6px">' +
-          toggleBtn + '<span style="font-size:11px;color:var(--muted);font-family:ui-monospace,monospace">' + display.length + ' 字 ›</span></span></summary><div class="fold-body">' +
-          escapeHtml(display) + '</div></details>'
-        );
-      } else if (b.kind === "error") {
-        parts.push('<div class="msg system" style="color:var(--danger-fg);border-color:var(--danger-border);background:var(--danger-soft)">' + escapeHtml(payload.message || payload.text || "Error") + '</div>');
+      }
+      if (matched !== -1) {
+        if (item.text.length >= merged[matched].text.length) merged[matched] = { ...merged[matched], text: item.text };
+      } else {
+        thinkIdxs.push(merged.length);
+        thinkCursor = thinkIdxs.length;
+        merged.push(item);
       }
     }
-    flushTools();
-    slot.innerHTML = parts.join("");
-    slot.querySelectorAll("[data-thought-toggle]").forEach((btn) => {
+    return merged;
+  }
+
+  function formatProcDuration(ms) {
+    if (!ms || ms < 200) return "";
+    const sec = ms / 1000;
+    return sec < 60 ? sec.toFixed(1) + "s" : Math.floor(sec / 60) + "m " + Math.round(sec % 60) + "s";
+  }
+
+  function renderProcessDisclosureHtml(opts) {
+    const { key, entries, isRunning, hasAnswerText, durationMs, isLiveSlot } = opts;
+    if (!entries || entries.length === 0) return "";
+    const summary = summarizeProcEntries(entries);
+    const defaultOpen = isRunning && !hasAnswerText;
+    const isOpen = processOpenOverrides.has(key) ? Boolean(processOpenOverrides.get(key)) : defaultOpen;
+    const statusLabel = isRunning ? "正在执行" : summary.failed > 0 ? "执行含异常" : "已完成执行";
+    const dotHtml = isRunning
+      ? '<span class="dot ok pulse"></span>'
+      : summary.failed > 0
+        ? '<span class="dot err"></span>'
+        : '<span class="dot ok"></span>';
+    const durLabel = formatProcDuration(durationMs);
+
+    let railHtml = "";
+    if (isOpen) {
+      const lastIdx = entries.length - 1;
+      const stepsHtml = entries.map((e, idx) => {
+        if (e.kind === "thinking") {
+          const isStreamingThis = isRunning && idx === lastIdx;
+          const bid = String(e.id);
+          const translated = thoughtTransCache.get(e.text);
+          if (!translated && state.capabilities.translateThought && isLikelyEnglishThought(e.text)) {
+            requestThoughtTranslation(e.text, () => {
+              if (isLiveSlot) renderLiveStream();
+              else renderBlocks();
+            });
+          }
+          const showOrig = thoughtShowOriginal.has(bid);
+          const display = translated && !showOrig ? translated : e.text;
+          const firstLine = (display.split(/\\r?\\n/).map((l) => l.trim()).find(Boolean) || display).replace(/^[#>*\\x60\\-\\s]+/, "");
+          const isStepOpen = isStreamingThis || thinkExpandedIds.has(bid);
+          const toggleBtn = translated
+            ? '<button type="button" class="compact" style="min-height:20px;padding:1px 7px;font-size:10px;border-radius:999px;border-color:var(--border-accent);color:var(--accent)" data-thought-toggle="' + escapeHtml(bid) + '">' + (showOrig ? "译文" : "原文") + "</button>"
+            : "";
+          return (
+            '<div class="process-step">' +
+              '<span class="process-dot ' + (isStreamingThis ? "running" : "thinking") + '"></span>' +
+              '<div class="process-step-row">' +
+                '<span class="process-think-preview" data-think-expand="' + escapeHtml(bid) + '">💡 ' + escapeHtml(isStreamingThis ? "正在思考…" : firstLine) + '</span>' +
+                '<span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">' + toggleBtn + '<span style="color:var(--muted);font-size:11px">' + (isStepOpen ? "▾" : "›") + '</span></span>' +
+              '</div>' +
+              (isStepOpen ? '<div class="process-think-body">' + escapeHtml(display) + '</div>' : "") +
+            '</div>'
+          );
+        }
+        if (e.kind === "tool") {
+          const t = e.tool;
+          const running = t.status !== "completed" && t.status !== "failed";
+          const dotCls = t.status === "failed" ? "failed" : running ? "running" : e.category;
+          const detailChunks = [];
+          if (t.rawInput && Object.keys(t.rawInput).length > 0) detailChunks.push("Input:\\n" + JSON.stringify(t.rawInput, null, 2).slice(0, 1400));
+          if (Array.isArray(t.changedPaths) && t.changedPaths.length > 0) detailChunks.push("Files:\\n" + t.changedPaths.join("\\n"));
+          if (t.output) detailChunks.push("Output:\\n" + String(t.output).slice(0, 1800));
+          const badge = running
+            ? '<span style="font-size:10px;padding:1px 6px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-weight:600">运行中</span>'
+            : t.status === "failed"
+              ? '<span style="font-size:10px;padding:1px 6px;border-radius:999px;background:var(--danger-soft);color:var(--danger-fg);font-weight:600">失败</span>'
+              : "";
+          if (detailChunks.length > 0) {
+            return (
+              '<div class="process-step">' +
+                '<span class="process-dot ' + escapeHtml(dotCls) + '"></span>' +
+                '<details><summary class="process-step-row" style="list-style:none;cursor:pointer"><span class="process-tool-label">' + escapeHtml(e.label) + '</span><span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0">' + badge + '<span style="color:var(--muted)">›</span></span></summary>' +
+                '<pre class="process-tool-details">' + escapeHtml(detailChunks.join("\\n\\n")) + '</pre></details>' +
+              '</div>'
+            );
+          }
+          return (
+            '<div class="process-step">' +
+              '<span class="process-dot ' + escapeHtml(dotCls) + '"></span>' +
+              '<div class="process-step-row"><span class="process-tool-label">' + escapeHtml(e.label) + '</span>' + badge + '</div>' +
+            '</div>'
+          );
+        }
+        return (
+          '<div class="process-step">' +
+            '<span class="process-dot"></span>' +
+            '<div class="process-step-row"><span style="color:var(--muted)">' + escapeHtml((e.kind === "permission" ? "权限确认：" : "交互确认：") + e.title) + '</span></div>' +
+          '</div>'
+        );
+      }).join("");
+      railHtml = '<div class="process-rail">' + stepsHtml + '</div>';
+    }
+
+    return (
+      '<div class="process-disclosure' + (isOpen ? " open" : "") + '">' +
+        '<button type="button" class="process-pill' + (isRunning ? " running" : "") + '" data-proc-toggle="' + escapeHtml(key) + '" data-proc-default="' + (defaultOpen ? "1" : "0") + '">' +
+          dotHtml +
+          '<span class="process-pill-title">' + escapeHtml(statusLabel) + '</span>' +
+          '<span style="color:var(--muted)">·</span>' +
+          '<span class="process-pill-summary">' + escapeHtml(summary.headline) + '</span>' +
+          (durLabel ? '<span class="process-pill-time">' + escapeHtml(durLabel) + '</span>' : "") +
+          '<span class="process-pill-chev">›</span>' +
+        '</button>' +
+        railHtml +
+      '</div>'
+    );
+  }
+
+  function bindProcessInteractions(container, rerender) {
+    container.querySelectorAll("[data-proc-toggle]").forEach((btn) => {
+      btn.onclick = () => {
+        const key = btn.getAttribute("data-proc-toggle");
+        if (!key) return;
+        const cur = processOpenOverrides.has(key)
+          ? Boolean(processOpenOverrides.get(key))
+          : btn.getAttribute("data-proc-default") === "1";
+        processOpenOverrides.set(key, !cur);
+        rerender();
+      };
+    });
+    container.querySelectorAll("[data-think-expand]").forEach((el) => {
+      el.onclick = () => {
+        const bid = el.getAttribute("data-think-expand");
+        if (!bid) return;
+        if (thinkExpandedIds.has(bid)) thinkExpandedIds.delete(bid);
+        else thinkExpandedIds.add(bid);
+        rerender();
+      };
+    });
+    container.querySelectorAll("[data-thought-toggle]").forEach((btn) => {
       btn.onclick = (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -2067,9 +2528,96 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         if (!bid) return;
         if (thoughtShowOriginal.has(bid)) thoughtShowOriginal.delete(bid);
         else thoughtShowOriginal.add(bid);
-        renderBlocks();
+        rerender();
       };
     });
+  }
+
+  function hasActiveLiveOutput() {
+    return Boolean(
+      state.liveStream.active ||
+      state.liveStream.settling ||
+      state.liveStream.text ||
+      state.liveStream.thinking ||
+      (state.liveStream.timeline && state.liveStream.timeline.length > 0) ||
+      state.liveStream.toolCalls.size > 0
+    );
+  }
+
+  function renderBlocks() {
+    const slot = document.getElementById("blocksSlot");
+    if (!slot) return;
+    const activeTid = resolveActiveTurnId();
+    const showLive = hasActiveLiveOutput();
+    const mergedLiveCount = showLive
+      ? mergePersistedAndLiveEntries(state.transcript.blocks || [], activeTid, state.liveStream.timeline, !state.liveStream.active).length
+      : 0;
+    const filteredRaw = showLive
+      ? filterSupersededBlocks(state.transcript.blocks || [], activeTid, mergedLiveCount > 0, Boolean(state.liveStream.text))
+      : (state.transcript.blocks || []);
+    const blocks = normalizeLegacyTurnBlocks(filteredRaw);
+
+    if (blocks.length === 0 && !showLive) {
+      slot.innerHTML = '<div class="msg system">当前会话暂无消息，在下方输入指令开始交互。</div>';
+      return;
+    }
+
+    const parts = [];
+    let i = 0;
+    while (i < blocks.length) {
+      const b = blocks[i];
+      if (!b) break;
+      if (isProcBlock(b)) {
+        const tid = b.turnId || null;
+        const group = [];
+        while (i < blocks.length && blocks[i] && isProcBlock(blocks[i]) && (blocks[i].turnId || null) === tid) {
+          group.push(blocks[i]);
+          i += 1;
+        }
+        let sealedBySteer = false;
+        if (tid) {
+          for (let k = i; k < blocks.length; k += 1) {
+            if (!blocks[k] || blocks[k].turnId !== tid) break;
+            if (blocks[k].role === "user") { sealedBySteer = true; break; }
+          }
+        }
+        const procRunning = Boolean(tid && state.transcript.isRunning && activeTid === tid && !sealedBySteer);
+        const entries = group.map((g) => blockToProcEntry(g, !procRunning)).filter(Boolean);
+        if (entries.length > 0) {
+          const t0 = group[0].createdAt || 0;
+          const t1 = group[group.length - 1].createdAt || 0;
+          parts.push(renderProcessDisclosureHtml({
+            key: "proc-" + (group[0].id || i),
+            entries,
+            isRunning: procRunning,
+            hasAnswerText: !procRunning,
+            durationMs: t0 > 0 && t1 > t0 ? t1 - t0 : 0,
+            isLiveSlot: false,
+          }));
+        }
+        continue;
+      }
+
+      i += 1;
+      const payload = b.payload || {};
+      if (b.kind === "text") {
+        const text = String(payload.text || "");
+        if (!text) continue;
+        if (b.role === "user") {
+          const steerTag = payload.steered ? '<span class="steered-badge">引导</span>' : "";
+          parts.push('<div class="msg user">' + steerTag + escapeHtml(text) + '</div>');
+        } else {
+          parts.push('<div class="msg ' + escapeHtml(b.role) + '"><div class="msg-body">' + renderSafeMarkdown(text) + '</div></div>');
+        }
+      } else if (b.kind === "compaction") {
+        parts.push('<div class="msg system">上下文已压缩摘要</div>');
+      } else if (b.kind === "error") {
+        parts.push('<div class="msg system" style="color:var(--danger-fg);border-color:var(--danger-border);background:var(--danger-soft)">' + escapeHtml(payload.message || payload.text || "Error") + '</div>');
+      }
+    }
+
+    slot.innerHTML = parts.join("");
+    bindProcessInteractions(slot, () => renderBlocks());
     bindCopyButtons(slot);
     maybeScrollToBottom();
   }
@@ -2086,42 +2634,37 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   function renderLiveStream() {
     const slot = document.getElementById("liveStreamSlot");
     if (!slot) return;
-    if (!state.liveStream.active && !state.liveStream.text && !state.liveStream.thinking && state.liveStream.toolCalls.size === 0) {
+    if (!hasActiveLiveOutput()) {
       slot.innerHTML = "";
       return;
     }
     const parts = [];
-    const liveTools = Array.from(state.liveStream.toolCalls.values());
-    if (liveTools.length > 0) {
-      parts.push(renderStepGroup(liveTools, true));
-    }
-    if (state.liveStream.thinking) {
-      scheduleLiveThoughtTranslation(state.liveStream.thinking);
-      const liveDisplay = liveThinkTranslated && !liveThinkShowOriginal ? liveThinkTranslated : state.liveStream.thinking;
-      const liveToggle = liveThinkTranslated
-        ? '<button type="button" class="compact" style="min-height:22px;padding:1px 8px;font-size:10.5px;border-radius:999px;border-color:var(--border-accent);color:var(--accent)" data-live-thought-toggle="1">' + (liveThinkShowOriginal ? "译文" : "原文") + "</button>"
-        : "";
-      parts.push(
-        '<details class="fold-card thought-card" open><summary><span>💡 正在思考…</span><span style="display:inline-flex;align-items:center;gap:6px">' +
-        liveToggle + '<span class="dot ok pulse"></span></span></summary>' +
-        '<div class="fold-body">' + escapeHtml(liveDisplay) + '</div></details>'
-      );
+    const activeTid = resolveActiveTurnId();
+    const liveTimeline = state.liveStream.timeline && state.liveStream.timeline.length > 0
+      ? state.liveStream.timeline
+      : [
+          ...(state.liveStream.thinking ? [{ kind: "thinking", id: "live-think-0", text: state.liveStream.thinking }] : []),
+          ...Array.from(state.liveStream.toolCalls.values()).map((t) => ({ kind: "tool", id: "live-tool-" + t.toolCallId, tool: t })),
+        ];
+    const mergedEntries = mergePersistedAndLiveEntries(state.transcript.blocks || [], activeTid, liveTimeline, !state.liveStream.active);
+    if (mergedEntries.length > 0) {
+      const elapsed = state.liveStream.startedAt ? Math.max(0, Date.now() - state.liveStream.startedAt) : 0;
+      parts.push(renderProcessDisclosureHtml({
+        key: "live-proc-" + (activeTid || "current"),
+        entries: mergedEntries,
+        isRunning: state.liveStream.active,
+        hasAnswerText: Boolean(state.liveStream.text) && !state.liveStream.settling,
+        durationMs: elapsed,
+        isLiveSlot: true,
+      }));
     }
     if (state.liveStream.text) {
       parts.push('<div class="msg assistant live"><div class="msg-body">' + renderSafeMarkdown(state.liveStream.text) + '</div></div>');
-    } else if (state.liveStream.active) {
+    } else if (state.liveStream.active && mergedEntries.length === 0) {
       parts.push('<div class="msg system"><span class="dot ok pulse"></span> Agent 正在响应…</div>');
     }
     slot.innerHTML = parts.join("");
-    const liveToggleBtn = slot.querySelector("[data-live-thought-toggle]");
-    if (liveToggleBtn) {
-      liveToggleBtn.onclick = (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        liveThinkShowOriginal = !liveThinkShowOriginal;
-        renderLiveStream();
-      };
-    }
+    bindProcessInteractions(slot, () => renderLiveStream());
     bindCopyButtons(slot);
     maybeScrollToBottom();
   }
@@ -2646,7 +3189,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
   async function selectSession(sid) {
     state.activeSessionId = sid;
-    state.liveStream = { active: false, text: "", thinking: "", toolCalls: new Map() };
+    state.liveStream = createEmptyLiveStream();
     clearTimeout(liveThinkTransTimer);
     liveThinkTransTimer = null;
     liveThinkLastLen = 0;
@@ -2671,8 +3214,8 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       pendingPlans: data.pendingPlans || [],
       isRunning: Boolean(data.isRunning),
     };
-    if (!state.transcript.isRunning) {
-      state.liveStream = { active: false, text: "", thinking: "", toolCalls: new Map() };
+    if (!state.transcript.isRunning || state.liveStream.settling) {
+      state.liveStream = createEmptyLiveStream();
     }
     renderHeaderAndControls();
     renderBlocks();
@@ -2787,20 +3330,44 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     const sid = ev.sessionId || (ev.request && ev.request.sessionId) || null;
 
     if (ev.type === "text_delta" && sid === state.activeSessionId) {
+      const wasActive = hasActiveLiveOutput();
+      if (state.liveStream.turnId && ev.turnId && state.liveStream.turnId !== ev.turnId) {
+        state.liveStream = createEmptyLiveStream();
+      }
       state.liveStream.active = true;
+      state.liveStream.settling = false;
+      state.liveStream.turnId = ev.turnId || state.liveStream.turnId;
+      state.liveStream.startedAt = state.liveStream.startedAt || Date.now();
       state.liveStream.text += String(ev.delta || "");
+      if (!wasActive) renderBlocks();
       scheduleLiveStreamRender();
       return;
     }
     if (ev.type === "thinking_delta" && sid === state.activeSessionId) {
+      const wasActive = hasActiveLiveOutput();
+      if (state.liveStream.turnId && ev.turnId && state.liveStream.turnId !== ev.turnId) {
+        state.liveStream = createEmptyLiveStream();
+      }
       state.liveStream.active = true;
-      state.liveStream.thinking += String(ev.delta || "");
+      state.liveStream.settling = false;
+      state.liveStream.turnId = ev.turnId || state.liveStream.turnId;
+      state.liveStream.startedAt = state.liveStream.startedAt || Date.now();
+      appendLiveThinking(ev.delta);
+      if (!wasActive) renderBlocks();
       scheduleLiveStreamRender();
       return;
     }
     if (ev.type === "tool_call" && sid === state.activeSessionId) {
+      const wasActive = hasActiveLiveOutput();
+      if (state.liveStream.turnId && ev.turnId && state.liveStream.turnId !== ev.turnId) {
+        state.liveStream = createEmptyLiveStream();
+      }
       state.liveStream.active = true;
-      state.liveStream.toolCalls.set(ev.toolCallId, {
+      state.liveStream.settling = false;
+      state.liveStream.turnId = ev.turnId || state.liveStream.turnId;
+      state.liveStream.startedAt = state.liveStream.startedAt || Date.now();
+      upsertLiveTool({
+        toolCallId: ev.toolCallId,
         title: ev.title,
         kind: ev.kind,
         status: ev.status,
@@ -2808,19 +3375,36 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         output: ev.output,
         changedPaths: ev.changedPaths,
       });
+      if (!wasActive) renderBlocks();
       scheduleLiveStreamRender();
+      return;
+    }
+    if (ev.type === "turn_steered") {
+      if (sid === state.activeSessionId) {
+        state.transcript.isRunning = true;
+        state.liveStream = createEmptyLiveStream();
+        state.liveStream.active = true;
+        state.liveStream.turnId = ev.turnId || null;
+        state.liveStream.startedAt = Date.now();
+        scheduleLiveStreamRender();
+        scheduleReloadTranscript(sid);
+      }
       return;
     }
     if (ev.type === "turn_started") {
       if (sid === state.activeSessionId) {
         state.transcript.isRunning = true;
-        state.liveStream = { active: true, text: "", thinking: "", toolCalls: new Map() };
+        state.liveStream = createEmptyLiveStream();
+        state.liveStream.active = true;
+        state.liveStream.turnId = ev.turnId || null;
+        state.liveStream.startedAt = Date.now();
         clearTimeout(liveThinkTransTimer);
         liveThinkTransTimer = null;
         liveThinkLastLen = 0;
         liveThinkTranslated = "";
         liveThinkShowOriginal = false;
         updateComposerButton();
+        renderBlocks();
         scheduleLiveStreamRender();
       }
       void loadSessions();
@@ -2830,7 +3414,9 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       if (sid === state.activeSessionId) {
         state.transcript.isRunning = false;
         state.liveStream.active = false;
+        state.liveStream.settling = hasActiveLiveOutput();
         updateComposerButton();
+        scheduleLiveStreamRender();
         scheduleReloadTranscript(sid);
         void loadDiff(true);
       }
