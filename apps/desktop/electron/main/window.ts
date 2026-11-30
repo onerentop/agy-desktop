@@ -1,6 +1,6 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ThemeMode, WindowBounds } from "@agy-desktop/shared";
+import type { PrismPalette, ThemeMode, WindowBounds } from "@agy-desktop/shared";
 import { BrowserWindow, Menu, nativeTheme, screen, shell } from "electron";
 import { APP_DISPLAY_NAME, loadAppIconImage } from "./appBranding.ts";
 import { isAppRendererOrigin } from "./security.ts";
@@ -9,11 +9,32 @@ function resolveAppIcon(): Electron.NativeImage | undefined {
   return loadAppIconImage();
 }
 
-export function resolveTitleBarOverlay(theme: ThemeMode): {
+const PRISM_OVERLAY_COLORS: Record<
+  Exclude<PrismPalette, "default">,
+  { color: string; symbolColor: string; backgroundColor: string }
+> = {
+  "deep-obsidian": { color: "#0f121c", symbolColor: "#cbd5f5", backgroundColor: "#0d0f16" },
+  "warm-charcoal": { color: "#181512", symbolColor: "#dfd2c3", backgroundColor: "#141210" },
+  "light-crystal": { color: "#f2f6fc", symbolColor: "#1e293b", backgroundColor: "#eef3fa" },
+  "warm-alabaster": { color: "#faf6ef", symbolColor: "#3d3124", backgroundColor: "#f7f3ec" },
+};
+
+export function resolveTitleBarOverlay(
+  theme: ThemeMode,
+  prismPalette: PrismPalette = "default",
+): {
   color: string;
   symbolColor: string;
   height: number;
 } {
+  if (prismPalette !== "default") {
+    const preset = PRISM_OVERLAY_COLORS[prismPalette];
+    return {
+      color: preset.color,
+      symbolColor: preset.symbolColor,
+      height: 46,
+    };
+  }
   const isDark = theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors);
   return {
     color: isDark ? "#181818" : "#ffffff",
@@ -23,13 +44,19 @@ export function resolveTitleBarOverlay(theme: ThemeMode): {
 }
 
 let activeThemeMode: ThemeMode = "dark";
+let activePrismPalette: PrismPalette = "default";
 
-export function applyWindowTheme(win: BrowserWindow | null, theme: ThemeMode): void {
+export function applyWindowTheme(
+  win: BrowserWindow | null,
+  theme: ThemeMode,
+  prismPalette: PrismPalette = activePrismPalette,
+): void {
   activeThemeMode = theme;
+  activePrismPalette = prismPalette;
   nativeTheme.themeSource = theme;
   if (!win || process.platform === "darwin") return;
   try {
-    win.setTitleBarOverlay(resolveTitleBarOverlay(theme));
+    win.setTitleBarOverlay(resolveTitleBarOverlay(theme, prismPalette));
   } catch {
     // ignore on platforms without overlay support
   }
@@ -75,15 +102,24 @@ export function resolveSafeWindowBounds(saved: WindowBounds | null | undefined):
 export function createMainWindow(
   theme: ThemeMode = "dark",
   opts?: {
+    prismPalette?: PrismPalette;
     savedBounds?: WindowBounds | null;
     onBoundsChange?: (bounds: WindowBounds) => void;
   },
 ): BrowserWindow {
+  const prismPalette = opts?.prismPalette ?? "default";
   activeThemeMode = theme;
+  activePrismPalette = prismPalette;
   nativeTheme.themeSource = theme;
   const isMac = process.platform === "darwin";
   const isDark = theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors);
   const safeBounds = resolveSafeWindowBounds(opts?.savedBounds);
+  const initialBg =
+    prismPalette !== "default"
+      ? PRISM_OVERLAY_COLORS[prismPalette].backgroundColor
+      : isDark
+        ? "#181818"
+        : "#ffffff";
 
   const appIcon = resolveAppIcon();
 
@@ -97,10 +133,10 @@ export function createMainWindow(
       : {}),
     minWidth: 800,
     minHeight: 560,
-    backgroundColor: isDark ? "#181818" : "#ffffff",
+    backgroundColor: initialBg,
     title: APP_DISPLAY_NAME,
     titleBarStyle: isMac ? "hiddenInset" : "hidden",
-    ...(isMac ? {} : { titleBarOverlay: resolveTitleBarOverlay(theme) }),
+    ...(isMac ? {} : { titleBarOverlay: resolveTitleBarOverlay(theme, prismPalette) }),
     webPreferences: {
       preload: path.join(__dirname, "../preload/index.cjs"),
       contextIsolation: true,
@@ -156,9 +192,9 @@ export function createMainWindow(
     Menu.setApplicationMenu(null);
     const onNativeThemeUpdated = () => {
       if (win.isDestroyed()) return;
-      if (activeThemeMode === "system") {
+      if (activeThemeMode === "system" && activePrismPalette === "default") {
         try {
-          win.setTitleBarOverlay(resolveTitleBarOverlay("system"));
+          win.setTitleBarOverlay(resolveTitleBarOverlay("system", activePrismPalette));
         } catch {
           // ignore
         }

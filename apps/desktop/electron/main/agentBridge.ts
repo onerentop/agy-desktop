@@ -94,6 +94,7 @@ const MAX_IDLE_PREATTACHED_SESSIONS = 4;
 const LLM_COMPACTION_TIMEOUT_MS = 45_000;
 const LLM_AUTO_TITLE_TIMEOUT_MS = 12_000;
 const PRE_TURN_SNAPSHOT_WAIT_MS = 1_500;
+const CANCEL_FORCE_SETTLE_MS = 3_000;
 
 interface PendingPermissionEntry {
   request: PendingPermissionRequest;
@@ -194,6 +195,8 @@ interface TurnAccumulator {
     locale: "zh-CN" | "en-US" | null;
   };
   cancelled?: boolean;
+  finalized?: boolean;
+  cancelForceTimer?: ReturnType<typeof setTimeout>;
   preserveQueueOnCancel?: boolean;
 }
 
@@ -281,6 +284,11 @@ export class AgentBridge {
     replyPreview: string;
     error?: string;
   }) => void;
+  private readonly hasPendingSyncChildren?: (parentSessionId: string) => boolean;
+  private readonly awaitPendingSyncChildren?: (
+    parentSessionId: string,
+    options?: { isCancelled?: () => boolean },
+  ) => Promise<{ count: number; summaryPrompt: string } | null>;
   private readonly logger?: DiagnosticsLogger;
   private readonly compactionSummarizer?: (input: {
     sessionId: string;
@@ -297,6 +305,7 @@ export class AgentBridge {
   private readonly pendingAsks = new Map<string, PendingAskEntry>();
   private readonly activeTurns = new Map<string, TurnAccumulator>();
   private readonly startingTurnSessions = new Set<string>();
+  private readonly cancelledStartingSessions = new Set<string>();
   private readonly compactingSessions = new Set<string>();
   private readonly activePlanApprovalBySession = new Map<string, string>();
   private readonly promptQueues = new Map<string, QueuedPromptItem[]>();
@@ -366,6 +375,11 @@ export class AgentBridge {
       replyPreview: string;
       error?: string;
     }) => void;
+    hasPendingSyncChildren?: (parentSessionId: string) => boolean;
+    awaitPendingSyncChildren?: (
+      parentSessionId: string,
+      options?: { isCancelled?: () => boolean },
+    ) => Promise<{ count: number; summaryPrompt: string } | null>;
     logger?: DiagnosticsLogger;
     compactionSummarizer?: (input: {
       sessionId: string;
@@ -391,6 +405,8 @@ export class AgentBridge {
     this.onSessionClosed = options.onSessionClosed;
     this.onTurnCancelled = options.onTurnCancelled;
     this.onTurnSettled = options.onTurnSettled;
+    this.hasPendingSyncChildren = options.hasPendingSyncChildren;
+    this.awaitPendingSyncChildren = options.awaitPendingSyncChildren;
     this.logger = options.logger;
     this.compactionSummarizer = options.compactionSummarizer;
     this.titleGenerator = options.titleGenerator;
@@ -408,6 +424,10 @@ export class AgentBridge {
     return this.activeTurns.has(sessionId);
   }
 
+  isSessionActiveOrStarting(sessionId: string): boolean {
+    return this.activeTurns.has(sessionId) || this.startingTurnSessions.has(sessionId);
+  }
+
   getActiveSubagentTools(sessionId: string): string[] | null {
     const tools = this.activeTurns.get(sessionId)?.activeSubagentTools;
     return tools && tools.length > 0 ? [...tools] : null;
@@ -421,7 +441,8 @@ export class AgentBridge {
     if (!active) {
       return { settled: true, status: "idle" };
     }
-    const clamped = Math.max(200, Math.min(45_000, Math.round(timeoutMs)));
+    const safeTimeout = Number.isFinite(timeoutMs) ? timeoutMs : 30_000;
+    const clamped = Math.max(200, Math.min(170_000, Math.round(safeTimeout)));
     return await new Promise<{ settled: boolean; status?: string; error?: string }>((resolve) => {
       let done = false;
       const waiter = (res: { status: "completed" | "cancelled" | "error"; error?: string }) => {
@@ -2133,6 +2154,7 @@ export class AgentBridge {
       this.cancelPendingPreattach();
     }
     this.startingTurnSessions.add(input.sessionId);
+    this.cancelledStartingSessions.delete(input.sessionId);
     try {
       const [cfg, session] = await Promise.all([
         this.getConfig(),
@@ -2214,6 +2236,11 @@ export class AgentBridge {
           modeRunId = startedRun.id;
           this.emitEvent({ type: "mode_run_updated", sessionId: session.id });
         }
+      }
+
+      if (this.cancelledStartingSessions.delete(input.sessionId)) {
+        onComplete?.({ status: "cancelled" });
+        return { turnId: `cancelled_${crypto.randomUUID().slice(0, 8)}` };
       }
 
       // 2. Start turn & persist user message block IMMEDIATELY (do not block IPC on Git pre-turn snapshot)
@@ -2299,6 +2326,9 @@ export class AgentBridge {
         list.push(onComplete);
         this.turnCompletionWaiters.set(turn.id, list);
       }
+      if (this.cancelledStartingSessions.delete(input.sessionId)) {
+        acc.cancelled = true;
+      }
       this.activeTurns.set(input.sessionId, acc);
       this.onRunningChanged?.();
 
@@ -2309,6 +2339,14 @@ export class AgentBridge {
         turnId: turn.id,
         startedAt: turn.startedAt || Date.now(),
       });
+
+      // Short-circuit immediately if cancelTurn arrived during the pre-activeTurns setup window
+      // so we never enter pool.ensureStarted without a 3s force-cancel timer.
+      if (acc.cancelled) {
+        await this.finalizeTurn(acc, "cancelled", undefined, "cancelled");
+        return { turnId: turn.id };
+      }
+
       this.emitEvent({
         type: "runtime_status",
         sessionId: input.sessionId,
@@ -2736,6 +2774,11 @@ export class AgentBridge {
             });
           }
 
+          if (acc.cancelled || acc.finalized) {
+            await this.finalizeTurn(acc, "cancelled", undefined, "cancelled");
+            return;
+          }
+
           this.emitEvent({
             type: "runtime_status",
             sessionId: input.sessionId,
@@ -2764,12 +2807,77 @@ export class AgentBridge {
               res = { ...(res ?? {}), stopReason: lastNonError.stopReason };
             }
           }
+          if (acc.finalized) {
+            return;
+          }
           if (primaryErr && !hadSucceededSteer) {
             throw primaryErr;
           }
           if (!res) {
             res = { stopReason: "end_turn" };
           }
+
+          // Engine-level Fan-In Barrier Gate: if the parent model attempted to conclude its turn
+          // while synchronous (`mode="wait"`) delegated children are still running or undelivered,
+          // hold the turn open until ALL children settle and synthesize the final answer in the
+          // exact same turn (never prematurely concluding and never waking up post-hoc).
+          const MAX_SYNC_BARRIER_PASSES = 3;
+          for (
+            let barrierPass = 0;
+            barrierPass < MAX_SYNC_BARRIER_PASSES &&
+            this.awaitPendingSyncChildren &&
+            !acc.cancelled &&
+            !acc.finalized &&
+            res.stopReason === "end_turn";
+            barrierPass += 1
+          ) {
+            if (this.hasPendingSyncChildren?.(acc.sessionId)) {
+              this.emitEvent({
+                type: "runtime_status",
+                sessionId: input.sessionId,
+                status: "waiting_model",
+                message: "正在等待全部子智能体执行完成并统一汇总...",
+              });
+            }
+            const barrier = await this.awaitPendingSyncChildren(acc.sessionId, {
+              isCancelled: () => Boolean(acc.cancelled || acc.finalized),
+            });
+            if (!barrier || acc.cancelled || acc.finalized) {
+              break;
+            }
+            await acc.persistChain.catch(() => {});
+            await this.sealActiveThinkingSegment(acc);
+            await this.sealActiveTextSegment(acc);
+            this.emitEvent({
+              type: "runtime_status",
+              sessionId: input.sessionId,
+              status: "waiting_model",
+              message: `全部 ${barrier.count} 个子智能体已返回，正在综合生成最终结论...`,
+            });
+            let barrierErr: unknown = null;
+            try {
+              res = await runtime.sendPrompt(turn.id, barrier.summaryPrompt, []);
+            } catch (err) {
+              barrierErr = err;
+            }
+            let hadSucceededBarrierSteer = false;
+            while (acc.pendingSteerPromises.length > 0) {
+              const batch = acc.pendingSteerPromises.splice(0, acc.pendingSteerPromises.length);
+              const steerResults = await Promise.all(batch);
+              const lastNonError = [...steerResults].reverse().find((r) => !r.failed);
+              if (lastNonError) {
+                hadSucceededBarrierSteer = true;
+                res = { ...(res ?? {}), stopReason: lastNonError.stopReason };
+              }
+            }
+            if (acc.finalized) {
+              return;
+            }
+            if (barrierErr && !hadSucceededBarrierSteer) {
+              throw barrierErr;
+            }
+          }
+
           this.logger?.log(
             "acp",
             "info",
@@ -2806,6 +2914,9 @@ export class AgentBridge {
             res.stopReason,
           );
         } catch (err) {
+          if (acc.finalized) {
+            return;
+          }
           const message = err instanceof Error ? err.message : String(err);
           this.logger?.log(
             "acp",
@@ -2831,6 +2942,7 @@ export class AgentBridge {
       return { turnId: turn.id };
     } finally {
       this.startingTurnSessions.delete(input.sessionId);
+      this.cancelledStartingSessions.delete(input.sessionId);
     }
   }
 
@@ -2840,10 +2952,18 @@ export class AgentBridge {
     errorMessage?: string,
     stopReason = status === "completed" ? "end_turn" : status,
   ): Promise<void> {
+    if (acc.finalized) return;
+    acc.finalized = true;
+    if (acc.cancelForceTimer) {
+      clearTimeout(acc.cancelForceTimer);
+      acc.cancelForceTimer = undefined;
+    }
+
     // Wait for all queued streaming writes to settle before finalizing blocks & turn status
     await acc.persistChain.catch(() => {});
 
     this.activeTurns.delete(acc.sessionId);
+    this.clearPendingInteractionsForSession(acc.sessionId);
     if (status === "completed") {
       this.clearRateLimitForModel(acc.modelId);
     }
@@ -3015,14 +3135,14 @@ export class AgentBridge {
           toolTitles: toolEntries.map((t) => t.payload.title),
           toolKinds: toolEntries.map((t) => t.payload.kind),
           status,
-          assistantText: acc.textContent,
+          assistantText: acc.textContent || acc.totalTextContent,
         });
         const recorded = await this.host
           .call("modeRun.recordRound", { id: acc.modeRunId, deltaTokens, stageId: nextStageId })
           .catch(() => null);
         const nextAction = resolvePostTurnModeRunAction({
           status,
-          assistantText: acc.textContent,
+          assistantText: acc.textContent || acc.totalTextContent,
           currentState: recorded?.state ?? existingModeRun?.state,
         });
         if (nextAction === "finish") {
@@ -3138,17 +3258,7 @@ export class AgentBridge {
     });
   }
 
-  async cancelTurn(sessionId: string): Promise<void> {
-    const active = this.activeTurns.get(sessionId);
-    if (active) {
-      active.cancelled = true;
-    }
-    this.onTurnCancelled?.(sessionId);
-    if (this.promptQueues.has(sessionId)) {
-      this.promptQueues.delete(sessionId);
-      this.emitEvent({ type: "queue_updated", sessionId, queue: [] });
-    }
-    // Reject pending permissions/asks for this session so the runtime unblocks cleanly
+  private clearPendingInteractionsForSession(sessionId: string): void {
     for (const [reqId, entry] of this.pendingPermissions) {
       if (entry.request.sessionId === sessionId) {
         this.pendingPermissions.delete(reqId);
@@ -3161,9 +3271,52 @@ export class AgentBridge {
         entry.resolve({ optionIds: [] });
       }
     }
+  }
+
+  async cancelTurn(sessionId: string): Promise<void> {
+    if (this.startingTurnSessions.has(sessionId)) {
+      this.cancelledStartingSessions.add(sessionId);
+    }
+    const active = this.activeTurns.get(sessionId);
+    if (active) {
+      active.cancelled = true;
+      if (!active.finalized && !active.cancelForceTimer) {
+        const timer = setTimeout(() => {
+          active.cancelForceTimer = undefined;
+          if (active.finalized || this.activeTurns.get(sessionId) !== active) return;
+          this.logger?.log(
+            "acp",
+            "warn",
+            `Turn ${active.turnId} did not settle within ${CANCEL_FORCE_SETTLE_MS}ms after cancel (session=${sessionId}); force-closing ACP session handle and finalizing as cancelled.`,
+          );
+          void this.pool.closeSession(sessionId).catch(() => {});
+          void this.finalizeTurn(active, "cancelled", undefined, "cancelled").catch(() => {});
+        }, CANCEL_FORCE_SETTLE_MS);
+        timer.unref?.();
+        active.cancelForceTimer = timer;
+      }
+    }
+    this.onTurnCancelled?.(sessionId);
+    if (this.promptQueues.has(sessionId)) {
+      this.promptQueues.delete(sessionId);
+      this.emitEvent({ type: "queue_updated", sessionId, queue: [] });
+    }
+    // Reject pending permissions/asks for this session so the runtime unblocks cleanly
+    this.clearPendingInteractionsForSession(sessionId);
     const runtime = this.pool.get(sessionId);
     if (runtime) {
-      await runtime.cancel();
+      let cancelTimeout: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          runtime.cancel().catch(() => {}),
+          new Promise<void>((resolve) => {
+            cancelTimeout = setTimeout(resolve, CANCEL_FORCE_SETTLE_MS + 500);
+            cancelTimeout.unref?.();
+          }),
+        ]);
+      } finally {
+        if (cancelTimeout) clearTimeout(cancelTimeout);
+      }
     }
   }
 
@@ -3248,7 +3401,11 @@ export class AgentBridge {
             onUntrustedSkipped: (info) => this.notifyUntrustedProjectHooks(input.sessionId, info),
             onLog: (level, message) => this.logger?.log("main", level, message),
           },
-        ).catch(() => ({ blocked: false, reason: undefined, executed: [] }));
+        ).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.logger?.log("main", "warn", `[Hook:PreToolUse] runner exception: ${msg}`);
+          return { blocked: false, reason: undefined, executed: [] };
+        });
         if (preHookRes.blocked) {
           return {
             ...res,
@@ -3303,6 +3460,10 @@ export class AgentBridge {
         return res;
       },
       awaitUserPermission: async (request: PendingPermissionRequest) => {
+        const active = this.activeTurns.get(request.sessionId);
+        if (!active || active.cancelled || active.finalized) {
+          return { decision: "deny" as const };
+        }
         const isZh = (this.cachedConfig?.locale ?? "zh-CN") === "zh-CN";
         this.onNotify?.({
           kind: "permission_request",
@@ -3315,10 +3476,19 @@ export class AgentBridge {
           decision: "allow_once" | "allow_session" | "deny";
           optionId?: string;
         }>((resolve) => {
+          const latest = this.activeTurns.get(request.sessionId);
+          if (!latest || latest.cancelled || latest.finalized) {
+            resolve({ decision: "deny" });
+            return;
+          }
           this.pendingPermissions.set(request.requestId, { request, resolve });
         });
       },
       awaitUserAsk: async (request: PendingAskRequest) => {
+        const active = this.activeTurns.get(request.sessionId);
+        if (!active || active.cancelled || active.finalized) {
+          return { optionIds: [] };
+        }
         const isZh = (this.cachedConfig?.locale ?? "zh-CN") === "zh-CN";
         this.onNotify?.({
           kind: "ask_question",
@@ -3328,6 +3498,11 @@ export class AgentBridge {
           alwaysRecord: true,
         });
         return await new Promise<{ optionIds: string[]; customAnswer?: string }>((resolve) => {
+          const latest = this.activeTurns.get(request.sessionId);
+          if (!latest || latest.cancelled || latest.finalized) {
+            resolve({ optionIds: [] });
+            return;
+          }
           this.pendingAsks.set(request.requestId, { request, resolve });
         });
       },
@@ -3420,6 +3595,9 @@ export class AgentBridge {
     } else if (event.type === "thinking_delta") {
       const acc = boundAcc ?? this.activeTurns.get(event.sessionId);
       if (!acc) return;
+      if (!acc.thinkingBlockId && acc.textBlockId) {
+        await this.sealActiveTextSegment(acc);
+      }
       acc.thinkingContent += event.delta;
       acc.totalThinkingContent += event.delta;
       if (!acc.thinkingBlockId) {
@@ -3440,6 +3618,7 @@ export class AgentBridge {
       const existing = acc.toolStates.get(event.toolCallId);
       if (!existing) {
         await this.sealActiveThinkingSegment(acc);
+        await this.sealActiveTextSegment(acc);
       }
       const mergedPaths = new Set<string>([
         ...(existing?.payload.changedPaths ?? []),

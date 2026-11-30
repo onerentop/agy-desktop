@@ -1214,7 +1214,7 @@ export class BuiltInBrowserMcpServer {
         }
         if (selected.includeOrchestration) {
           parts.push(
-            "Cross-session orchestration is enabled: use delegate_task/task_status/task_cancel to run child subagent sessions (delegate_task blocks by default until child subagents complete so the parent session waits for their results before continuing; parallel delegate_task calls in the same turn execute concurrently) and session_list/session_read/session_send (plus session_wait/session_launch/session_interrupt via tool_call) to inspect and coordinate other desktop sessions.",
+            "Cross-session orchestration is enabled: use delegate_task/task_status/task_cancel to run child subagent sessions (for 2+ parallel subtasks, ALWAYS pass them together in ONE delegate_task({ tasks: [...] }) call so all child subagents start concurrently in true parallel and block together until all settle) and session_list/session_read/session_send (plus session_wait/session_launch/session_interrupt via tool_call) to inspect and coordinate other desktop sessions.",
           );
         }
         if (selected.includeComputerUse) {

@@ -123,6 +123,10 @@ export class VaultSyncService {
     // Explicitly sanitize AppConfig: exclude machine-local bounds/binary/clipboard history
     const safeAppConfig: Partial<AppConfig> = {
       theme: cfg.theme,
+      prismPalette: cfg.prismPalette,
+      prismEffects: cfg.prismEffects,
+      prismContextVial: cfg.prismContextVial,
+      prismMascot: cfg.prismMascot,
       locale: cfg.locale,
       defaultPermissionMode: cfg.defaultPermissionMode,
       defaultSessionMode: cfg.defaultSessionMode,
@@ -247,6 +251,10 @@ export class VaultSyncService {
       // insecure endpoint bypasses (`allowInsecureEndpoints`), or relaxed `defaultPermissionMode`.
       const ALLOWED_RESTORE_KEYS: ReadonlyArray<keyof AppConfig> = [
         "theme",
+        "prismPalette",
+        "prismEffects",
+        "prismContextVial",
+        "prismMascot",
         "locale",
         "defaultSessionMode",
         "defaultModelId",

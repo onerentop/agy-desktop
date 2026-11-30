@@ -314,6 +314,7 @@ export class AcpSessionRuntime {
   private commands: SlashCommand[] = [];
   private accountTier: AcpAccountTier | null = null;
   private closed = false;
+  private readonly activePromptAborters = new Set<(err: Error) => void>();
   private readonly readRepair = createReadCompletionRepair();
   private readonly options: AcpSessionRuntimeOptions;
 
@@ -426,6 +427,7 @@ export class AcpSessionRuntime {
       onHostExit: (reason: string) => {
         if (this.closed) return;
         this.closed = true;
+        this.abortInFlightPrompts(new Error(reason));
         if (this.boundSessionId) {
           this.boundCallbacks.onEvent({
             type: "runtime_status",
@@ -756,6 +758,42 @@ export class AcpSessionRuntime {
     }
   }
 
+  private abortInFlightPrompts(error: Error): void {
+    if (this.activePromptAborters.size === 0) return;
+    const aborters = [...this.activePromptAborters];
+    this.activePromptAborters.clear();
+    for (const abort of aborters) {
+      abort(error);
+    }
+  }
+
+  private async requestSessionPrompt(
+    connection: acp.ClientConnection,
+    acpSessionId: string,
+    prompt: acp.ContentBlock[],
+  ): Promise<acp.PromptResponse> {
+    let abortReject: ((err: Error) => void) | null = null;
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      abortReject = reject;
+    });
+    const aborter = (err: Error) => {
+      abortReject?.(err);
+    };
+    this.activePromptAborters.add(aborter);
+    const reqPromise = connection.agent.request("session/prompt", {
+      sessionId: acpSessionId,
+      prompt,
+    });
+    // Prevent unhandled rejection if `abortPromise` settles first (e.g. via stop()/onHostExit)
+    // and the underlying JSON-RPC transport later rejects the orphaned prompt request.
+    reqPromise.catch(() => {});
+    try {
+      return await Promise.race([reqPromise, abortPromise]);
+    } finally {
+      this.activePromptAborters.delete(aborter);
+    }
+  }
+
   async sendPrompt(
     turnId: string,
     text: string,
@@ -778,10 +816,11 @@ export class AcpSessionRuntime {
       }
       this.host?.notifyTurnStateChanged();
       try {
-        const result = await this.connection.agent.request("session/prompt", {
-          sessionId: this.acpSessionId,
-          prompt: contentBlocks,
-        });
+        const result = await this.requestSessionPrompt(
+          this.connection,
+          this.acpSessionId,
+          contentBlocks,
+        );
         const stopReason = result.stopReason ?? "end_turn";
         this.emitPromptResponseUsage(effectiveTurnId, result);
         if (this.inFlightPromptCount <= 1) {
@@ -814,10 +853,14 @@ export class AcpSessionRuntime {
       : await readLastNativeStepIndex(this.options.profile, this.acpSessionId);
     this.host?.notifyTurnStateChanged();
     try {
-      const result = await this.connection.agent.request("session/prompt", {
-        sessionId: this.acpSessionId,
-        prompt: contentBlocks,
-      });
+      if (this.closed || !this.connection || !this.acpSessionId) {
+        throw new Error("ACP session runtime stopped");
+      }
+      const result = await this.requestSessionPrompt(
+        this.connection,
+        this.acpSessionId,
+        contentBlocks,
+      );
       const stopReason = result.stopReason ?? "end_turn";
       this.emitPromptResponseUsage(turnId, result);
       const turnFailure =
@@ -897,12 +940,16 @@ export class AcpSessionRuntime {
   }
 
   async stop(): Promise<void> {
-    if (this.closed && !this.ownsHost) return;
+    if (this.closed && !this.ownsHost) {
+      this.abortInFlightPrompts(new Error("ACP session runtime stopped"));
+      return;
+    }
     this.closed = true;
     const host = this.host;
     const acpSid = this.acpSessionId;
     this.acpSessionId = null;
     this.activeTurnId = null;
+    this.abortInFlightPrompts(new Error("ACP session runtime stopped"));
 
     if (host && acpSid) {
       host.unregisterSession(acpSid);

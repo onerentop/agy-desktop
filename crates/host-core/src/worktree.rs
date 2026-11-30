@@ -1,8 +1,27 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
 use uuid::Uuid;
+
+static REPO_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn lock_repo(proj_dir: &Path) -> Arc<Mutex<()>> {
+    let norm = normalize_path_str(proj_dir);
+    #[cfg(windows)]
+    let key = norm.to_lowercase();
+    #[cfg(not(windows))]
+    let key = norm;
+    let map = REPO_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -267,6 +286,9 @@ pub fn probe(project_path: &str) -> Result<WorktreeProbeResult> {
 }
 
 pub fn create(project_path: &str, base_branch: Option<&str>) -> Result<CreatedWorktree> {
+    let repo_lock = lock_repo(Path::new(project_path));
+    let _repo_guard = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
+
     let probed = probe(project_path)?;
     if !probed.can_create {
         anyhow::bail!(
@@ -492,6 +514,17 @@ pub fn merge(
         anyhow::bail!("Project directory does not exist: {project_path}");
     }
 
+    // Serialize all non-preview writes against the same repository so concurrent
+    // multi-agent worktree merges never collide on `.git/index.lock`.
+    let repo_lock = if !preview_only {
+        Some(lock_repo(proj_dir))
+    } else {
+        None
+    };
+    let _repo_guard = repo_lock
+        .as_ref()
+        .map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()));
+
     let (_, cur_branch_out, _) =
         run_git(proj_dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
     let main_branch = {
@@ -580,6 +613,23 @@ pub fn merge(
         });
     }
 
+    if main_dirty {
+        return Ok(WorktreeMergeResult {
+            ok: false,
+            preview_only: false,
+            conflicted: false,
+            conflict_files,
+            commits,
+            changed_files,
+            ahead,
+            behind,
+            main_dirty: true,
+            main_branch,
+            message: "Main workspace has uncommitted changes; commit or stash them before merging."
+                .to_string(),
+        });
+    }
+
     let (ok, stdout, stderr) = run_git(proj_dir, &["merge", "--no-edit", branch])?;
     if ok {
         let msg = stdout.trim();
@@ -634,6 +684,8 @@ pub fn cleanup(
     force: bool,
 ) -> Result<WorktreeCleanupResult> {
     let proj_dir = Path::new(project_path);
+    let repo_lock = lock_repo(proj_dir);
+    let _repo_guard = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
     let wt_dir = Path::new(worktree_path);
     let mut removed_worktree = false;
 
@@ -809,5 +861,68 @@ mod tests {
             cleanup(&repo2_str, &c2.worktree_path, &c2.branch, true).expect("force cleanup");
         assert!(cleaned2.ok);
         assert!(!Path::new(&c2.worktree_path).exists());
+    }
+
+    #[test]
+    fn concurrent_merges_serialize_without_index_lock_and_reject_dirty_main() {
+        let root = TempDir::new().expect("tempdir");
+        let repo_dir = root.path().join("concurrent-repo");
+        fs::create_dir_all(&repo_dir).expect("mkdir");
+        init_repo_with_commit(&repo_dir);
+        let repo_str = repo_dir.to_string_lossy().to_string();
+
+        let wt_a = create(&repo_str, None).expect("create wt_a");
+        let wt_b = create(&repo_str, None).expect("create wt_b");
+
+        let dir_a = PathBuf::from(&wt_a.worktree_path);
+        fs::write(dir_a.join("worker_a.txt"), "output from worker A\n").expect("write a");
+        git_ok(&dir_a, &["add", "."]);
+        git_ok(&dir_a, &["commit", "-m", "worker A commit"]);
+
+        let dir_b = PathBuf::from(&wt_b.worktree_path);
+        fs::write(dir_b.join("worker_b.txt"), "output from worker B\n").expect("write b");
+        git_ok(&dir_b, &["add", "."]);
+        git_ok(&dir_b, &["commit", "-m", "worker B commit"]);
+
+        // 1. Dirty main workspace must block non-preview merge while allowing preview
+        fs::write(repo_dir.join("dirty.txt"), "uncommitted change\n").expect("dirty write");
+        let preview_dirty = merge(&repo_str, &wt_a.worktree_path, &wt_a.branch, "main", true)
+            .expect("preview dirty");
+        assert!(preview_dirty.ok);
+        assert!(preview_dirty.main_dirty);
+
+        let blocked_dirty = merge(&repo_str, &wt_a.worktree_path, &wt_a.branch, "main", false)
+            .expect("blocked dirty");
+        assert!(!blocked_dirty.ok);
+        assert!(blocked_dirty.main_dirty);
+        assert!(blocked_dirty.message.contains("uncommitted changes"));
+        fs::remove_file(repo_dir.join("dirty.txt")).expect("clean dirty");
+
+        // 2. Concurrent merges into the same clean repo serialize via per-repo mutex
+        let repo_a = repo_str.clone();
+        let path_a = wt_a.worktree_path.clone();
+        let branch_a = wt_a.branch.clone();
+        let h_a = std::thread::spawn(move || merge(&repo_a, &path_a, &branch_a, "main", false));
+
+        let repo_b = repo_str.clone();
+        let path_b = wt_b.worktree_path.clone();
+        let branch_b = wt_b.branch.clone();
+        let h_b = std::thread::spawn(move || merge(&repo_b, &path_b, &branch_b, "main", false));
+
+        let res_a = h_a.join().expect("thread a").expect("merge a");
+        let res_b = h_b.join().expect("thread b").expect("merge b");
+
+        assert!(res_a.ok, "merge A failed: {}", res_a.message);
+        assert!(res_b.ok, "merge B failed: {}", res_b.message);
+        assert!(repo_dir.join("worker_a.txt").exists());
+        assert!(repo_dir.join("worker_b.txt").exists());
+
+        // Cleanup both worktrees cleanly
+        assert!(cleanup(&repo_str, &wt_a.worktree_path, &wt_a.branch, false)
+            .expect("cleanup a")
+            .ok);
+        assert!(cleanup(&repo_str, &wt_b.worktree_path, &wt_b.branch, false)
+            .expect("cleanup b")
+            .ok);
     }
 }

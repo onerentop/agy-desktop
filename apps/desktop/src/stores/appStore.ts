@@ -25,6 +25,7 @@ import {
   type PlanApproval,
   type PluginCatalogEntry,
   type PluginReview,
+  type PrismPalette,
   type Project,
   type QueuedPromptItem,
   type QuotaStatus,
@@ -456,6 +457,10 @@ const DEFAULT_CONFIG: AppConfig = {
   sidebarRunningIndicators: true,
   showScheduledNav: true,
   activePluginThemeId: null,
+  prismPalette: "default",
+  prismEffects: false,
+  prismContextVial: false,
+  prismMascot: false,
   closeBehavior: "ask",
   windowBounds: null,
   keybindings: {},
@@ -502,6 +507,7 @@ const DEFAULT_CONFIG: AppConfig = {
   lanWebUi: {
     enabled: false,
     port: 39393,
+    allowRemoteFullAccess: false,
   },
   systemPrompt: {
     preset: "antigravity-native",
@@ -523,6 +529,7 @@ interface PendingStreamDelta {
 }
 
 const pendingStreamDeltas = new Map<string, PendingStreamDelta>();
+const workerRefreshSeqByParent = new Map<string, number>();
 let pendingStreamFlushHandle: number | null = null;
 let pendingStreamFlushUsesTimeout = false;
 
@@ -599,11 +606,23 @@ function resolveDark(theme: ThemeMode): boolean {
   return theme === "dark" || (theme === "system" && prefersDark);
 }
 
-function applyDocumentTheme(theme: ThemeMode): boolean {
-  const isDark = resolveDark(theme);
+function resolvePrismDark(palette: PrismPalette): boolean | null {
+  if (palette === "deep-obsidian" || palette === "warm-charcoal") return true;
+  if (palette === "light-crystal" || palette === "warm-alabaster") return false;
+  return null;
+}
+
+function applyDocumentTheme(theme: ThemeMode, prismPalette: PrismPalette = "default"): boolean {
+  const prismDark = resolvePrismDark(prismPalette);
+  const isDark = prismDark !== null ? prismDark : resolveDark(theme);
   document.documentElement.classList.toggle("dark", isDark);
   document.documentElement.dataset.theme = isDark ? "dark" : "light";
   return isDark;
+}
+
+function applyPrismAppearance(palette: PrismPalette, effects: boolean): void {
+  document.documentElement.dataset.prismPalette = palette;
+  document.documentElement.dataset.prismEffects = effects ? "on" : "off";
 }
 
 function applyFontScale(scale: number): void {
@@ -668,6 +687,7 @@ function pushNavHistory(
 }
 
 let transcriptLoadSeq = 0;
+let reviewStatusLoadSeq = 0;
 let skillsLoadSeq = 0;
 let highlightTimerId: ReturnType<typeof setTimeout> | null = null;
 
@@ -832,7 +852,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       ]);
 
       const projects = allProjects.filter((p) => !p.archived);
-      const resolvedIsDark = applyDocumentTheme(config.theme);
+      const resolvedIsDark = applyDocumentTheme(config.theme, config.prismPalette);
+      applyPrismAppearance(config.prismPalette, config.prismEffects);
       applyFontScale(config.fontScale);
       void i18n.changeLanguage(config.locale);
 
@@ -917,7 +938,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
     if (currentThemeId && !themeStillInstalled) {
       applyPluginThemeTokens(plugins, null);
-      const resolvedIsDark = applyDocumentTheme(get().config.theme);
+      const resolvedIsDark = applyDocumentTheme(get().config.theme, get().config.prismPalette);
+      applyPrismAppearance(get().config.prismPalette, get().config.prismEffects);
       set({ resolvedIsDark });
       void get().updateConfig({ activePluginThemeId: null });
     } else {
@@ -1185,14 +1207,54 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshWorkers: async (parentSessionId) => {
+    const seq = (workerRefreshSeqByParent.get(parentSessionId) ?? 0) + 1;
+    workerRefreshSeqByParent.set(parentSessionId, seq);
     const [workers, metrics] = await Promise.all([
       window.agyDesktop.orchestrator.listWorkers(parentSessionId).catch(() => []),
       window.agyDesktop.orchestrator.getWorkerMetrics(parentSessionId).catch(() => []),
     ]);
-    set((s) => ({
-      workersByParent: { ...s.workersByParent, [parentSessionId]: workers },
-      workerMetricsByParent: { ...s.workerMetricsByParent, [parentSessionId]: metrics },
-    }));
+    if (workerRefreshSeqByParent.get(parentSessionId) !== seq) {
+      return;
+    }
+    set((s) => {
+      let nextRunning = s.runningSessions;
+      let nextStarted = s.turnStartedAtBySession;
+      let nextStatus = s.runtimeStatusBySession;
+      for (const w of workers) {
+        const isTerminal =
+          w.workerStatus === "completed" ||
+          w.workerStatus === "failed" ||
+          w.workerStatus === "cancelled";
+        if (isTerminal && nextRunning[w.id] === true) {
+          pendingStreamDeltas.delete(w.id);
+          if (nextRunning === s.runningSessions) {
+            nextRunning = { ...s.runningSessions };
+          }
+          nextRunning[w.id] = false;
+          if (nextStarted[w.id] !== undefined) {
+            if (nextStarted === s.turnStartedAtBySession) {
+              nextStarted = { ...s.turnStartedAtBySession };
+            }
+            delete nextStarted[w.id];
+          }
+          if (nextStatus[w.id] !== undefined) {
+            if (nextStatus === s.runtimeStatusBySession) {
+              nextStatus = { ...s.runtimeStatusBySession };
+            }
+            delete nextStatus[w.id];
+          }
+        }
+      }
+      return {
+        workersByParent: { ...s.workersByParent, [parentSessionId]: workers },
+        workerMetricsByParent: { ...s.workerMetricsByParent, [parentSessionId]: metrics },
+        ...(nextRunning !== s.runningSessions ? { runningSessions: nextRunning } : {}),
+        ...(nextStarted !== s.turnStartedAtBySession
+          ? { turnStartedAtBySession: nextStarted }
+          : {}),
+        ...(nextStatus !== s.runtimeStatusBySession ? { runtimeStatusBySession: nextStatus } : {}),
+      };
+    });
   },
 
   refreshContextCheckpoints: async (sessionId) => {
@@ -1286,7 +1348,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (appearance) {
       set({ resolvedIsDark: appearance === "dark" });
     } else {
-      const resolvedIsDark = applyDocumentTheme(get().config.theme);
+      const resolvedIsDark = applyDocumentTheme(get().config.theme, get().config.prismPalette);
+      applyPrismAppearance(get().config.prismPalette, get().config.prismEffects);
       set({ resolvedIsDark });
     }
   },
@@ -1320,6 +1383,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectSession: async (sessionId, options) => {
     const state = get();
     const reqSeq = ++transcriptLoadSeq;
+    reviewStatusLoadSeq += 1;
     const pushHistory = options?.pushHistory ?? true;
     const navPatch = pushHistory ? pushNavHistory(state.navHistory, state.navIndex, sessionId) : {};
 
@@ -1396,10 +1460,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
 
     if (effectivePath) {
+      const reviewSeq = ++reviewStatusLoadSeq;
       void window.agyDesktop.review
         .status(effectivePath)
         .then((reviewStatus) => {
-          if (get().activeSessionId === sessionId) {
+          if (reviewSeq === reviewStatusLoadSeq && get().activeSessionId === sessionId) {
             set({ reviewStatus });
           }
         })
@@ -1461,10 +1526,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
 
     if (effectivePath) {
+      const reviewSeq = ++reviewStatusLoadSeq;
       void window.agyDesktop.review
         .status(effectivePath)
         .then((reviewStatus) => {
-          if (get().activeSessionId === sid) {
+          if (reviewSeq === reviewStatusLoadSeq && get().activeSessionId === sid) {
             set({ reviewStatus });
           }
         })
@@ -1626,6 +1692,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (next) {
         await get().selectSession(next);
       } else {
+        reviewStatusLoadSeq += 1;
         set({
           activeSessionId: null,
           turns: [],
@@ -1662,6 +1729,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (next) {
         await get().selectSession(next);
       } else {
+        reviewStatusLoadSeq += 1;
         set({
           activeSessionId: null,
           turns: [],
@@ -1717,6 +1785,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     transcriptLoadSeq += 1;
+    reviewStatusLoadSeq += 1;
     const savedPanel = { ...DEFAULT_WORK_PANEL_STATE };
     set({
       mainView: "chat",
@@ -1750,6 +1819,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     transcriptLoadSeq += 1;
+    reviewStatusLoadSeq += 1;
     const savedPanel = { ...DEFAULT_WORK_PANEL_STATE };
     set({
       mainView: "chat",
@@ -1775,22 +1845,36 @@ export const useAppStore = create<AppState>((set, get) => ({
   setTheme: async (theme) => {
     // Clear any active plugin theme inline token overrides so Light/Dark/System always applies cleanly
     const hadPluginTheme = Boolean(get().config.activePluginThemeId);
+    const hadPrismPalette = get().config.prismPalette !== "default";
     applyPluginThemeTokens([], null);
-    const resolvedIsDark = applyDocumentTheme(theme);
+    const resolvedIsDark = applyDocumentTheme(theme, "default");
+    if (hadPrismPalette) {
+      applyPrismAppearance("default", get().config.prismEffects);
+    }
     await window.agyDesktop.config.setTheme(theme);
-    if (hadPluginTheme) {
-      await window.agyDesktop.config.update({ activePluginThemeId: null }).catch(() => {});
+    if (hadPluginTheme || hadPrismPalette) {
+      await window.agyDesktop.config
+        .update({
+          ...(hadPluginTheme ? { activePluginThemeId: null } : {}),
+          ...(hadPrismPalette ? { prismPalette: "default" } : {}),
+        })
+        .catch(() => {});
     }
     set((s) => ({
-      config: { ...s.config, theme, activePluginThemeId: null },
+      config: {
+        ...s.config,
+        theme,
+        activePluginThemeId: null,
+        ...(hadPrismPalette ? { prismPalette: "default" } : {}),
+      },
       resolvedIsDark,
     }));
   },
 
   syncSystemTheme: () => {
-    const theme = get().config.theme;
-    if (theme === "system") {
-      const resolvedIsDark = applyDocumentTheme("system");
+    const cfg = get().config;
+    if (cfg.theme === "system" && cfg.prismPalette === "default") {
+      const resolvedIsDark = applyDocumentTheme("system", "default");
       set({ resolvedIsDark });
     }
   },
@@ -1805,7 +1889,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         : {}),
     };
     let resolvedIsDark = get().resolvedIsDark;
-    if (patch.theme) resolvedIsDark = applyDocumentTheme(patch.theme);
+    if (patch.prismPalette !== undefined && patch.prismPalette !== "default") {
+      applyPluginThemeTokens([], null);
+    }
+    if (patch.theme !== undefined || patch.prismPalette !== undefined) {
+      resolvedIsDark = applyDocumentTheme(merged.theme, merged.prismPalette);
+    }
+    if (patch.prismPalette !== undefined || patch.prismEffects !== undefined) {
+      applyPrismAppearance(merged.prismPalette, merged.prismEffects);
+    }
     if (patch.fontScale !== undefined) applyFontScale(merged.fontScale);
     if (patch.locale) void i18n.changeLanguage(patch.locale);
     set({
@@ -2296,6 +2388,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         break;
       case "text_delta":
       case "thinking_delta": {
+        if (event.turnId === "post-settle" && !get().runningSessions[event.sessionId]) {
+          break;
+        }
         const now = Date.now();
         const existing = pendingStreamDeltas.get(event.sessionId);
         if (existing) {
@@ -2315,6 +2410,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       case "tool_call":
         set((s) => {
+          if (event.turnId === "post-settle" && !s.runningSessions[event.sessionId]) {
+            return s;
+          }
           const now = Date.now();
           const prev = s.streamingToolsBySession[event.sessionId] ?? [];
           const idx = prev.findIndex((t) => t.toolCallId === event.toolCallId);
@@ -2692,10 +2790,14 @@ export const useAppStore = create<AppState>((set, get) => ({
             : null;
           const reviewPath = activeSess?.worktreePath ?? activeProj?.rootPath ?? null;
           if (reviewPath) {
+            const reviewSeq = ++reviewStatusLoadSeq;
             void window.agyDesktop.review
               .status(reviewPath)
               .then((reviewStatus) => {
-                if (get().activeSessionId === event.sessionId) {
+                if (
+                  reviewSeq === reviewStatusLoadSeq &&
+                  get().activeSessionId === event.sessionId
+                ) {
                   set({ reviewStatus });
                 }
               })

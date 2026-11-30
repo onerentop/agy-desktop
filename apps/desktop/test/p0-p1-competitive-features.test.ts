@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +8,7 @@ import {
   loadLifecycleHooks,
   runLifecycleHooks,
 } from "../electron/main/lifecycleHooksService.ts";
+import { killProcessTree } from "../electron/main/processTree.ts";
 import {
   loadWorktreeSetupConfig,
   runWorktreeSetup,
@@ -251,5 +253,115 @@ describe("P0/P1 Competitive Features — Diff Review, Preview Picker/Console, Ho
     expect(fs.readFileSync(path.join(wtDir, ".env.local"), "utf8")).toContain("localhost:3000");
     expect(fs.readFileSync(path.join(wtDir, "setup-marker.txt"), "utf8")).toBe("agent/test-branch");
     expect(res.errors.some((e) => e.includes("path traversal"))).toBe(true);
+  });
+
+  it("enforces failClosed on PreToolUse hook errors and timeouts while keeping default fail-open compatibility", async () => {
+    const projectDir = makeTempDir("agy-hooks-failclosed-");
+    const agyDir = path.join(projectDir, ".agy");
+    fs.mkdirSync(agyDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agyDir, "hooks.json"),
+      JSON.stringify({
+        hooks: [
+          {
+            id: "strict-check",
+            event: "PreToolUse",
+            command: "node -e \"console.error('scanner crashed'); process.exit(1)\"",
+            failClosed: true,
+          },
+          {
+            id: "lenient-check",
+            event: "PreToolUse",
+            command: 'node -e "process.exit(1)"',
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const parsedRules = loadLifecycleHooks(projectDir, {
+      globalHooksPath: path.join(projectDir, "no-global-hooks.json"),
+      allowUntrustedProjectHooks: true,
+    });
+    expect(parsedRules).toHaveLength(2);
+    expect(parsedRules[0]?.failClosed).toBe(true);
+    expect(parsedRules[1]?.failClosed).toBeUndefined();
+
+    // 1. Default (failClosed unset) remains fail-open on exit code 1
+    const lenientRes = await runLifecycleHooks(
+      {
+        event: "PreToolUse",
+        sessionId: "s-lenient",
+        projectPath: projectDir,
+        toolKind: "execute",
+        toolTitle: "run_command",
+      },
+      { rules: parsedRules[1] ? [parsedRules[1]] : [] },
+    );
+    expect(lenientRes.blocked).toBe(false);
+
+    // 2. failClosed: true blocks on non-zero exit code 1
+    const strictErrRes = await runLifecycleHooks(
+      {
+        event: "PreToolUse",
+        sessionId: "s-strict-err",
+        projectPath: projectDir,
+        toolKind: "execute",
+        toolTitle: "run_command",
+      },
+      { rules: parsedRules[0] ? [parsedRules[0]] : [] },
+    );
+    expect(strictErrRes.blocked).toBe(true);
+    expect(strictErrRes.reason).toContain("scanner crashed");
+
+    // 3. failClosed: true blocks on timeout and tears down child process tree cleanly
+    const strictTimeoutRes = await runLifecycleHooks(
+      {
+        event: "PreToolUse",
+        sessionId: "s-strict-timeout",
+        projectPath: projectDir,
+        toolKind: "execute",
+        toolTitle: "run_command",
+      },
+      {
+        rules: [
+          {
+            id: "slow-guard",
+            event: "PreToolUse",
+            command: 'node -e "setTimeout(() => {}, 10000)"',
+            timeoutMs: 600,
+            failClosed: true,
+          },
+        ],
+      },
+    );
+    expect(strictTimeoutRes.blocked).toBe(true);
+    expect(strictTimeoutRes.executed[0]?.timedOut).toBe(true);
+    expect(strictTimeoutRes.reason).toContain("timeout");
+  });
+
+  it("killProcessTree safely terminates spawned process trees and ignores null/undefined", async () => {
+    expect(() => killProcessTree(null)).not.toThrow();
+    expect(() => killProcessTree(undefined)).not.toThrow();
+
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], {
+      stdio: "ignore",
+      windowsHide: true,
+      detached: process.platform !== "win32",
+    });
+    const closed = new Promise<void>((resolve) => {
+      child.once("exit", () => resolve());
+      child.once("close", () => resolve());
+    });
+    await killProcessTree(child);
+    await Promise.race([
+      closed,
+      new Promise<void>((_, reject) =>
+        setTimeout(
+          () => reject(new Error("child process did not exit after killProcessTree")),
+          4000,
+        ),
+      ),
+    ]);
   });
 });

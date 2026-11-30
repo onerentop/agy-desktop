@@ -14,7 +14,9 @@ import {
   Clock,
   ExternalLink,
   Layers,
+  List,
   Loader2,
+  Network,
   PanelRight,
   Square,
   XCircle,
@@ -27,6 +29,8 @@ import {
   mergeTimeIntervalsMs,
 } from "../../lib/contextUsageMetrics.ts";
 import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
+import { DelegationFlowGraph } from "../subagents/AgentTopologyGraph.tsx";
+import type { TopologyWorkerItem } from "../subagents/topologyLayout.ts";
 
 export interface ParsedSubagentDelegation {
   taskId: string | null;
@@ -50,6 +54,9 @@ export function isSubagentDelegationTool(tool: LiveToolCall): boolean {
   const title = tool.title.toLowerCase();
   if (title.includes("delegate_task")) return true;
   const rawIn = tool.rawInput;
+  if (rawIn && Array.isArray(rawIn.tasks) && rawIn.tasks.length > 0) {
+    return true;
+  }
   if (
     rawIn &&
     typeof rawIn.task === "string" &&
@@ -60,6 +67,76 @@ export function isSubagentDelegationTool(tool: LiveToolCall): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * Expands batched `delegate_task({ tasks: [...] })` tool calls into per-subagent virtual
+ * `LiveToolCall` items so both in-flight and settled parallel batches render as multi-branch
+ * topology graphs and individual inspectable worker rows without losing single-task compatibility.
+ */
+export function expandDelegationTools(tools: LiveToolCall[]): LiveToolCall[] {
+  const expanded: LiveToolCall[] = [];
+  for (const tool of tools) {
+    const rawIn = tool.rawInput ?? {};
+    const inputTasks = Array.isArray(rawIn.tasks)
+      ? rawIn.tasks.filter(
+          (item): item is Record<string, unknown> =>
+            Boolean(item) && typeof item === "object" && !Array.isArray(item),
+        )
+      : [];
+    const outObj = tryParseJsonObject(tool.output);
+    const outResults =
+      outObj?.batch === true && Array.isArray(outObj.results)
+        ? outObj.results.filter(
+            (item): item is Record<string, unknown> =>
+              Boolean(item) && typeof item === "object" && !Array.isArray(item),
+          )
+        : [];
+
+    const count = Math.max(inputTasks.length, outResults.length);
+    if (count === 0) {
+      expanded.push(tool);
+      continue;
+    }
+
+    const inheritedInput: Record<string, unknown> = {};
+    if (typeof rawIn.permissionMode === "string")
+      inheritedInput.permissionMode = rawIn.permissionMode;
+    if (typeof rawIn.isolation === "string") inheritedInput.isolation = rawIn.isolation;
+    if (typeof rawIn.mode === "string") inheritedInput.mode = rawIn.mode;
+
+    for (let i = 0; i < count; i += 1) {
+      const itemIn = inputTasks[i] ?? {};
+      const itemOut = outResults[i] ?? null;
+      const itemOutStatus = typeof itemOut?.status === "string" ? itemOut.status : null;
+      let itemStatus: LiveToolCall["status"] = tool.status;
+      if (itemOutStatus === "failed") {
+        itemStatus = "failed";
+      } else if (itemOutStatus === "completed" || itemOutStatus === "cancelled") {
+        itemStatus = "completed";
+      } else if (itemOutStatus === "running") {
+        itemStatus = "in_progress";
+      }
+
+      const itemTitle =
+        (typeof itemOut?.title === "string" && itemOut.title) ||
+        (typeof itemIn.title === "string" && itemIn.title) ||
+        tool.title;
+
+      expanded.push({
+        ...tool,
+        toolCallId: `${tool.toolCallId}#${i}`,
+        title: itemTitle,
+        status: itemStatus,
+        rawInput: {
+          ...inheritedInput,
+          ...itemIn,
+        },
+        output: itemOut ? JSON.stringify(itemOut) : undefined,
+      });
+    }
+  }
+  return expanded;
 }
 
 function tryParseJsonObject(raw?: string): Record<string, unknown> | null {
@@ -303,12 +380,13 @@ export function extractInlineSubagentMention(
 
 const EMPTY_LIVE_TOOLS: LiveToolCall[] = [];
 
-function resolveChildSessionFromState(
+export function resolveChildSessionFromState(
   parsed: ParsedSubagentDelegation,
   sessions: Session[],
   workersByParent: Record<string, Session[]>,
   activeSessionId: string | null,
   runningSessions: Record<string, boolean>,
+  excludedIds?: ReadonlySet<string>,
 ): Session | null {
   if (parsed.childSessionId) {
     const direct = sessions.find((item) => item.id === parsed.childSessionId);
@@ -321,29 +399,108 @@ function resolveChildSessionFromState(
   }
   const candidates = activeSessionId ? workersByParent[activeSessionId] : undefined;
   if (!candidates || candidates.length === 0) return null;
+  const available = excludedIds ? candidates.filter((w) => !excludedIds.has(w.id)) : candidates;
+  if (available.length === 0) return null;
+
   const normTask = parsed.task.trim();
   const normTitle = parsed.title.trim();
+  const normRole = (parsed.role ?? parsed.subagentName ?? "").trim();
+
   if (normTask) {
-    const byTask = candidates.find((w) => (w.workerTask ?? "").trim() === normTask);
+    const byTaskRunning = available.find(
+      (w) =>
+        (w.workerStatus === "running" || runningSessions[w.id] === true) &&
+        (w.workerTask ?? "").trim() === normTask,
+    );
+    if (byTaskRunning) return byTaskRunning;
+    const byTask = available.find((w) => (w.workerTask ?? "").trim() === normTask);
     if (byTask) return byTask;
   }
   if (normTitle) {
-    const byTitle = candidates.find(
+    const byTitleRunning = available.find(
       (w) =>
         (w.workerStatus === "running" || runningSessions[w.id] === true) &&
         w.title.trim() === normTitle,
     );
+    if (byTitleRunning) return byTitleRunning;
+    const byTitle = available.find((w) => w.title.trim() === normTitle);
     if (byTitle) return byTitle;
   }
+  if (normRole) {
+    const byRoleRunning = available.find(
+      (w) =>
+        (w.workerStatus === "running" || runningSessions[w.id] === true) &&
+        (w.workerRole ?? "").trim() === normRole,
+    );
+    if (byRoleRunning) return byRoleRunning;
+  }
   return null;
+}
+
+/**
+ * Assigns each expanded delegation tool call a unique child `Session` (1-to-1) using a shared
+ * consumed-ID set so parallel batch cards with similar/empty titles never collide onto the same
+ * live worker session (preventing misdirected Stop clicks or duplicate metrics).
+ */
+export function assignChildSessionsToDelegations(
+  tools: LiveToolCall[],
+  subagents: CustomSubagent[],
+  sessions: Session[],
+  workersByParent: Record<string, Session[]>,
+  activeSessionId: string | null,
+  runningSessions: Record<string, boolean>,
+): Map<string, { parsed: ParsedSubagentDelegation; childSession: Session | null }> {
+  const parsedEntries = tools.map((tool) => ({
+    tool,
+    parsed: parseSubagentDelegation(tool, subagents),
+  }));
+  const result = new Map<
+    string,
+    { parsed: ParsedSubagentDelegation; childSession: Session | null }
+  >();
+  const consumedIds = new Set<string>();
+
+  // Pass 1: lock in exact childSessionId matches first so fuzzy matches never steal them.
+  for (const entry of parsedEntries) {
+    if (!entry.parsed.childSessionId) continue;
+    const matched = resolveChildSessionFromState(
+      entry.parsed,
+      sessions,
+      workersByParent,
+      activeSessionId,
+      runningSessions,
+    );
+    if (matched) consumedIds.add(matched.id);
+    result.set(entry.tool.toolCallId, { parsed: entry.parsed, childSession: matched });
+  }
+
+  // Pass 2: fuzzy-match remaining in-flight tools exclusively from unconsumed candidates.
+  for (const entry of parsedEntries) {
+    if (result.has(entry.tool.toolCallId)) continue;
+    const matched = resolveChildSessionFromState(
+      entry.parsed,
+      sessions,
+      workersByParent,
+      activeSessionId,
+      runningSessions,
+      consumedIds,
+    );
+    if (matched) consumedIds.add(matched.id);
+    result.set(entry.tool.toolCallId, { parsed: entry.parsed, childSession: matched });
+  }
+
+  return result;
 }
 
 export function CompactSubagentCard({
   tool,
   embedded = false,
+  preResolvedChildSession,
 }: {
   tool: LiveToolCall;
   embedded?: boolean;
+  /** Optional 1-to-1 deduplicated session assigned by `SubagentGroupCard`. */
+  preResolvedChildSession?: Session | null;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -360,15 +517,19 @@ export function CompactSubagentCard({
   const selectSession = useAppStore((s) => s.selectSession);
   const inspectWorkerInPanel = useAppStore((s) => s.inspectWorkerInPanel);
 
-  const childSession: Session | null = useAppStore((s) =>
-    resolveChildSessionFromState(
-      parsed,
-      s.sessions,
-      s.workersByParent,
-      s.activeSessionId,
-      s.runningSessions,
-    ),
+  const fallbackChildSession: Session | null = useAppStore((s) =>
+    preResolvedChildSession !== undefined
+      ? null
+      : resolveChildSessionFromState(
+          parsed,
+          s.sessions,
+          s.workersByParent,
+          s.activeSessionId,
+          s.runningSessions,
+        ),
   );
+  const childSession: Session | null =
+    preResolvedChildSession !== undefined ? preResolvedChildSession : fallbackChildSession;
   const childId = parsed.childSessionId ?? childSession?.id ?? null;
 
   const workerMetric: WorkerMetricsSummary | null = useAppStore((s) => {
@@ -704,21 +865,112 @@ export function SubagentGroupCard({ tools }: { tools: LiveToolCall[] }) {
   const { t } = useTranslation();
   const subagents = useAppStore((s) => s.subagents);
   const sessions = useAppStore((s) => s.sessions);
+  const models = useAppStore((s) => s.models);
+  const cachedModels = useAppStore((s) => s.config.cachedModels);
   const workersByParent = useAppStore((s) => s.workersByParent);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const runningSessions = useAppStore((s) => s.runningSessions);
   const workerMetricsByParent = useAppStore((s) => s.workerMetricsByParent);
   const streamingToolsBySession = useAppStore((s) => s.streamingToolsBySession);
   const turnStartedAtBySession = useAppStore((s) => s.turnStartedAtBySession);
+  const pendingPermissionsBySession = useAppStore((s) => s.pendingPermissionsBySession);
+  const pendingAsksBySession = useAppStore((s) => s.pendingAsksBySession);
+  const inspectWorkerInPanel = useAppStore((s) => s.inspectWorkerInPanel);
+  const selectSession = useAppStore((s) => s.selectSession);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [open, setOpen] = useState(true);
+  const [viewMode, setViewMode] = useState<"graph" | "list">("graph");
 
-  const stats = useMemo(() => {
+  const expandedTools = useMemo(() => expandDelegationTools(tools), [tools]);
+
+  const assignedByToolId = useMemo(
+    () =>
+      assignChildSessionsToDelegations(
+        expandedTools,
+        subagents,
+        sessions,
+        workersByParent,
+        activeSessionId,
+        runningSessions,
+      ),
+    [expandedTools, subagents, sessions, workersByParent, activeSessionId, runningSessions],
+  );
+
+  const activeParentTitle = useMemo(() => {
+    const active = activeSessionId ? sessions.find((s) => s.id === activeSessionId) : null;
+    return active?.title || t("subagentTopologyParent");
+  }, [sessions, activeSessionId, t]);
+
+  const { stats, topologyWorkers } = useMemo(() => {
     const metricById = new Map<string, WorkerMetricsSummary>();
     for (const list of Object.values(workerMetricsByParent)) {
       for (const m of list) metricById.set(m.sessionId, m);
     }
+    const modelCatalog = models.length > 0 ? models : cachedModels;
+    const childrenByParent = new Map<string, Session[]>();
+    for (const s of sessions) {
+      if (s.parentSessionId) {
+        const list = childrenByParent.get(s.parentSessionId);
+        if (list) list.push(s);
+        else childrenByParent.set(s.parentSessionId, [s]);
+      }
+    }
+
+    const buildNestedChildren = (parentId: string, visited: Set<string>): TopologyWorkerItem[] => {
+      const kids = childrenByParent.get(parentId) ?? [];
+      const out: TopologyWorkerItem[] = [];
+      for (const kid of kids) {
+        if (visited.has(kid.id)) continue;
+        visited.add(kid.id);
+        const kidRunning = runningSessions[kid.id] === true || kid.workerStatus === "running";
+        const kidStatus: TopologyWorkerItem["status"] = kidRunning
+          ? "running"
+          : kid.workerStatus === "completed"
+            ? "completed"
+            : kid.workerStatus === "failed"
+              ? "failed"
+              : kid.workerStatus === "cancelled"
+                ? "cancelled"
+                : "idle";
+        const kidMetric = metricById.get(kid.id);
+        const kidSteps = Math.max(
+          streamingToolsBySession[kid.id]?.length ?? 0,
+          kidMetric?.stepCount ?? 0,
+        );
+        const kidStart =
+          turnStartedAtBySession[kid.id] ??
+          kidMetric?.activeTurnStartedAt ??
+          kidMetric?.startedAt ??
+          kid.createdAt;
+        const kidDurMs = kidRunning ? Math.max(0, nowMs - kidStart) : (kidMetric?.durationMs ?? 0);
+        const kidNeedsApproval =
+          (pendingPermissionsBySession[kid.id]?.length ?? 0) +
+            (pendingAsksBySession[kid.id]?.length ?? 0) >
+          0;
+        const kidModel = kid.modelId
+          ? (modelCatalog.find((m) => m.id === kid.modelId)?.name ?? kid.modelId)
+          : null;
+        out.push({
+          id: kid.id,
+          childSessionId: kid.id,
+          title: kid.title,
+          role: kid.workerRole ?? "Worker",
+          modelLabel: kidModel,
+          status: kidStatus,
+          stepCount: kidSteps,
+          durationLabel: kidDurMs > 0 ? formatDurationCompact(kidDurMs) : null,
+          tokensLabel:
+            kidMetric && kidMetric.totalTokens > 0
+              ? `${formatCompactTokens(kidMetric.totalTokens)} tok`
+              : null,
+          worktreeBranch: kid.worktreeBranch,
+          needsApproval: kidNeedsApproval,
+          children: buildNestedChildren(kid.id, visited),
+        });
+      }
+      return out;
+    };
 
     let runningCount = 0;
     let completedCount = 0;
@@ -728,16 +980,12 @@ export function SubagentGroupCard({ tools }: { tools: LiveToolCall[] }) {
     let totalTokens = 0;
     const intervals: Array<[number, number]> = [];
     let fallbackDurationMs = 0;
+    const nodes: TopologyWorkerItem[] = [];
 
-    for (const tool of tools) {
-      const parsed = parseSubagentDelegation(tool, subagents);
-      const childSession = resolveChildSessionFromState(
-        parsed,
-        sessions,
-        workersByParent,
-        activeSessionId,
-        runningSessions,
-      );
+    for (const tool of expandedTools) {
+      const assigned = assignedByToolId.get(tool.toolCallId);
+      const parsed = assigned?.parsed ?? parseSubagentDelegation(tool, subagents);
+      const childSession = assigned?.childSession ?? null;
       const childId = parsed.childSessionId ?? childSession?.id ?? null;
       const childRunning = childId ? runningSessions[childId] === true : false;
       const status = resolveEffectiveSubagentStatus({
@@ -754,7 +1002,8 @@ export function SubagentGroupCard({ tools }: { tools: LiveToolCall[] }) {
 
       const metric = childId ? metricById.get(childId) : undefined;
       const liveSteps = childId ? (streamingToolsBySession[childId]?.length ?? 0) : 0;
-      totalSteps += Math.max(liveSteps, metric?.stepCount ?? 0);
+      const stepCount = Math.max(liveSteps, metric?.stepCount ?? 0);
+      totalSteps += stepCount;
       totalTokens += metric?.totalTokens ?? 0;
 
       const start =
@@ -770,39 +1019,73 @@ export function SubagentGroupCard({ tools }: { tools: LiveToolCall[] }) {
           : (parsed.finishedAt ??
             (start && metric?.durationMs ? start + metric.durationMs : null) ??
             (start && parsed.durationMs ? start + parsed.durationMs : null));
+      const itemDurMs =
+        start && end && end > start ? end - start : (metric?.durationMs ?? parsed.durationMs ?? 0);
       if (start && end && end > start) {
         intervals.push([start, end]);
       } else {
-        fallbackDurationMs = Math.max(
-          fallbackDurationMs,
-          metric?.durationMs ?? parsed.durationMs ?? 0,
-        );
+        fallbackDurationMs = Math.max(fallbackDurationMs, itemDurMs);
       }
+
+      const resolvedModelId = parsed.modelId ?? childSession?.modelId ?? metric?.modelId ?? null;
+      const modelLabel = resolvedModelId
+        ? (modelCatalog.find((m) => m.id === resolvedModelId)?.name ?? resolvedModelId)
+        : null;
+      const needsApproval = childId
+        ? (pendingPermissionsBySession[childId]?.length ?? 0) +
+            (pendingAsksBySession[childId]?.length ?? 0) >
+          0
+        : false;
+      const nestedChildren = childId ? buildNestedChildren(childId, new Set([childId])) : [];
+
+      nodes.push({
+        id: tool.toolCallId,
+        childSessionId: childId,
+        title: parsed.title,
+        role: parsed.subagentName ?? parsed.role ?? "Subagent",
+        modelLabel,
+        status,
+        stepCount,
+        durationLabel: itemDurMs > 0 ? formatDurationCompact(itemDurMs) : null,
+        tokensLabel:
+          metric && metric.totalTokens > 0
+            ? `${formatCompactTokens(metric.totalTokens)} tok`
+            : null,
+        worktreeBranch: childSession?.worktreeBranch ?? null,
+        needsApproval,
+        children: nestedChildren,
+      });
     }
 
     const wallDurationMs =
       intervals.length > 0 ? mergeTimeIntervalsMs(intervals) : fallbackDurationMs;
 
     return {
-      total: tools.length,
-      runningCount,
-      completedCount,
-      failedCount,
-      cancelledCount,
-      totalSteps,
-      totalTokens,
-      wallDurationMs,
+      stats: {
+        total: expandedTools.length,
+        runningCount,
+        completedCount,
+        failedCount,
+        cancelledCount,
+        totalSteps,
+        totalTokens,
+        wallDurationMs,
+      },
+      topologyWorkers: nodes,
     };
   }, [
-    tools,
+    expandedTools,
+    assignedByToolId,
     subagents,
     sessions,
-    workersByParent,
-    activeSessionId,
+    models,
+    cachedModels,
     runningSessions,
     workerMetricsByParent,
     streamingToolsBySession,
     turnStartedAtBySession,
+    pendingPermissionsBySession,
+    pendingAsksBySession,
     nowMs,
   ]);
 
@@ -813,9 +1096,9 @@ export function SubagentGroupCard({ tools }: { tools: LiveToolCall[] }) {
     return () => window.clearInterval(id);
   }, [stats.runningCount]);
 
-  if (tools.length === 0) return null;
+  if (expandedTools.length === 0) return null;
 
-  const isMulti = tools.length > 1;
+  const isMulti = expandedTools.length > 1;
   const allCancelled =
     stats.runningCount === 0 &&
     stats.failedCount === 0 &&
@@ -833,12 +1116,12 @@ export function SubagentGroupCard({ tools }: { tools: LiveToolCall[] }) {
   return (
     <div className="my-1 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)]/75">
       {isMulti && (
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          className="flex w-full items-center justify-between gap-2 bg-[var(--bg-surface)]/55 px-2.5 py-1.5 text-left text-[11.5px] transition-colors hover:bg-[var(--bg-hover)]/50"
-        >
-          <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex w-full items-center justify-between gap-2 bg-[var(--bg-surface)]/55 px-2.5 py-1.5 text-[11.5px]">
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-left transition-colors hover:text-[var(--text-primary)]"
+          >
             {stats.runningCount > 0 ? (
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
             ) : stats.failedCount > 0 ? (
@@ -849,7 +1132,8 @@ export function SubagentGroupCard({ tools }: { tools: LiveToolCall[] }) {
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
             )}
             <span className="truncate font-medium text-[var(--text-primary)]">{headerText}</span>
-          </div>
+          </button>
+
           <div className="flex shrink-0 items-center gap-2 font-mono text-[10.5px] whitespace-nowrap text-[var(--text-muted)] tabular-nums">
             {stats.totalSteps > 0 && (
               <span className="inline-flex items-center gap-0.5">
@@ -864,26 +1148,101 @@ export function SubagentGroupCard({ tools }: { tools: LiveToolCall[] }) {
               </span>
             )}
             {stats.totalTokens > 0 && <span>{formatCompactTokens(stats.totalTokens)} tok</span>}
-            {open ? (
-              <ChevronDown className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
-            )}
-          </div>
-        </button>
-      )}
 
-      {(!isMulti || open) && (
-        <div
-          className={`divide-y divide-[var(--border-subtle)]/60 ${
-            isMulti ? "border-t border-[var(--border-subtle)]/70" : ""
-          }`}
-        >
-          {tools.map((tool) => (
-            <CompactSubagentCard key={tool.toolCallId} tool={tool} embedded />
-          ))}
+            {/* Inline Graph / List Toggle */}
+            <div className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-0.5 font-sans text-[10px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode("graph");
+                  setOpen(true);
+                }}
+                title={t("subagentTopologyView")}
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+                  viewMode === "graph"
+                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Network className="h-2.5 w-2.5" />
+                <span>{t("subagentTopologyView")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode("list");
+                  setOpen(true);
+                }}
+                title={t("subagentListView")}
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+                  viewMode === "list"
+                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <List className="h-2.5 w-2.5" />
+                <span>{t("subagentListView")}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setOpen((v) => !v)}
+              className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              {open ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
         </div>
       )}
+
+      {(!isMulti || open) &&
+        (isMulti && viewMode === "graph" ? (
+          <div className="border-t border-[var(--border-subtle)]/70">
+            <DelegationFlowGraph
+              workers={topologyWorkers}
+              parentTitle={activeParentTitle}
+              onSelectWorker={(node) => {
+                if (!node.childSessionId) return;
+                if (activeSessionId) {
+                  inspectWorkerInPanel(node.childSessionId);
+                } else {
+                  void selectSession(node.childSessionId);
+                }
+              }}
+              labels={{
+                parentTitle: t("subagentTopologyParent"),
+                parentSubtitle: t("subagentTopologyBranches", { count: expandedTools.length }),
+                barrierWaitingTitle: t("subagentBarrierWaiting"),
+                barrierReadyTitle: t("subagentBarrierReady"),
+                barrierProgress: (settled, total) =>
+                  t("subagentBarrierProgress", { settled, total }),
+                approvalBadge: t("subagentNeedsApproval"),
+              }}
+            />
+          </div>
+        ) : (
+          <div
+            className={`divide-y divide-[var(--border-subtle)]/60 ${
+              isMulti ? "border-t border-[var(--border-subtle)]/70" : ""
+            }`}
+          >
+            {expandedTools.map((tool) => (
+              <CompactSubagentCard
+                key={tool.toolCallId}
+                tool={tool}
+                embedded
+                preResolvedChildSession={
+                  assignedByToolId.get(tool.toolCallId)?.childSession ?? null
+                }
+              />
+            ))}
+          </div>
+        ))}
     </div>
   );
 }

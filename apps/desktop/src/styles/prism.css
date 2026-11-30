@@ -1,0 +1,428 @@
+/* ==========================================================================
+ * Obsidian Prism (黑曜棱镜) Optical Theme & Damped-Spring Motion System
+ * Zero impact on default Codex theme when data-prism-palette="default"
+ * and data-prism-effects="off".
+ * ========================================================================== */
+
+:root {
+  --prism-spring-snappy: cubic-bezier(0.22, 1.28, 0.36, 1);
+  --prism-spring-gentle: cubic-bezier(0.18, 1.12, 0.32, 1);
+  --prism-spring-soft: cubic-bezier(0.25, 1.04, 0.4, 1);
+  --prism-1: #818cf8;
+  --prism-2: #38bdf8;
+  --prism-3: #c084fc;
+  --prism-glow: rgba(129, 140, 248, 0.32);
+  --prism-ambient-1: rgba(99, 102, 241, 0.11);
+  --prism-ambient-2: rgba(56, 189, 248, 0.08);
+  --prism-glass-bg: rgba(24, 24, 28, 0.72);
+  --prism-glass-sidebar: rgba(20, 20, 24, 0.76);
+  --prism-glass-inner: rgba(255, 255, 255, 0.07);
+  --prism-chip-bg: rgba(129, 140, 248, 0.14);
+}
+
+:root[data-theme="light"] {
+  --prism-1: #2563eb;
+  --prism-2: #06b6d4;
+  --prism-3: #7c3aed;
+  --prism-glow: rgba(37, 99, 235, 0.2);
+  --prism-ambient-1: rgba(56, 189, 248, 0.14);
+  --prism-ambient-2: rgba(129, 140, 248, 0.12);
+  --prism-glass-bg: rgba(255, 255, 255, 0.78);
+  --prism-glass-sidebar: rgba(248, 250, 252, 0.76);
+  --prism-glass-inner: rgba(255, 255, 255, 0.85);
+  --prism-chip-bg: rgba(37, 99, 235, 0.1);
+}
+
+/* --------------------------------------------------------------------------
+ * 1. 深空黑曜 (Deep Obsidian)
+ * -------------------------------------------------------------------------- */
+:root[data-prism-palette="deep-obsidian"] {
+  --bg-canvas: #0d0f16;
+  --bg-sidebar: #0f121c;
+  --bg-surface: #151927;
+  --bg-elevated: #1c2235;
+  --bg-hover: rgba(129, 140, 248, 0.09);
+  --bg-active: rgba(129, 140, 248, 0.16);
+  --border-subtle: rgba(165, 180, 252, 0.11);
+  --border-strong: rgba(165, 180, 252, 0.24);
+  --text-primary: #eef2ff;
+  --text-secondary: #98a2c2;
+  --text-muted: #667091;
+  --accent-neutral: #c7d2fe;
+  --accent-contrast: #0d0f16;
+  --selection-bg: rgba(129, 140, 248, 0.28);
+
+  --ds-bg-canvas: #0d0f16;
+  --ds-bg-sidebar: #0f121c;
+  --ds-bg-surface: #151927;
+  --ds-bg-popover: rgba(18, 22, 35, 0.92);
+  --ds-bg-composer: rgba(20, 24, 38, 0.86);
+  --ds-shadow-composer: 0 10px 30px rgba(0, 0, 0, 0.48), 0 0 24px -8px rgba(129, 140, 248, 0.28);
+  --ds-shadow-popover: 0 18px 46px rgba(0, 0, 0, 0.62), 0 0 28px -8px rgba(129, 140, 248, 0.3);
+  --ds-tile: #171c2c;
+  --ds-tile-hover: #1f263b;
+  --ds-tile-deep: #101421;
+
+  --prism-1: #818cf8;
+  --prism-2: #38bdf8;
+  --prism-3: #c084fc;
+  --prism-glow: rgba(129, 140, 248, 0.42);
+  --prism-ambient-1: rgba(99, 102, 241, 0.14);
+  --prism-ambient-2: rgba(56, 189, 248, 0.1);
+  --prism-glass-bg: rgba(20, 24, 38, 0.72);
+  --prism-glass-sidebar: rgba(14, 17, 27, 0.78);
+  --prism-glass-inner: rgba(224, 231, 255, 0.08);
+  --prism-chip-bg: rgba(129, 140, 248, 0.15);
+}
+
+/* --------------------------------------------------------------------------
+ * 2. 暖炭玄岩 (Warm Charcoal)
+ * -------------------------------------------------------------------------- */
+:root[data-prism-palette="warm-charcoal"] {
+  --bg-canvas: #141210;
+  --bg-sidebar: #181512;
+  --bg-surface: #211d19;
+  --bg-elevated: #2a241f;
+  --bg-hover: rgba(245, 158, 11, 0.09);
+  --bg-active: rgba(245, 158, 11, 0.16);
+  --border-subtle: rgba(254, 215, 170, 0.11);
+  --border-strong: rgba(254, 215, 170, 0.24);
+  --text-primary: #f7f1e8;
+  --text-secondary: #b9aa97;
+  --text-muted: #857664;
+  --accent-neutral: #fde68a;
+  --accent-contrast: #141210;
+  --selection-bg: rgba(245, 158, 11, 0.28);
+
+  --ds-bg-canvas: #141210;
+  --ds-bg-sidebar: #181512;
+  --ds-bg-surface: #211d19;
+  --ds-bg-popover: rgba(31, 27, 23, 0.93);
+  --ds-bg-composer: rgba(32, 28, 24, 0.88);
+  --ds-shadow-composer: 0 10px 30px rgba(0, 0, 0, 0.48), 0 0 24px -8px rgba(245, 158, 11, 0.24);
+  --ds-shadow-popover: 0 18px 46px rgba(0, 0, 0, 0.62), 0 0 28px -8px rgba(245, 158, 11, 0.28);
+  --ds-tile: #241f1b;
+  --ds-tile-hover: #2e2822;
+  --ds-tile-deep: #191613;
+
+  --prism-1: #f59e0b;
+  --prism-2: #fb7185;
+  --prism-3: #fbbf24;
+  --prism-glow: rgba(245, 158, 11, 0.38);
+  --prism-ambient-1: rgba(245, 158, 11, 0.12);
+  --prism-ambient-2: rgba(234, 88, 12, 0.09);
+  --prism-glass-bg: rgba(33, 29, 25, 0.76);
+  --prism-glass-sidebar: rgba(24, 21, 18, 0.8);
+  --prism-glass-inner: rgba(255, 237, 213, 0.08);
+  --prism-chip-bg: rgba(245, 158, 11, 0.14);
+}
+
+/* --------------------------------------------------------------------------
+ * 3. 白昼冷晶 (Light Crystal)
+ * -------------------------------------------------------------------------- */
+:root[data-prism-palette="light-crystal"] {
+  --bg-canvas: #eef3fa;
+  --bg-sidebar: #f2f6fc;
+  --bg-surface: #ffffff;
+  --bg-elevated: #e5edf8;
+  --bg-hover: rgba(37, 99, 235, 0.06);
+  --bg-active: rgba(37, 99, 235, 0.11);
+  --border-subtle: rgba(148, 163, 184, 0.28);
+  --border-strong: rgba(99, 102, 241, 0.34);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent-neutral: #1d4ed8;
+  --accent-contrast: #ffffff;
+  --selection-bg: rgba(56, 189, 248, 0.26);
+
+  --ds-bg-canvas: #eef3fa;
+  --ds-bg-sidebar: #f2f6fc;
+  --ds-bg-surface: #ffffff;
+  --ds-bg-popover: rgba(255, 255, 255, 0.92);
+  --ds-bg-composer: rgba(255, 255, 255, 0.88);
+  --ds-shadow-composer: 0 8px 26px rgba(15, 23, 42, 0.08), 0 0 20px -6px rgba(37, 99, 235, 0.18);
+  --ds-shadow-popover: 0 16px 38px rgba(15, 23, 42, 0.13), 0 0 24px -6px rgba(37, 99, 235, 0.2);
+  --ds-tile: #f6f9fe;
+  --ds-tile-hover: #eaf1fb;
+  --ds-tile-deep: #e4ecf8;
+
+  --prism-1: #2563eb;
+  --prism-2: #06b6d4;
+  --prism-3: #7c3aed;
+  --prism-glow: rgba(37, 99, 235, 0.25);
+  --prism-ambient-1: rgba(56, 189, 248, 0.2);
+  --prism-ambient-2: rgba(129, 140, 248, 0.15);
+  --prism-glass-bg: rgba(255, 255, 255, 0.78);
+  --prism-glass-sidebar: rgba(244, 248, 254, 0.76);
+  --prism-glass-inner: rgba(255, 255, 255, 0.9);
+  --prism-chip-bg: rgba(37, 99, 235, 0.1);
+}
+
+/* --------------------------------------------------------------------------
+ * 4. 暖白画册 (Warm Alabaster)
+ * -------------------------------------------------------------------------- */
+:root[data-prism-palette="warm-alabaster"] {
+  --bg-canvas: #f7f3ec;
+  --bg-sidebar: #faf6ef;
+  --bg-surface: #fffdf9;
+  --bg-elevated: #efe8dc;
+  --bg-hover: rgba(217, 119, 6, 0.065);
+  --bg-active: rgba(217, 119, 6, 0.12);
+  --border-subtle: rgba(180, 155, 128, 0.26);
+  --border-strong: rgba(217, 119, 6, 0.36);
+  --text-primary: #292118;
+  --text-secondary: #6b5b4a;
+  --text-muted: #8f7e6d;
+  --accent-neutral: #b45309;
+  --accent-contrast: #fffdf9;
+  --selection-bg: rgba(245, 158, 11, 0.24);
+
+  --ds-bg-canvas: #f7f3ec;
+  --ds-bg-sidebar: #faf6ef;
+  --ds-bg-surface: #fffdf9;
+  --ds-bg-popover: rgba(255, 253, 249, 0.94);
+  --ds-bg-composer: rgba(255, 253, 249, 0.9);
+  --ds-shadow-composer: 0 8px 26px rgba(68, 49, 27, 0.08), 0 0 20px -6px rgba(217, 119, 6, 0.16);
+  --ds-shadow-popover: 0 16px 38px rgba(68, 49, 27, 0.13), 0 0 24px -6px rgba(217, 119, 6, 0.18);
+  --ds-tile: #fbf8f2;
+  --ds-tile-hover: #f2ebe0;
+  --ds-tile-deep: #ece3d5;
+
+  --prism-1: #d97706;
+  --prism-2: #e11d48;
+  --prism-3: #9333ea;
+  --prism-glow: rgba(217, 119, 6, 0.22);
+  --prism-ambient-1: rgba(245, 158, 11, 0.16);
+  --prism-ambient-2: rgba(244, 114, 182, 0.12);
+  --prism-glass-bg: rgba(255, 253, 249, 0.8);
+  --prism-glass-sidebar: rgba(251, 247, 240, 0.8);
+  --prism-glass-inner: rgba(255, 255, 255, 0.92);
+  --prism-chip-bg: rgba(217, 119, 6, 0.1);
+}
+
+/* ==========================================================================
+ * Ambient Optical Backdrop (static GPU-friendly radial glow, 0fps when idle)
+ * ========================================================================== */
+:root:not([data-prism-palette="default"]) .prism-app-shell {
+  position: relative;
+  background-image:
+    radial-gradient(640px circle at 16% 10%, var(--prism-ambient-1), transparent 64%),
+    radial-gradient(560px circle at 88% 82%, var(--prism-ambient-2), transparent 66%);
+}
+
+/* ==========================================================================
+ * Optical Glass Surfaces, Rim Glow & Damped-Spring Choreography
+ * Active whenever data-prism-effects="on"
+ * ========================================================================== */
+:root[data-prism-effects="on"] .prism-titlebar {
+  position: relative;
+  z-index: 30;
+  background-color: transparent;
+}
+
+:root[data-prism-effects="on"] .prism-titlebar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--prism-glass-sidebar);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  box-shadow: inset 0 -1px 0 var(--prism-glass-inner);
+}
+
+:root[data-prism-effects="on"] .prism-sidebar {
+  position: relative;
+  z-index: 20;
+  background-color: transparent;
+}
+
+:root[data-prism-effects="on"] .prism-sidebar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--prism-glass-sidebar);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  box-shadow: inset -1px 0 0 var(--prism-glass-inner);
+}
+
+:root[data-prism-effects="on"] .prism-composer {
+  z-index: 10;
+  isolation: isolate;
+  background-color: transparent;
+  box-shadow:
+    inset 0 1px 0 var(--prism-glass-inner),
+    var(--ds-shadow-composer);
+  transition:
+    border-color 0.28s var(--prism-spring-gentle),
+    box-shadow 0.36s var(--prism-spring-gentle),
+    transform 0.32s var(--prism-spring-snappy);
+}
+
+:root[data-prism-effects="on"] .prism-composer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background-color: var(--prism-glass-bg);
+  backdrop-filter: blur(20px) saturate(175%);
+  -webkit-backdrop-filter: blur(20px) saturate(175%);
+}
+
+:root[data-prism-effects="on"] .prism-composer:focus-within {
+  border-color: color-mix(in srgb, var(--prism-1) 52%, var(--border-strong));
+  box-shadow:
+    inset 0 1px 0 var(--prism-glass-inner),
+    0 12px 34px rgba(0, 0, 0, 0.28),
+    0 0 0 1px color-mix(in srgb, var(--prism-1) 28%, transparent),
+    0 0 28px -6px var(--prism-glow);
+}
+
+:root[data-prism-effects="on"] .prism-composer[data-running="true"] {
+  border-color: color-mix(in srgb, var(--prism-2) 55%, var(--border-strong));
+  animation: prismComposerPulse 3.4s ease-in-out infinite;
+}
+
+@keyframes prismComposerPulse {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 1px 0 var(--prism-glass-inner),
+      0 10px 30px rgba(0, 0, 0, 0.26),
+      0 0 20px -6px var(--prism-glow);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 var(--prism-glass-inner),
+      0 12px 34px rgba(0, 0, 0, 0.3),
+      0 0 32px -4px var(--prism-glow);
+  }
+}
+
+/* Thinking disclosure optical glass panel + streaming refraction rail */
+:root[data-prism-effects="on"] .prism-thought-panel {
+  position: relative;
+  background-color: var(--prism-glass-bg);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  box-shadow: inset 0 1px 0 var(--prism-glass-inner);
+  border-left: 2.5px solid var(--prism-1);
+  animation: prismSpringIn 0.3s var(--prism-spring-gentle);
+}
+
+:root[data-prism-effects="on"] .prism-thought-panel[data-streaming="true"] {
+  border-left-color: transparent;
+  background-image:
+    linear-gradient(var(--prism-glass-bg), var(--prism-glass-bg)),
+    linear-gradient(180deg, var(--prism-1), var(--prism-2), var(--prism-3));
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
+  box-shadow:
+    inset 0 1px 0 var(--prism-glass-inner),
+    -4px 0 18px -6px var(--prism-glow);
+}
+
+/* Damped-spring popover / dialog entrance */
+:root[data-prism-effects="on"] [data-composer-popover] > [role="dialog"],
+:root[data-prism-effects="on"] .prism-spring-enter {
+  animation: prismSpringIn 0.3s var(--prism-spring-snappy);
+  box-shadow:
+    inset 0 1px 0 var(--prism-glass-inner),
+    var(--ds-shadow-popover);
+}
+
+@keyframes prismSpringIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Damped-spring interactive micro-tactile response */
+:root[data-prism-effects="on"] .prism-spring-btn {
+  transition:
+    transform 0.28s var(--prism-spring-snappy),
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    box-shadow 0.28s ease;
+}
+
+:root[data-prism-effects="on"] .prism-spring-btn:hover {
+  transform: translateY(-1px);
+}
+
+:root[data-prism-effects="on"] .prism-spring-btn:active {
+  transform: scale(0.96);
+}
+
+/* Shallow-water vial liquid wave motion (only animated while running or hovered) */
+@keyframes prismVialSlosh {
+  0%,
+  100% {
+    transform: translateX(0px);
+  }
+  50% {
+    transform: translateX(-10px);
+  }
+}
+
+.prism-vial-wave {
+  transition: transform 0.55s var(--prism-spring-gentle);
+}
+
+.prism-vial-btn:hover .prism-vial-wave-active,
+.prism-vial-btn[data-running="true"] .prism-vial-wave-active {
+  animation: prismVialSlosh 3.2s ease-in-out infinite;
+}
+
+/* Pixel Mascot playful micro-motions (idle sleep stops all animations -> 0fps) */
+@keyframes prismMascotBounce {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes prismMascotRainbow {
+  0% {
+    filter: drop-shadow(0 0 6px rgba(129, 140, 248, 0.85)) hue-rotate(0deg);
+  }
+  100% {
+    filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.9)) hue-rotate(360deg);
+  }
+}
+
+.prism-mascot-running {
+  animation: prismMascotBounce 0.9s var(--prism-spring-snappy) infinite;
+}
+
+.prism-mascot-rainbow {
+  animation: prismMascotRainbow 3.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-prism-effects="on"] .prism-composer[data-running="true"],
+  :root[data-prism-effects="on"] .prism-thought-panel,
+  :root[data-prism-effects="on"] [data-composer-popover] > [role="dialog"],
+  :root[data-prism-effects="on"] .prism-spring-enter,
+  .prism-vial-btn:hover .prism-vial-wave-active,
+  .prism-vial-btn[data-running="true"] .prism-vial-wave-active,
+  .prism-mascot-running,
+  .prism-mascot-rainbow {
+    animation: none;
+  }
+}

@@ -41,8 +41,11 @@ export class OrchestratorService {
   private readonly agent: AgentBridge;
   private readonly emitEvent: (event: AcpNormalizedEvent) => void;
   private readonly listSubagentsFn?: (projectPath?: string | null) => Promise<CustomSubagent[]>;
+  private readonly onWorkerStopped?: (workerSessionId: string) => void;
+  private readonly isWorkerTrackedActive?: (workerSessionId: string) => boolean;
   private readonly workerSubagentBySession = new Map<string, CustomSubagent>();
   private readonly runningWorkers = new Set<string>();
+  private readonly reconcilingWorkers = new Set<string>();
   private pendingReservations = 0;
 
   constructor(options: {
@@ -50,15 +53,67 @@ export class OrchestratorService {
     agent: AgentBridge;
     emitEvent: (event: AcpNormalizedEvent) => void;
     listSubagents?: (projectPath?: string | null) => Promise<CustomSubagent[]>;
+    onWorkerStopped?: (workerSessionId: string) => void;
+    isWorkerTrackedActive?: (workerSessionId: string) => boolean;
   }) {
     this.host = options.host;
     this.agent = options.agent;
     this.emitEvent = options.emitEvent;
     this.listSubagentsFn = options.listSubagents;
+    this.onWorkerStopped = options.onWorkerStopped;
+    this.isWorkerTrackedActive = options.isWorkerTrackedActive;
   }
 
   async listWorkers(parentSessionId: string): Promise<Session[]> {
-    return await this.host.call("orchestrator.listWorkers", { parentSessionId });
+    const workers = await this.host.call("orchestrator.listWorkers", { parentSessionId });
+    const now = Date.now();
+    const STALE_RUNNING_GRACE_MS = 5_000;
+
+    // Self-heal stale SQLite `worker_status = 'running'` rows whose underlying turn is no longer
+    // active in AgentBridge / OrchestratorService / SessionOrchestrationMcpService.
+    const reconciled = await Promise.all(
+      workers.map(async (w) => {
+        if (w.workerStatus !== "running") return w;
+        if (
+          this.agent.isSessionActiveOrStarting(w.id) ||
+          this.runningWorkers.has(w.id) ||
+          this.isWorkerTrackedActive?.(w.id)
+        ) {
+          return w;
+        }
+        if (now - w.updatedAt < STALE_RUNNING_GRACE_MS) {
+          return w;
+        }
+        if (this.reconcilingWorkers.has(w.id)) {
+          return w;
+        }
+        this.reconcilingWorkers.add(w.id);
+        try {
+          const turns = await this.host.call("turn.list", { sessionId: w.id }).catch(() => []);
+          const latestTurn = turns[turns.length - 1];
+          const nextStatus: "completed" | "failed" | "cancelled" =
+            latestTurn?.status === "completed"
+              ? "completed"
+              : latestTurn?.status === "error"
+                ? "failed"
+                : "cancelled";
+          const updated = await this.host
+            .call("orchestrator.updateWorkerStatus", {
+              sessionId: w.id,
+              status: nextStatus,
+              summary:
+                w.workerSummary ??
+                (nextStatus === "cancelled" ? "Worker is no longer active (reconciled)" : null),
+            })
+            .catch(() => null);
+          return updated ?? { ...w, workerStatus: nextStatus };
+        } finally {
+          this.reconcilingWorkers.delete(w.id);
+        }
+      }),
+    );
+
+    return reconciled;
   }
 
   async spawnWorkers(input: {
@@ -181,6 +236,7 @@ export class OrchestratorService {
 
   async stopWorker(workerSessionId: string): Promise<void> {
     const worker = await this.host.call("session.get", { id: workerSessionId });
+    this.onWorkerStopped?.(workerSessionId);
     await this.agent.cancelTurn(workerSessionId);
     await this.host
       .call("orchestrator.updateWorkerStatus", {

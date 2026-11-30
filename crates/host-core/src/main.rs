@@ -971,13 +971,26 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let permission_mode = params.get("permissionMode").and_then(Value::as_str);
             let model_id = params.get("modelId").and_then(Value::as_str);
             let thought_level = params.get("thoughtLevel").and_then(Value::as_str);
+            let parent_session_id = params
+                .get("parentSessionId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let worker_role = params.get("workerRole").and_then(Value::as_str);
+            let worker_task = params.get("workerTask").and_then(Value::as_str);
+            if let Some(pid) = parent_session_id {
+                let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+                if db.session_get(pid)?.is_none() {
+                    anyhow::bail!("parent session not found: {pid}");
+                }
+            }
             let created = worktree::create(project_path, base_branch)?;
             let default_title = format!("Isolated ({})", created.branch);
             let title = session_title
                 .filter(|t| !t.trim().is_empty())
                 .unwrap_or(&default_title);
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-            let session = db.session_create_extended(
+            let mut session = db.session_create_extended(
                 Some(project_id),
                 Some(title),
                 mode,
@@ -991,6 +1004,14 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 Some(&created.base_branch),
                 Some("active"),
             )?;
+            if let Some(pid) = parent_session_id {
+                session = db.session_attach_worker_lineage(
+                    &session.id,
+                    pid,
+                    worker_role,
+                    worker_task,
+                )?;
+            }
             Ok(json!({
                 "session": session,
                 "isDirty": created.is_dirty,
@@ -1793,6 +1814,7 @@ fn is_blocking_rpc_method(method: &str) -> bool {
             | "worktree.create"
             | "worktree.status"
             | "worktree.merge"
+            | "worktree.cleanup"
             | "worktree.remove"
             | "files.tree"
             | "files.search"
@@ -1828,6 +1850,15 @@ async fn main() -> Result<()> {
         tracing::info!(
             interrupted_workers,
             "marked stale running workers as cancelled on startup"
+        );
+    }
+    let cleared_session_grants = db
+        .permission_clear_all_session_grants_on_startup()
+        .unwrap_or(0);
+    if cleared_session_grants > 0 {
+        tracing::info!(
+            cleared_session_grants,
+            "cleared stale session-scoped permission grants on startup"
         );
     }
 

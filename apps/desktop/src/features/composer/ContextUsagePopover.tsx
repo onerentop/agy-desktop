@@ -8,6 +8,7 @@ import {
   formatDurationCompact,
 } from "../../lib/contextUsageMetrics.ts";
 import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
+import { PrismContextVial } from "./PrismContextVial.tsx";
 
 const EMPTY_LIVE_TOOLS: LiveToolCall[] = [];
 const EMPTY_WORKERS: Session[] = [];
@@ -32,6 +33,7 @@ export function ContextUsagePopover({
   const contextCheckpoints = useAppStore((s) => s.contextCheckpoints);
   const compactSession = useAppStore((s) => s.compactSession);
   const refreshWorkers = useAppStore((s) => s.refreshWorkers);
+  const prismContextVial = useAppStore((s) => s.config.prismContextVial);
   const isRunning = useAppStore((s) => s.runningSessions[sessionId] === true);
   const compacting = useAppStore((s) => s.compactingSessions[sessionId] === true);
   const liveText = useAppStore((s) => s.streamingTextBySession[sessionId]) ?? "";
@@ -140,51 +142,71 @@ export function ContextUsagePopover({
     view.contextWindowEstimated ? "" : ""
   }${formatCompactTokens(view.contextWindow)} tokens`;
 
+  const liveSpeedText =
+    isRunning && view.tokensPerSec !== null
+      ? `${view.tokensPerSecEstimated ? "≈" : ""}${formatCompactTokens(view.tokensPerSec)} t/s`
+      : null;
+
   return (
     <div className="relative" data-composer-popover>
-      <button
-        type="button"
-        onClick={onToggle}
-        title={t("contextInspectorTitle")}
-        className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-      >
-        <svg className="h-4 w-4 -rotate-90" viewBox="0 0 18 18" aria-hidden="true">
-          <circle
-            cx="9"
-            cy="9"
-            r={ringRadius}
-            fill="none"
-            strokeWidth="2"
-            className="stroke-[var(--border-strong)]"
-          />
-          <circle
-            cx="9"
-            cy="9"
-            r={ringRadius}
-            fill="none"
-            strokeWidth="2"
-            strokeDasharray={ringCircumference}
-            strokeDashoffset={ringDashOffset}
-            strokeLinecap="round"
-            className={ringStrokeClass}
-          />
-        </svg>
-        <span className="font-mono">
-          {showUsedMode ? `${view.usedPct}%` : `${view.remainPct}%`}
-        </span>
-        {shouldSuggestCompact && (
-          <span
-            title={t("contextCompactSpeedHint", { count: formatCompactTokens(view.usedTokens) })}
-            className="h-1.5 w-1.5 rounded-full bg-[var(--status-warning)]"
-          />
-        )}
-        {isRunning && view.tokensPerSec !== null && (
-          <span className="border-l border-[var(--border-subtle)] pl-1.5 font-mono text-[10.5px] text-[var(--status-running)]">
-            {view.tokensPerSecEstimated ? "≈" : ""}
-            {formatCompactTokens(view.tokensPerSec)} t/s
+      {prismContextVial ? (
+        <PrismContextVial
+          fillPct={showUsedMode ? view.usedPct : view.remainPct}
+          remainPct={view.remainPct}
+          isRunning={isRunning}
+          label={showUsedMode ? `${view.usedPct}%` : `${view.remainPct}%`}
+          shouldSuggestCompact={shouldSuggestCompact}
+          compactHintTitle={t("contextCompactSpeedHint", {
+            count: formatCompactTokens(view.usedTokens),
+          })}
+          liveSpeedText={liveSpeedText}
+          title={t("contextInspectorTitle")}
+          onClick={onToggle}
+        />
+      ) : (
+        <button
+          type="button"
+          onClick={onToggle}
+          title={t("contextInspectorTitle")}
+          className="prism-spring-btn inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+        >
+          <svg className="h-4 w-4 -rotate-90" viewBox="0 0 18 18" aria-hidden="true">
+            <circle
+              cx="9"
+              cy="9"
+              r={ringRadius}
+              fill="none"
+              strokeWidth="2"
+              className="stroke-[var(--border-strong)]"
+            />
+            <circle
+              cx="9"
+              cy="9"
+              r={ringRadius}
+              fill="none"
+              strokeWidth="2"
+              strokeDasharray={ringCircumference}
+              strokeDashoffset={ringDashOffset}
+              strokeLinecap="round"
+              className={ringStrokeClass}
+            />
+          </svg>
+          <span className="font-mono">
+            {showUsedMode ? `${view.usedPct}%` : `${view.remainPct}%`}
           </span>
-        )}
-      </button>
+          {shouldSuggestCompact && (
+            <span
+              title={t("contextCompactSpeedHint", { count: formatCompactTokens(view.usedTokens) })}
+              className="h-1.5 w-1.5 rounded-full bg-[var(--status-warning)]"
+            />
+          )}
+          {liveSpeedText && (
+            <span className="border-l border-[var(--border-subtle)] pl-1.5 font-mono text-[10.5px] text-[var(--status-running)]">
+              {liveSpeedText}
+            </span>
+          )}
+        </button>
+      )}
 
       {open && (
         <div

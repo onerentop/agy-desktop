@@ -551,8 +551,8 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("config:get", () => agent.getConfig());
   ipcMain.handle("config:update", async (_ev, patch: Partial<AppConfig>) => {
     const updated = await agent.updateConfig(patch);
-    if (patch.theme) {
-      applyWindowTheme(getWindow(), patch.theme);
+    if (patch.theme || patch.prismPalette !== undefined) {
+      applyWindowTheme(getWindow(), updated.theme, updated.prismPalette);
     }
     if (patch.keepAwake !== undefined || patch.preventScreenSleep !== undefined) {
       power.apply({
@@ -590,8 +590,8 @@ export function registerIpcHandlers(deps: {
     return updated;
   });
   ipcMain.handle("config:setTheme", async (_ev, theme: ThemeMode) => {
-    await agent.updateConfig({ theme });
-    applyWindowTheme(getWindow(), theme);
+    const updated = await agent.updateConfig({ theme });
+    applyWindowTheme(getWindow(), updated.theme, updated.prismPalette);
   });
 
   // Auth & Binary
@@ -723,9 +723,10 @@ export function registerIpcHandlers(deps: {
         let hasRunningTurn = false;
         let activeTurnStartedAt: number | null = null;
         const turnIntervals: Array<[number, number]> = [];
+        const isLiveRunning = agent.isSessionRunning(w.id);
         for (const tr of turns) {
           if (startedAt === null || tr.startedAt < startedAt) startedAt = tr.startedAt;
-          if (tr.status === "running") {
+          if (tr.status === "running" && (isLiveRunning || w.workerStatus === "running")) {
             hasRunningTurn = true;
             if (activeTurnStartedAt === null || tr.startedAt > activeTurnStartedAt) {
               activeTurnStartedAt = tr.startedAt;

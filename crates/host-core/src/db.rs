@@ -1692,6 +1692,34 @@ impl Database {
         self.session_get(&id)?.context("session creation failed")
     }
 
+    pub fn session_attach_worker_lineage(
+        &self,
+        session_id: &str,
+        parent_session_id: &str,
+        worker_role: Option<&str>,
+        worker_task: Option<&str>,
+    ) -> Result<SessionRow> {
+        let trimmed_parent = parent_session_id.trim();
+        if trimmed_parent.is_empty() || trimmed_parent == session_id {
+            anyhow::bail!("invalid parent_session_id");
+        }
+        if self.session_get(trimmed_parent)?.is_none() {
+            anyhow::bail!("parent session not found");
+        }
+        let role_val = worker_role
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .unwrap_or("Worker");
+        let ts = now_ms();
+        self.conn.execute(
+            "UPDATE sessions
+             SET parent_session_id = ?1, worker_role = ?2, worker_status = 'idle', worker_task = ?3, updated_at = ?4
+             WHERE id = ?5",
+            params![trimmed_parent, role_val, worker_task, ts, session_id],
+        )?;
+        self.session_get(session_id)?.context("session disappeared")
+    }
+
     pub fn session_get(&self, id: &str) -> Result<Option<SessionRow>> {
         let row = self
             .conn
@@ -1772,6 +1800,9 @@ impl Database {
                 id
             ],
         )?;
+        if new_archived {
+            self.permission_clear_session_grants(id)?;
+        }
         self.session_get(id)?.context("session disappeared")
     }
 
@@ -1930,7 +1961,7 @@ impl Database {
                     };
                     (Some(b_seq), t_seq)
                 } else {
-                    let tid = from_turn_id.unwrap();
+                    let tid = from_turn_id.context("fromBlockId or fromTurnId is required")?;
                     let t_seq: i64 = self
                         .conn
                         .query_row(
@@ -2363,6 +2394,14 @@ impl Database {
             params![session_id],
         )?;
         Ok(())
+    }
+
+    pub fn permission_clear_all_session_grants_on_startup(&self) -> Result<usize> {
+        let cleared = self.conn.execute(
+            "DELETE FROM permission_grants WHERE scope = 'session'",
+            [],
+        )?;
+        Ok(cleared)
     }
 
     // --- Plan Approvals (Versioned Artifacts & Execution Tracking, Batch 6) ---

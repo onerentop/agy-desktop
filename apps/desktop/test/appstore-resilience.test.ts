@@ -1,5 +1,13 @@
-import type { PendingAskRequest, PendingPermissionRequest, Session } from "@agy-desktop/shared";
+import type {
+  PendingAskRequest,
+  PendingPermissionRequest,
+  ReviewStatusResult,
+  Session,
+} from "@agy-desktop/shared";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AppErrorBoundary } from "../src/components/AppErrorBoundary.tsx";
 import { createEmptySessionTelemetry } from "../src/lib/contextUsageMetrics.ts";
 import { useAppStore } from "../src/stores/appStore.ts";
 
@@ -431,5 +439,183 @@ describe("appStore resilience & cleanup", () => {
     expect(state.streamingThinkingBySession.s1).toBe("");
     expect(state.streamingToolsBySession.s1).toEqual([]);
     expect(state.streamingTimelineBySession.s1).toEqual([]);
+  });
+
+  it("ignores stale out-of-order review.status responses across rapid A -> B -> A session switches", async () => {
+    const sA: Session = { ...makeSession("sA"), worktreePath: "/repo/a" };
+    const sB: Session = { ...makeSession("sB"), worktreePath: "/repo/b" };
+
+    const deferreds: Array<(val: ReviewStatusResult) => void> = [];
+    const reviewStatusMock = vi.fn().mockImplementation(
+      () =>
+        new Promise<ReviewStatusResult>((resolve) => {
+          deferreds.push(resolve);
+        }),
+    );
+
+    installMockDomAndBridge({
+      review: { status: reviewStatusMock },
+    });
+
+    useAppStore.setState({
+      sessions: [sA, sB],
+      activeSessionId: null,
+      reviewStatus: null,
+    });
+
+    // Switch A -> B -> A rapidly
+    await useAppStore.getState().selectSession("sA");
+    await useAppStore.getState().selectSession("sB");
+    await useAppStore.getState().selectSession("sA");
+
+    expect(reviewStatusMock).toHaveBeenCalledTimes(3);
+    expect(useAppStore.getState().activeSessionId).toBe("sA");
+
+    const staleA: ReviewStatusResult = {
+      isGitRepo: true,
+      branch: "stale-a",
+      ahead: 0,
+      behind: 0,
+      dirtyCount: 99,
+      stagedCount: 0,
+      untrackedCount: 0,
+      files: [],
+    };
+    const freshA: ReviewStatusResult = {
+      isGitRepo: true,
+      branch: "fresh-a",
+      ahead: 1,
+      behind: 0,
+      dirtyCount: 2,
+      stagedCount: 0,
+      untrackedCount: 0,
+      files: [],
+    };
+
+    // Latest A response arrives first
+    deferreds[2]?.(freshA);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(useAppStore.getState().reviewStatus?.branch).toBe("fresh-a");
+    expect(useAppStore.getState().reviewStatus?.dirtyCount).toBe(2);
+
+    // Earlier slow A response arrives later — must NOT overwrite freshA
+    deferreds[0]?.(staleA);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(useAppStore.getState().reviewStatus?.branch).toBe("fresh-a");
+    expect(useAppStore.getState().reviewStatus?.dirtyCount).toBe(2);
+  });
+
+  it("AppErrorBoundary supports panel variant fallback and resets error when resetKey changes", () => {
+    const boundary = new AppErrorBoundary({
+      variant: "panel",
+      label: "Work Panel",
+      resetKey: "session-1:files",
+      children: createElement("div", null, "Healthy Content"),
+    });
+    const setStateSpy = vi.fn((patch: { error: Error | null }) => {
+      boundary.state = { ...boundary.state, ...patch };
+    });
+    boundary.setState = setStateSpy as typeof boundary.setState;
+
+    // Simulate caught error state
+    boundary.state = AppErrorBoundary.getDerivedStateFromError(new Error("Broken Diff Hunk"));
+    const errorHtml = renderToStaticMarkup(boundary.render() as React.ReactElement);
+    expect(errorHtml).toContain("Work Panel Error Recovered");
+    expect(errorHtml).toContain("Broken Diff Hunk");
+    expect(errorHtml).toContain("Other workspace areas remain unaffected");
+
+    // Same resetKey does not reset
+    boundary.componentDidUpdate({
+      variant: "panel",
+      label: "Work Panel",
+      resetKey: "session-1:files",
+      children: null,
+    });
+    expect(setStateSpy).not.toHaveBeenCalled();
+
+    // Changing resetKey automatically recovers
+    boundary.props = {
+      ...boundary.props,
+      resetKey: "session-2:files",
+    };
+    boundary.componentDidUpdate({
+      variant: "panel",
+      label: "Work Panel",
+      resetKey: "session-1:files",
+      children: null,
+    });
+    expect(setStateSpy).toHaveBeenCalledWith({ error: null });
+    expect(boundary.state.error).toBeNull();
+    const recoveredHtml = renderToStaticMarkup(boundary.render() as React.ReactElement);
+    expect(recoveredHtml).toContain("Healthy Content");
+  });
+
+  it("ignores post-settle events for idle sessions and reconciles stale runningSessions in refreshWorkers", async () => {
+    const bridge = installMockDomAndBridge();
+    bridge.orchestrator.listWorkers = vi.fn().mockResolvedValue([
+      {
+        id: "w-1",
+        projectId: "p-1",
+        title: "Worker 1",
+        acpSessionId: null,
+        mode: "agent",
+        permissionMode: "auto",
+        modelId: null,
+        thoughtLevel: null,
+        pinned: false,
+        archived: false,
+        isScheduled: false,
+        scheduledTaskId: null,
+        worktreePath: null,
+        worktreeBranch: null,
+        worktreeBaseBranch: null,
+        worktreeStatus: null,
+        parentSessionId: "s-parent",
+        workerRole: "explorer",
+        workerStatus: "cancelled",
+        workerTask: "Scan",
+        workerSummary: "Cancelled",
+        importSource: null,
+        importExternalId: null,
+        fastMode: false,
+        titleSource: "user",
+        customModeId: null,
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    ]);
+    bridge.orchestrator.getWorkerMetrics = vi.fn().mockResolvedValue([]);
+
+    // Start with w-1 falsely stuck in runningSessions=true
+    useAppStore.setState({
+      runningSessions: { "w-1": true, "s-idle": false },
+      turnStartedAtBySession: { "w-1": 1000 },
+    });
+
+    // Late post-settle tool_call / text_delta on idle session must NOT flip runningSessions back to true
+    useAppStore.getState().handleAgentEvent({
+      type: "tool_call",
+      sessionId: "s-idle",
+      turnId: "post-settle",
+      toolCallId: "tc-late",
+      title: "Read file",
+      kind: "read",
+      status: "completed",
+    });
+    useAppStore.getState().handleAgentEvent({
+      type: "text_delta",
+      sessionId: "s-idle",
+      turnId: "post-settle",
+      delta: "late chunk",
+    });
+    vi.advanceTimersByTime(100);
+    expect(useAppStore.getState().runningSessions["s-idle"]).toBe(false);
+
+    // refreshWorkers reconciles terminal workerStatus back into runningSessions
+    await useAppStore.getState().refreshWorkers("s-parent");
+    expect(useAppStore.getState().runningSessions["w-1"]).toBe(false);
+    expect(useAppStore.getState().turnStartedAtBySession["w-1"]).toBeUndefined();
   });
 });

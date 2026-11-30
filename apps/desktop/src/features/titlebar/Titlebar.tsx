@@ -149,7 +149,7 @@ export function Titlebar() {
 
   return (
     <header
-      className={`titlebar-drag flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 ${
+      className={`prism-titlebar titlebar-drag flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 ${
         isMac ? "pl-[80px]" : "pr-[144px]"
       }`}
     >

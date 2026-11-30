@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
+import { AppErrorBoundary } from "./components/AppErrorBoundary.tsx";
 import { ChatPane } from "./features/chat/ChatPane.tsx";
 import { PluginFloatingWidgets } from "./features/extensions/PluginFloatingWidgets.tsx";
 import { Sidebar } from "./features/sidebar/Sidebar.tsx";
@@ -77,6 +78,7 @@ export function App() {
   const syncSystemTheme = useAppStore((s) => s.syncSystemTheme);
   const mainView = useAppStore((s) => s.mainView);
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
+  const workPanelTab = useAppStore((s) => s.workPanelTab);
   const workPanelMaximized = useAppStore((s) => s.workPanelMaximized);
   const terminalOpen = useAppStore((s) => s.terminalOpen);
   const setTerminalOpen = useAppStore((s) => s.setTerminalOpen);
@@ -305,7 +307,7 @@ export function App() {
   const effectiveWorkspacePath = activeSession?.worktreePath ?? activeProject?.rootPath ?? null;
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="prism-app-shell flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Titlebar />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
@@ -314,27 +316,52 @@ export function App() {
           <div className="relative flex min-h-0 flex-1 overflow-hidden">
             <Suspense fallback={null}>
               {mainView === "extensions" ? (
-                <ExtensionsCenter />
+                <AppErrorBoundary variant="panel" label="Extensions" resetKey={mainView}>
+                  <ExtensionsCenter />
+                </AppErrorBoundary>
               ) : mainView === "scheduled" ? (
-                <ScheduledPage />
+                <AppErrorBoundary variant="panel" label="Scheduled Tasks" resetKey={mainView}>
+                  <ScheduledPage />
+                </AppErrorBoundary>
               ) : mainView === "projects" ? (
-                <ProjectsPage />
+                <AppErrorBoundary variant="panel" label="Projects" resetKey={mainView}>
+                  <ProjectsPage />
+                </AppErrorBoundary>
               ) : (
                 <>
-                  {!hideChatForMaximizedPanel && <ChatPane />}
-                  {workPanelMounted && <WorkPanel />}
+                  {!hideChatForMaximizedPanel && (
+                    <AppErrorBoundary variant="panel" label="Chat" resetKey={activeSessionId}>
+                      <ChatPane />
+                    </AppErrorBoundary>
+                  )}
+                  {workPanelMounted && (
+                    <AppErrorBoundary
+                      variant="panel"
+                      label="Work Panel"
+                      resetKey={`${activeSessionId ?? ""}:${workPanelTab}:${workPanelOpen ? "open" : "closed"}`}
+                    >
+                      <WorkPanel />
+                    </AppErrorBoundary>
+                  )}
                 </>
               )}
             </Suspense>
           </div>
           {terminalOpen && (
-            <Suspense fallback={null}>
-              <TerminalDrawer
-                open={terminalOpen}
-                workspacePath={effectiveWorkspacePath}
-                onClose={() => setTerminalOpen(false)}
-              />
-            </Suspense>
+            <AppErrorBoundary
+              variant="panel"
+              label="Terminal"
+              resetKey={effectiveWorkspacePath}
+              className="flex-none border-t border-[var(--border-subtle)] py-6"
+            >
+              <Suspense fallback={null}>
+                <TerminalDrawer
+                  open={terminalOpen}
+                  workspacePath={effectiveWorkspacePath}
+                  onClose={() => setTerminalOpen(false)}
+                />
+              </Suspense>
+            </AppErrorBoundary>
           )}
         </main>
       </div>

@@ -876,4 +876,769 @@ describe("Cross-session orchestration MCP (T3-Code-inspired)", () => {
     );
     expect(allowed.isError).toBeUndefined();
   });
+
+  it("reaps orphaned timed-out mode='wait' children when parent turn settles while preserving explicit mode='async' children", async () => {
+    const parent = makeSession({
+      id: "parent-reap",
+      permissionMode: "full-access",
+      mode: "agent",
+    });
+    const sessions = new Map<string, Session>([[parent.id, parent]]);
+    const running = new Set<string>();
+    const cancelledChildIds: string[] = [];
+    const wakeMessages: Array<{ sessionId: string; text: string }> = [];
+    const pendingChildren = new Map<
+      string,
+      (res: { turnId: string; status: "completed" | "cancelled" | "error" }) => void
+    >();
+
+    const service = new SessionOrchestrationMcpService({
+      getConfig: async () => AppConfigSchema.parse({ maxConcurrentWorkers: 4 }),
+      getSession: async (id) => sessions.get(id) ?? null,
+      listSessions: async () => [...sessions.values()],
+      createSession: async (input) => makeSession({ id: "c-reap", projectId: input.projectId }),
+      spawnWorkerSession: async (input) => {
+        const s = makeSession({
+          id: `worker-reap-${sessions.size}`,
+          projectId: parent.projectId,
+          parentSessionId: input.parentSessionId,
+          workerRole: input.role,
+          workerTask: input.task,
+          workerStatus: "idle",
+        });
+        sessions.set(s.id, s);
+        return s;
+      },
+      updateWorkerStatus: async (input) => {
+        const s = sessions.get(input.sessionId);
+        if (s) {
+          s.workerStatus = input.status;
+          s.workerSummary = input.summary ?? s.workerSummary;
+        }
+      },
+      listProjects: async () => [],
+      listTranscript: async () => [],
+      sendPrompt: async (input) => {
+        wakeMessages.push({ sessionId: input.sessionId, text: input.text });
+        return { turnId: "wake-reap" };
+      },
+      runTurnAndWait: async (input) => {
+        running.add(input.sessionId);
+        return await new Promise((resolve) => {
+          pendingChildren.set(input.sessionId, (res) => {
+            running.delete(input.sessionId);
+            resolve(res);
+          });
+        });
+      },
+      cancelTurn: async (sessionId) => {
+        cancelledChildIds.push(sessionId);
+        pendingChildren.get(sessionId)?.({ turnId: "t-c", status: "cancelled" });
+      },
+      isSessionRunning: (id) => running.has(id),
+      waitForSessionIdle: async () => ({ settled: false, status: "running" }),
+      emitEvent: () => {},
+    });
+
+    // 1. Launch a default synchronous (mode="wait") worker with short wait slice -> waitTimedOut: true
+    const syncRes = await service.handleToolCall(
+      "delegate_task",
+      { role: "sync-explorer", task: "Slow scan", mode: "wait", timeoutMs: 500 },
+      parent.id,
+    );
+    const syncData = JSON.parse(syncRes.content[0]?.text ?? "{}") as {
+      childSessionId: string;
+      waitTimedOut: boolean;
+    };
+    expect(syncData.waitTimedOut).toBe(true);
+    expect(sessions.get(syncData.childSessionId)?.workerStatus).toBe("running");
+
+    // 2. Launch an explicit mode="async" background worker
+    const asyncRes = await service.handleToolCall(
+      "delegate_task",
+      { role: "bg-worker", task: "Background audit", mode: "async" },
+      parent.id,
+    );
+    const asyncData = JSON.parse(asyncRes.content[0]?.text ?? "{}") as {
+      childSessionId: string;
+    };
+    expect(sessions.get(asyncData.childSessionId)?.workerStatus).toBe("running");
+
+    // 3. Parent turn finishes without calling session_wait on the timed-out sync worker
+    await service.handleSessionTurnSettled({
+      sessionId: parent.id,
+      turnId: "parent-turn-1",
+      status: "completed",
+      replyPreview: "Done directly",
+    });
+
+    // Timed-out mode="wait" orphan must be cancelled & marked cancelled, without waking parent
+    expect(cancelledChildIds).toEqual([syncData.childSessionId]);
+    expect(sessions.get(syncData.childSessionId)?.workerStatus).toBe("cancelled");
+    expect(service.isChildTaskRunning(syncData.childSessionId)).toBe(false);
+
+    // Explicit mode="async" worker must still be running untouched
+    expect(sessions.get(asyncData.childSessionId)?.workerStatus).toBe("running");
+    expect(service.isChildTaskRunning(asyncData.childSessionId)).toBe(true);
+    expect(wakeMessages).toHaveLength(0);
+
+    // 4. Externally interrupting the async worker via session_interrupt must NOT trigger a ghost parent wakeup
+    const interruptRes = await service.handleToolCall(
+      "session_interrupt",
+      { sessionId: asyncData.childSessionId },
+      parent.id,
+    );
+    expect(interruptRes.isError).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(sessions.get(asyncData.childSessionId)?.workerStatus).toBe("cancelled");
+    expect(wakeMessages).toHaveLength(0);
+  });
+
+  it("cancels timed-out mode='wait' children when parent turn is cancelled", async () => {
+    const parent = makeSession({
+      id: "parent-cancel-timeout",
+      permissionMode: "full-access",
+      mode: "agent",
+    });
+    const sessions = new Map<string, Session>([[parent.id, parent]]);
+    const cancelledChildIds: string[] = [];
+    const pendingChildren = new Map<
+      string,
+      (res: { turnId: string; status: "completed" | "cancelled" | "error" }) => void
+    >();
+
+    const service = new SessionOrchestrationMcpService({
+      getConfig: async () => AppConfigSchema.parse({ maxConcurrentWorkers: 4 }),
+      getSession: async (id) => sessions.get(id) ?? null,
+      listSessions: async () => [...sessions.values()],
+      createSession: async (input) => makeSession({ id: "c-ct", projectId: input.projectId }),
+      spawnWorkerSession: async (input) => {
+        const s = makeSession({
+          id: `worker-ct-${sessions.size}`,
+          projectId: parent.projectId,
+          parentSessionId: input.parentSessionId,
+          workerRole: input.role,
+          workerTask: input.task,
+          workerStatus: "idle",
+        });
+        sessions.set(s.id, s);
+        return s;
+      },
+      updateWorkerStatus: async (input) => {
+        const s = sessions.get(input.sessionId);
+        if (s) s.workerStatus = input.status;
+      },
+      listProjects: async () => [],
+      listTranscript: async () => [],
+      sendPrompt: async () => ({ turnId: "t-wake" }),
+      runTurnAndWait: async (input) =>
+        await new Promise((resolve) => {
+          pendingChildren.set(input.sessionId, resolve);
+        }),
+      cancelTurn: async (sessionId) => {
+        cancelledChildIds.push(sessionId);
+        pendingChildren.get(sessionId)?.({ turnId: "t", status: "cancelled" });
+      },
+      isSessionRunning: (id) => pendingChildren.has(id),
+      waitForSessionIdle: async () => ({ settled: false, status: "running" }),
+      emitEvent: () => {},
+    });
+
+    const res = await service.handleToolCall(
+      "delegate_task",
+      { role: "explorer", task: "Long running scan", mode: "wait", timeoutMs: 500 },
+      parent.id,
+    );
+    const data = JSON.parse(res.content[0]?.text ?? "{}") as {
+      childSessionId: string;
+      waitTimedOut: boolean;
+    };
+    expect(data.waitTimedOut).toBe(true);
+
+    // Even after the 500ms wait slice timed out, cancelling the parent must still cancel the child
+    await service.cancelWaitingTasksForParent(parent.id);
+    expect(cancelledChildIds).toEqual([data.childSessionId]);
+    expect(sessions.get(data.childSessionId)?.workerStatus).toBe("cancelled");
+  });
+
+  it("awaits ALL timed-out mode='wait' children in awaitPendingSyncChildrenForParent barrier and returns consolidated synthesis prompt without ghost wakeups", async () => {
+    const parent = makeSession({
+      id: "parent-barrier",
+      permissionMode: "full-access",
+      mode: "agent",
+    });
+    const sessions = new Map<string, Session>([[parent.id, parent]]);
+    const transcripts = new Map<string, TranscriptBlock[]>();
+    const wakeMessages: Array<{ sessionId: string; text: string }> = [];
+    const pendingChildren = new Map<
+      string,
+      (res: { turnId: string; status: "completed" | "cancelled" | "error" }) => void
+    >();
+
+    const service = new SessionOrchestrationMcpService({
+      getConfig: async () => AppConfigSchema.parse({ maxConcurrentWorkers: 4 }),
+      getSession: async (id) => sessions.get(id) ?? null,
+      listSessions: async () => [...sessions.values()],
+      createSession: async (input) => makeSession({ id: "c-b", projectId: input.projectId }),
+      spawnWorkerSession: async (input) => {
+        const s = makeSession({
+          id: `worker-bar-${sessions.size}`,
+          projectId: parent.projectId,
+          parentSessionId: input.parentSessionId,
+          workerRole: input.role,
+          workerTask: input.task,
+          workerStatus: "idle",
+        });
+        sessions.set(s.id, s);
+        return s;
+      },
+      updateWorkerStatus: async (input) => {
+        const s = sessions.get(input.sessionId);
+        if (s) {
+          s.workerStatus = input.status;
+          s.workerSummary = input.summary ?? s.workerSummary;
+        }
+      },
+      listProjects: async () => [],
+      listTranscript: async (sessionId) => transcripts.get(sessionId) ?? [],
+      sendPrompt: async (input) => {
+        wakeMessages.push({ sessionId: input.sessionId, text: input.text });
+        return { turnId: "wake-bar" };
+      },
+      runTurnAndWait: async (input) =>
+        await new Promise((resolve) => {
+          pendingChildren.set(input.sessionId, resolve);
+        }),
+      cancelTurn: async () => {},
+      isSessionRunning: (id) => pendingChildren.has(id),
+      waitForSessionIdle: async () => ({ settled: false, status: "running" }),
+      emitEvent: () => {},
+    });
+
+    // Launch two parallel mode="wait" tasks with short wait slices -> both return waitTimedOut=true
+    const [r1, r2] = await Promise.all([
+      service.handleToolCall(
+        "delegate_task",
+        { role: "frontend", task: "Inspect UI", mode: "wait", timeoutMs: 500 },
+        parent.id,
+      ),
+      service.handleToolCall(
+        "delegate_task",
+        { role: "backend", task: "Inspect API", mode: "wait", timeoutMs: 500 },
+        parent.id,
+      ),
+    ]);
+    const d1 = JSON.parse(r1.content[0]?.text ?? "{}") as {
+      childSessionId: string;
+      waitTimedOut: boolean;
+    };
+    const d2 = JSON.parse(r2.content[0]?.text ?? "{}") as {
+      childSessionId: string;
+      waitTimedOut: boolean;
+    };
+    expect(d1.waitTimedOut).toBe(true);
+    expect(d2.waitTimedOut).toBe(true);
+    expect(service.hasPendingSyncChildrenForParent(parent.id)).toBe(true);
+
+    // Engine barrier starts waiting BEFORE both children finish
+    let barrierSettled = false;
+    const barrierPromise = service.awaitPendingSyncChildrenForParent(parent.id).then((res) => {
+      barrierSettled = true;
+      return res;
+    });
+
+    // Finish child 1 only -> barrier MUST still be waiting for child 2!
+    transcripts.set(d1.childSessionId, [
+      {
+        id: "b-1",
+        sessionId: d1.childSessionId,
+        turnId: "t-1",
+        seq: 1,
+        role: "assistant",
+        kind: "text",
+        payload: { text: "UI analysis complete." },
+        createdAt: Date.now(),
+      },
+    ]);
+    pendingChildren.get(d1.childSessionId)?.({ turnId: "t-1", status: "completed" });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(barrierSettled).toBe(false);
+
+    // Finish child 2 -> barrier resolves with BOTH results consolidated!
+    transcripts.set(d2.childSessionId, [
+      {
+        id: "b-2",
+        sessionId: d2.childSessionId,
+        turnId: "t-2",
+        seq: 1,
+        role: "assistant",
+        kind: "text",
+        payload: { text: "API analysis complete." },
+        createdAt: Date.now(),
+      },
+    ]);
+    pendingChildren.get(d2.childSessionId)?.({ turnId: "t-2", status: "completed" });
+
+    const barrierResult = await barrierPromise;
+    expect(barrierResult).not.toBeNull();
+    expect(barrierResult?.count).toBe(2);
+    expect(barrierResult?.summaryPrompt).toContain("UI analysis complete.");
+    expect(barrierResult?.summaryPrompt).toContain("API analysis complete.");
+    expect(service.hasPendingSyncChildrenForParent(parent.id)).toBe(false);
+    // No post-hoc async wakeup should have fired
+    expect(wakeMessages).toHaveLength(0);
+  });
+
+  it("propagates parentSessionId, workerRole, and workerTask when delegating with isolation='worktree'", async () => {
+    const parent = makeSession({
+      id: "parent-wt",
+      projectId: "proj-wt",
+      permissionMode: "full-access",
+      mode: "agent",
+    });
+    const sessions = new Map<string, Session>([[parent.id, parent]]);
+    const capturedWtInput: Array<Record<string, unknown>> = [];
+    const statusUpdates: Array<{ sessionId: string; status: string }> = [];
+
+    const service = new SessionOrchestrationMcpService({
+      getConfig: async () => AppConfigSchema.parse({ maxConcurrentWorkers: 4 }),
+      getSession: async (id) => sessions.get(id) ?? null,
+      listSessions: async () => [...sessions.values()],
+      createSession: async (input) => makeSession({ id: "c-wt", projectId: input.projectId }),
+      spawnWorkerSession: async () => makeSession({ id: "unused" }),
+      createWorktreeSession: async (input) => {
+        capturedWtInput.push(input as unknown as Record<string, unknown>);
+        const s = makeSession({
+          id: "wt-child-1",
+          projectId: input.projectId,
+          title: input.sessionTitle ?? "WT Child",
+          worktreePath: "/tmp/wt-1",
+          worktreeBranch: "wt/branch-1",
+          parentSessionId: input.parentSessionId ?? null,
+          workerRole: input.workerRole ?? null,
+          workerTask: input.workerTask ?? null,
+          workerStatus: "idle",
+        });
+        sessions.set(s.id, s);
+        return { session: s, isDirty: false };
+      },
+      updateWorkerStatus: async (input) => {
+        statusUpdates.push({ sessionId: input.sessionId, status: input.status });
+      },
+      listProjects: async () => [
+        {
+          id: "proj-wt",
+          name: "Demo",
+          rootPath: "/repo",
+          roots: [{ path: "/repo", isPrimary: true }],
+          instructionsEnabled: true,
+          pinned: false,
+          archived: false,
+          remoteHostId: null,
+          remotePath: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      listTranscript: async () => [],
+      sendPrompt: async () => ({ turnId: "t" }),
+      runTurnAndWait: async () => ({ turnId: "t-wt", status: "completed" }),
+      cancelTurn: async () => {},
+      isSessionRunning: () => false,
+      waitForSessionIdle: async () => ({ settled: true }),
+      emitEvent: () => {},
+    });
+
+    const out = await service.handleToolCall(
+      "delegate_task",
+      {
+        role: "refactor",
+        task: "Refactor module in worktree",
+        isolation: "worktree",
+        mode: "wait",
+      },
+      parent.id,
+    );
+    expect(out.isError).toBeUndefined();
+    expect(capturedWtInput[0]).toMatchObject({
+      parentSessionId: parent.id,
+      workerRole: "refactor",
+      workerTask: "Refactor module in worktree",
+    });
+    expect(statusUpdates.map((u) => u.status)).toEqual(["running", "completed"]);
+  });
+
+  it("launches all subtasks in delegate_task({ tasks: [...] }) concurrently in true parallel and returns all results together", async () => {
+    const parent = makeSession({
+      id: "parent-batch",
+      permissionMode: "full-access",
+      mode: "agent",
+    });
+    const sessions = new Map<string, Session>([[parent.id, parent]]);
+    const transcripts = new Map<string, TranscriptBlock[]>();
+    const wakeMessages: Array<{ sessionId: string; text: string }> = [];
+    const startedAtByChild: number[] = [];
+    let workerSeq = 0;
+
+    const service = new SessionOrchestrationMcpService({
+      getConfig: async () => AppConfigSchema.parse({ maxConcurrentWorkers: 4 }),
+      getSession: async (id) => sessions.get(id) ?? null,
+      listSessions: async () => [...sessions.values()],
+      createSession: async (input) => makeSession({ id: "c-batch", projectId: input.projectId }),
+      spawnWorkerSession: async (input) => {
+        workerSeq += 1;
+        const s = makeSession({
+          id: `batch-worker-${workerSeq}`,
+          projectId: parent.projectId,
+          parentSessionId: input.parentSessionId,
+          workerRole: input.role,
+          workerTask: input.task,
+          workerStatus: "idle",
+        });
+        sessions.set(s.id, s);
+        return s;
+      },
+      updateWorkerStatus: async (input) => {
+        const s = sessions.get(input.sessionId);
+        if (s) s.workerStatus = input.status;
+      },
+      listProjects: async () => [],
+      listTranscript: async (sessionId) => transcripts.get(sessionId) ?? [],
+      sendPrompt: async (input) => {
+        wakeMessages.push({ sessionId: input.sessionId, text: input.text });
+        return { turnId: "wake" };
+      },
+      runTurnAndWait: async (input) => {
+        startedAtByChild.push(Date.now());
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        transcripts.set(input.sessionId, [
+          {
+            id: `blk-${input.sessionId}`,
+            sessionId: input.sessionId,
+            turnId: `turn-${input.sessionId}`,
+            seq: 1,
+            role: "assistant",
+            kind: "text",
+            payload: { text: `Done:${input.text}` },
+            createdAt: Date.now(),
+          },
+        ]);
+        return { turnId: `turn-${input.sessionId}`, status: "completed" };
+      },
+      cancelTurn: async () => {},
+      isSessionRunning: () => false,
+      waitForSessionIdle: async () => ({ settled: true }),
+      emitEvent: () => {},
+    });
+
+    const t0 = Date.now();
+    const res = await service.handleToolCall(
+      "delegate_task",
+      {
+        mode: "wait",
+        tasks: [
+          { role: "frontend", title: "Frontend Scan", task: "scan-fe" },
+          { role: "backend", title: "Backend Scan", task: "scan-be" },
+          { role: "tests", title: "Test Scan", task: "scan-test" },
+        ],
+      },
+      parent.id,
+    );
+    const elapsedMs = Date.now() - t0;
+
+    expect(res.isError).toBeUndefined();
+    const payload = JSON.parse(res.content[0]?.text ?? "{}") as {
+      batch: boolean;
+      totalCount: number;
+      completedCount: number;
+      runningCount: number;
+      waitTimedOut: boolean;
+      results: Array<{ status: string; title: string; summary: string | null }>;
+    };
+    expect(payload.batch).toBe(true);
+    expect(payload.totalCount).toBe(3);
+    expect(payload.completedCount).toBe(3);
+    expect(payload.runningCount).toBe(0);
+    expect(payload.waitTimedOut).toBe(false);
+    expect(payload.results.map((r) => r.summary)).toEqual([
+      "Done:scan-fe",
+      "Done:scan-be",
+      "Done:scan-test",
+    ]);
+
+    // Prove true parallelism: all 3 started within ~100ms of each other and total wall time < 3x serial (540ms)
+    expect(startedAtByChild).toHaveLength(3);
+    const spreadMs = Math.max(...startedAtByChild) - Math.min(...startedAtByChild);
+    expect(spreadMs).toBeLessThan(100);
+    expect(elapsedMs).toBeLessThan(450);
+
+    expect(service.hasPendingSyncChildrenForParent(parent.id)).toBe(false);
+    expect(wakeMessages).toHaveLength(0);
+  });
+
+  it("tracks in-flight sync reservations and enforces maxWaitMs safety deadline in awaitPendingSyncChildrenForParent", async () => {
+    const parent = makeSession({
+      id: "parent-barrier-guard",
+      permissionMode: "full-access",
+      mode: "agent",
+    });
+    const sessions = new Map<string, Session>([[parent.id, parent]]);
+    let releaseSpawn!: () => void;
+    let releaseTurn!: () => void;
+
+    const service = new SessionOrchestrationMcpService({
+      getConfig: async () => AppConfigSchema.parse({ maxConcurrentWorkers: 4 }),
+      getSession: async (id) => sessions.get(id) ?? null,
+      listSessions: async () => [...sessions.values()],
+      createSession: async (input) => makeSession({ id: "c-guard", projectId: input.projectId }),
+      spawnWorkerSession: async (input) => {
+        await new Promise<void>((resolve) => {
+          releaseSpawn = resolve;
+        });
+        const s = makeSession({
+          id: "guard-worker-1",
+          projectId: parent.projectId,
+          parentSessionId: input.parentSessionId,
+          workerRole: input.role,
+          workerTask: input.task,
+          workerStatus: "idle",
+        });
+        sessions.set(s.id, s);
+        return s;
+      },
+      updateWorkerStatus: async () => {},
+      listProjects: async () => [],
+      listTranscript: async () => [],
+      sendPrompt: async () => ({ turnId: "t" }),
+      runTurnAndWait: async () => {
+        await new Promise<void>((resolve) => {
+          releaseTurn = resolve;
+        });
+        return { turnId: "t-guard", status: "completed" };
+      },
+      cancelTurn: async () => {},
+      isSessionRunning: () => true,
+      waitForSessionIdle: async () => ({ settled: false }),
+      emitEvent: () => {},
+    });
+
+    // Start delegate_task while spawnWorkerSession is still paused (in-flight reservation window)
+    const delegatePromise = service.handleToolCall(
+      "delegate_task",
+      { role: "slow", task: "Long task", mode: "wait", timeoutMs: 500 },
+      parent.id,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(service.hasPendingSyncChildrenForParent(parent.id)).toBe(true);
+
+    // Release spawn so the child registers and enters running turn, then test barrier maxWaitMs cutoff
+    releaseSpawn();
+    await new Promise((r) => setTimeout(r, 30));
+    const barrier = await service.awaitPendingSyncChildrenForParent(parent.id, { maxWaitMs: 80 });
+    expect(barrier).not.toBeNull();
+    expect(barrier?.timedOut).toBe(true);
+    expect(barrier?.summaryPrompt).toContain("BARRIER TIMEOUT");
+
+    releaseTurn();
+    await delegatePromise;
+  });
+
+  it("cancels both in-flight spawning siblings (Window A) and running siblings when parent stops mid-batch", async () => {
+    const parent = makeSession({
+      id: "parent-batch-cancel-a",
+      permissionMode: "full-access",
+      mode: "agent",
+    });
+    const sessions = new Map<string, Session>([[parent.id, parent]]);
+    const statusUpdates: Array<{ sessionId: string; status: string }> = [];
+    const cancelledChildIds: string[] = [];
+    const startedRunTurnIds: string[] = [];
+    let releaseSlowSpawn!: () => void;
+    let releaseFastTurn!: () => void;
+    let workerSeq = 0;
+
+    const service = new SessionOrchestrationMcpService({
+      getConfig: async () => AppConfigSchema.parse({ maxConcurrentWorkers: 4 }),
+      getSession: async (id) => sessions.get(id) ?? null,
+      listSessions: async () => [...sessions.values()],
+      createSession: async (input) => makeSession({ id: "c-bc", projectId: input.projectId }),
+      spawnWorkerSession: async (input) => {
+        workerSeq += 1;
+        const idx = workerSeq;
+        if (idx === 2) {
+          // Simulate slow async worktree/worker creation still in progress when parent cancels
+          await new Promise<void>((resolve) => {
+            releaseSlowSpawn = resolve;
+          });
+        }
+        const s = makeSession({
+          id: `batch-cancel-w-${idx}`,
+          projectId: parent.projectId,
+          parentSessionId: input.parentSessionId,
+          workerRole: input.role,
+          workerTask: input.task,
+          workerStatus: "idle",
+        });
+        sessions.set(s.id, s);
+        return s;
+      },
+      updateWorkerStatus: async (input) => {
+        statusUpdates.push({ sessionId: input.sessionId, status: input.status });
+        const s = sessions.get(input.sessionId);
+        if (s) s.workerStatus = input.status;
+      },
+      listProjects: async () => [],
+      listTranscript: async () => [],
+      sendPrompt: async () => ({ turnId: "t" }),
+      runTurnAndWait: async (input) => {
+        startedRunTurnIds.push(input.sessionId);
+        await new Promise<void>((resolve) => {
+          releaseFastTurn = resolve;
+        });
+        return { turnId: `turn-${input.sessionId}`, status: "cancelled" };
+      },
+      cancelTurn: async (sessionId) => {
+        cancelledChildIds.push(sessionId);
+        releaseFastTurn?.();
+      },
+      isSessionRunning: () => false,
+      waitForSessionIdle: async () => ({ settled: true }),
+      emitEvent: () => {},
+    });
+
+    const batchPromise = service.handleToolCall(
+      "delegate_task",
+      {
+        mode: "wait",
+        tasks: [
+          { role: "fast", title: "Fast Child", task: "fast-work" },
+          { role: "slow-spawn", title: "Slow Spawn Child", task: "slow-spawn-work" },
+        ],
+      },
+      parent.id,
+    );
+
+    // Wait until fast child has entered runTurnAndWait while slow child is still spawning
+    await new Promise((r) => setTimeout(r, 30));
+    expect(startedRunTurnIds).toEqual(["batch-cancel-w-1"]);
+
+    // User clicks Stop on parent session right in the middle of Window A
+    await service.cancelWaitingTasksForParent(parent.id);
+    // Now slow child finishes spawnWorkerSession after parent already cancelled
+    releaseSlowSpawn();
+
+    const res = await batchPromise;
+    expect(res.isError).toBeUndefined();
+    const payload = JSON.parse(res.content[0]?.text ?? "{}") as {
+      batch: boolean;
+      cancelledCount: number;
+      runningCount: number;
+    };
+    expect(payload.batch).toBe(true);
+    expect(payload.runningCount).toBe(0);
+    expect(payload.cancelledCount).toBe(2);
+
+    // Fast child was cancelled via cancelTurn; slow-spawn child NEVER entered runTurnAndWait!
+    expect(cancelledChildIds).toContain("batch-cancel-w-1");
+    expect(startedRunTurnIds).toEqual(["batch-cancel-w-1"]);
+    expect(sessions.get("batch-cancel-w-1")?.workerStatus).toBe("cancelled");
+    expect(sessions.get("batch-cancel-w-2")?.workerStatus).toBe("cancelled");
+    expect(service.hasPendingSyncChildrenForParent(parent.id)).toBe(false);
+    expect(
+      statusUpdates.some((u) => u.sessionId === "batch-cancel-w-2" && u.status === "cancelled"),
+    ).toBe(true);
+  });
+
+  it("persists cancelled workerStatus before slow cancelTurn and emits workers_updated on MCP signal abort", async () => {
+    const parent = makeSession({
+      id: "parent-batch-abort",
+      permissionMode: "full-access",
+      mode: "agent",
+    });
+    const sessions = new Map<string, Session>([[parent.id, parent]]);
+    const events: string[] = [];
+    const emittedEvents: string[] = [];
+    const turnResolvers: Array<() => void> = [];
+    let seq = 0;
+
+    const service = new SessionOrchestrationMcpService({
+      getConfig: async () => AppConfigSchema.parse({ maxConcurrentWorkers: 4 }),
+      getSession: async (id) => sessions.get(id) ?? null,
+      listSessions: async () => [...sessions.values()],
+      createSession: async (input) => makeSession({ id: "c-ab", projectId: input.projectId }),
+      spawnWorkerSession: async (input) => {
+        seq += 1;
+        const s = makeSession({
+          id: `abort-w-${seq}`,
+          projectId: parent.projectId,
+          parentSessionId: input.parentSessionId,
+          workerRole: input.role,
+          workerTask: input.task,
+          workerStatus: "idle",
+        });
+        sessions.set(s.id, s);
+        return s;
+      },
+      updateWorkerStatus: async (input) => {
+        if (input.status === "cancelled") {
+          events.push(`status:${input.sessionId}:cancelled`);
+        }
+        const s = sessions.get(input.sessionId);
+        if (s) s.workerStatus = input.status;
+      },
+      listProjects: async () => [],
+      listTranscript: async () => [],
+      sendPrompt: async () => ({ turnId: "t" }),
+      runTurnAndWait: async () => {
+        await new Promise<void>((resolve) => {
+          turnResolvers.push(resolve);
+        });
+        return { turnId: "t", status: "cancelled" };
+      },
+      cancelTurn: async (sessionId) => {
+        await new Promise((r) => setTimeout(r, 80));
+        events.push(`cancelTurn:${sessionId}:done`);
+        for (const resolve of turnResolvers) resolve();
+      },
+      isSessionRunning: () => false,
+      waitForSessionIdle: async () => ({ settled: true }),
+      emitEvent: (ev) => {
+        emittedEvents.push(ev.type);
+      },
+    });
+
+    const ac = new AbortController();
+    const batchPromise = service.handleToolCall(
+      "delegate_task",
+      {
+        mode: "wait",
+        tasks: [
+          { role: "r1", title: "W1", task: "t1" },
+          { role: "r2", title: "W2", task: "t2" },
+        ],
+      },
+      parent.id,
+      ac.signal,
+    );
+
+    await new Promise((r) => setTimeout(r, 30));
+    emittedEvents.length = 0;
+    ac.abort();
+
+    const res = await batchPromise;
+    expect(res.isError).toBeUndefined();
+    const payload = JSON.parse(res.content[0]?.text ?? "{}") as {
+      cancelledCount: number;
+      runningCount: number;
+    };
+    expect(payload.cancelledCount).toBe(2);
+    expect(payload.runningCount).toBe(0);
+
+    // Status persistence MUST precede slow cancelTurn completion for both children
+    expect(events.indexOf("status:abort-w-1:cancelled")).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf("status:abort-w-1:cancelled")).toBeLessThan(
+      events.indexOf("cancelTurn:abort-w-1:done"),
+    );
+    expect(emittedEvents).toContain("workers_updated");
+  });
 });

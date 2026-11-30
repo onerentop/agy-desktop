@@ -24,6 +24,8 @@ const MAX_WAIT_TIMEOUT_MS = 170_000;
 // return a clean `waitTimedOut: true` slice instead of a transport deadline error.
 const DEFAULT_DELEGATE_WAIT_TIMEOUT_MS = 150_000;
 const MAX_DELEGATE_WAIT_TIMEOUT_MS = 170_000;
+const DEFAULT_BARRIER_MAX_WAIT_MS = 600_000;
+const MAX_BATCH_DELEGATE_TASKS = 12;
 const DEFAULT_READ_LIMIT = 12;
 const MAX_READ_LIMIT = 50;
 const DEFAULT_MAX_CHARS_PER_MSG = 2_000;
@@ -175,6 +177,10 @@ export interface SessionOrchestrationDeps {
     mode?: SessionMode;
     permissionMode?: PermissionMode;
     modelId?: string | null;
+    thoughtLevel?: string | null;
+    parentSessionId?: string | null;
+    workerRole?: string | null;
+    workerTask?: string | null;
   }) => Promise<{ session: Session; isDirty?: boolean }>;
   listTranscript: (sessionId: string) => Promise<TranscriptBlock[]>;
   sendPrompt: (input: {
@@ -212,6 +218,7 @@ interface DelegatedTaskRecord {
   title: string;
   task: string;
   isolation: "shared" | "worktree";
+  waitMode: "wait" | "async";
   worktreePath: string | null;
   status: "running" | "completed" | "failed" | "cancelled";
   summary: string | null;
@@ -262,17 +269,65 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
   {
     name: "delegate_task",
     description:
-      "Proactively delegate a focused subtask to a specialized child subagent session (visible as a live card in chat and in the Workers panel) without waiting for the user to ask, whenever the task matches an enabled subagent in [AVAILABLE SUBAGENTS] (e.g. 'explorer', 'code-reviewer', 'test-runner', 'ui-designer', 'debugger', 'fixer', or custom subagents) or when 2+ independent subtasks can run in parallel. No parent history is copied; pass a self-contained brief. Defaults to mode='wait': blocks until the child subagent completes and returns its full result before the parent session continues (multiple delegate_task calls in the same turn run concurrently in parallel and all finish before you proceed). Pass mode='async' only when the user explicitly requests background fire-and-forget execution. Set isolation='worktree' for an isolated Git branch/checkout.",
+      "Proactively delegate focused subtask(s) to specialized child subagent sessions (visible as live cards and an interactive topology graph in chat and in the Workers panel) without waiting for the user to ask, whenever the task matches an enabled subagent in [AVAILABLE SUBAGENTS] (e.g. 'explorer', 'code-reviewer', 'test-runner', 'ui-designer', 'debugger', 'fixer', or custom subagents) or when 2+ independent subtasks can run in parallel. IMPORTANT FOR PARALLELISM: When delegating 2 or more independent subtasks, ALWAYS pass them together in ONE call using the `tasks: [...]` array so all child subagents launch simultaneously in true parallel (multiple separate delegate_task tool calls are executed serially by the upstream ACP runner). For a single subtask, pass `task` directly. No parent history is copied; pass self-contained briefs. Defaults to mode='wait': blocks until all delegated children complete and returns their full results together. Pass mode='async' only when the user explicitly requests background fire-and-forget execution. Set isolation='worktree' for an isolated Git branch/checkout.",
     inputSchema: {
       type: "object",
-      required: ["task"],
       properties: {
+        tasks: {
+          type: "array",
+          description:
+            "PREFERRED FOR 2+ PARALLEL SUBTASKS (up to 12): Launch multiple child subagents concurrently in a single call and wait for all of them together. Each item has its own task/subagent/title/role and inherits top-level mode/timeoutMs/permissionMode/isolation unless overridden.",
+          items: {
+            type: "object",
+            required: ["task"],
+            properties: {
+              subagent: {
+                type: "string",
+                description:
+                  "Enabled subagent slug from [AVAILABLE SUBAGENTS] (e.g. 'explorer', 'code-reviewer', 'test-runner', 'ui-designer', 'debugger', 'fixer', or custom slug).",
+              },
+              task: {
+                type: "string",
+                description: "Self-contained instructions for this child session.",
+              },
+              title: {
+                type: "string",
+                description: "Short, descriptive display name for this child session.",
+              },
+              role: {
+                type: "string",
+                description: "Short distinct role tag for this child session.",
+              },
+              modelId: {
+                type: "string",
+                description: "Optional model ID override for this child session.",
+              },
+              permissionMode: {
+                type: "string",
+                enum: ["ask", "accept-edits", "auto", "full-access"],
+                description:
+                  "Optional permission mode (cannot exceed the caller session's permission mode).",
+              },
+              isolation: {
+                type: "string",
+                enum: ["shared", "worktree"],
+                description:
+                  "'shared' (default) uses parent workspace; 'worktree' creates an isolated Git worktree.",
+              },
+            },
+            additionalProperties: false,
+          },
+        },
         subagent: {
           type: "string",
           description:
-            "Recommended: enabled subagent slug from [AVAILABLE SUBAGENTS] (e.g. 'explorer', 'code-reviewer', 'test-runner', 'ui-designer', 'debugger', 'fixer', or custom slug). Always set this to the best-matching specialist so its system prompt, configured model, and tool allowlist apply automatically.",
+            "Recommended (single-task mode): enabled subagent slug from [AVAILABLE SUBAGENTS] (e.g. 'explorer', 'code-reviewer', 'test-runner', 'ui-designer', 'debugger', 'fixer', or custom slug). Always set this to the best-matching specialist so its system prompt, configured model, and tool allowlist apply automatically.",
         },
-        task: { type: "string", description: "Self-contained instructions for the child session." },
+        task: {
+          type: "string",
+          description:
+            "Self-contained instructions for a single child session (omit when using `tasks` array for parallel fan-out).",
+        },
         title: {
           type: "string",
           description:
@@ -303,7 +358,7 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
           type: "string",
           enum: ["wait", "async"],
           description:
-            "Default 'wait' (blocks until the child finishes and returns its result before the parent continues). Use 'async' only for explicit background fire-and-forget tasks.",
+            "Default 'wait' (blocks until all child subagent(s) finish and returns their results before the parent continues). Use 'async' only for explicit background fire-and-forget tasks.",
         },
         timeoutMs: {
           type: "number",
@@ -678,10 +733,32 @@ export class SessionOrchestrationMcpService {
   private readonly cancelledTaskIds = new Set<string>();
   private readonly syncWaitTaskIds = new Set<string>();
   private readonly activeSyncIdleWaitPairs = new Map<string, number>();
+  private readonly pendingSyncReservationsByParent = new Map<string, number>();
+  private readonly parentCancelEpoch = new Map<string, number>();
   private pendingReservations = 0;
   private readonly activeTaskCount = () =>
     [...this.tasksById.values()].filter((t) => t.status === "running").length +
     this.pendingReservations;
+
+  private getParentCancelEpoch(parentSessionId: string): number {
+    return this.parentCancelEpoch.get(parentSessionId) ?? 0;
+  }
+
+  private bumpParentCancelEpoch(parentSessionId: string): void {
+    this.parentCancelEpoch.set(parentSessionId, this.getParentCancelEpoch(parentSessionId) + 1);
+  }
+
+  private adjustPendingSyncReservation(parentSessionId: string, delta: number): void {
+    const next = Math.max(
+      0,
+      (this.pendingSyncReservationsByParent.get(parentSessionId) ?? 0) + delta,
+    );
+    if (next === 0) {
+      this.pendingSyncReservationsByParent.delete(parentSessionId);
+    } else {
+      this.pendingSyncReservationsByParent.set(parentSessionId, next);
+    }
+  }
 
   constructor(deps: SessionOrchestrationDeps) {
     this.deps = deps;
@@ -742,14 +819,221 @@ export class SessionOrchestrationMcpService {
     return Math.max(depth, tracked);
   }
 
-  private maybeAutoWakeParent(parentSessionId: string): void {
-    const siblings = [...this.tasksById.values()].filter(
-      (t) => t.parentSessionId === parentSessionId,
+  isChildTaskRunning(childSessionId: string): boolean {
+    const taskId = this.taskIdByChildSession.get(childSessionId);
+    if (!taskId) return false;
+    const record = this.tasksById.get(taskId);
+    return record?.status === "running";
+  }
+
+  hasPendingSyncChildrenForParent(parentSessionId: string): boolean {
+    if ((this.pendingSyncReservationsByParent.get(parentSessionId) ?? 0) > 0) {
+      return true;
+    }
+    for (const t of this.tasksById.values()) {
+      if (
+        t.parentSessionId === parentSessionId &&
+        t.waitMode === "wait" &&
+        (t.status === "running" || !t.deliveredToParent)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Engine-level Fan-In Barrier: waits until ALL synchronous (`mode="wait"`) delegated children
+   * of `parentSessionId` have settled, marks them delivered so no post-hoc wakeups ever fire,
+   * and returns a consolidated prompt for the parent session to synthesize the final conclusion
+   * inside the exact same turn.
+   */
+  async awaitPendingSyncChildrenForParent(
+    parentSessionId: string,
+    options?: { isCancelled?: () => boolean; maxWaitMs?: number },
+  ): Promise<{ count: number; summaryPrompt: string; timedOut?: boolean } | null> {
+    const isCancelled = () => Boolean(options?.isCancelled?.());
+    const maxWaitMs =
+      typeof options?.maxWaitMs === "number" &&
+      Number.isFinite(options.maxWaitMs) &&
+      options.maxWaitMs > 0
+        ? Math.round(options.maxWaitMs)
+        : DEFAULT_BARRIER_MAX_WAIT_MS;
+    const deadline = Date.now() + maxWaitMs;
+
+    const collectPending = () =>
+      [...this.tasksById.values()].filter(
+        (t) =>
+          t.parentSessionId === parentSessionId &&
+          t.waitMode === "wait" &&
+          (t.status === "running" || !t.deliveredToParent),
+      );
+
+    const hasInFlightReservations = () =>
+      (this.pendingSyncReservationsByParent.get(parentSessionId) ?? 0) > 0;
+
+    if (collectPending().length === 0 && !hasInFlightReservations()) return null;
+
+    let timedOut = false;
+
+    // Wait in a loop until every `mode="wait"` child (including any in-flight reservations
+    // currently creating child sessions) has reached a terminal state, parent is cancelled,
+    // or the overall safety deadline expires.
+    for (;;) {
+      if (isCancelled()) {
+        await this.cancelWaitingTasksForParent(parentSessionId, {
+          includeAsync: false,
+          reason: "Cancelled because parent session was stopped",
+        });
+        return null;
+      }
+      const running = collectPending().filter((t) => t.status === "running");
+      const inFlight = hasInFlightReservations();
+      if (running.length === 0 && !inFlight) break;
+
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        timedOut = true;
+        break;
+      }
+
+      let pollTimer: ReturnType<typeof setInterval> | null = null;
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+      const cancelPromise = new Promise<"cancelled">((resolve) => {
+        pollTimer = setInterval(() => {
+          if (isCancelled()) resolve("cancelled");
+        }, 250);
+        pollTimer.unref?.();
+      });
+      const timeoutPromise = new Promise<"timeout">((resolve) => {
+        timeoutTimer = setTimeout(() => resolve("timeout"), Math.min(remainingMs, 60_000));
+        timeoutTimer.unref?.();
+      });
+
+      const workPromise: Promise<"done"> =
+        running.length > 0
+          ? Promise.allSettled(running.map((t) => t.completionPromise)).then(() => "done" as const)
+          : new Promise<"done">((resolve) => {
+              const t = setTimeout(() => resolve("done"), 50);
+              t.unref?.();
+            });
+
+      const winner = await Promise.race([workPromise, cancelPromise, timeoutPromise]).finally(
+        () => {
+          if (pollTimer) clearInterval(pollTimer);
+          if (timeoutTimer) clearTimeout(timeoutTimer);
+        },
+      );
+
+      if (winner === "cancelled" || isCancelled()) {
+        await this.cancelWaitingTasksForParent(parentSessionId, {
+          includeAsync: false,
+          reason: "Cancelled because parent session was stopped",
+        });
+        return null;
+      }
+      if (winner === "timeout" && Date.now() >= deadline) {
+        timedOut = true;
+        break;
+      }
+    }
+
+    const undelivered = [...this.tasksById.values()].filter(
+      (t) => t.parentSessionId === parentSessionId && t.waitMode === "wait" && !t.deliveredToParent,
     );
-    const stillRunning = siblings.some((t) => t.status === "running");
+    if (undelivered.length === 0) return null;
+
+    const settledItems = undelivered.filter((item) => item.status !== "running");
+    const stillRunningItems = undelivered.filter((item) => item.status === "running");
+
+    for (const item of settledItems) {
+      item.deliveredToParent = true;
+    }
+    this.pruneOldCompletedTasks();
+
+    if (
+      stillRunningItems.length === 0 &&
+      settledItems.every((item) => item.status === "cancelled")
+    ) {
+      return null;
+    }
+
+    const lines: string[] = [
+      stillRunningItems.length > 0
+        ? `[DELEGATED SUBAGENTS BARRIER TIMEOUT — ${settledItems.length} settled, ${stillRunningItems.length} still running]`
+        : `[ALL DELEGATED SUBAGENTS SETTLED — ${settledItems.length} completed]`,
+      stillRunningItems.length > 0
+        ? "The safety barrier wait limit expired while some child subagents were still running. Summarize the completed results below and explicitly note which child subagents are still running or timed out:"
+        : "All synchronous child subagents you delegated have now finished. Synthesize their full results below into one complete, coherent final conclusion without repeating earlier interim text:",
+      "",
+    ];
+    for (const item of undelivered) {
+      const body =
+        item.status === "running"
+          ? "(still running when safety barrier wait timed out)"
+          : (item.summary ?? item.error ?? "(no output)");
+      const capped = body.length > 4_000 ? `${body.slice(0, 4_000)}\n...[truncated]` : body;
+      lines.push(
+        `### ${item.role} (${item.title}) — status: ${item.status} [taskId=${item.taskId}, sessionId=${item.childSessionId}]`,
+      );
+      if (item.worktreePath) {
+        lines.push(`Worktree: ${item.worktreePath}`);
+      }
+      lines.push(capped, "");
+    }
+
+    return {
+      count: undelivered.length,
+      summaryPrompt: lines.join("\n").trim(),
+      ...(timedOut ? { timedOut: true } : {}),
+    };
+  }
+
+  /**
+   * Synchronizes orchestration memory state when a delegated child session is stopped
+   * externally (e.g. Workers panel Stop button, `session_interrupt`, or direct `cancelTurn`).
+   * Marks the record cancelled + delivered so it never lingers in concurrency quotas or
+   * triggers a spurious `[DELEGATED TASKS SETTLED]` wakeup on an already-idle parent.
+   */
+  markChildSessionCancelled(
+    childSessionId: string,
+    reason = "Cancelled",
+  ): { parentSessionId: string; taskId: string } | null {
+    const taskId = this.taskIdByChildSession.get(childSessionId);
+    if (!taskId) return null;
+    const record = this.tasksById.get(taskId);
+    if (record?.status !== "running") return null;
+
+    this.cancelledTaskIds.add(record.taskId);
+    this.syncWaitTaskIds.delete(record.taskId);
+    record.deliveredToParent = true;
+    record.status = "cancelled";
+    record.summary = reason;
+    record.finishedAt = record.finishedAt ?? Date.now();
+    this.pruneOldCompletedTasks();
+    void this.deps
+      .updateWorkerStatus({
+        sessionId: record.childSessionId,
+        status: "cancelled",
+        summary: record.summary,
+      })
+      .catch(() => {});
+    this.deps.emitEvent({ type: "workers_updated", parentSessionId: record.parentSessionId });
+    this.deps.emitEvent({ type: "sessions_updated", sessionId: record.childSessionId });
+    return { parentSessionId: record.parentSessionId, taskId: record.taskId };
+  }
+
+  private maybeAutoWakeParent(parentSessionId: string): void {
+    // Only explicit `mode="async"` delegated tasks are permitted to auto-wake a parent
+    // session across turns. Synchronous `mode="wait"` tasks deliver results inline via
+    // `delegate_task` or `session_wait`, and are cancelled when the parent turn settles.
+    const asyncSiblings = [...this.tasksById.values()].filter(
+      (t) => t.parentSessionId === parentSessionId && t.waitMode === "async",
+    );
+    const stillRunning = asyncSiblings.some((t) => t.status === "running");
     if (stillRunning) return;
 
-    const undelivered = siblings.filter(
+    const undelivered = asyncSiblings.filter(
       (t) => !t.deliveredToParent && !this.syncWaitTaskIds.has(t.taskId),
     );
     if (undelivered.length === 0) return;
@@ -758,6 +1042,12 @@ export class SessionOrchestrationMcpService {
       item.deliveredToParent = true;
     }
     this.pruneOldCompletedTasks();
+
+    // If every undelivered async child was cancelled (e.g. externally interrupted), do not
+    // wake an idle parent session with a spurious completion turn.
+    if (undelivered.every((item) => item.status === "cancelled")) {
+      return;
+    }
 
     const lines: string[] = [
       `[DELEGATED TASKS SETTLED — ${undelivered.length} completed]`,
@@ -786,33 +1076,69 @@ export class SessionOrchestrationMcpService {
       });
   }
 
-  async cancelWaitingTasksForParent(parentSessionId: string): Promise<void> {
-    const runningChildren = [...this.tasksById.values()].filter(
+  private async cancelSingleTask(record: DelegatedTaskRecord, reason: string): Promise<void> {
+    this.cancelledTaskIds.add(record.taskId);
+    this.syncWaitTaskIds.delete(record.taskId);
+    record.deliveredToParent = true;
+    record.status = "cancelled";
+    record.summary = reason;
+    record.finishedAt = Date.now();
+    // Persist cancelled workerStatus BEFORE awaiting runtime cancellation so a slow/wedged
+    // child ACP process can never leave the DB/UI stuck in "running".
+    await this.deps
+      .updateWorkerStatus({
+        sessionId: record.childSessionId,
+        status: "cancelled",
+        summary: record.summary,
+      })
+      .catch(() => {});
+    this.deps.emitEvent({ type: "sessions_updated", sessionId: record.childSessionId });
+    let cancelTimer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        this.deps.cancelTurn(record.childSessionId).catch(() => {}),
+        new Promise<void>((resolve) => {
+          cancelTimer = setTimeout(resolve, 4_000);
+          cancelTimer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (cancelTimer) clearTimeout(cancelTimer);
+    }
+  }
+
+  async cancelWaitingTasksForParent(
+    parentSessionId: string,
+    options?: { includeAsync?: boolean; reason?: string },
+  ): Promise<void> {
+    // Bump parent cancel epoch immediately so any in-flight `spawnWorkerSession` or
+    // `createWorktreeSession` calls that have not yet registered into `tasksById` abort
+    // instead of escaping as orphaned running workers.
+    this.bumpParentCancelEpoch(parentSessionId);
+    const includeAsync = options?.includeAsync === true;
+    const reason = options?.reason ?? "Cancelled because parent session was stopped";
+
+    const matchingTasks = [...this.tasksById.values()].filter(
       (t) =>
         t.parentSessionId === parentSessionId &&
-        t.status === "running" &&
-        this.syncWaitTaskIds.has(t.taskId),
+        (includeAsync || t.waitMode === "wait" || this.syncWaitTaskIds.has(t.taskId)),
     );
-    await Promise.all(
-      runningChildren.map(async (record) => {
-        this.cancelledTaskIds.add(record.taskId);
+
+    const runningChildren: DelegatedTaskRecord[] = [];
+    for (const record of matchingTasks) {
+      if (record.status === "running") {
+        runningChildren.push(record);
+      } else if (!record.deliveredToParent) {
+        // Seal any already-finished undelivered sync children so they never trigger a ghost wakeup
         record.deliveredToParent = true;
-        record.status = "cancelled";
-        record.summary = "Cancelled because parent session was stopped";
-        record.finishedAt = Date.now();
-        await this.deps.cancelTurn(record.childSessionId).catch(() => {});
-        await this.deps
-          .updateWorkerStatus({
-            sessionId: record.childSessionId,
-            status: "cancelled",
-            summary: record.summary,
-          })
-          .catch(() => {});
-      }),
-    );
+      }
+    }
+
+    await Promise.all(runningChildren.map((record) => this.cancelSingleTask(record, reason)));
     if (runningChildren.length > 0) {
       this.deps.emitEvent({ type: "workers_updated", parentSessionId });
     }
+    this.pruneOldCompletedTasks();
   }
 
   async handleToolCall(
@@ -877,44 +1203,53 @@ export class SessionOrchestrationMcpService {
     };
   }
 
-  private async delegateTask(
-    callerSessionId: string | null,
-    args: Record<string, unknown>,
-    signal?: AbortSignal,
-  ): Promise<Record<string, unknown>> {
-    const caller = await this.requireLiveCaller(callerSessionId);
-    const task = asString(args.task)?.trim();
+  private async launchSingleDelegatedTask(params: {
+    caller: Session;
+    depth: number;
+    cfg: AppConfig;
+    callerProject: Project | null;
+    allSubagents: CustomSubagent[];
+    waitMode: "wait" | "async";
+    itemArgs: Record<string, unknown>;
+    defaultPermissionMode?: PermissionMode;
+    defaultIsolation?: "shared" | "worktree";
+    releaseOneReservation: () => void;
+    emitOpenWorkPanel?: boolean;
+    signal?: AbortSignal;
+    startCancelEpoch?: number;
+  }): Promise<DelegatedTaskRecord> {
+    const {
+      caller,
+      depth,
+      cfg,
+      callerProject,
+      allSubagents,
+      waitMode,
+      itemArgs,
+      defaultPermissionMode,
+      defaultIsolation,
+      releaseOneReservation,
+      emitOpenWorkPanel = true,
+      signal,
+      startCancelEpoch,
+    } = params;
+
+    const isLaunchCancelled = () =>
+      Boolean(signal?.aborted) ||
+      (waitMode === "wait" &&
+        startCancelEpoch !== undefined &&
+        this.getParentCancelEpoch(caller.id) !== startCancelEpoch);
+
+    const task = asString(itemArgs.task)?.trim();
     if (!task) {
+      releaseOneReservation();
       throw new Error("'task' is required and must be non-empty.");
     }
 
-    const depth = await this.computeDelegationDepth(caller);
-    if (depth >= MAX_DELEGATION_DEPTH) {
-      throw new Error(
-        `Delegation depth limit (${MAX_DELEGATION_DEPTH}) reached. Complete this task directly instead of spawning deeper child sessions.`,
-      );
+    if (isLaunchCancelled()) {
+      releaseOneReservation();
+      throw new Error("Cancelled before child session creation");
     }
-
-    const cfg = await this.deps.getConfig();
-    const budget = checkConcurrencyBudget({
-      activeCount: this.activeTaskCount(),
-      requestedCount: 1,
-      maxAllowed: cfg.maxConcurrentWorkers,
-      resourceLabel: "Delegated worker",
-    });
-    if (!budget.ok) {
-      throw new Error(budget.error);
-    }
-    // Synchronously reserve a slot before any async/throwing validation to eliminate TOCTOU races
-    // and ensure every failure path releases the reservation cleanly.
-    this.pendingReservations += 1;
-    let reservationReleased = false;
-    const releaseReservation = () => {
-      if (!reservationReleased) {
-        reservationReleased = true;
-        this.pendingReservations = Math.max(0, this.pendingReservations - 1);
-      }
-    };
 
     let matchedSubagent: CustomSubagent | null = null;
     let permissionMode: PermissionMode;
@@ -924,26 +1259,17 @@ export class SessionOrchestrationMcpService {
     let modelId: string | null;
     let effectiveSubagentOverride: CustomSubagent | null;
     let isolation: "shared" | "worktree";
-    let waitMode: "wait" | "async";
-    let timeoutMs: number;
     let childSession: Session;
     let worktreePath: string | null = null;
     let isWorkerRecord = false;
-    const requestedSubagent = asString(args.subagent)?.trim();
+    const requestedSubagent = asString(itemArgs.subagent)?.trim();
 
     try {
-      const projects = caller.projectId ? await this.deps.listProjects().catch(() => []) : [];
-      const callerProject = caller.projectId
-        ? (projects.find((p) => p.id === caller.projectId) ?? null)
-        : null;
-      const effectiveProjectPath = caller.worktreePath ?? callerProject?.rootPath ?? null;
-
-      if (requestedSubagent && this.deps.listSubagents) {
-        const allSubs = await this.deps.listSubagents(effectiveProjectPath).catch(() => []);
+      if (requestedSubagent && allSubagents.length > 0) {
         const needle = requestedSubagent.toLowerCase();
         const scopeRank = (scope?: CustomSubagent["scope"]) =>
           scope === "project" ? 3 : scope === "global" ? 2 : 1;
-        const matches = allSubs
+        const matches = allSubagents
           .filter(
             (s) =>
               s.enabled &&
@@ -955,7 +1281,7 @@ export class SessionOrchestrationMcpService {
         matchedSubagent = matches[0] ?? null;
       }
 
-      const explicitPerm = asPermissionMode(args.permissionMode);
+      const explicitPerm = asPermissionMode(itemArgs.permissionMode) ?? defaultPermissionMode;
       const subagentClampedPerm =
         !explicitPerm && matchedSubagent?.permissionMode
           ? PERMISSION_MODE_RANK[matchedSubagent.permissionMode] <=
@@ -971,9 +1297,9 @@ export class SessionOrchestrationMcpService {
       mode = resolvedModes.mode;
 
       role =
-        asString(args.role)?.trim() ||
+        asString(itemArgs.role)?.trim() ||
         (matchedSubagent ? `${matchedSubagent.name} (${matchedSubagent.slug})` : "Worker");
-      const explicitTitle = asString(args.title)?.trim();
+      const explicitTitle = asString(itemArgs.title)?.trim();
       const derivedTaskTitle =
         task
           .split(/\r?\n/)
@@ -987,7 +1313,7 @@ export class SessionOrchestrationMcpService {
         explicitTitle ||
         (matchedSubagent ? `${matchedSubagent.name} · ${derivedTaskTitle}` : derivedTaskTitle);
       const executionSpec = resolveSubagentExecutionSpec({
-        explicitModelId: asString(args.modelId)?.trim() || null,
+        explicitModelId: asString(itemArgs.modelId)?.trim() || null,
         subagent: matchedSubagent,
         catalogModels: cfg.cachedModels,
         fallbackModelId: caller.modelId,
@@ -1001,9 +1327,16 @@ export class SessionOrchestrationMcpService {
             thoughtLevel: executionSpec.thoughtLevel ?? matchedSubagent.thoughtLevel ?? null,
           }
         : null;
-      isolation = args.isolation === "worktree" ? "worktree" : "shared";
-      waitMode = args.mode === "async" ? "async" : "wait";
-      timeoutMs = clampDelegateTimeout(asNumber(args.timeoutMs));
+      isolation =
+        itemArgs.isolation === "worktree"
+          ? "worktree"
+          : itemArgs.isolation === "shared"
+            ? "shared"
+            : (defaultIsolation ?? "shared");
+
+      if (isLaunchCancelled()) {
+        throw new Error("Cancelled before child session creation");
+      }
 
       if (isolation === "worktree") {
         if (!caller.projectId || !this.deps.createWorktreeSession) {
@@ -1022,9 +1355,14 @@ export class SessionOrchestrationMcpService {
           mode,
           permissionMode,
           modelId,
+          thoughtLevel: executionSpec.thoughtLevel ?? matchedSubagent?.thoughtLevel ?? null,
+          parentSessionId: caller.id,
+          workerRole: role,
+          workerTask: task,
         });
         childSession = createdWt.session;
         worktreePath = createdWt.session.worktreePath;
+        isWorkerRecord = true;
       } else {
         childSession = await this.deps.spawnWorkerSession({
           parentSessionId: caller.id,
@@ -1042,11 +1380,59 @@ export class SessionOrchestrationMcpService {
         isWorkerRecord = true;
       }
     } catch (err) {
-      releaseReservation();
+      releaseOneReservation();
       throw err;
     }
 
     const taskId = `task_${crypto.randomUUID().slice(0, 12)}`;
+    const now = Date.now();
+
+    // Window-A guard: if parent was stopped or MCP HTTP signal aborted while the child session
+    // was being created asynchronously, seal the record as cancelled and NEVER start runTurnAndWait.
+    if (isLaunchCancelled()) {
+      const cancelReason = "Cancelled because parent session was stopped during child creation";
+      const cancelledRecord: DelegatedTaskRecord = {
+        taskId,
+        parentSessionId: caller.id,
+        childSessionId: childSession.id,
+        subagentSlug: matchedSubagent?.slug ?? requestedSubagent?.toLowerCase() ?? null,
+        subagentName: matchedSubagent?.name ?? null,
+        subagentTools: matchedSubagent?.tools ? [...matchedSubagent.tools] : [],
+        modelId,
+        role,
+        title: childSession.title || title,
+        task,
+        isolation,
+        waitMode,
+        worktreePath,
+        status: "cancelled",
+        summary: cancelReason,
+        error: null,
+        deliveredToParent: true,
+        startedAt: now,
+        finishedAt: now,
+        completionPromise: Promise.resolve(),
+      };
+      this.cancelledTaskIds.add(taskId);
+      this.tasksById.set(taskId, cancelledRecord);
+      this.taskIdByChildSession.set(childSession.id, taskId);
+      this.delegationDepthBySession.set(childSession.id, depth + 1);
+      releaseOneReservation();
+      if (isWorkerRecord) {
+        await this.deps
+          .updateWorkerStatus({
+            sessionId: childSession.id,
+            status: "cancelled",
+            summary: cancelReason,
+          })
+          .catch(() => {});
+      }
+      this.deps.emitEvent({ type: "sessions_updated", sessionId: childSession.id });
+      this.deps.emitEvent({ type: "workers_updated", parentSessionId: caller.id });
+      this.pruneOldCompletedTasks();
+      return cancelledRecord;
+    }
+
     const record: DelegatedTaskRecord = {
       taskId,
       parentSessionId: caller.id,
@@ -1059,12 +1445,13 @@ export class SessionOrchestrationMcpService {
       title: childSession.title || title,
       task,
       isolation,
+      waitMode,
       worktreePath,
       status: "running",
       summary: null,
       error: null,
       deliveredToParent: false,
-      startedAt: Date.now(),
+      startedAt: now,
       finishedAt: null,
       completionPromise: Promise.resolve(),
     };
@@ -1072,7 +1459,7 @@ export class SessionOrchestrationMcpService {
     this.tasksById.set(taskId, record);
     this.taskIdByChildSession.set(childSession.id, taskId);
     this.delegationDepthBySession.set(childSession.id, depth + 1);
-    releaseReservation();
+    releaseOneReservation();
 
     if (waitMode === "wait") {
       this.syncWaitTaskIds.add(taskId);
@@ -1080,17 +1467,32 @@ export class SessionOrchestrationMcpService {
 
     this.deps.emitEvent({ type: "workers_updated", parentSessionId: caller.id });
     this.deps.emitEvent({ type: "sessions_updated", sessionId: childSession.id });
-    if (isWorkerRecord) {
+    if (isWorkerRecord && emitOpenWorkPanel) {
       this.deps.emitEvent({ type: "open_work_panel", tab: "workers" });
     }
 
     record.completionPromise = (async () => {
-      if (isWorkerRecord) {
-        await this.deps
-          .updateWorkerStatus({ sessionId: childSession.id, status: "running" })
-          .catch(() => {});
-      }
       try {
+        if (this.cancelledTaskIds.has(taskId)) {
+          return;
+        }
+        if (isWorkerRecord) {
+          await this.deps
+            .updateWorkerStatus({ sessionId: childSession.id, status: "running" })
+            .catch(() => {});
+        }
+        if (this.cancelledTaskIds.has(taskId)) {
+          if (isWorkerRecord) {
+            await this.deps
+              .updateWorkerStatus({
+                sessionId: childSession.id,
+                status: "cancelled",
+                summary: record.summary,
+              })
+              .catch(() => {});
+          }
+          return;
+        }
         const res = await this.deps.runTurnAndWait(
           {
             sessionId: childSession.id,
@@ -1136,8 +1538,96 @@ export class SessionOrchestrationMcpService {
       }
     })();
 
-    let waitTimedOut = false;
+    return record;
+  }
+
+  private async delegateTask(
+    callerSessionId: string | null,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const caller = await this.requireLiveCaller(callerSessionId);
+    const rawBatch = Array.isArray(args.tasks) ? args.tasks : null;
+    if (rawBatch !== null) {
+      return await this.delegateTaskBatch(caller, rawBatch, args, signal);
+    }
+
+    const task = asString(args.task)?.trim();
+    if (!task) {
+      throw new Error("'task' (or a non-empty 'tasks' array) is required.");
+    }
+
+    const depth = await this.computeDelegationDepth(caller);
+    if (depth >= MAX_DELEGATION_DEPTH) {
+      throw new Error(
+        `Delegation depth limit (${MAX_DELEGATION_DEPTH}) reached. Complete this task directly instead of spawning deeper child sessions.`,
+      );
+    }
+
+    const waitMode: "wait" | "async" = args.mode === "async" ? "async" : "wait";
+    const timeoutMs = clampDelegateTimeout(asNumber(args.timeoutMs));
+    const startCancelEpoch = this.getParentCancelEpoch(caller.id);
+
+    const cfg = await this.deps.getConfig();
+    const budget = checkConcurrencyBudget({
+      activeCount: this.activeTaskCount(),
+      requestedCount: 1,
+      maxAllowed: cfg.maxConcurrentWorkers,
+      resourceLabel: "Delegated worker",
+    });
+    if (!budget.ok) {
+      throw new Error(budget.error);
+    }
+
+    // Synchronously reserve a slot before any async/throwing validation to eliminate TOCTOU races
+    // and track pending synchronous reservations per parent for the Fan-In Barrier.
+    this.pendingReservations += 1;
     if (waitMode === "wait") {
+      this.adjustPendingSyncReservation(caller.id, 1);
+    }
+    let reservationReleased = false;
+    const releaseReservation = () => {
+      if (!reservationReleased) {
+        reservationReleased = true;
+        this.pendingReservations = Math.max(0, this.pendingReservations - 1);
+        if (waitMode === "wait") {
+          this.adjustPendingSyncReservation(caller.id, -1);
+        }
+      }
+    };
+
+    let callerProject: Project | null = null;
+    let allSubagents: CustomSubagent[] = [];
+    try {
+      const projects = caller.projectId ? await this.deps.listProjects().catch(() => []) : [];
+      callerProject = caller.projectId
+        ? (projects.find((p) => p.id === caller.projectId) ?? null)
+        : null;
+      const effectiveProjectPath = caller.worktreePath ?? callerProject?.rootPath ?? null;
+      if (asString(args.subagent)?.trim() && this.deps.listSubagents) {
+        allSubagents = await this.deps.listSubagents(effectiveProjectPath).catch(() => []);
+      }
+    } catch (err) {
+      releaseReservation();
+      throw err;
+    }
+
+    const record = await this.launchSingleDelegatedTask({
+      caller,
+      depth,
+      cfg,
+      callerProject,
+      allSubagents,
+      waitMode,
+      itemArgs: args,
+      releaseOneReservation: releaseReservation,
+      emitOpenWorkPanel: true,
+      signal,
+      startCancelEpoch,
+    });
+
+    let waitTimedOut = false;
+    if (waitMode === "wait" && record.status === "running") {
       let waitTimer: NodeJS.Timeout | null = null;
       let onAbort: (() => void) | null = null;
       const races: Array<Promise<"done" | "timeout" | "aborted">> = [
@@ -1164,9 +1654,15 @@ export class SessionOrchestrationMcpService {
           signal.removeEventListener("abort", onAbort);
         }
       });
-      this.syncWaitTaskIds.delete(taskId);
+      this.syncWaitTaskIds.delete(record.taskId);
       if (winner === "done") {
         record.deliveredToParent = true;
+        this.pruneOldCompletedTasks();
+      } else if (winner === "aborted") {
+        if (record.status === "running") {
+          await this.cancelSingleTask(record, "Cancelled because caller tool call was aborted");
+          this.deps.emitEvent({ type: "workers_updated", parentSessionId: caller.id });
+        }
         this.pruneOldCompletedTasks();
       } else {
         waitTimedOut = winner === "timeout";
@@ -1177,6 +1673,295 @@ export class SessionOrchestrationMcpService {
     }
 
     return this.formatTaskRecord(record, waitTimedOut);
+  }
+
+  private async delegateTaskBatch(
+    caller: Session,
+    rawBatch: unknown[],
+    topArgs: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    if (rawBatch.length === 0) {
+      throw new Error("'tasks' must be a non-empty array.");
+    }
+    if (rawBatch.length > MAX_BATCH_DELEGATE_TASKS) {
+      throw new Error(
+        `Too many parallel tasks (${rawBatch.length}). At most ${MAX_BATCH_DELEGATE_TASKS} tasks can be delegated in a single batch.`,
+      );
+    }
+
+    const items: Record<string, unknown>[] = rawBatch.map((entry, idx) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new Error(`tasks[${idx}] must be an object with a non-empty 'task' string.`);
+      }
+      const obj = entry as Record<string, unknown>;
+      const text = asString(obj.task)?.trim();
+      if (!text) {
+        throw new Error(`tasks[${idx}].task is required and must be non-empty.`);
+      }
+      return obj;
+    });
+
+    const depth = await this.computeDelegationDepth(caller);
+    if (depth >= MAX_DELEGATION_DEPTH) {
+      throw new Error(
+        `Delegation depth limit (${MAX_DELEGATION_DEPTH}) reached. Complete this task directly instead of spawning deeper child sessions.`,
+      );
+    }
+
+    const waitMode: "wait" | "async" = topArgs.mode === "async" ? "async" : "wait";
+    const timeoutMs = clampDelegateTimeout(asNumber(topArgs.timeoutMs));
+    const startCancelEpoch = this.getParentCancelEpoch(caller.id);
+    const defaultPermissionMode = asPermissionMode(topArgs.permissionMode);
+    const defaultIsolation: "shared" | "worktree" | undefined =
+      topArgs.isolation === "worktree"
+        ? "worktree"
+        : topArgs.isolation === "shared"
+          ? "shared"
+          : undefined;
+
+    const cfg = await this.deps.getConfig();
+    const budget = checkConcurrencyBudget({
+      activeCount: this.activeTaskCount(),
+      requestedCount: items.length,
+      maxAllowed: cfg.maxConcurrentWorkers,
+      resourceLabel: "Delegated worker",
+    });
+    if (!budget.ok) {
+      throw new Error(budget.error);
+    }
+
+    // Reserve all slots synchronously up front so concurrent callers respect maxConcurrentWorkers
+    // and the Fan-In Barrier sees all in-flight synchronous launches.
+    this.pendingReservations += items.length;
+    if (waitMode === "wait") {
+      this.adjustPendingSyncReservation(caller.id, items.length);
+    }
+    const releasedFlags = new Array<boolean>(items.length).fill(false);
+    const releaseSlot = (index: number) => {
+      if (!releasedFlags[index]) {
+        releasedFlags[index] = true;
+        this.pendingReservations = Math.max(0, this.pendingReservations - 1);
+        if (waitMode === "wait") {
+          this.adjustPendingSyncReservation(caller.id, -1);
+        }
+      }
+    };
+    const releaseAllRemaining = () => {
+      for (let i = 0; i < items.length; i += 1) {
+        releaseSlot(i);
+      }
+    };
+
+    const isBatchCancelled = () =>
+      Boolean(signal?.aborted) ||
+      (waitMode === "wait" && this.getParentCancelEpoch(caller.id) !== startCancelEpoch);
+
+    let callerProject: Project | null = null;
+    let allSubagents: CustomSubagent[] = [];
+    try {
+      const projects = caller.projectId ? await this.deps.listProjects().catch(() => []) : [];
+      callerProject = caller.projectId
+        ? (projects.find((p) => p.id === caller.projectId) ?? null)
+        : null;
+      const effectiveProjectPath = caller.worktreePath ?? callerProject?.rootPath ?? null;
+      const needsSubagents = items.some((it) => Boolean(asString(it.subagent)?.trim()));
+      if (needsSubagents && this.deps.listSubagents) {
+        allSubagents = await this.deps.listSubagents(effectiveProjectPath).catch(() => []);
+      }
+    } catch (err) {
+      releaseAllRemaining();
+      throw err;
+    }
+
+    if (isBatchCancelled()) {
+      releaseAllRemaining();
+      const cancelledResults = items.map((item, idx) => ({
+        taskId: null,
+        childSessionId: null,
+        parentSessionId: caller.id,
+        ...(asString(item.subagent)?.trim()
+          ? { subagentSlug: asString(item.subagent)?.trim()?.toLowerCase() }
+          : {}),
+        role: asString(item.role)?.trim() || "Worker",
+        title: asString(item.title)?.trim() || `Subtask ${idx + 1}`,
+        status: "cancelled",
+        workState: "result_available",
+        summary: "Cancelled before child sessions were created",
+        error: null,
+        waitTimedOut: false,
+      }));
+      return {
+        batch: true,
+        mode: waitMode,
+        totalCount: cancelledResults.length,
+        completedCount: 0,
+        runningCount: 0,
+        failedCount: 0,
+        cancelledCount: cancelledResults.length,
+        waitTimedOut: false,
+        runningSessionIds: [],
+        results: cancelledResults,
+      };
+    }
+
+    // Launch ALL child subagents concurrently in parallel via Promise.allSettled.
+    // Pass `signal` & `startCancelEpoch` so any sibling still in async spawn/worktree creation
+    // aborts cleanly if parent is stopped or HTTP connection drops mid-launch.
+    const launchResults = await Promise.allSettled(
+      items.map((itemArgs, idx) =>
+        this.launchSingleDelegatedTask({
+          caller,
+          depth,
+          cfg,
+          callerProject,
+          allSubagents,
+          waitMode,
+          itemArgs,
+          defaultPermissionMode,
+          defaultIsolation,
+          releaseOneReservation: () => releaseSlot(idx),
+          emitOpenWorkPanel: idx === 0,
+          signal,
+          startCancelEpoch,
+        }),
+      ),
+    );
+    releaseAllRemaining();
+
+    const launchedRecords: DelegatedTaskRecord[] = [];
+    for (const r of launchResults) {
+      if (r.status === "fulfilled") {
+        launchedRecords.push(r.value);
+      }
+    }
+
+    // If cancellation occurred during parallel launch, immediately cancel any siblings
+    // that finished spawning right before the epoch bump / signal abort.
+    if (isBatchCancelled()) {
+      const stillRunning = launchedRecords.filter((r) => r.status === "running");
+      if (stillRunning.length > 0) {
+        await Promise.allSettled(
+          stillRunning.map((r) =>
+            this.cancelSingleTask(r, "Cancelled because parent session was stopped during launch"),
+          ),
+        );
+        this.deps.emitEvent({ type: "workers_updated", parentSessionId: caller.id });
+      }
+    }
+
+    let waitTimedOut = false;
+    const runningToAwait = launchedRecords.filter((r) => r.status === "running");
+    if (waitMode === "wait" && runningToAwait.length > 0) {
+      let waitTimer: NodeJS.Timeout | null = null;
+      let onAbort: (() => void) | null = null;
+      const races: Array<Promise<"done" | "timeout" | "aborted">> = [
+        Promise.allSettled(runningToAwait.map((r) => r.completionPromise)).then(
+          () => "done" as const,
+        ),
+        new Promise<"timeout">((resolve) => {
+          waitTimer = setTimeout(() => resolve("timeout"), timeoutMs);
+        }),
+      ];
+      if (signal) {
+        races.push(
+          new Promise<"aborted">((resolve) => {
+            if (signal.aborted) {
+              resolve("aborted");
+              return;
+            }
+            onAbort = () => resolve("aborted");
+            signal.addEventListener("abort", onAbort, { once: true });
+          }),
+        );
+      }
+      const winner = await Promise.race(races).finally(() => {
+        if (waitTimer) clearTimeout(waitTimer);
+        if (signal && onAbort) {
+          signal.removeEventListener("abort", onAbort);
+        }
+      });
+
+      for (const rec of launchedRecords) {
+        this.syncWaitTaskIds.delete(rec.taskId);
+      }
+
+      if (winner === "done") {
+        for (const rec of launchedRecords) {
+          rec.deliveredToParent = true;
+        }
+        this.pruneOldCompletedTasks();
+      } else if (winner === "timeout") {
+        waitTimedOut = launchedRecords.some((r) => r.status === "running");
+        for (const rec of launchedRecords) {
+          if (rec.status !== "running") {
+            rec.deliveredToParent = true;
+          }
+        }
+        this.pruneOldCompletedTasks();
+      } else if (winner === "aborted") {
+        // Cancel still-running sync tasks from this aborted batch and refresh UI immediately.
+        const toCancel = launchedRecords.filter((r) => r.status === "running");
+        await Promise.allSettled(
+          toCancel.map((r) =>
+            this.cancelSingleTask(r, "Cancelled because caller tool call was aborted"),
+          ),
+        );
+        if (toCancel.length > 0) {
+          this.deps.emitEvent({ type: "workers_updated", parentSessionId: caller.id });
+        }
+        this.pruneOldCompletedTasks();
+      }
+    }
+
+    const results: Array<Record<string, unknown>> = launchResults.map((settled, idx) => {
+      if (settled.status === "fulfilled") {
+        const rec = settled.value;
+        return this.formatTaskRecord(rec, waitTimedOut && rec.status === "running");
+      }
+      const item = items[idx] ?? {};
+      const msg = settled.reason instanceof Error ? settled.reason.message : String(settled.reason);
+      return {
+        taskId: null,
+        childSessionId: null,
+        parentSessionId: caller.id,
+        ...(asString(item.subagent)?.trim()
+          ? { subagentSlug: asString(item.subagent)?.trim()?.toLowerCase() }
+          : {}),
+        role: asString(item.role)?.trim() || "Worker",
+        title: asString(item.title)?.trim() || `Subtask ${idx + 1}`,
+        status: "failed",
+        workState: "result_available",
+        summary: null,
+        error: msg,
+        waitTimedOut: false,
+      };
+    });
+
+    const completedCount = results.filter((r) => r.status === "completed").length;
+    const runningSessionIds = launchedRecords
+      .filter((r) => r.status === "running")
+      .map((r) => r.childSessionId);
+    const failedCount = results.filter((r) => r.status === "failed").length;
+    const cancelledCount = results.filter((r) => r.status === "cancelled").length;
+
+    return {
+      batch: true,
+      mode: waitMode,
+      totalCount: results.length,
+      completedCount,
+      runningCount: runningSessionIds.length,
+      failedCount,
+      cancelledCount,
+      waitTimedOut,
+      runningSessionIds,
+      results,
+      ...(runningSessionIds.length > 0 && waitTimedOut
+        ? {
+            next: `Some parallel child subagents are still running after the wait slice. Do NOT conclude yet — call session_wait(sessionIds=${JSON.stringify(runningSessionIds)}, timeoutMs=150000) to wait for the remaining subagents to settle.`,
+          }
+        : {}),
+    };
   }
 
   private formatTaskRecord(
@@ -1819,12 +2604,25 @@ export class SessionOrchestrationMcpService {
     assertTargetWithinCallerLimits(caller, target);
 
     const wasRunning = this.deps.isSessionRunning(sessionId);
-    if (wasRunning) {
+    const cancelledDelegation = this.markChildSessionCancelled(
+      sessionId,
+      "Interrupted via session_interrupt",
+    );
+    if (wasRunning || cancelledDelegation) {
       await this.deps.cancelTurn(sessionId);
+      if (cancelledDelegation) {
+        await this.deps
+          .updateWorkerStatus({
+            sessionId,
+            status: "cancelled",
+            summary: "Interrupted via session_interrupt",
+          })
+          .catch(() => {});
+      }
     }
     return {
       sessionId: target.id,
-      interrupted: wasRunning,
+      interrupted: wasRunning || Boolean(cancelledDelegation),
       status: "idle",
     };
   }
@@ -2059,9 +2857,14 @@ export class SessionOrchestrationMcpService {
   }
 
   /**
-   * Event-driven `notify_when_idle` dispatcher: called by AgentBridge whenever a session's turn
-   * settles. Supports Fan-In coalescing (`notifyMode="all"` waits until the whole broadcast batch
-   * settles and sends one merged wakeup) and skips subscribers actively waiting via `session_wait`.
+   * Event-driven settlement handler called by AgentBridge whenever a session's turn genuinely
+   * settles to idle:
+   *   1. Cancels any orphaned synchronous (`mode="wait"`) delegated child tasks owned by this
+   *      parent session (e.g. a child that exceeded the 150s wait slice while the parent went on
+   *      to finish its turn without calling `session_wait`). Explicit `mode="async"` children
+   *      are preserved and will auto-wake the parent once settled.
+   *   2. Dispatches `notify_when_idle` peer subscriptions (with Fan-In coalescing for broadcast
+   *      batches) while skipping subscribers actively waiting via `session_wait`.
    */
   async handleSessionTurnSettled(event: {
     sessionId: string;
@@ -2070,6 +2873,18 @@ export class SessionOrchestrationMcpService {
     replyPreview: string;
     error?: string;
   }): Promise<void> {
+    // 1. Reap orphaned synchronous (`mode="wait"`) children once their parent turn has settled.
+    const orphanReason =
+      event.status === "cancelled"
+        ? "Cancelled because parent session was stopped"
+        : event.status === "error"
+          ? "Cancelled because parent turn ended with an error"
+          : "Cancelled because parent turn finished without waiting";
+    await this.cancelWaitingTasksForParent(event.sessionId, {
+      includeAsync: false,
+      reason: orphanReason,
+    });
+
     const team = this.deps.teamCoordination;
     if (!team) return;
 

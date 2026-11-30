@@ -485,6 +485,9 @@ export interface HostRpcMethods {
       permissionMode?: PermissionMode;
       modelId?: string | null;
       thoughtLevel?: string | null;
+      parentSessionId?: string | null;
+      workerRole?: string | null;
+      workerTask?: string | null;
     };
     result: { session: Session; isDirty: boolean };
   };

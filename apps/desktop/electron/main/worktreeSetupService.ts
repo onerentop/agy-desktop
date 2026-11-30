@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { isWithinRoot } from "./previewView.ts";
+import { killProcessTree } from "./processTree.ts";
 import { computeFileSha256, isTrustedWorkspaceScript } from "./workspaceTrustService.ts";
 
 export interface WorktreeSetupConfig {
@@ -120,6 +121,7 @@ function runSetupCommand(
     const child = spawn(command, {
       cwd: opts.cwd,
       shell: true,
+      detached: process.platform !== "win32",
       env: {
         ...process.env,
         ROOT_WORKTREE_PATH: opts.projectPath,
@@ -149,12 +151,7 @@ function runSetupCommand(
 
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
-      finish(null);
+      void killProcessTree(child).finally(() => finish(null));
     }, opts.timeoutMs);
 
     const append = (chunk: Buffer) => {
@@ -165,10 +162,14 @@ function runSetupCommand(
     child.stdout?.on("data", append);
     child.stderr?.on("data", append);
     child.on("error", (err) => {
+      if (timedOut) return;
       output = output || err.message;
       finish(1);
     });
-    child.on("close", (code) => finish(code));
+    child.on("close", (code) => {
+      if (timedOut) return;
+      finish(code);
+    });
   });
 }
 

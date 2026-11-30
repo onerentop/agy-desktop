@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { killProcessTree } from "./processTree.ts";
 import { computeFileSha256, isTrustedWorkspaceScript } from "./workspaceTrustService.ts";
 
 export type LifecycleHookEvent = "PreToolUse" | "PostToolUse" | "Stop";
@@ -14,6 +15,8 @@ export interface LifecycleHookRule {
   command: string;
   timeoutMs?: number;
   enabled?: boolean;
+  /** When true on a PreToolUse hook, timeouts or any non-zero/null exit code block execution. */
+  failClosed?: boolean;
 }
 
 export interface LifecycleHookConfigFile {
@@ -72,6 +75,7 @@ function readHooksFromJsonFile(filePath: string): LifecycleHookRule[] {
             ? Math.max(500, Math.min(MAX_HOOK_TIMEOUT_MS, Math.round(item.timeoutMs)))
             : DEFAULT_HOOK_TIMEOUT_MS,
         enabled: true,
+        failClosed: item.failClosed === true ? true : undefined,
       });
     }
     return valid;
@@ -152,6 +156,7 @@ function runSingleHookCommand(
     const child = spawn(rule.command, {
       cwd,
       shell: true,
+      detached: process.platform !== "win32",
       env: {
         ...process.env,
         AGY_HOOK_EVENT: payload.event,
@@ -182,12 +187,7 @@ function runSingleHookCommand(
 
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
-      finish(null);
+      void killProcessTree(child).finally(() => finish(null));
     }, timeoutMs);
 
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -202,10 +202,12 @@ function runSingleHookCommand(
     });
 
     child.on("error", (err) => {
+      if (timedOut) return;
       stderr = stderr || err.message;
       finish(1);
     });
     child.on("close", (code) => {
+      if (timedOut) return;
       finish(code);
     });
 
@@ -264,7 +266,20 @@ export async function runLifecycleHooks(
         executed,
       };
     }
-    if (result.timedOut || (result.exitCode !== null && result.exitCode !== 0)) {
+    if (result.timedOut || result.exitCode !== 0) {
+      if (payload.event === "PreToolUse" && rule.failClosed === true) {
+        const reason = result.timedOut
+          ? `Blocked by fail-closed PreToolUse hook timeout (${rule.id ?? rule.command})`
+          : result.stderr ||
+            result.stdout ||
+            `Blocked by fail-closed PreToolUse hook error (exit=${result.exitCode ?? "signal"}, ${rule.id ?? rule.command})`;
+        options?.onLog?.("warn", `[Hook:${payload.event}] fail-closed block: ${reason}`);
+        return {
+          blocked: true,
+          reason,
+          executed,
+        };
+      }
       options?.onLog?.(
         "warn",
         `[Hook:${payload.event}] non-fatal exit=${result.exitCode ?? "timeout"}: ${result.stderr || rule.command}`,

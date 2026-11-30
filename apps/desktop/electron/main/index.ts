@@ -1,6 +1,11 @@
 import { enableCompileCache } from "node:module";
 import path from "node:path";
-import type { AcpNormalizedEvent, CloseBehavior, LauncherAction } from "@agy-desktop/shared";
+import type {
+  AcpNormalizedEvent,
+  CloseBehavior,
+  LauncherAction,
+  PrismPalette,
+} from "@agy-desktop/shared";
 import { app, type BrowserWindow, crashReporter, net, protocol, session } from "electron";
 import { AgentBridge } from "./agentBridge.ts";
 import {
@@ -278,14 +283,29 @@ app
       onSessionClosed: (sessionId) => {
         builtInBrowserMcp?.revokeSessionToken(sessionId);
         teamCoordination.releaseAllForSession(sessionId);
-        void sessionOrchestrationMcpRef?.cancelWaitingTasksForParent(sessionId);
+        sessionOrchestrationMcpRef?.markChildSessionCancelled(
+          sessionId,
+          "Cancelled because session was closed",
+        );
+        void sessionOrchestrationMcpRef?.cancelWaitingTasksForParent(sessionId, {
+          includeAsync: true,
+          reason: "Cancelled because parent session was closed",
+        });
       },
       onTurnCancelled: (sessionId) => {
+        sessionOrchestrationMcpRef?.markChildSessionCancelled(sessionId, "Cancelled");
         void sessionOrchestrationMcpRef?.cancelWaitingTasksForParent(sessionId);
       },
       onTurnSettled: (event) => {
         void sessionOrchestrationMcpRef?.handleSessionTurnSettled(event);
       },
+      hasPendingSyncChildren: (parentSessionId) =>
+        sessionOrchestrationMcpRef?.hasPendingSyncChildrenForParent(parentSessionId) ?? false,
+      awaitPendingSyncChildren: async (parentSessionId, options) =>
+        (await sessionOrchestrationMcpRef?.awaitPendingSyncChildrenForParent(
+          parentSessionId,
+          options,
+        )) ?? null,
       logger: diagnosticsLogger,
     });
 
@@ -346,6 +366,11 @@ app
       agent: agentBridge,
       emitEvent,
       listSubagents: (projectPath) => extensions.listSubagents(projectPath),
+      onWorkerStopped: (workerSessionId) => {
+        sessionOrchestrationMcpRef?.markChildSessionCancelled(workerSessionId, "Stopped by user");
+      },
+      isWorkerTrackedActive: (workerSessionId) =>
+        sessionOrchestrationMcpRef?.isChildTaskRunning(workerSessionId) ?? false,
     });
 
     powerService = new PowerService();
@@ -644,8 +669,12 @@ app
     // handshakes overlap with BrowserWindow creation and renderer hydration.
     void agentBridge.prewarm().catch(() => {});
 
-    const attachMainWindow = (themeOverride?: "dark" | "light" | "system") => {
+    const attachMainWindow = (
+      themeOverride?: "dark" | "light" | "system",
+      prismPaletteOverride?: PrismPalette,
+    ) => {
       const win = createMainWindow(themeOverride ?? cfg?.theme ?? "dark", {
+        prismPalette: prismPaletteOverride ?? cfg?.prismPalette ?? "default",
         savedBounds: cfg?.windowBounds ?? null,
         onBoundsChange: (bounds) => {
           void agentBridge?.updateConfig({ windowBounds: bounds }).catch(() => {});
@@ -709,7 +738,7 @@ app
           ?.getConfig()
           .then((latest) => {
             if (!mainWindow || mainWindow.isDestroyed()) {
-              mainWindow = attachMainWindow(latest.theme);
+              mainWindow = attachMainWindow(latest.theme, latest.prismPalette);
             }
           })
           .catch(() => {

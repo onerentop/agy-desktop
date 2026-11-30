@@ -25,6 +25,7 @@ import {
 } from "./builtinSubagents.ts";
 import type { RustHostClient } from "./hostClient.ts";
 import { listPluginCatalog, materializeCatalogPlugin } from "./pluginCatalog.ts";
+import { killProcessTree } from "./processTree.ts";
 import { extractZipSafely } from "./zipInstall.ts";
 
 function parseSkillFrontmatter(
@@ -263,9 +264,14 @@ export class ExtensionsService {
 
     return await new Promise<McpTestResult>((resolve) => {
       let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
       const finish = (ok: boolean, message: string) => {
         if (settled) return;
         settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
         resolve({ ok, latencyMs: Date.now() - startedAt, message });
       };
 
@@ -306,6 +312,7 @@ export class ExtensionsService {
         env,
         windowsHide: true,
         shell: false,
+        detached: process.platform !== "win32",
       });
 
       let stderr = "";
@@ -314,12 +321,9 @@ export class ExtensionsService {
       });
 
       child.stdout.on("data", (chunk: Buffer) => {
+        if (settled) return;
         const text = chunk.toString("utf8").trim();
-        try {
-          child.kill();
-        } catch {
-          // ignore
-        }
+        void killProcessTree(child);
         finish(true, text ? `Responded (${text.slice(0, 60)})` : "Process responded on stdout");
       });
 
@@ -356,16 +360,18 @@ export class ExtensionsService {
         // ignore write errors
       }
 
-      const timer = setTimeout(() => {
-        try {
-          child.kill();
-        } catch {
-          // ignore
-        }
+      timer = setTimeout(() => {
+        if (settled) return;
+        void killProcessTree(child);
         finish(true, "Process started and remained alive (stdio ready)");
       }, 2200);
 
-      child.once("close", () => clearTimeout(timer));
+      child.once("close", () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      });
     });
   }
 

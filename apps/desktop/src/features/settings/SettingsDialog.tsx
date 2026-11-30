@@ -2,6 +2,7 @@ import type {
   CloseBehavior,
   HostPingResult,
   PermissionMode,
+  PrismPalette,
   SessionMode,
   ThemeMode,
 } from "@agy-desktop/shared";
@@ -515,7 +516,7 @@ export function SettingsDialog() {
                         type="button"
                         onClick={() => void setTheme(mode)}
                         className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
-                          config.theme === mode
+                          config.prismPalette === "default" && config.theme === mode
                             ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
                         }`}
@@ -523,6 +524,133 @@ export function SettingsDialog() {
                         {t(key)}
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                {/* Obsidian Prism Optical UI Suite */}
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+                  <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--prism-1,#818cf8)]" />
+                    <span>{t("prismSuiteTitle")}</span>
+                  </div>
+                  <p className="mb-3 text-[11px] text-[var(--text-muted)]">{t("prismSuiteDesc")}</p>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {(
+                      [
+                        {
+                          id: "default",
+                          labelKey: "prismPaletteDefault",
+                          toneKey: "prismToneNeutral",
+                          swatch: "linear-gradient(135deg, #212121 50%, #ececec 50%)",
+                          mode: null,
+                        },
+                        {
+                          id: "deep-obsidian",
+                          labelKey: "prismPaletteDeepObsidian",
+                          toneKey: "prismToneDark",
+                          swatch: "linear-gradient(135deg, #0d0f16, #818cf8, #38bdf8)",
+                          mode: "dark",
+                        },
+                        {
+                          id: "warm-charcoal",
+                          labelKey: "prismPaletteWarmCharcoal",
+                          toneKey: "prismToneDark",
+                          swatch: "linear-gradient(135deg, #141210, #f59e0b, #fb7185)",
+                          mode: "dark",
+                        },
+                        {
+                          id: "light-crystal",
+                          labelKey: "prismPaletteLightCrystal",
+                          toneKey: "prismToneLight",
+                          swatch: "linear-gradient(135deg, #eef3fa, #38bdf8, #2563eb)",
+                          mode: "light",
+                        },
+                        {
+                          id: "warm-alabaster",
+                          labelKey: "prismPaletteWarmAlabaster",
+                          toneKey: "prismToneLight",
+                          swatch: "linear-gradient(135deg, #f7f3ec, #f59e0b, #e11d48)",
+                          mode: "light",
+                        },
+                      ] as Array<{
+                        id: PrismPalette;
+                        labelKey: string;
+                        toneKey: string;
+                        swatch: string;
+                        mode: "dark" | "light" | null;
+                      }>
+                    ).map((preset) => {
+                      const active = config.prismPalette === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            if (preset.id === "default") {
+                              void updateConfig({
+                                prismPalette: "default",
+                                prismEffects: false,
+                                prismContextVial: false,
+                                prismMascot: false,
+                              });
+                              return;
+                            }
+                            const enteringPrism = config.prismPalette === "default";
+                            void updateConfig({
+                              prismPalette: preset.id,
+                              activePluginThemeId: null,
+                              ...(preset.mode ? { theme: preset.mode } : {}),
+                              ...(enteringPrism
+                                ? {
+                                    prismEffects: true,
+                                    prismContextVial: true,
+                                    prismMascot: true,
+                                  }
+                                : {}),
+                            });
+                          }}
+                          className={`prism-spring-btn flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                            active
+                              ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                          }`}
+                        >
+                          <span
+                            className="h-4 w-4 shrink-0 rounded-full border border-white/25 shadow-xs"
+                            style={{ background: preset.swatch }}
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-medium">
+                              {t(preset.labelKey)}
+                            </span>
+                            <span className="block text-[10px] text-[var(--text-muted)]">
+                              {t(preset.toneKey)}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mt-3 flex flex-col gap-2">
+                    <ToggleRow
+                      label={t("prismEffectsLabel")}
+                      description={t("prismEffectsDesc")}
+                      checked={config.prismEffects}
+                      onChange={(next) => void updateConfig({ prismEffects: next })}
+                    />
+                    <ToggleRow
+                      label={t("prismContextVialLabel")}
+                      description={t("prismContextVialDesc")}
+                      checked={config.prismContextVial}
+                      onChange={(next) => void updateConfig({ prismContextVial: next })}
+                    />
+                    <ToggleRow
+                      label={t("prismMascotLabel")}
+                      description={t("prismMascotDesc")}
+                      checked={config.prismMascot}
+                      onChange={(next) => void updateConfig({ prismMascot: next })}
+                    />
                   </div>
                 </div>
 

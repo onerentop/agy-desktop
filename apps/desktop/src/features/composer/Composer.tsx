@@ -33,6 +33,7 @@ import { insertTextAtCursor } from "../../lib/voiceState.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import { FileAttachmentCard } from "../chat/FileAttachmentCard.tsx";
 import { ImageAttachmentThumb } from "../chat/ImageAttachmentThumb.tsx";
+import { PrismComposerMascots } from "../prism/PrismMascot.tsx";
 import { VoiceOverlay } from "../voice/VoiceOverlay.tsx";
 import { ContextUsagePopover } from "./ContextUsagePopover.tsx";
 import { ImageGenPopover } from "./ImageGenPopover.tsx";
@@ -1090,12 +1091,18 @@ export function Composer({
 
       {/* Floating Command Capsule */}
       <div
-        className={`relative rounded-2xl border bg-[var(--bg-surface)] px-3.5 pt-3 pb-2.5 shadow-sm transition-colors ${
+        data-running={isRunning ? "true" : "false"}
+        className={`prism-composer relative rounded-2xl border bg-[var(--bg-surface)] px-3.5 pt-3 pb-2.5 shadow-sm transition-colors ${
           isDraggingOver
             ? "border-[var(--accent-neutral)] ring-2 ring-[var(--accent-neutral)]/20"
             : "border-[var(--border-subtle)] focus-within:border-[var(--border-strong)]"
         } ${lockedByPendingPlan ? "opacity-60" : ""}`}
       >
+        <PrismComposerMascots
+          isRunning={isRunning}
+          activeModelId={activeModel?.id ?? null}
+          obscured={openPopover !== null || slashMatches.length > 0 || atMatches.length > 0}
+        />
         {isDraggingOver && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-[var(--ds-bg-popover)]/90 text-xs font-medium text-[var(--text-primary)] backdrop-blur-sm">
             {t("dropFilesHint")}

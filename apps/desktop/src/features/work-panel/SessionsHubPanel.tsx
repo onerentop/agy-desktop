@@ -18,7 +18,9 @@ import {
   FileText,
   GitBranch,
   Link2,
+  ListTree,
   Loader2,
+  Network,
   Radio,
   RefreshCw,
   Search,
@@ -34,6 +36,13 @@ import { useAppStore } from "../../stores/appStore.ts";
 import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
 import { parsePeerWakeupMessage } from "../chat/PeerWakeupCard.tsx";
 import { parseDelegatedWakeupMessage } from "../chat/SubagentChatCard.tsx";
+import { SessionForestGraph } from "../subagents/AgentTopologyGraph.tsx";
+import {
+  buildSessionTree,
+  collectAncestorIds,
+  filterSessionTree,
+  type SessionTreeNode,
+} from "../subagents/sessionTreeUtils.ts";
 
 interface BroadcastReceiptItem {
   sessionId: string;
@@ -78,6 +87,8 @@ export function SessionsHubPanel() {
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
 
   const [scope, setScope] = useState<"project" | "all">("project");
+  const [viewMode, setViewMode] = useState<"tree" | "graph">("tree");
+  const [collapsedTreeIds, setCollapsedTreeIds] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
@@ -105,40 +116,76 @@ export function SessionsHubPanel() {
     return map;
   }, [allProjects]);
 
-  const candidateSessions = useMemo<Session[]>(() => {
+  const pendingPermissionsBySession = useAppStore((s) => s.pendingPermissionsBySession);
+  const pendingAsksBySession = useAppStore((s) => s.pendingAsksBySession);
+
+  const pendingApprovalCountBySession = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const [sid, list] of Object.entries(pendingPermissionsBySession)) {
+      if (list.length > 0) out[sid] = (out[sid] ?? 0) + list.length;
+    }
+    for (const [sid, list] of Object.entries(pendingAsksBySession)) {
+      if (list.length > 0) out[sid] = (out[sid] ?? 0) + list.length;
+    }
+    return out;
+  }, [pendingPermissionsBySession, pendingAsksBySession]);
+
+  const scopedSessions = useMemo<Session[]>(() => {
+    return sessions.filter((s) => {
+      if (s.archived) return false;
+      if (scope === "project" && activeSession?.projectId) {
+        if (s.projectId !== activeSession.projectId) return false;
+      }
+      return true;
+    });
+  }, [sessions, activeSession?.projectId, scope]);
+
+  const sessionTreeRoots = useMemo<SessionTreeNode[]>(() => {
+    const sortByActiveThenRecent = (a: Session, b: Session) => {
+      const aRun = runningSessions[a.id] || a.workerStatus === "running" ? 1 : 0;
+      const bRun = runningSessions[b.id] || b.workerStatus === "running" ? 1 : 0;
+      if (aRun !== bRun) return bRun - aRun;
+      return b.updatedAt - a.updatedAt;
+    };
+    const fullTree = buildSessionTree({
+      sessions: scopedSessions,
+      runningSessions,
+      pendingApprovalCountBySession,
+      sortRoots: sortByActiveThenRecent,
+      sortChildren: (a, b) => a.createdAt - b.createdAt,
+    });
     const q = query.trim().toLowerCase();
-    return sessions
-      .filter((s) => {
-        if (s.id === activeSessionId || s.archived) return false;
-        if (scope === "project" && activeSession?.projectId) {
-          if (s.projectId !== activeSession.projectId) return false;
+    if (!q) return fullTree;
+    return filterSessionTree(fullTree, (s) => {
+      const projName = (s.projectId ? (projectNameById.get(s.projectId) ?? "") : "").toLowerCase();
+      return (
+        s.title.toLowerCase().includes(q) ||
+        s.id.toLowerCase().includes(q) ||
+        projName.includes(q) ||
+        (s.workerRole ?? "").toLowerCase().includes(q) ||
+        (s.worktreeBranch ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [scopedSessions, runningSessions, pendingApprovalCountBySession, query, projectNameById]);
+
+  const activeAncestors = useMemo(
+    () => collectAncestorIds(scopedSessions, activeSessionId),
+    [scopedSessions, activeSessionId],
+  );
+
+  const candidateSessions = useMemo<Session[]>(() => {
+    const out: Session[] = [];
+    const walk = (nodes: readonly SessionTreeNode[]) => {
+      for (const n of nodes) {
+        if (n.session.id !== activeSessionId) {
+          out.push(n.session);
         }
-        if (!q) return true;
-        const projName = (
-          s.projectId ? (projectNameById.get(s.projectId) ?? "") : ""
-        ).toLowerCase();
-        return (
-          s.title.toLowerCase().includes(q) ||
-          s.id.toLowerCase().includes(q) ||
-          projName.includes(q) ||
-          (s.worktreeBranch ?? "").toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => {
-        const aRun = runningSessions[a.id] ? 1 : 0;
-        const bRun = runningSessions[b.id] ? 1 : 0;
-        if (aRun !== bRun) return bRun - aRun;
-        return b.updatedAt - a.updatedAt;
-      });
-  }, [
-    sessions,
-    activeSessionId,
-    activeSession?.projectId,
-    scope,
-    query,
-    projectNameById,
-    runningSessions,
-  ]);
+        walk(n.children);
+      }
+    };
+    walk(sessionTreeRoots);
+    return out;
+  }, [sessionTreeRoots, activeSessionId]);
 
   const liveCheckedSessions = useMemo(() => {
     const map = new Map(sessions.map((s) => [s.id, s]));
@@ -718,6 +765,35 @@ export function SessionsHubPanel() {
         <div className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[10.5px]">
           <button
             type="button"
+            onClick={() => setViewMode("tree")}
+            title={t("sessionsHubTreeView")}
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+              viewMode === "tree"
+                ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <ListTree className="h-3 w-3" />
+            <span>{t("sessionsHubTreeView")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("graph")}
+            title={t("sessionsHubGraphView")}
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+              viewMode === "graph"
+                ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Network className="h-3 w-3" />
+            <span>{t("sessionsHubGraphView")}</span>
+          </button>
+        </div>
+
+        <div className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[10.5px]">
+          <button
+            type="button"
             onClick={() => setScope("project")}
             className={`rounded px-1.5 py-0.5 transition-colors ${
               scope === "project"
@@ -756,265 +832,381 @@ export function SessionsHubPanel() {
         )}
       </div>
 
-      {/* Main Scrollable Inbox Area */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
-        {/* Compact Collapsible Last Broadcast Receipt Strip */}
-        {lastReceipt && lastReceipt.length > 0 && (
-          <div className="mb-2.5 overflow-hidden rounded-xl border border-indigo-400/30 bg-indigo-500/8 text-[11px]">
-            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
-              <button
-                type="button"
-                onClick={() => setReceiptExpanded((v) => !v)}
-                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-              >
-                <Radio className="h-3 w-3 shrink-0 text-indigo-300" />
-                <span className="font-medium text-indigo-200">
-                  {t("sessionsHubBroadcastReceiptTitle")}
-                </span>
-                {receiptSuccessItems.length > 0 && (
-                  <span className="truncate text-[10px] text-[var(--text-muted)]">
-                    {t("sessionsHubSummarizeProgress", {
-                      done: receiptDoneCount,
-                      total: receiptSuccessItems.length,
-                      running: receiptRunningCount,
-                    })}
+      {/* Main Body: Full-height Graph Canvas OR Scrollable Session Tree Inbox */}
+      {viewMode === "graph" ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)]">
+            <SessionForestGraph
+              roots={sessionTreeRoots}
+              runningSessions={runningSessions}
+              activeSessionId={activeSessionId}
+              pendingApprovalCountBySession={pendingApprovalCountBySession}
+              onSelectSession={(sid) => void selectSession(sid)}
+              onInspectSession={(sid) => {
+                if (sid === activeSessionId) {
+                  void selectSession(sid);
+                } else {
+                  setInspectedId(sid);
+                }
+              }}
+              labels={{
+                emptyText: t("sessionsHubEmpty"),
+                openChat: t("sessionsHubOpenSession"),
+                zoomIn: t("topologyZoomIn"),
+                zoomOut: t("topologyZoomOut"),
+                zoomReset: t("topologyZoomReset"),
+              }}
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          {/* Compact Collapsible Last Broadcast Receipt Strip */}
+          {lastReceipt && lastReceipt.length > 0 && (
+            <div className="mb-2.5 overflow-hidden rounded-xl border border-indigo-400/30 bg-indigo-500/8 text-[11px]">
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                <button
+                  type="button"
+                  onClick={() => setReceiptExpanded((v) => !v)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                >
+                  <Radio className="h-3 w-3 shrink-0 text-indigo-300" />
+                  <span className="font-medium text-indigo-200">
+                    {t("sessionsHubBroadcastReceiptTitle")}
                   </span>
-                )}
-                {receiptExpanded ? (
-                  <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                ) : (
-                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLastReceipt(null);
-                  setLastBroadcastPrompt(null);
-                }}
-                className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
+                  {receiptSuccessItems.length > 0 && (
+                    <span className="truncate text-[10px] text-[var(--text-muted)]">
+                      {t("sessionsHubSummarizeProgress", {
+                        done: receiptDoneCount,
+                        total: receiptSuccessItems.length,
+                        running: receiptRunningCount,
+                      })}
+                    </span>
+                  )}
+                  {receiptExpanded ? (
+                    <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLastReceipt(null);
+                    setLastBroadcastPrompt(null);
+                  }}
+                  className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
 
-            {receiptExpanded && (
-              <div className="border-t border-indigo-400/20 px-2.5 py-2">
-                <div className="flex flex-col gap-1">
-                  {lastReceipt.map((item) => {
-                    const isNowRunning = runningSessions[item.sessionId] === true;
-                    return (
-                      <button
-                        key={item.sessionId}
-                        type="button"
-                        onClick={() => setInspectedId(item.sessionId)}
-                        className="flex items-center justify-between gap-2 rounded-md bg-[var(--bg-surface)]/80 px-2 py-1 text-left hover:bg-[var(--bg-hover)]"
-                      >
-                        <span className="truncate font-medium text-[var(--text-primary)]">
-                          {item.title ?? item.sessionId.slice(0, 12)}
-                        </span>
-                        {item.ok ? (
-                          isNowRunning ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--status-running)]">
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                              <span>{t("sessionsHubRunning")}</span>
-                            </span>
-                          ) : item.queued && !seenRunningReceiptIds[item.sessionId] ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-amber-400">
-                              <Clock className="h-3 w-3" />
-                              <span>{t("sessionsHubBroadcastStatusQueued")}</span>
-                            </span>
+              {receiptExpanded && (
+                <div className="border-t border-indigo-400/20 px-2.5 py-2">
+                  <div className="flex flex-col gap-1">
+                    {lastReceipt.map((item) => {
+                      const isNowRunning = runningSessions[item.sessionId] === true;
+                      return (
+                        <button
+                          key={item.sessionId}
+                          type="button"
+                          onClick={() => setInspectedId(item.sessionId)}
+                          className="flex items-center justify-between gap-2 rounded-md bg-[var(--bg-surface)]/80 px-2 py-1 text-left hover:bg-[var(--bg-hover)]"
+                        >
+                          <span className="truncate font-medium text-[var(--text-primary)]">
+                            {item.title ?? item.sessionId.slice(0, 12)}
+                          </span>
+                          {item.ok ? (
+                            isNowRunning ? (
+                              <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--status-running)]">
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                <span>{t("sessionsHubRunning")}</span>
+                              </span>
+                            ) : item.queued && !seenRunningReceiptIds[item.sessionId] ? (
+                              <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-amber-400">
+                                <Clock className="h-3 w-3" />
+                                <span>{t("sessionsHubBroadcastStatusQueued")}</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-emerald-400">
+                                <CheckCircle2 className="h-3 w-3" />
+                                <span>{t("sessionsHubBroadcastStatusSent")}</span>
+                              </span>
+                            )
                           ) : (
-                            <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-emerald-400">
-                              <CheckCircle2 className="h-3 w-3" />
-                              <span>{t("sessionsHubBroadcastStatusSent")}</span>
+                            <span
+                              title={item.error}
+                              className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--status-error)]"
+                            >
+                              <XCircle className="h-3 w-3" />
+                              <span className="max-w-[110px] truncate">
+                                {item.error || t("sessionsHubBroadcastStatusFailed")}
+                              </span>
                             </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {receiptSuccessItems.length > 0 && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-indigo-400/20 pt-2">
+                      <button
+                        type="button"
+                        disabled={summarizing || !activeSessionId}
+                        title={t("sessionsHubSummarizeAiTooltip")}
+                        onClick={() =>
+                          void handleCollectSummary(
+                            "synthesize_with_ai",
+                            receiptSuccessItems.map((i) => i.sessionId),
+                            receiptTurnIdMap,
+                            lastBroadcastPrompt,
                           )
+                        }
+                        className="inline-flex items-center gap-1 rounded-md bg-indigo-500 px-2 py-1 text-[10.5px] font-medium text-white hover:opacity-90 disabled:opacity-40"
+                      >
+                        {summarizing ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3 w-3" />
+                        )}
+                        <span>{t("sessionsHubSummarizeAiBtn")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={summarizing || !activeSessionId}
+                        title={t("sessionsHubSummarizeRecordTooltip")}
+                        onClick={() =>
+                          void handleCollectSummary(
+                            "insert_record",
+                            receiptSuccessItems.map((i) => i.sessionId),
+                            receiptTurnIdMap,
+                            lastBroadcastPrompt,
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                      >
+                        <FileText className="h-3 w-3" />
+                        <span>{t("sessionsHubSummarizeRecordBtn")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={summarizing}
+                        onClick={() =>
+                          void handleCollectSummary(
+                            "preview",
+                            receiptSuccessItems.map((i) => i.sessionId),
+                            receiptTurnIdMap,
+                            lastBroadcastPrompt,
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                      >
+                        <ClipboardCopy className="h-3 w-3" />
+                        <span>{t("sessionsHubSummarizeCopyBtn")}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Session Tree View */}
+          {sessionTreeRoots.length === 0 ? (
+            <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+              {t("sessionsHubEmpty")}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {(() => {
+                const renderTreeNode = (node: SessionTreeNode) => {
+                  const sess = node.session;
+                  const isSelf = sess.id === activeSessionId;
+                  const isChecked = !isSelf && checkedSet.has(sess.id);
+                  const isRunning =
+                    runningSessions[sess.id] === true || sess.workerStatus === "running";
+                  const projName = sess.projectId ? projectNameById.get(sess.projectId) : null;
+                  const hasChildren = node.children.length > 0;
+                  const isCollapsed =
+                    !query.trim() &&
+                    !activeAncestors.has(sess.id) &&
+                    node.runningDescendantCount === 0 &&
+                    Boolean(collapsedTreeIds[sess.id]);
+
+                  return (
+                    <div key={sess.id} className="flex flex-col">
+                      <div
+                        className={`group flex w-full items-center gap-1.5 rounded-xl border px-2 py-1.5 transition-colors ${
+                          isSelf
+                            ? "border-[var(--border-subtle)] bg-[var(--bg-surface)]/80"
+                            : isChecked
+                              ? "border-indigo-400/40 bg-indigo-500/10"
+                              : "border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        {hasChildren ? (
+                          <button
+                            type="button"
+                            aria-expanded={!isCollapsed}
+                            aria-label={
+                              isCollapsed
+                                ? t("subagentExpandChildren", { count: node.descendantCount })
+                                : t("subagentCollapseChildren")
+                            }
+                            onClick={() =>
+                              setCollapsedTreeIds((prev) => ({
+                                ...prev,
+                                [sess.id]: !isCollapsed,
+                              }))
+                            }
+                            title={
+                              isCollapsed
+                                ? t("subagentExpandChildren", { count: node.descendantCount })
+                                : t("subagentCollapseChildren")
+                            }
+                            className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                          >
+                            {isCollapsed ? (
+                              <ChevronRight className="h-3 w-3" />
+                            ) : (
+                              <ChevronDown className="h-3 w-3" />
+                            )}
+                          </button>
+                        ) : (
+                          <span className="w-4 shrink-0" aria-hidden="true" />
+                        )}
+
+                        {!isSelf ? (
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            aria-label={sess.title}
+                            onChange={() => toggleChecked(sess.id)}
+                            className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-indigo-500"
+                          />
                         ) : (
                           <span
-                            title={item.error}
-                            className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--status-error)]"
-                          >
-                            <XCircle className="h-3 w-3" />
-                            <span className="max-w-[110px] truncate">
-                              {item.error || t("sessionsHubBroadcastStatusFailed")}
-                            </span>
-                          </span>
+                            className="h-2 w-2 shrink-0 rounded-full bg-[var(--status-running)]/70"
+                            aria-hidden="true"
+                          />
                         )}
-                      </button>
-                    );
-                  })}
-                </div>
 
-                {receiptSuccessItems.length > 0 && (
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-indigo-400/20 pt-2">
-                    <button
-                      type="button"
-                      disabled={summarizing || !activeSessionId}
-                      title={t("sessionsHubSummarizeAiTooltip")}
-                      onClick={() =>
-                        void handleCollectSummary(
-                          "synthesize_with_ai",
-                          receiptSuccessItems.map((i) => i.sessionId),
-                          receiptTurnIdMap,
-                          lastBroadcastPrompt,
-                        )
-                      }
-                      className="inline-flex items-center gap-1 rounded-md bg-indigo-500 px-2 py-1 text-[10.5px] font-medium text-white hover:opacity-90 disabled:opacity-40"
-                    >
-                      {summarizing ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <Sparkles className="h-3 w-3" />
-                      )}
-                      <span>{t("sessionsHubSummarizeAiBtn")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={summarizing || !activeSessionId}
-                      title={t("sessionsHubSummarizeRecordTooltip")}
-                      onClick={() =>
-                        void handleCollectSummary(
-                          "insert_record",
-                          receiptSuccessItems.map((i) => i.sessionId),
-                          receiptTurnIdMap,
-                          lastBroadcastPrompt,
-                        )
-                      }
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                    >
-                      <FileText className="h-3 w-3" />
-                      <span>{t("sessionsHubSummarizeRecordBtn")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={summarizing}
-                      onClick={() =>
-                        void handleCollectSummary(
-                          "preview",
-                          receiptSuccessItems.map((i) => i.sessionId),
-                          receiptTurnIdMap,
-                          lastBroadcastPrompt,
-                        )
-                      }
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                    >
-                      <ClipboardCopy className="h-3 w-3" />
-                      <span>{t("sessionsHubSummarizeCopyBtn")}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            isSelf ? void selectSession(sess.id) : setInspectedId(sess.id)
+                          }
+                          title={t("sessionsHubClickToInspectHint")}
+                          className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                isRunning
+                                  ? "animate-pulse bg-[var(--status-running)]"
+                                  : sess.workerStatus === "completed"
+                                    ? "bg-[var(--status-success)]"
+                                    : sess.workerStatus === "failed"
+                                      ? "bg-[var(--status-error)]"
+                                      : "bg-[var(--text-muted)]/50"
+                              }`}
+                            />
+                            <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                              {sess.title}
+                            </span>
+                            {hasChildren && (
+                              <span
+                                className={`shrink-0 rounded px-1 py-px font-mono text-[9.5px] ${
+                                  node.runningDescendantCount > 0
+                                    ? "bg-[var(--status-running)]/12 font-medium text-[var(--status-running)]"
+                                    : "bg-[var(--ds-tile)] text-[var(--text-muted)]"
+                                }`}
+                              >
+                                {node.runningDescendantCount > 0
+                                  ? `${node.runningDescendantCount}/${node.descendantCount}`
+                                  : node.descendantCount}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 truncate pl-3 text-[10.5px] text-[var(--text-muted)]">
+                            {isRunning ? (
+                              <span className="font-medium text-[var(--status-running)]">
+                                {t("sessionsHubRunning")}
+                              </span>
+                            ) : (
+                              <span>{formatRelativeShort(sess.updatedAt)}</span>
+                            )}
+                            {sess.workerRole && (
+                              <span className="max-w-[110px] truncate rounded bg-[var(--ds-tile)] px-1 py-px text-[9.5px] text-[var(--text-secondary)]">
+                                {sess.workerRole}
+                              </span>
+                            )}
+                            {sess.modelId && <span className="truncate">· {sess.modelId}</span>}
+                            {scope === "all" && projName && (
+                              <span className="truncate">· {projName}</span>
+                            )}
+                            {sess.worktreeBranch && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 font-mono">
+                                · <GitBranch className="h-2.5 w-2.5" />
+                                {sess.worktreeBranch}
+                              </span>
+                            )}
+                          </div>
+                        </button>
 
-        {/* Session Inbox List */}
-        {candidateSessions.length === 0 ? (
-          <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-            {t("sessionsHubEmpty")}
-          </div>
-        ) : (
-          <div className="flex flex-col gap-1">
-            {candidateSessions.map((sess) => {
-              const isChecked = checkedSet.has(sess.id);
-              const isRunning = runningSessions[sess.id] === true;
-              const projName = sess.projectId ? projectNameById.get(sess.projectId) : null;
-              return (
-                <div
-                  key={sess.id}
-                  className={`group flex w-full items-center gap-2 rounded-xl border px-2.5 py-2 transition-colors ${
-                    isChecked
-                      ? "border-indigo-400/40 bg-indigo-500/10"
-                      : "border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]"
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    aria-label={sess.title}
-                    onChange={() => toggleChecked(sess.id)}
-                    className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-indigo-500"
-                  />
+                        {/* Hover Quick Actions — Zero Clutter at Rest */}
+                        {!isSelf && (
+                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                insertComposerText(formatSessionContextUri(sess.id));
+                                showToast(
+                                  t("composerSessionRefPastedToast", { title: sess.title }),
+                                  "success",
+                                );
+                              }}
+                              title={t("sessionsHubQuoteToCurrent")}
+                              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-indigo-300 hover:bg-indigo-500/15"
+                            >
+                              <Link2 className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void copySessionContext(sess.id)}
+                              title={t("copySessionContextTooltip")}
+                              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                              <ClipboardCopy className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void selectSession(sess.id)}
+                              title={t("sessionsHubOpenSession")}
+                              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setInspectedId(sess.id)}
-                    title={t("sessionsHubClickToInspectHint")}
-                    className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          isRunning
-                            ? "animate-pulse bg-[var(--status-running)]"
-                            : "bg-[var(--text-muted)]/50"
-                        }`}
-                      />
-                      <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                        {sess.title}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5 truncate pl-3 text-[10.5px] text-[var(--text-muted)]">
-                      {isRunning ? (
-                        <span className="font-medium text-[var(--status-running)]">
-                          {t("sessionsHubRunning")}
-                        </span>
-                      ) : (
-                        <span>{formatRelativeShort(sess.updatedAt)}</span>
-                      )}
-                      {sess.modelId && <span className="truncate">· {sess.modelId}</span>}
-                      {scope === "all" && projName && (
-                        <span className="truncate">· {projName}</span>
-                      )}
-                      {sess.worktreeBranch && (
-                        <span className="inline-flex shrink-0 items-center gap-0.5 font-mono">
-                          · <GitBranch className="h-2.5 w-2.5" />
-                          {sess.worktreeBranch}
-                        </span>
+                      {hasChildren && !isCollapsed && (
+                        <div className="mt-0.5 ml-4 flex flex-col gap-0.5 border-l border-[var(--border-subtle)]/80 pl-2">
+                          {node.children.map((child) => renderTreeNode(child))}
+                        </div>
                       )}
                     </div>
-                  </button>
+                  );
+                };
 
-                  {/* Hover Quick Actions — Zero Clutter at Rest */}
-                  <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        insertComposerText(formatSessionContextUri(sess.id));
-                        showToast(
-                          t("composerSessionRefPastedToast", { title: sess.title }),
-                          "success",
-                        );
-                      }}
-                      title={t("sessionsHubQuoteToCurrent")}
-                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-indigo-300 hover:bg-indigo-500/15"
-                    >
-                      <Link2 className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void copySessionContext(sess.id)}
-                      title={t("copySessionContextTooltip")}
-                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                    >
-                      <ClipboardCopy className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void selectSession(sess.id)}
-                      title={t("sessionsHubOpenSession")}
-                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                return sessionTreeRoots.map((root) => renderTreeNode(root));
+              })()}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Floating Broadcast Command Dock — Appears Cleanly Only When 1+ Sessions Checked */}
       {isBroadcastMode && (

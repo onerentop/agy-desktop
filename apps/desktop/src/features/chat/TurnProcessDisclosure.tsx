@@ -293,11 +293,12 @@ function CompactThinkingRow({
       {open && (
         <div
           ref={thinkScrollRef}
+          data-streaming={streaming ? "true" : "false"}
           onScroll={(e) => {
             const el = e.currentTarget;
             thinkPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
           }}
-          className="selectable-content mt-1 mb-1 ml-2 max-h-56 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile-deep)]/60 px-3 py-2 text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
+          className="prism-thought-panel selectable-content mt-1 mb-1 ml-2 max-h-56 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile-deep)]/60 px-3 py-2 text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]"
         >
           {effectiveText}
         </div>

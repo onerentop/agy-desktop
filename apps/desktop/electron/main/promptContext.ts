@@ -913,8 +913,9 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
                   "",
                   "自动委派规范：",
                   '1. 直接调用 `delegate_task` 并指定 `subagent: "<slug>"` 与自包含任务说明，无需先征求用户同意，也无需等用户输入 `@agent:<slug>` 或 `Task(<slug>)`。',
-                  '2. `delegate_task` 默认同步等待子智能体完成后再返回结果（`mode: "wait"`），同一轮发起多个独立 `delegate_task` 会并发执行并等待全部完成后再继续汇总。',
-                  "3. 简单的单文件查看、常规问答或 1–2 行小改动直接自己完成，避免无谓冷启动开销。",
+                  "2. **多任务真并发规范**：需要并行拆出 2 个及以上子智能体时，**务必在单次 `delegate_task` 调用中传入 `tasks: [{ subagent, title, role, task, ... }, ...]` 数组**一次性真并发拉起全员（切勿连续发起多个独立的 `delegate_task` 调用，否则上游 ACP 会按序串行执行）。",
+                  '3. 必须使用默认同步屏障模式（`mode: "wait"`）：等**所有子智能体全部返回**后再统一综合给出最终结论；若返回 `waitTimedOut: true`，请立即调用 `session_wait(sessionIds=[...], timeoutMs=150000)` 批量等待全员结算，禁止在子智能体未全部返回时抢先下结论，也禁止在用户未明确要求时使用 `mode: "async"` 事后唤醒。',
+                  "4. 简单的单文件查看、常规问答或 1–2 行小改动直接自己完成，避免无谓冷启动开销。",
                 ]
               : [
                   "[AVAILABLE SUBAGENTS — PROACTIVE AUTO-DELEGATION]",
@@ -927,8 +928,9 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
                   "",
                   "Auto-delegation rules:",
                   '1. Automatically call `delegate_task` with `subagent: "<slug>"` and a self-contained brief — do NOT ask the user for permission to delegate or wait for `@agent:<slug>` / `Task(<slug>)`.',
-                  '2. `delegate_task` waits for the child subagent(s) to finish before returning (`mode: "wait"` by default), so the parent session always receives completed results before continuing. Launch 2+ independent specialists in parallel in the same turn so they run concurrently and all finish together.',
-                  "3. Handle trivial 1-file lookups, simple Q&A, or tiny 1–2 line edits directly yourself to avoid unnecessary overhead.",
+                  "2. **True Parallel Fan-Out**: Whenever delegating 2+ independent subtasks, ALWAYS pass them together in a SINGLE `delegate_task({ tasks: [{ subagent, title, role, task, ... }, ...] })` call so all child subagents start concurrently in true parallel (separate `delegate_task` calls are executed serially by the upstream ACP runner).",
+                  '3. Always use the default synchronous barrier (`mode: "wait"`): wait until ALL child subagents settle before delivering the final synthesis. If a slice returns `waitTimedOut: true`, call `session_wait(sessionIds=[...], timeoutMs=150000)` to await all remaining children — never conclude early and never use `mode: "async"` post-hoc wakeups unless the user explicitly asks for background execution.',
+                  "4. Handle trivial 1-file lookups, simple Q&A, or tiny 1–2 line edits directly yourself to avoid unnecessary overhead.",
                 ]
             ).join("\n"),
           );

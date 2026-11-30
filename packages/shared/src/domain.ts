@@ -17,6 +17,15 @@ export type AuthMethod = z.infer<typeof AuthMethodSchema>;
 export const ThemeModeSchema = z.enum(["dark", "light", "system"]);
 export type ThemeMode = z.infer<typeof ThemeModeSchema>;
 
+export const PrismPaletteSchema = z.enum([
+  "default",
+  "deep-obsidian",
+  "warm-charcoal",
+  "light-crystal",
+  "warm-alabaster",
+]);
+export type PrismPalette = z.infer<typeof PrismPaletteSchema>;
+
 export const TurnStatusSchema = z.enum(["running", "completed", "cancelled", "error"]);
 export type TurnStatus = z.infer<typeof TurnStatusSchema>;
 
@@ -1372,6 +1381,10 @@ export const AppConfigSchema = z.object({
   sidebarRunningIndicators: z.boolean().default(true),
   showScheduledNav: z.boolean().default(true),
   activePluginThemeId: z.string().nullable().default(null),
+  prismPalette: PrismPaletteSchema.default("default"),
+  prismEffects: z.boolean().default(false),
+  prismContextVial: z.boolean().default(false),
+  prismMascot: z.boolean().default(false),
   closeBehavior: CloseBehaviorSchema.default("ask"),
   windowBounds: WindowBoundsSchema.nullable().default(null),
   keybindings: z.record(z.string(), z.string()).default({}),
