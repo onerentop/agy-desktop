@@ -59,7 +59,6 @@ import { RadialMenu } from "./RadialMenu.tsx";
 import { type RewindScope, type RewindTarget, RewindTurnModal } from "./RewindTurnModal.tsx";
 import { SelectionQuoteBar } from "./SelectionQuoteBar.tsx";
 import {
-  ActiveSubagentsStrip,
   DelegatedWakeupBar,
   extractInlineSubagentMention,
   parseDelegatedWakeupMessage,
@@ -1969,12 +1968,6 @@ export function ChatPane() {
           onRespond={(reqId, optionIds, customAnswer) =>
             void respondAsk(activeSession.id, reqId, optionIds, customAnswer)
           }
-        />
-        <ActiveSubagentsStrip
-          parentSessionId={activeSession.id}
-          workers={derivedWorkers}
-          maxWidth={liveChatWidth}
-          onSelectWorker={(workerId) => void selectSession(workerId)}
         />
         <TaskDock
           sessionId={activeSession.id}
