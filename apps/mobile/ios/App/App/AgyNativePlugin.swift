@@ -22,6 +22,7 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
         CAPPluginMethod(name: "stopNativeSpeechRecognition", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "speakText", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stopSpeak", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "exportTextFile", returnType: CAPPluginReturnPromise),
     ]
 
     private static let defaultFetchTimeoutSeconds: TimeInterval = 15.0
@@ -662,6 +663,92 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
             }
             self.notifyListeners("ttsState", data: ["speaking": false])
             call.resolve()
+        }
+    }
+
+    // MARK: - Native Text File Export & iOS Share Sheet
+
+    @objc public func exportTextFile(_ call: CAPPluginCall) {
+        let rawName = call.getString("filename")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "session.md"
+        guard let content = call.getString("content") else {
+            call.reject("Missing content")
+            return
+        }
+
+        let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|\r\n\t")
+        let cleaned = rawName
+            .components(separatedBy: forbidden)
+            .joined(separator: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let safeName = cleaned.isEmpty ? "session.md" : String(cleaned.prefix(80))
+
+        guard let docsUrl = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            call.reject("Unable to access app Documents directory")
+            return
+        }
+        let exportsDir = docsUrl.appendingPathComponent("Exports", isDirectory: true)
+        let fileUrl = exportsDir.appendingPathComponent(safeName)
+
+        do {
+            try FileManager.default.createDirectory(at: exportsDir, withIntermediateDirectories: true)
+            guard let data = content.data(using: .utf8) else {
+                call.reject("Failed to encode UTF-8 content")
+                return
+            }
+            try data.write(to: fileUrl, options: .atomic)
+        } catch {
+            call.reject("Failed to write export file: \(error.localizedDescription)")
+            return
+        }
+
+        let location = "文件 App › 我的 iPhone › AGY Remote › Exports"
+        DispatchQueue.main.async {
+            guard let presenter = self.bridge?.viewController else {
+                call.resolve([
+                    "saved": true,
+                    "shared": false,
+                    "cancelled": false,
+                    "filename": safeName,
+                    "location": location,
+                ])
+                return
+            }
+
+            let activityVC = UIActivityViewController(activityItems: [fileUrl], applicationActivities: nil)
+            if let popover = activityVC.popoverPresentationController {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(
+                    x: presenter.view.bounds.midX,
+                    y: presenter.view.bounds.maxY - 60,
+                    width: 1,
+                    height: 1
+                )
+                popover.permittedArrowDirections = []
+            }
+            var resolved = false
+            activityVC.completionWithItemsHandler = { _, completed, _, activityError in
+                if resolved { return }
+                resolved = true
+                if let err = activityError {
+                    call.resolve([
+                        "saved": true,
+                        "shared": false,
+                        "cancelled": false,
+                        "filename": safeName,
+                        "location": location,
+                        "shareError": err.localizedDescription,
+                    ])
+                    return
+                }
+                call.resolve([
+                    "saved": true,
+                    "shared": completed,
+                    "cancelled": !completed,
+                    "filename": safeName,
+                    "location": location,
+                ])
+            }
+            presenter.present(activityVC, animated: true)
         }
     }
 

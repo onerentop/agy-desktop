@@ -110,6 +110,21 @@ export interface TtsStatePayload {
   speaking: boolean;
 }
 
+export interface ExportTextFileOptions {
+  filename: string;
+  content: string;
+  mimeType?: string;
+}
+
+export interface ExportTextFileResult {
+  saved: boolean;
+  shared?: boolean;
+  cancelled?: boolean;
+  filename: string;
+  location?: string;
+  fallback?: "web_share" | "browser_download";
+}
+
 export interface AudioCaptureSessionHandle {
   stop: (cancel?: boolean) => Promise<AudioCaptureStopResult>;
 }
@@ -135,6 +150,7 @@ export interface AgyNativePlugin {
   stopNativeSpeechRecognition(options?: { cancel?: boolean }): Promise<SpeechTextPayload>;
   speakText(options: SpeakTextOptions): Promise<void>;
   stopSpeak(): Promise<void>;
+  exportTextFile(options: ExportTextFileOptions): Promise<ExportTextFileResult>;
   addListener(
     eventName: "sseOpen",
     listenerFunc: (payload: NativeSseOpenPayload) => void,
@@ -212,6 +228,7 @@ export interface MobileBridge {
     onStateChange?: (speaking: boolean) => void;
   }) => Promise<void>;
   stopSpeak?: () => Promise<void>;
+  exportTextFile?: (options: ExportTextFileOptions) => Promise<ExportTextFileResult>;
   onAppResume(listener: () => void): () => void;
   onAppUrlOpen?: (listener: (url: string) => void) => () => void;
 }
@@ -400,6 +417,55 @@ function createWebBridge(): MobileBridge {
 
     async stopSpeak(): Promise<void> {
       stopWebSynthesis();
+    },
+
+    async exportTextFile(options: ExportTextFileOptions): Promise<ExportTextFileResult> {
+      const mimeType = options.mimeType || "text/markdown;charset=utf-8";
+      const safeName =
+        options.filename
+          .replace(/[\\/:*?"<>|\r\n\t]+/g, "-")
+          .replace(/^\.+/, "")
+          .trim()
+          .slice(0, 80) || "session.md";
+
+      if (typeof File !== "undefined" && typeof navigator !== "undefined" && navigator.share) {
+        try {
+          const file = new File([options.content], safeName, { type: mimeType });
+          if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
+            await navigator.share({ title: safeName, files: [file] });
+            return {
+              saved: true,
+              shared: true,
+              cancelled: false,
+              filename: safeName,
+              location: "系统分享 / 文件",
+              fallback: "web_share",
+            };
+          }
+        } catch (err) {
+          if (err instanceof DOMException && err.name === "AbortError") {
+            return { saved: false, shared: false, cancelled: true, filename: safeName };
+          }
+        }
+      }
+
+      const blob = new Blob([options.content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = safeName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return {
+        saved: true,
+        shared: false,
+        cancelled: false,
+        filename: safeName,
+        location: "浏览器下载目录",
+        fallback: "browser_download",
+      };
     },
 
     onAppResume(listener: () => void): () => void {
@@ -699,6 +765,22 @@ function createNativeBridge(): MobileBridge {
         await AgyNative.stopSpeak();
       } catch {
         stopWebSynthesis();
+      }
+    },
+
+    async exportTextFile(options: ExportTextFileOptions): Promise<ExportTextFileResult> {
+      const mimeType = options.mimeType || "text/markdown";
+      try {
+        return await AgyNative.exportTextFile({
+          filename: options.filename,
+          content: options.content,
+          mimeType,
+        });
+      } catch (err) {
+        if (isPluginMethodUnimplemented(err)) {
+          throw new Error("当前安装包版本暂不支持原生文件导出，请更新最新客户端或先使用「复制对话内容」");
+        }
+        throw err;
       }
     },
 

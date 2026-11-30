@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { getMobileBridge } from "../services/nativeBridge.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import { showToast } from "./ToastHost.tsx";
 
@@ -51,21 +52,14 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function triggerMarkdownDownload(title: string, markdown: string) {
+function buildExportFilename(title: string): string {
   const safeName =
     title
-      .replace(/[\\/:*?"<>|]+/g, "-")
+      .replace(/[\\/:*?"<>|\r\n\t]+/g, "-")
       .replace(/\s+/g, "_")
+      .replace(/^\.+/, "")
       .slice(0, 60) || "session";
-  const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${safeName}.md`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return `${safeName}.md`;
 }
 
 export function SessionActionSheet({
@@ -189,9 +183,32 @@ export function SessionActionSheet({
     setBusyAction("export");
     try {
       const { title, markdown } = await fetchSessionMarkdown(session.id);
-      triggerMarkdownDownload(title, markdown);
-      showToast("已导出 Markdown 文件", "success");
-      onClose();
+      const filename = buildExportFilename(title);
+      const bridge = getMobileBridge();
+      if (!bridge.exportTextFile) {
+        throw new Error("当前运行环境不支持文件导出，请使用「复制对话内容」");
+      }
+      const res = await bridge.exportTextFile({
+        filename,
+        content: markdown,
+        mimeType: "text/markdown",
+      });
+      if (res.saved) {
+        if (res.shared) {
+          showToast(
+            res.location ? `已分享并保存至 ${res.location}` : `已导出 ${res.filename}`,
+            "success",
+          );
+        } else {
+          showToast(
+            res.location ? `已保存至 ${res.location}` : `已保存 ${res.filename}`,
+            "success",
+          );
+        }
+        onClose();
+      } else if (res.cancelled) {
+        showToast("已取消导出", "default");
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {

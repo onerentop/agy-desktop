@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
-  it("implements all 12 Capacitor plugin methods and 8 native events in AgyNativePlugin.swift", () => {
+  it("implements all 13 Capacitor plugin methods and 8 native events in AgyNativePlugin.swift", () => {
     const swiftPath = path.join(iosRoot, "App/AgyNativePlugin.swift");
     const source = fs.readFileSync(swiftPath, "utf8");
 
@@ -51,6 +51,7 @@ describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
       "stopNativeSpeechRecognition",
       "speakText",
       "stopSpeak",
+      "exportTextFile",
     ]) {
       expect(source).toContain(`CAPPluginMethod(name: "${method}"`);
       expect(source).toContain(`@objc public func ${method}(`);
@@ -99,6 +100,8 @@ describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
     expect(plist).toContain("<string>agy</string>");
     expect(plist).toContain("<key>ITSAppUsesNonExemptEncryption</key>");
     expect(plist).toMatch(/<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/);
+    expect(plist).toMatch(/<key>UIFileSharingEnabled<\/key>\s*<true\/>/);
+    expect(plist).toMatch(/<key>LSSupportsOpeningDocumentsInPlace<\/key>\s*<true\/>/);
   });
 
   it("patches only the App Release configuration for manual, automatic, and unsigned signing", () => {

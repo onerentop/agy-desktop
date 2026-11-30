@@ -4,19 +4,24 @@ import android.Manifest;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.provider.MediaStore;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -40,6 +45,8 @@ import com.getcapacitor.annotation.PermissionCallback;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -1178,5 +1185,85 @@ public class AgyNativePlugin extends Plugin {
         JSObject obj = new JSObject();
         obj.put("speaking", speaking);
         notifyListeners("ttsState", obj);
+    }
+
+    @PluginMethod
+    public void exportTextFile(PluginCall call) {
+        String rawName = call.getString("filename", "session.md");
+        String content = call.getString("content");
+        String mimeType = call.getString("mimeType", "text/markdown");
+        if (content == null) {
+            call.reject("Missing content");
+            return;
+        }
+        String cleaned = rawName == null ? "" : rawName.replaceAll("[/\\\\:*?\"<>|\\r\\n\\t]+", "-").trim();
+        while (cleaned.startsWith(".")) {
+            cleaned = cleaned.substring(1);
+        }
+        String safeName = cleaned.isEmpty() ? "session.md" : cleaned.substring(0, Math.min(cleaned.length(), 80));
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Android context unavailable");
+            return;
+        }
+
+        try {
+            String location;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                values.put(MediaStore.Downloads.MIME_TYPE, mimeType != null && !mimeType.isEmpty() ? mimeType : "text/markdown");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/AGY-Remote");
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                ContentResolver resolver = ctx.getContentResolver();
+                Uri itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (itemUri == null) {
+                    call.reject("Failed to create download entry");
+                    return;
+                }
+                try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                    if (out == null) {
+                        call.reject("Failed to open download output stream");
+                        return;
+                    }
+                    out.write(bytes);
+                    out.flush();
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Downloads.IS_PENDING, 0);
+                resolver.update(itemUri, done, null, null);
+                location = "文件管理 › Download › AGY-Remote › " + safeName;
+            } else {
+                File baseDir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+                if (baseDir == null) {
+                    baseDir = ctx.getFilesDir();
+                }
+                File exportsDir = new File(baseDir, "Exports");
+                if (!exportsDir.exists() && !exportsDir.mkdirs()) {
+                    call.reject("Failed to create Exports directory");
+                    return;
+                }
+                File target = new File(exportsDir, safeName);
+                try (FileOutputStream fos = new FileOutputStream(target)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+                location = target.getAbsolutePath();
+            }
+
+            JSObject res = new JSObject();
+            res.put("saved", true);
+            res.put("shared", false);
+            res.put("cancelled", false);
+            res.put("filename", safeName);
+            res.put("location", location);
+            call.resolve(res);
+        } catch (Exception err) {
+            Log.e(TAG, "exportTextFile failed", err);
+            call.reject("Failed to export file: " + err.getMessage());
+        }
     }
 }
