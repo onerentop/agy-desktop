@@ -753,4 +753,96 @@ describe("appStore resilience & cleanup", () => {
     expect(repin.pinned).toBe(true);
     expect(repin.showScrollBottom).toBe(false);
   });
+
+  it("handles turn_steered by atomically resetting live buffers & timer before post-steer thinking arrives", () => {
+    const bridge = installMockDomAndBridge();
+    bridge.sessions.getTranscript = vi.fn().mockResolvedValue({
+      turns: [],
+      blocks: [],
+      planApprovals: [],
+      pendingPermissions: [],
+      pendingAsks: [],
+      queuedPrompts: [],
+    });
+    bridge.sessions.list = vi.fn().mockResolvedValue([makeSession("s-steer")]);
+
+    useAppStore.setState({
+      activeSessionId: "s-steer",
+      runningSessions: { "s-steer": true },
+      turnStartedAtBySession: { "s-steer": 10_000 },
+      streamingTextBySession: { "s-steer": "Old pre-steer partial answer" },
+      streamingThinkingBySession: { "s-steer": "Old pre-steer thinking" },
+      streamingToolsBySession: {
+        "s-steer": [{ toolCallId: "old-tool", title: "Read", kind: "read", status: "completed" }],
+      },
+      streamingTimelineBySession: {
+        "s-steer": [{ kind: "thinking", id: "live-old", text: "Old pre-steer thinking" }],
+      },
+    });
+
+    // Backend emits turn_steered right after sealing pre-steer blocks and BEFORE sending steer prompt
+    useAppStore.getState().handleAgentEvent({
+      type: "turn_steered",
+      sessionId: "s-steer",
+      turnId: "turn-1",
+      startedAt: 55_000,
+    });
+
+    let state = useAppStore.getState();
+    expect(state.runningSessions["s-steer"]).toBe(true);
+    expect(state.turnStartedAtBySession["s-steer"]).toBe(55_000);
+    expect(state.streamingTextBySession["s-steer"]).toBe("");
+    expect(state.streamingThinkingBySession["s-steer"]).toBe("");
+    expect(state.streamingToolsBySession["s-steer"]).toEqual([]);
+    expect(state.streamingTimelineBySession["s-steer"]).toEqual([]);
+
+    // Post-steer thinking arrives first, followed by post-steer answer -> both preserved cleanly
+    useAppStore.getState().handleAgentEvent({
+      type: "thinking_delta",
+      sessionId: "s-steer",
+      turnId: "turn-1",
+      delta: "先思考联网审查要点",
+    });
+    vi.advanceTimersByTime(50);
+    state = useAppStore.getState();
+    expect(state.streamingThinkingBySession["s-steer"]).toBe("先思考联网审查要点");
+    expect(state.streamingTimelineBySession["s-steer"]).toHaveLength(1);
+    expect(state.streamingTextBySession["s-steer"]).toBe("");
+  });
+
+  it("steerQueuedPrompt invokes IPC and refreshes active transcript only when steer succeeds", async () => {
+    const steerMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, queued: true, reason: "steer_unavailable" })
+      .mockResolvedValueOnce({ ok: true, turnId: "turn-1" });
+    const bridge = installMockDomAndBridge({
+      agent: {
+        respondPermission: vi.fn().mockResolvedValue(undefined),
+        respondAsk: vi.fn().mockResolvedValue(undefined),
+        resolvePlan: vi.fn().mockResolvedValue(undefined),
+        steerQueuedPrompt: steerMock,
+      },
+    });
+    const getTranscriptMock = vi.fn().mockResolvedValue({
+      turns: [],
+      blocks: [],
+      planApprovals: [],
+      pendingPermissions: [],
+      pendingAsks: [],
+      queuedPrompts: [],
+    });
+    bridge.sessions.getTranscript = getTranscriptMock;
+    bridge.sessions.list = vi.fn().mockResolvedValue([makeSession("s-q")]);
+
+    useAppStore.setState({ activeSessionId: "s-q" });
+
+    const unavailable = await useAppStore.getState().steerQueuedPrompt("s-q", "q-1");
+    expect(unavailable).toEqual({ ok: false, queued: true, reason: "steer_unavailable" });
+    expect(getTranscriptMock).not.toHaveBeenCalled();
+
+    const succeeded = await useAppStore.getState().steerQueuedPrompt("s-q", "q-1");
+    expect(succeeded).toEqual({ ok: true, turnId: "turn-1" });
+    expect(steerMock).toHaveBeenCalledWith("s-q", "q-1");
+    expect(getTranscriptMock).toHaveBeenCalledTimes(1);
+  });
 });

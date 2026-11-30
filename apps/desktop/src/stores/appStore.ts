@@ -418,6 +418,10 @@ interface AppState {
   setAskDraft: (requestId: string, patch: Partial<AskDraft>) => void;
   clearAskDraft: (requestId: string) => void;
   removeQueuedPrompt: (sessionId: string, queueItemId: string) => Promise<void>;
+  steerQueuedPrompt: (
+    sessionId: string,
+    queueItemId: string,
+  ) => Promise<{ ok: boolean; turnId?: string; queued?: boolean; reason?: string }>;
   showToast: (text: string, kind?: "info" | "error" | "success") => void;
   dismissToast: (id: string) => void;
   handleAgentEvent: (event: AcpNormalizedEvent) => void;
@@ -2201,6 +2205,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     await window.agyDesktop.agent.removeQueuedPrompt(sessionId, queueItemId);
   },
 
+  steerQueuedPrompt: async (sessionId, queueItemId) => {
+    const res = await window.agyDesktop.agent.steerQueuedPrompt(sessionId, queueItemId);
+    if (res.ok && get().activeSessionId === sessionId) {
+      await get().refreshActiveTranscript();
+    }
+    return res;
+  },
+
   showToast: (text, kind = "info") => {
     const durationMs = kind === "error" ? 8000 : 4000;
     const now = Date.now();
@@ -2395,6 +2407,40 @@ export const useAppStore = create<AppState>((set, get) => ({
             },
           };
         });
+        break;
+      case "turn_steered":
+        pendingStreamDeltas.delete(event.sessionId);
+        set((s) => ({
+          runningSessions: { ...s.runningSessions, [event.sessionId]: true },
+          settlingSessions: omitKey(s.settlingSessions, event.sessionId),
+          turnStartedAtBySession: {
+            ...s.turnStartedAtBySession,
+            [event.sessionId]: event.startedAt,
+          },
+          runtimeStatusBySession: {
+            ...s.runtimeStatusBySession,
+            [event.sessionId]: { status: "preparing" },
+          },
+          streamingTextBySession: {
+            ...s.streamingTextBySession,
+            [event.sessionId]: "",
+          },
+          streamingThinkingBySession: {
+            ...s.streamingThinkingBySession,
+            [event.sessionId]: "",
+          },
+          streamingToolsBySession: {
+            ...s.streamingToolsBySession,
+            [event.sessionId]: [],
+          },
+          streamingTimelineBySession: {
+            ...s.streamingTimelineBySession,
+            [event.sessionId]: [],
+          },
+        }));
+        if (get().activeSessionId === event.sessionId) {
+          void get().refreshActiveTranscript();
+        }
         break;
       case "runtime_status":
         set((s) => ({

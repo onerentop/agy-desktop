@@ -614,6 +614,10 @@ export interface AgyDesktopApi {
     sendPrompt: (input: SendPromptInput) => Promise<{ turnId: string; queued?: boolean }>;
     preattachSession: (sessionId: string) => Promise<void>;
     removeQueuedPrompt: (sessionId: string, queueItemId: string) => Promise<void>;
+    steerQueuedPrompt: (
+      sessionId: string,
+      queueItemId: string,
+    ) => Promise<{ ok: boolean; turnId?: string; queued?: boolean; reason?: string }>;
     cancelTurn: (sessionId: string) => Promise<void>;
     respondPermission: (input: {
       requestId: string;

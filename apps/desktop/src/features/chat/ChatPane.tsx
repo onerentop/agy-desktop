@@ -1390,8 +1390,10 @@ export function ChatPane() {
                         <TurnProcessDisclosure
                           entries={segment.entries}
                           summary={segment.summary}
-                          isActive={Boolean(turn?.status === "running" && isRunning)}
-                          turnStatus={turn?.status}
+                          isActive={Boolean(
+                            !segment.sealedBySteer && turn?.status === "running" && isRunning,
+                          )}
+                          turnStatus={segment.sealedBySteer ? "completed" : turn?.status}
                           forceReveal={hasHighlighted}
                           projectPath={effectiveWorkspacePath}
                           autoCollapseThinking={config.autoCollapseThinking}

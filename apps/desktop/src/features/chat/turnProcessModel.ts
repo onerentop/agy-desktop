@@ -39,6 +39,8 @@ export interface TurnProcessSegment {
   entries: ProcessEntry[];
   summary: ProcessSummaryCounts;
   lastBlockId: string;
+  /** True when a mid-turn steered user message already follows this segment in the same turn. */
+  sealedBySteer?: boolean;
 }
 
 export interface SingleBlockSegment {
@@ -715,7 +717,20 @@ export function projectTranscriptSegments(
     }
 
     const turn = turnId ? options.turnById.get(turnId) : undefined;
-    const turnSettled = turn?.status !== "running";
+    // If a mid-turn steered user block already follows this process group within the same turn,
+    // treat this earlier pre-steer segment as settled so it stops spinning and accumulating time.
+    let sealedBySteer = false;
+    if (turnId) {
+      for (let k = i; k < orderedBlocks.length; k += 1) {
+        const later = orderedBlocks[k];
+        if (!later || later.turnId !== turnId) break;
+        if (later.role === "user") {
+          sealedBySteer = true;
+          break;
+        }
+      }
+    }
+    const turnSettled = turn?.status !== "running" || sealedBySteer;
 
     const rawEntries = rawGroup.map(blockToRawProcessEntry);
 
@@ -735,6 +750,7 @@ export function projectTranscriptSegments(
         entries,
         summary,
         lastBlockId: lastBlock.id,
+        ...(sealedBySteer ? { sealedBySteer: true } : {}),
       });
     }
   }

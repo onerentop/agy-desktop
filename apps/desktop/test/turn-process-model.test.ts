@@ -617,4 +617,60 @@ describe("Turn process presentation & deduplication", () => {
       }),
     ).toEqual({ added: 3, removed: 0 });
   });
+
+  it("marks pre-steer process segments as sealedBySteer so earlier segments stop spinning mid-turn", () => {
+    const runningTurn: Turn = {
+      id: "turn-steered-live",
+      sessionId: "sess-1",
+      status: "running",
+      startedAt: 1000,
+      endedAt: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      thinkingTokens: 0,
+      preTreeOid: null,
+      postTreeOid: null,
+    };
+    const mkBlock = (
+      id: string,
+      role: TranscriptBlock["role"],
+      kind: TranscriptBlock["kind"],
+      payload: Record<string, unknown>,
+    ): TranscriptBlock => ({
+      id,
+      sessionId: "sess-1",
+      turnId: runningTurn.id,
+      role,
+      kind,
+      payload,
+      createdAt: 1000,
+    });
+
+    const blocks: TranscriptBlock[] = [
+      mkBlock("u1", "user", "text", { text: "Initial task" }),
+      mkBlock("th1", "assistant", "thinking", { text: "Pre-steer thought" }),
+      mkBlock("t1", "assistant", "tool_call", {
+        toolCallId: "tc-pre",
+        title: "Read a.ts",
+        kind: "read",
+        status: "in_progress",
+      }),
+      mkBlock("u2", "user", "text", { text: "Steered guidance", steered: true }),
+      mkBlock("th2", "assistant", "thinking", { text: "Post-steer thought" }),
+    ];
+
+    const segments = projectTranscriptSegments(blocks, {
+      projectPath: null,
+      turnById: new Map([[runningTurn.id, runningTurn]]),
+      showThinking: true,
+    });
+
+    const processSegments = segments.filter((s) => s.type === "process");
+    expect(processSegments).toHaveLength(2);
+    // Pre-steer process segment is sealed and settled (no spinning tools)
+    expect(processSegments[0]?.sealedBySteer).toBe(true);
+    expect(processSegments[0]?.summary.runningCount).toBe(0);
+    // Post-steer process segment remains active (not sealed)
+    expect(processSegments[1]?.sealedBySteer).toBeUndefined();
+  });
 });

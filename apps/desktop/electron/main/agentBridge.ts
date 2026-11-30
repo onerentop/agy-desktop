@@ -1933,6 +1933,73 @@ export class AgentBridge {
     this.emitEvent({ type: "queue_updated", sessionId, queue: next });
   }
 
+  /**
+   * Atomically promotes an already-queued prompt to immediately steer the active turn
+   * (or starts it directly if the session just became idle). Preserves the item in-place
+   * if live steering is temporarily unavailable, and rolls back on unexpected error.
+   */
+  async steerQueuedPrompt(
+    sessionId: string,
+    queueItemId: string,
+  ): Promise<{ ok: boolean; turnId?: string; queued?: boolean; reason?: string }> {
+    const prev = this.promptQueues.get(sessionId);
+    if (!prev || prev.length === 0) {
+      return { ok: false, reason: "not_found" };
+    }
+    const idx = prev.findIndex((item) => item.id === queueItemId);
+    if (idx < 0) {
+      return { ok: false, reason: "not_found" };
+    }
+    const item = prev[idx];
+    if (!item) {
+      return { ok: false, reason: "not_found" };
+    }
+
+    const isSessionBusy =
+      this.activeTurns.has(sessionId) || this.startingTurnSessions.has(sessionId);
+    if (isSessionBusy) {
+      const existingRuntime = this.pool.get(sessionId);
+      if (!existingRuntime?.isRunning || !existingRuntime.canSteer) {
+        return { ok: false, queued: true, reason: "steer_unavailable" };
+      }
+    }
+
+    // Atomically dequeue before sending so concurrent turn-drain can never double-send it.
+    const next = [...prev.slice(0, idx), ...prev.slice(idx + 1)];
+    if (next.length === 0) {
+      this.promptQueues.delete(sessionId);
+    } else {
+      this.promptQueues.set(sessionId, next);
+    }
+    this.emitEvent({ type: "queue_updated", sessionId, queue: next });
+
+    try {
+      const res = await this.sendPrompt({
+        sessionId,
+        text: item.text,
+        attachments: item.attachments,
+        steer: true,
+      });
+      if (res.queued) {
+        return { ok: false, turnId: res.turnId, queued: true, reason: "steer_unavailable" };
+      }
+      return { ok: true, turnId: res.turnId };
+    } catch (err) {
+      // Restore item at its original position so a transient error never drops user input.
+      const current = this.promptQueues.get(sessionId) ?? [];
+      if (!current.some((q) => q.id === item.id)) {
+        const restored = [
+          ...current.slice(0, Math.min(idx, current.length)),
+          item,
+          ...current.slice(Math.min(idx, current.length)),
+        ];
+        this.promptQueues.set(sessionId, restored);
+        this.emitEvent({ type: "queue_updated", sessionId, queue: restored });
+      }
+      throw err;
+    }
+  }
+
   async respondPermission(input: {
     requestId: string;
     decision: "allow_once" | "allow_session" | "deny";
@@ -2075,8 +2142,22 @@ export class AgentBridge {
         } else {
           await appendSteerBlock();
         }
+        // Emit turn_steered BEFORE sending the prompt to ACP so the renderer resets its live
+        // overlay and elapsed timer at the exact segment boundary without ever wiping post-steer thinking.
+        this.emitEvent({
+          type: "turn_steered",
+          sessionId: input.sessionId,
+          turnId: turnId ?? "steer",
+          startedAt: Date.now(),
+        });
+        const cfg = await this.getConfig().catch(() => null);
+        const isZh = (cfg?.locale ?? "zh-CN") === "zh-CN";
+        const steerDirective = isZh
+          ? "[插队引导 — 保持与当前会话一致]\n请先用简体中文思考分析新的引导要求（必要时调用工具/检索），思考完成后再输出结构化最终结果；不要跳过思考直接回答。\n\n---\n\n"
+          : "[STEERED GUIDANCE — KEEP CONSISTENT WITH CURRENT TURN]\nThink through this new guidance first (calling tools if needed) before writing the final response; do not skip reasoning.\n\n---\n\n";
+        const effectiveSteerText = `${steerDirective}${input.text}`;
         const steerPromise = existingRuntime
-          .sendPrompt(turnId ?? "steer", input.text, input.attachments, { isSteer: true })
+          .sendPrompt(turnId ?? "steer", effectiveSteerText, input.attachments, { isSteer: true })
           .then((r) => ({ stopReason: r.stopReason, failed: false }))
           .catch((err) => {
             const message = err instanceof Error ? err.message : String(err);

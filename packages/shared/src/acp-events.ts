@@ -61,6 +61,12 @@ export type AcpNormalizedEvent =
       startedAt: number;
     }
   | {
+      type: "turn_steered";
+      sessionId: string;
+      turnId: string;
+      startedAt: number;
+    }
+  | {
       type: "runtime_status";
       sessionId: string;
       status: "preparing" | "starting" | "waiting_model" | "ready" | "idle" | "error";

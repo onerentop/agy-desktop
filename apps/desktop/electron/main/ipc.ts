@@ -1863,6 +1863,9 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("agent:removeQueuedPrompt", (_ev, sessionId: string, queueItemId: string) => {
     agent.removeQueuedPrompt(sessionId, queueItemId);
   });
+  ipcMain.handle("agent:steerQueuedPrompt", (_ev, sessionId: string, queueItemId: string) =>
+    agent.steerQueuedPrompt(sessionId, queueItemId),
+  );
   ipcMain.handle("agent:cancelTurn", (_ev, sessionId: string) => agent.cancelTurn(sessionId));
   ipcMain.handle(
     "agent:respondPermission",

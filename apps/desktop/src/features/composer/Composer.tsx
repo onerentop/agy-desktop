@@ -23,6 +23,7 @@ import {
   Sparkles,
   Square,
   X,
+  Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -99,9 +100,9 @@ export function Composer({
   const clearSessionDraft = useAppStore((s) => s.clearSessionDraft);
   const beginOptimisticSend = useAppStore((s) => s.beginOptimisticSend);
   const rollbackOptimisticSend = useAppStore((s) => s.rollbackOptimisticSend);
-  const resetLiveStreamSegment = useAppStore((s) => s.resetLiveStreamSegment);
   const pushInputHistory = useAppStore((s) => s.pushInputHistory);
   const removeQueuedPrompt = useAppStore((s) => s.removeQueuedPrompt);
+  const steerQueuedPrompt = useAppStore((s) => s.steerQueuedPrompt);
   const updateSession = useAppStore((s) => s.updateSession);
   const updateConfig = useAppStore((s) => s.updateConfig);
   const recordClipboardEntry = useAppStore((s) => s.recordClipboardEntry);
@@ -116,6 +117,7 @@ export function Composer({
   const [sessionChips, setSessionChips] = useState<SessionContextChip[]>([]);
   const [clipboardQuery, setClipboardQuery] = useState("");
   const [dictating, setDictating] = useState(false);
+  const [steeringQueueId, setSteeringQueueId] = useState<string | null>(null);
 
   const draft = draftsBySession[session.id] ?? { text: "", attachments: [] };
   const text = draft.text;
@@ -538,9 +540,7 @@ export function Composer({
             });
             if (res.queued) {
               if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
-              showToast(t("promptQueued"), "info");
-            } else if (opts?.steer && isRunning) {
-              resetLiveStreamSegment(session.id);
+              showToast(opts?.steer ? t("steerFallbackQueued") : t("promptQueued"), "info");
             }
             await refreshActiveTranscript();
           } catch (err) {
@@ -575,9 +575,7 @@ export function Composer({
       });
       if (res.queued) {
         if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
-        showToast(t("promptQueued"), "info");
-      } else if (opts?.steer && isRunning) {
-        resetLiveStreamSegment(session.id);
+        showToast(opts?.steer ? t("steerFallbackQueued") : t("promptQueued"), "info");
       }
       await refreshActiveTranscript();
     } catch (err) {
@@ -855,21 +853,30 @@ export function Composer({
       }
     }
 
-    // 4. Alt+Enter (Option+Enter on macOS) steers active turn
-    if (e.key === "Enter" && e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      void handleSend({ steer: true });
-      return;
+    // 4. Direct steer shortcut while a turn is active:
+    //    - Alt+Enter (Option+Enter on macOS) always steers
+    //    - Ctrl+Enter / Cmd+Enter steers in default Enter-to-send mode (reliable under Windows/CJK IMEs)
+    //    - Shift+Ctrl+Enter / Shift+Cmd+Enter steers when Ctrl+Enter is configured as normal send
+    if (e.key === "Enter" && isRunning) {
+      const isAltSteer = e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey;
+      const isCtrlSteer = config.enterToSend
+        ? (e.ctrlKey || e.metaKey) && !e.altKey
+        : (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey;
+      if (isAltSteer || isCtrlSteer) {
+        e.preventDefault();
+        void handleSend({ steer: true });
+        return;
+      }
     }
 
     // 5. Enter-to-send preference
     if (e.key === "Enter") {
       if (config.enterToSend) {
-        if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
           void handleSend();
         }
-      } else if (e.ctrlKey || e.metaKey) {
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         void handleSend();
       }
@@ -966,24 +973,55 @@ export function Composer({
             <span className="text-[10.5px] text-[var(--text-muted)]">{t("steerHint")}</span>
           </div>
           <div className="flex flex-col gap-1">
-            {queuedPrompts.map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)] px-2.5 py-1.5 transition-colors hover:border-[var(--border-strong)]"
-              >
-                <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
-                  {item.text || `[${item.attachments.length} attachment(s)]`}
-                </span>
-                <button
-                  type="button"
-                  title={t("removeFromQueue")}
-                  onClick={() => void removeQueuedPrompt(session.id, item.id)}
-                  className="shrink-0 rounded-md p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
+            {queuedPrompts.map((item) => {
+              const isSteeringThis = steeringQueueId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)] px-2.5 py-1.5 transition-colors hover:border-[var(--border-strong)]"
                 >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            ))}
+                  <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
+                    {item.text || `[${item.attachments.length} attachment(s)]`}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={isSteeringThis || lockedByPendingPlan}
+                      title={t("steerQueuedNow")}
+                      onClick={() => {
+                        if (steeringQueueId) return;
+                        setSteeringQueueId(item.id);
+                        void steerQueuedPrompt(session.id, item.id)
+                          .then((res) => {
+                            if (!res.ok && res.reason === "steer_unavailable") {
+                              showToast(t("steerFallbackQueued"), "info");
+                            }
+                          })
+                          .catch((err) => {
+                            showToast(err instanceof Error ? err.message : String(err), "error");
+                          })
+                          .finally(() => {
+                            setSteeringQueueId((cur) => (cur === item.id ? null : cur));
+                          });
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-500 transition-colors hover:bg-amber-500/20 disabled:opacity-40"
+                    >
+                      <Zap className="h-2.5 w-2.5" />
+                      <span>{t("steerSend")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSteeringThis}
+                      title={t("removeFromQueue")}
+                      onClick={() => void removeQueuedPrompt(session.id, item.id)}
+                      className="shrink-0 rounded-md p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)] disabled:opacity-40"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -1722,14 +1760,26 @@ export function Composer({
             ) : (
               <>
                 {isRunning && (
-                  <button
-                    type="button"
-                    onClick={() => void handleStop()}
-                    title={t("stop")}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--status-error)]/35 bg-[var(--status-error)]/10 text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/20"
-                  >
-                    <Square className="h-3 w-3 fill-current" />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleStop()}
+                      title={t("stop")}
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--status-error)]/35 bg-[var(--status-error)]/10 text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/20"
+                    >
+                      <Square className="h-3 w-3 fill-current" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSend({ steer: true })}
+                      disabled={lockedByPendingPlan || !hasContent}
+                      title={t("steerHint")}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 text-xs font-medium text-amber-500 transition-colors hover:bg-amber-500/20 disabled:opacity-30"
+                    >
+                      <Zap className="h-3 w-3" />
+                      <span>{t("steerSend")}</span>
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
