@@ -1310,6 +1310,21 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     expect(html).toContain("filterSupersededBlocks");
     expect(html).toContain("renderProcessDisclosureHtml");
     expect(html).toContain('ev.type === "turn_steered"');
+
+    // Verify LAN WebUI Quota & Topology Graph primitives exist
+    expect(html).toContain('id="quotaToggleBtn"');
+    expect(html).toContain('id="topologyBanner"');
+    expect(html).toContain("function loadQuota");
+    expect(html).toContain("function openQuotaModal");
+    expect(html).toContain("function getMinQuotaPercent");
+    expect(html).toContain("function renderSubagentGroupCardHtml");
+    expect(html).toContain("function computeDelegationFlowLayout");
+    expect(html).toContain("function buildSessionFamilyTree");
+    expect(html).toContain("function computeSessionForestLayout");
+    expect(html).toContain("function renderTopologyBanner");
+    expect(html).toContain("function openTopologyModal");
+    expect(html).toContain("lan-delegation-topology-graph");
+    expect(html).toContain("lan-session-forest-modal");
   });
 
   it("supports remote attachment upload scoped per device, prompt forwarding with attachments, and GET /api/quota", async () => {
@@ -1430,5 +1445,100 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     expect(quotaJson.summary).toBe("已强制刷新");
     expect(quotaJson.tierName).toBe("Pro");
     expect(quotaSpy).toHaveBeenCalledWith({ force: true });
+  });
+
+  it("supports session management actions: includeArchived, pin/archive patch, fork, and delete", async () => {
+    const baseSess = makeSession({ id: "sess-mgmt-1", title: "原始会话" });
+    const archivedSess = makeSession({ id: "sess-mgmt-2", title: "旧归档会话", archived: true });
+    const listSpy = vi.fn(async (opts?: { includeArchived?: boolean }) =>
+      opts?.includeArchived ? [baseSess, archivedSess] : [baseSess],
+    );
+    const updateSpy = vi.fn(async (patch: Record<string, unknown>) => ({
+      ...baseSess,
+      ...patch,
+    }));
+    const forkSpy = vi.fn(async (sid: string, title?: string) =>
+      makeSession({ id: `${sid}-fork`, title: title || "分支会话" }),
+    );
+    const deleteSpy = vi.fn(async (_sid: string) => {});
+
+    const srv = new LanWebUiServer({
+      listSessions: listSpy,
+      getSessionTranscript: async () => ({
+        session: baseSess,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        isRunning: false,
+      }),
+      sendPrompt: async () => ({ turnId: "t1" }),
+      cancelTurn: async () => {},
+      respondPermission: async () => {},
+      respondAsk: async () => {},
+      updateSession: updateSpy,
+      forkSession: forkSpy,
+      deleteSession: deleteSpy,
+    });
+    activeServers.push(srv);
+    const st = await srv.start(0);
+    const base = `http://127.0.0.1:${st.port}`;
+    const pairBody = (await (
+      await fetch(`${base}/api/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: st.pairingCode, label: "iPhone-Mgmt" }),
+      })
+    ).json()) as { token: string };
+    const headers = {
+      Authorization: `Bearer ${pairBody.token}`,
+      "Content-Type": "application/json",
+    };
+
+    const statusRes = await fetch(`${base}/api/status`, { headers });
+    const statusJson = (await statusRes.json()) as {
+      capabilities: { deleteSession?: boolean; forkSession?: boolean };
+    };
+    expect(statusJson.capabilities.deleteSession).toBe(true);
+    expect(statusJson.capabilities.forkSession).toBe(true);
+
+    // includeArchived=1 forwards option
+    const listAllRes = await fetch(`${base}/api/sessions?includeArchived=1`, { headers });
+    expect(listAllRes.status).toBe(200);
+    const listAll = (await listAllRes.json()) as Array<{ id: string }>;
+    expect(listAll.map((s) => s.id)).toEqual(["sess-mgmt-1", "sess-mgmt-2"]);
+
+    // PATCH pinned & archived & title
+    const patchRes = await fetch(`${base}/api/sessions/sess-mgmt-1`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ title: "重命名后", pinned: true, archived: true }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(updateSpy).toHaveBeenCalledWith({
+      id: "sess-mgmt-1",
+      title: "重命名后",
+      pinned: true,
+      archived: true,
+    });
+
+    // POST fork
+    const forkRes = await fetch(`${base}/api/sessions/sess-mgmt-1/fork`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: "实验分支" }),
+    });
+    expect(forkRes.status).toBe(201);
+    const forked = (await forkRes.json()) as { id: string; title: string };
+    expect(forked.id).toBe("sess-mgmt-1-fork");
+    expect(forked.title).toBe("实验分支");
+    expect(forkSpy).toHaveBeenCalledWith("sess-mgmt-1", "实验分支");
+
+    // DELETE session
+    const delRes = await fetch(`${base}/api/sessions/sess-mgmt-1`, {
+      method: "DELETE",
+      headers,
+    });
+    expect(delRes.status).toBe(200);
+    expect(deleteSpy).toHaveBeenCalledWith("sess-mgmt-1");
   });
 });

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { BottomNav } from "./components/BottomNav.tsx";
 import { NewSessionModal } from "./components/NewSessionModal.tsx";
 import { QuotaSheet } from "./components/QuotaSheet.tsx";
+import { SessionActionSheet } from "./components/SessionActionSheet.tsx";
 import { SessionDrawer } from "./components/SessionDrawer.tsx";
 import { ToastHost } from "./components/ToastHost.tsx";
 import { type MobileTabId, TopBar } from "./components/TopBar.tsx";
@@ -24,6 +25,10 @@ export function App() {
   const connectionError = useMobileStore((s) => s.connectionError);
   const pendingApprovalCount = useMobileStore((s) => s.pendingApprovalCount);
   const dirtyCount = useMobileStore((s) => s.diff.status?.dirtyCount ?? 0);
+  const sessions = useMobileStore((s) => s.sessions);
+  const activeSessionId = useMobileStore((s) => s.activeSessionId);
+  const transcriptSession = useMobileStore((s) => s.transcript.session);
+  const transcriptRunning = useMobileStore((s) => s.transcript.isRunning);
 
   const connectActiveHost = useMobileStore((s) => s.connectActiveHost);
   const selectSession = useMobileStore((s) => s.selectSession);
@@ -35,6 +40,8 @@ export function App() {
   const [newSessionOpen, setNewSessionOpen] = useState(false);
   const [newSessionProjectId, setNewSessionProjectId] = useState<string | null>(null);
   const [quotaSheetOpen, setQuotaSheetOpen] = useState(false);
+  const [activeSessionActionsOpen, setActiveSessionActionsOpen] = useState(false);
+  const activeSession = transcriptSession ?? sessions.find((s) => s.id === activeSessionId) ?? null;
 
   const openNewSessionFor = (projectId?: string | null) => {
     setNewSessionProjectId(projectId ?? null);
@@ -121,6 +128,7 @@ export function App() {
           onToggleControls={() => setControlsOpen((prev) => !prev)}
           onOpenNewSession={() => openNewSessionFor(null)}
           onOpenQuota={() => setQuotaSheetOpen(true)}
+          onOpenSessionActions={() => setActiveSessionActionsOpen(true)}
         />
 
         <main className="min-h-0 flex-1 overflow-hidden">
@@ -158,6 +166,13 @@ export function App() {
       />
 
       <QuotaSheet open={quotaSheetOpen} onClose={() => setQuotaSheetOpen(false)} />
+
+      <SessionActionSheet
+        session={activeSessionActionsOpen ? activeSession : null}
+        isRunning={Boolean(transcriptRunning || activeSession?.workerStatus === "running")}
+        onClose={() => setActiveSessionActionsOpen(false)}
+        onSelectSession={handleSelectSession}
+      />
 
       <ToastHost />
     </div>

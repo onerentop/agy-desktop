@@ -1,11 +1,13 @@
 import type { Project, Session } from "@agy-desktop/shared";
 import {
+  Archive,
   ArrowUpDown,
   Bot,
   ChevronDown,
   ChevronRight,
   FolderGit2,
   GitBranch,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Search,
@@ -16,6 +18,7 @@ import {
 import { useCallback, useMemo, useState } from "react";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import { formatRelativeTime } from "../utils/format.ts";
+import { SessionActionSheet } from "./SessionActionSheet.tsx";
 import { showToast } from "./ToastHost.tsx";
 
 export type MobileSessionSortMode = "recent" | "created" | "oldest" | "name";
@@ -134,6 +137,9 @@ export function SessionDrawer({
   );
   const [expandedLimits, setExpandedLimits] = useState<Record<string, boolean>>({});
   const [expandedSessionTrees, setExpandedSessionTrees] = useState<Record<string, boolean>>({});
+  const [showArchived, setShowArchived] = useState(false);
+  const [archivedExpanded, setArchivedExpanded] = useState(true);
+  const [actionSessionId, setActionSessionId] = useState<string | null>(null);
 
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? null;
   const normalizedQuery = query.trim().toLowerCase();
@@ -278,6 +284,7 @@ export function SessionDrawer({
     visibleProjects,
     pinnedSessions,
     tempSessions,
+    archivedSessions,
     orphanProjectGroups,
     sessionsByProjectId,
     totalRootCount,
@@ -298,6 +305,12 @@ export function SessionDrawer({
     const filteredRoots = normalizedQuery
       ? rootRegular.filter((s) => doesSessionOrDescendantMatch(s))
       : rootRegular;
+
+    const rawArchived = sessions.filter((s) => !s.isScheduled && Boolean(s.archived));
+    const filteredArchived = normalizedQuery
+      ? rawArchived.filter((s) => doesSessionOrDescendantMatch(s))
+      : rawArchived;
+    const archived = sortSessions(filteredArchived, sortMode);
 
     const pinned = sortSessions(
       filteredRoots.filter((s) => Boolean(s.pinned)),
@@ -351,12 +364,18 @@ export function SessionDrawer({
       visibleProjects: displayedProjects,
       pinnedSessions: pinned,
       tempSessions: temp,
+      archivedSessions: archived,
       orphanProjectGroups: orphans,
       sessionsByProjectId: byProj,
       totalRootCount: rootRegular.length,
       visibleRootCount: filteredRoots.length,
     };
   }, [sessions, projects, projectById, sortMode, normalizedQuery, doesSessionOrDescendantMatch]);
+
+  const actionSession = useMemo(
+    () => (actionSessionId ? (sessions.find((s) => s.id === actionSessionId) ?? null) : null),
+    [sessions, actionSessionId],
+  );
 
   const renderSessionRow = (
     sess: Session,
@@ -496,7 +515,7 @@ export function SessionDrawer({
             </div>
           </button>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5">
             {pendingCount > 0 ? (
               <span className="flex h-[17px] min-w-[17px] shrink-0 items-center justify-center rounded-full bg-[var(--status-warning)] px-1 text-[10px] font-bold leading-none text-white">
                 {pendingCount > 99 ? "99+" : pendingCount}
@@ -505,6 +524,18 @@ export function SessionDrawer({
             <span className="font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
               {formatRelativeTime(sess.updatedAt)}
             </span>
+            <button
+              type="button"
+              aria-label={`更多会话操作：${sess.title || "未命名会话"}`}
+              title="会话操作"
+              onClick={(e) => {
+                e.stopPropagation();
+                setActionSessionId(sess.id);
+              }}
+              className="ml-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)]"
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
 
@@ -865,12 +896,56 @@ export function SessionDrawer({
                   </div>
                 </div>
               ) : null}
+
+              {/* ARCHIVED Sessions Section (matching Desktop Sidebar) */}
+              {archivedSessions.length > 0 && (showArchived || Boolean(normalizedQuery)) ? (
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    onClick={() => setArchivedExpanded((v) => !v)}
+                    className="mb-1 flex w-full items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      {archivedExpanded ? (
+                        <ChevronDown className="h-3 w-3" />
+                      ) : (
+                        <ChevronRight className="h-3 w-3" />
+                      )}
+                      <span>已归档</span>
+                    </span>
+                    <span className="font-mono tabular-nums">{archivedSessions.length}</span>
+                  </button>
+                  {archivedExpanded ? (
+                    <div className="flex flex-col gap-0.5 opacity-85">
+                      {(expandedLimits.__archived__ || normalizedQuery
+                        ? archivedSessions
+                        : archivedSessions.slice(0, PAGE_LIMIT)
+                      ).map((sess) =>
+                        renderSessionRow(sess, { showProjectSub: true, keyPrefix: "archived" }),
+                      )}
+                      {!expandedLimits.__archived__ &&
+                      !normalizedQuery &&
+                      archivedSessions.length > PAGE_LIMIT ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedLimits((prev) => ({ ...prev, __archived__: true }))
+                          }
+                          className="rounded-lg px-2 py-1 text-left text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          展开更多（剩余 {archivedSessions.length - PAGE_LIMIT} 条）
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </>
           )}
         </div>
 
-        {/* Compact Host Footer */}
-        <div className="hairline-t flex items-center justify-between gap-2 px-3 py-2.5 text-[11px] text-[var(--text-muted)]">
+        {/* Compact Host Footer + Archived Toggle */}
+        <div className="hairline-t flex items-center justify-between gap-2 px-3 py-2 text-[11px] text-[var(--text-muted)]">
           <div className="flex min-w-0 items-center gap-2">
             <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] bg-[var(--accent-brand)] text-[10px] font-bold text-white">
               A
@@ -879,13 +954,37 @@ export function SessionDrawer({
               {activeHost?.name ?? "AGY Remote"}
             </span>
           </div>
-          {activeHost?.baseUrl ? (
+          {archivedSessions.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setShowArchived((v) => !v)}
+              aria-pressed={showArchived}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition active:scale-95 ${
+                showArchived
+                  ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand-text)]"
+                  : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+              }`}
+            >
+              <Archive className="h-3 w-3" />
+              <span>已归档 {archivedSessions.length}</span>
+            </button>
+          ) : activeHost?.baseUrl ? (
             <span className="max-w-[130px] truncate font-mono text-[10px]">
               {activeHost.baseUrl.replace(/^https?:\/\//, "")}
             </span>
           ) : null}
         </div>
       </aside>
+
+      <SessionActionSheet
+        session={actionSession}
+        isRunning={actionSession ? isSessionRunning(actionSession) : false}
+        onClose={() => setActionSessionId(null)}
+        onSelectSession={(sid) => {
+          onSelectSession(sid);
+          onClose();
+        }}
+      />
     </>
   );
 }

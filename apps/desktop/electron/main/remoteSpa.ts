@@ -1254,6 +1254,296 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     font-weight: 600;
     box-shadow: var(--shadow-float);
   }
+
+  /* Quota Pill & Modal */
+  .quota-pill {
+    min-height: 36px;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 11px;
+    font-size: 11.5px;
+    font-weight: 650;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    gap: 5px;
+  }
+  .quota-pill.tone-ok { color: var(--ok-fg); }
+  .quota-pill.tone-warn { color: var(--warn-fg); }
+  .quota-pill.tone-danger { color: var(--danger-fg); }
+  .quota-summary-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 13px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+  }
+  .quota-group-card {
+    padding: 11px 12px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .quota-bar-track {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--subtle);
+    overflow: hidden;
+  }
+  .quota-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .quota-win-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .quota-win-cell {
+    padding: 8px 6px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    text-align: center;
+  }
+
+  /* Topology Strip, Inline Delegation Flow & Session Forest */
+  @keyframes agyTopoFlow {
+    from { stroke-dashoffset: 24; }
+    to { stroke-dashoffset: 0; }
+  }
+  .topo-banner {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 7px 12px;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .topo-banner-main {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+  }
+  .topo-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .topo-chip.running { background: var(--accent-soft); color: var(--accent-text); }
+  .topo-chip.warn { background: var(--warn-soft); color: var(--warn-fg); }
+  .topo-chip.neutral { background: var(--subtle); color: var(--fg-sec); }
+  .subagent-card {
+    width: 100%;
+    margin: 4px 0;
+    border-radius: 15px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+  .subagent-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 11px;
+    background: var(--subtle);
+    font-size: 12px;
+  }
+  .subagent-card-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    font-weight: 600;
+    color: var(--fg);
+    cursor: pointer;
+  }
+  .subagent-seg-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+  .subagent-seg-btn {
+    min-height: 24px;
+    padding: 2px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    box-shadow: none;
+  }
+  .subagent-seg-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .topo-canvas {
+    position: relative;
+    width: 100%;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+    background-color: var(--bg);
+    background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+    background-size: 15px 15px;
+    border-top: 1px solid var(--border);
+  }
+  .topo-stage {
+    position: relative;
+    margin: 0 auto;
+  }
+  .topo-svg {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: visible;
+  }
+  .topo-node {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    border-radius: 12px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    padding: 7px 10px;
+    box-shadow: var(--shadow-card);
+    text-align: left;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .topo-node.clickable { cursor: pointer; }
+  .topo-node.clickable:hover { border-color: var(--accent); }
+  .topo-node.status-running { border-color: var(--border-accent); }
+  .topo-node.status-completed { border-color: var(--ok-border); }
+  .topo-node.status-failed { border-color: var(--danger-border); }
+  .topo-node.active-node {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-card);
+  }
+  .topo-node.barrier-ready {
+    border-color: var(--ok-border);
+    background: var(--ok-soft);
+  }
+  .topo-node.barrier-failed {
+    border-color: var(--danger-border);
+    background: var(--danger-soft);
+  }
+  .topo-node-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .topo-node-title {
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+  }
+  .topo-node-meta {
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10px;
+    color: var(--muted);
+    overflow: hidden;
+  }
+  .topo-role-tag {
+    max-width: 90px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--subtle);
+    color: var(--fg-sec);
+    font-weight: 550;
+  }
+  .subagent-list-row {
+    padding: 8px 11px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .topo-modal-card {
+    width: 100%;
+    max-width: 820px;
+    height: min(76vh, 620px);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-shadow: var(--shadow-float);
+  }
+  .topo-forest-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .topo-zoom-bar {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    z-index: 15;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+  }
+  .topo-zoom-bar button {
+    min-height: 26px;
+    height: 26px;
+    min-width: 26px;
+    padding: 0 7px;
+    border: none;
+    box-shadow: none;
+    background: transparent;
+    font-size: 12px;
+    font-weight: 700;
+  }
 </style>
 </head>
 <body>
@@ -1332,6 +1622,9 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
   const processOpenOverrides = new Map();
   const thinkExpandedIds = new Set();
+  const subagentViewModes = new Map();
+  const subagentOpenOverrides = new Map();
+  const subagentRowExpanded = new Set();
 
   const state = {
     authed: false,
@@ -1355,6 +1648,10 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     },
     approvals: { permissions: [], asks: [], plans: [] },
     diff: { status: null, entries: [], projectPath: null, loading: false, error: null },
+    quota: { data: null, loading: false, error: null, fetchedAt: null },
+    quotaModalOpen: false,
+    topologyModalOpen: false,
+    topologyZoom: 0.95,
     view: "chat", // "chat" | "diff"
     drawerOpen: false,
     controlsOpen: false,
@@ -1708,6 +2005,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
               </button>
             </div>
             <div class="topbar-right">
+              <button id="quotaToggleBtn" class="compact quota-pill" aria-label="查看模型额度" title="查看模型剩余额度"><span>◔</span><span id="quotaPillText">额度</span></button>
               <button id="themeToggleBtn" class="icon-pill" aria-label="切换深浅主题">\${currentTheme === "dark" ? "☀" : "☾"}</button>
               <button id="diffToggleBtn" class="compact"><span>Diff</span><span id="diffBadge" class="badge muted hidden">0</span></button>
               <button id="topNewBtn" class="icon-pill" aria-label="新建会话" style="color:var(--fg);font-weight:700;font-size:18px">+</button>
@@ -1716,6 +2014,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
           <div id="controlsStrip" class="controls-strip hidden"></div>
           <div id="globalBanner" class="global-banner hidden"></div>
+          <div id="topologyBanner" class="topo-banner hidden"></div>
 
           <div id="chatContainer" class="messages-wrap">
             <div id="msgList" class="messages">
@@ -1741,6 +2040,10 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
     document.getElementById("menuBtn").onclick = () => toggleDrawer(true);
     document.getElementById("drawerBackdrop").onclick = () => toggleDrawer(false);
+    document.getElementById("quotaToggleBtn").onclick = () => {
+      openQuotaModal();
+      void loadQuota(false);
+    };
     document.getElementById("themeToggleBtn").onclick = () => {
       applyTheme(currentTheme === "dark" ? "light" : "dark");
       showToast(currentTheme === "dark" ? "已切换至深夜模式" : "已切换至晨雾瓷白");
@@ -2399,9 +2702,804 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     return sec < 60 ? sec.toFixed(1) + "s" : Math.floor(sec / 60) + "m " + Math.round(sec % 60) + "s";
   }
 
+  function tryParseJsonObj(raw) {
+    if (!raw || typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("{")) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isSubagentDelegationTool(tool) {
+    const title = String((tool && (tool.rawTitle || tool.title)) || "").toLowerCase();
+    if (title.includes("delegate_task") || title.includes("invoke_subagent")) return true;
+    const rawIn = tool && tool.rawInput;
+    if (rawIn && Array.isArray(rawIn.tasks) && rawIn.tasks.length > 0) return true;
+    if (
+      rawIn &&
+      typeof rawIn.task === "string" &&
+      (typeof rawIn.subagent === "string" || typeof rawIn.isolation === "string" || typeof rawIn.role === "string")
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function isSubagentPlumbingTool(tool) {
+    const title = String((tool && (tool.rawTitle || tool.title)) || "").toLowerCase();
+    return (
+      title.includes("session_wait") ||
+      title.includes("task_status") ||
+      title.includes("session_list") ||
+      title.includes("session_read")
+    );
+  }
+
+  function expandDelegationTools(tools) {
+    const expanded = [];
+    for (const tool of tools) {
+      const rawIn = (tool && tool.rawInput) || {};
+      const inputTasks = Array.isArray(rawIn.tasks)
+        ? rawIn.tasks.filter((x) => x && typeof x === "object" && !Array.isArray(x))
+        : [];
+      const outObj = tryParseJsonObj(tool && tool.output);
+      const outResults = outObj && outObj.batch === true && Array.isArray(outObj.results)
+        ? outObj.results.filter((x) => x && typeof x === "object" && !Array.isArray(x))
+        : [];
+      const count = Math.max(inputTasks.length, outResults.length);
+      if (count === 0) {
+        expanded.push(tool);
+        continue;
+      }
+      const inherited = {};
+      if (typeof rawIn.permissionMode === "string") inherited.permissionMode = rawIn.permissionMode;
+      if (typeof rawIn.isolation === "string") inherited.isolation = rawIn.isolation;
+      if (typeof rawIn.mode === "string") inherited.mode = rawIn.mode;
+      for (let i = 0; i < count; i += 1) {
+        const itemIn = inputTasks[i] || {};
+        const itemOut = outResults[i] || null;
+        const outSt = itemOut && typeof itemOut.status === "string" ? itemOut.status : null;
+        let st = tool.status;
+        if (outSt === "failed") st = "failed";
+        else if (outSt === "completed" || outSt === "cancelled") st = "completed";
+        else if (outSt === "running") st = "in_progress";
+        const itemTitle =
+          (itemOut && typeof itemOut.title === "string" && itemOut.title) ||
+          (typeof itemIn.title === "string" && itemIn.title) ||
+          tool.rawTitle ||
+          tool.title;
+        expanded.push({
+          ...tool,
+          toolCallId: String(tool.toolCallId || "tc") + "#" + i,
+          title: itemTitle,
+          rawTitle: itemTitle,
+          status: st,
+          rawInput: { ...inherited, ...itemIn },
+          output: itemOut ? JSON.stringify(itemOut) : undefined,
+        });
+      }
+    }
+    return expanded;
+  }
+
+  function parseDelegationTool(tool) {
+    const rawIn = (tool && tool.rawInput) || {};
+    const outObj = tryParseJsonObj(tool && tool.output);
+    const plainOut = !outObj && typeof (tool && tool.output) === "string" ? tool.output.trim() : "";
+    const role =
+      (outObj && typeof outObj.role === "string" && outObj.role) ||
+      (typeof rawIn.role === "string" && rawIn.role) ||
+      (typeof rawIn.Role === "string" && rawIn.Role) ||
+      null;
+    const subagentName =
+      (outObj && typeof outObj.subagentName === "string" && outObj.subagentName) ||
+      (outObj && typeof outObj.subagentSlug === "string" && outObj.subagentSlug) ||
+      (typeof rawIn.subagent === "string" && rawIn.subagent) ||
+      (typeof rawIn.TypeName === "string" && rawIn.TypeName) ||
+      null;
+    const task =
+      (typeof rawIn.task === "string" && rawIn.task) ||
+      (typeof rawIn.Prompt === "string" && rawIn.Prompt) ||
+      "";
+    const title =
+      (outObj && typeof outObj.title === "string" && outObj.title) ||
+      (typeof rawIn.title === "string" && rawIn.title) ||
+      subagentName ||
+      role ||
+      "子智能体任务";
+    const outStatus = outObj && typeof outObj.status === "string" ? outObj.status : null;
+    let status = "running";
+    if (tool.status === "failed" || outStatus === "failed") status = "failed";
+    else if (outStatus === "cancelled") status = "cancelled";
+    else if (outStatus === "completed") status = "completed";
+    else if (outStatus === "running" || tool.status === "in_progress" || tool.status === "pending") status = "running";
+    else if (tool.status === "completed") status = "completed";
+    const startedAt = outObj && typeof outObj.startedAt === "number" ? outObj.startedAt : null;
+    const finishedAt = outObj && typeof outObj.finishedAt === "number" ? outObj.finishedAt : null;
+    const durationMs =
+      outObj && typeof outObj.durationMs === "number"
+        ? outObj.durationMs
+        : startedAt && finishedAt && finishedAt > startedAt
+          ? finishedAt - startedAt
+          : null;
+    return {
+      childSessionId: outObj && typeof outObj.childSessionId === "string" ? outObj.childSessionId : null,
+      role: subagentName || role || "Subagent",
+      title,
+      task,
+      status,
+      durationMs,
+      summary: (outObj && typeof outObj.summary === "string" ? outObj.summary : null) || (status !== "failed" && plainOut ? plainOut : null),
+      error: (outObj && typeof outObj.error === "string" ? outObj.error : null) || (status === "failed" && plainOut ? plainOut : null),
+    };
+  }
+
+  function buildRunningSessionIdSet() {
+    const set = new Set();
+    if (state.activeSessionId && (state.transcript.isRunning || state.liveStream.active)) {
+      set.add(state.activeSessionId);
+    }
+    for (const s of state.sessions || []) {
+      if (s && s.workerStatus === "running") set.add(s.id);
+    }
+    return set;
+  }
+
+  function buildSmoothCubicPath(x1, y1, x2, y2) {
+    const dx = Math.max(22, Math.abs(x2 - x1) * 0.5);
+    return "M " + x1 + " " + y1 + " C " + (x1 + dx) + " " + y1 + ", " + (x2 - dx) + " " + y2 + ", " + x2 + " " + y2;
+  }
+
+  function topoEdgeStroke(status) {
+    if (status === "running") return "var(--accent)";
+    if (status === "completed") return "var(--ok)";
+    if (status === "failed") return "var(--danger)";
+    if (status === "waiting") return "var(--border-strong)";
+    return "var(--muted)";
+  }
+
+  function topoStatusDotHtml(status) {
+    if (status === "running") return '<span class="dot pulse" style="background:var(--accent)"></span>';
+    if (status === "completed") return '<span class="dot ok"></span>';
+    if (status === "failed") return '<span class="dot err"></span>';
+    return '<span class="dot" style="background:var(--muted);opacity:0.55"></span>';
+  }
+
+  function computeDelegationFlowLayout(workers) {
+    const parentWidth = 134;
+    const parentHeight = 58;
+    const workerWidth = 196;
+    const workerHeight = 60;
+    const barrierWidth = 148;
+    const barrierHeight = 58;
+    const colGap = 36;
+    const rowGap = 12;
+    const padding = 14;
+
+    const leafSpan = (item) => {
+      if (!item.children || item.children.length === 0) return 1;
+      return item.children.reduce((sum, c) => sum + leafSpan(c), 0);
+    };
+    let maxDepth = 0;
+    const detectDepth = (list, depth) => {
+      for (const item of list) {
+        if (depth > maxDepth) maxDepth = depth;
+        if (item.children && item.children.length > 0) detectDepth(item.children, depth + 1);
+      }
+    };
+    detectDepth(workers, 0);
+
+    const totalSlots = Math.max(1, workers.reduce((sum, w) => sum + leafSpan(w), 0));
+    const slotStep = workerHeight + rowGap;
+    const contentHeight = totalSlots * workerHeight + Math.max(0, totalSlots - 1) * rowGap;
+    const height = Math.max(parentHeight, barrierHeight, contentHeight) + padding * 2;
+
+    const parentX = padding;
+    const parentY = Math.round((height - parentHeight) / 2);
+    const parentBox = { id: "__parent__", x: parentX, y: parentY, width: parentWidth, height: parentHeight };
+
+    const firstWorkerColX = parentX + parentWidth + colGap;
+    const workerColStride = workerWidth + colGap;
+    const barrierX = firstWorkerColX + (maxDepth + 1) * workerColStride;
+    const barrierY = Math.round((height - barrierHeight) / 2);
+    const barrierBox = { id: "__barrier__", x: barrierX, y: barrierY, width: barrierWidth, height: barrierHeight };
+
+    const workerBoxes = [];
+    const edges = [];
+    const startY = Math.round((height - contentHeight) / 2);
+    let cursorSlot = 0;
+
+    const placeSubtree = (item, depth, parentAnchor) => {
+      const span = leafSpan(item);
+      const topSlot = cursorSlot;
+      const x = firstWorkerColX + depth * workerColStride;
+      const y = Math.round(startY + topSlot * slotStep + ((span - 1) * slotStep) / 2);
+      workerBoxes.push({ id: item.id, x, y, width: workerWidth, height: workerHeight, item, depth });
+      edges.push({
+        id: parentAnchor.id + "->" + item.id,
+        path: buildSmoothCubicPath(parentAnchor.x, parentAnchor.y, x, y + workerHeight / 2),
+        status: item.status,
+      });
+      if (item.children && item.children.length > 0) {
+        for (const child of item.children) {
+          placeSubtree(child, depth + 1, { id: item.id, x: x + workerWidth, y: y + workerHeight / 2 });
+        }
+      } else {
+        cursorSlot += 1;
+        edges.push({
+          id: item.id + "->__barrier__",
+          path: buildSmoothCubicPath(x + workerWidth, y + workerHeight / 2, barrierX, barrierY + barrierHeight / 2),
+          status: item.status === "running" ? "waiting" : item.status,
+        });
+      }
+    };
+
+    for (const w of workers) {
+      placeSubtree(w, 0, { id: "__parent__", x: parentX + parentWidth, y: parentY + parentHeight / 2 });
+    }
+    return { width: barrierX + barrierWidth + padding, height, parentBox, workerBoxes, barrierBox, edges };
+  }
+
+  function renderSubagentGroupCardHtml(groupId, tools) {
+    const expanded = expandDelegationTools(tools);
+    if (expanded.length === 0) return "";
+    const runningSet = buildRunningSessionIdSet();
+    const byId = new Map();
+    const childrenByParent = new Map();
+    for (const s of state.sessions || []) {
+      byId.set(s.id, s);
+      if (s.parentSessionId && !s.isScheduled) {
+        if (!childrenByParent.has(s.parentSessionId)) childrenByParent.set(s.parentSessionId, []);
+        childrenByParent.get(s.parentSessionId).push(s);
+      }
+    }
+    const directChildren = state.activeSessionId ? (childrenByParent.get(state.activeSessionId) || []) : [];
+    const consumed = new Set();
+
+    const buildNested = (pid, visited) => {
+      const kids = childrenByParent.get(pid) || [];
+      const out = [];
+      for (const kid of kids) {
+        if (visited.has(kid.id)) continue;
+        visited.add(kid.id);
+        const st = runningSet.has(kid.id) || kid.workerStatus === "running"
+          ? "running"
+          : kid.workerStatus === "completed"
+            ? "completed"
+            : kid.workerStatus === "failed"
+              ? "failed"
+              : kid.workerStatus === "cancelled"
+                ? "cancelled"
+                : "idle";
+        out.push({
+          id: kid.id,
+          childSessionId: kid.id,
+          title: kid.title || "子智能体",
+          role: kid.workerRole || "Worker",
+          status: st,
+          worktreeBranch: kid.worktreeBranch || null,
+          needsApproval: countApprovalsForSession(kid.id) > 0,
+          durationLabel: kid.updatedAt > kid.createdAt ? formatProcDuration(kid.updatedAt - kid.createdAt) : "",
+          summary: kid.workerSummary || null,
+          task: kid.workerTask || null,
+          children: buildNested(kid.id, visited),
+        });
+      }
+      return out;
+    };
+
+    const parsedList = expanded.map((tool) => ({ tool, parsed: parseDelegationTool(tool) }));
+    const workers = [];
+    for (const entry of parsedList) {
+      let childSession = null;
+      if (entry.parsed.childSessionId && byId.has(entry.parsed.childSessionId)) {
+        childSession = byId.get(entry.parsed.childSessionId);
+        consumed.add(childSession.id);
+      }
+      entry.childSession = childSession;
+    }
+    for (const entry of parsedList) {
+      if (!entry.childSession) {
+        const avail = directChildren.filter((c) => !consumed.has(c.id));
+        const normTask = entry.parsed.task.trim();
+        const normTitle = entry.parsed.title.trim();
+        let hit = null;
+        if (normTask) hit = avail.find((c) => String(c.workerTask || "").trim() === normTask) || null;
+        if (!hit && normTitle) hit = avail.find((c) => String(c.title || "").trim() === normTitle) || null;
+        if (hit) {
+          consumed.add(hit.id);
+          entry.childSession = hit;
+        }
+      }
+      const childSession = entry.childSession;
+      const cid = entry.parsed.childSessionId || (childSession ? childSession.id : null);
+      let st = entry.parsed.status;
+      if (cid && runningSet.has(cid)) st = "running";
+      else if (childSession && childSession.workerStatus === "completed") st = "completed";
+      else if (childSession && childSession.workerStatus === "failed") st = "failed";
+      else if (childSession && childSession.workerStatus === "cancelled") st = "cancelled";
+
+      workers.push({
+        id: String(entry.tool.toolCallId || entry.parsed.title),
+        childSessionId: cid,
+        title: entry.parsed.title,
+        role: entry.parsed.role,
+        status: st,
+        worktreeBranch: childSession ? childSession.worktreeBranch : null,
+        needsApproval: cid ? countApprovalsForSession(cid) > 0 : false,
+        durationLabel: entry.parsed.durationMs ? formatProcDuration(entry.parsed.durationMs) : "",
+        summary: (childSession && childSession.workerSummary) || entry.parsed.summary || null,
+        error: entry.parsed.error || null,
+        task: entry.parsed.task || (childSession && childSession.workerTask) || null,
+        children: cid ? buildNested(cid, new Set([cid])) : [],
+      });
+    }
+
+    let totalAll = 0;
+    let settledAll = 0;
+    let runningAll = 0;
+    let failedAll = 0;
+    const countAll = (list) => {
+      for (const w of list) {
+        totalAll += 1;
+        if (w.status === "running") runningAll += 1;
+        else {
+          settledAll += 1;
+          if (w.status === "failed") failedAll += 1;
+        }
+        if (w.children && w.children.length > 0) countAll(w.children);
+      }
+    };
+    countAll(workers);
+
+    const viewMode = subagentViewModes.get(groupId) || "graph";
+    const isOpen = subagentOpenOverrides.has(groupId) ? Boolean(subagentOpenOverrides.get(groupId)) : true;
+    const activeSess = state.transcript.session || (state.sessions || []).find((s) => s.id === state.activeSessionId);
+    const parentTitle = (activeSess && activeSess.title) || "主会话";
+    const headerTitle = runningAll > 0
+      ? "并行执行中 (" + runningAll + "/" + totalAll + ")"
+      : failedAll > 0
+        ? "子任务含异常 (" + failedAll + "/" + totalAll + ")"
+        : totalAll > 1
+          ? "已完成 " + settledAll + "/" + totalAll + " 个子任务"
+          : "子智能体 · " + (workers[0] ? workers[0].title : "已完成");
+
+    let bodyHtml = "";
+    if (isOpen) {
+      if (viewMode === "graph") {
+        const layout = computeDelegationFlowLayout(workers);
+        const edgesSvg = layout.edges.map((ed) => {
+          const anim = ed.status === "running";
+          const dashed = anim || ed.status === "waiting" || ed.status === "cancelled";
+          return (
+            '<path d="' + ed.path + '" fill="none" stroke="' + topoEdgeStroke(ed.status) + '"' +
+            ' stroke-width="' + (anim ? "1.85" : "1.45") + '"' +
+            ' stroke-opacity="' + (ed.status === "waiting" ? "0.45" : "0.78") + '"' +
+            (dashed ? ' stroke-dasharray="5 5"' : "") +
+            (anim ? ' style="animation:agyTopoFlow 1.1s linear infinite"' : "") +
+            ' />'
+          );
+        }).join("");
+
+        const workersHtml = layout.workerBoxes.map(({ item, x, y, width, height }) => {
+          const clickable = Boolean(item.childSessionId);
+          return (
+            '<div class="topo-node status-' + escapeHtml(item.status) + (clickable ? " clickable" : "") + '"' +
+              (clickable ? ' data-jump-session="' + escapeHtml(item.childSessionId) + '"' : "") +
+              ' style="left:' + x + 'px;top:' + y + 'px;width:' + width + 'px;height:' + height + 'px">' +
+              '<div class="topo-node-row">' +
+                topoStatusDotHtml(item.status) +
+                '<span class="topo-node-title" title="' + escapeHtml(item.title) + '">' + escapeHtml(item.title) + '</span>' +
+                (item.needsApproval ? '<span style="color:var(--warn);font-size:11px">⚠</span>' : clickable ? '<span style="color:var(--muted);font-size:10px">↗</span>' : "") +
+              '</div>' +
+              '<div class="topo-node-meta">' +
+                '<span class="topo-role-tag">' + escapeHtml(item.role) + '</span>' +
+                (item.worktreeBranch ? '<span style="color:var(--accent);font-family:monospace;max-width:60px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">⎇ ' + escapeHtml(item.worktreeBranch) + '</span>' : "") +
+                (item.durationLabel ? '<span style="margin-left:auto;font-family:monospace">' + escapeHtml(item.durationLabel) + '</span>' : "") +
+              '</div>' +
+            '</div>'
+          );
+        }).join("");
+
+        const allSettled = totalAll > 0 && runningAll === 0;
+        const ratio = totalAll > 0 ? settledAll / totalAll : 1;
+        const r = 9;
+        const circ = (2 * Math.PI * r).toFixed(2);
+        const offset = (2 * Math.PI * r * (1 - ratio)).toFixed(2);
+        const barrierTitle = allSettled ? (failedAll > 0 ? "已汇合 · 含异常" : "全部就绪 · 已汇总") : "等待子智能体返回";
+        const barrierCls = allSettled ? (failedAll > 0 ? " barrier-failed" : " barrier-ready") : "";
+        const barrierIcon = allSettled
+          ? '<span style="font-size:15px;font-weight:700;color:' + (failedAll > 0 ? "var(--danger)" : "var(--ok)") + '">⇄</span>'
+          : '<svg width="24" height="24" style="transform:rotate(-90deg);flex-shrink:0"><circle cx="12" cy="12" r="9" fill="none" stroke="var(--border-strong)" stroke-width="2.2"/><circle cx="12" cy="12" r="9" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="' + circ + '" stroke-dashoffset="' + offset + '"/></svg>';
+
+        bodyHtml =
+          '<div class="topo-canvas" data-testid="lan-delegation-topology-graph">' +
+            '<div class="topo-stage" style="width:' + layout.width + 'px;height:' + layout.height + 'px">' +
+              '<svg class="topo-svg" width="' + layout.width + '" height="' + layout.height + '">' + edgesSvg + '</svg>' +
+              '<div class="topo-node" style="left:' + layout.parentBox.x + 'px;top:' + layout.parentBox.y + 'px;width:' + layout.parentBox.width + 'px;height:' + layout.parentBox.height + 'px">' +
+                '<div class="topo-node-row">' + topoStatusDotHtml(runningAll > 0 ? "running" : "completed") + '<span class="topo-node-title">' + escapeHtml(parentTitle) + '</span></div>' +
+                '<div class="topo-node-meta" style="padding-left:13px">' + workers.length + ' 条分支</div>' +
+              '</div>' +
+              workersHtml +
+              '<div class="topo-node' + barrierCls + '" style="left:' + layout.barrierBox.x + 'px;top:' + layout.barrierBox.y + 'px;width:' + layout.barrierBox.width + 'px;height:' + layout.barrierBox.height + 'px;flex-direction:row;align-items:center;gap:8px">' +
+                barrierIcon +
+                '<div style="min-width:0;flex:1">' +
+                  '<div class="topo-node-title">' + escapeHtml(barrierTitle) + '</div>' +
+                  '<div style="font-size:10px;font-family:monospace;color:var(--muted);margin-top:2px">已返回 ' + settledAll + '/' + totalAll + '</div>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+      } else {
+        bodyHtml = workers.map((w) => {
+          const rowKey = groupId + "::" + w.id;
+          const rowOpen = subagentRowExpanded.has(rowKey);
+          const hasDetail = Boolean(w.summary || w.error || w.task);
+          return (
+            '<div class="subagent-list-row">' +
+              '<div style="display:flex;align-items:center;gap:7px">' +
+                '<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;cursor:' + (hasDetail ? "pointer" : "default") + '"' + (hasDetail ? ' data-sub-row="' + escapeHtml(rowKey) + '"' : "") + '>' +
+                  topoStatusDotHtml(w.status) +
+                  '<span class="topo-role-tag">' + escapeHtml(w.role) + '</span>' +
+                  '<span style="font-weight:600;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0">' + escapeHtml(w.title) + '</span>' +
+                '</div>' +
+                (w.durationLabel ? '<span style="font-family:monospace;font-size:10.5px;color:var(--muted)">' + escapeHtml(w.durationLabel) + '</span>' : "") +
+                (w.status === "running" && w.childSessionId ? '<button type="button" class="compact danger" style="min-height:24px;padding:1px 7px;font-size:10.5px" data-stop-session="' + escapeHtml(w.childSessionId) + '">停止</button>' : "") +
+                (w.childSessionId ? '<button type="button" class="compact" style="min-height:24px;padding:1px 8px;font-size:10.5px" data-jump-session="' + escapeHtml(w.childSessionId) + '">进入 ↗</button>' : "") +
+              '</div>' +
+              (rowOpen && hasDetail
+                ? '<div style="margin-top:6px;padding:7px 9px;border-radius:10px;border:1px solid var(--border);background:var(--bg);font-size:11.5px;white-space:pre-wrap;max-height:150px;overflow:auto;color:' + (w.error ? "var(--danger-fg)" : "var(--fg-sec)") + '">' + escapeHtml(w.error || w.summary || w.task || "") + '</div>'
+                : "") +
+            '</div>'
+          );
+        }).join("");
+      }
+    }
+
+    return (
+      '<div class="subagent-card" data-testid="lan-subagent-group-card">' +
+        '<div class="subagent-card-head">' +
+          '<div class="subagent-card-title" data-sub-toggle="' + escapeHtml(groupId) + '">' +
+            topoStatusDotHtml(runningAll > 0 ? "running" : failedAll > 0 ? "failed" : "completed") +
+            '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(headerTitle) + '</span>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0">' +
+            '<div class="subagent-seg-switch">' +
+              '<button type="button" class="subagent-seg-btn' + (viewMode === "graph" ? " active" : "") + '" data-sub-view="' + escapeHtml(groupId) + '|graph">拓扑</button>' +
+              '<button type="button" class="subagent-seg-btn' + (viewMode === "list" ? " active" : "") + '" data-sub-view="' + escapeHtml(groupId) + '|list">列表</button>' +
+            '</div>' +
+            '<button type="button" class="ghost compact" style="min-height:24px;padding:0 5px" data-sub-toggle="' + escapeHtml(groupId) + '">' + (isOpen ? "▾" : "›") + '</button>' +
+          '</div>' +
+        '</div>' +
+        bodyHtml +
+      '</div>'
+    );
+  }
+
+  function buildSessionFamilyTree() {
+    const activeId = state.activeSessionId;
+    if (!activeId) return null;
+    const byId = new Map();
+    const childrenMap = new Map();
+    for (const s of state.sessions || []) {
+      if (!s || s.isScheduled) continue;
+      byId.set(s.id, s);
+    }
+    for (const s of byId.values()) {
+      if (s.parentSessionId && s.parentSessionId !== s.id && byId.has(s.parentSessionId)) {
+        if (!childrenMap.has(s.parentSessionId)) childrenMap.set(s.parentSessionId, []);
+        childrenMap.get(s.parentSessionId).push(s);
+      }
+    }
+    let cur = byId.get(activeId);
+    if (!cur) return null;
+    const walked = new Set([cur.id]);
+    while (cur.parentSessionId && !walked.has(cur.parentSessionId) && byId.has(cur.parentSessionId)) {
+      cur = byId.get(cur.parentSessionId);
+      walked.add(cur.id);
+    }
+    const rootSession = cur;
+    const runningSet = buildRunningSessionIdSet();
+    const buildNode = (sess, depth, pathIds) => {
+      const kids = (childrenMap.get(sess.id) || []).slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      const children = [];
+      let descendantCount = 0;
+      let runningDescendantCount = 0;
+      let pendingApprovalDescendantCount = 0;
+      for (const kid of kids) {
+        if (pathIds.has(kid.id)) continue;
+        pathIds.add(kid.id);
+        const childNode = buildNode(kid, depth + 1, pathIds);
+        pathIds.delete(kid.id);
+        children.push(childNode);
+        descendantCount += 1 + childNode.descendantCount;
+        runningDescendantCount += (runningSet.has(kid.id) ? 1 : 0) + childNode.runningDescendantCount;
+        pendingApprovalDescendantCount += countApprovalsForSession(kid.id) + childNode.pendingApprovalDescendantCount;
+      }
+      return { session: sess, depth, children, descendantCount, runningDescendantCount, pendingApprovalDescendantCount };
+    };
+    const root = buildNode(rootSession, 0, new Set([rootSession.id]));
+    if (root.descendantCount === 0) return null;
+    return {
+      root,
+      rootSessionId: rootSession.id,
+      totalNodes: 1 + root.descendantCount,
+      runningNodes: (runningSet.has(rootSession.id) ? 1 : 0) + root.runningDescendantCount,
+      pendingApprovalNodes: countApprovalsForSession(rootSession.id) + root.pendingApprovalDescendantCount,
+      isViewingChild: activeId !== rootSession.id,
+      runningSet,
+    };
+  }
+
+  function computeSessionForestLayout(rootNode, runningSet) {
+    const nodeWidth = 200;
+    const nodeHeight = 60;
+    const colGap = 36;
+    const rowGap = 12;
+    const padding = 16;
+    const placements = [];
+    const edges = [];
+    const leafSlots = (n) => (n.children.length === 0 ? 1 : n.children.reduce((s, c) => s + leafSlots(c), 0));
+    const resolveSt = (n) => {
+      const s = n.session;
+      if (runningSet.has(s.id) || s.workerStatus === "running") return "running";
+      if (s.workerStatus === "completed") return "completed";
+      if (s.workerStatus === "failed") return "failed";
+      if (s.workerStatus === "cancelled") return "cancelled";
+      return "idle";
+    };
+    const totalLeaf = leafSlots(rootNode);
+    const slotStride = nodeHeight + rowGap;
+    let cursor = 0;
+    let maxX = padding;
+    const place = (node, anchor) => {
+      const span = leafSlots(node);
+      const startSlot = cursor;
+      const x = padding + node.depth * (nodeWidth + colGap);
+      const y = Math.round(padding + startSlot * slotStride + ((span - 1) * slotStride) / 2);
+      placements.push({ node, x, y, width: nodeWidth, height: nodeHeight, status: resolveSt(node) });
+      if (x + nodeWidth > maxX) maxX = x + nodeWidth;
+      if (anchor) {
+        edges.push({
+          id: anchor.id + "->" + node.session.id,
+          path: buildSmoothCubicPath(anchor.x, anchor.y, x, y + nodeHeight / 2),
+          status: resolveSt(node),
+        });
+      }
+      if (node.children.length === 0) {
+        cursor += 1;
+      } else {
+        for (const child of node.children) {
+          place(child, { id: node.session.id, x: x + nodeWidth, y: y + nodeHeight / 2 });
+        }
+      }
+    };
+    place(rootNode, null);
+    const height = Math.max(padding * 2 + nodeHeight, totalLeaf * nodeHeight + Math.max(0, totalLeaf - 1) * rowGap + padding * 2);
+    return { width: maxX + padding, height, placements, edges };
+  }
+
+  function renderTopologyBanner() {
+    const banner = document.getElementById("topologyBanner");
+    if (!banner) return;
+    const family = buildSessionFamilyTree();
+    if (!family || state.view !== "chat") {
+      banner.classList.add("hidden");
+      return;
+    }
+    banner.classList.remove("hidden");
+    banner.innerHTML =
+      '<div class="topo-banner-main">' +
+        (family.isViewingChild
+          ? '<button type="button" class="compact" id="topoReturnRootBtn" style="min-height:26px;padding:2px 9px;border-radius:999px;font-size:11px">← 主会话</button>'
+          : "") +
+        '<div id="topoBannerOpenArea" style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;cursor:pointer">' +
+          '<span style="color:var(--accent);font-weight:700">☍</span>' +
+          '<span style="font-weight:650;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">会话拓扑 · ' + family.totalNodes + ' 节点</span>' +
+          (family.runningNodes > 0 ? '<span class="topo-chip running"><span class="dot pulse" style="background:var(--accent)"></span>' + family.runningNodes + ' 运行中</span>' : "") +
+          (family.pendingApprovalNodes > 0 ? '<span class="topo-chip warn">⚠ ' + family.pendingApprovalNodes + '</span>' : "") +
+        '</div>' +
+      '</div>' +
+      '<button type="button" id="topoOpenBtn" class="compact" style="min-height:28px;padding:2px 10px;border-radius:999px;border-color:var(--border-accent);background:var(--accent-soft);color:var(--accent-text);font-size:11px">拓扑图 ›</button>';
+
+    const retBtn = document.getElementById("topoReturnRootBtn");
+    if (retBtn) {
+      retBtn.onclick = () => void selectSession(family.rootSessionId);
+    }
+    const openFn = () => openTopologyModal();
+    document.getElementById("topoBannerOpenArea").onclick = openFn;
+    document.getElementById("topoOpenBtn").onclick = openFn;
+    if (state.topologyModalOpen) renderTopologyModal();
+  }
+
+  function openTopologyModal() {
+    state.quotaModalOpen = false;
+    state.topologyModalOpen = true;
+    renderTopologyModal();
+  }
+
+  function renderTopologyModal() {
+    const host = document.getElementById("modalHost");
+    if (!host) return;
+    if (!state.topologyModalOpen) {
+      host.innerHTML = "";
+      return;
+    }
+    const family = buildSessionFamilyTree();
+    if (!family) {
+      state.topologyModalOpen = false;
+      host.innerHTML = "";
+      return;
+    }
+    const layout = computeSessionForestLayout(family.root, family.runningSet);
+    const zoom = state.topologyZoom || 0.95;
+    const edgesSvg = layout.edges.map((ed) => {
+      const anim = ed.status === "running";
+      const dashed = anim || ed.status === "cancelled";
+      return (
+        '<path d="' + ed.path + '" fill="none" stroke="' + topoEdgeStroke(ed.status) + '"' +
+        ' stroke-width="' + (anim ? "1.85" : "1.45") + '" stroke-opacity="0.78"' +
+        (dashed ? ' stroke-dasharray="5 5"' : "") +
+        (anim ? ' style="animation:agyTopoFlow 1.1s linear infinite"' : "") +
+        ' />'
+      );
+    }).join("");
+
+    const nodesHtml = layout.placements.map(({ node, x, y, width, height, status }) => {
+      const s = node.session;
+      const isActive = s.id === state.activeSessionId;
+      const isRunning = status === "running";
+      const pending = countApprovalsForSession(s.id);
+      return (
+        '<div class="topo-node clickable status-' + escapeHtml(status) + (isActive ? " active-node" : "") + '"' +
+          ' data-forest-jump="' + escapeHtml(s.id) + '"' +
+          ' style="left:' + x + 'px;top:' + y + 'px;width:' + width + 'px;height:' + height + 'px">' +
+          '<div class="topo-node-row">' +
+            topoStatusDotHtml(status) +
+            '<span class="topo-node-title" title="' + escapeHtml(s.title) + '">' + escapeHtml(s.title || "Untitled") + '</span>' +
+            (isRunning
+              ? '<button type="button" class="compact danger" style="min-height:20px;padding:0 6px;font-size:10px" data-forest-stop="' + escapeHtml(s.id) + '">■</button>'
+              : isActive
+                ? '<span style="padding:1px 6px;border-radius:999px;background:var(--accent);color:#fff;font-size:9.5px;font-weight:700">当前</span>'
+                : '<span style="color:var(--muted);font-size:10px">↗</span>') +
+          '</div>' +
+          '<div class="topo-node-meta" style="padding-left:13px">' +
+            '<span class="topo-role-tag">' + escapeHtml(s.workerRole || (node.depth === 0 ? "主会话" : "子会话")) + '</span>' +
+            (s.worktreeBranch ? '<span style="color:var(--accent);font-family:monospace;max-width:66px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">⎇ ' + escapeHtml(s.worktreeBranch) + '</span>' : "") +
+            (pending > 0
+              ? '<span style="margin-left:auto;color:var(--warn-fg);font-weight:700">⚠ ' + pending + '</span>'
+              : node.descendantCount > 0
+                ? '<span style="margin-left:auto;font-family:monospace">↳ ' + node.descendantCount + '</span>'
+                : "") +
+          '</div>' +
+        '</div>'
+      );
+    }).join("");
+
+    host.innerHTML =
+      '<div class="modal-backdrop" id="topoModalBackdrop">' +
+        '<div class="topo-modal-card" data-testid="lan-session-forest-modal">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+            '<div style="min-width:0">' +
+              '<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">' +
+                '<h2 style="margin:0;font-size:15.5px">会话拓扑图</h2>' +
+                '<span class="topo-chip neutral">' + family.totalNodes + ' 节点</span>' +
+                (family.runningNodes > 0 ? '<span class="topo-chip running">' + family.runningNodes + ' 运行中</span>' : "") +
+              '</div>' +
+              '<div style="font-size:11.5px;color:var(--muted);margin-top:2px">点击任意节点即可直接切换进入对应会话查看进度</div>' +
+            '</div>' +
+            '<button type="button" id="topoCloseBtn" class="icon-pill" aria-label="关闭拓扑图">✕</button>' +
+          '</div>' +
+          '<div class="topo-forest-wrap">' +
+            '<div class="topo-zoom-bar">' +
+              '<button type="button" id="topoZoomOut" aria-label="缩小">−</button>' +
+              '<span style="min-width:38px;text-align:center;font-family:monospace;font-size:10.5px;color:var(--fg-sec)">' + Math.round(zoom * 100) + '%</span>' +
+              '<button type="button" id="topoZoomIn" aria-label="放大">+</button>' +
+              '<button type="button" id="topoZoomReset" aria-label="重置">⟳</button>' +
+            '</div>' +
+            '<div class="topo-canvas" style="flex:1;border-top:none">' +
+              '<div style="position:relative;width:' + Math.ceil(layout.width * zoom) + 'px;height:' + Math.ceil(layout.height * zoom) + 'px">' +
+                '<div style="position:relative;width:' + layout.width + 'px;height:' + layout.height + 'px;transform:scale(' + zoom + ');transform-origin:top left">' +
+                  '<svg class="topo-svg" width="' + layout.width + '" height="' + layout.height + '">' + edgesSvg + '</svg>' +
+                  nodesHtml +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          (family.isViewingChild
+            ? '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+                '<span style="font-size:11.5px;color:var(--muted)">当前正在查看子智能体会话</span>' +
+                '<button type="button" id="topoModalReturnBtn" class="compact primary" style="border-radius:999px">← 返回主会话</button>' +
+              '</div>'
+            : "") +
+        '</div>' +
+      '</div>';
+
+    const close = () => {
+      state.topologyModalOpen = false;
+      host.innerHTML = "";
+    };
+    document.getElementById("topoCloseBtn").onclick = close;
+    document.getElementById("topoModalBackdrop").onclick = (ev) => {
+      if (ev.target && ev.target.id === "topoModalBackdrop") close();
+    };
+    document.getElementById("topoZoomOut").onclick = () => {
+      state.topologyZoom = Math.max(0.55, Math.round((state.topologyZoom - 0.15) * 100) / 100);
+      renderTopologyModal();
+    };
+    document.getElementById("topoZoomIn").onclick = () => {
+      state.topologyZoom = Math.min(1.4, Math.round((state.topologyZoom + 0.15) * 100) / 100);
+      renderTopologyModal();
+    };
+    document.getElementById("topoZoomReset").onclick = () => {
+      state.topologyZoom = 0.95;
+      renderTopologyModal();
+    };
+    const retBtn = document.getElementById("topoModalReturnBtn");
+    if (retBtn) {
+      retBtn.onclick = () => {
+        close();
+        void selectSession(family.rootSessionId);
+      };
+    }
+    host.querySelectorAll("[data-forest-stop]").forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const sid = btn.getAttribute("data-forest-stop");
+        if (!sid) return;
+        api("/api/sessions/" + encodeURIComponent(sid) + "/cancel", { method: "POST" })
+          .then(() => {
+            showToast("已发送停止子智能体信号");
+            void loadSessions();
+          })
+          .catch((e) => showToast(e && e.message ? e.message : String(e)));
+      };
+    });
+    host.querySelectorAll("[data-forest-jump]").forEach((el) => {
+      el.onclick = () => {
+        const sid = el.getAttribute("data-forest-jump");
+        if (!sid) return;
+        close();
+        state.view = "chat";
+        renderViewVisibility();
+        void selectSession(sid);
+      };
+    });
+  }
+
   function renderProcessDisclosureHtml(opts) {
     const { key, entries, isRunning, hasAnswerText, durationMs, isLiveSlot } = opts;
     if (!entries || entries.length === 0) return "";
+    const displayEntries = [];
+    for (const e of entries) {
+      if (e.kind === "tool") {
+        if (isSubagentDelegationTool(e.tool)) {
+          const prev = displayEntries[displayEntries.length - 1];
+          if (prev && prev.kind === "subagent_group") {
+            prev.tools.push(e.tool);
+          } else {
+            displayEntries.push({ kind: "subagent_group", id: key + "-subgrp-" + displayEntries.length, tools: [e.tool] });
+          }
+          continue;
+        }
+        if (isSubagentPlumbingTool(e.tool) && e.tool.status !== "failed") {
+          if (e.tool.status === "in_progress" || e.tool.status === "pending") {
+            const prev = displayEntries[displayEntries.length - 1];
+            if (!prev || prev.kind !== "subagent_wait") {
+              displayEntries.push({ kind: "subagent_wait", id: key + "-subwait-" + displayEntries.length });
+            }
+          }
+          continue;
+        }
+      }
+      displayEntries.push(e);
+    }
+    if (displayEntries.length === 0) return "";
+
     const summary = summarizeProcEntries(entries);
     const defaultOpen = isRunning && !hasAnswerText;
     const isOpen = processOpenOverrides.has(key) ? Boolean(processOpenOverrides.get(key)) : defaultOpen;
@@ -2413,10 +3511,33 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         : '<span class="dot ok"></span>';
     const durLabel = formatProcDuration(durationMs);
 
+    const subagentGroups = displayEntries.filter((e) => e.kind === "subagent_group");
+    const collapsedSubagentHtml = !isOpen && subagentGroups.length > 0
+      ? '<div style="width:100%;margin-top:8px;display:flex;flex-direction:column;gap:8px">' +
+          subagentGroups.map((g) => renderSubagentGroupCardHtml(g.id, g.tools)).join("") +
+        '</div>'
+      : "";
+
     let railHtml = "";
     if (isOpen) {
-      const lastIdx = entries.length - 1;
-      const stepsHtml = entries.map((e, idx) => {
+      const lastIdx = displayEntries.length - 1;
+      const stepsHtml = displayEntries.map((e, idx) => {
+        if (e.kind === "subagent_group") {
+          return (
+            '<div class="process-step">' +
+              '<span class="process-dot"></span>' +
+              renderSubagentGroupCardHtml(e.id, e.tools) +
+            '</div>'
+          );
+        }
+        if (e.kind === "subagent_wait") {
+          return (
+            '<div class="process-step">' +
+              '<span class="process-dot running"></span>' +
+              '<div class="process-step-row"><span style="color:var(--muted)">正在等待子智能体返回…</span></div>' +
+            '</div>'
+          );
+        }
         if (e.kind === "thinking") {
           const isStreamingThis = isRunning && idx === lastIdx;
           const bid = String(e.id);
@@ -2494,6 +3615,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
           (durLabel ? '<span class="process-pill-time">' + escapeHtml(durLabel) + '</span>' : "") +
           '<span class="process-pill-chev">›</span>' +
         '</button>' +
+        collapsedSubagentHtml +
         railHtml +
       '</div>'
     );
@@ -2529,6 +3651,60 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         if (thoughtShowOriginal.has(bid)) thoughtShowOriginal.delete(bid);
         else thoughtShowOriginal.add(bid);
         rerender();
+      };
+    });
+    container.querySelectorAll("[data-sub-view]").forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const raw = btn.getAttribute("data-sub-view") || "";
+        const sep = raw.lastIndexOf("|");
+        if (sep === -1) return;
+        const gid = raw.slice(0, sep);
+        const mode = raw.slice(sep + 1);
+        subagentViewModes.set(gid, mode);
+        subagentOpenOverrides.set(gid, true);
+        rerender();
+      };
+    });
+    container.querySelectorAll("[data-sub-toggle]").forEach((btn) => {
+      btn.onclick = () => {
+        const gid = btn.getAttribute("data-sub-toggle");
+        if (!gid) return;
+        const cur = subagentOpenOverrides.has(gid) ? Boolean(subagentOpenOverrides.get(gid)) : true;
+        subagentOpenOverrides.set(gid, !cur);
+        rerender();
+      };
+    });
+    container.querySelectorAll("[data-sub-row]").forEach((el) => {
+      el.onclick = () => {
+        const rk = el.getAttribute("data-sub-row");
+        if (!rk) return;
+        if (subagentRowExpanded.has(rk)) subagentRowExpanded.delete(rk);
+        else subagentRowExpanded.add(rk);
+        rerender();
+      };
+    });
+    container.querySelectorAll("[data-jump-session]").forEach((el) => {
+      el.onclick = (ev) => {
+        ev.stopPropagation();
+        const sid = el.getAttribute("data-jump-session");
+        if (!sid) return;
+        state.view = "chat";
+        renderViewVisibility();
+        void selectSession(sid);
+      };
+    });
+    container.querySelectorAll("[data-stop-session]").forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const sid = btn.getAttribute("data-stop-session");
+        if (!sid) return;
+        api("/api/sessions/" + encodeURIComponent(sid) + "/cancel", { method: "POST" })
+          .then(() => {
+            showToast("已发送停止子智能体信号");
+            void loadSessions();
+          })
+          .catch((e) => showToast(e && e.message ? e.message : String(e)));
       };
     });
   }
@@ -2938,6 +4114,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     chat.classList.toggle("hidden", isDiff);
     diff.classList.toggle("hidden", !isDiff);
     btn.classList.toggle("primary", isDiff);
+    renderTopologyBanner();
     if (isDiff) renderDiffView();
   }
 
@@ -3171,6 +4348,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         plans: data.plans || [],
       };
       renderGlobalApprovalBanner();
+      renderTopologyBanner();
       renderDrawer();
     } catch {}
   }
@@ -3185,10 +4363,12 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     }
     renderDrawer();
     renderHeaderAndControls();
+    renderTopologyBanner();
   }
 
   async function selectSession(sid) {
     state.activeSessionId = sid;
+    state.topologyModalOpen = false;
     state.liveStream = createEmptyLiveStream();
     clearTimeout(liveThinkTransTimer);
     liveThinkTransTimer = null;
@@ -3198,6 +4378,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     state.autoScroll = true;
     state.diff = { status: null, entries: [], projectPath: null, loading: false, error: null };
     renderDrawer();
+    renderTopologyBanner();
     await loadTranscript(sid);
     void loadDiff(true);
   }
@@ -3218,11 +4399,219 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       state.liveStream = createEmptyLiveStream();
     }
     renderHeaderAndControls();
+    renderTopologyBanner();
     renderBlocks();
     renderLiveStream();
     maybeScrollToBottom();
     renderApprovalDock();
     renderGlobalApprovalBanner();
+  }
+
+  function getMinQuotaPercent(data) {
+    const groups = data && data.officialQuota && Array.isArray(data.officialQuota.groups)
+      ? data.officialQuota.groups
+      : [];
+    let min = null;
+    for (const g of groups) {
+      for (const b of (g.buckets || [])) {
+        if (typeof b.remainingFraction === "number" && Number.isFinite(b.remainingFraction)) {
+          const pct = Math.max(0, Math.min(100, Math.round(b.remainingFraction * 100)));
+          if (min === null || pct < min) min = pct;
+        }
+      }
+    }
+    return min;
+  }
+
+  function formatQuotaCountdown(iso) {
+    if (!iso) return "";
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return "";
+    const diffMs = ts - Date.now();
+    if (diffMs <= 0) return "即将重置";
+    const mins = Math.ceil(diffMs / 60000);
+    if (mins < 60) return mins + " 分钟后重置";
+    const hrs = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return rem > 0 ? hrs + " 小时 " + rem + " 分后重置" : hrs + " 小时后重置";
+  }
+
+  function formatCompactTokens(n) {
+    const v = Number(n || 0);
+    if (!Number.isFinite(v) || v <= 0) return "0";
+    if (v >= 1000000) return (v / 1000000).toFixed(1) + "M";
+    if (v >= 1000) return (v / 1000).toFixed(1) + "K";
+    return String(Math.round(v));
+  }
+
+  function updateQuotaPill() {
+    const btn = document.getElementById("quotaToggleBtn");
+    const txt = document.getElementById("quotaPillText");
+    if (!btn || !txt) return;
+    const minPct = getMinQuotaPercent(state.quota.data);
+    txt.textContent = minPct !== null ? minPct + "%" : "额度";
+    btn.classList.remove("tone-ok", "tone-warn", "tone-danger");
+    if (minPct !== null) {
+      if (minPct <= 15) btn.classList.add("tone-danger");
+      else if (minPct <= 40) btn.classList.add("tone-warn");
+      else btn.classList.add("tone-ok");
+    }
+  }
+
+  async function loadQuota(force = false, silent = false) {
+    if (!state.capabilities.quota) {
+      if (!silent) {
+        state.quota.error = "当前桌面端尚未启用额度查询接口";
+        if (state.quotaModalOpen) renderQuotaModal();
+      }
+      return;
+    }
+    if (!silent) {
+      state.quota.loading = true;
+      state.quota.error = null;
+      if (state.quotaModalOpen) renderQuotaModal();
+    }
+    try {
+      const data = await api("/api/quota" + (force ? "?force=1" : ""));
+      state.quota = { data, loading: false, error: null, fetchedAt: Date.now() };
+    } catch (err) {
+      state.quota.loading = false;
+      if (!silent) {
+        state.quota.error = err && err.message ? err.message : String(err);
+      }
+    }
+    updateQuotaPill();
+    if (state.quotaModalOpen) renderQuotaModal();
+  }
+
+  function openQuotaModal() {
+    state.topologyModalOpen = false;
+    state.quotaModalOpen = true;
+    renderQuotaModal();
+  }
+
+  function renderQuotaModal() {
+    const host = document.getElementById("modalHost");
+    if (!host) return;
+    if (!state.quotaModalOpen) {
+      host.innerHTML = "";
+      return;
+    }
+    const q = state.quota;
+    const data = q.data;
+    const groups = data && data.officialQuota && Array.isArray(data.officialQuota.groups)
+      ? data.officialQuota.groups
+      : [];
+
+    let bodyHtml = "";
+    if (!state.capabilities.quota) {
+      bodyHtml = '<div class="msg system">当前桌面端版本未启用额度查询接口，请更新并重启电脑端 AGY Desktop。</div>';
+    } else if (q.loading && !data) {
+      bodyHtml = '<div class="msg system">正在拉取模型剩余额度…</div>';
+    } else if (q.error && !data) {
+      bodyHtml = '<div class="msg system" style="color:var(--danger-fg);border-color:var(--danger-border);background:var(--danger-soft)">' + escapeHtml(q.error) + '</div>';
+    } else if (!data) {
+      bodyHtml = '<div class="msg system">暂无额度数据，点击右上角刷新重试。</div>';
+    } else {
+      const summaryParts = [];
+      const tier = data.tierName || data.profileName || "AGY 账户";
+      summaryParts.push(
+        '<div class="quota-summary-card">' +
+          '<div style="min-width:0">' +
+            '<div style="font-size:13.5px;font-weight:700;color:var(--fg)">' + escapeHtml(tier) + '</div>' +
+            '<div style="font-size:11.5px;color:var(--muted);margin-top:2px">' + escapeHtml(data.summary || "额度状态正常") + '</div>' +
+          '</div>' +
+          (q.fetchedAt ? '<span style="font-size:10.5px;color:var(--muted);white-space:nowrap">' + escapeHtml(formatRelTime(q.fetchedAt)) + '</span>' : "") +
+        '</div>'
+      );
+
+      if (data.lastRateLimit && data.lastRateLimit.message) {
+        summaryParts.push(
+          '<div style="padding:9px 11px;border-radius:12px;border:1px solid var(--warn-border);background:var(--warn-soft);color:var(--warn-fg);font-size:12px">⚠ 限流预警：' +
+            escapeHtml(data.lastRateLimit.message) +
+          '</div>'
+        );
+      }
+
+      if (groups.length > 0) {
+        for (const g of groups) {
+          const bucketsHtml = (g.buckets || []).map((b) => {
+            const pct = typeof b.remainingFraction === "number"
+              ? Math.max(0, Math.min(100, Math.round(b.remainingFraction * 100)))
+              : null;
+            const fillColor = pct === null ? "var(--accent)" : pct <= 15 ? "var(--danger)" : pct <= 40 ? "var(--warn)" : "var(--ok)";
+            const cd = formatQuotaCountdown(b.resetTime);
+            return (
+              '<div style="display:flex;flex-direction:column;gap:4px">' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px">' +
+                  '<span style="font-weight:600;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(b.name || b.id || "模型组") + '</span>' +
+                  '<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;color:' + fillColor + '">' + (pct !== null ? pct + "%" : "--") + '</span>' +
+                '</div>' +
+                '<div class="quota-bar-track"><div class="quota-bar-fill" style="width:' + (pct !== null ? pct : 0) + '%;background:' + fillColor + '"></div></div>' +
+                (cd || b.window
+                  ? '<div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted)"><span>' + escapeHtml(b.window || "") + '</span><span>' + escapeHtml(cd) + '</span></div>'
+                  : "") +
+              '</div>'
+            );
+          }).join("");
+          summaryParts.push(
+            '<div class="quota-group-card">' +
+              '<div style="font-size:11px;font-weight:700;color:var(--muted);letter-spacing:0.02em">' + escapeHtml(g.name || "官方配额组") + '</div>' +
+              bucketsHtml +
+            '</div>'
+          );
+        }
+      }
+
+      if (data.window5h || data.window24h || data.window7d) {
+        const wins = [
+          { label: "近 5 小时", win: data.window5h },
+          { label: "近 24 小时", win: data.window24h },
+          { label: "近 7 天", win: data.window7d },
+        ];
+        summaryParts.push(
+          '<div class="quota-win-grid">' +
+            wins.map((w) => {
+              const tok = formatCompactTokens(((w.win && w.win.inputTokens) || 0) + ((w.win && w.win.outputTokens) || 0));
+              const turns = (w.win && w.win.turns) || 0;
+              return (
+                '<div class="quota-win-cell">' +
+                  '<div style="font-size:10.5px;color:var(--muted)">' + w.label + '</div>' +
+                  '<div style="margin-top:2px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;font-weight:700;color:var(--fg)">' + tok + '</div>' +
+                  '<div style="font-size:10px;color:var(--muted)">' + turns + ' 轮对话</div>' +
+                '</div>'
+              );
+            }).join("") +
+          '</div>'
+        );
+      }
+
+      bodyHtml = summaryParts.join("");
+    }
+
+    host.innerHTML =
+      '<div class="modal-backdrop" id="quotaModalBackdrop">' +
+        '<div class="modal-card" style="max-height:80vh;overflow-y:auto">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+            '<h2 style="margin:0">模型剩余额度</h2>' +
+            '<div style="display:flex;align-items:center;gap:6px">' +
+              '<button type="button" id="quotaRefreshBtn" class="compact"' + (q.loading ? " disabled" : "") + '>' + (q.loading ? "刷新中…" : "↻ 刷新") + '</button>' +
+              '<button type="button" id="quotaCloseBtn" class="icon-pill" aria-label="关闭额度">✕</button>' +
+            '</div>' +
+          '</div>' +
+          bodyHtml +
+        '</div>' +
+      '</div>';
+
+    const close = () => {
+      state.quotaModalOpen = false;
+      host.innerHTML = "";
+    };
+    document.getElementById("quotaCloseBtn").onclick = close;
+    document.getElementById("quotaModalBackdrop").onclick = (ev) => {
+      if (ev.target && ev.target.id === "quotaModalBackdrop") close();
+    };
+    document.getElementById("quotaRefreshBtn").onclick = () => void loadQuota(true, false);
   }
 
   async function loadDiff(silent = false) {
@@ -3262,6 +4651,9 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
   async function syncAll() {
     await Promise.all([loadStatus().catch(() => {}), loadSessions(), loadApprovals()]);
+    if (state.capabilities.quota) {
+      void loadQuota(false, true);
+    }
     if (state.activeSessionId) {
       await loadTranscript(state.activeSessionId);
       void loadDiff(true);

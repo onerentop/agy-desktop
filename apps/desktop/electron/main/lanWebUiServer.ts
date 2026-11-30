@@ -87,7 +87,7 @@ interface StoredDevice extends LanPairedDevice {
 type AuthMethod = "bearer" | "cookie" | "ticket";
 
 export interface LanWebUiDelegate {
-  listSessions: () => Promise<Session[]>;
+  listSessions: (options?: { includeArchived?: boolean }) => Promise<Session[]>;
   getSessionTranscript: (sessionId: string) => Promise<{
     session: Session | null;
     blocks: TranscriptBlock[];
@@ -141,7 +141,11 @@ export interface LanWebUiDelegate {
     permissionMode?: PermissionMode;
     modelId?: string | null;
     thoughtLevel?: string | null;
+    pinned?: boolean;
+    archived?: boolean;
   }) => Promise<Session>;
+  deleteSession?: (sessionId: string) => Promise<void>;
+  forkSession?: (sessionId: string, title?: string) => Promise<Session>;
   resolvePlan?: (input: {
     approvalId: string;
     decision: "approved" | "rejected";
@@ -1448,6 +1452,8 @@ export class LanWebUiServer {
               models: Boolean(this.delegate.listModels),
               createSession: Boolean(this.delegate.createSession),
               updateSession: Boolean(this.delegate.updateSession),
+              deleteSession: Boolean(this.delegate.deleteSession),
+              forkSession: Boolean(this.delegate.forkSession),
               diff: Boolean(this.delegate.getSessionDiff),
               plans: Boolean(this.delegate.resolvePlan),
               approvals: Boolean(this.delegate.getAllPendingApprovals),
@@ -1699,7 +1705,12 @@ export class LanWebUiServer {
         }
 
         if (method === "GET" && pathname === "/api/sessions") {
-          const sessions = await this.delegate.listSessions();
+          const includeArchived =
+            url.searchParams.get("includeArchived") === "1" ||
+            url.searchParams.get("includeArchived") === "true";
+          const sessions = await this.delegate.listSessions(
+            includeArchived ? { includeArchived: true } : undefined,
+          );
           sendJson(res, 200, sessions);
           return;
         }
@@ -1796,6 +1807,8 @@ export class LanWebUiServer {
             permissionMode?: PermissionMode;
             modelId?: string | null;
             thoughtLevel?: string | null;
+            pinned?: boolean;
+            archived?: boolean;
           } = { id: sessionId };
 
           if (body.title !== undefined) {
@@ -1845,6 +1858,20 @@ export class LanWebUiServer {
             }
             patch.thoughtLevel = body.thoughtLevel;
           }
+          if (body.pinned !== undefined) {
+            if (typeof body.pinned !== "boolean") {
+              sendJson(res, 400, { error: "Invalid pinned flag" });
+              return;
+            }
+            patch.pinned = body.pinned;
+          }
+          if (body.archived !== undefined) {
+            if (typeof body.archived !== "boolean") {
+              sendJson(res, 400, { error: "Invalid archived flag" });
+              return;
+            }
+            patch.archived = body.archived;
+          }
 
           const updated = await this.delegate.updateSession(patch);
           this.delegate.onAudit?.(
@@ -1853,13 +1880,56 @@ export class LanWebUiServer {
             {
               deviceId: authed.id,
               sessionId,
+              title: patch.title,
               mode: patch.mode,
               permissionMode: patch.permissionMode,
               modelId: patch.modelId,
+              pinned: patch.pinned,
+              archived: patch.archived,
             },
             "info",
           );
           sendJson(res, 200, updated);
+          return;
+        }
+
+        if (method === "DELETE" && sessionMatch?.[1]) {
+          if (!this.delegate.deleteSession) {
+            sendJson(res, 501, { error: "Session deletion is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(sessionMatch[1]);
+          await this.delegate.deleteSession(sessionId);
+          this.delegate.onAudit?.(
+            "lan.session_delete",
+            `Remote device "${authed.label}" deleted session ${sessionId}`,
+            { deviceId: authed.id, sessionId },
+            "warn",
+          );
+          sendJson(res, 200, { ok: true, id: sessionId });
+          return;
+        }
+
+        const forkMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/fork$/);
+        if (method === "POST" && forkMatch?.[1]) {
+          if (!this.delegate.forkSession) {
+            sendJson(res, 501, { error: "Session fork is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(forkMatch[1]);
+          const body = await readJsonBody(req).catch(() => ({}) as Record<string, unknown>);
+          const title =
+            typeof body.title === "string" && body.title.trim()
+              ? body.title.trim().slice(0, 120)
+              : undefined;
+          const forked = await this.delegate.forkSession(sessionId, title);
+          this.delegate.onAudit?.(
+            "lan.session_fork",
+            `Remote device "${authed.label}" forked session ${sessionId} -> ${forked.id}`,
+            { deviceId: authed.id, sourceSessionId: sessionId, forkedSessionId: forked.id },
+            "info",
+          );
+          sendJson(res, 201, forked);
           return;
         }
 

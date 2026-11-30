@@ -52,6 +52,8 @@ export interface RemoteServerCapabilities {
   models: boolean;
   createSession: boolean;
   updateSession: boolean;
+  deleteSession?: boolean;
+  forkSession?: boolean;
   diff: boolean;
   plans: boolean;
   approvals: boolean;
@@ -66,6 +68,8 @@ export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
   models: false,
   createSession: false,
   updateSession: false,
+  deleteSession: false,
+  forkSession: false,
   diff: false,
   plans: false,
   approvals: false,
@@ -170,6 +174,8 @@ export interface UpdateSessionPayload {
   permissionMode?: PermissionMode;
   modelId?: string | null;
   thoughtLevel?: string | null;
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 export interface RespondPermissionPayload {

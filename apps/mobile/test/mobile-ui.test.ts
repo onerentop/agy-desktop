@@ -17,6 +17,7 @@ import { BottomNav } from "../src/components/BottomNav.tsx";
 import { MarkdownView } from "../src/components/MarkdownView.tsx";
 import { SessionTopologySheet } from "../src/components/MobileTopologyGraph.tsx";
 import { QuotaSheet } from "../src/components/QuotaSheet.tsx";
+import { SessionActionSheet } from "../src/components/SessionActionSheet.tsx";
 import { SessionDrawer } from "../src/components/SessionDrawer.tsx";
 import { TopBar } from "../src/components/TopBar.tsx";
 import { ApprovalsScreen } from "../src/screens/ApprovalsScreen.tsx";
@@ -1245,5 +1246,69 @@ describe("Mobile UI Screens & Components", () => {
     expect(sheetHtml).toContain("重构手机端架构");
     expect(sheetHtml).toContain("权限中间件深查");
     expect(sheetHtml).toContain("返回主会话");
+  });
+
+  it("renders Desktop-aligned session actions button in SessionDrawer and full SessionActionSheet", () => {
+    const now = Date.now();
+    const activeSess = makeSession({
+      id: "sess-act-1",
+      title: "核心业务开发",
+      pinned: true,
+      worktreePath: "/repo/.wt/feat",
+      worktreeBranch: "feat/mobile-actions",
+      updatedAt: now - 1000,
+    });
+    const archivedSess = makeSession({
+      id: "sess-act-2",
+      title: "已完成的旧任务",
+      archived: true,
+      updatedAt: now - 50_000,
+    });
+
+    useMobileStore.setState({
+      sessions: [activeSess, archivedSess],
+      activeSessionId: activeSess.id,
+      capabilities: {
+        projects: true,
+        models: true,
+        createSession: true,
+        updateSession: true,
+        deleteSession: true,
+        forkSession: true,
+        diff: true,
+        plans: true,
+        approvals: true,
+      },
+    });
+
+    const drawerHtml = renderToStaticMarkup(
+      createElement(SessionDrawer, {
+        open: true,
+        onClose: () => {},
+        onSelectSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(drawerHtml).toContain("更多会话操作：核心业务开发");
+    expect(drawerHtml).toContain("已归档 1");
+
+    const sheetHtml = renderToStaticMarkup(
+      createElement(SessionActionSheet, {
+        session: activeSess,
+        isRunning: false,
+        onClose: () => {},
+        onSelectSession: () => {},
+      }),
+    );
+    expect(sheetHtml).toContain("session-action-sheet");
+    expect(sheetHtml).toContain("重命名");
+    expect(sheetHtml).toContain("取消置顶");
+    expect(sheetHtml).toContain("创建分支");
+    expect(sheetHtml).toContain("复制会话引用");
+    expect(sheetHtml).toContain("复制对话内容");
+    expect(sheetHtml).toContain("导出 Markdown");
+    expect(sheetHtml).toContain("归档会话");
+    expect(sheetHtml).toContain("删除会话");
+    expect(sheetHtml).toContain("feat/mobile-actions");
   });
 });

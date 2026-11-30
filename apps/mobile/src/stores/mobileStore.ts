@@ -450,6 +450,9 @@ export interface MobileStoreState {
   selectSession: (sessionId: string | null) => Promise<void>;
   createSession: (input: CreateSessionPayload) => Promise<Session>;
   updateSession: (sessionId: string, patch: UpdateSessionPayload) => Promise<Session>;
+  deleteSession: (sessionId: string) => Promise<void>;
+  forkSession: (sessionId: string, title?: string) => Promise<Session>;
+  fetchSessionMarkdown: (sessionId: string) => Promise<{ title: string; markdown: string }>;
   loadTranscript: (sessionId?: string) => Promise<void>;
   sendPrompt: (
     text: string,
@@ -1072,13 +1075,14 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       if (!host?.token) return [];
       const client = ensureClientForActiveHost();
       try {
-        const list = await client.listSessions();
+        const list = await client.listSessions(true);
         const prevActiveId = get().activeSessionId;
+        const firstActive = list.find((s) => !s.archived && !s.isScheduled) ?? list[0] ?? null;
         let nextActiveId = prevActiveId;
-        if (!nextActiveId && list[0]) {
-          nextActiveId = list[0].id;
+        if (!nextActiveId && firstActive) {
+          nextActiveId = firstActive.id;
         } else if (nextActiveId && !list.some((s) => s.id === nextActiveId)) {
-          nextActiveId = list[0]?.id ?? null;
+          nextActiveId = firstActive?.id ?? null;
         }
         set({ sessions: list, activeSessionId: nextActiveId });
         return list;
@@ -1132,6 +1136,49 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
             : state.transcript,
       }));
       return updated;
+    },
+
+    async deleteSession(sessionId: string): Promise<void> {
+      const client = ensureClientForActiveHost();
+      await client.deleteSession(sessionId);
+      const wasActive = get().activeSessionId === sessionId;
+      const remaining = get().sessions.filter((s) => s.id !== sessionId);
+      const fallback = remaining.find((s) => !s.archived && !s.isScheduled) ?? remaining[0] ?? null;
+      set({ sessions: remaining });
+      if (wasActive) {
+        await get().selectSession(fallback?.id ?? null);
+      }
+    },
+
+    async forkSession(sessionId: string, title?: string): Promise<Session> {
+      const client = ensureClientForActiveHost();
+      const forked = await client.forkSession(sessionId, title);
+      set((state) => ({
+        sessions: [forked, ...state.sessions.filter((s) => s.id !== forked.id)],
+      }));
+      await get().selectSession(forked.id);
+      return forked;
+    },
+
+    async fetchSessionMarkdown(sessionId: string): Promise<{ title: string; markdown: string }> {
+      const client = ensureClientForActiveHost();
+      const data = await client.getTranscript(sessionId);
+      const sess = data.session ?? get().sessions.find((s) => s.id === sessionId) ?? null;
+      const title = sess?.title || "Untitled Session";
+      const lines: string[] = [`# ${title}`, ""];
+      for (const b of data.blocks ?? []) {
+        const payload = (b.payload ?? {}) as Record<string, unknown>;
+        if (b.kind === "text") {
+          const text = String(payload.text ?? "").trim();
+          if (!text) continue;
+          const speaker = b.role === "user" ? "User" : b.role === "assistant" ? "Assistant" : "System";
+          lines.push(`## ${speaker}`, "", text, "");
+        } else if (b.kind === "tool_call") {
+          const toolTitle = String(payload.title ?? payload.toolTitle ?? "Tool");
+          lines.push(`> [Tool] ${toolTitle}`, "");
+        }
+      }
+      return { title, markdown: lines.join("\n") };
     },
 
     async loadTranscript(sessionId?: string) {

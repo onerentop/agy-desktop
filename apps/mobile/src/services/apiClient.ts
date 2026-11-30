@@ -292,8 +292,9 @@ export class MobileApiClient {
     };
   }
 
-  async listSessions(): Promise<Session[]> {
-    const res = await this.request<Session[]>("GET", "/api/sessions");
+  async listSessions(includeArchived = false): Promise<Session[]> {
+    const query = includeArchived ? "?includeArchived=1" : "";
+    const res = await this.request<Session[]>("GET", `/api/sessions${query}`);
     return Array.isArray(res) ? res : [];
   }
 
@@ -306,6 +307,19 @@ export class MobileApiClient {
   async updateSession(sessionId: string, patch: UpdateSessionPayload): Promise<Session> {
     return this.request<Session>("PATCH", `/api/sessions/${encodeURIComponent(sessionId)}`, {
       body: patch,
+    });
+  }
+
+  async deleteSession(sessionId: string): Promise<{ ok: true; id: string }> {
+    return this.request<{ ok: true; id: string }>(
+      "DELETE",
+      `/api/sessions/${encodeURIComponent(sessionId)}`,
+    );
+  }
+
+  async forkSession(sessionId: string, title?: string): Promise<Session> {
+    return this.request<Session>("POST", `/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
+      body: title?.trim() ? { title: title.trim() } : {},
     });
   }
 

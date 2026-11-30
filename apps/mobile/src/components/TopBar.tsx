@@ -14,6 +14,7 @@ interface TopBarProps {
   onToggleControls?: () => void;
   onOpenNewSession: () => void;
   onOpenQuota?: () => void;
+  onOpenSessionActions?: () => void;
 }
 
 export function TopBar({
@@ -21,6 +22,7 @@ export function TopBar({
   onToggleDrawer,
   onOpenNewSession,
   onOpenQuota,
+  onOpenSessionActions,
 }: TopBarProps) {
   const connectionStatus = useMobileStore((s) => s.connectionStatus);
   const reconnectSse = useMobileStore((s) => s.reconnectSse);
@@ -71,6 +73,10 @@ export function TopBar({
 
   const handleStatusClick = () => {
     if (connectionStatus === "live") {
+      if (activeSession && onOpenSessionActions) {
+        onOpenSessionActions();
+        return;
+      }
       const label = activeHost?.name ? `已实时连接 · ${activeHost.name}` : "已实时连接桌面端";
       showToast(label, "success");
       return;

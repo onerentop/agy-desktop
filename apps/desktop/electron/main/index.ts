@@ -481,7 +481,8 @@ app
           language: input.language,
           prompt: input.prompt,
         }),
-      listSessions: () => activeHost.call("session.list", { includeArchived: false }),
+      listSessions: (opts) =>
+        activeHost.call("session.list", { includeArchived: Boolean(opts?.includeArchived) }),
       getSessionTranscript: async (sessionId) => {
         const [session, blocks, allPlans] = await Promise.all([
           activeHost.call("session.get", { id: sessionId }),
@@ -569,6 +570,21 @@ app
         emitEvent({ type: "sessions_updated", sessionId: updated.id });
         void refreshTray();
         return updated;
+      },
+      deleteSession: async (sessionId) => {
+        await activeAgent.closeSession(sessionId);
+        await activeHost.call("session.delete", { id: sessionId });
+        emitEvent({ type: "sessions_updated", sessionId });
+        void refreshTray();
+      },
+      forkSession: async (sessionId, title) => {
+        const forked = await activeHost.call(
+          "session.fork",
+          title ? { id: sessionId, title } : { id: sessionId },
+        );
+        emitEvent({ type: "sessions_updated", sessionId: forked.id });
+        void refreshTray();
+        return forked;
       },
       resolvePlan: (input) => activeAgent.resolvePlan(input),
       getSessionDiff: async (sessionId) => {
