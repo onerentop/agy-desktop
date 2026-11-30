@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
-  it("implements all 6 Capacitor plugin methods and 3 SSE events in AgyNativePlugin.swift", () => {
+  it("implements all 12 Capacitor plugin methods and 8 native events in AgyNativePlugin.swift", () => {
     const swiftPath = path.join(iosRoot, "App/AgyNativePlugin.swift");
     const source = fs.readFileSync(swiftPath, "utf8");
 
@@ -45,11 +45,26 @@ describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
       "notifyApproval",
       "haptic",
       "scanQrCode",
+      "startAudioCapture",
+      "stopAudioCapture",
+      "startNativeSpeechRecognition",
+      "stopNativeSpeechRecognition",
+      "speakText",
+      "stopSpeak",
     ]) {
       expect(source).toContain(`CAPPluginMethod(name: "${method}"`);
       expect(source).toContain(`@objc public func ${method}(`);
     }
-    for (const eventName of ["sseOpen", "sseEvent", "sseError"]) {
+    for (const eventName of [
+      "sseOpen",
+      "sseEvent",
+      "sseError",
+      "voiceLevel",
+      "speechPartial",
+      "speechResult",
+      "speechError",
+      "ttsState",
+    ]) {
       expect(source).toContain(`notifyListeners("${eventName}"`);
     }
   });
@@ -74,6 +89,8 @@ describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
     const plist = fs.readFileSync(path.join(iosRoot, "App/Info.plist"), "utf8");
     expect(plist).toContain("NSLocalNetworkUsageDescription");
     expect(plist).toContain("NSCameraUsageDescription");
+    expect(plist).toContain("NSMicrophoneUsageDescription");
+    expect(plist).toContain("NSSpeechRecognitionUsageDescription");
     // iOS 10+ ignores NSAllowsArbitraryLoads if NSAllowsLocalNetworking is also present,
     // which blocks custom/Tailscale HTTP domains like http://host.ts.example.com:39393.
     expect(plist).toContain("NSAllowsArbitraryLoads");

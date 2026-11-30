@@ -473,6 +473,13 @@ app
       devicesFilePath: path.join(userDataDir, "data", "lan-paired-devices.json"),
       translateThought: (text, targetLang) =>
         activeThoughtTranslator.translateThought(text, targetLang),
+      transcribeVoice: (input) =>
+        voiceService.transcribe({
+          audioBase64: input.audioBase64,
+          mimeType: input.mimeType ?? "audio/wav",
+          language: input.language,
+          prompt: input.prompt,
+        }),
       listSessions: () => activeHost.call("session.list", { includeArchived: false }),
       getSessionTranscript: async (sessionId) => {
         const [session, blocks, allPlans] = await Promise.all([

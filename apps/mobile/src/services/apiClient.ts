@@ -15,6 +15,7 @@ import type {
   SseTicketResponse,
   TranslateThoughtResponse,
   UpdateSessionPayload,
+  VoiceTranscribeResponse,
 } from "../types/mobile.ts";
 import { getMobileBridge, type MobileBridge } from "./nativeBridge.ts";
 import { normalizeBaseUrl } from "./pairLinkParser.ts";
@@ -394,6 +395,27 @@ export class MobileApiClient {
     return {
       text: typeof res?.text === "string" ? res.text : text,
       translated: Boolean(res?.translated),
+    };
+  }
+
+  async transcribeVoice(input: {
+    audioBase64: string;
+    mimeType?: string;
+    language?: string;
+    prompt?: string;
+  }): Promise<VoiceTranscribeResponse> {
+    const res = await this.request<VoiceTranscribeResponse>("POST", "/api/voice/transcribe", {
+      body: {
+        audioBase64: input.audioBase64,
+        mimeType: input.mimeType ?? "audio/wav",
+        ...(input.language ? { language: input.language } : {}),
+        ...(input.prompt ? { prompt: input.prompt } : {}),
+      },
+      timeoutMs: 45_000,
+    });
+    return {
+      text: typeof res?.text === "string" ? res.text : "",
+      provider: typeof res?.provider === "string" ? res.provider : undefined,
     };
   }
 

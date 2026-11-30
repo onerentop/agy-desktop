@@ -41,6 +41,9 @@ const MAX_SSE_CLIENTS_PER_DEVICE = 8;
 const MAX_SSE_BACKPRESSURE_BYTES = 512 * 1024;
 const MAX_PAIR_FAILURE_ENTRIES = 1024;
 const MAX_BODY_BYTES = 256 * 1024;
+const MAX_VOICE_BODY_BYTES = 1_800_000;
+const MAX_VOICE_AUDIO_BASE64_CHARS = 1_750_000;
+const MAX_VOICE_PROMPT_CHARS = 512;
 const MAX_PROMPT_CHARS = 64 * 1024;
 const MAX_THOUGHT_TRANSLATE_CHARS = 32 * 1024;
 const MAX_DIFF_ENTRY_CHARS = 120 * 1024;
@@ -148,6 +151,12 @@ export interface LanWebUiDelegate {
     text: string,
     targetLang?: string,
   ) => Promise<{ text: string; translated: boolean }>;
+  transcribeVoice?: (input: {
+    audioBase64: string;
+    mimeType?: string;
+    language?: string;
+    prompt?: string;
+  }) => Promise<{ text: string; provider: string }>;
   isRemoteFullAccessAllowed?: () => boolean;
 }
 
@@ -312,7 +321,10 @@ function buildClearSessionCookie(secure: boolean): string {
   return `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure ? "; Secure" : ""}`;
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJsonBody(
+  req: IncomingMessage,
+  maxBytes = MAX_BODY_BYTES,
+): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -320,7 +332,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     req.on("data", (chunk: Buffer) => {
       if (settled) return;
       total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         settled = true;
         reject(new HttpRequestError(413, "Request body too large"));
         req.destroy();
@@ -1419,6 +1431,7 @@ export class LanWebUiServer {
               plans: Boolean(this.delegate.resolvePlan),
               approvals: Boolean(this.delegate.getAllPendingApprovals),
               translateThought: Boolean(this.delegate.translateThought),
+              voiceTranscribe: Boolean(this.delegate.transcribeVoice),
             },
           });
           return;
@@ -1523,6 +1536,60 @@ export class LanWebUiServer {
           }
           const translated = await this.delegate.translateThought(text, rawLang);
           sendJson(res, 200, translated);
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/voice/transcribe") {
+          if (!this.delegate.transcribeVoice) {
+            sendJson(res, 501, { error: "Voice transcription endpoint is not configured" });
+            return;
+          }
+          const body = await readJsonBody(req, MAX_VOICE_BODY_BYTES);
+          const audioBase64 = typeof body.audioBase64 === "string" ? body.audioBase64.trim() : "";
+          if (!audioBase64) {
+            sendJson(res, 400, { error: "audioBase64 is required" });
+            return;
+          }
+          if (audioBase64.length > MAX_VOICE_AUDIO_BASE64_CHARS) {
+            sendJson(res, 413, { error: "Audio payload exceeds maximum allowed size" });
+            return;
+          }
+          const mimeType =
+            typeof body.mimeType === "string" && body.mimeType.trim()
+              ? body.mimeType.trim().slice(0, 64)
+              : "audio/wav";
+          let language: string | undefined;
+          if (body.language !== undefined && body.language !== null && body.language !== "") {
+            if (typeof body.language !== "string") {
+              sendJson(res, 400, { error: "Invalid language" });
+              return;
+            }
+            const cleanLang = body.language.trim();
+            if (
+              cleanLang.toLowerCase() !== "auto" &&
+              !/^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})*$/.test(cleanLang)
+            ) {
+              sendJson(res, 400, { error: "Invalid language" });
+              return;
+            }
+            language = cleanLang;
+          }
+          let prompt: string | undefined;
+          if (typeof body.prompt === "string" && body.prompt.trim()) {
+            prompt = body.prompt.trim().slice(0, MAX_VOICE_PROMPT_CHARS);
+          }
+          try {
+            const result = await this.delegate.transcribeVoice({
+              audioBase64,
+              mimeType,
+              language,
+              prompt,
+            });
+            sendJson(res, 200, result);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : "Voice transcription failed";
+            sendJson(res, 503, { error: message });
+          }
           return;
         }
 

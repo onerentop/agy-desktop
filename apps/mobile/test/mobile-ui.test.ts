@@ -18,7 +18,13 @@ import { MarkdownView } from "../src/components/MarkdownView.tsx";
 import { ApprovalsScreen } from "../src/screens/ApprovalsScreen.tsx";
 import { ChatScreen, normalizeLegacyTurnBlockOrder } from "../src/screens/ChatScreen.tsx";
 import { DiffScreen } from "../src/screens/DiffScreen.tsx";
+import { HostsScreen } from "../src/screens/HostsScreen.tsx";
 import { PairingScreen } from "../src/screens/PairingScreen.tsx";
+import {
+  encodePcm16Wav,
+  mergeDictatedText,
+  sanitizeTextForSpeech,
+} from "../src/services/voiceService.ts";
 import { resetMobileStoreForTest, useMobileStore } from "../src/stores/mobileStore.ts";
 import { formatRelativeTime, parseUnifiedDiffLines } from "../src/utils/format.ts";
 import { parseSafeMarkdown, sanitizeExternalUrl } from "../src/utils/markdown.ts";
@@ -485,5 +491,84 @@ describe("Mobile UI Screens & Components", () => {
     expect(authedHtml).toContain("排查移动端构建");
     expect(authedHtml).toContain("实时");
     expect(authedHtml).toContain("主导航");
+  });
+
+  it("renders voice dictation mic button, assistant TTS read-aloud button, HostsScreen voice settings, and voice helpers", () => {
+    // 1. Voice text sanitization, draft merging (never auto-send), and PCM-16 WAV header encoding
+    const spoken = sanitizeTextForSpeech(
+      "### 修复完成\n已更新 `ChatScreen.tsx`：\n```ts\nconst x = 1;\n```\n详情见 [文档](https://example.com)。",
+    );
+    expect(spoken).toContain("修复完成");
+    expect(spoken).toContain("ChatScreen.tsx");
+    expect(spoken).toContain("代码片段已略过");
+    expect(spoken).toContain("文档");
+    expect(spoken).not.toContain("```");
+    expect(spoken).not.toContain("https://example.com");
+
+    expect(mergeDictatedText("", "帮我检查构建日志")).toBe("帮我检查构建日志");
+    expect(mergeDictatedText("Check", "vitest output")).toBe("Check vitest output");
+
+    const wav = encodePcm16Wav(new Float32Array([0, 0.5, -0.5, 0]), 16_000);
+    expect(wav.byteLength).toBe(44 + 8);
+    expect(String.fromCharCode(wav[0]!, wav[1]!, wav[2]!, wav[3]!)).toBe("RIFF");
+    expect(String.fromCharCode(wav[8]!, wav[9]!, wav[10]!, wav[11]!)).toBe("WAVE");
+
+    // 2. ChatScreen renders mic button and assistant bubble read-aloud button
+    const sess = makeSession({ id: "sess-voice" });
+    useMobileStore.setState({
+      sessions: [sess],
+      activeSessionId: sess.id,
+      capabilities: {
+        projects: true,
+        models: true,
+        createSession: true,
+        updateSession: true,
+        diff: true,
+        plans: true,
+        approvals: true,
+        voiceTranscribe: true,
+      },
+      transcript: {
+        session: sess,
+        blocks: [
+          {
+            id: "b-assistant-1",
+            sessionId: sess.id,
+            turnId: "t1",
+            role: "assistant",
+            kind: "text",
+            payload: { text: "已完成类型检查与单元测试。" },
+            seq: 1,
+            createdAt: Date.now(),
+          },
+        ],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        isRunning: false,
+        loading: false,
+        error: null,
+      },
+    });
+
+    const chatHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(chatHtml).toContain("语音听写");
+    expect(chatHtml).toContain("朗读回复");
+
+    // 3. HostsScreen renders voice engine, language, and TTS rate controls
+    const hostsHtml = renderToStaticMarkup(createElement(HostsScreen, { onOpenPairNew: () => {} }));
+    expect(hostsHtml).toContain("语音听写与朗读");
+    expect(hostsHtml).toContain("桌面高精度");
+    expect(hostsHtml).toContain("本机实时");
+    expect(hostsHtml).toContain("桌面引擎就绪");
+    expect(hostsHtml).toContain("听写语言");
+    expect(hostsHtml).toContain("朗读语速");
   });
 });

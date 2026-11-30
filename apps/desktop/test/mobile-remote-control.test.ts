@@ -1192,4 +1192,88 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     sseAbort.abort();
     await reader?.cancel().catch(() => {});
   });
+
+  it("exposes authenticated POST /api/voice/transcribe with extended body limit, capability flag, and validation", async () => {
+    const transcribeSpy = vi.fn(
+      async (input: {
+        audioBase64: string;
+        mimeType?: string;
+        language?: string;
+        prompt?: string;
+      }) => ({
+        text: `已识别(${input.language ?? "default"}): ${input.audioBase64.length} chars`,
+        provider: "local:qwen3-asr-0.6b",
+      }),
+    );
+
+    const srv = new LanWebUiServer({
+      listSessions: async () => [],
+      getSessionTranscript: async () => ({
+        session: null,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        isRunning: false,
+      }),
+      sendPrompt: async () => ({ turnId: "t1" }),
+      cancelTurn: async () => {},
+      respondPermission: async () => {},
+      respondAsk: async () => {},
+      transcribeVoice: transcribeSpy,
+    });
+    activeServers.push(srv);
+    const st = await srv.start(0);
+    const base = `http://127.0.0.1:${st.port}`;
+
+    const pairRes = await fetch(`${base}/api/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: st.pairingCode, label: "iPhone Voice" }),
+    });
+    const { token } = (await pairRes.json()) as { token: string };
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    };
+
+    // GET /api/status advertises voiceTranscribe capability
+    const statusRes = await fetch(`${base}/api/status`, { headers });
+    const statusBody = (await statusRes.json()) as {
+      capabilities: { voiceTranscribe: boolean };
+    };
+    expect(statusBody.capabilities.voiceTranscribe).toBe(true);
+
+    // Payload larger than standard 256KB MAX_BODY_BYTES (e.g. ~400KB base64 WAV) succeeds
+    const largeAudioBase64 = "A".repeat(400_000);
+    const okRes = await fetch(`${base}/api/voice/transcribe`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        audioBase64: largeAudioBase64,
+        mimeType: "audio/wav",
+        language: "zh-CN",
+        prompt: "React Zustand Capacitor",
+      }),
+    });
+    expect(okRes.status).toBe(200);
+    const okBody = (await okRes.json()) as { text: string; provider: string };
+    expect(okBody.text).toContain("400000 chars");
+    expect(okBody.provider).toBe("local:qwen3-asr-0.6b");
+    expect(transcribeSpy).toHaveBeenCalledTimes(1);
+
+    // Missing audioBase64 or invalid language return 400
+    const emptyRes = await fetch(`${base}/api/voice/transcribe`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ audioBase64: "   " }),
+    });
+    expect(emptyRes.status).toBe(400);
+
+    const badLangRes = await fetch(`${base}/api/voice/transcribe`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ audioBase64: "AAAA", language: "zh;rm -rf /" }),
+    });
+    expect(badLangRes.status).toBe(400);
+  });
 });

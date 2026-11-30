@@ -7,20 +7,27 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Mic,
   Monitor,
   Moon,
   Plus,
   RefreshCw,
   ShieldAlert,
+  Smartphone,
   Sun,
   Trash2,
+  Volume2,
   Wifi,
 } from "lucide-react";
 import { useState } from "react";
 import { showToast } from "../components/ToastHost.tsx";
 import { getMobileBridge } from "../services/nativeBridge.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
-import type { HostConnectionKind, HostProfile } from "../types/mobile.ts";
+import type {
+  HostConnectionKind,
+  HostProfile,
+  VoiceLanguageCode,
+} from "../types/mobile.ts";
 import {
   formatRelativeTime,
   getConnectionKindLabel,
@@ -100,6 +107,15 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const syncAll = useMobileStore((s) => s.syncAll);
   const reconnectSse = useMobileStore((s) => s.reconnectSse);
   const logoutActiveHost = useMobileStore((s) => s.logoutActiveHost);
+
+  const voiceEngine = useMobileStore((s) => s.voiceEngine);
+  const voiceLanguage = useMobileStore((s) => s.voiceLanguage);
+  const voiceTtsRate = useMobileStore((s) => s.voiceTtsRate);
+  const speakingBlockId = useMobileStore((s) => s.speakingBlockId);
+  const setVoiceEngine = useMobileStore((s) => s.setVoiceEngine);
+  const setVoiceLanguage = useMobileStore((s) => s.setVoiceLanguage);
+  const setVoiceTtsRate = useMobileStore((s) => s.setVoiceTtsRate);
+  const speakBlock = useMobileStore((s) => s.speakBlock);
 
   const theme = useThemeStore((s) => s.theme);
   const setTheme = useThemeStore((s) => s.setTheme);
@@ -183,6 +199,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
     { key: "plans", label: "Plan" },
     { key: "approvals", label: "审批" },
     { key: "translateThought", label: "中文思考" },
+    { key: "voiceTranscribe", label: "语音听写" },
   ];
 
   const enabledCapCount = capabilityItems.filter((item) => Boolean(capabilities[item.key])).length;
@@ -232,6 +249,123 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               <Moon className="h-3.5 w-3.5" />
               <span>深夜</span>
             </button>
+          </div>
+        </section>
+
+        {/* Voice Dictation & TTS Settings Card */}
+        <section className="porcelain-card flex flex-col gap-3 rounded-[16px] px-3.5 py-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
+                <Mic className="h-3.5 w-3.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                  语音听写与朗读
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  转写结果默认填入草稿不自动误发
+                </div>
+              </div>
+            </div>
+            <span
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                capabilities.voiceTranscribe
+                  ? "bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+                  : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+              }`}
+            >
+              {capabilities.voiceTranscribe ? "桌面引擎就绪" : "本机模式"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
+            <button
+              type="button"
+              onClick={() => setVoiceEngine("desktop")}
+              className={`inline-flex h-8 items-center justify-center gap-1 rounded-[8px] px-2 text-[11.5px] font-semibold transition ${
+                voiceEngine === "desktop"
+                  ? "bg-[var(--bg-surface)] text-[var(--accent-brand)] shadow-[var(--shadow-card)]"
+                  : "text-[var(--text-muted)]"
+              }`}
+            >
+              <Cloud className="h-3.5 w-3.5" />
+              <span>桌面高精度</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setVoiceEngine("device")}
+              className={`inline-flex h-8 items-center justify-center gap-1 rounded-[8px] px-2 text-[11.5px] font-semibold transition ${
+                voiceEngine === "device"
+                  ? "bg-[var(--bg-surface)] text-[var(--accent-brand)] shadow-[var(--shadow-card)]"
+                  : "text-[var(--text-muted)]"
+              }`}
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              <span>本机实时</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">听写语言</span>
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  { code: "auto", label: "自动" },
+                  { code: "zh-CN", label: "中文" },
+                  { code: "en-US", label: "EN" },
+                  { code: "ja-JP", label: "日本語" },
+                ] as Array<{ code: VoiceLanguageCode; label: string }>
+              ).map((item) => (
+                <button
+                  key={item.code}
+                  type="button"
+                  onClick={() => setVoiceLanguage(item.code)}
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition active:scale-95 ${
+                    voiceLanguage === item.code
+                      ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">朗读语速</span>
+            <div className="flex items-center gap-1">
+              {[0.9, 1.05, 1.25, 1.4].map((rate) => (
+                <button
+                  key={rate}
+                  type="button"
+                  onClick={() => setVoiceTtsRate(rate)}
+                  className={`rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium transition active:scale-95 ${
+                    Math.abs(voiceTtsRate - rate) < 0.05
+                      ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                  }`}
+                >
+                  {rate}x
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() =>
+                  void speakBlock(
+                    "__voice_preview__",
+                    voiceLanguage === "en-US"
+                      ? "AGY Remote voice playback is ready."
+                      : "AGY 手机端语音朗读已就绪。",
+                  )
+                }
+                className="ml-1 inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--text-primary)] active:scale-95"
+              >
+                <Volume2 className="h-3 w-3 text-[var(--accent-brand)]" />
+                <span>{speakingBlockId === "__voice_preview__" ? "停止" : "试听"}</span>
+              </button>
+            </div>
           </div>
         </section>
 

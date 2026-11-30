@@ -1,11 +1,12 @@
 import AVFoundation
 import Capacitor
 import Foundation
+import Speech
 import UIKit
 import UserNotifications
 
 @objc(AgyNativePlugin)
-public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin {
+public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDelegate {
     public let identifier = "AgyNativePlugin"
     public let jsName = "AgyNative"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -15,16 +16,58 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "notifyApproval", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "scanQrCode", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "startAudioCapture", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stopAudioCapture", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "startNativeSpeechRecognition", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stopNativeSpeechRecognition", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "speakText", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stopSpeak", returnType: CAPPluginReturnPromise),
     ]
 
     private static let defaultFetchTimeoutSeconds: TimeInterval = 15.0
     private static let sseConnectTimeoutSeconds: TimeInterval = 15.0
     private static let sseResourceTimeoutSeconds: TimeInterval = 60.0 * 60.0 * 24.0
+    private static let maxVoiceCaptureMs: Int = 35_000
 
     private let sseLock = NSLock()
     private var sseSessions: [String: AgySseStream] = [:]
 
+    private var audioRecorder: AVAudioRecorder?
+    private var audioCaptureFileUrl: URL?
+    private var audioCaptureStartAt: Date?
+    private var audioLevelTimer: Timer?
+
+    private var speechAudioEngine: AVAudioEngine?
+    private var speechRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var speechTask: SFSpeechRecognitionTask?
+    private var speechSessionSeq: Int = 0
+    private var latestSpeechTranscript: String = ""
+    private var ttsSuppressNextCancel: Bool = false
+
+    private lazy var speechSynthesizer: AVSpeechSynthesizer = {
+        let synth = AVSpeechSynthesizer()
+        synth.delegate = self
+        return synth
+    }()
+
     deinit {
+        audioLevelTimer?.invalidate()
+        audioLevelTimer = nil
+        if let recorder = audioRecorder {
+            if recorder.isRecording { recorder.stop() }
+            audioRecorder = nil
+        }
+        if let url = audioCaptureFileUrl {
+            try? FileManager.default.removeItem(at: url)
+            audioCaptureFileUrl = nil
+        }
+        speechAudioEngine?.stop()
+        speechAudioEngine?.inputNode.removeTap(onBus: 0)
+        speechRequest?.endAudio()
+        speechTask?.cancel()
+        if speechSynthesizer.isSpeaking {
+            speechSynthesizer.stopSpeaking(at: .immediate)
+        }
         sseLock.lock()
         let active = Array(sseSessions.values)
         sseSessions.removeAll()
@@ -346,6 +389,296 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 "reason": "permission_denied",
             ])
         }
+    }
+
+    // MARK: - Voice Audio Capture (16kHz Mono PCM-16 WAV)
+
+    @objc public func startAudioCapture(_ call: CAPPluginCall) {
+        let requestedMax = call.getInt("maxDurationMs") ?? Self.maxVoiceCaptureMs
+        let maxDurationMs = max(1_000, min(requestedMax, Self.maxVoiceCaptureMs))
+
+        let beginRecording = {
+            DispatchQueue.main.async {
+                self.stopAudioRecorderInternal(discardFile: true)
+                do {
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth])
+                    try session.setActive(true, options: .notifyOthersOnDeactivation)
+
+                    let fileUrl = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("agy_voice_\(UUID().uuidString).wav")
+                    let settings: [String: Any] = [
+                        AVFormatIDKey: Int(kAudioFormatLinearPCM),
+                        AVSampleRateKey: 16_000.0,
+                        AVNumberOfChannelsKey: 1,
+                        AVLinearPCMBitDepthKey: 16,
+                        AVLinearPCMIsBigEndianKey: false,
+                        AVLinearPCMIsFloatKey: false,
+                    ]
+                    let recorder = try AVAudioRecorder(url: fileUrl, settings: settings)
+                    recorder.isMeteringEnabled = true
+                    guard recorder.prepareToRecord(), recorder.record(forDuration: TimeInterval(maxDurationMs) / 1000.0) else {
+                        call.reject("无法启动麦克风录音")
+                        return
+                    }
+                    self.audioRecorder = recorder
+                    self.audioCaptureFileUrl = fileUrl
+                    self.audioCaptureStartAt = Date()
+
+                    let timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] t in
+                        guard let self = self else {
+                            t.invalidate()
+                            return
+                        }
+                        guard let activeRec = self.audioRecorder else {
+                            t.invalidate()
+                            return
+                        }
+                        let elapsedMs = Int((Date().timeIntervalSince(self.audioCaptureStartAt ?? Date())) * 1000.0)
+                        if !activeRec.isRecording || elapsedMs >= maxDurationMs {
+                            t.invalidate()
+                            if self.audioLevelTimer === t {
+                                self.audioLevelTimer = nil
+                            }
+                            self.notifyListeners("voiceLevel", data: [
+                                "level": 0.0,
+                                "durationMs": maxDurationMs,
+                            ])
+                            return
+                        }
+                        activeRec.updateMeters()
+                        let avgPower = activeRec.averagePower(forChannel: 0) // -160..0 dB
+                        let clampedDb = max(-55.0, min(0.0, Double(avgPower)))
+                        let normalizedLevel = pow((clampedDb + 55.0) / 55.0, 1.4)
+                        self.notifyListeners("voiceLevel", data: [
+                            "level": normalizedLevel,
+                            "durationMs": elapsedMs,
+                        ])
+                    }
+                    self.audioLevelTimer = timer
+                    call.resolve()
+                } catch {
+                    call.reject("启动麦克风录音失败: \(error.localizedDescription)")
+                }
+            }
+        }
+
+        AVAudioSession.sharedInstance().requestRecordPermission { granted in
+            if granted {
+                beginRecording()
+            } else {
+                call.reject("未授予麦克风权限，请在系统设置中允许 AGY Remote 访问麦克风")
+            }
+        }
+    }
+
+    @objc public func stopAudioCapture(_ call: CAPPluginCall) {
+        let cancel = call.getBool("cancel") ?? false
+        DispatchQueue.main.async {
+            let durationMs = self.audioCaptureStartAt.map { Int(Date().timeIntervalSince($0) * 1000.0) } ?? 0
+            let fileUrl = self.audioCaptureFileUrl
+            self.stopAudioRecorderInternal(discardFile: cancel)
+
+            if cancel || fileUrl == nil {
+                call.resolve([
+                    "cancelled": true,
+                    "durationMs": durationMs,
+                ])
+                return
+            }
+
+            guard let url = fileUrl, let wavData = try? Data(contentsOf: url), !wavData.isEmpty else {
+                call.resolve([
+                    "cancelled": true,
+                    "durationMs": durationMs,
+                ])
+                return
+            }
+            try? FileManager.default.removeItem(at: url)
+            call.resolve([
+                "audioBase64": wavData.base64EncodedString(),
+                "mimeType": "audio/wav",
+                "durationMs": durationMs,
+                "cancelled": false,
+            ])
+        }
+    }
+
+    private func stopAudioRecorderInternal(discardFile: Bool) {
+        audioLevelTimer?.invalidate()
+        audioLevelTimer = nil
+        if let recorder = audioRecorder {
+            if recorder.isRecording {
+                recorder.stop()
+            }
+            audioRecorder = nil
+        }
+        if discardFile, let url = audioCaptureFileUrl {
+            try? FileManager.default.removeItem(at: url)
+        }
+        audioCaptureFileUrl = nil
+        audioCaptureStartAt = nil
+    }
+
+    // MARK: - On-Device Speech Recognition (SFSpeechRecognizer)
+
+    @objc public func startNativeSpeechRecognition(_ call: CAPPluginCall) {
+        let rawLang = (call.getString("language") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let locale: Locale = (rawLang.isEmpty || rawLang.lowercased() == "auto")
+            ? Locale.current
+            : Locale(identifier: rawLang)
+
+        SFSpeechRecognizer.requestAuthorization { authStatus in
+            guard authStatus == .authorized else {
+                call.reject("未授予系统语音识别权限，请在系统设置中开启或切换为桌面端引擎")
+                return
+            }
+            AVAudioSession.sharedInstance().requestRecordPermission { micGranted in
+                guard micGranted else {
+                    call.reject("未授予麦克风权限")
+                    return
+                }
+                DispatchQueue.main.async {
+                    self.stopSpeechRecognitionInternal()
+                    guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
+                        call.reject("当前系统语音识别服务不可用，请切换为桌面端高精度引擎")
+                        return
+                    }
+                    do {
+                        let audioSession = AVAudioSession.sharedInstance()
+                        try audioSession.setCategory(.record, mode: .measurement, options: .duckOthers)
+                        try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+
+                        let request = SFSpeechAudioBufferRecognitionRequest()
+                        request.shouldReportPartialResults = true
+                        let engine = AVAudioEngine()
+                        let inputNode = engine.inputNode
+                        let recordingFormat = inputNode.outputFormat(forBus: 0)
+                        guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
+                            try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+                            call.reject("音频输入通道暂不可用，请重试或切换为桌面端高精度引擎")
+                            return
+                        }
+                        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { buffer, _ in
+                            request.append(buffer)
+                        }
+                        engine.prepare()
+                        try engine.start()
+
+                        self.speechSessionSeq += 1
+                        let sessionSeq = self.speechSessionSeq
+                        self.latestSpeechTranscript = ""
+                        self.speechAudioEngine = engine
+                        self.speechRequest = request
+                        self.speechTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+                            DispatchQueue.main.async {
+                                guard let self = self, self.speechSessionSeq == sessionSeq else {
+                                    return
+                                }
+                                if let result = result {
+                                    let text = result.bestTranscription.formattedString
+                                    self.latestSpeechTranscript = text
+                                    if result.isFinal {
+                                        self.stopSpeechRecognitionInternal()
+                                        self.notifyListeners("speechResult", data: ["text": text])
+                                    } else {
+                                        self.notifyListeners("speechPartial", data: ["text": text])
+                                    }
+                                } else if let error = error {
+                                    self.stopSpeechRecognitionInternal()
+                                    self.notifyListeners("speechError", data: ["message": error.localizedDescription])
+                                }
+                            }
+                        }
+                        call.resolve()
+                    } catch {
+                        self.stopSpeechRecognitionInternal()
+                        call.reject("启动本机语音识别失败: \(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+    }
+
+    @objc public func stopNativeSpeechRecognition(_ call: CAPPluginCall) {
+        let cancel = call.getBool("cancel") ?? false
+        DispatchQueue.main.async {
+            let captured = cancel ? "" : self.latestSpeechTranscript
+            self.stopSpeechRecognitionInternal()
+            call.resolve(["text": captured])
+        }
+    }
+
+    private func stopSpeechRecognitionInternal() {
+        speechSessionSeq += 1
+        speechAudioEngine?.stop()
+        speechAudioEngine?.inputNode.removeTap(onBus: 0)
+        speechAudioEngine = nil
+        speechRequest?.endAudio()
+        speechRequest = nil
+        speechTask?.cancel()
+        speechTask = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    // MARK: - Native Text-to-Speech (AVSpeechSynthesizer)
+
+    @objc public func speakText(_ call: CAPPluginCall) {
+        let text = (call.getString("text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            call.resolve()
+            return
+        }
+        let rawLang = (call.getString("language") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rateInput = call.getDouble("rate") ?? 1.05
+        DispatchQueue.main.async {
+            let audioSession = AVAudioSession.sharedInstance()
+            try? audioSession.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+            try? audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+
+            if self.speechSynthesizer.isSpeaking {
+                self.ttsSuppressNextCancel = true
+                self.speechSynthesizer.stopSpeaking(at: .immediate)
+            }
+            let utterance = AVSpeechUtterance(string: text)
+            if !rawLang.isEmpty && rawLang.lowercased() != "auto" {
+                utterance.voice = AVSpeechSynthesisVoice(language: rawLang)
+            } else {
+                let hasCjk = text.range(of: "\\p{Han}", options: .regularExpression) != nil
+                utterance.voice = AVSpeechSynthesisVoice(language: hasCjk ? "zh-CN" : "en-US")
+            }
+            let normalizedRate = Float(AVSpeechUtteranceDefaultSpeechRate) * Float(max(0.7, min(1.5, rateInput)))
+            utterance.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, normalizedRate))
+            self.speechSynthesizer.speak(utterance)
+            call.resolve()
+        }
+    }
+
+    @objc public func stopSpeak(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            self.ttsSuppressNextCancel = false
+            if self.speechSynthesizer.isSpeaking {
+                self.speechSynthesizer.stopSpeaking(at: .immediate)
+            }
+            self.notifyListeners("ttsState", data: ["speaking": false])
+            call.resolve()
+        }
+    }
+
+    public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        notifyListeners("ttsState", data: ["speaking": true])
+    }
+
+    public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        notifyListeners("ttsState", data: ["speaking": false])
+    }
+
+    public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        if ttsSuppressNextCancel {
+            ttsSuppressNextCancel = false
+            return
+        }
+        notifyListeners("ttsState", data: ["speaking": false])
     }
 }
 

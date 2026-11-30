@@ -39,10 +39,57 @@ import {
   type TranscriptViewState,
   type TranslateThoughtResponse,
   type UpdateSessionPayload,
+  type VoiceEngineMode,
+  type VoiceLanguageCode,
+  type VoiceTranscribeResponse,
 } from "../types/mobile.ts";
 
 export const MOBILE_HOSTS_STORAGE_KEY = "agy_mobile_hosts_v1";
 export const MOBILE_RELAY_STORAGE_KEY = "agy_mobile_relay_v1";
+export const MOBILE_VOICE_STORAGE_KEY = "agy_mobile_voice_v1";
+
+interface PersistedVoicePrefs {
+  voiceEngine: VoiceEngineMode;
+  voiceLanguage: VoiceLanguageCode;
+  voiceTtsRate: number;
+}
+
+const DEFAULT_VOICE_PREFS: PersistedVoicePrefs = {
+  voiceEngine: "desktop",
+  voiceLanguage: "auto",
+  voiceTtsRate: 1.05,
+};
+
+function loadPersistedVoicePrefs(): PersistedVoicePrefs {
+  try {
+    const raw = globalThis.localStorage?.getItem(MOBILE_VOICE_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_VOICE_PREFS };
+    const parsed = JSON.parse(raw) as Partial<PersistedVoicePrefs>;
+    const engine: VoiceEngineMode = parsed.voiceEngine === "device" ? "device" : "desktop";
+    const lang: VoiceLanguageCode =
+      parsed.voiceLanguage === "zh-CN" ||
+      parsed.voiceLanguage === "en-US" ||
+      parsed.voiceLanguage === "ja-JP" ||
+      parsed.voiceLanguage === "auto"
+        ? parsed.voiceLanguage
+        : "auto";
+    const rate =
+      typeof parsed.voiceTtsRate === "number" && Number.isFinite(parsed.voiceTtsRate)
+        ? Math.max(0.75, Math.min(1.5, parsed.voiceTtsRate))
+        : DEFAULT_VOICE_PREFS.voiceTtsRate;
+    return { voiceEngine: engine, voiceLanguage: lang, voiceTtsRate: rate };
+  } catch {
+    return { ...DEFAULT_VOICE_PREFS };
+  }
+}
+
+function savePersistedVoicePrefs(prefs: PersistedVoicePrefs): void {
+  try {
+    globalThis.localStorage?.setItem(MOBILE_VOICE_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 interface PersistedHostStorage {
   hosts: HostProfile[];
@@ -295,6 +342,12 @@ export interface MobileStoreState {
   approvals: ApprovalsSnapshot;
   pendingApprovalCount: number;
 
+  // Voice dictation & TTS preferences / runtime state
+  voiceEngine: VoiceEngineMode;
+  voiceLanguage: VoiceLanguageCode;
+  voiceTtsRate: number;
+  speakingBlockId: string | null;
+
   // Transient feedback
   syncing: boolean;
   lastError: string | null;
@@ -345,6 +398,19 @@ export interface MobileStoreState {
   respondAsk: (requestId: string, payload: RespondAskPayload) => Promise<void>;
   resolvePlan: (approvalId: string, payload: ResolvePlanPayload) => Promise<PlanApproval>;
 
+  // Actions: Voice dictation & TTS
+  setVoiceEngine: (engine: VoiceEngineMode) => void;
+  setVoiceLanguage: (language: VoiceLanguageCode) => void;
+  setVoiceTtsRate: (rate: number) => void;
+  transcribeVoice: (input: {
+    audioBase64: string;
+    mimeType?: string;
+    language?: string;
+    prompt?: string;
+  }) => Promise<VoiceTranscribeResponse>;
+  speakBlock: (blockId: string, text: string) => Promise<void>;
+  stopSpeaking: () => Promise<void>;
+
   // Actions: Event dispatch & utility
   translateThought: (text: string, targetLang?: string) => Promise<TranslateThoughtResponse>;
   handleAgyEvent: (event: AcpNormalizedEvent) => void;
@@ -357,6 +423,7 @@ function getInitialPersistedState(): PersistedHostStorage {
 
 const initialPersisted = getInitialPersistedState();
 const initialRelayAccount = loadPersistedRelay();
+const initialVoicePrefs = loadPersistedVoicePrefs();
 
 export const useMobileStore = create<MobileStoreState>((set, get) => {
   const getActiveHost = (): HostProfile | null => {
@@ -445,15 +512,24 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     approvals: { ...EMPTY_APPROVALS },
     pendingApprovalCount: 0,
 
+    voiceEngine: initialVoicePrefs.voiceEngine,
+    voiceLanguage: initialVoicePrefs.voiceLanguage,
+    voiceTtsRate: initialVoicePrefs.voiceTtsRate,
+    speakingBlockId: null,
+
     syncing: false,
     lastError: null,
 
     hydrateFromStorage() {
       const loaded = loadPersistedHosts();
+      const voicePrefs = loadPersistedVoicePrefs();
       set({
         hosts: loaded.hosts,
         activeHostId: loaded.activeHostId,
         relayAccount: loadPersistedRelay(),
+        voiceEngine: voicePrefs.voiceEngine,
+        voiceLanguage: voicePrefs.voiceLanguage,
+        voiceTtsRate: voicePrefs.voiceTtsRate,
       });
     },
 
@@ -1357,6 +1433,74 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       }
     },
 
+    setVoiceEngine(engine) {
+      const next: VoiceEngineMode = engine === "device" ? "device" : "desktop";
+      const { voiceLanguage, voiceTtsRate } = get();
+      savePersistedVoicePrefs({ voiceEngine: next, voiceLanguage, voiceTtsRate });
+      set({ voiceEngine: next });
+    },
+
+    setVoiceLanguage(language) {
+      const { voiceEngine, voiceTtsRate } = get();
+      savePersistedVoicePrefs({ voiceEngine, voiceLanguage: language, voiceTtsRate });
+      set({ voiceLanguage: language });
+    },
+
+    setVoiceTtsRate(rate) {
+      const clamped = Math.max(0.75, Math.min(1.5, Math.round(rate * 100) / 100));
+      const { voiceEngine, voiceLanguage } = get();
+      savePersistedVoicePrefs({ voiceEngine, voiceLanguage, voiceTtsRate: clamped });
+      set({ voiceTtsRate: clamped });
+    },
+
+    async transcribeVoice(input) {
+      if (!activeApiClient) {
+        throw new Error("未连接到 AGY Desktop 主机");
+      }
+      return activeApiClient.transcribeVoice(input);
+    },
+
+    async speakBlock(blockId, text) {
+      const bridge = getMobileBridge();
+      if (get().speakingBlockId === blockId) {
+        await get().stopSpeaking();
+        return;
+      }
+      if (!bridge.speakText) {
+        set({ lastError: "当前运行环境不支持语音朗读" });
+        return;
+      }
+      set({ speakingBlockId: blockId });
+      try {
+        await bridge.speakText({
+          text,
+          language: get().voiceLanguage,
+          rate: get().voiceTtsRate,
+          onStateChange: (speaking) => {
+            if (!speaking && get().speakingBlockId === blockId) {
+              set({ speakingBlockId: null });
+            }
+          },
+        });
+      } catch (err) {
+        if (get().speakingBlockId === blockId) {
+          set({ speakingBlockId: null });
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        set({ lastError: msg || "语音朗读失败" });
+      }
+    },
+
+    async stopSpeaking() {
+      set({ speakingBlockId: null });
+      const bridge = getMobileBridge();
+      try {
+        await bridge.stopSpeak?.();
+      } catch {
+        // ignore
+      }
+    },
+
     async translateThought(text, targetLang = "zh-CN") {
       const trimmed = text.trim();
       if (!trimmed || !activeApiClient || !get().capabilities.translateThought) {
@@ -1431,6 +1575,10 @@ export function resetMobileStoreForTest(): void {
     diff: { ...EMPTY_DIFF },
     approvals: { ...EMPTY_APPROVALS },
     pendingApprovalCount: 0,
+    voiceEngine: DEFAULT_VOICE_PREFS.voiceEngine,
+    voiceLanguage: DEFAULT_VOICE_PREFS.voiceLanguage,
+    voiceTtsRate: DEFAULT_VOICE_PREFS.voiceTtsRate,
+    speakingBlockId: null,
     syncing: false,
     lastError: null,
   });

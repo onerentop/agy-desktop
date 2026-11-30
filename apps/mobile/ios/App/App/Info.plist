@@ -42,6 +42,10 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>AGY Remote 需要使用相机扫描 AGY Desktop 桌面端展示的配对二维码，快速完成设备配对。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AGY Remote 需要使用麦克风进行语音听写，将你的口述指令转为文本草稿发送到 AGY Desktop。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>AGY Remote 需要使用系统语音识别，在端侧将你的语音实时转写为文本草稿。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>AGY Remote 需要访问本地局域网，以发现并实时连接同一网络下的 AGY Desktop 桌面端工作站。</string>
 	<key>UILaunchStoryboardName</key>

@@ -14,6 +14,8 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Volume2,
+  VolumeX,
   Wrench,
   XCircle,
 } from "lucide-react";
@@ -21,6 +23,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ApprovalDock } from "../components/ApprovalDock.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
 import { showToast } from "../components/ToastHost.tsx";
+import {
+  useVoiceDictation,
+  VoiceDictationTray,
+  VoiceMicButton,
+} from "../components/VoiceComposerBar.tsx";
+import { mergeDictatedText } from "../services/voiceService.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import type { LiveToolCallItem } from "../types/mobile.ts";
 
@@ -430,6 +438,8 @@ function ThinkingTimelineRow({ text, streaming = false }: { text: string; stream
 }
 
 function TranscriptBlockView({ block }: { block: TranscriptBlock }) {
+  const speakingBlockId = useMobileStore((s) => s.speakingBlockId);
+  const speakBlock = useMobileStore((s) => s.speakBlock);
   const payload = (block.payload ?? {}) as Record<string, unknown>;
 
   if (block.kind === "text") {
@@ -453,9 +463,34 @@ function TranscriptBlockView({ block }: { block: TranscriptBlock }) {
         </div>
       );
     }
+    const isSpeakingThis = speakingBlockId === block.id;
     return (
       <div className="min-w-0 py-0.5">
         <MarkdownView text={text} />
+        <div className="mt-1.5 flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label={isSpeakingThis ? "停止朗读" : "朗读回复"}
+            onClick={() => void speakBlock(block.id, text)}
+            className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[10.5px] font-medium transition active:scale-95 ${
+              isSpeakingThis
+                ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
+                : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {isSpeakingThis ? (
+              <>
+                <VolumeX className="h-3 w-3 animate-pulse" />
+                <span>停止朗读</span>
+              </>
+            ) : (
+              <>
+                <Volume2 className="h-3 w-3" />
+                <span>朗读</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
     );
   }
@@ -509,6 +544,7 @@ export function ChatScreen({
   const updateSession = useMobileStore((s) => s.updateSession);
   const sendPrompt = useMobileStore((s) => s.sendPrompt);
   const cancelTurn = useMobileStore((s) => s.cancelTurn);
+  const setVoiceEngine = useMobileStore((s) => s.setVoiceEngine);
 
   const activeSession =
     transcript.session ?? sessions.find((s) => s.id === activeSessionId) ?? null;
@@ -528,6 +564,19 @@ export function ChatScreen({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const draftKey = activeSessionId ?? "__none__";
   const promptValue = draftsBySession[draftKey] ?? "";
+
+  const voiceDictation = useVoiceDictation({
+    disabled: !activeSessionId || sending,
+    onTranscriptReady: (dictatedText) => {
+      setDraftsBySession((prev) => ({
+        ...prev,
+        [draftKey]: mergeDictatedText(prev[draftKey] ?? "", dictatedText),
+      }));
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+      });
+    },
+  });
 
   const groupedTranscript = useMemo(
     () => groupTranscriptBlocks(transcript.blocks),
@@ -1020,7 +1069,16 @@ export function ChatScreen({
           </div>
         ) : null}
 
-        <div className="composer-porcelain mx-auto flex w-full max-w-2xl items-end gap-2 rounded-[24px] py-1.5 pl-4 pr-1.5 transition-colors focus-within:border-[var(--accent-brand)]">
+        <VoiceDictationTray
+          controller={voiceDictation}
+          onSwitchToDevice={() => {
+            setVoiceEngine("device");
+            voiceDictation.clearError();
+            showToast("已切换为手机本机实时识别", "default");
+          }}
+        />
+
+        <div className="composer-porcelain mx-auto flex w-full max-w-2xl items-end gap-1.5 rounded-[24px] py-1.5 pl-4 pr-1.5 transition-colors focus-within:border-[var(--accent-brand)]">
           <textarea
             ref={textareaRef}
             rows={1}
@@ -1037,9 +1095,11 @@ export function ChatScreen({
                 void handleSendOrCancel();
               }
             }}
-            placeholder={activeSessionId ? "输入指令发送到当前会话…" : "请先选择或新建会话…"}
+            placeholder={activeSessionId ? "输入或语音听写指令…" : "请先选择或新建会话…"}
             className="min-h-[34px] max-h-[132px] min-w-0 flex-1 resize-none border-0 bg-transparent py-[6px] text-[14.5px] leading-[1.48] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
           />
+
+          <VoiceMicButton controller={voiceDictation} disabled={!activeSessionId || sending} />
 
           {transcript.isRunning ? (
             <button

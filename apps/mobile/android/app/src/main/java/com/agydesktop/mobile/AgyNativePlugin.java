@@ -7,10 +7,22 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.util.Base64;
 import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
@@ -18,10 +30,13 @@ import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -31,7 +46,10 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -41,16 +59,42 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-@CapacitorPlugin(name = "AgyNative")
+@CapacitorPlugin(
+        name = "AgyNative",
+        permissions = {
+                @Permission(
+                        alias = "microphone",
+                        strings = { Manifest.permission.RECORD_AUDIO }
+                )
+        }
+)
 public class AgyNativePlugin extends Plugin {
     private static final String TAG = "AgyNativePlugin";
     private static final String APPROVAL_CHANNEL_ID = "agy_approvals";
     private static final int DEFAULT_FETCH_TIMEOUT_MS = 15_000;
     private static final int SSE_CONNECT_TIMEOUT_MS = 15_000;
     private static final int SSE_READ_TIMEOUT_MS = 70_000;
+    private static final int VOICE_SAMPLE_RATE = 16_000;
+    private static final int MAX_VOICE_CAPTURE_MS = 35_000;
 
     private final ExecutorService httpExecutor = Executors.newCachedThreadPool();
     private final ConcurrentHashMap<String, SseSession> sseSessions = new ConcurrentHashMap<>();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Object audioLock = new Object();
+    private final AtomicBoolean audioCapturing = new AtomicBoolean(false);
+    private volatile AudioRecord activeAudioRecord;
+    private volatile Thread audioCaptureThread;
+    private volatile ByteArrayOutputStream audioPcmBuffer;
+    private volatile long audioCaptureStartMs = 0L;
+
+    private volatile SpeechRecognizer speechRecognizer;
+    private volatile String latestSpeechText = "";
+
+    private volatile TextToSpeech textToSpeech;
+    private final AtomicBoolean ttsReady = new AtomicBoolean(false);
+    private volatile String pendingTtsText;
+    private volatile String pendingTtsLanguage;
+    private volatile float pendingTtsRate = 1.05f;
 
     private static final class SseSession {
         final String id;
@@ -90,6 +134,20 @@ public class AgyNativePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        stopAudioCaptureInternal(true);
+        destroySpeechRecognizerOnMain();
+        ttsReady.set(false);
+        pendingTtsText = null;
+        TextToSpeech tts = this.textToSpeech;
+        this.textToSpeech = null;
+        if (tts != null) {
+            try {
+                tts.stop();
+                tts.shutdown();
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
         for (SseSession session : sseSessions.values()) {
             session.close();
         }
@@ -631,5 +689,494 @@ public class AgyNativePlugin extends Plugin {
         }
         //noinspection deprecation
         return (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
+    }
+
+    // ==================== Voice Audio Capture (16kHz Mono PCM-16 WAV) ====================
+
+    @PluginMethod
+    public void startAudioCapture(PluginCall call) {
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            requestPermissionForAlias("microphone", call, "audioCapturePermissionCallback");
+            return;
+        }
+        beginAudioCapture(call);
+    }
+
+    @PermissionCallback
+    private void audioCapturePermissionCallback(PluginCall call) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) {
+            beginAudioCapture(call);
+        } else {
+            call.reject("未授予麦克风录音权限，请在系统设置中允许 AGY Remote 使用麦克风");
+        }
+    }
+
+    private void beginAudioCapture(PluginCall call) {
+        Integer requestedMax = call.getInt("maxDurationMs", MAX_VOICE_CAPTURE_MS);
+        final int maxDurationMs = Math.max(
+                1_000,
+                Math.min(requestedMax != null ? requestedMax : MAX_VOICE_CAPTURE_MS, MAX_VOICE_CAPTURE_MS)
+        );
+        stopAudioCaptureInternal(true);
+
+        int minBuf = AudioRecord.getMinBufferSize(
+                VOICE_SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+        );
+        if (minBuf <= 0) {
+            call.reject("当前设备不支持 16kHz PCM 麦克风采集");
+            return;
+        }
+        final int bufferSize = Math.max(minBuf * 2, 4096);
+
+        AudioRecord recorder = null;
+        try {
+            recorder = new AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    VOICE_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+            );
+            if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+                recorder.release();
+                recorder = new AudioRecord(
+                        MediaRecorder.AudioSource.MIC,
+                        VOICE_SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufferSize
+                );
+            }
+            if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+                recorder.release();
+                call.reject("无法初始化麦克风录音器");
+                return;
+            }
+            recorder.startRecording();
+        } catch (SecurityException secErr) {
+            if (recorder != null) {
+                try {
+                    recorder.release();
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            }
+            call.reject("未授予麦克风录音权限", secErr);
+            return;
+        } catch (Exception err) {
+            if (recorder != null) {
+                try {
+                    recorder.release();
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            }
+            call.reject("启动麦克风录音失败: " + err.getMessage(), err);
+            return;
+        }
+
+        final AudioRecord activeRec = recorder;
+        final ByteArrayOutputStream pcmOut = new ByteArrayOutputStream();
+        synchronized (audioLock) {
+            this.activeAudioRecord = activeRec;
+            this.audioPcmBuffer = pcmOut;
+            this.audioCaptureStartMs = System.currentTimeMillis();
+            this.audioCapturing.set(true);
+        }
+
+        Thread worker = new Thread(() -> {
+            byte[] buf = new byte[2048];
+            long lastEmitMs = 0L;
+            while (audioCapturing.get()) {
+                int read = activeRec.read(buf, 0, buf.length);
+                if (read > 0) {
+                    synchronized (audioLock) {
+                        if (audioPcmBuffer == pcmOut) {
+                            pcmOut.write(buf, 0, read);
+                        }
+                    }
+                    long now = System.currentTimeMillis();
+                    long elapsed = Math.max(0L, now - audioCaptureStartMs);
+                    if (elapsed >= maxDurationMs) {
+                        audioCapturing.set(false);
+                        try {
+                            if (activeRec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                                activeRec.stop();
+                            }
+                        } catch (Exception ignored) {
+                            // ignore
+                        }
+                        double rms = computePcm16Rms(buf, read);
+                        double level = Math.min(1.0, Math.pow(rms * 5.5, 0.72));
+                        JSObject finalPayload = new JSObject();
+                        finalPayload.put("level", level);
+                        finalPayload.put("durationMs", maxDurationMs);
+                        notifyListeners("voiceLevel", finalPayload);
+                        break;
+                    }
+                    if (now - lastEmitMs >= 80L) {
+                        lastEmitMs = now;
+                        double rms = computePcm16Rms(buf, read);
+                        double level = Math.min(1.0, Math.pow(rms * 5.5, 0.72));
+                        JSObject payload = new JSObject();
+                        payload.put("level", level);
+                        payload.put("durationMs", elapsed);
+                        notifyListeners("voiceLevel", payload);
+                    }
+                } else if (read < 0) {
+                    break;
+                }
+            }
+        }, "agy-voice-capture");
+        synchronized (audioLock) {
+            this.audioCaptureThread = worker;
+        }
+        worker.start();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopAudioCapture(PluginCall call) {
+        boolean cancel = Boolean.TRUE.equals(call.getBoolean("cancel", false));
+        JSObject result = stopAudioCaptureInternal(cancel);
+        call.resolve(result);
+    }
+
+    private JSObject stopAudioCaptureInternal(boolean cancel) {
+        audioCapturing.set(false);
+        AudioRecord rec;
+        Thread worker;
+        ByteArrayOutputStream pcmOut;
+        long startedAt;
+        synchronized (audioLock) {
+            rec = this.activeAudioRecord;
+            worker = this.audioCaptureThread;
+            pcmOut = this.audioPcmBuffer;
+            startedAt = this.audioCaptureStartMs;
+            this.activeAudioRecord = null;
+            this.audioCaptureThread = null;
+            this.audioPcmBuffer = null;
+            this.audioCaptureStartMs = 0L;
+        }
+        // Order matters: stop() unblocks activeRec.read(), then join() worker, then release()
+        if (rec != null) {
+            try {
+                if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                    rec.stop();
+                }
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+        if (worker != null && worker != Thread.currentThread()) {
+            try {
+                worker.join(600);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (rec != null) {
+            try {
+                rec.release();
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+
+        long durationMs = startedAt > 0 ? Math.max(0L, System.currentTimeMillis() - startedAt) : 0L;
+        JSObject out = new JSObject();
+        out.put("durationMs", durationMs);
+        if (cancel || pcmOut == null || pcmOut.size() == 0) {
+            out.put("cancelled", true);
+            return out;
+        }
+
+        byte[] rawPcm = pcmOut.toByteArray();
+        byte[] wavBytes = wrapPcm16AsWav(rawPcm, VOICE_SAMPLE_RATE);
+        out.put("audioBase64", Base64.encodeToString(wavBytes, Base64.NO_WRAP));
+        out.put("mimeType", "audio/wav");
+        out.put("cancelled", false);
+        return out;
+    }
+
+    private static double computePcm16Rms(byte[] buf, int length) {
+        int samples = length / 2;
+        if (samples <= 0) {
+            return 0.0;
+        }
+        double sumSq = 0.0;
+        for (int i = 0; i + 1 < length; i += 2) {
+            short sample = (short) ((buf[i] & 0xff) | (buf[i + 1] << 8));
+            double norm = sample / 32768.0;
+            sumSq += norm * norm;
+        }
+        return Math.sqrt(sumSq / samples);
+    }
+
+    private static byte[] wrapPcm16AsWav(byte[] pcmData, int sampleRate) {
+        int dataSize = pcmData.length;
+        int byteRate = sampleRate * 2;
+        ByteBuffer header = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN);
+        header.put(new byte[]{'R', 'I', 'F', 'F'});
+        header.putInt(36 + dataSize);
+        header.put(new byte[]{'W', 'A', 'V', 'E'});
+        header.put(new byte[]{'f', 'm', 't', ' '});
+        header.putInt(16);
+        header.putShort((short) 1); // PCM
+        header.putShort((short) 1); // Mono
+        header.putInt(sampleRate);
+        header.putInt(byteRate);
+        header.putShort((short) 2); // Block align
+        header.putShort((short) 16); // Bits per sample
+        header.put(new byte[]{'d', 'a', 't', 'a'});
+        header.putInt(dataSize);
+        header.put(pcmData);
+        return header.array();
+    }
+
+    // ==================== On-Device SpeechRecognizer ====================
+
+    @PluginMethod
+    public void startNativeSpeechRecognition(PluginCall call) {
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            requestPermissionForAlias("microphone", call, "speechRecognitionPermissionCallback");
+            return;
+        }
+        beginNativeSpeechRecognition(call);
+    }
+
+    @PermissionCallback
+    private void speechRecognitionPermissionCallback(PluginCall call) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) {
+            beginNativeSpeechRecognition(call);
+        } else {
+            call.reject("未授予麦克风权限");
+        }
+    }
+
+    private void beginNativeSpeechRecognition(PluginCall call) {
+        final String rawLang = call.getString("language", "");
+        mainHandler.post(() -> {
+            Context ctx = getContext();
+            if (ctx == null || !SpeechRecognizer.isRecognitionAvailable(ctx)) {
+                call.reject("本机未安装系统语音识别服务，请切换为「桌面端高精度引擎」");
+                return;
+            }
+            destroySpeechRecognizerOnMain();
+            latestSpeechText = "";
+            try {
+                final SpeechRecognizer recognizer = SpeechRecognizer.createSpeechRecognizer(ctx);
+                recognizer.setRecognitionListener(new RecognitionListener() {
+                    @Override public void onReadyForSpeech(Bundle params) {}
+                    @Override public void onBeginningOfSpeech() {}
+                    @Override public void onRmsChanged(float rmsdB) {}
+                    @Override public void onBufferReceived(byte[] buffer) {}
+                    @Override public void onEndOfSpeech() {}
+
+                    @Override
+                    public void onError(int error) {
+                        if (speechRecognizer != recognizer) {
+                            return;
+                        }
+                        JSObject errObj = new JSObject();
+                        errObj.put("message", "系统语音识别失败 (code=" + error + ")，可改用桌面端高精度引擎");
+                        notifyListeners("speechError", errObj);
+                        destroySpeechRecognizerOnMain();
+                    }
+
+                    @Override
+                    public void onResults(Bundle results) {
+                        if (speechRecognizer != recognizer) {
+                            return;
+                        }
+                        ArrayList<String> matches =
+                                results != null ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+                        String text = (matches != null && !matches.isEmpty()) ? matches.get(0) : latestSpeechText;
+                        latestSpeechText = text != null ? text : "";
+                        JSObject out = new JSObject();
+                        out.put("text", latestSpeechText);
+                        notifyListeners("speechResult", out);
+                        destroySpeechRecognizerOnMain();
+                    }
+
+                    @Override
+                    public void onPartialResults(Bundle partialResults) {
+                        if (speechRecognizer != recognizer) {
+                            return;
+                        }
+                        ArrayList<String> matches =
+                                partialResults != null ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+                        if (matches != null && !matches.isEmpty() && matches.get(0) != null) {
+                            latestSpeechText = matches.get(0);
+                            JSObject out = new JSObject();
+                            out.put("text", latestSpeechText);
+                            notifyListeners("speechPartial", out);
+                        }
+                    }
+
+                    @Override public void onEvent(int eventType, Bundle params) {}
+                });
+
+                Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+                if (rawLang != null && !rawLang.trim().isEmpty() && !"auto".equalsIgnoreCase(rawLang.trim())) {
+                    intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, rawLang.trim());
+                }
+                this.speechRecognizer = recognizer;
+                recognizer.startListening(intent);
+                call.resolve();
+            } catch (Exception err) {
+                destroySpeechRecognizerOnMain();
+                call.reject("启动系统语音识别失败: " + err.getMessage(), err);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void stopNativeSpeechRecognition(PluginCall call) {
+        final boolean cancel = Boolean.TRUE.equals(call.getBoolean("cancel", false));
+        mainHandler.post(() -> {
+            String captured = cancel ? "" : latestSpeechText;
+            destroySpeechRecognizerOnMain();
+            JSObject out = new JSObject();
+            out.put("text", captured != null ? captured : "");
+            call.resolve(out);
+        });
+    }
+
+    private void destroySpeechRecognizerOnMain() {
+        SpeechRecognizer rec = this.speechRecognizer;
+        this.speechRecognizer = null;
+        if (rec != null) {
+            try {
+                rec.cancel();
+                rec.destroy();
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+    }
+
+    // ==================== Native Text-to-Speech ====================
+
+    @PluginMethod
+    public void speakText(PluginCall call) {
+        final String text = call.getString("text", "");
+        if (text == null || text.trim().isEmpty()) {
+            call.resolve();
+            return;
+        }
+        final String lang = call.getString("language", "auto");
+        Double rateVal = call.getDouble("rate", 1.05);
+        final float rate = rateVal != null ? (float) Math.max(0.7, Math.min(1.6, rateVal)) : 1.05f;
+
+        mainHandler.post(() -> {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
+            if (textToSpeech == null) {
+                pendingTtsText = text;
+                pendingTtsLanguage = lang;
+                pendingTtsRate = rate;
+                textToSpeech = new TextToSpeech(ctx.getApplicationContext(), status -> {
+                    if (status == TextToSpeech.SUCCESS) {
+                        ttsReady.set(true);
+                        TextToSpeech active = textToSpeech;
+                        if (active != null) {
+                            active.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                                @Override
+                                public void onStart(String utteranceId) {
+                                    emitTtsState(true);
+                                }
+
+                                @Override
+                                public void onDone(String utteranceId) {
+                                    emitTtsState(false);
+                                }
+
+                                @Override
+                                public void onError(String utteranceId) {
+                                    emitTtsState(false);
+                                }
+                            });
+                            String queued = pendingTtsText;
+                            pendingTtsText = null;
+                            if (queued != null && !queued.isEmpty()) {
+                                speakOnReadyTts(active, queued, pendingTtsLanguage, pendingTtsRate);
+                            }
+                        }
+                    } else {
+                        ttsReady.set(false);
+                        pendingTtsText = null;
+                        TextToSpeech failed = textToSpeech;
+                        textToSpeech = null;
+                        if (failed != null) {
+                            try {
+                                failed.shutdown();
+                            } catch (Exception ignored) {
+                                // ignore
+                            }
+                        }
+                        emitTtsState(false);
+                    }
+                });
+                call.resolve();
+                return;
+            }
+            if (ttsReady.get()) {
+                speakOnReadyTts(textToSpeech, text, lang, rate);
+            } else {
+                pendingTtsText = text;
+                pendingTtsLanguage = lang;
+                pendingTtsRate = rate;
+            }
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void stopSpeak(PluginCall call) {
+        mainHandler.post(() -> {
+            pendingTtsText = null;
+            TextToSpeech tts = this.textToSpeech;
+            if (tts != null) {
+                try {
+                    tts.stop();
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            }
+            emitTtsState(false);
+            call.resolve();
+        });
+    }
+
+    private void speakOnReadyTts(TextToSpeech tts, String text, String lang, float rate) {
+        try {
+            Locale targetLocale;
+            if (lang != null && !lang.trim().isEmpty() && !"auto".equalsIgnoreCase(lang.trim())) {
+                targetLocale = Locale.forLanguageTag(lang.trim());
+            } else {
+                boolean hasCjk = text.matches("(?s).*[\\u4e00-\\u9fa5].*");
+                targetLocale = hasCjk ? Locale.SIMPLIFIED_CHINESE : Locale.US;
+            }
+            tts.setLanguage(targetLocale);
+            tts.setSpeechRate(rate);
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agy_tts_" + System.currentTimeMillis());
+        } catch (Exception err) {
+            Log.w(TAG, "Failed to speak text", err);
+            emitTtsState(false);
+        }
+    }
+
+    private void emitTtsState(boolean speaking) {
+        JSObject obj = new JSObject();
+        obj.put("speaking", speaking);
+        notifyListeners("ttsState", obj);
     }
 }

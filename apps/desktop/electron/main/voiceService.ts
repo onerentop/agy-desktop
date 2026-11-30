@@ -245,6 +245,7 @@ export class VoiceService {
     audioBase64: string;
     mimeType: string;
     language?: string;
+    prompt?: string;
   }): Promise<{ text: string; provider: string }> {
     const cfg = await this.getConfig();
     const voiceCfg = cfg.voice;
@@ -262,7 +263,11 @@ export class VoiceService {
       throw new Error(`Audio payload exceeds ${MAX_AUDIO_BYTES / (1024 * 1024)}MB limit`);
     }
 
-    const lang = (input.language ?? voiceCfg.language ?? "zh-CN").trim() || "zh-CN";
+    const requestedLang = (input.language ?? "").trim();
+    const lang =
+      !requestedLang || requestedLang.toLowerCase() === "auto"
+        ? (voiceCfg.language ?? "zh-CN").trim() || "zh-CN"
+        : requestedLang;
 
     // 1. PI-Desktop identical high-accuracy local offline STT (transcribe-cpp: Whisper / Qwen3-ASR)
     if (voiceCfg.sttProvider === "local") {
@@ -306,6 +311,10 @@ export class VoiceService {
     if (lang) {
       // Standard Whisper endpoints expect ISO-639-1 (e.g. "zh" or "en")
       form.append("language", lang.split("-")[0] ?? lang);
+    }
+    const hintPrompt = (input.prompt ?? "").trim();
+    if (hintPrompt) {
+      form.append("prompt", hintPrompt.slice(0, 512));
     }
 
     const apiKey = this.secrets.get(VOICE_STT_API_KEY_SECRET);

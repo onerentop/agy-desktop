@@ -55,6 +55,7 @@ export interface RemoteServerCapabilities {
   plans: boolean;
   approvals: boolean;
   translateThought?: boolean;
+  voiceTranscribe?: boolean;
 }
 
 export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
@@ -66,7 +67,16 @@ export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
   plans: false,
   approvals: false,
   translateThought: false,
+  voiceTranscribe: false,
 };
+
+export type VoiceEngineMode = "desktop" | "device";
+export type VoiceLanguageCode = "auto" | "zh-CN" | "en-US" | "ja-JP";
+
+export interface VoiceTranscribeResponse {
+  text: string;
+  provider?: string;
+}
 
 export interface TranslateThoughtResponse {
   text: string;

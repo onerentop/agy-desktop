@@ -1,5 +1,13 @@
 import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor, type PluginListenerHandle, registerPlugin } from "@capacitor/core";
+import {
+  MAX_VOICE_CAPTURE_MS,
+  MobileWebPcmRecorder,
+  sanitizeTextForSpeech,
+  speakWithWebSynthesis,
+  stopWebSynthesis,
+  WebSpeechRecognizerController,
+} from "./voiceService.ts";
 
 export interface NativeFetchRequest {
   url: string;
@@ -60,6 +68,56 @@ export interface ScanQrCodeResult {
   reason?: string;
 }
 
+export interface AudioCaptureStartOptions {
+  maxDurationMs?: number;
+}
+
+export interface AudioCaptureStopOptions {
+  cancel?: boolean;
+}
+
+export interface AudioCaptureStopResult {
+  audioBase64?: string;
+  mimeType?: string;
+  durationMs?: number;
+  cancelled?: boolean;
+}
+
+export interface VoiceLevelPayload {
+  level: number;
+  durationMs: number;
+}
+
+export interface SpeechRecognitionStartOptions {
+  language?: string;
+}
+
+export interface SpeechTextPayload {
+  text: string;
+}
+
+export interface SpeechErrorPayload {
+  message: string;
+}
+
+export interface SpeakTextOptions {
+  text: string;
+  language?: string;
+  rate?: number;
+}
+
+export interface TtsStatePayload {
+  speaking: boolean;
+}
+
+export interface AudioCaptureSessionHandle {
+  stop: (cancel?: boolean) => Promise<AudioCaptureStopResult>;
+}
+
+export interface SpeechRecognitionSessionHandle {
+  stop: (cancel?: boolean) => Promise<string>;
+}
+
 /**
  * Native Capacitor plugin contract mirrored by Android `AgyNativePlugin.java`
  * and iOS `AgyNativePlugin.swift`.
@@ -71,6 +129,12 @@ export interface AgyNativePlugin {
   notifyApproval(options: NotifyApprovalOptions): Promise<void>;
   haptic(options: HapticOptions): Promise<void>;
   scanQrCode(): Promise<ScanQrCodeResult>;
+  startAudioCapture(options?: AudioCaptureStartOptions): Promise<void>;
+  stopAudioCapture(options?: AudioCaptureStopOptions): Promise<AudioCaptureStopResult>;
+  startNativeSpeechRecognition(options?: SpeechRecognitionStartOptions): Promise<void>;
+  stopNativeSpeechRecognition(options?: { cancel?: boolean }): Promise<SpeechTextPayload>;
+  speakText(options: SpeakTextOptions): Promise<void>;
+  stopSpeak(): Promise<void>;
   addListener(
     eventName: "sseOpen",
     listenerFunc: (payload: NativeSseOpenPayload) => void,
@@ -82,6 +146,26 @@ export interface AgyNativePlugin {
   addListener(
     eventName: "sseError",
     listenerFunc: (payload: NativeSseErrorPayload) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "voiceLevel",
+    listenerFunc: (payload: VoiceLevelPayload) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "speechPartial",
+    listenerFunc: (payload: SpeechTextPayload) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "speechResult",
+    listenerFunc: (payload: SpeechTextPayload) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "speechError",
+    listenerFunc: (payload: SpeechErrorPayload) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "ttsState",
+    listenerFunc: (payload: TtsStatePayload) => void,
   ): Promise<PluginListenerHandle>;
 }
 
@@ -110,6 +194,24 @@ export interface MobileBridge {
   notifyApproval(options: NotifyApprovalOptions): Promise<void>;
   haptic(options: HapticOptions): Promise<void>;
   scanQrCode(): Promise<ScanQrCodeResult>;
+  startAudioCapture?: (options?: {
+    maxDurationMs?: number;
+    onLevel?: (level: number, durationMs: number) => void;
+    onAutoStop?: () => void;
+  }) => Promise<AudioCaptureSessionHandle>;
+  startSpeechRecognition?: (options: {
+    language?: string;
+    onPartial: (text: string) => void;
+    onResult: (text: string) => void;
+    onError: (message: string) => void;
+  }) => Promise<SpeechRecognitionSessionHandle>;
+  speakText?: (options: {
+    text: string;
+    language?: string;
+    rate?: number;
+    onStateChange?: (speaking: boolean) => void;
+  }) => Promise<void>;
+  stopSpeak?: () => Promise<void>;
   onAppResume(listener: () => void): () => void;
   onAppUrlOpen?: (listener: (url: string) => void) => () => void;
 }
@@ -272,6 +374,34 @@ function createWebBridge(): MobileBridge {
       };
     },
 
+    async startAudioCapture(options): Promise<AudioCaptureSessionHandle> {
+      const recorder = new MobileWebPcmRecorder();
+      await recorder.start({
+        maxDurationMs: options?.maxDurationMs ?? MAX_VOICE_CAPTURE_MS,
+        onLevel: options?.onLevel,
+        onAutoStop: options?.onAutoStop,
+      });
+      return {
+        stop: (cancel = false) => recorder.stop(cancel),
+      };
+    },
+
+    async startSpeechRecognition(options): Promise<SpeechRecognitionSessionHandle> {
+      const controller = new WebSpeechRecognizerController();
+      controller.start(options);
+      return {
+        stop: async (cancel = false) => controller.stop(cancel),
+      };
+    },
+
+    async speakText(options): Promise<void> {
+      speakWithWebSynthesis(options);
+    },
+
+    async stopSpeak(): Promise<void> {
+      stopWebSynthesis();
+    },
+
     onAppResume(listener: () => void): () => void {
       const cleanups: Array<() => void> = [];
       if (typeof document !== "undefined") {
@@ -293,8 +423,26 @@ function createWebBridge(): MobileBridge {
   };
 }
 
+function isPluginMethodUnimplemented(err: unknown): boolean {
+  if (err && typeof err === "object" && "code" in err) {
+    const code = String((err as { code?: unknown }).code ?? "");
+    if (code.toUpperCase() === "UNIMPLEMENTED") return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /not implemented|unimplemented/i.test(msg);
+}
+
 function createNativeBridge(): MobileBridge {
   const platform = getMobilePlatform();
+  let ttsSeq = 0;
+  let activeTtsStateHandle: PluginListenerHandle | null = null;
+  const clearTtsListener = async () => {
+    const existing = activeTtsStateHandle;
+    activeTtsStateHandle = null;
+    if (existing) {
+      await existing.remove().catch(() => {});
+    }
+  };
   return {
     mode: "native",
     platform: platform === "web" ? "android" : platform,
@@ -384,6 +532,174 @@ function createNativeBridge(): MobileBridge {
 
     async scanQrCode(): Promise<ScanQrCodeResult> {
       return AgyNative.scanQrCode();
+    },
+
+    async startAudioCapture(options): Promise<AudioCaptureSessionHandle> {
+      const maxDurationMs = Math.min(
+        options?.maxDurationMs ?? MAX_VOICE_CAPTURE_MS,
+        MAX_VOICE_CAPTURE_MS,
+      );
+      let levelHandle: PluginListenerHandle | null = null;
+      let autoStopFired = false;
+      let stopped = false;
+
+      try {
+        levelHandle = await AgyNative.addListener("voiceLevel", (payload) => {
+          if (stopped) return;
+          const level = typeof payload.level === "number" ? payload.level : 0;
+          const durationMs = typeof payload.durationMs === "number" ? payload.durationMs : 0;
+          options?.onLevel?.(level, durationMs);
+          if (!autoStopFired && durationMs >= maxDurationMs) {
+            autoStopFired = true;
+            options?.onAutoStop?.();
+          }
+        });
+        await AgyNative.startAudioCapture({ maxDurationMs });
+      } catch (err) {
+        if (levelHandle) {
+          void levelHandle.remove().catch(() => {});
+          levelHandle = null;
+        }
+        if (isPluginMethodUnimplemented(err)) {
+          // Graceful fallback when running against an older native APK/IPA binary
+          const webRecorder = new MobileWebPcmRecorder();
+          await webRecorder.start({
+            maxDurationMs,
+            onLevel: options?.onLevel,
+            onAutoStop: options?.onAutoStop,
+          });
+          return {
+            stop: (cancel = false) => webRecorder.stop(cancel),
+          };
+        }
+        throw err;
+      }
+
+      return {
+        stop: async (cancel = false): Promise<AudioCaptureStopResult> => {
+          if (stopped) return { cancelled: true, durationMs: 0 };
+          stopped = true;
+          if (levelHandle) {
+            await levelHandle.remove().catch(() => {});
+            levelHandle = null;
+          }
+          return AgyNative.stopAudioCapture({ cancel });
+        },
+      };
+    },
+
+    async startSpeechRecognition(options): Promise<SpeechRecognitionSessionHandle> {
+      let stopped = false;
+      const handles: PluginListenerHandle[] = [];
+      const cleanup = async () => {
+        const copy = handles.splice(0, handles.length);
+        await Promise.all(copy.map((h) => h.remove().catch(() => {})));
+      };
+
+      try {
+        handles.push(
+          await AgyNative.addListener("speechPartial", (payload) => {
+            if (!stopped && payload.text) options.onPartial(payload.text);
+          }),
+        );
+        handles.push(
+          await AgyNative.addListener("speechResult", (payload) => {
+            if (stopped) return;
+            stopped = true;
+            void cleanup();
+            options.onResult(payload.text ?? "");
+          }),
+        );
+        handles.push(
+          await AgyNative.addListener("speechError", (payload) => {
+            if (stopped) return;
+            stopped = true;
+            void cleanup();
+            options.onError(payload.message || "本机语音识别失败");
+          }),
+        );
+        await AgyNative.startNativeSpeechRecognition({ language: options.language });
+      } catch (err) {
+        await cleanup();
+        if (isPluginMethodUnimplemented(err)) {
+          const webRec = new WebSpeechRecognizerController();
+          webRec.start(options);
+          return {
+            stop: async (cancel = false) => webRec.stop(cancel),
+          };
+        }
+        throw err;
+      }
+
+      return {
+        stop: async (cancel = false): Promise<string> => {
+          if (stopped) return "";
+          stopped = true;
+          await cleanup();
+          try {
+            const res = await AgyNative.stopNativeSpeechRecognition({ cancel });
+            return cancel ? "" : (res?.text ?? "");
+          } catch {
+            return "";
+          }
+        },
+      };
+    },
+
+    async speakText(options): Promise<void> {
+      const clean = sanitizeTextForSpeech(options.text);
+      const mySeq = ++ttsSeq;
+      await clearTtsListener();
+      if (!clean) {
+        options.onStateChange?.(false);
+        return;
+      }
+      try {
+        if (options.onStateChange) {
+          const cb = options.onStateChange;
+          let seenStarted = false;
+          const handle = await AgyNative.addListener("ttsState", (payload) => {
+            if (mySeq !== ttsSeq) return;
+            const speaking = Boolean(payload.speaking);
+            if (speaking) {
+              seenStarted = true;
+              cb(true);
+            } else if (seenStarted) {
+              cb(false);
+              void clearTtsListener();
+            }
+          });
+          if (mySeq !== ttsSeq) {
+            void handle.remove().catch(() => {});
+            return;
+          }
+          activeTtsStateHandle = handle;
+        }
+        await AgyNative.speakText({
+          text: clean,
+          language: options.language,
+          rate: options.rate,
+        });
+      } catch (err) {
+        if (mySeq === ttsSeq) {
+          await clearTtsListener();
+        }
+        if (isPluginMethodUnimplemented(err)) {
+          speakWithWebSynthesis(options);
+          return;
+        }
+        throw err;
+      }
+    },
+
+    async stopSpeak(): Promise<void> {
+      ttsSeq += 1;
+      await clearTtsListener();
+      try {
+        await AgyNative.stopSpeak();
+      } catch {
+        stopWebSynthesis();
+      }
     },
 
     onAppResume(listener: () => void): () => void {
