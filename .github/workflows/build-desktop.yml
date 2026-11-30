@@ -73,11 +73,20 @@ jobs:
         if: ${{ inputs.skip_tests != true }}
         shell: pwsh
         run: |
-          pnpm --filter @agy-desktop/shared typecheck
-          pnpm --filter @agy-desktop/antigravity-acp typecheck
-          pnpm --filter @agy-desktop/desktop typecheck
-          pnpm --filter @agy-desktop/desktop test
-          cargo test --manifest-path Cargo.toml -p host-core
+          $ErrorActionPreference = "Stop"
+          function Invoke-Step([string]$label, [scriptblock]$cmd) {
+            Write-Host "==> $label"
+            & $cmd
+            if ($LASTEXITCODE -ne 0) {
+              throw "$label failed with exit code $LASTEXITCODE"
+            }
+          }
+          Invoke-Step "typecheck @agy-desktop/shared" { pnpm --filter @agy-desktop/shared typecheck }
+          Invoke-Step "typecheck @agy-desktop/antigravity-acp" { pnpm --filter @agy-desktop/antigravity-acp typecheck }
+          Invoke-Step "typecheck @agy-desktop/desktop" { pnpm --filter @agy-desktop/desktop typecheck }
+          Invoke-Step "build Rust host-core (debug for tests)" { pnpm run build:host }
+          Invoke-Step "test @agy-desktop/desktop" { pnpm --filter @agy-desktop/desktop test }
+          Invoke-Step "test Rust host-core" { cargo test --manifest-path Cargo.toml -p host-core }
 
       - name: Build Rust host-core (release)
         shell: pwsh

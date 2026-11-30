@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use uuid::Uuid;
 
-const CURRENT_SCHEMA_VERSION: i32 = 10;
+const CURRENT_SCHEMA_VERSION: i32 = 11;
 
 fn table_exists(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<bool> {
     let exists: bool = tx.query_row(
@@ -469,6 +469,35 @@ pub struct PermissionGrantRow {
     pub tool_key: String,
     pub decision: String,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionRuleRow {
+    pub id: String,
+    pub scope: String,
+    pub project_id: Option<String>,
+    pub effect: String,
+    pub tool_kind: String,
+    pub pattern: String,
+    pub description: Option<String>,
+    pub enabled: bool,
+    pub priority: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PermissionRuleUpsertInput<'a> {
+    pub id: Option<&'a str>,
+    pub scope: &'a str,
+    pub project_id: Option<&'a str>,
+    pub effect: &'a str,
+    pub tool_kind: &'a str,
+    pub pattern: &'a str,
+    pub description: Option<&'a str>,
+    pub enabled: Option<bool>,
+    pub priority: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1172,6 +1201,28 @@ impl Database {
                 )?;
             }
             tx.execute_batch("PRAGMA user_version = 10;")?;
+        }
+        if version < 11 {
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS permission_rules (
+                    id TEXT PRIMARY KEY,
+                    scope TEXT NOT NULL,
+                    project_id TEXT NULL,
+                    effect TEXT NOT NULL,
+                    tool_kind TEXT NOT NULL,
+                    pattern TEXT NOT NULL,
+                    description TEXT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    priority INTEGER NOT NULL DEFAULT 100,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_permission_rules_scope
+                    ON permission_rules(scope, project_id, enabled, priority ASC);
+                PRAGMA user_version = 11;
+                ",
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -2402,6 +2453,206 @@ impl Database {
             [],
         )?;
         Ok(cleared)
+    }
+
+    // --- Declarative Permission Rules (P0-1: deny -> ask -> allow) ---
+
+    pub fn permission_rule_list(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<Vec<PermissionRuleRow>> {
+        let mut out = Vec::new();
+        if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, scope, project_id, effect, tool_kind, pattern, description, enabled, priority, created_at, updated_at
+                 FROM permission_rules
+                 WHERE scope = 'global' OR (scope = 'project' AND project_id = ?1)
+                 ORDER BY
+                    CASE effect WHEN 'deny' THEN 0 WHEN 'ask' THEN 1 ELSE 2 END ASC,
+                    CASE scope WHEN 'project' THEN 0 ELSE 1 END ASC,
+                    priority ASC,
+                    created_at ASC",
+            )?;
+            let rows = stmt.query_map(params![pid], map_permission_rule_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, scope, project_id, effect, tool_kind, pattern, description, enabled, priority, created_at, updated_at
+                 FROM permission_rules
+                 ORDER BY
+                    CASE effect WHEN 'deny' THEN 0 WHEN 'ask' THEN 1 ELSE 2 END ASC,
+                    CASE scope WHEN 'project' THEN 0 ELSE 1 END ASC,
+                    priority ASC,
+                    created_at ASC",
+            )?;
+            let rows = stmt.query_map([], map_permission_rule_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn permission_rule_list_active(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<Vec<PermissionRuleRow>> {
+        let mut out = Vec::new();
+        if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, scope, project_id, effect, tool_kind, pattern, description, enabled, priority, created_at, updated_at
+                 FROM permission_rules
+                 WHERE enabled = 1 AND (scope = 'global' OR (scope = 'project' AND project_id = ?1))
+                 ORDER BY
+                    CASE effect WHEN 'deny' THEN 0 WHEN 'ask' THEN 1 ELSE 2 END ASC,
+                    CASE scope WHEN 'project' THEN 0 ELSE 1 END ASC,
+                    priority ASC,
+                    created_at ASC",
+            )?;
+            let rows = stmt.query_map(params![pid], map_permission_rule_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, scope, project_id, effect, tool_kind, pattern, description, enabled, priority, created_at, updated_at
+                 FROM permission_rules
+                 WHERE enabled = 1 AND scope = 'global'
+                 ORDER BY
+                    CASE effect WHEN 'deny' THEN 0 WHEN 'ask' THEN 1 ELSE 2 END ASC,
+                    priority ASC,
+                    created_at ASC",
+            )?;
+            let rows = stmt.query_map([], map_permission_rule_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn permission_rule_upsert(
+        &self,
+        input: PermissionRuleUpsertInput<'_>,
+    ) -> Result<PermissionRuleRow> {
+        let scope = input.scope.trim().to_lowercase();
+        if scope != "global" && scope != "project" {
+            anyhow::bail!("invalid permission rule scope: {scope}");
+        }
+        let project_id = if scope == "project" {
+            let pid = input
+                .project_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("projectId is required when scope is 'project'"))?;
+            Some(pid.to_string())
+        } else {
+            None
+        };
+
+        let effect = input.effect.trim().to_lowercase();
+        if !matches!(effect.as_str(), "deny" | "ask" | "allow") {
+            anyhow::bail!("invalid permission rule effect: {effect}");
+        }
+
+        let tool_kind = input.tool_kind.trim().to_lowercase();
+        if !matches!(
+            tool_kind.as_str(),
+            "*" | "read" | "edit" | "execute" | "search" | "other"
+        ) {
+            anyhow::bail!("invalid permission rule toolKind: {tool_kind}");
+        }
+
+        let pattern = input.pattern.trim();
+        if pattern.is_empty() {
+            anyhow::bail!("permission rule pattern must not be empty");
+        }
+        if pattern.len() > 512 {
+            anyhow::bail!("permission rule pattern exceeds maximum length (512)");
+        }
+
+        let description = input
+            .description
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(300).collect::<String>());
+        let enabled = input.enabled.unwrap_or(true);
+        let priority = input.priority.unwrap_or(100).clamp(-10_000, 10_000);
+
+        let id = input
+            .id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let ts = now_ms();
+
+        self.conn.execute(
+            "INSERT INTO permission_rules(
+                id, scope, project_id, effect, tool_kind, pattern, description, enabled, priority, created_at, updated_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                scope = excluded.scope,
+                project_id = excluded.project_id,
+                effect = excluded.effect,
+                tool_kind = excluded.tool_kind,
+                pattern = excluded.pattern,
+                description = excluded.description,
+                enabled = excluded.enabled,
+                priority = excluded.priority,
+                updated_at = excluded.updated_at",
+            params![
+                id,
+                scope,
+                project_id,
+                effect,
+                tool_kind,
+                pattern,
+                description,
+                if enabled { 1 } else { 0 },
+                priority,
+                ts
+            ],
+        )?;
+
+        self.permission_rule_get(&id)?
+            .context("failed to read upserted permission rule")
+    }
+
+    pub fn permission_rule_get(&self, id: &str) -> Result<Option<PermissionRuleRow>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, scope, project_id, effect, tool_kind, pattern, description, enabled, priority, created_at, updated_at
+                 FROM permission_rules WHERE id = ?1",
+                params![id],
+                map_permission_rule_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn permission_rule_delete(&self, id: &str) -> Result<bool> {
+        let affected = self
+            .conn
+            .execute("DELETE FROM permission_rules WHERE id = ?1", params![id])?;
+        Ok(affected > 0)
+    }
+
+    pub fn permission_rule_toggle(&self, id: &str, enabled: bool) -> Result<PermissionRuleRow> {
+        let ts = now_ms();
+        let affected = self.conn.execute(
+            "UPDATE permission_rules SET enabled = ?1, updated_at = ?2 WHERE id = ?3",
+            params![if enabled { 1 } else { 0 }, ts, id],
+        )?;
+        if affected == 0 {
+            anyhow::bail!("permission rule not found: {id}");
+        }
+        self.permission_rule_get(id)?
+            .context("permission rule disappeared after toggle")
     }
 
     // --- Plan Approvals (Versioned Artifacts & Execution Tracking, Batch 6) ---
@@ -5604,6 +5855,22 @@ fn map_grant_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PermissionGrantRow
     })
 }
 
+fn map_permission_rule_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PermissionRuleRow> {
+    Ok(PermissionRuleRow {
+        id: row.get(0)?,
+        scope: row.get(1)?,
+        project_id: row.get(2)?,
+        effect: row.get(3)?,
+        tool_kind: row.get(4)?,
+        pattern: row.get(5)?,
+        description: row.get(6)?,
+        enabled: row.get::<_, i32>(7)? != 0,
+        priority: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+    })
+}
+
 fn map_plan_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlanApprovalRow> {
     Ok(PlanApprovalRow {
         id: row.get(0)?,
@@ -6906,13 +7173,13 @@ mod tests {
                 .expect("downgrade to v9");
         }
 
-        // Re-opening upgrades v9 -> v10 and recreates both indexes cleanly
-        let db = Database::open(&db_path).expect("migrate v9 -> v10");
+        // Re-opening upgrades v9 -> latest and recreates both indexes cleanly
+        let db = Database::open(&db_path).expect("migrate v9 -> latest");
         let ver: i32 = db
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .expect("user_version");
-        assert_eq!(ver, 10);
+        assert_eq!(ver, CURRENT_SCHEMA_VERSION);
         for idx in ["idx_turns_started", "idx_blocks_turn"] {
             let exists: bool = db
                 .conn
@@ -6924,5 +7191,121 @@ mod tests {
                 .expect("check index");
             assert!(exists, "expected index '{idx}' after v9 -> v10 migration");
         }
+    }
+
+    #[test]
+    fn v10_to_v11_migration_and_permission_rules_crud() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("v10-upgrade.sqlite");
+
+        {
+            let db = Database::open(&db_path).expect("init");
+            db.conn
+                .execute_batch(
+                    "
+                    DROP TABLE IF EXISTS permission_rules;
+                    PRAGMA user_version = 10;
+                    ",
+                )
+                .expect("downgrade to v10");
+        }
+
+        let db = Database::open(&db_path).expect("migrate v10 -> v11");
+        let ver: i32 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(ver, CURRENT_SCHEMA_VERSION);
+
+        // Project scope without project_id must fail
+        assert!(db
+            .permission_rule_upsert(PermissionRuleUpsertInput {
+                id: None,
+                scope: "project",
+                project_id: None,
+                effect: "deny",
+                tool_kind: "read",
+                pattern: "**/.env*",
+                description: None,
+                enabled: Some(true),
+                priority: Some(10),
+            })
+            .is_err());
+
+        let r_global = db
+            .permission_rule_upsert(PermissionRuleUpsertInput {
+                id: None,
+                scope: "global",
+                project_id: Some("ignored-for-global"),
+                effect: "deny",
+                tool_kind: "read",
+                pattern: "**/.env*",
+                description: Some("Block dotenv"),
+                enabled: Some(true),
+                priority: Some(20),
+            })
+            .expect("upsert global");
+        assert_eq!(r_global.scope, "global");
+        assert!(r_global.project_id.is_none());
+        assert!(r_global.enabled);
+
+        let r_proj = db
+            .permission_rule_upsert(PermissionRuleUpsertInput {
+                id: None,
+                scope: "project",
+                project_id: Some("proj-a"),
+                effect: "allow",
+                tool_kind: "execute",
+                pattern: "pnpm test*",
+                description: Some("Allow tests"),
+                enabled: Some(true),
+                priority: Some(10),
+            })
+            .expect("upsert project");
+        assert_eq!(r_proj.project_id.as_deref(), Some("proj-a"));
+
+        // Listing for proj-a returns global + proj-a ordered deny -> ask -> allow
+        let list_a = db.permission_rule_list(Some("proj-a")).expect("list a");
+        assert_eq!(list_a.len(), 2);
+        assert_eq!(list_a[0].id, r_global.id);
+        assert_eq!(list_a[1].id, r_proj.id);
+
+        // Listing for proj-b returns only global
+        let list_b = db.permission_rule_list(Some("proj-b")).expect("list b");
+        assert_eq!(list_b.len(), 1);
+        assert_eq!(list_b[0].id, r_global.id);
+
+        // Toggle off hides from active list
+        let toggled = db
+            .permission_rule_toggle(&r_global.id, false)
+            .expect("toggle");
+        assert!(!toggled.enabled);
+        let active_a = db
+            .permission_rule_list_active(Some("proj-a"))
+            .expect("active a");
+        assert_eq!(active_a.len(), 1);
+        assert_eq!(active_a[0].id, r_proj.id);
+
+        // Update existing rule by id
+        let updated = db
+            .permission_rule_upsert(PermissionRuleUpsertInput {
+                id: Some(&r_proj.id),
+                scope: "project",
+                project_id: Some("proj-a"),
+                effect: "ask",
+                tool_kind: "execute",
+                pattern: "git push*",
+                description: Some("Confirm push"),
+                enabled: Some(true),
+                priority: Some(5),
+            })
+            .expect("update");
+        assert_eq!(updated.id, r_proj.id);
+        assert_eq!(updated.effect, "ask");
+        assert_eq!(updated.pattern, "git push*");
+
+        // Delete
+        assert!(db.permission_rule_delete(&r_proj.id).expect("delete"));
+        assert!(!db.permission_rule_delete(&r_proj.id).expect("delete again"));
     }
 }

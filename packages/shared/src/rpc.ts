@@ -14,13 +14,22 @@ import type {
   CustomMode,
   CustomSubagent,
   FileTreeNode,
+  GitBranchCheckoutResult,
+  GitBranchesResult,
+  GitCommitDiffResult,
+  GitCommitEntry,
+  GitPushResult,
   McpScope,
   McpServer,
   McpTransport,
   ModeRun,
   PermissionDecision,
+  PermissionDryRunInput,
+  PermissionEvaluationResult,
   PermissionGrant,
   PermissionMode,
+  PermissionRule,
+  PermissionRuleUpsertInput,
   PlanApproval,
   PlanExecutionState,
   PluginReview,
@@ -220,7 +229,7 @@ export interface HostRpcMethods {
       toolTitle: string;
       rawInput?: Record<string, unknown>;
     };
-    result: { decision: PermissionDecision; toolKey: string; reason: string };
+    result: PermissionEvaluationResult;
   };
   "permission.recordGrant": {
     params: {
@@ -233,6 +242,26 @@ export interface HostRpcMethods {
   };
   "permission.listGrants": { params: { sessionId: string }; result: PermissionGrant[] };
   "permission.clearSessionGrants": { params: { sessionId: string }; result: { ok: true } };
+  "permission.listRules": {
+    params: { projectId?: string | null };
+    result: PermissionRule[];
+  };
+  "permission.upsertRule": {
+    params: PermissionRuleUpsertInput;
+    result: PermissionRule;
+  };
+  "permission.deleteRule": {
+    params: { id: string };
+    result: { ok: boolean };
+  };
+  "permission.toggleRule": {
+    params: { id: string; enabled: boolean };
+    result: PermissionRule;
+  };
+  "permission.dryRunRule": {
+    params: PermissionDryRunInput;
+    result: PermissionEvaluationResult;
+  };
 
   "plan.createPending": {
     params: {
@@ -313,6 +342,26 @@ export interface HostRpcMethods {
   "review.commit": {
     params: { projectPath: string; message: string; relPaths?: string[] };
     result: { ok: boolean; commitHash?: string; error?: string };
+  };
+  "review.listBranches": {
+    params: { projectPath: string };
+    result: GitBranchesResult;
+  };
+  "review.checkoutBranch": {
+    params: { projectPath: string; branch: string; create?: boolean };
+    result: GitBranchCheckoutResult;
+  };
+  "review.commitLog": {
+    params: { projectPath: string; limit?: number };
+    result: GitCommitEntry[];
+  };
+  "review.commitDiff": {
+    params: { projectPath: string; hash: string };
+    result: GitCommitDiffResult;
+  };
+  "review.pushBranch": {
+    params: { projectPath: string; remote?: string | null; branch?: string | null };
+    result: GitPushResult;
   };
 
   "mcp.list": { params: { projectId?: string }; result: McpServer[] };

@@ -2,9 +2,13 @@ import type {
   PendingAskRequest,
   PendingPermissionRequest,
   PermissionMode,
+  PermissionRuleEffect,
+  PermissionRuleScope,
   PlanApproval,
 } from "@agy-desktop/shared";
 import {
+  Ban,
+  BookmarkPlus,
   Check,
   ChevronDown,
   ChevronRight,
@@ -18,6 +22,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
+import { deriveSuggestedPermissionRule } from "./permissionRuleDraft.ts";
 
 function deriveRiskLevel(toolKind: string): "high" | "medium" | "low" {
   const k = toolKind.toLowerCase();
@@ -29,10 +34,12 @@ function deriveRiskLevel(toolKind: string): "high" | "medium" | "low" {
 export function PermissionCard({
   queue,
   workspaceName,
+  projectId,
   onRespond,
 }: {
   queue: PendingPermissionRequest[];
   workspaceName: string | null;
+  projectId?: string | null;
   onRespond: (
     requestId: string,
     decision: "allow_once" | "allow_session" | "deny",
@@ -40,17 +47,88 @@ export function PermissionCard({
   ) => void;
 }) {
   const { t } = useTranslation();
+  const showToast = useAppStore((s) => s.showToast);
   const current = queue[0];
   const [paramsExpanded, setParamsExpanded] = useState(false);
+  const [ruleDraftMode, setRuleDraftMode] = useState<PermissionRuleEffect | null>(null);
+  const [ruleScope, setRuleScope] = useState<PermissionRuleScope>(
+    projectId ? "project" : "global",
+  );
+  const [rulePattern, setRulePattern] = useState("");
+  const [savingRule, setSavingRule] = useState(false);
+  const mountedRef = useRef(true);
+  const activeReqIdRef = useRef<string | undefined>(current?.requestId);
   const currentReqId = current?.requestId;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeReqIdRef.current = currentReqId;
     if (currentReqId !== undefined) {
       setParamsExpanded(false);
+      setRuleDraftMode(null);
+      setSavingRule(false);
+      setRuleScope(projectId ? "project" : "global");
     }
-  }, [currentReqId]);
+  }, [currentReqId, projectId]);
 
   if (!current) return null;
+
+  const suggestedRule = deriveSuggestedPermissionRule(current);
+
+  const openRuleDraft = (effect: "allow" | "deny") => {
+    if (ruleDraftMode === effect) {
+      setRuleDraftMode(null);
+      return;
+    }
+    setRuleDraftMode(effect);
+    setRulePattern(suggestedRule.pattern);
+    setRuleScope(projectId ? "project" : "global");
+  };
+
+  const handleSaveRuleAndRespond = async () => {
+    if (!ruleDraftMode || savingRule) return;
+    const trimmedPattern = rulePattern.trim();
+    if (!trimmedPattern) return;
+    const effectiveScope: PermissionRuleScope =
+      ruleScope === "project" && projectId ? "project" : "global";
+    const reqIdAtStart = current.requestId;
+    setSavingRule(true);
+    try {
+      await window.agyDesktop.permissions.upsertRule({
+        scope: effectiveScope,
+        projectId: effectiveScope === "project" ? (projectId ?? null) : null,
+        effect: ruleDraftMode,
+        toolKind: suggestedRule.toolKind,
+        pattern: trimmedPattern,
+        description: suggestedRule.description,
+        enabled: true,
+        priority: ruleDraftMode === "deny" ? 20 : 80,
+      });
+      if (!mountedRef.current || activeReqIdRef.current !== reqIdAtStart) return;
+      showToast(
+        ruleDraftMode === "allow"
+          ? t("permRuleSavedAllowToast", { pattern: trimmedPattern })
+          : t("permRuleSavedDenyToast", { pattern: trimmedPattern }),
+        "success",
+      );
+      setRuleDraftMode(null);
+      onRespond(reqIdAtStart, ruleDraftMode === "allow" ? "allow_once" : "deny");
+    } catch (err) {
+      if (!mountedRef.current || activeReqIdRef.current !== reqIdAtStart) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(msg, "error");
+    } finally {
+      if (mountedRef.current && activeReqIdRef.current === reqIdAtStart) {
+        setSavingRule(false);
+      }
+    }
+  };
 
   const rawPreview = current.rawInput ? JSON.stringify(current.rawInput, null, 2) : null;
   const isLongPreview = Boolean(
@@ -163,7 +241,82 @@ export function PermissionCard({
           <X className="h-3.5 w-3.5" />
           <span>{t("deny")}</span>
         </button>
+
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openRuleDraft("allow")}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+              ruleDraftMode === "allow"
+                ? "border-[var(--status-success)]/60 bg-[var(--status-success)]/15 text-[var(--status-success)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <BookmarkPlus className="h-3.5 w-3.5" />
+            <span>{t("permRememberAllowBtn")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openRuleDraft("deny")}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+              ruleDraftMode === "deny"
+                ? "border-[var(--status-error)]/60 bg-[var(--status-error)]/15 text-[var(--status-error)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:border-[var(--status-error)]/40 hover:text-[var(--status-error)]"
+            }`}
+          >
+            <Ban className="h-3.5 w-3.5" />
+            <span>{t("permRememberDenyBtn")}</span>
+          </button>
+        </div>
       </div>
+
+      {ruleDraftMode && (
+        <div className="mt-2.5 flex flex-col gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-sidebar)] p-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-[var(--text-primary)]">
+              {ruleDraftMode === "allow"
+                ? t("permRuleInlineAllowTitle")
+                : t("permRuleInlineDenyTitle")}
+            </span>
+            <span className="rounded bg-[var(--ds-tile)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+              {suggestedRule.toolKind}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={rulePattern}
+              onChange={(e) => setRulePattern(e.target.value)}
+              placeholder={t("secRulesPatternPlaceholder")}
+              className="min-w-[180px] flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-neutral)]"
+            />
+            <select
+              value={ruleScope}
+              onChange={(e) => setRuleScope(e.target.value as PermissionRuleScope)}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11.5px] text-[var(--text-primary)] outline-none"
+            >
+              {projectId && <option value="project">{t("secRulesScopeProject")}</option>}
+              <option value="global">{t("secRulesScopeGlobal")}</option>
+            </select>
+            <button
+              type="button"
+              disabled={savingRule || !rulePattern.trim()}
+              onClick={() => void handleSaveRuleAndRespond()}
+              className={`rounded-lg px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50 ${
+                ruleDraftMode === "deny"
+                  ? "bg-[var(--status-error)] text-white hover:opacity-90"
+                  : "bg-[var(--accent-neutral)] text-[var(--accent-contrast)] hover:opacity-90"
+              }`}
+            >
+              {savingRule
+                ? t("loading")
+                : ruleDraftMode === "allow"
+                  ? t("permRuleConfirmAllow")
+                  : t("permRuleConfirmDeny")}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

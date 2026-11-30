@@ -67,6 +67,7 @@ export type SettingsSectionId =
   | "voice"
   | "shortcuts"
   | "behavior"
+  | "security-rules"
   | "subagents"
   | "modes"
   | "computer-use"

@@ -21,6 +21,7 @@ import {
   HardDrive,
   Info,
   Keyboard,
+  Lock,
   MessageSquare,
   Mic,
   Monitor,
@@ -52,6 +53,7 @@ import { LanWebUiSection } from "./LanWebUiSection.tsx";
 import { ModesSection } from "./ModesSection.tsx";
 import { NetworkProxySection } from "./NetworkProxySection.tsx";
 import { RemoteHostsSection } from "./RemoteHostsSection.tsx";
+import { SecurityRulesSection } from "./SecurityRulesSection.tsx";
 import { ShortcutsSection } from "./ShortcutsSection.tsx";
 import { StorageSection } from "./StorageSection.tsx";
 import { SubagentsSection } from "./SubagentsSection.tsx";
@@ -103,6 +105,14 @@ const NAV_ITEMS: NavItemDef[] = [
     labelKey: "tabBehavior",
     keywords: "default mode agent plan goal permission ask auto full-access 默认 模式 权限",
     icon: Sliders,
+  },
+  {
+    id: "security-rules",
+    group: "agent",
+    labelKey: "tabSecurityRules",
+    keywords:
+      "permission rules deny ask allow guardrails hooks pretooluse posttooluse stop trust dry run 权限 规则 护栏 钩子 安全 信任 模拟",
+    icon: Lock,
   },
   {
     id: "subagents",
@@ -1135,6 +1145,9 @@ export function SettingsDialog() {
 
             {/* AUDIT LOG & CONCURRENCY BUDGETS (B8-AUDIT-1) */}
             {activeSection === "audit-budgets" && <AuditBudgetsSection />}
+
+            {/* DECLARATIVE PERMISSION RULES & HOOKS CONSOLE (P0-1) */}
+            {activeSection === "security-rules" && <SecurityRulesSection />}
 
             {/* SYSTEM INFO, DIAGNOSTICS, CLOSE BEHAVIOR & POWER (B5-NAT-2, B5-NAT-5, B8-DIAG-1) */}
             {activeSection === "system-info" && (

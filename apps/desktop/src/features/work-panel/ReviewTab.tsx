@@ -10,6 +10,8 @@ import {
   GitBranch,
   GitCommit,
   GitMerge,
+  GitPullRequest,
+  History,
   MessageSquarePlus,
   Plus,
   RefreshCw,
@@ -30,6 +32,11 @@ import {
   type ParsedDiffHunk,
   parseUnifiedDiff,
 } from "./diffReviewUtils.ts";
+import {
+  GitBranchSwitcherBar,
+  GitCommitHistoryView,
+  GitDeliveryView,
+} from "./GitDeliveryPanel.tsx";
 import { buildSplitDiffRows } from "./splitDiffUtils.ts";
 
 type DiffViewMode = "unified" | "split";
@@ -682,6 +689,7 @@ export function ReviewTab({
   const insertComposerText = useAppStore((s) => s.insertComposerText);
   const showToast = useAppStore((s) => s.showToast);
 
+  const [panelTab, setPanelTab] = useState<"diff" | "delivery" | "history">("diff");
   const [subMode, setSubMode] = useState<"turns" | "working">("turns");
   const [diffViewMode, setDiffViewMode] = useState<DiffViewMode>("unified");
   const [snapshots, setSnapshots] = useState<ReviewSnapshot[]>([]);
@@ -1575,77 +1583,158 @@ export function ReviewTab({
     </div>
   );
 
+  const handleDispatchDeliveryPrompt = (prompt: string) => {
+    const trimmed = prompt.trim();
+    if (!trimmed) return;
+    if (sessionId) {
+      void window.agyDesktop.agent
+        .sendPrompt({ sessionId, text: trimmed })
+        .then(() => {
+          showToast(t("gitDeliveryPromptSentToast"), "success");
+        })
+        .catch(() => {
+          insertComposerText(trimmed);
+          showToast(t("gitDeliveryPromptInsertedToast"), "info");
+        });
+    } else {
+      insertComposerText(trimmed);
+      showToast(t("gitDeliveryPromptInsertedToast"), "info");
+    }
+  };
+
   return (
     <div
       ref={rootRef}
       className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--bg-canvas)]"
     >
-      {/* Single-Row Minimal Industrial Toolbar */}
-      <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-2">
-        <div className="inline-flex min-w-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
-          <button
-            type="button"
-            onClick={() => {
-              setSubMode("turns");
-              setSelectedId(null);
-            }}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
-              subMode === "turns"
-                ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <span className="truncate">{t("turnHistory")}</span>
-            <span className="font-mono text-[10px] opacity-75 tabular-nums">
-              {snapshots.length}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSubMode("working");
-              setSelectedId(null);
-            }}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
-              subMode === "working"
-                ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <span className="truncate">{t("workingTree")}</span>
-            <span className="font-mono text-[10px] opacity-75 tabular-nums">
-              {workingDiffs.length}
-            </span>
-          </button>
-        </div>
+      {/* Top Branch Switcher Bar (P0-2) */}
+      {isGitRepo && projectPath && (
+        <GitBranchSwitcherBar projectPath={projectPath} onBranchChanged={() => void load()} />
+      )}
 
-        <div className="flex shrink-0 items-center gap-1">
-          <DiffModeSwitch
-            viewMode={diffViewMode}
-            onChange={setDiffViewMode}
-            compact={!isWidePane}
-          />
-          <button
-            type="button"
-            onClick={() => void load()}
-            title={t("refresh")}
-            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-          </button>
-        </div>
-      </div>
-
-      {/* Main Content: Wide Master-Detail Split vs Narrow Inbox List */}
-      {isWidePane ? (
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <div className="flex min-h-0 w-[320px] shrink-0 flex-col border-r border-[var(--border-subtle)]">
-            {renderInboxList()}
+      {/* Primary Delivery Mode Switch: Diff | Delivery & PR | Commit History */}
+      {isGitRepo && projectPath && (
+        <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5">
+          <div className="inline-flex min-w-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setPanelTab("diff")}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+                panelTab === "diff"
+                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <GitCommit className="h-3 w-3" />
+              <span className="truncate">{t("gitTabDiff")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPanelTab("delivery")}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+                panelTab === "delivery"
+                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <GitPullRequest className="h-3 w-3" />
+              <span className="truncate">{t("gitTabDelivery")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPanelTab("history")}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+                panelTab === "history"
+                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <History className="h-3 w-3" />
+              <span className="truncate">{t("gitTabHistory")}</span>
+            </button>
           </div>
-          {renderDiffDetailPane(false)}
         </div>
+      )}
+
+      {panelTab === "delivery" && isGitRepo && projectPath ? (
+        <GitDeliveryView
+          projectPath={projectPath}
+          baseBranch={session?.worktreeBaseBranch ?? null}
+          onDispatchFixPrompt={handleDispatchDeliveryPrompt}
+          onAfterPush={() => void load()}
+        />
+      ) : panelTab === "history" && isGitRepo && projectPath ? (
+        <GitCommitHistoryView projectPath={projectPath} />
       ) : (
-        renderInboxList()
+        <>
+          {/* Single-Row Minimal Industrial Toolbar */}
+          <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-2">
+            <div className="inline-flex min-w-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setSubMode("turns");
+                  setSelectedId(null);
+                }}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+                  subMode === "turns"
+                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span className="truncate">{t("turnHistory")}</span>
+                <span className="font-mono text-[10px] opacity-75 tabular-nums">
+                  {snapshots.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSubMode("working");
+                  setSelectedId(null);
+                }}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+                  subMode === "working"
+                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span className="truncate">{t("workingTree")}</span>
+                <span className="font-mono text-[10px] opacity-75 tabular-nums">
+                  {workingDiffs.length}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <DiffModeSwitch
+                viewMode={diffViewMode}
+                onChange={setDiffViewMode}
+                compact={!isWidePane}
+              />
+              <button
+                type="button"
+                onClick={() => void load()}
+                title={t("refresh")}
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+          </div>
+
+          {/* Main Content: Wide Master-Detail Split vs Narrow Inbox List */}
+          {isWidePane ? (
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <div className="flex min-h-0 w-[320px] shrink-0 flex-col border-r border-[var(--border-subtle)]">
+                {renderInboxList()}
+              </div>
+              {renderDiffDetailPane(false)}
+            </div>
+          ) : (
+            renderInboxList()
+          )}
+        </>
       )}
     </div>
   );

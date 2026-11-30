@@ -105,7 +105,7 @@ describe("Batch 6 engine & UX utilities", () => {
 
     const htmlDoc = buildGenUiSrcDoc("<div>Chart</div>", "html:viz", true, "frame-1");
     expect(htmlDoc).toContain('data-theme="dark"');
-    expect(htmlDoc).toContain("agy-genui-height");
+    expect(htmlDoc).toContain("agy-visual-height");
     expect(htmlDoc).toContain("<div>Chart</div>");
 
     const svgDoc = buildGenUiSrcDoc("<svg><circle r='5'/></svg>", "svg", false, "frame-2");

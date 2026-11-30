@@ -479,6 +479,37 @@ const agyDesktop: AgyDesktopApi = {
   visuals: {
     read: (visualId) => ipcRenderer.invoke("visuals:read", visualId),
   },
+  permissions: {
+    listRules: (projectId) => ipcRenderer.invoke("permissions:listRules", projectId ?? null),
+    upsertRule: (input) => ipcRenderer.invoke("permissions:upsertRule", input),
+    deleteRule: (id) => ipcRenderer.invoke("permissions:deleteRule", id),
+    toggleRule: (id, enabled) => ipcRenderer.invoke("permissions:toggleRule", id, enabled),
+    dryRun: (input) => ipcRenderer.invoke("permissions:dryRun", input),
+  },
+  hooks: {
+    getSnapshot: (projectPath) => ipcRenderer.invoke("hooks:getSnapshot", projectPath ?? null),
+    saveConfig: (input) => ipcRenderer.invoke("hooks:saveConfig", input),
+    trustProject: (projectPath) => ipcRenderer.invoke("hooks:trustProject", projectPath),
+    revokeProjectTrust: (projectPath) =>
+      ipcRenderer.invoke("hooks:revokeProjectTrust", projectPath),
+  },
+  gitDelivery: {
+    listBranches: (projectPath) => ipcRenderer.invoke("gitDelivery:listBranches", projectPath),
+    checkoutBranch: (input) => ipcRenderer.invoke("gitDelivery:checkoutBranch", input),
+    commitLog: (projectPath, limit) =>
+      ipcRenderer.invoke("gitDelivery:commitLog", projectPath, limit),
+    commitDiff: (projectPath, hash) =>
+      ipcRenderer.invoke("gitDelivery:commitDiff", projectPath, hash),
+    pushBranch: (input) => ipcRenderer.invoke("gitDelivery:pushBranch", input),
+    detectChecks: (projectPath) => ipcRenderer.invoke("gitDelivery:detectChecks", projectPath),
+    runChecks: (projectPath, checkIds) =>
+      ipcRenderer.invoke("gitDelivery:runChecks", projectPath, checkIds ?? null),
+    cancelChecks: (projectPath) => ipcRenderer.invoke("gitDelivery:cancelChecks", projectPath),
+    getPrStatus: (projectPath, baseBranch) =>
+      ipcRenderer.invoke("gitDelivery:getPrStatus", projectPath, baseBranch ?? null),
+    createPr: (input) => ipcRenderer.invoke("gitDelivery:createPr", input),
+    openExternalUrl: (url) => ipcRenderer.invoke("gitDelivery:openExternalUrl", url),
+  },
 };
 
 contextBridge.exposeInMainWorld("agyDesktop", agyDesktop);

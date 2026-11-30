@@ -897,6 +897,240 @@ export const PermissionGrantSchema = z.object({
 });
 export type PermissionGrant = z.infer<typeof PermissionGrantSchema>;
 
+export const PermissionRuleScopeSchema = z.enum(["global", "project"]);
+export type PermissionRuleScope = z.infer<typeof PermissionRuleScopeSchema>;
+
+export const PermissionRuleEffectSchema = z.enum(["deny", "ask", "allow"]);
+export type PermissionRuleEffect = z.infer<typeof PermissionRuleEffectSchema>;
+
+export const PermissionRuleToolKindSchema = z.enum([
+  "*",
+  "read",
+  "edit",
+  "execute",
+  "search",
+  "other",
+]);
+export type PermissionRuleToolKind = z.infer<typeof PermissionRuleToolKindSchema>;
+
+export const PermissionRuleSchema = z.object({
+  id: z.string(),
+  scope: PermissionRuleScopeSchema,
+  projectId: z.string().nullable(),
+  effect: PermissionRuleEffectSchema,
+  toolKind: PermissionRuleToolKindSchema,
+  pattern: z.string(),
+  description: z.string().nullable(),
+  enabled: z.boolean(),
+  priority: z.number().int(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type PermissionRule = z.infer<typeof PermissionRuleSchema>;
+
+export interface PermissionRuleUpsertInput {
+  id?: string | null;
+  scope: PermissionRuleScope;
+  projectId?: string | null;
+  effect: PermissionRuleEffect;
+  toolKind: PermissionRuleToolKind;
+  pattern: string;
+  description?: string | null;
+  enabled?: boolean;
+  priority?: number;
+}
+
+export interface PermissionEvaluationResult {
+  decision: PermissionDecision;
+  toolKey: string;
+  reason: string;
+  matchedRuleId?: string;
+  matchedRuleScope?: PermissionRuleScope;
+  matchedRuleEffect?: PermissionRuleEffect;
+  matchedRulePattern?: string;
+}
+
+export interface PermissionDryRunInput {
+  sessionId?: string | null;
+  projectId?: string | null;
+  sessionMode?: SessionMode | null;
+  permissionMode?: PermissionMode | null;
+  toolKind: string;
+  toolTitle?: string;
+  rawInput?: Record<string, unknown>;
+}
+
+export const LifecycleHookEventSchema = z.enum(["PreToolUse", "PostToolUse", "Stop"]);
+export type LifecycleHookEvent = z.infer<typeof LifecycleHookEventSchema>;
+
+export const LifecycleHookRuleSchema = z
+  .object({
+    id: z.string().trim().min(1).max(120).optional(),
+    event: LifecycleHookEventSchema,
+    matcher: z.string().max(256).optional(),
+    command: z.string().trim().min(1).max(2000),
+    timeoutMs: z.number().int().min(500).max(60000).optional(),
+    enabled: z.boolean().optional(),
+    failClosed: z.boolean().optional(),
+  })
+  .strict();
+export type LifecycleHookRuleConfig = z.infer<typeof LifecycleHookRuleSchema>;
+
+export const LifecycleHookConfigFileSchema = z
+  .object({
+    hooks: z.array(LifecycleHookRuleSchema).max(100),
+  })
+  .strict();
+export type LifecycleHookConfigFile = z.infer<typeof LifecycleHookConfigFileSchema>;
+
+export interface LifecycleHookTemplate {
+  id: string;
+  name: string;
+  description: string;
+  rule: LifecycleHookRuleConfig;
+}
+
+export interface HooksConfigSnapshot {
+  globalPath: string;
+  globalExists: boolean;
+  globalConfig: LifecycleHookConfigFile;
+  projectPath: string | null;
+  projectHooksPath: string | null;
+  projectExists: boolean;
+  projectTrusted: boolean;
+  projectSha256: string | null;
+  projectConfig: LifecycleHookConfigFile;
+  templates: LifecycleHookTemplate[];
+}
+
+// --- P0-2: Git Delivery Loop & Merge Readiness Checks ---
+
+export interface GitBranchEntry {
+  name: string;
+  isCurrent: boolean;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+}
+
+export interface GitBranchesResult {
+  isGitRepo: boolean;
+  current: string | null;
+  branches: GitBranchEntry[];
+  originUrl: string | null;
+}
+
+export interface GitBranchCheckoutResult {
+  ok: boolean;
+  branch: string;
+  created: boolean;
+  error?: string;
+}
+
+export interface GitCommitEntry {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  author: string;
+  timestamp: number;
+  filesChanged: number;
+}
+
+export interface GitCommitDiffResult {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  author: string;
+  timestamp: number;
+  diff: string;
+  truncated: boolean;
+}
+
+export interface GitPushResult {
+  ok: boolean;
+  remote: string;
+  branch: string;
+  summary: string;
+  error?: string;
+}
+
+export type WorkspaceCheckRunner = "pnpm" | "npm" | "yarn" | "cargo";
+
+export interface WorkspaceCheckDescriptor {
+  id: string;
+  label: string;
+  commandPreview: string;
+  runner: WorkspaceCheckRunner;
+}
+
+export interface WorkspaceCheckRunItem {
+  id: string;
+  label: string;
+  commandPreview: string;
+  runner: WorkspaceCheckRunner;
+  status: "pass" | "fail" | "timeout";
+  exitCode: number | null;
+  durationMs: number;
+  output: string;
+}
+
+export interface WorkspaceChecksRunResult {
+  projectPath: string;
+  allPassed: boolean;
+  results: WorkspaceCheckRunItem[];
+}
+
+export interface PrCheckRollupItem {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  detailsUrl?: string | null;
+}
+
+export interface PrReviewCommentItem {
+  author: string;
+  body: string;
+  state?: string | null;
+  createdAt?: string | null;
+}
+
+export interface GitPrInfo {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  isDraft: boolean;
+  mergeable?: string | null;
+  reviewDecision?: string | null;
+  checks: PrCheckRollupItem[];
+  feedback: PrReviewCommentItem[];
+}
+
+export interface GitPrStatusResult {
+  ghAvailable: boolean;
+  ghAuthenticated: boolean;
+  currentBranch: string | null;
+  originUrl: string | null;
+  compareUrl: string | null;
+  pr: GitPrInfo | null;
+  error?: string;
+}
+
+export interface GitCreatePrInput {
+  projectPath: string;
+  title: string;
+  body: string;
+  base?: string | null;
+  draft?: boolean;
+}
+
+export interface GitCreatePrResult {
+  ok: boolean;
+  url?: string | null;
+  fallbackCompareUrl?: string | null;
+  error?: string;
+}
+
 export const PlanApprovalStatusSchema = z.enum(["pending", "approved", "rejected", "interrupted"]);
 export type PlanApprovalStatus = z.infer<typeof PlanApprovalStatusSchema>;
 

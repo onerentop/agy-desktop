@@ -44,6 +44,7 @@ import { VaultSyncService } from "./vaultSyncService.ts";
 import { VisualRenderStore } from "./visualRenderStore.ts";
 import { VoiceService } from "./voiceService.ts";
 import { createMainWindow } from "./window.ts";
+import { configureGlobalHooksDir } from "./lifecycleHooksService.ts";
 import { configureWorkspaceTrustStore } from "./workspaceTrustService.ts";
 import { runWorktreeSetup } from "./worktreeSetupService.ts";
 
@@ -192,6 +193,7 @@ app
     const remoteAttachmentsDir = path.join(userDataDir, "remote-attachments");
     void pruneRemoteAttachmentsDir(remoteAttachmentsDir).catch(() => {});
     configureWorkspaceTrustStore(userDataDir);
+    configureGlobalHooksDir(userDataDir);
     void registerWindowsAppUserModelIdentity(userDataDir).catch(() => {});
     const dbPath = path.join(userDataDir, "data", "agy-desktop.sqlite");
     const diagnosticsLogger = new DiagnosticsLogger(userDataDir);

@@ -18,11 +18,14 @@ import type {
   ComputerActionInput,
   ImportSourceKind,
   LauncherAction,
+  LifecycleHookConfigFile,
   LogChannel,
   McpScope,
   McpTransport,
   NetworkProxyConfig,
+  PermissionDryRunInput,
   PermissionMode,
+  PermissionRuleUpsertInput,
   PreviewBounds,
   RemoteHostAuthKind,
   S3SyncConfig,
@@ -50,9 +53,25 @@ import { computeStorageInfo, relocateDataDir, resetDataDirToDefault } from "./da
 import { type DiagnosticsLogger, scanCrashDumps } from "./diagnosticsLogger.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
 import { cloneGitRepository } from "./gitClone.ts";
+import {
+  assertAllowedWorkspaceRoot,
+  cancelAllWorkspaceChecks,
+  cancelWorkspaceChecks,
+  createGitPullRequest,
+  detectWorkspaceChecks,
+  getGitPrStatus,
+  isSafeExternalPrUrl,
+  runWorkspaceChecks,
+} from "./gitDeliveryService.ts";
 import type { RustHostClient } from "./hostClient.ts";
 import type { LanWebUiServer } from "./lanWebUiServer.ts";
 import type { LauncherService } from "./launcherService.ts";
+import {
+  getLifecycleHooksSnapshot,
+  revokeProjectLifecycleHooksTrust,
+  saveLifecycleHookConfig,
+  trustProjectLifecycleHooks,
+} from "./lifecycleHooksService.ts";
 import type { LocalAppsService } from "./localApps.ts";
 import { applyElectronProxy, testProxyConnectivity } from "./networkProxy.ts";
 import {
@@ -3521,6 +3540,7 @@ export function registerIpcHandlers(deps: {
   });
   app.once("before-quit", () => {
     terminalService.disposeAll();
+    cancelAllWorkspaceChecks();
   });
 
   ipcMain.handle("terminal:create", (ev, cwd?: string | null) => {
@@ -3717,5 +3737,353 @@ export function registerIpcHandlers(deps: {
       return { ok: false, error: "Visual render store is not initialized", status: 503 };
     }
     return visualRenderStore.readVisualRender(String(visualId ?? ""));
+  });
+
+  // --- Declarative Fine-Grained Permission Rules (P0-1) ---
+  ipcMain.handle("permissions:listRules", (ev, projectId?: string | null) => {
+    assertTrustedIpcSender(ev);
+    return host.call("permission.listRules", { projectId: projectId ?? null });
+  });
+  ipcMain.handle("permissions:upsertRule", async (ev, input: PermissionRuleUpsertInput) => {
+    assertTrustedIpcSender(ev);
+    const saved = await host.call("permission.upsertRule", input);
+    recordAudit(
+      "permission",
+      "permission_rule.upsert",
+      `${input.id ? "Updated" : "Created"} ${saved.scope} ${saved.effect} rule [${saved.toolKind}] '${saved.pattern}'`,
+      {
+        id: saved.id,
+        scope: saved.scope,
+        projectId: saved.projectId,
+        effect: saved.effect,
+        toolKind: saved.toolKind,
+        pattern: saved.pattern,
+        enabled: saved.enabled,
+        priority: saved.priority,
+      },
+      saved.effect === "allow" ? "warn" : "info",
+    );
+    return saved;
+  });
+  ipcMain.handle("permissions:deleteRule", async (ev, id: string) => {
+    assertTrustedIpcSender(ev);
+    const res = await host.call("permission.deleteRule", { id });
+    if (res.ok) {
+      recordAudit(
+        "permission",
+        "permission_rule.delete",
+        `Deleted permission rule ${id}`,
+        { id },
+        "warn",
+      );
+    }
+    return res;
+  });
+  ipcMain.handle("permissions:toggleRule", async (ev, id: string, enabled: boolean) => {
+    assertTrustedIpcSender(ev);
+    const updated = await host.call("permission.toggleRule", { id, enabled: Boolean(enabled) });
+    recordAudit(
+      "permission",
+      "permission_rule.toggle",
+      `${updated.enabled ? "Enabled" : "Disabled"} ${updated.scope} ${updated.effect} rule '${updated.pattern}'`,
+      { id: updated.id, enabled: updated.enabled },
+      "info",
+    );
+    return updated;
+  });
+  ipcMain.handle("permissions:dryRun", (ev, input: PermissionDryRunInput) => {
+    assertTrustedIpcSender(ev);
+    return host.call("permission.dryRunRule", input);
+  });
+
+  // --- Lifecycle Hooks Visual Config & Workspace Trust (P0-1) ---
+  const collectAllowedHookProjectRoots = async (): Promise<string[]> => {
+    const roots = new Set<string>();
+    // Fail-closed: never swallow host RPC errors into an empty allowlist
+    const [projects, sessions] = await Promise.all([
+      host.call("project.list", { includeArchived: true }),
+      host.call("session.list", { includeArchived: true }),
+    ]);
+    for (const p of projects) {
+      if (p.rootPath) roots.add(p.rootPath);
+      for (const r of p.roots ?? []) {
+        if (r.path) roots.add(r.path);
+      }
+    }
+    for (const s of sessions) {
+      if (s.worktreePath) roots.add(s.worktreePath);
+    }
+    return [...roots];
+  };
+
+  ipcMain.handle("hooks:getSnapshot", async (ev, projectPath?: string | null) => {
+    assertTrustedIpcSender(ev);
+    const allowedRoots = projectPath?.trim() ? await collectAllowedHookProjectRoots() : null;
+    return getLifecycleHooksSnapshot({
+      userDataDir: activeDataDir,
+      projectPath: projectPath ?? null,
+      allowedProjectRoots: allowedRoots,
+    });
+  });
+
+  ipcMain.handle(
+    "hooks:saveConfig",
+    async (
+      ev,
+      input: {
+        scope: "global" | "project";
+        projectPath?: string | null;
+        config: LifecycleHookConfigFile;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      const allowedRoots =
+        input.scope === "project" || input.projectPath?.trim()
+          ? await collectAllowedHookProjectRoots()
+          : null;
+      const snapshot = saveLifecycleHookConfig({
+        scope: input.scope,
+        userDataDir: activeDataDir,
+        projectPath: input.projectPath ?? null,
+        config: input.config,
+        allowedProjectRoots: allowedRoots,
+      });
+      recordAudit(
+        "security",
+        "hooks.save_config",
+        `Saved ${input.scope} lifecycle hooks (${input.config?.hooks?.length ?? 0} rules)`,
+        {
+          scope: input.scope,
+          projectPath: snapshot.projectPath,
+          targetPath:
+            input.scope === "global" ? snapshot.globalPath : snapshot.projectHooksPath,
+          count: input.config?.hooks?.length ?? 0,
+        },
+        "warn",
+      );
+      return snapshot;
+    },
+  );
+
+  ipcMain.handle("hooks:trustProject", async (ev, projectPath: string) => {
+    assertTrustedIpcSender(ev);
+    const allowedRoots = await collectAllowedHookProjectRoots();
+    const { snapshot, sha256 } = trustProjectLifecycleHooks({
+      userDataDir: activeDataDir,
+      projectPath,
+      allowedProjectRoots: allowedRoots,
+    });
+    recordAudit(
+      "security",
+      "hooks.trust_project",
+      `Trusted project .agy/hooks.json (${sha256.slice(0, 12)})`,
+      { projectPath: snapshot.projectPath, sha256 },
+      "warn",
+    );
+    return snapshot;
+  });
+
+  ipcMain.handle("hooks:revokeProjectTrust", async (ev, projectPath: string) => {
+    assertTrustedIpcSender(ev);
+    const allowedRoots = await collectAllowedHookProjectRoots();
+    const snapshot = revokeProjectLifecycleHooksTrust({
+      userDataDir: activeDataDir,
+      projectPath,
+      allowedProjectRoots: allowedRoots,
+    });
+    recordAudit(
+      "security",
+      "hooks.revoke_project_trust",
+      `Revoked trust for project .agy/hooks.json`,
+      { projectPath: snapshot.projectPath },
+      "info",
+    );
+    return snapshot;
+  });
+
+  // --- Git Delivery Loop, Merge Readiness Checks & PR Integration (P0-2) ---
+  const resolveVerifiedDeliveryWorkspace = async (projectPath: string): Promise<string> => {
+    const allowedRoots = await collectAllowedHookProjectRoots();
+    return assertAllowedWorkspaceRoot(projectPath, allowedRoots);
+  };
+
+  ipcMain.handle("gitDelivery:listBranches", async (ev, projectPath: string) => {
+    assertTrustedIpcSender(ev);
+    const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
+    return host.call("review.listBranches", { projectPath: verifiedPath });
+  });
+
+  ipcMain.handle(
+    "gitDelivery:checkoutBranch",
+    async (ev, input: { projectPath: string; branch: string; create?: boolean }) => {
+      assertTrustedIpcSender(ev);
+      const verifiedPath = await resolveVerifiedDeliveryWorkspace(input.projectPath);
+      const res = await host.call("review.checkoutBranch", {
+        projectPath: verifiedPath,
+        branch: input.branch,
+        create: Boolean(input.create),
+      });
+      recordAudit(
+        "worktree",
+        "git_delivery.checkout_branch",
+        `${input.create ? "Created & checked out" : "Checked out"} branch '${input.branch}'`,
+        { projectPath: verifiedPath, branch: input.branch, create: Boolean(input.create), ok: res.ok },
+        res.ok ? "info" : "warn",
+      );
+      return res;
+    },
+  );
+
+  ipcMain.handle("gitDelivery:commitLog", async (ev, projectPath: string, limit?: number) => {
+    assertTrustedIpcSender(ev);
+    const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
+    return host.call("review.commitLog", { projectPath: verifiedPath, limit: limit ?? 20 });
+  });
+
+  ipcMain.handle("gitDelivery:commitDiff", async (ev, projectPath: string, hash: string) => {
+    assertTrustedIpcSender(ev);
+    const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
+    return host.call("review.commitDiff", { projectPath: verifiedPath, hash });
+  });
+
+  ipcMain.handle(
+    "gitDelivery:pushBranch",
+    async (ev, input: { projectPath: string; remote?: string | null; branch?: string | null }) => {
+      assertTrustedIpcSender(ev);
+      const verifiedPath = await resolveVerifiedDeliveryWorkspace(input.projectPath);
+      const res = await host.call("review.pushBranch", {
+        projectPath: verifiedPath,
+        remote: input.remote ?? null,
+        branch: input.branch ?? null,
+      });
+      recordAudit(
+        "worktree",
+        "git_delivery.push_branch",
+        `Pushed branch '${res.branch || input.branch || "HEAD"}' to ${res.remote}`,
+        { projectPath: verifiedPath, remote: res.remote, branch: res.branch, ok: res.ok },
+        res.ok ? "warn" : "error",
+      );
+      return res;
+    },
+  );
+
+  ipcMain.handle("gitDelivery:detectChecks", async (ev, projectPath: string) => {
+    assertTrustedIpcSender(ev);
+    const allowedRoots = await collectAllowedHookProjectRoots();
+    return detectWorkspaceChecks(projectPath, allowedRoots);
+  });
+
+  ipcMain.handle(
+    "gitDelivery:runChecks",
+    async (ev, projectPath: string, checkIds?: string[] | null) => {
+      assertTrustedIpcSender(ev);
+      const allowedRoots = await collectAllowedHookProjectRoots();
+      const res = await runWorkspaceChecks(projectPath, checkIds ?? null, {
+        allowedProjectRoots: allowedRoots,
+      });
+      recordAudit(
+        "worktree",
+        "git_delivery.run_checks",
+        `Ran ${res.results.length} pre-merge quality check(s) (allPassed=${String(res.allPassed)})`,
+        {
+          projectPath: res.projectPath,
+          allPassed: res.allPassed,
+          checks: res.results.map((r) => ({ id: r.id, status: r.status, durationMs: r.durationMs })),
+        },
+        res.allPassed ? "info" : "warn",
+      );
+      return res;
+    },
+  );
+
+  ipcMain.handle("gitDelivery:cancelChecks", async (ev, projectPath: string) => {
+    assertTrustedIpcSender(ev);
+    const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
+    const cancelled = cancelWorkspaceChecks(verifiedPath);
+    recordAudit(
+      "worktree",
+      "git_delivery.cancel_checks",
+      `Cancelled running pre-merge checks (cancelled=${String(cancelled)})`,
+      { projectPath: verifiedPath, cancelled },
+      "info",
+    );
+    return { cancelled };
+  });
+
+  ipcMain.handle(
+    "gitDelivery:getPrStatus",
+    async (ev, projectPath: string, baseBranch?: string | null) => {
+      assertTrustedIpcSender(ev);
+      const allowedRoots = await collectAllowedHookProjectRoots();
+      const verifiedPath = assertAllowedWorkspaceRoot(projectPath, allowedRoots);
+      const branchInfo = await host.call("review.listBranches", { projectPath: verifiedPath });
+      return getGitPrStatus({
+        projectPath: verifiedPath,
+        originUrl: branchInfo.originUrl,
+        currentBranch: branchInfo.current,
+        baseBranch: baseBranch ?? null,
+        allowedProjectRoots: allowedRoots,
+      });
+    },
+  );
+
+  ipcMain.handle(
+    "gitDelivery:createPr",
+    async (
+      ev,
+      input: {
+        projectPath: string;
+        title: string;
+        body: string;
+        base?: string | null;
+        draft?: boolean;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      const allowedRoots = await collectAllowedHookProjectRoots();
+      const verifiedPath = assertAllowedWorkspaceRoot(input.projectPath, allowedRoots);
+      const branchInfo = await host.call("review.listBranches", { projectPath: verifiedPath });
+      const res = await createGitPullRequest({
+        projectPath: verifiedPath,
+        title: input.title,
+        body: input.body,
+        base: input.base ?? null,
+        draft: Boolean(input.draft),
+        originUrl: branchInfo.originUrl,
+        currentBranch: branchInfo.current,
+        allowedProjectRoots: allowedRoots,
+      });
+      recordAudit(
+        "worktree",
+        "git_delivery.create_pr",
+        `Create PR '${input.title.slice(0, 80)}' (ok=${String(res.ok)})`,
+        {
+          projectPath: verifiedPath,
+          branch: branchInfo.current,
+          base: input.base ?? null,
+          draft: Boolean(input.draft),
+          ok: res.ok,
+          url: res.url ?? null,
+        },
+        res.ok ? "warn" : "info",
+      );
+      return res;
+    },
+  );
+
+  ipcMain.handle("gitDelivery:openExternalUrl", async (ev, rawUrl: string) => {
+    assertTrustedIpcSender(ev);
+    if (!isSafeExternalPrUrl(rawUrl)) {
+      throw new Error(`Blocked unsafe external URL protocol: ${rawUrl}`);
+    }
+    await shell.openExternal(rawUrl.trim());
+    recordAudit(
+      "worktree",
+      "git_delivery.open_pr_url",
+      `Opened external PR URL`,
+      { url: rawUrl.trim() },
+      "info",
+    );
+    return { ok: true };
   });
 }

@@ -355,6 +355,78 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             db.permission_clear_session_grants(session_id)?;
             Ok(json!({ "ok": true }))
         }
+        "permission.listRules" => {
+            let project_id = params.get("projectId").and_then(Value::as_str);
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(serde_json::to_value(db.permission_rule_list(project_id)?)?)
+        }
+        "permission.upsertRule" => {
+            let id = params.get("id").and_then(Value::as_str);
+            let scope = param_str(params, "scope")?;
+            let project_id = params.get("projectId").and_then(Value::as_str);
+            let effect = param_str(params, "effect")?;
+            let tool_kind = param_str(params, "toolKind")?;
+            let pattern = param_str(params, "pattern")?;
+            let description = params.get("description").and_then(Value::as_str);
+            let enabled = params.get("enabled").and_then(Value::as_bool);
+            let priority = params.get("priority").and_then(Value::as_i64);
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(serde_json::to_value(db.permission_rule_upsert(
+                db::PermissionRuleUpsertInput {
+                    id,
+                    scope,
+                    project_id,
+                    effect,
+                    tool_kind,
+                    pattern,
+                    description,
+                    enabled,
+                    priority,
+                },
+            )?)?)
+        }
+        "permission.deleteRule" => {
+            let id = param_str(params, "id")?;
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let deleted = db.permission_rule_delete(id)?;
+            Ok(json!({ "ok": deleted }))
+        }
+        "permission.toggleRule" => {
+            let id = param_str(params, "id")?;
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| anyhow::Error::new(ParamError("missing bool param 'enabled'".to_string())))?;
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(serde_json::to_value(
+                db.permission_rule_toggle(id, enabled)?,
+            )?)
+        }
+        "permission.dryRunRule" => {
+            let session_id = params.get("sessionId").and_then(Value::as_str);
+            let project_id = params.get("projectId").and_then(Value::as_str);
+            let session_mode = params.get("sessionMode").and_then(Value::as_str);
+            let permission_mode = params.get("permissionMode").and_then(Value::as_str);
+            let tool_kind = param_str(params, "toolKind")?;
+            let tool_title = params
+                .get("toolTitle")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let raw_input = params.get("rawInput");
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(serde_json::to_value(permissions::dry_run(
+                &db,
+                permissions::PermissionDryRunInput {
+                    session_id,
+                    project_id,
+                    session_mode,
+                    permission_mode,
+                    tool_kind,
+                    tool_title,
+                    raw_input,
+                },
+            )?)?)
+        }
 
         // --- Plan Approvals ---
         "plan.createPending" => {
@@ -540,6 +612,73 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 message,
                 rel_paths.as_deref(),
             )?)?)
+        }
+        "review.listBranches" => {
+            let project_path = param_str(params, "projectPath")?;
+            Ok(serde_json::to_value(review::list_branches(project_path)?)?)
+        }
+        "review.checkoutBranch" => {
+            let project_path = param_str(params, "projectPath")?;
+            let branch = param_str(params, "branch")?;
+            let create = params
+                .get("create")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            // Execute git checkout without holding the global SQLite mutex
+            let res = review::checkout_or_create_branch(project_path, branch, create)?;
+            if res.ok {
+                let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = db.audit_log(
+                    None,
+                    "review.checkoutBranch",
+                    json!({
+                        "projectPath": project_path,
+                        "branch": res.branch,
+                        "created": res.created,
+                    }),
+                );
+            }
+            Ok(serde_json::to_value(res)?)
+        }
+        "review.commitLog" => {
+            let project_path = param_str(params, "projectPath")?;
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(20) as usize;
+            Ok(serde_json::to_value(review::commit_log(
+                project_path,
+                limit,
+            )?)?)
+        }
+        "review.commitDiff" => {
+            let project_path = param_str(params, "projectPath")?;
+            let hash = param_str(params, "hash")?;
+            Ok(serde_json::to_value(review::commit_diff(
+                project_path,
+                hash,
+            )?)?)
+        }
+        "review.pushBranch" => {
+            let project_path = param_str(params, "projectPath")?;
+            let remote = params.get("remote").and_then(Value::as_str);
+            let branch = params.get("branch").and_then(Value::as_str);
+            // Execute network git push without holding the global SQLite mutex
+            let res = review::push_branch(project_path, remote, branch)?;
+            {
+                let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = db.audit_log(
+                    None,
+                    "review.pushBranch",
+                    json!({
+                        "projectPath": project_path,
+                        "remote": res.remote,
+                        "branch": res.branch,
+                        "ok": res.ok,
+                    }),
+                );
+            }
+            Ok(serde_json::to_value(res)?)
         }
 
         // --- MCP Servers ---
@@ -1811,6 +1950,11 @@ fn is_blocking_rpc_method(method: &str) -> bool {
             | "review.status"
             | "review.workingTreeDiff"
             | "review.rollbackTurn"
+            | "review.listBranches"
+            | "review.checkoutBranch"
+            | "review.commitLog"
+            | "review.commitDiff"
+            | "review.pushBranch"
             | "worktree.create"
             | "worktree.status"
             | "worktree.merge"

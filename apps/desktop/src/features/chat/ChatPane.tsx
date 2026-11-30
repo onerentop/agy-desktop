@@ -2063,6 +2063,7 @@ export function ChatPane() {
         <PermissionCard
           queue={permissionQueue}
           workspaceName={activeProject?.name ?? null}
+          projectId={activeSession.projectId ?? null}
           onRespond={(reqId, decision, optId) =>
             void respondPermission(activeSession.id, reqId, decision, optId)
           }

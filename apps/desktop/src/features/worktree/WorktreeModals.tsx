@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, GitBranch, GitMerge, Loader2, Trash2, X } 
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
+import { MergeReadinessChecksStrip } from "../work-panel/GitDeliveryPanel.tsx";
 
 function WorktreeMergeModal({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation();
@@ -185,6 +186,11 @@ function WorktreeMergeModal({ sessionId }: { sessionId: string }) {
                   <AlertTriangle className="h-4 w-4 shrink-0" />
                   <span>{t("wtMergeMainDirtyWarning")}</span>
                 </div>
+              )}
+
+              {/* Pre-Merge Quality Readiness Checks (P0-2) */}
+              {result.previewOnly && (
+                <MergeReadinessChecksStrip projectPath={worktreePath} compact />
               )}
 
               <div>

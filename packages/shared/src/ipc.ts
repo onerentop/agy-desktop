@@ -24,10 +24,20 @@ import type {
   CustomSubagent,
   DiagnosticsSnapshot,
   FileTreeNode,
+  GitBranchCheckoutResult,
+  GitBranchesResult,
+  GitCommitDiffResult,
+  GitCommitEntry,
+  GitCreatePrInput,
+  GitCreatePrResult,
+  GitPrStatusResult,
+  GitPushResult,
+  HooksConfigSnapshot,
   ImportSourceKind,
   InstalledPlugin,
   InstructionsSnapshot,
   LanWebUiStatus,
+  LifecycleHookConfigFile,
   RelayClientState,
   RelayLoginInput,
   LauncherAction,
@@ -42,7 +52,11 @@ import type {
   ModeRun,
   NetworkProxyConfig,
   OfficialQuotaSnapshot,
+  PermissionDryRunInput,
+  PermissionEvaluationResult,
   PermissionMode,
+  PermissionRule,
+  PermissionRuleUpsertInput,
   PlanApproval,
   PluginCatalogEntry,
   PluginReview,
@@ -82,6 +96,8 @@ import type {
   VoiceLocalModelState,
   VoiceModelProgressEvent,
   WorkerMetricsSummary,
+  WorkspaceCheckDescriptor,
+  WorkspaceChecksRunResult,
   WorktreeCleanupResult,
   WorktreeInfo,
   WorktreeMergeResult,
@@ -1145,5 +1161,46 @@ export interface AgyDesktopApi {
       | { ok: true; visualId: string; html: string; title?: string; height?: number }
       | { ok: false; error: string; status: number }
     >;
+  };
+  permissions: {
+    listRules: (projectId?: string | null) => Promise<PermissionRule[]>;
+    upsertRule: (input: PermissionRuleUpsertInput) => Promise<PermissionRule>;
+    deleteRule: (id: string) => Promise<{ ok: boolean }>;
+    toggleRule: (id: string, enabled: boolean) => Promise<PermissionRule>;
+    dryRun: (input: PermissionDryRunInput) => Promise<PermissionEvaluationResult>;
+  };
+  hooks: {
+    getSnapshot: (projectPath?: string | null) => Promise<HooksConfigSnapshot>;
+    saveConfig: (input: {
+      scope: "global" | "project";
+      projectPath?: string | null;
+      config: LifecycleHookConfigFile;
+    }) => Promise<HooksConfigSnapshot>;
+    trustProject: (projectPath: string) => Promise<HooksConfigSnapshot>;
+    revokeProjectTrust: (projectPath: string) => Promise<HooksConfigSnapshot>;
+  };
+  gitDelivery: {
+    listBranches: (projectPath: string) => Promise<GitBranchesResult>;
+    checkoutBranch: (input: {
+      projectPath: string;
+      branch: string;
+      create?: boolean;
+    }) => Promise<GitBranchCheckoutResult>;
+    commitLog: (projectPath: string, limit?: number) => Promise<GitCommitEntry[]>;
+    commitDiff: (projectPath: string, hash: string) => Promise<GitCommitDiffResult>;
+    pushBranch: (input: {
+      projectPath: string;
+      remote?: string | null;
+      branch?: string | null;
+    }) => Promise<GitPushResult>;
+    detectChecks: (projectPath: string) => Promise<WorkspaceCheckDescriptor[]>;
+    runChecks: (
+      projectPath: string,
+      checkIds?: string[] | null,
+    ) => Promise<WorkspaceChecksRunResult>;
+    cancelChecks: (projectPath: string) => Promise<{ cancelled: boolean }>;
+    getPrStatus: (projectPath: string, baseBranch?: string | null) => Promise<GitPrStatusResult>;
+    createPr: (input: GitCreatePrInput) => Promise<GitCreatePrResult>;
+    openExternalUrl: (url: string) => Promise<{ ok: boolean }>;
   };
 }

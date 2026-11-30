@@ -2,26 +2,25 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  type HooksConfigSnapshot,
+  type LifecycleHookConfigFile,
+  LifecycleHookConfigFileSchema,
+  type LifecycleHookEvent,
+  type LifecycleHookRuleConfig,
+  type LifecycleHookTemplate,
+} from "@agy-desktop/shared";
 import { killProcessTree } from "./processTree.ts";
-import { computeFileSha256, isTrustedWorkspaceScript } from "./workspaceTrustService.ts";
+import {
+  computeFileSha256,
+  isTrustedWorkspaceScript,
+  revokeWorkspaceScriptTrust,
+  trustWorkspaceScript,
+} from "./workspaceTrustService.ts";
 
-export type LifecycleHookEvent = "PreToolUse" | "PostToolUse" | "Stop";
+export type { LifecycleHookConfigFile, LifecycleHookEvent };
 
-export interface LifecycleHookRule {
-  id?: string;
-  event: LifecycleHookEvent;
-  /** Optional regex matched against `${toolKind} ${toolTitle}` for PreToolUse / PostToolUse */
-  matcher?: string;
-  command: string;
-  timeoutMs?: number;
-  enabled?: boolean;
-  /** When true on a PreToolUse hook, timeouts or any non-zero/null exit code block execution. */
-  failClosed?: boolean;
-}
-
-export interface LifecycleHookConfigFile {
-  hooks?: LifecycleHookRule[];
-}
+export type LifecycleHookRule = LifecycleHookRuleConfig;
 
 export interface LifecycleHookPayload {
   event: LifecycleHookEvent;
@@ -51,30 +50,295 @@ const DEFAULT_HOOK_TIMEOUT_MS = 15_000;
 const MAX_HOOK_TIMEOUT_MS = 60_000;
 const MAX_HOOK_OUTPUT_BYTES = 16 * 1024;
 
-function readHooksFromJsonFile(filePath: string): LifecycleHookRule[] {
+let configuredGlobalHooksDir: string | null = null;
+
+export const DEFAULT_LIFECYCLE_HOOK_TEMPLATES: LifecycleHookTemplate[] = [
+  {
+    id: "tpl-pre-block-secret-commit",
+    name: "PreToolUse · 敏感凭据扫描守卫",
+    description: "在执行 git commit / push 前检查暂存区是否包含敏感文件（fail-closed）",
+    rule: {
+      id: "guard-secret-push",
+      event: "PreToolUse",
+      matcher: "execute.*git\\s+(commit|push)",
+      command:
+        "node -e \"const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(/\\.env|id_rsa|\\.pem/i.test(JSON.stringify(d.rawInput||{}))){console.error('Blocked sensitive file reference');process.exit(2);}\"",
+      timeoutMs: 5000,
+      enabled: true,
+      failClosed: true,
+    },
+  },
+  {
+    id: "tpl-post-format-check",
+    name: "PostToolUse · 编辑后自动校验",
+    description: "文件修改完成后记录变更路径，可替换为项目 lint/format 脚本",
+    rule: {
+      id: "post-edit-log",
+      event: "PostToolUse",
+      matcher: "^(edit|write)",
+      command:
+        "node -e \"const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log('Modified:', (d.changedPaths||[]).join(', '));\"",
+      timeoutMs: 10000,
+      enabled: true,
+    },
+  },
+  {
+    id: "tpl-stop-summary",
+    name: "Stop · 回合完成审计通知",
+    description: "智能体单轮执行结束后触发的收尾钩子",
+    rule: {
+      id: "turn-stop-hook",
+      event: "Stop",
+      command:
+        "node -e \"const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log('Turn ended:', d.status || 'done');\"",
+      timeoutMs: 5000,
+      enabled: true,
+    },
+  },
+];
+
+export function configureGlobalHooksDir(userDataDir: string | null): void {
+  configuredGlobalHooksDir = userDataDir?.trim() ? path.resolve(userDataDir) : null;
+}
+
+export function resolveGlobalHooksPath(userDataDir?: string | null): string {
+  const dir = userDataDir?.trim() ? path.resolve(userDataDir) : configuredGlobalHooksDir;
+  if (dir) {
+    return path.join(dir, "hooks.json");
+  }
+  return path.join(os.homedir(), ".agents", "hooks.json");
+}
+
+function isRealPathInsideRoot(rootReal: string, targetReal: string): boolean {
+  const rel = path.relative(rootReal, targetReal);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * Strictly validates that a target path (composed of fixed relative segments under `baseDir`)
+ * cannot escape `baseDir` via `..`, drive switching, or symlinks (fail-closed).
+ */
+export function resolveSafeHooksPathWithinRoot(
+  baseDir: string,
+  relSegments: string[],
+  options?: { createBaseIfMissing?: boolean },
+): { rootReal: string; targetPath: string } {
+  const trimmedBase = baseDir?.trim();
+  if (!trimmedBase) {
+    throw new Error("Base directory is required for hooks path resolution.");
+  }
+  const absBase = path.resolve(trimmedBase);
+  if (options?.createBaseIfMissing && !fs.existsSync(absBase)) {
+    fs.mkdirSync(absBase, { recursive: true });
+  }
+  let baseStat: fs.Stats;
   try {
-    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return [];
+    baseStat = fs.lstatSync(absBase);
+  } catch {
+    throw new Error(`Base directory does not exist: ${absBase}`);
+  }
+  if (!baseStat.isDirectory()) {
+    throw new Error(`Base path is not a directory: ${absBase}`);
+  }
+  const rootReal = fs.realpathSync(absBase);
+
+  let cur = rootReal;
+  for (const seg of relSegments) {
+    if (
+      !seg ||
+      seg === "." ||
+      seg === ".." ||
+      seg.includes("/") ||
+      seg.includes("\\") ||
+      seg.includes("\0")
+    ) {
+      throw new Error(`Invalid relative hooks path segment: ${seg}`);
+    }
+    const next = path.join(cur, seg);
+    if (!isRealPathInsideRoot(rootReal, next)) {
+      throw new Error(`Hooks path escapes allowed root: ${next}`);
+    }
+    let st: fs.Stats | null = null;
+    try {
+      st = fs.lstatSync(next);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
+    }
+    if (st) {
+      if (st.isSymbolicLink()) {
+        throw new Error(`Symlinks are forbidden in hooks configuration path: ${next}`);
+      }
+      const nextReal = fs.realpathSync(next);
+      if (!isRealPathInsideRoot(rootReal, nextReal)) {
+        throw new Error(`Resolved hooks path escapes allowed root: ${nextReal}`);
+      }
+      cur = nextReal;
+    } else {
+      cur = next;
+    }
+  }
+  return { rootReal, targetPath: cur };
+}
+
+function assertProjectRootAllowed(
+  projectPath: string,
+  allowedProjectRoots?: string[] | null,
+): string {
+  const trimmed = projectPath?.trim();
+  if (!trimmed) {
+    throw new Error("Project path is required for project-scoped hooks.");
+  }
+  const resolved = path.resolve(trimmed);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+    throw new Error(`Project directory does not exist: ${resolved}`);
+  }
+  const projReal = fs.realpathSync(resolved);
+  if (allowedProjectRoots != null) {
+    let matched = false;
+    for (const root of allowedProjectRoots) {
+      if (!root?.trim()) continue;
+      try {
+        const rootReal = fs.realpathSync(path.resolve(root));
+        if (isRealPathInsideRoot(rootReal, projReal)) {
+          matched = true;
+          break;
+        }
+      } catch {
+        // ignore missing roots
+      }
+    }
+    if (!matched) {
+      throw new Error(`Project path is outside registered workspace roots: ${projReal}`);
+    }
+  }
+  return projReal;
+}
+
+const MAX_HOOK_MATCHER_LENGTH = 256;
+const MAX_HOOK_MATCH_TARGET_LENGTH = 1024;
+
+/**
+ * Rejects overly long regexes and nested quantifiers (e.g. `(a+)+`, `(?:a*)*`, `(a{1,5})+`)
+ * as well as backreferences to guard against catastrophic backtracking (ReDoS) in the main process.
+ */
+export function isSafeHookMatcherRegex(matcher: string): { ok: boolean; reason?: string } {
+  if (matcher.length > MAX_HOOK_MATCHER_LENGTH) {
+    return { ok: false, reason: `matcher exceeds ${MAX_HOOK_MATCHER_LENGTH} characters` };
+  }
+  // Reject backreferences like \1..\9 which can trigger exponential backtracking
+  if (/(^|[^\\])(?:\\\\)*\\[1-9]/.test(matcher)) {
+    return { ok: false, reason: "backreferences are forbidden in hook matcher regex" };
+  }
+
+  // Scan parenthesized groups to detect nested quantifiers such as `(a+)+`, `([a-z]*)+`, `(?:foo|bar+){2,}`
+  const groupHasQuantifier: boolean[] = [];
+  let inCharClass = false;
+  for (let i = 0; i < matcher.length; i += 1) {
+    const ch = matcher[i]!;
+    if (ch === "\\") {
+      i += 1;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === "]") inCharClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === "(") {
+      groupHasQuantifier.push(false);
+      continue;
+    }
+    if (ch === ")") {
+      const innerHadQuant = groupHasQuantifier.pop() ?? false;
+      const next = matcher[i + 1];
+      const groupQuantified = next === "+" || next === "*" || next === "?" || next === "{";
+      if (innerHadQuant && groupQuantified) {
+        return {
+          ok: false,
+          reason: "nested quantifiers are forbidden in hook matcher regex (ReDoS guard)",
+        };
+      }
+      if ((innerHadQuant || groupQuantified) && groupHasQuantifier.length > 0) {
+        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      }
+      continue;
+    }
+    if (ch === "+" || ch === "*" || ch === "{") {
+      if (groupHasQuantifier.length > 0) {
+        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      }
+    }
+  }
+
+  try {
+    new RegExp(matcher, "i");
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export function validateLifecycleHookConfig(raw: unknown): LifecycleHookConfigFile {
+  const parsed = LifecycleHookConfigFileSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const loc = issue?.path?.length ? `${issue.path.join(".")}: ` : "";
+    throw new Error(`Invalid hooks.json schema: ${loc}${issue?.message ?? parsed.error.message}`);
+  }
+  const normalizedHooks: LifecycleHookRule[] = [];
+  for (const item of parsed.data.hooks) {
+    const matcher = item.matcher?.trim();
+    if (matcher) {
+      const safety = isSafeHookMatcherRegex(matcher);
+      if (!safety.ok) {
+        throw new Error(`Invalid hook matcher regex '${matcher}': ${safety.reason ?? "unsafe"}`);
+      }
+    }
+    const clean: LifecycleHookRule = {
+      ...(item.id?.trim() ? { id: item.id.trim() } : {}),
+      event: item.event,
+      ...(matcher ? { matcher } : {}),
+      command: item.command.trim(),
+      ...(typeof item.timeoutMs === "number" ? { timeoutMs: item.timeoutMs } : {}),
+      ...(item.enabled !== undefined ? { enabled: item.enabled } : {}),
+      ...(item.failClosed === true ? { failClosed: true } : {}),
+    };
+    normalizedHooks.push(clean);
+  }
+  return { hooks: normalizedHooks };
+}
+
+function readHooksFromJsonFile(filePath: string, includeDisabled = false): LifecycleHookRule[] {
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const lstat = fs.lstatSync(filePath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) return [];
     const raw = fs.readFileSync(filePath, "utf8");
     const parsed = JSON.parse(raw) as LifecycleHookConfigFile | LifecycleHookRule[];
     const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.hooks) ? parsed.hooks : [];
     const valid: LifecycleHookRule[] = [];
     for (const item of list) {
       if (!item || typeof item !== "object") continue;
-      if (item.enabled === false) continue;
+      if (!includeDisabled && item.enabled === false) continue;
       if (item.event !== "PreToolUse" && item.event !== "PostToolUse" && item.event !== "Stop") {
         continue;
       }
       if (typeof item.command !== "string" || !item.command.trim()) continue;
       valid.push({
-        id: typeof item.id === "string" ? item.id : undefined,
+        id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : undefined,
         event: item.event,
-        matcher: typeof item.matcher === "string" ? item.matcher : undefined,
+        matcher: typeof item.matcher === "string" && item.matcher.trim() ? item.matcher.trim() : undefined,
         command: item.command.trim(),
         timeoutMs:
           typeof item.timeoutMs === "number" && Number.isFinite(item.timeoutMs)
             ? Math.max(500, Math.min(MAX_HOOK_TIMEOUT_MS, Math.round(item.timeoutMs)))
             : DEFAULT_HOOK_TIMEOUT_MS,
-        enabled: true,
+        enabled: item.enabled !== false,
         failClosed: item.failClosed === true ? true : undefined,
       });
     }
@@ -84,9 +348,143 @@ function readHooksFromJsonFile(filePath: string): LifecycleHookRule[] {
   }
 }
 
+export function getLifecycleHooksSnapshot(options: {
+  userDataDir: string;
+  projectPath?: string | null;
+  allowedProjectRoots?: string[] | null;
+  trustStorePath?: string | null;
+}): HooksConfigSnapshot {
+  const { targetPath: globalPath } = resolveSafeHooksPathWithinRoot(
+    options.userDataDir,
+    ["hooks.json"],
+    { createBaseIfMissing: true },
+  );
+  const globalExists = fs.existsSync(globalPath) && fs.lstatSync(globalPath).isFile();
+  const globalHooks = globalExists ? readHooksFromJsonFile(globalPath, true) : [];
+
+  let projectPath: string | null = null;
+  let projectHooksPath: string | null = null;
+  let projectExists = false;
+  let projectTrusted = false;
+  let projectSha256: string | null = null;
+  let projectHooks: LifecycleHookRule[] = [];
+
+  if (options.projectPath?.trim()) {
+    const projReal = assertProjectRootAllowed(options.projectPath, options.allowedProjectRoots);
+    projectPath = projReal;
+    const resolved = resolveSafeHooksPathWithinRoot(projReal, [".agy", "hooks.json"]);
+    projectHooksPath = resolved.targetPath;
+    if (fs.existsSync(projectHooksPath)) {
+      const st = fs.lstatSync(projectHooksPath);
+      if (st.isFile() && !st.isSymbolicLink()) {
+        projectExists = true;
+        projectHooks = readHooksFromJsonFile(projectHooksPath, true);
+        projectSha256 = computeFileSha256(projectHooksPath);
+        projectTrusted = isTrustedWorkspaceScript(
+          projReal,
+          ".agy/hooks.json",
+          projectHooksPath,
+          options.trustStorePath,
+        );
+      }
+    }
+  }
+
+  return {
+    globalPath,
+    globalExists,
+    globalConfig: { hooks: globalHooks },
+    projectPath,
+    projectHooksPath,
+    projectExists,
+    projectTrusted,
+    projectSha256,
+    projectConfig: { hooks: projectHooks },
+    templates: DEFAULT_LIFECYCLE_HOOK_TEMPLATES,
+  };
+}
+
+export function saveLifecycleHookConfig(options: {
+  scope: "global" | "project";
+  userDataDir: string;
+  projectPath?: string | null;
+  config: unknown;
+  allowedProjectRoots?: string[] | null;
+  trustStorePath?: string | null;
+}): HooksConfigSnapshot {
+  const validated = validateLifecycleHookConfig(options.config);
+
+  if (options.scope === "global") {
+    const { targetPath } = resolveSafeHooksPathWithinRoot(options.userDataDir, ["hooks.json"], {
+      createBaseIfMissing: true,
+    });
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, `${JSON.stringify(validated, null, 2)}\n`, "utf8");
+  } else if (options.scope === "project") {
+    if (!options.projectPath?.trim()) {
+      throw new Error("projectPath is required when saving project-scoped hooks.");
+    }
+    const projReal = assertProjectRootAllowed(options.projectPath, options.allowedProjectRoots);
+    const { targetPath } = resolveSafeHooksPathWithinRoot(projReal, [".agy", "hooks.json"]);
+    const agyDir = path.dirname(targetPath);
+    if (!fs.existsSync(agyDir)) {
+      fs.mkdirSync(agyDir, { recursive: true });
+    }
+    // Re-verify after ensuring directory exists to eliminate TOCTOU symlink issues
+    resolveSafeHooksPathWithinRoot(projReal, [".agy", "hooks.json"]);
+    fs.writeFileSync(targetPath, `${JSON.stringify(validated, null, 2)}\n`, "utf8");
+  } else {
+    throw new Error(`Unsupported hooks scope: ${String(options.scope)}`);
+  }
+
+  return getLifecycleHooksSnapshot({
+    userDataDir: options.userDataDir,
+    projectPath: options.projectPath,
+    allowedProjectRoots: options.allowedProjectRoots,
+    trustStorePath: options.trustStorePath,
+  });
+}
+
+export function trustProjectLifecycleHooks(options: {
+  userDataDir: string;
+  projectPath: string;
+  allowedProjectRoots?: string[] | null;
+  trustStorePath?: string | null;
+}): { snapshot: HooksConfigSnapshot; sha256: string } {
+  const projReal = assertProjectRootAllowed(options.projectPath, options.allowedProjectRoots);
+  const { targetPath } = resolveSafeHooksPathWithinRoot(projReal, [".agy", "hooks.json"]);
+  if (!fs.existsSync(targetPath) || fs.lstatSync(targetPath).isSymbolicLink()) {
+    throw new Error(`Project hooks file not found: ${targetPath}`);
+  }
+  const entry = trustWorkspaceScript(projReal, ".agy/hooks.json", targetPath, options.trustStorePath);
+  const snapshot = getLifecycleHooksSnapshot({
+    userDataDir: options.userDataDir,
+    projectPath: projReal,
+    allowedProjectRoots: options.allowedProjectRoots,
+    trustStorePath: options.trustStorePath,
+  });
+  return { snapshot, sha256: entry.sha256 };
+}
+
+export function revokeProjectLifecycleHooksTrust(options: {
+  userDataDir: string;
+  projectPath: string;
+  allowedProjectRoots?: string[] | null;
+  trustStorePath?: string | null;
+}): HooksConfigSnapshot {
+  const projReal = assertProjectRootAllowed(options.projectPath, options.allowedProjectRoots);
+  revokeWorkspaceScriptTrust(projReal, ".agy/hooks.json", options.trustStorePath);
+  return getLifecycleHooksSnapshot({
+    userDataDir: options.userDataDir,
+    projectPath: projReal,
+    allowedProjectRoots: options.allowedProjectRoots,
+    trustStorePath: options.trustStorePath,
+  });
+}
+
 /**
  * Loads deterministic lifecycle hook rules from:
- * 1. Global `~/.agents/hooks.json` (always trusted as user-owned config)
+ * 1. Global `<userDataDir>/hooks.json` (and legacy `~/.agents/hooks.json` when distinct)
  * 2. Project `<projectPath>/.agy/hooks.json` (ONLY when explicitly trusted by workspace path + SHA-256)
  */
 export function loadLifecycleHooks(
@@ -98,12 +496,35 @@ export function loadLifecycleHooks(
     onUntrustedSkipped?: (info: { projectPath: string; filePath: string; sha256: string }) => void;
   },
 ): LifecycleHookRule[] {
-  const globalPath = options?.globalHooksPath ?? path.join(os.homedir(), ".agents", "hooks.json");
-  const rules: LifecycleHookRule[] = [...readHooksFromJsonFile(globalPath)];
+  const rules: LifecycleHookRule[] = [];
+  if (options?.globalHooksPath) {
+    rules.push(...readHooksFromJsonFile(options.globalHooksPath));
+  } else {
+    const primaryGlobal = resolveGlobalHooksPath();
+    rules.push(...readHooksFromJsonFile(primaryGlobal));
+    const legacyGlobal = path.join(os.homedir(), ".agents", "hooks.json");
+    if (path.resolve(primaryGlobal) !== path.resolve(legacyGlobal)) {
+      const seen = new Set(
+        rules.map((r) => `${r.event}::${r.matcher ?? ""}::${r.command}`),
+      );
+      for (const r of readHooksFromJsonFile(legacyGlobal)) {
+        const key = `${r.event}::${r.matcher ?? ""}::${r.command}`;
+        if (!seen.has(key)) {
+          rules.push(r);
+          seen.add(key);
+        }
+      }
+    }
+  }
   if (projectPath?.trim()) {
     const resolvedProject = path.resolve(projectPath);
-    const projPath = path.join(resolvedProject, ".agy", "hooks.json");
-    if (fs.existsSync(projPath) && fs.statSync(projPath).isFile()) {
+    let projPath: string | null = null;
+    try {
+      projPath = resolveSafeHooksPathWithinRoot(resolvedProject, [".agy", "hooks.json"]).targetPath;
+    } catch {
+      projPath = null;
+    }
+    if (projPath && fs.existsSync(projPath) && fs.lstatSync(projPath).isFile()) {
       const trusted =
         options?.allowUntrustedProjectHooks === true ||
         (options?.isProjectHooksTrusted
@@ -126,14 +547,21 @@ export function loadLifecycleHooks(
 
 export function doesHookMatch(rule: LifecycleHookRule, payload: LifecycleHookPayload): boolean {
   if (rule.event !== payload.event) return false;
-  if (!rule.matcher?.trim()) return true;
+  const rawMatcher = rule.matcher?.trim();
+  if (!rawMatcher) return true;
   if (payload.event === "Stop") return true;
-  const target = `${payload.toolKind ?? ""} ${payload.toolTitle ?? ""}`.trim();
+  const target = `${payload.toolKind ?? ""} ${payload.toolTitle ?? ""}`
+    .trim()
+    .slice(0, MAX_HOOK_MATCH_TARGET_LENGTH);
+  const safety = isSafeHookMatcherRegex(rawMatcher);
+  if (!safety.ok) {
+    return target.toLowerCase().includes(rawMatcher.slice(0, MAX_HOOK_MATCHER_LENGTH).toLowerCase());
+  }
   try {
-    const rx = new RegExp(rule.matcher, "i");
+    const rx = new RegExp(rawMatcher, "i");
     return rx.test(target);
   } catch {
-    return target.toLowerCase().includes(rule.matcher.toLowerCase());
+    return target.toLowerCase().includes(rawMatcher.toLowerCase());
   }
 }
 
