@@ -27,6 +27,8 @@ export interface RelayTunnelClientOptions {
 
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
 const HEARTBEAT_INTERVAL_MS = 25_000;
+const LOCAL_HTTP_TIMEOUT_MS = 25_000;
+const VOICE_TRANSCRIBE_HTTP_TIMEOUT_MS = 50_000;
 
 function normalizeRelayUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -372,6 +374,11 @@ export class RelayTunnelClient {
         headers["content-length"] = String(Buffer.byteLength(body, "utf8"));
       }
 
+      const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+      const requestTimeoutMs = normalizedPath.includes("/api/voice/transcribe")
+        ? VOICE_TRANSCRIBE_HTTP_TIMEOUT_MS
+        : LOCAL_HTTP_TIMEOUT_MS;
+
       const result = await new Promise<{
         status: number;
         headers: Record<string, string>;
@@ -381,10 +388,10 @@ export class RelayTunnelClient {
           {
             hostname: "127.0.0.1",
             port: local.port,
-            path: rawPath.startsWith("/") ? rawPath : `/${rawPath}`,
+            path: normalizedPath,
             method,
             headers,
-            timeout: 25_000,
+            timeout: requestTimeoutMs,
           },
           (res) => {
             const chunks: Buffer[] = [];

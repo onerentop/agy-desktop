@@ -61,13 +61,14 @@ function CodeBlockCard({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard?.writeText(code);
+    const bridge = getMobileBridge();
+    const ok = bridge.copyText ? await bridge.copyText(code) : false;
+    if (ok) {
       setCopied(true);
-      void getMobileBridge().haptic({ style: "light" });
+      void bridge.haptic({ style: "light" });
       showToast("代码已复制", "success");
       setTimeout(() => setCopied(false), 1600);
-    } catch {
+    } else {
       showToast("复制失败，请手动长按选择", "warn");
     }
   };

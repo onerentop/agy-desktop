@@ -25,31 +25,7 @@ interface SessionActionSheetProps {
   isRunning?: boolean;
   onClose: () => void;
   onSelectSession?: (sessionId: string) => void;
-}
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall back to execCommand below
-  }
-  try {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(ta);
-    return ok;
-  } catch {
-    return false;
-  }
+  onForkCompleted?: (sessionId: string) => void;
 }
 
 function buildExportFilename(title: string): string {
@@ -67,6 +43,7 @@ export function SessionActionSheet({
   isRunning = false,
   onClose,
   onSelectSession,
+  onForkCompleted,
 }: SessionActionSheetProps) {
   const capabilities = useMobileStore((s) => s.capabilities);
   const updateSession = useMobileStore((s) => s.updateSession);
@@ -151,7 +128,11 @@ export function SessionActionSheet({
       const forked = await forkSession(session.id);
       showToast("已创建会话分支", "success");
       onClose();
-      onSelectSession?.(forked.id);
+      if (onForkCompleted) {
+        onForkCompleted(forked.id);
+      } else {
+        onSelectSession?.(forked.id);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
@@ -160,7 +141,8 @@ export function SessionActionSheet({
   };
 
   const handleCopyRef = async () => {
-    const ok = await copyTextToClipboard(`@session:${session.id}`);
+    const bridge = getMobileBridge();
+    const ok = bridge.copyText ? await bridge.copyText(`@session:${session.id}`) : false;
     showToast(ok ? "已复制会话引用" : "复制失败，请检查剪贴板权限", ok ? "success" : "error");
     onClose();
   };
@@ -169,7 +151,8 @@ export function SessionActionSheet({
     setBusyAction("copy");
     try {
       const { markdown } = await fetchSessionMarkdown(session.id);
-      const ok = await copyTextToClipboard(markdown);
+      const bridge = getMobileBridge();
+      const ok = bridge.copyText ? await bridge.copyText(markdown) : false;
       showToast(ok ? "已复制完整对话内容" : "复制失败，请检查剪贴板权限", ok ? "success" : "error");
       onClose();
     } catch (err) {

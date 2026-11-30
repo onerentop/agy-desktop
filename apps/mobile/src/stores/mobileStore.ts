@@ -1,9 +1,14 @@
 import type {
   AcpNormalizedEvent,
+  BackgroundTaskSummary,
   ModelOption,
   PlanApproval,
   Project,
+  ReviewSnapshot,
+  RollbackResult,
   Session,
+  SessionTodo,
+  WorktreeProbeResult,
 } from "@agy-desktop/shared";
 import { create } from "zustand";
 import { createApiClient, type MobileApiClient, MobileApiError } from "../services/apiClient.ts";
@@ -19,25 +24,36 @@ import {
   type RelayAccountSession,
   type RelayRemoteHost,
 } from "../services/relayClient.ts";
-import { SseManager } from "../services/sseManager.ts";
+import { computeReconnectDelayMs, SseManager } from "../services/sseManager.ts";
 import {
   type ApprovalsSnapshot,
+  type BgOutputResponse,
   type ConnectionStatus,
   type CreateSessionPayload,
   DEFAULT_REMOTE_CAPABILITIES,
+  type GitCommitResponse,
   type HostConnectionKind,
   type HostProfile,
   type HostProfileInput,
   type LiveProcessTimelineItem,
   type LiveStreamState,
   type LiveToolCallItem,
+  type MobileSnippetItem,
+  type NotificationPrefs,
+  type PreviewContentResponse,
   type QuotaViewState,
+  type RemotePreviewTarget,
   type RemoteServerCapabilities,
+  type RemoteSkillSummary,
   type ResolvePlanPayload,
   type RespondAskPayload,
   type RespondPermissionPayload,
   type SendPromptResponse,
   type SessionDiffState,
+  type SessionFileReadResponse,
+  type SessionFileSearchResponse,
+  type SessionFileTreeResponse,
+  type SteerPromptResponse,
   type TranscriptViewState,
   type TranslateThoughtResponse,
   type UpdateSessionPayload,
@@ -50,6 +66,228 @@ import {
 export const MOBILE_HOSTS_STORAGE_KEY = "agy_mobile_hosts_v1";
 export const MOBILE_RELAY_STORAGE_KEY = "agy_mobile_relay_v1";
 export const MOBILE_VOICE_STORAGE_KEY = "agy_mobile_voice_v1";
+export const MOBILE_DRAFTS_STORAGE_KEY = "agy.mobile.drafts.v1";
+export const MOBILE_SNIPPETS_STORAGE_KEY = "agy.mobile.snippets.v1";
+export const MOBILE_NOTIFY_PREFS_STORAGE_KEY = "agy.mobile.notify_prefs.v1";
+
+const MAX_PERSISTED_DRAFT_CHARS = 8_000;
+const MAX_PERSISTED_DRAFTS = 40;
+const DRAFT_HOST_SEP = "::";
+const DEFAULT_DRAFT_HOST_NS = "__default__";
+const LEGACY_DRAFT_HOST_NS = "__legacy__";
+
+function resolveDraftHostNs(hostId: string | null | undefined): string {
+  const trimmed = hostId?.trim();
+  return trimmed ? trimmed : DEFAULT_DRAFT_HOST_NS;
+}
+
+function makeScopedDraftKey(hostId: string | null | undefined, sessionKey: string): string {
+  return `${resolveDraftHostNs(hostId)}${DRAFT_HOST_SEP}${sessionKey}`;
+}
+
+function parseScopedDraftKey(rawKey: string): { hostNs: string; sessionKey: string } {
+  const sepIdx = rawKey.indexOf(DRAFT_HOST_SEP);
+  if (sepIdx > 0) {
+    return {
+      hostNs: rawKey.slice(0, sepIdx),
+      sessionKey: rawKey.slice(sepIdx + DRAFT_HOST_SEP.length),
+    };
+  }
+  return {
+    hostNs: LEGACY_DRAFT_HOST_NS,
+    sessionKey: rawKey,
+  };
+}
+
+export const DEFAULT_BUILTIN_SNIPPETS: MobileSnippetItem[] = [
+  {
+    id: "builtin-readonly-audit",
+    title: "只读排查并给根因",
+    content: "只做只读排查并给出根因、代码证据与最小修复方案，先不要直接修改文件。",
+    isBuiltin: true,
+  },
+  {
+    id: "builtin-run-tests",
+    title: "运行受影响单测",
+    content: "运行受影响范围的类型检查与单元测试，并如实汇报执行结果与失败项。",
+    isBuiltin: true,
+  },
+  {
+    id: "builtin-diff-review",
+    title: "总结当前改动与风险",
+    content: "总结当前工作区的代码改动、潜在回归风险与未覆盖边界。",
+    isBuiltin: true,
+  },
+  {
+    id: "builtin-mobile-polish",
+    title: "优化移动端样式并构建",
+    content: "优化移动端样式与交互体验，完成后执行类型检查与移动端构建验证。",
+    isBuiltin: true,
+  },
+];
+
+export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
+  onApproval: true,
+  onComplete: true,
+  onError: true,
+};
+
+function createDefaultSnippets(): MobileSnippetItem[] {
+  return DEFAULT_BUILTIN_SNIPPETS.map((item) => ({ ...item }));
+}
+
+function normalizeDraftMap(raw: Record<string, string>): Record<string, string> {
+  const entries: Array<[string, string]> = [];
+  for (const [key, val] of Object.entries(raw)) {
+    if (!key || typeof val !== "string" || !val) continue;
+    entries.push([key, val.slice(0, MAX_PERSISTED_DRAFT_CHARS)]);
+  }
+  const sliced = entries.slice(-MAX_PERSISTED_DRAFTS);
+  const out: Record<string, string> = {};
+  for (const [k, v] of sliced) {
+    out[k] = v;
+  }
+  return out;
+}
+
+function loadAllPersistedDrafts(): Record<string, string> {
+  try {
+    const raw = globalThis.localStorage?.getItem(MOBILE_DRAFTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k && typeof v === "string" && v) {
+        out[k] = v.slice(0, MAX_PERSISTED_DRAFT_CHARS);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeAllPersistedDrafts(all: Record<string, string>): void {
+  try {
+    if (Object.keys(all).length === 0) {
+      globalThis.localStorage?.removeItem(MOBILE_DRAFTS_STORAGE_KEY);
+    } else {
+      globalThis.localStorage?.setItem(MOBILE_DRAFTS_STORAGE_KEY, JSON.stringify(all));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadPersistedDraftsForHost(hostId: string | null | undefined): Record<string, string> {
+  const all = loadAllPersistedDrafts();
+  const targetNs = resolveDraftHostNs(hostId);
+  const hostScoped: Record<string, string> = {};
+  const legacy: Record<string, string> = {};
+  for (const [rawKey, val] of Object.entries(all)) {
+    const parsed = parseScopedDraftKey(rawKey);
+    if (!parsed.sessionKey) continue;
+    if (parsed.hostNs === targetNs) {
+      hostScoped[parsed.sessionKey] = val;
+    } else if (parsed.hostNs === LEGACY_DRAFT_HOST_NS) {
+      legacy[parsed.sessionKey] = val;
+    }
+  }
+  if (Object.keys(hostScoped).length > 0) {
+    return normalizeDraftMap(hostScoped);
+  }
+  return normalizeDraftMap(legacy);
+}
+
+function savePersistedDraftsForHost(
+  hostId: string | null | undefined,
+  drafts: Record<string, string>,
+): void {
+  const targetNs = resolveDraftHostNs(hostId);
+  const existing = loadAllPersistedDrafts();
+  const nextAll: Record<string, string> = {};
+  for (const [rawKey, val] of Object.entries(existing)) {
+    const parsed = parseScopedDraftKey(rawKey);
+    if (parsed.hostNs === targetNs || parsed.hostNs === LEGACY_DRAFT_HOST_NS) {
+      continue;
+    }
+    nextAll[rawKey] = val;
+  }
+  const normalizedHostDrafts = normalizeDraftMap(drafts);
+  for (const [sessionKey, val] of Object.entries(normalizedHostDrafts)) {
+    nextAll[makeScopedDraftKey(hostId, sessionKey)] = val;
+  }
+  writeAllPersistedDrafts(nextAll);
+}
+
+function deletePersistedDraftsForHost(hostId: string): void {
+  const targetNs = resolveDraftHostNs(hostId);
+  const existing = loadAllPersistedDrafts();
+  const nextAll: Record<string, string> = {};
+  for (const [rawKey, val] of Object.entries(existing)) {
+    const parsed = parseScopedDraftKey(rawKey);
+    if (parsed.hostNs === targetNs) continue;
+    nextAll[rawKey] = val;
+  }
+  writeAllPersistedDrafts(nextAll);
+}
+
+function loadPersistedSnippets(): MobileSnippetItem[] {
+  try {
+    const raw = globalThis.localStorage?.getItem(MOBILE_SNIPPETS_STORAGE_KEY);
+    if (!raw) return createDefaultSnippets();
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return createDefaultSnippets();
+    const valid: MobileSnippetItem[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Partial<MobileSnippetItem>;
+      if (typeof rec.id === "string" && rec.id.trim() && typeof rec.title === "string" && typeof rec.content === "string") {
+        valid.push({
+          id: rec.id.trim(),
+          title: rec.title.trim().slice(0, 60) || "未命名指令",
+          content: rec.content.slice(0, 4_000),
+          ...(rec.isBuiltin ? { isBuiltin: true } : {}),
+        });
+      }
+    }
+    return valid;
+  } catch {
+    return createDefaultSnippets();
+  }
+}
+
+function savePersistedSnippets(snippets: MobileSnippetItem[]): void {
+  try {
+    globalThis.localStorage?.setItem(MOBILE_SNIPPETS_STORAGE_KEY, JSON.stringify(snippets));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadPersistedNotificationPrefs(): NotificationPrefs {
+  try {
+    const raw = globalThis.localStorage?.getItem(MOBILE_NOTIFY_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_NOTIFICATION_PREFS };
+    const parsed = JSON.parse(raw) as Partial<NotificationPrefs>;
+    return {
+      onApproval: typeof parsed.onApproval === "boolean" ? parsed.onApproval : true,
+      onComplete: typeof parsed.onComplete === "boolean" ? parsed.onComplete : true,
+      onError: typeof parsed.onError === "boolean" ? parsed.onError : true,
+    };
+  } catch {
+    return { ...DEFAULT_NOTIFICATION_PREFS };
+  }
+}
+
+function savePersistedNotificationPrefs(prefs: NotificationPrefs): void {
+  try {
+    globalThis.localStorage?.setItem(MOBILE_NOTIFY_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 interface PersistedVoicePrefs {
   voiceEngine: VoiceEngineMode;
@@ -166,6 +404,8 @@ const EMPTY_TRANSCRIPT: TranscriptViewState = {
   pendingPermissions: [],
   pendingAsks: [],
   pendingPlans: [],
+  queuedPrompts: [],
+  todos: [],
   isRunning: false,
   loading: false,
   error: null,
@@ -193,6 +433,17 @@ const EMPTY_QUOTA: QuotaViewState = {
   fetchedAt: null,
 };
 
+export interface ComposerAttachmentDraft {
+  localId: string;
+  remoteId: string | null;
+  name: string;
+  type: "image" | "file";
+  sizeBytes: number;
+  previewDataUrl?: string;
+  uploading: boolean;
+  error?: string;
+}
+
 // Runtime-scoped non-reactive controllers & sequence guards
 let activeApiClient: MobileApiClient | null = null;
 let activeSseManager: SseManager | null = null;
@@ -200,7 +451,21 @@ let hostConnectSeq = 0;
 let transcriptReqSeq = 0;
 let diffReqSeq = 0;
 let transcriptReloadTimer: ReturnType<typeof setTimeout> | null = null;
+let offlineRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let offlineRetryAttempt = 0;
+let offlineResumeUnsubscribe: (() => void) | null = null;
 const notifiedApprovalIds = new Set<string>();
+const notifiedLifecycleKeys = new Set<string>();
+
+function markNotifiedOnce(setRef: Set<string>, key: string): boolean {
+  if (setRef.has(key)) return false;
+  if (setRef.size >= 200) {
+    const oldest = setRef.values().next().value;
+    if (oldest !== undefined) setRef.delete(oldest);
+  }
+  setRef.add(key);
+  return true;
+}
 const MAX_THOUGHT_TRANSLATION_CACHE = 300;
 const thoughtTranslationCache = new Map<string, string>();
 const thoughtTranslationInFlight = new Map<string, Promise<TranslateThoughtResponse>>();
@@ -329,6 +594,22 @@ function clearTranscriptReloadTimer(): void {
   }
 }
 
+function clearOfflineReconnectTimer(): void {
+  if (offlineRetryTimer !== null) {
+    clearTimeout(offlineRetryTimer);
+    offlineRetryTimer = null;
+  }
+}
+
+function clearOfflineReconnect(): void {
+  clearOfflineReconnectTimer();
+  offlineRetryAttempt = 0;
+  if (offlineResumeUnsubscribe) {
+    offlineResumeUnsubscribe();
+    offlineResumeUnsubscribe = null;
+  }
+}
+
 function stopActiveSse(): void {
   if (activeSseManager) {
     activeSseManager.stop();
@@ -397,6 +678,8 @@ export interface MobileStoreState {
   transcript: TranscriptViewState;
   liveStream: LiveStreamState;
   diff: SessionDiffState;
+  draftsBySession: Record<string, string>;
+  attachmentsBySession: Record<string, ComposerAttachmentDraft[]>;
 
   // Global approval center
   approvals: ApprovalsSnapshot;
@@ -410,6 +693,10 @@ export interface MobileStoreState {
   voiceLanguage: VoiceLanguageCode;
   voiceTtsRate: number;
   speakingBlockId: string | null;
+
+  // Persisted quick prompt snippets & lifecycle notification preferences
+  snippets: MobileSnippetItem[];
+  notificationPrefs: NotificationPrefs;
 
   // Transient feedback
   syncing: boolean;
@@ -445,6 +732,14 @@ export interface MobileStoreState {
   reconnectSse: () => void;
 
   // Actions: Sessions & Transcript
+  setSessionDraft: (sessionKey: string, value: string | ((prev: string) => string)) => void;
+  setSessionAttachments: (
+    sessionKey: string,
+    updater:
+      | ComposerAttachmentDraft[]
+      | ((prev: ComposerAttachmentDraft[]) => ComposerAttachmentDraft[]),
+  ) => void;
+  clearSessionComposer: (sessionKey: string) => void;
   syncAll: () => Promise<void>;
   loadSessions: () => Promise<Session[]>;
   selectSession: (sessionId: string | null) => Promise<void>;
@@ -492,6 +787,44 @@ export interface MobileStoreState {
   translateThought: (text: string, targetLang?: string) => Promise<TranslateThoughtResponse>;
   handleAgyEvent: (event: AcpNormalizedEvent) => void;
   clearError: () => void;
+
+  // Actions: Snippets & Notification Prefs
+  addSnippet: (input: { title: string; content: string }) => MobileSnippetItem;
+  updateSnippet: (id: string, patch: { title?: string; content?: string }) => void;
+  removeSnippet: (id: string) => void;
+  setNotificationPrefs: (patch: Partial<NotificationPrefs>) => void;
+
+  // Actions: Top 1-8 Remote Capabilities
+  removeQueuedPrompt: (itemId: string, sessionId?: string) => Promise<void>;
+  steerQueuedPrompt: (itemId: string, sessionId?: string) => Promise<SteerPromptResponse>;
+  compactSession: (focus?: string, sessionId?: string) => Promise<void>;
+  searchSessionFiles: (
+    query: string,
+    limit?: number,
+    sessionId?: string,
+  ) => Promise<SessionFileSearchResponse>;
+  listSessionSkills: (sessionId?: string) => Promise<RemoteSkillSummary[]>;
+  listTurnSnapshots: (sessionId?: string) => Promise<ReviewSnapshot[]>;
+  rollbackTurnSnapshot: (turnId: string, sessionId?: string) => Promise<RollbackResult>;
+  listSessionTodos: (sessionId?: string) => Promise<SessionTodo[]>;
+  listSessionFileTree: (
+    dir?: string,
+    depth?: number,
+    sessionId?: string,
+  ) => Promise<SessionFileTreeResponse>;
+  readSessionFile: (path: string, sessionId?: string) => Promise<SessionFileReadResponse>;
+  listBgProcesses: (all?: boolean, sessionId?: string) => Promise<BackgroundTaskSummary[]>;
+  getBgOutput: (id: string) => Promise<BgOutputResponse>;
+  stopBgProcess: (id: string) => Promise<{ ok: true; id: string }>;
+  probeProjectWorktree: (projectId: string) => Promise<WorktreeProbeResult>;
+  commitSessionGit: (
+    message: string,
+    relPaths?: string[],
+    sessionId?: string,
+  ) => Promise<GitCommitResponse>;
+  listPreviewTargets: (sessionId?: string) => Promise<RemotePreviewTarget[]>;
+  issuePreviewProxyUrl: (port: number, path?: string) => Promise<string>;
+  fetchPreviewContent: (port: number, path?: string) => Promise<PreviewContentResponse>;
 }
 
 function getInitialPersistedState(): PersistedHostStorage {
@@ -501,6 +834,9 @@ function getInitialPersistedState(): PersistedHostStorage {
 const initialPersisted = getInitialPersistedState();
 const initialRelayAccount = loadPersistedRelay();
 const initialVoicePrefs = loadPersistedVoicePrefs();
+const initialDrafts = loadPersistedDraftsForHost(initialPersisted.activeHostId);
+const initialSnippets = loadPersistedSnippets();
+const initialNotificationPrefs = loadPersistedNotificationPrefs();
 
 export const useMobileStore = create<MobileStoreState>((set, get) => {
   const getActiveHost = (): HostProfile | null => {
@@ -540,6 +876,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
   };
 
   const handleUnauthorizedError = (message: string) => {
+    clearOfflineReconnect();
     stopActiveSse();
     clearTranscriptReloadTimer();
     set({
@@ -547,6 +884,30 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       connectionError: message,
       lastError: message,
     });
+  };
+
+  const scheduleOfflineReconnect = (expectedSeq: number) => {
+    clearOfflineReconnectTimer();
+    const delayMs = computeReconnectDelayMs(offlineRetryAttempt);
+    offlineRetryAttempt = Math.min(offlineRetryAttempt + 1, 5);
+
+    offlineRetryTimer = setTimeout(() => {
+      offlineRetryTimer = null;
+      if (expectedSeq !== hostConnectSeq) return;
+      if (get().connectionStatus !== "offline") return;
+      if (!getActiveHost()?.token) return;
+      void get().connectActiveHost();
+    }, delayMs);
+
+    if (!offlineResumeUnsubscribe) {
+      offlineResumeUnsubscribe = getMobileBridge().onAppResume(() => {
+        if (get().connectionStatus !== "offline") return;
+        if (!getActiveHost()?.token) return;
+        offlineRetryAttempt = 0;
+        clearOfflineReconnectTimer();
+        void get().connectActiveHost();
+      });
+    }
   };
 
   const scheduleTranscriptReload = (sessionId: string) => {
@@ -585,6 +946,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     transcript: { ...EMPTY_TRANSCRIPT },
     liveStream: { ...EMPTY_LIVE_STREAM },
     diff: { ...EMPTY_DIFF },
+    draftsBySession: { ...initialDrafts },
+    attachmentsBySession: {},
 
     approvals: { ...EMPTY_APPROVALS },
     pendingApprovalCount: 0,
@@ -595,16 +958,25 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     voiceTtsRate: initialVoicePrefs.voiceTtsRate,
     speakingBlockId: null,
 
+    snippets: initialSnippets,
+    notificationPrefs: { ...initialNotificationPrefs },
+
     syncing: false,
     lastError: null,
 
     hydrateFromStorage() {
       const loaded = loadPersistedHosts();
       const voicePrefs = loadPersistedVoicePrefs();
+      const drafts = loadPersistedDraftsForHost(loaded.activeHostId);
+      const snippets = loadPersistedSnippets();
+      const notificationPrefs = loadPersistedNotificationPrefs();
       set({
         hosts: loaded.hosts,
         activeHostId: loaded.activeHostId,
         relayAccount: loadPersistedRelay(),
+        draftsBySession: drafts,
+        snippets,
+        notificationPrefs,
         voiceEngine: voicePrefs.voiceEngine,
         voiceLanguage: voicePrefs.voiceLanguage,
         voiceTtsRate: voicePrefs.voiceTtsRate,
@@ -723,11 +1095,17 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       const removingActive = activeHostId === hostId;
       const nextActiveId = removingActive ? (nextHosts[0]?.id ?? null) : activeHostId;
 
+      deletePersistedDraftsForHost(hostId);
+
       if (removingActive) {
         hostConnectSeq += 1;
+        clearOfflineReconnect();
         stopActiveSse();
         clearTranscriptReloadTimer();
         activeApiClient = null;
+        notifiedApprovalIds.clear();
+        notifiedLifecycleKeys.clear();
+        void get().stopSpeaking();
       }
 
       savePersistedHosts(nextHosts, nextActiveId);
@@ -751,8 +1129,11 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
               transcript: { ...EMPTY_TRANSCRIPT },
               liveStream: { ...EMPTY_LIVE_STREAM },
               diff: { ...EMPTY_DIFF },
+              draftsBySession: loadPersistedDraftsForHost(nextActiveId),
+              attachmentsBySession: {},
               approvals: { ...EMPTY_APPROVALS },
               pendingApprovalCount: 0,
+              quota: { ...EMPTY_QUOTA },
             }
           : {}),
       });
@@ -765,10 +1146,13 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       hostConnectSeq += 1;
       transcriptReqSeq += 1;
       diffReqSeq += 1;
+      clearOfflineReconnect();
       stopActiveSse();
       clearTranscriptReloadTimer();
       activeApiClient = null;
       notifiedApprovalIds.clear();
+      notifiedLifecycleKeys.clear();
+      void get().stopSpeaking();
 
       const nextActiveId = target?.id ?? null;
       savePersistedHosts(hosts, nextActiveId);
@@ -789,8 +1173,11 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         transcript: { ...EMPTY_TRANSCRIPT },
         liveStream: { ...EMPTY_LIVE_STREAM },
         diff: { ...EMPTY_DIFF },
+        draftsBySession: loadPersistedDraftsForHost(nextActiveId),
+        attachmentsBySession: {},
         approvals: { ...EMPTY_APPROVALS },
         pendingApprovalCount: 0,
+        quota: { ...EMPTY_QUOTA },
         lastError: null,
       });
 
@@ -865,6 +1252,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       }
 
       const seq = ++hostConnectSeq;
+      clearOfflineReconnectTimer();
       stopActiveSse();
       clearTranscriptReloadTimer();
 
@@ -893,10 +1281,12 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           connectionError: msg,
           lastError: msg,
         });
+        scheduleOfflineReconnect(seq);
         return false;
       }
 
       if (seq !== hostConnectSeq) return false;
+      clearOfflineReconnect();
       const latencyMs = Math.max(1, Date.now() - startedAt);
       const capabilities: RemoteServerCapabilities = {
         ...DEFAULT_REMOTE_CAPABILITIES,
@@ -988,6 +1378,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
     disconnectHost() {
       hostConnectSeq += 1;
+      clearOfflineReconnect();
       stopActiveSse();
       clearTranscriptReloadTimer();
       set({ connectionStatus: "disconnected" });
@@ -1005,10 +1396,13 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         updateHostRecord(host.id, { token: null, deviceId: null });
       }
       hostConnectSeq += 1;
+      clearOfflineReconnect();
       stopActiveSse();
       clearTranscriptReloadTimer();
       activeApiClient = null;
       notifiedApprovalIds.clear();
+      notifiedLifecycleKeys.clear();
+      void get().stopSpeaking();
       set({
         connectionStatus: "disconnected",
         connectionError: null,
@@ -1020,6 +1414,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         transcript: { ...EMPTY_TRANSCRIPT },
         liveStream: { ...EMPTY_LIVE_STREAM },
         diff: { ...EMPTY_DIFF },
+        draftsBySession: {},
+        attachmentsBySession: {},
         approvals: { ...EMPTY_APPROVALS },
         pendingApprovalCount: 0,
         quota: { ...EMPTY_QUOTA },
@@ -1030,8 +1426,56 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       if (activeSseManager) {
         activeSseManager.reconnectNow();
       } else {
+        offlineRetryAttempt = 0;
+        clearOfflineReconnectTimer();
         void get().connectActiveHost();
       }
+    },
+
+    setSessionDraft(sessionKey, value) {
+      set((state) => {
+        const prev = state.draftsBySession[sessionKey] ?? "";
+        const rawNext = typeof value === "function" ? value(prev) : value;
+        const nextVal = rawNext.slice(0, MAX_PERSISTED_DRAFT_CHARS);
+        if (nextVal === prev) return state;
+        const nextDrafts = { ...state.draftsBySession };
+        delete nextDrafts[sessionKey];
+        if (nextVal) {
+          nextDrafts[sessionKey] = nextVal;
+        }
+        const normalized = normalizeDraftMap(nextDrafts);
+        savePersistedDraftsForHost(state.activeHostId, normalized);
+        return {
+          draftsBySession: normalized,
+        };
+      });
+    },
+
+    setSessionAttachments(sessionKey, updater) {
+      set((state) => {
+        const prev = state.attachmentsBySession[sessionKey] ?? [];
+        const nextList = typeof updater === "function" ? updater(prev) : updater;
+        return {
+          attachmentsBySession: {
+            ...state.attachmentsBySession,
+            [sessionKey]: nextList,
+          },
+        };
+      });
+    },
+
+    clearSessionComposer(sessionKey) {
+      set((state) => {
+        const nextDrafts = { ...state.draftsBySession };
+        const nextAttachments = { ...state.attachmentsBySession };
+        delete nextDrafts[sessionKey];
+        delete nextAttachments[sessionKey];
+        savePersistedDraftsForHost(state.activeHostId, nextDrafts);
+        return {
+          draftsBySession: nextDrafts,
+          attachmentsBySession: nextAttachments,
+        };
+      });
     },
 
     async syncAll() {
@@ -1144,10 +1588,22 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       const wasActive = get().activeSessionId === sessionId;
       const remaining = get().sessions.filter((s) => s.id !== sessionId);
       const fallback = remaining.find((s) => !s.archived && !s.isScheduled) ?? remaining[0] ?? null;
-      set({ sessions: remaining });
+      set((state) => {
+        const nextDrafts = { ...state.draftsBySession };
+        const nextAttachments = { ...state.attachmentsBySession };
+        delete nextDrafts[sessionId];
+        delete nextAttachments[sessionId];
+        savePersistedDraftsForHost(state.activeHostId, nextDrafts);
+        return {
+          sessions: remaining,
+          draftsBySession: nextDrafts,
+          attachmentsBySession: nextAttachments,
+        };
+      });
       if (wasActive) {
         await get().selectSession(fallback?.id ?? null);
       }
+      void get().loadApprovals();
     },
 
     async forkSession(sessionId: string, title?: string): Promise<Session> {
@@ -1203,6 +1659,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
             pendingPermissions: data.pendingPermissions,
             pendingAsks: data.pendingAsks,
             pendingPlans: data.pendingPlans,
+            queuedPrompts: Array.isArray(data.queuedPrompts) ? data.queuedPrompts : [],
+            todos: Array.isArray(data.todos) ? data.todos : [],
             isRunning: data.isRunning,
             loading: false,
             error: null,
@@ -1538,7 +1996,76 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         return;
       }
 
+      if (event.type === "queue_updated") {
+        if (sid === activeSid) {
+          set((state) => ({
+            transcript: {
+              ...state.transcript,
+              queuedPrompts: Array.isArray(event.queue) ? event.queue : [],
+            },
+          }));
+        }
+        return;
+      }
+
+      if (event.type === "todos_updated") {
+        if (sid && sid === activeSid && get().capabilities.todos) {
+          void get()
+            .listSessionTodos(sid)
+            .catch(() => {});
+        }
+        return;
+      }
+
       if (event.type === "turn_completed" || event.type === "error") {
+        const prefs = get().notificationPrefs;
+        const matchedSession = sid ? get().sessions.find((s) => s.id === sid) : null;
+        const sessTitle = matchedSession?.title?.trim() || "远程会话";
+        const isBackground =
+          typeof document !== "undefined" && document.visibilityState === "hidden";
+        const isForegroundSameSession = !isBackground && Boolean(sid && sid === activeSid);
+
+        if (event.type === "error") {
+          if (prefs.onError) {
+            const errKey = `error:${sid ?? "global"}:${event.message.slice(0, 80)}`;
+            if (markNotifiedOnce(notifiedLifecycleKeys, errKey)) {
+              const bridge = getMobileBridge();
+              void bridge.haptic({ style: "error" });
+              void bridge.notifyApproval({
+                title: "任务执行异常",
+                body: event.message || sessTitle,
+                ...(sid ? { sessionId: sid } : {}),
+              });
+            }
+          }
+        } else if (event.status === "error") {
+          if (prefs.onError) {
+            const errKey = `turn_error:${event.turnId || sid || Date.now()}`;
+            if (markNotifiedOnce(notifiedLifecycleKeys, errKey)) {
+              const bridge = getMobileBridge();
+              void bridge.haptic({ style: "error" });
+              void bridge.notifyApproval({
+                title: "任务执行出错",
+                body: event.error || sessTitle,
+                ...(sid ? { sessionId: sid } : {}),
+              });
+            }
+          }
+        } else if (event.status === "completed") {
+          if (prefs.onComplete && !isForegroundSameSession) {
+            const doneKey = `turn_done:${event.turnId || sid || Date.now()}`;
+            if (markNotifiedOnce(notifiedLifecycleKeys, doneKey)) {
+              const bridge = getMobileBridge();
+              void bridge.haptic({ style: "success" });
+              void bridge.notifyApproval({
+                title: "任务已完成",
+                body: `${sessTitle} 已完成本轮回复`,
+                ...(sid ? { sessionId: sid } : {}),
+              });
+            }
+          }
+        }
+
         if (sid === activeSid) {
           set((state) => ({
             transcript: { ...state.transcript, isRunning: false },
@@ -1561,6 +2088,11 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
             if (get().capabilities.diff) {
               void get().loadDiff({ sessionId: sid, silent: true });
             }
+            if (get().capabilities.todos) {
+              void get()
+                .listSessionTodos(sid)
+                .catch(() => {});
+            }
           }
         }
         void get().loadSessions();
@@ -1570,8 +2102,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
       if (event.type === "permission_request") {
         const req = event.request;
-        if (!notifiedApprovalIds.has(req.requestId)) {
-          notifiedApprovalIds.add(req.requestId);
+        if (get().notificationPrefs.onApproval && markNotifiedOnce(notifiedApprovalIds, req.requestId)) {
           const bridge = getMobileBridge();
           void bridge.haptic({ style: "warning" });
           void bridge.notifyApproval({
@@ -1590,8 +2121,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
       if (event.type === "ask_question") {
         const req = event.request;
-        if (!notifiedApprovalIds.has(req.requestId)) {
-          notifiedApprovalIds.add(req.requestId);
+        if (get().notificationPrefs.onApproval && markNotifiedOnce(notifiedApprovalIds, req.requestId)) {
           const bridge = getMobileBridge();
           void bridge.haptic({ style: "warning" });
           void bridge.notifyApproval({
@@ -1611,9 +2141,32 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       if (event.type === "plan_updated") {
         const bridge = getMobileBridge();
         void bridge.haptic({ style: "light" });
-        void get().loadApprovals();
+        void get()
+          .loadApprovals()
+          .then((snap) => {
+            if (!get().notificationPrefs.onApproval) return;
+            const pendingPlans = snap.plans.filter(
+              (pl) => pl.status === "pending" && (!sid || pl.sessionId === sid),
+            );
+            for (const pl of pendingPlans) {
+              if (markNotifiedOnce(notifiedLifecycleKeys, `plan:${pl.id}`)) {
+                void bridge.notifyApproval({
+                  title: "新的执行计划待审批",
+                  body: pl.title || "请查看并确认执行计划",
+                  sessionId: pl.sessionId,
+                  count: get().pendingApprovalCount,
+                });
+              }
+            }
+          })
+          .catch(() => {});
         if (sid && sid === activeSid) {
           scheduleTranscriptReload(sid);
+          if (get().capabilities.todos) {
+            void get()
+              .listSessionTodos(sid)
+              .catch(() => {});
+          }
         }
         return;
       }
@@ -1741,6 +2294,244 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     clearError() {
       set({ lastError: null, connectionError: null });
     },
+
+    addSnippet(input) {
+      const title = input.title.trim().slice(0, 60) || "自定义指令";
+      const content = input.content.trim().slice(0, 4_000);
+      const item: MobileSnippetItem = {
+        id: `snip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        title,
+        content,
+      };
+      set((state) => {
+        const next = [item, ...state.snippets];
+        savePersistedSnippets(next);
+        return { snippets: next };
+      });
+      return item;
+    },
+
+    updateSnippet(id, patch) {
+      set((state) => {
+        const next = state.snippets.map((item) => {
+          if (item.id !== id) return item;
+          return {
+            ...item,
+            ...(patch.title !== undefined
+              ? { title: patch.title.trim().slice(0, 60) || item.title }
+              : {}),
+            ...(patch.content !== undefined
+              ? { content: patch.content.trim().slice(0, 4_000) }
+              : {}),
+          };
+        });
+        savePersistedSnippets(next);
+        return { snippets: next };
+      });
+    },
+
+    removeSnippet(id) {
+      set((state) => {
+        const next = state.snippets.filter((item) => item.id !== id);
+        savePersistedSnippets(next);
+        return { snippets: next };
+      });
+    },
+
+    setNotificationPrefs(patch) {
+      set((state) => {
+        const next: NotificationPrefs = {
+          ...state.notificationPrefs,
+          ...patch,
+        };
+        savePersistedNotificationPrefs(next);
+        return { notificationPrefs: next };
+      });
+    },
+
+    async removeQueuedPrompt(itemId, sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        throw new Error("请先选择或创建一个会话");
+      }
+      const client = ensureClientForActiveHost();
+      await client.removeQueuedPrompt(targetSid, itemId);
+      if (get().activeSessionId === targetSid) {
+        set((state) => ({
+          transcript: {
+            ...state.transcript,
+            queuedPrompts: (state.transcript.queuedPrompts ?? []).filter((q) => q.id !== itemId),
+          },
+        }));
+      }
+    },
+
+    async steerQueuedPrompt(itemId, sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        throw new Error("请先选择或创建一个会话");
+      }
+      const client = ensureClientForActiveHost();
+      const res = await client.steerQueuedPrompt(targetSid, itemId);
+      if (get().activeSessionId === targetSid) {
+        set((state) => ({
+          transcript: {
+            ...state.transcript,
+            queuedPrompts: (state.transcript.queuedPrompts ?? []).filter((q) => q.id !== itemId),
+          },
+        }));
+        void get().loadTranscript(targetSid);
+      }
+      return res;
+    },
+
+    async compactSession(focus, sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        throw new Error("请先选择或创建一个会话");
+      }
+      const client = ensureClientForActiveHost();
+      await client.compactSession(targetSid, focus);
+      if (get().activeSessionId === targetSid) {
+        await get().loadTranscript(targetSid);
+      }
+    },
+
+    async searchSessionFiles(query, limit = 20, sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        return { projectPath: null, files: [] };
+      }
+      const client = ensureClientForActiveHost();
+      return client.searchSessionFiles(targetSid, query, limit);
+    },
+
+    async listSessionSkills(sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        return [];
+      }
+      const client = ensureClientForActiveHost();
+      return client.listSessionSkills(targetSid);
+    },
+
+    async listTurnSnapshots(sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        return [];
+      }
+      const client = ensureClientForActiveHost();
+      return client.listTurnSnapshots(targetSid);
+    },
+
+    async rollbackTurnSnapshot(turnId, sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        throw new Error("请先选择或创建一个会话");
+      }
+      const client = ensureClientForActiveHost();
+      const res = await client.rollbackTurnSnapshot(targetSid, turnId);
+      if (res.ok && get().activeSessionId === targetSid) {
+        void get().loadTranscript(targetSid);
+        if (get().capabilities.diff) {
+          void get().loadDiff({ sessionId: targetSid, silent: true });
+        }
+      }
+      return res;
+    },
+
+    async listSessionTodos(sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        return [];
+      }
+      const client = ensureClientForActiveHost();
+      const todos = await client.listSessionTodos(targetSid);
+      if (get().activeSessionId === targetSid) {
+        set((state) => ({
+          transcript: {
+            ...state.transcript,
+            todos,
+          },
+        }));
+      }
+      return todos;
+    },
+
+    async listSessionFileTree(dir = "", depth = 2, sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        return { projectPath: null, entries: [] };
+      }
+      const client = ensureClientForActiveHost();
+      return client.listSessionFileTree(targetSid, dir, depth);
+    },
+
+    async readSessionFile(path, sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        throw new Error("请先选择或创建一个会话");
+      }
+      const client = ensureClientForActiveHost();
+      return client.readSessionFile(targetSid, path);
+    },
+
+    async listBgProcesses(all = false, sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        return [];
+      }
+      const client = ensureClientForActiveHost();
+      return client.listBgProcesses(targetSid, all);
+    },
+
+    async getBgOutput(id) {
+      const client = ensureClientForActiveHost();
+      return client.getBgOutput(id);
+    },
+
+    async stopBgProcess(id) {
+      const client = ensureClientForActiveHost();
+      return client.stopBgProcess(id);
+    },
+
+    async probeProjectWorktree(projectId) {
+      const client = ensureClientForActiveHost();
+      return client.probeProjectWorktree(projectId);
+    },
+
+    async commitSessionGit(message, relPaths, sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        throw new Error("请先选择或创建一个会话");
+      }
+      const client = ensureClientForActiveHost();
+      const res = await client.commitSessionGit(targetSid, message, relPaths);
+      if (res.ok && get().activeSessionId === targetSid && get().capabilities.diff) {
+        void get().loadDiff({ sessionId: targetSid, silent: true });
+      }
+      return res;
+    },
+
+    async listPreviewTargets(sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        return [];
+      }
+      const client = ensureClientForActiveHost();
+      return client.listPreviewTargets(targetSid);
+    },
+
+    async issuePreviewProxyUrl(port, path = "/") {
+      const client = ensureClientForActiveHost();
+      const { ticket } = await client.issueSseTicket();
+      return client.buildPreviewProxyUrl(port, path, ticket);
+    },
+
+    async fetchPreviewContent(port, path = "/") {
+      const client = ensureClientForActiveHost();
+      return client.fetchPreviewHtml(port, path);
+    },
   };
 });
 
@@ -1751,10 +2542,12 @@ export function resetMobileStoreForTest(): void {
   hostConnectSeq += 1;
   transcriptReqSeq += 1;
   diffReqSeq += 1;
+  clearOfflineReconnect();
   stopActiveSse();
   clearTranscriptReloadTimer();
   activeApiClient = null;
   notifiedApprovalIds.clear();
+  notifiedLifecycleKeys.clear();
   thoughtTranslationCache.clear();
   thoughtTranslationInFlight.clear();
   useMobileStore.setState({
@@ -1779,6 +2572,8 @@ export function resetMobileStoreForTest(): void {
     transcript: { ...EMPTY_TRANSCRIPT },
     liveStream: { ...EMPTY_LIVE_STREAM },
     diff: { ...EMPTY_DIFF },
+    draftsBySession: {},
+    attachmentsBySession: {},
     approvals: { ...EMPTY_APPROVALS },
     pendingApprovalCount: 0,
     quota: { ...EMPTY_QUOTA },
@@ -1786,6 +2581,8 @@ export function resetMobileStoreForTest(): void {
     voiceLanguage: DEFAULT_VOICE_PREFS.voiceLanguage,
     voiceTtsRate: DEFAULT_VOICE_PREFS.voiceTtsRate,
     speakingBlockId: null,
+    snippets: createDefaultSnippets(),
+    notificationPrefs: { ...DEFAULT_NOTIFICATION_PREFS },
     syncing: false,
     lastError: null,
   });

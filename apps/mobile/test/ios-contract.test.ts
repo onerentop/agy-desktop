@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
-  it("implements all 13 Capacitor plugin methods and 8 native events in AgyNativePlugin.swift", () => {
+  it("implements all 14 Capacitor plugin methods and 8 native events in AgyNativePlugin.swift", () => {
     const swiftPath = path.join(iosRoot, "App/AgyNativePlugin.swift");
     const source = fs.readFileSync(swiftPath, "utf8");
 
@@ -52,6 +52,7 @@ describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
       "speakText",
       "stopSpeak",
       "exportTextFile",
+      "writeClipboard",
     ]) {
       expect(source).toContain(`CAPPluginMethod(name: "${method}"`);
       expect(source).toContain(`@objc public func ${method}(`);
@@ -68,6 +69,10 @@ describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
     ]) {
       expect(source).toContain(`notifyListeners("${eventName}"`);
     }
+    // Presenter safety checks and asyncAfter fallback when UIKit silently declines present()
+    expect(source).toContain("!current.isBeingPresented");
+    expect(source).toContain("current.viewIfLoaded?.window != nil");
+    expect(source).toContain("DispatchQueue.main.asyncAfter(deadline: .now() + 0.6)");
   });
 
   it("registers AgyNativePlugin via AgyViewController in Main.storyboard and Xcode project.pbxproj", () => {
@@ -86,10 +91,11 @@ describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
     expect(pbxproj).toContain("AgyViewController.swift in Sources");
   });
 
-  it("configures Info.plist with Local Network, Camera, ATS, Porcelain Status Bar, and agy:// scheme", () => {
+  it("configures Info.plist with Local Network, Camera, Photo Library, ATS, Porcelain Status Bar, and agy:// scheme", () => {
     const plist = fs.readFileSync(path.join(iosRoot, "App/Info.plist"), "utf8");
     expect(plist).toContain("NSLocalNetworkUsageDescription");
     expect(plist).toContain("NSCameraUsageDescription");
+    expect(plist).toContain("NSPhotoLibraryUsageDescription");
     expect(plist).toContain("NSMicrophoneUsageDescription");
     expect(plist).toContain("NSSpeechRecognitionUsageDescription");
     // iOS 10+ ignores NSAllowsArbitraryLoads if NSAllowsLocalNetworking is also present,

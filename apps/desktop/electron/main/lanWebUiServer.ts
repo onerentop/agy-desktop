@@ -5,6 +5,9 @@ import path from "node:path";
 import type {
   AcpNormalizedEvent,
   AttachmentInput,
+  BackgroundTaskOutput,
+  BackgroundTaskSummary,
+  FileTreeNode,
   LanPairedDevice,
   LanWebUiStatus,
   ModelOption,
@@ -13,13 +16,18 @@ import type {
   PermissionMode,
   PlanApproval,
   Project,
+  QueuedPromptItem,
   QuotaStatus,
+  ReviewSnapshot,
   ReviewStatusResult,
+  RollbackResult,
   Session,
   SessionMode,
+  SessionTodo,
   TailscaleStatus,
   TranscriptBlock,
   WorkingTreeDiffEntry,
+  WorktreeProbeResult,
 } from "@agy-desktop/shared";
 import { generateQrSvg } from "./qrCodeSvg.ts";
 import {
@@ -53,6 +61,16 @@ const MAX_REMOTE_ATTACHMENT_CACHE = 128;
 const MAX_PROMPT_CHARS = 64 * 1024;
 const MAX_THOUGHT_TRANSLATE_CHARS = 32 * 1024;
 const MAX_DIFF_ENTRY_CHARS = 120 * 1024;
+const MAX_FILE_SEARCH_LIMIT = 50;
+const MAX_FILE_TREE_DEPTH = 3;
+const MAX_FILE_READ_CHARS = 200_000;
+const MAX_BG_OUTPUT_CHARS = 120_000;
+const MAX_COMMIT_MESSAGE_CHARS = 500;
+const MAX_COMPACT_FOCUS_CHARS = 2_000;
+const MAX_PREVIEW_PROXY_BYTES = 5 * 1024 * 1024;
+const PREVIEW_PROXY_TIMEOUT_MS = 12_000;
+const MAX_PREVIEW_PROXY_REDIRECTS = 3;
+const PREVIEW_PORT_ALLOWLIST_TTL_MS = 30 * 60 * 1000;
 const WRITE_RATE_WINDOW_MS = 10 * 1000;
 const MAX_WRITES_PER_WINDOW = 60;
 const SESSION_COOKIE_NAME = "agy_remote_session";
@@ -86,6 +104,23 @@ interface StoredDevice extends LanPairedDevice {
 
 type AuthMethod = "bearer" | "cookie" | "ticket";
 
+export interface RemoteSkillSummary {
+  id: string;
+  name: string;
+  description: string;
+  scope: "global" | "project";
+  slug?: string;
+}
+
+export interface RemotePreviewTarget {
+  id: string;
+  title: string;
+  url: string;
+  port: number;
+  path: string;
+  source: "preview_tab" | "bg_process";
+}
+
 export interface LanWebUiDelegate {
   listSessions: (options?: { includeArchived?: boolean }) => Promise<Session[]>;
   getSessionTranscript: (sessionId: string) => Promise<{
@@ -94,6 +129,8 @@ export interface LanWebUiDelegate {
     pendingPermissions: PendingPermissionRequest[];
     pendingAsks: PendingAskRequest[];
     pendingPlans?: PlanApproval[];
+    queuedPrompts?: QueuedPromptItem[];
+    todos?: SessionTodo[];
     isRunning: boolean;
   }>;
   sendPrompt: (
@@ -177,8 +214,57 @@ export interface LanWebUiDelegate {
     bytes: Buffer;
     type: "image" | "file";
   }) => Promise<AttachmentInput>;
+  deleteRemoteAttachment?: (filePath: string) => Promise<void> | void;
   getQuotaStatus?: (options?: { force?: boolean }) => Promise<QuotaStatus>;
   isRemoteFullAccessAllowed?: () => boolean;
+
+  // Top 1-8 extended mobile remote control capabilities
+  getQueuedPrompts?: (sessionId: string) => Promise<QueuedPromptItem[]> | QueuedPromptItem[];
+  removeQueuedPrompt?: (sessionId: string, itemId: string) => Promise<void> | void;
+  steerQueuedPrompt?: (
+    sessionId: string,
+    itemId: string,
+  ) => Promise<{ ok: boolean; turnId?: string; queued?: boolean; reason?: string }>;
+  searchSessionFiles?: (
+    sessionId: string,
+    query: string,
+    limit: number,
+  ) => Promise<{ projectPath: string | null; files: string[] }>;
+  listSessionSkills?: (sessionId: string) => Promise<RemoteSkillSummary[]>;
+  compactSession?: (sessionId: string, options?: { focus?: string }) => Promise<unknown>;
+  listSessionSnapshots?: (sessionId: string) => Promise<ReviewSnapshot[]>;
+  rollbackSessionTurn?: (sessionId: string, turnId: string) => Promise<RollbackResult>;
+  listSessionTodos?: (sessionId: string) => Promise<SessionTodo[]>;
+  listSessionFileTree?: (
+    sessionId: string,
+    relDir: string,
+    maxDepth: number,
+  ) => Promise<{ projectPath: string | null; entries: FileTreeNode[] }>;
+  readSessionFile?: (
+    sessionId: string,
+    relPath: string,
+  ) => Promise<{ content: string; truncated: boolean; byteLength?: number }>;
+  listBgProcesses?: (
+    sessionId: string,
+    options?: { all?: boolean },
+  ) => Promise<BackgroundTaskSummary[]>;
+  getBgProcessOutput?: (id: string) => Promise<BackgroundTaskOutput>;
+  stopBgProcess?: (id: string) => Promise<BackgroundTaskSummary | void>;
+  probeProjectWorktree?: (projectId: string) => Promise<WorktreeProbeResult | null>;
+  createWorktreeSession?: (input: {
+    projectId: string;
+    title?: string;
+    baseBranch?: string | null;
+    mode?: SessionMode;
+    permissionMode?: PermissionMode;
+    modelId?: string | null;
+    thoughtLevel?: string | null;
+  }) => Promise<Session>;
+  commitSessionChanges?: (
+    sessionId: string,
+    input: { message: string; relPaths?: string[] },
+  ) => Promise<{ ok: boolean; commitHash?: string; error?: string }>;
+  listPreviewTargets?: (sessionId: string) => Promise<RemotePreviewTarget[]>;
 }
 
 export type LanWebUiServerOptions = LanWebUiDelegate & {
@@ -300,6 +386,130 @@ function safeDecodePathParam(raw: string): string {
     return decodeURIComponent(raw);
   } catch {
     throw new HttpRequestError(400, "Invalid URL encoding in path parameter");
+  }
+}
+
+function sanitizeSafeRelativePath(
+  raw: string,
+  options?: { allowEmpty?: boolean },
+): string | null {
+  const allowEmpty = Boolean(options?.allowEmpty);
+  if (raw.includes("\0")) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === ".") {
+    return allowEmpty ? "" : null;
+  }
+  if (
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    /^[a-zA-Z]:/.test(trimmed) ||
+    path.isAbsolute(trimmed)
+  ) {
+    return null;
+  }
+  const normalized = trimmed.replace(/\\/g, "/");
+  const segments = normalized.split("/");
+  const cleanSegments: string[] = [];
+  for (const seg of segments) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") return null;
+    cleanSegments.push(seg);
+  }
+  if (cleanSegments.length === 0) {
+    return allowEmpty ? "" : null;
+  }
+  return cleanSegments.join("/");
+}
+
+function containsGitMetadataSegment(relPath: string): boolean {
+  if (!relPath) return false;
+  return relPath.split("/").some((seg) => seg.toLowerCase() === ".git");
+}
+
+function isValidGitBranchName(raw: string): boolean {
+  if (!raw || raw.length > 120) return false;
+  if (raw.startsWith("-") || raw.startsWith("/") || raw.startsWith(".")) return false;
+  if (raw.endsWith("/") || raw.endsWith(".") || raw.endsWith(".lock")) return false;
+  if (/[\u0000-\u0020\u007f]/.test(raw)) return false;
+  if (
+    raw.includes("..") ||
+    raw.includes("//") ||
+    raw.includes("@{") ||
+    raw.includes("/.") ||
+    raw.includes(".lock/") ||
+    /[~^:?*[\\]/.test(raw)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function inferLanguageFromPath(relPath: string): string | undefined {
+  const ext = path.extname(relPath).toLowerCase();
+  switch (ext) {
+    case ".ts":
+    case ".tsx":
+    case ".mts":
+    case ".cts":
+      return "typescript";
+    case ".js":
+    case ".jsx":
+    case ".mjs":
+    case ".cjs":
+      return "javascript";
+    case ".json":
+    case ".jsonc":
+      return "json";
+    case ".md":
+    case ".mdx":
+      return "markdown";
+    case ".css":
+    case ".scss":
+    case ".less":
+      return "css";
+    case ".html":
+    case ".htm":
+      return "html";
+    case ".xml":
+    case ".svg":
+    case ".plist":
+      return "xml";
+    case ".py":
+      return "python";
+    case ".rs":
+      return "rust";
+    case ".go":
+      return "go";
+    case ".java":
+      return "java";
+    case ".swift":
+      return "swift";
+    case ".kt":
+    case ".kts":
+      return "kotlin";
+    case ".sh":
+    case ".bash":
+    case ".zsh":
+      return "bash";
+    case ".ps1":
+      return "powershell";
+    case ".yml":
+    case ".yaml":
+      return "yaml";
+    case ".toml":
+      return "toml";
+    case ".sql":
+      return "sql";
+    case ".c":
+    case ".h":
+      return "c";
+    case ".cpp":
+    case ".cc":
+    case ".cxx":
+    case ".hpp":
+      return "cpp";
+    default:
+      return undefined;
   }
 }
 
@@ -438,6 +648,8 @@ export class LanWebUiServer {
   private globalPairFailures = { count: 0, windowStart: 0 };
   private writeRateByDevice = new Map<string, { count: number; windowStart: number }>();
   private inFlightApprovals = new Set<string>();
+  private inFlightWorkspaceOps = new Set<string>();
+  private allowedPreviewPorts = new Map<number, number>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private lastError: string | null = null;
   private selectedQrUrl: string | null = null;
@@ -1207,7 +1419,206 @@ export class LanWebUiServer {
       return dev ? { device: dev, authMethod: "cookie" } : null;
     }
 
+    // Controlled local preview proxy allows single-use ticket auth for mobile iframe loading
+    if (url.pathname.startsWith("/api/preview/proxy/")) {
+      const ticket = url.searchParams.get("ticket")?.trim() ?? "";
+      if (ticket) {
+        const dev = this.consumeSseTicket(ticket, remoteIp);
+        return dev ? { device: dev, authMethod: "ticket" } : null;
+      }
+    }
+
     return null;
+  }
+
+  private pruneExpiredPreviewPorts(now = Date.now()): void {
+    for (const [port, expiresAt] of this.allowedPreviewPorts.entries()) {
+      if (expiresAt <= now || port === this.boundPort) {
+        this.allowedPreviewPorts.delete(port);
+      }
+    }
+  }
+
+  private isAllowedPreviewPort(port: number, now = Date.now()): boolean {
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) return false;
+    if (port === this.boundPort) return false;
+    this.pruneExpiredPreviewPorts(now);
+    const expiresAt = this.allowedPreviewPorts.get(port);
+    return typeof expiresAt === "number" && expiresAt > now;
+  }
+
+  private async proxyLocalPreview(
+    port: number,
+    subPath: string,
+    searchParams: URLSearchParams,
+    res: ServerResponse,
+  ): Promise<void> {
+    const forwardParams = new URLSearchParams(searchParams);
+    forwardParams.delete("ticket");
+    const qs = forwardParams.toString();
+    let currentTargetPath = `${subPath.startsWith("/") ? subPath : `/${subPath}`}${qs ? `?${qs}` : ""}`;
+
+    const fetchOnce = (
+      targetPath: string,
+    ): Promise<
+      | { kind: "redirect"; nextPath: string }
+      | { kind: "response"; status: number; contentType: string; body: Buffer }
+      | { kind: "error"; status: number; message: string }
+    > =>
+      new Promise((resolve) => {
+        let settled = false;
+        const finish = (
+          outcome:
+            | { kind: "redirect"; nextPath: string }
+            | { kind: "response"; status: number; contentType: string; body: Buffer }
+            | { kind: "error"; status: number; message: string },
+        ) => {
+          if (!settled) {
+            settled = true;
+            resolve(outcome);
+          }
+        };
+
+        const upstreamReq = http.request(
+          {
+            hostname: "127.0.0.1",
+            port,
+            method: "GET",
+            path: targetPath,
+            headers: {
+              host: `127.0.0.1:${port}`,
+              "accept-encoding": "identity",
+            },
+            timeout: PREVIEW_PROXY_TIMEOUT_MS,
+          },
+          (upstreamRes) => {
+            const status = upstreamRes.statusCode ?? 502;
+
+            if (status >= 300 && status < 400 && typeof upstreamRes.headers.location === "string") {
+              const rawLoc = upstreamRes.headers.location.trim();
+              upstreamRes.resume();
+              try {
+                const resolvedLoc = new URL(rawLoc, `http://127.0.0.1:${port}${targetPath}`);
+                const locHost = resolvedLoc.hostname.toLowerCase();
+                const locPort = resolvedLoc.port ? Number(resolvedLoc.port) : 80;
+                const sameLocalOrigin =
+                  (locHost === "127.0.0.1" || locHost === "localhost") &&
+                  locPort === port &&
+                  resolvedLoc.protocol === "http:";
+                if (!sameLocalOrigin) {
+                  finish({
+                    kind: "error",
+                    status: 502,
+                    message: "Upstream redirect to external host blocked",
+                  });
+                  return;
+                }
+                finish({
+                  kind: "redirect",
+                  nextPath: `${resolvedLoc.pathname || "/"}${resolvedLoc.search || ""}`,
+                });
+                return;
+              } catch {
+                finish({
+                  kind: "error",
+                  status: 502,
+                  message: "Invalid upstream redirect location",
+                });
+                return;
+              }
+            }
+
+            const chunks: Buffer[] = [];
+            let totalBytes = 0;
+            let aborted = false;
+
+            upstreamRes.on("data", (chunk: Buffer) => {
+              if (aborted) return;
+              totalBytes += chunk.length;
+              if (totalBytes > MAX_PREVIEW_PROXY_BYTES) {
+                aborted = true;
+                upstreamReq.destroy();
+                finish({
+                  kind: "error",
+                  status: 502,
+                  message: "Preview response exceeds 5MB limit",
+                });
+                return;
+              }
+              chunks.push(chunk);
+            });
+
+            upstreamRes.on("end", () => {
+              if (aborted) return;
+              const contentType =
+                typeof upstreamRes.headers["content-type"] === "string"
+                  ? upstreamRes.headers["content-type"]
+                  : "application/octet-stream";
+              finish({
+                kind: "response",
+                status,
+                contentType,
+                body: Buffer.concat(chunks),
+              });
+            });
+
+            upstreamRes.on("error", (err) => {
+              if (!aborted) {
+                finish({
+                  kind: "error",
+                  status: 502,
+                  message: err instanceof Error ? err.message : "Preview upstream read failed",
+                });
+              }
+            });
+          },
+        );
+
+        upstreamReq.on("timeout", () => {
+          upstreamReq.destroy();
+          finish({
+            kind: "error",
+            status: 504,
+            message: "Local preview server timed out",
+          });
+        });
+
+        upstreamReq.on("error", (err) => {
+          finish({
+            kind: "error",
+            status: 502,
+            message: err instanceof Error ? err.message : "Failed to reach local preview server",
+          });
+        });
+
+        upstreamReq.end();
+      });
+
+    for (let hop = 0; hop <= MAX_PREVIEW_PROXY_REDIRECTS; hop += 1) {
+      const outcome = await fetchOnce(currentTargetPath);
+      if (outcome.kind === "redirect") {
+        if (hop === MAX_PREVIEW_PROXY_REDIRECTS) {
+          sendJson(res, 502, { error: "Too many upstream redirects" });
+          return;
+        }
+        currentTargetPath = outcome.nextPath;
+        continue;
+      }
+      if (outcome.kind === "error") {
+        sendJson(res, outcome.status, { error: outcome.message });
+        return;
+      }
+      if (!res.headersSent && !res.writableEnded) {
+        res.writeHead(outcome.status, {
+          "Content-Type": outcome.contentType,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+        });
+        res.end(outcome.body);
+      }
+      return;
+    }
   }
 
   private rejectFullAccessIfDisabled(
@@ -1461,6 +1872,30 @@ export class LanWebUiServer {
               voiceTranscribe: Boolean(this.delegate.transcribeVoice),
               attachments: Boolean(this.delegate.saveRemoteAttachment),
               quota: Boolean(this.delegate.getQuotaStatus),
+              promptQueue: Boolean(
+                this.delegate.getQueuedPrompts &&
+                  this.delegate.removeQueuedPrompt &&
+                  this.delegate.steerQueuedPrompt,
+              ),
+              contextPicker: Boolean(
+                this.delegate.searchSessionFiles || this.delegate.listSessionSkills,
+              ),
+              compact: Boolean(this.delegate.compactSession),
+              snapshots: Boolean(
+                this.delegate.listSessionSnapshots && this.delegate.rollbackSessionTurn,
+              ),
+              todos: Boolean(this.delegate.listSessionTodos),
+              files: Boolean(this.delegate.listSessionFileTree && this.delegate.readSessionFile),
+              bgProcesses: Boolean(
+                this.delegate.listBgProcesses &&
+                  this.delegate.getBgProcessOutput &&
+                  this.delegate.stopBgProcess,
+              ),
+              worktree: Boolean(
+                this.delegate.probeProjectWorktree && this.delegate.createWorktreeSession,
+              ),
+              gitCommit: Boolean(this.delegate.commitSessionChanges),
+              preview: Boolean(this.delegate.listPreviewTargets),
             },
           });
           return;
@@ -1517,6 +1952,22 @@ export class LanWebUiServer {
           }
           const projects = await this.delegate.listProjects();
           sendJson(res, 200, projects);
+          return;
+        }
+
+        const worktreeProbeMatch = pathname.match(/^\/api\/projects\/([^/]+)\/worktree\/probe$/);
+        if (method === "GET" && worktreeProbeMatch?.[1]) {
+          if (!this.delegate.probeProjectWorktree) {
+            sendJson(res, 501, { error: "Worktree probe endpoint is not configured" });
+            return;
+          }
+          const projectId = safeDecodePathParam(worktreeProbeMatch[1]);
+          const probe = await this.delegate.probeProjectWorktree(projectId);
+          if (!probe) {
+            sendJson(res, 404, { error: "Project not found" });
+            return;
+          }
+          sendJson(res, 200, probe);
           return;
         }
 
@@ -1687,7 +2138,17 @@ export class LanWebUiServer {
           while (this.remoteAttachments.size >= MAX_REMOTE_ATTACHMENT_CACHE) {
             const oldestKey = this.remoteAttachments.keys().next().value;
             if (!oldestKey) break;
+            const evicted = this.remoteAttachments.get(oldestKey);
             this.remoteAttachments.delete(oldestKey);
+            if (evicted?.attachment.path && this.delegate.deleteRemoteAttachment) {
+              try {
+                void Promise.resolve(
+                  this.delegate.deleteRemoteAttachment(evicted.attachment.path),
+                ).catch(() => {});
+              } catch {
+                // Ignore best-effort orphan attachment cleanup errors
+              }
+            }
           }
           this.remoteAttachments.set(attachmentId, {
             deviceId: authed.id,
@@ -1774,18 +2235,64 @@ export class LanWebUiServer {
                 ? body.thoughtLevel.trim() || null
                 : undefined;
 
-          const created = await this.delegate.createSession({
-            projectId,
-            title,
-            mode,
-            permissionMode,
-            modelId,
-            thoughtLevel,
-          });
+          if (body.worktree !== undefined && typeof body.worktree !== "boolean") {
+            sendJson(res, 400, { error: "Invalid worktree flag" });
+            return;
+          }
+          const useWorktree = body.worktree === true;
+          let worktreeBranch: string | undefined;
+          if (body.worktreeBranch !== undefined && body.worktreeBranch !== null && body.worktreeBranch !== "") {
+            if (typeof body.worktreeBranch !== "string") {
+              sendJson(res, 400, { error: "Invalid worktreeBranch name" });
+              return;
+            }
+            const candidateBranch = body.worktreeBranch.trim();
+            if (!isValidGitBranchName(candidateBranch)) {
+              sendJson(res, 400, { error: "Invalid worktreeBranch name" });
+              return;
+            }
+            worktreeBranch = candidateBranch;
+          }
+
+          let created: Session;
+          if (useWorktree) {
+            if (!projectId) {
+              sendJson(res, 400, { error: "Worktree session requires a bound projectId" });
+              return;
+            }
+            if (!this.delegate.createWorktreeSession) {
+              sendJson(res, 501, { error: "Worktree session creation is not configured" });
+              return;
+            }
+            created = await this.delegate.createWorktreeSession({
+              projectId,
+              title,
+              baseBranch: worktreeBranch ?? null,
+              mode,
+              permissionMode,
+              modelId,
+              thoughtLevel,
+            });
+          } else {
+            created = await this.delegate.createSession({
+              projectId,
+              title,
+              mode,
+              permissionMode,
+              modelId,
+              thoughtLevel,
+            });
+          }
           this.delegate.onAudit?.(
             "lan.session_create",
-            `Remote device "${authed.label}" created session "${created.title}"`,
-            { deviceId: authed.id, sessionId: created.id, mode, permissionMode },
+            `Remote device "${authed.label}" created ${useWorktree ? "worktree " : ""}session "${created.title}"`,
+            {
+              deviceId: authed.id,
+              sessionId: created.id,
+              mode,
+              permissionMode,
+              worktree: useWorktree,
+            },
             "info",
           );
           sendJson(res, 201, created);
@@ -1940,7 +2447,427 @@ export class LanWebUiServer {
           sendJson(res, 200, {
             ...data,
             pendingPlans: data.pendingPlans ?? [],
+            ...(data.queuedPrompts !== undefined ? { queuedPrompts: data.queuedPrompts } : {}),
+            ...(data.todos !== undefined ? { todos: data.todos } : {}),
           });
+          return;
+        }
+
+        // #1 Prompt Queue & Mid-Turn Steer
+        const queueListMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/queue$/);
+        if (method === "GET" && queueListMatch?.[1]) {
+          if (!this.delegate.getQueuedPrompts) {
+            sendJson(res, 501, { error: "Prompt queue endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(queueListMatch[1]);
+          const queue = await this.delegate.getQueuedPrompts(sessionId);
+          sendJson(res, 200, { queue: Array.isArray(queue) ? queue : [] });
+          return;
+        }
+
+        const queueItemMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/queue\/([^/]+)$/);
+        if (method === "DELETE" && queueItemMatch?.[1] && queueItemMatch?.[2]) {
+          if (!this.delegate.removeQueuedPrompt) {
+            sendJson(res, 501, { error: "Prompt queue removal is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(queueItemMatch[1]);
+          const itemId = safeDecodePathParam(queueItemMatch[2]);
+          await this.delegate.removeQueuedPrompt(sessionId, itemId);
+          this.delegate.onAudit?.(
+            "lan.queue_remove",
+            `Remote device "${authed.label}" removed queued prompt ${itemId} in session ${sessionId}`,
+            { deviceId: authed.id, sessionId, itemId },
+            "info",
+          );
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        const queueSteerMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/queue\/([^/]+)\/steer$/);
+        if (method === "POST" && queueSteerMatch?.[1] && queueSteerMatch?.[2]) {
+          if (!this.delegate.steerQueuedPrompt) {
+            sendJson(res, 501, { error: "Prompt queue steer is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(queueSteerMatch[1]);
+          const itemId = safeDecodePathParam(queueSteerMatch[2]);
+          const steered = await this.delegate.steerQueuedPrompt(sessionId, itemId);
+          this.delegate.onAudit?.(
+            "lan.queue_steer",
+            `Remote device "${authed.label}" steered queued prompt ${itemId} in session ${sessionId}`,
+            { deviceId: authed.id, sessionId, itemId, ok: steered?.ok ?? true },
+            "info",
+          );
+          sendJson(res, 200, steered ? { ...steered } : { ok: true });
+          return;
+        }
+
+        // #2 @File Search, Skills List & /compact
+        const filesSearchMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/files\/search$/);
+        if (method === "GET" && filesSearchMatch?.[1]) {
+          if (!this.delegate.searchSessionFiles) {
+            sendJson(res, 501, { error: "File search endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(filesSearchMatch[1]);
+          const query = (url.searchParams.get("q") ?? "").trim().slice(0, 200);
+          const rawLimit = Number.parseInt(url.searchParams.get("limit") ?? "20", 10);
+          const limit = Number.isFinite(rawLimit)
+            ? Math.max(1, Math.min(rawLimit, MAX_FILE_SEARCH_LIMIT))
+            : 20;
+          const result = await this.delegate.searchSessionFiles(sessionId, query, limit);
+          sendJson(res, 200, {
+            projectPath: result.projectPath ?? null,
+            files: Array.isArray(result.files) ? result.files.slice(0, limit) : [],
+          });
+          return;
+        }
+
+        const skillsMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/skills$/);
+        if (method === "GET" && skillsMatch?.[1]) {
+          if (!this.delegate.listSessionSkills) {
+            sendJson(res, 501, { error: "Skills endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(skillsMatch[1]);
+          const skills = await this.delegate.listSessionSkills(sessionId);
+          sendJson(res, 200, { skills: Array.isArray(skills) ? skills : [] });
+          return;
+        }
+
+        const compactMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/compact$/);
+        if (method === "POST" && compactMatch?.[1]) {
+          if (!this.delegate.compactSession) {
+            sendJson(res, 501, { error: "Session compact endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(compactMatch[1]);
+          const body = await readJsonBody(req).catch(() => ({}) as Record<string, unknown>);
+          let focus: string | undefined;
+          if (body.focus !== undefined && body.focus !== null) {
+            if (typeof body.focus !== "string") {
+              sendJson(res, 400, { error: "Invalid compact focus" });
+              return;
+            }
+            const trimmed = body.focus.trim();
+            if (trimmed) {
+              focus = trimmed.slice(0, MAX_COMPACT_FOCUS_CHARS);
+            }
+          }
+          await this.delegate.compactSession(sessionId, focus ? { focus } : undefined);
+          this.delegate.onAudit?.(
+            "lan.session_compact",
+            `Remote device "${authed.label}" compacted session ${sessionId}`,
+            { deviceId: authed.id, sessionId, hasFocus: Boolean(focus) },
+            "info",
+          );
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        // #3 Per-Turn Snapshots & Rollback
+        const snapshotsMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/snapshots$/);
+        if (method === "GET" && snapshotsMatch?.[1]) {
+          if (!this.delegate.listSessionSnapshots) {
+            sendJson(res, 501, { error: "Snapshots endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(snapshotsMatch[1]);
+          const snapshots = await this.delegate.listSessionSnapshots(sessionId);
+          sendJson(res, 200, { snapshots: Array.isArray(snapshots) ? snapshots : [] });
+          return;
+        }
+
+        const rollbackMatch = pathname.match(
+          /^\/api\/sessions\/([^/]+)\/snapshots\/([^/]+)\/rollback$/,
+        );
+        if (method === "POST" && rollbackMatch?.[1] && rollbackMatch?.[2]) {
+          if (!this.delegate.rollbackSessionTurn) {
+            sendJson(res, 501, { error: "Snapshot rollback endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(rollbackMatch[1]);
+          const turnId = safeDecodePathParam(rollbackMatch[2]);
+          if (this.delegate.listSessionSnapshots) {
+            const sessionSnapshots = await this.delegate.listSessionSnapshots(sessionId);
+            const belongsToSession =
+              Array.isArray(sessionSnapshots) &&
+              sessionSnapshots.some((snap) => snap.turnId === turnId);
+            if (!belongsToSession) {
+              sendJson(res, 404, { error: "Snapshot turn does not belong to this session" });
+              return;
+            }
+          }
+          if (this.inFlightWorkspaceOps.has(sessionId)) {
+            sendJson(res, 409, { error: "Another workspace operation is in progress for this session" });
+            return;
+          }
+          this.inFlightWorkspaceOps.add(sessionId);
+          try {
+            const result = await this.delegate.rollbackSessionTurn(sessionId, turnId);
+            this.delegate.onAudit?.(
+              "lan.snapshot_rollback",
+              `Remote device "${authed.label}" rolled back turn ${turnId} in session ${sessionId}`,
+              {
+                deviceId: authed.id,
+                sessionId,
+                turnId,
+                ok: result.ok,
+                rolledBackCount: result.rolledBackPaths?.length ?? 0,
+              },
+              "warn",
+            );
+            sendJson(res, 200, result);
+          } finally {
+            this.inFlightWorkspaceOps.delete(sessionId);
+          }
+          return;
+        }
+
+        // #4 Session Todos
+        const todosMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/todos$/);
+        if (method === "GET" && todosMatch?.[1]) {
+          if (!this.delegate.listSessionTodos) {
+            sendJson(res, 501, { error: "Todos endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(todosMatch[1]);
+          const todos = await this.delegate.listSessionTodos(sessionId);
+          sendJson(res, 200, { todos: Array.isArray(todos) ? todos : [] });
+          return;
+        }
+
+        // #5 Read-only Workspace File Tree & File Preview
+        const filesTreeMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/files\/tree$/);
+        if (method === "GET" && filesTreeMatch?.[1]) {
+          if (!this.delegate.listSessionFileTree) {
+            sendJson(res, 501, { error: "File tree endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(filesTreeMatch[1]);
+          const rawDir = url.searchParams.get("dir") ?? "";
+          const safeDir = sanitizeSafeRelativePath(rawDir, { allowEmpty: true });
+          if (safeDir === null) {
+            sendJson(res, 400, { error: "Invalid relative directory path" });
+            return;
+          }
+          if (containsGitMetadataSegment(safeDir)) {
+            sendJson(res, 403, { error: "Access to .git directory is forbidden" });
+            return;
+          }
+          const rawDepth = Number.parseInt(url.searchParams.get("depth") ?? "2", 10);
+          const maxDepth = Number.isFinite(rawDepth)
+            ? Math.max(1, Math.min(rawDepth, MAX_FILE_TREE_DEPTH))
+            : 2;
+          const result = await this.delegate.listSessionFileTree(sessionId, safeDir, maxDepth);
+          sendJson(res, 200, {
+            projectPath: result.projectPath ?? null,
+            entries: Array.isArray(result.entries) ? result.entries : [],
+          });
+          return;
+        }
+
+        const filesReadMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/files\/read$/);
+        if (method === "GET" && filesReadMatch?.[1]) {
+          if (!this.delegate.readSessionFile) {
+            sendJson(res, 501, { error: "File read endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(filesReadMatch[1]);
+          const rawPath = url.searchParams.get("path") ?? "";
+          const safePath = sanitizeSafeRelativePath(rawPath, { allowEmpty: false });
+          if (!safePath) {
+            sendJson(res, 400, { error: "Invalid relative file path" });
+            return;
+          }
+          if (containsGitMetadataSegment(safePath)) {
+            sendJson(res, 403, { error: "Access to .git directory is forbidden" });
+            return;
+          }
+          const fileData = await this.delegate.readSessionFile(sessionId, safePath);
+          const rawContent = typeof fileData.content === "string" ? fileData.content : "";
+          const exceeded = rawContent.length > MAX_FILE_READ_CHARS;
+          const content = exceeded ? rawContent.slice(0, MAX_FILE_READ_CHARS) : rawContent;
+          const truncated = Boolean(fileData.truncated) || exceeded;
+          const language = inferLanguageFromPath(safePath);
+          sendJson(res, 200, {
+            path: safePath,
+            content,
+            truncated,
+            ...(language ? { language } : {}),
+          });
+          return;
+        }
+
+        // #6 Background Processes List, Output & Stop
+        const sessionBgMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/bg$/);
+        if (method === "GET" && sessionBgMatch?.[1]) {
+          if (!this.delegate.listBgProcesses) {
+            sendJson(res, 501, { error: "Background processes endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(sessionBgMatch[1]);
+          const all =
+            url.searchParams.get("all") === "1" || url.searchParams.get("all") === "true";
+          const processes = await this.delegate.listBgProcesses(sessionId, { all });
+          sendJson(res, 200, { processes: Array.isArray(processes) ? processes : [] });
+          return;
+        }
+
+        const bgOutputMatch = pathname.match(/^\/api\/bg\/([^/]+)\/output$/);
+        if (method === "GET" && bgOutputMatch?.[1]) {
+          if (!this.delegate.getBgProcessOutput) {
+            sendJson(res, 501, { error: "Background process output endpoint is not configured" });
+            return;
+          }
+          const bgId = safeDecodePathParam(bgOutputMatch[1]);
+          const data = await this.delegate.getBgProcessOutput(bgId);
+          const rawOutput = typeof data.output === "string" ? data.output : "";
+          const exceeded = rawOutput.length > MAX_BG_OUTPUT_CHARS;
+          const output = exceeded ? rawOutput.slice(-MAX_BG_OUTPUT_CHARS) : rawOutput;
+          const truncated = Boolean(data.truncated) || exceeded;
+          sendJson(res, 200, {
+            id: bgId,
+            output,
+            truncated,
+          });
+          return;
+        }
+
+        const bgStopMatch = pathname.match(/^\/api\/bg\/([^/]+)\/stop$/);
+        if (method === "POST" && bgStopMatch?.[1]) {
+          if (!this.delegate.stopBgProcess) {
+            sendJson(res, 501, { error: "Background process stop endpoint is not configured" });
+            return;
+          }
+          const bgId = safeDecodePathParam(bgStopMatch[1]);
+          await this.delegate.stopBgProcess(bgId);
+          this.delegate.onAudit?.(
+            "lan.bg_stop",
+            `Remote device "${authed.label}" stopped background process ${bgId}`,
+            { deviceId: authed.id, bgId },
+            "warn",
+          );
+          sendJson(res, 200, { ok: true, id: bgId });
+          return;
+        }
+
+        // #7 Lightweight Git Commit
+        const gitCommitMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/git\/commit$/);
+        if (method === "POST" && gitCommitMatch?.[1]) {
+          if (!this.delegate.commitSessionChanges) {
+            sendJson(res, 501, { error: "Git commit endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(gitCommitMatch[1]);
+          const body = await readJsonBody(req);
+          const message = typeof body.message === "string" ? body.message.trim() : "";
+          if (!message || message.length > MAX_COMMIT_MESSAGE_CHARS) {
+            sendJson(res, 400, {
+              error: `Commit message must be 1..${MAX_COMMIT_MESSAGE_CHARS} characters`,
+            });
+            return;
+          }
+          let relPaths: string[] | undefined;
+          if (body.relPaths !== undefined) {
+            if (!Array.isArray(body.relPaths)) {
+              sendJson(res, 400, { error: "relPaths must be an array of relative file paths" });
+              return;
+            }
+            const validated: string[] = [];
+            for (const rawItem of body.relPaths) {
+              if (typeof rawItem !== "string") {
+                sendJson(res, 400, { error: "Invalid relPath entry" });
+                return;
+              }
+              const safeItem = sanitizeSafeRelativePath(rawItem, { allowEmpty: false });
+              if (!safeItem) {
+                sendJson(res, 400, { error: `Unsafe relPath: ${rawItem}` });
+                return;
+              }
+              validated.push(safeItem);
+            }
+            relPaths = validated;
+          }
+          if (this.inFlightWorkspaceOps.has(sessionId)) {
+            sendJson(res, 409, { error: "Another workspace operation is in progress for this session" });
+            return;
+          }
+          this.inFlightWorkspaceOps.add(sessionId);
+          try {
+            const commitRes = await this.delegate.commitSessionChanges(sessionId, {
+              message,
+              ...(relPaths ? { relPaths } : {}),
+            });
+            this.delegate.onAudit?.(
+              "lan.git_commit",
+              `Remote device "${authed.label}" committed changes in session ${sessionId}`,
+              {
+                deviceId: authed.id,
+                sessionId,
+                ok: commitRes.ok,
+                commitHash: commitRes.commitHash,
+                relPathsCount: relPaths?.length ?? 0,
+              },
+              "info",
+            );
+            sendJson(res, 200, commitRes);
+          } finally {
+            this.inFlightWorkspaceOps.delete(sessionId);
+          }
+          return;
+        }
+
+        // #8 Local Dev Preview Targets Discovery & Allowlisted GET Proxy
+        const previewTargetsMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/preview\/targets$/);
+        if (method === "GET" && previewTargetsMatch?.[1]) {
+          if (!this.delegate.listPreviewTargets) {
+            sendJson(res, 501, { error: "Preview targets endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(previewTargetsMatch[1]);
+          const targets = await this.delegate.listPreviewTargets(sessionId);
+          const now = Date.now();
+          this.pruneExpiredPreviewPorts(now);
+          const validTargets = (Array.isArray(targets) ? targets : []).filter(
+            (t) =>
+              Number.isInteger(t.port) &&
+              t.port >= 1024 &&
+              t.port <= 65535 &&
+              t.port !== this.boundPort,
+          );
+          for (const target of validTargets) {
+            this.allowedPreviewPorts.set(target.port, now + PREVIEW_PORT_ALLOWLIST_TTL_MS);
+          }
+          sendJson(res, 200, { targets: validTargets });
+          return;
+        }
+
+        const previewProxyMatch = pathname.match(/^\/api\/preview\/proxy\/(\d{1,5})(\/.*)?$/);
+        if (previewProxyMatch?.[1]) {
+          if (method !== "GET") {
+            sendJson(res, 405, { error: "Preview proxy only allows GET requests" });
+            return;
+          }
+          if (!this.delegate.listPreviewTargets) {
+            sendJson(res, 501, { error: "Preview proxy is not configured" });
+            return;
+          }
+          const port = Number.parseInt(previewProxyMatch[1], 10);
+          const subPath = previewProxyMatch[2] || "/";
+          if (!this.isAllowedPreviewPort(port)) {
+            this.delegate.onAudit?.(
+              "lan.preview_port_blocked",
+              `Blocked preview proxy request to non-allowlisted port ${previewProxyMatch[1]}`,
+              { deviceId: authed.id, port: previewProxyMatch[1], subPath },
+              "warn",
+            );
+            sendJson(res, 403, { error: "Preview port is not allowed" });
+            return;
+          }
+          await this.proxyLocalPreview(port, subPath, url.searchParams, res);
           return;
         }
 

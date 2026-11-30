@@ -58,6 +58,7 @@ interface SseTicketEntry {
 
 const MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
 const DEFAULT_TUNNEL_TIMEOUT_MS = 30_000;
+const VOICE_TRANSCRIBE_TUNNEL_TIMEOUT_MS = 50_000;
 const SSE_TICKET_TTL_MS = 45_000;
 const AUTH_RATE_WINDOW_MS = 5 * 60 * 1000;
 const AUTH_MAX_FAILURES = 20;
@@ -675,7 +676,14 @@ export class AgyRelayServer {
         if (method === "GET" && tunnelMatch[2] === "/api/events") {
           await this.handleTunnelSse(req, res, hostId, upstreamPath, parsedUrl.searchParams.get("ticket"));
         } else {
-          await this.handleTunnelHttp(req, res, hostId, tunnelMatch[2], upstreamPath);
+          await this.handleTunnelHttp(
+            req,
+            res,
+            hostId,
+            tunnelMatch[2],
+            upstreamPath,
+            parsedUrl.searchParams.get("ticket"),
+          );
         }
         return;
       }
@@ -692,9 +700,27 @@ export class AgyRelayServer {
     hostId: string,
     apiPathname: string,
     upstreamPath: string,
+    ticket: string | null = null,
   ): Promise<void> {
+    let authorizedUserId: string | null = null;
     const auth = this.authenticateRequest(req);
-    if (!auth) {
+    if (auth) {
+      authorizedUserId = auth.userId;
+    } else if (
+      (req.method ?? "GET").toUpperCase() === "GET" &&
+      apiPathname.startsWith("/api/preview/proxy/") &&
+      ticket?.trim()
+    ) {
+      this.pruneExpiredTickets();
+      const trimmedTicket = ticket.trim();
+      const entry = this.sseTickets.get(trimmedTicket);
+      if (entry && entry.hostId === hostId && entry.expiresAt > Date.now()) {
+        this.sseTickets.delete(trimmedTicket);
+        authorizedUserId = entry.userId;
+      }
+    }
+
+    if (!authorizedUserId) {
       sendJson(res, 401, { error: "Unauthorized" });
       return;
     }
@@ -704,7 +730,7 @@ export class AgyRelayServer {
       sendJson(res, 404, { error: "桌面主机不存在" });
       return;
     }
-    if (hostRecord.userId !== auth.userId) {
+    if (hostRecord.userId !== authorizedUserId) {
       sendJson(res, 403, { error: "无权访问该桌面主机" });
       return;
     }
@@ -730,11 +756,15 @@ export class AgyRelayServer {
     }
 
     const reqId = `req_${crypto.randomBytes(8).toString("hex")}`;
+    const timeoutMs =
+      apiPathname === "/api/voice/transcribe" || upstreamPath.includes("/api/voice/transcribe")
+        ? Math.max(this.requestTimeoutMs, VOICE_TRANSCRIBE_TUNNEL_TIMEOUT_MS)
+        : this.requestTimeoutMs;
     const responsePromise = new Promise<TunnelHttpResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         agent.pendingHttp.delete(reqId);
         reject(new Error("Desktop host tunnel timeout"));
-      }, this.requestTimeoutMs);
+      }, timeoutMs);
       timer.unref?.();
       agent.pendingHttp.set(reqId, { resolve, reject, timer });
     });
@@ -783,7 +813,7 @@ export class AgyRelayServer {
           this.pruneExpiredTickets();
           this.sseTickets.set(parsed.ticket.trim(), {
             hostId,
-            userId: auth.userId,
+            userId: authorizedUserId,
             expiresAt: Date.now() + SSE_TICKET_TTL_MS,
           });
         }

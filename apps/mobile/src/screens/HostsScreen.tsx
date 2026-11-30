@@ -1,5 +1,6 @@
 import {
   ArrowRightLeft,
+  Bell,
   Check,
   Cloud,
   Gauge,
@@ -117,6 +118,8 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const setVoiceLanguage = useMobileStore((s) => s.setVoiceLanguage);
   const setVoiceTtsRate = useMobileStore((s) => s.setVoiceTtsRate);
   const speakBlock = useMobileStore((s) => s.speakBlock);
+  const notificationPrefs = useMobileStore((s) => s.notificationPrefs);
+  const setNotificationPrefs = useMobileStore((s) => s.setNotificationPrefs);
 
   const theme = useThemeStore((s) => s.theme);
   const setTheme = useThemeStore((s) => s.setTheme);
@@ -203,6 +206,14 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
     { key: "voiceTranscribe", label: "语音听写" },
     { key: "attachments", label: "附件上传" },
     { key: "quota", label: "额度查询" },
+    { key: "promptQueue", label: "排队引导" },
+    { key: "contextPicker", label: "上下文补全" },
+    { key: "snapshots", label: "快照回滚" },
+    { key: "files", label: "文件浏览" },
+    { key: "bgProcesses", label: "后台日志" },
+    { key: "worktree", label: "Worktree" },
+    { key: "gitCommit", label: "Git 提交" },
+    { key: "preview", label: "本地预览" },
   ];
 
   const enabledCapCount = capabilityItems.filter((item) => Boolean(capabilities[item.key])).length;
@@ -372,6 +383,80 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
           </div>
         </section>
 
+        {/* Lifecycle Push Notification Settings Card (#4) */}
+        <section
+          data-testid="notification-prefs-card"
+          className="porcelain-card flex flex-col gap-2.5 rounded-[16px] px-3.5 py-3"
+        >
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
+              <Bell className="h-3.5 w-3.5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                推送通知设置
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                按任务生命周期灵活控制手机本地推送提醒
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col divide-y divide-[var(--border-hairline)]">
+            {(
+              [
+                {
+                  key: "onApproval",
+                  label: "待审批提醒",
+                  desc: "权限确认、提问与新执行计划待审时通知",
+                },
+                {
+                  key: "onComplete",
+                  label: "任务完成提醒",
+                  desc: "切后台或非当前会话完成本轮回复时通知",
+                },
+                {
+                  key: "onError",
+                  label: "异常报错提醒",
+                  desc: "任务执行失败或触发上游异常时及时通知",
+                },
+              ] as Array<{
+                key: keyof typeof notificationPrefs;
+                label: string;
+                desc: string;
+              }>
+            ).map((item) => {
+              const enabled = Boolean(notificationPrefs[item.key]);
+              return (
+                <div key={item.key} className="flex items-center justify-between gap-3 py-2 first:pt-1 last:pb-0.5">
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      {item.label}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)]">{item.desc}</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={enabled}
+                    aria-label={item.label}
+                    onClick={() => setNotificationPrefs({ [item.key]: !enabled })}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                      enabled ? "bg-[var(--accent-brand)]" : "bg-[var(--bg-active)]"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
+                        enabled ? "translate-x-[22px]" : "translate-x-[3px]"
+                      }`}
+                    />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
         {/* Account & Model Quota Card */}
         <section className="porcelain-card flex flex-col gap-3 rounded-[16px] px-3.5 py-3">
           <div className="flex items-center gap-2">
@@ -465,7 +550,11 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                   <button
                     type="button"
                     disabled={relayLoading}
-                    onClick={() => void refreshRelayHosts()}
+                    onClick={() => {
+                      void refreshRelayHosts().catch((err) => {
+                        showToast(err instanceof Error ? err.message : String(err), "error");
+                      });
+                    }}
                     aria-label="刷新云端主机"
                     className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[9px] active:scale-95 disabled:opacity-50"
                   >
@@ -509,12 +598,16 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                         type="button"
                         disabled={!rh.online}
                         onClick={() => {
-                          void connectRelayHost(rh).then((ok) => {
-                            showToast(
-                              ok ? `已切换到云端主机 ${rh.name}` : "连接失败，请确认桌面端在线",
-                              ok ? "success" : "error",
-                            );
-                          });
+                          void connectRelayHost(rh)
+                            .then((ok) => {
+                              showToast(
+                                ok ? `已切换到云端主机 ${rh.name}` : "连接失败，请确认桌面端在线",
+                                ok ? "success" : "error",
+                              );
+                            })
+                            .catch((err) => {
+                              showToast(err instanceof Error ? err.message : String(err), "error");
+                            });
                         }}
                         className="shrink-0 rounded-[8px] bg-[var(--accent-brand-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-brand)] active:opacity-80 disabled:opacity-45"
                       >

@@ -58,6 +58,9 @@ nsis:
   perMachine: false
   deleteAppDataOnUninstall: false
 
+portable:
+  artifactName: "${productName}-${version}-${os}-${arch}-portable.${ext}"
+
 mac:
   category: public.app-category.developer-tools
   target:

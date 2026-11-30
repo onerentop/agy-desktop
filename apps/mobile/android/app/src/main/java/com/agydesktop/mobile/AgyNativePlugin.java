@@ -4,6 +4,8 @@ import android.Manifest;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -72,6 +74,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
                 @Permission(
                         alias = "microphone",
                         strings = { Manifest.permission.RECORD_AUDIO }
+                ),
+                @Permission(
+                        alias = "notifications",
+                        strings = { Manifest.permission.POST_NOTIFICATIONS }
                 )
         }
 )
@@ -99,9 +105,11 @@ public class AgyNativePlugin extends Plugin {
 
     private volatile TextToSpeech textToSpeech;
     private final AtomicBoolean ttsReady = new AtomicBoolean(false);
+    private volatile String activeTtsUtteranceId;
     private volatile String pendingTtsText;
     private volatile String pendingTtsLanguage;
     private volatile float pendingTtsRate = 1.05f;
+    private final AtomicBoolean notificationPermissionRequested = new AtomicBoolean(false);
 
     private static final class SseSession {
         final String id;
@@ -294,11 +302,6 @@ public class AgyNativePlugin extends Plugin {
 
     @PluginMethod
     public void notifyApproval(PluginCall call) {
-        String title = call.getString("title", "AGY 待审批");
-        String body = call.getString("body", "桌面端有新的审批请求等待处理");
-        String sessionId = call.getString("sessionId");
-        Integer count = call.getInt("count", 1);
-
         Context context = getContext();
         if (context == null) {
             call.resolve();
@@ -314,11 +317,39 @@ public class AgyNativePlugin extends Plugin {
                     Manifest.permission.POST_NOTIFICATIONS
             );
             if (granted != PackageManager.PERMISSION_GRANTED) {
+                if (notificationPermissionRequested.compareAndSet(false, true)) {
+                    requestPermissionForAlias("notifications", call, "notificationPermissionCallback");
+                    return;
+                }
                 Log.d(TAG, "POST_NOTIFICATIONS not granted; degrading notifyApproval gracefully");
                 call.resolve();
                 return;
             }
         }
+
+        postApprovalNotification(call);
+    }
+
+    @PermissionCallback
+    private void notificationPermissionCallback(PluginCall call) {
+        if (getPermissionState("notifications") == PermissionState.GRANTED) {
+            postApprovalNotification(call);
+        } else {
+            Log.d(TAG, "POST_NOTIFICATIONS denied by user; degrading notifyApproval gracefully");
+            call.resolve();
+        }
+    }
+
+    private void postApprovalNotification(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            call.resolve();
+            return;
+        }
+        String title = call.getString("title", "AGY 待审批");
+        String body = call.getString("body", "桌面端有新的审批请求等待处理");
+        String sessionId = call.getString("sessionId");
+        Integer count = call.getInt("count", 1);
 
         try {
             Intent launchIntent = new Intent(context, MainActivity.class);
@@ -363,6 +394,38 @@ public class AgyNativePlugin extends Plugin {
         }
 
         call.resolve();
+    }
+
+    @PluginMethod
+    public void writeClipboard(PluginCall call) {
+        final String text = call.getString("text", "");
+        mainHandler.post(() -> {
+            JSObject result = new JSObject();
+            Context context = getContext();
+            if (context == null) {
+                result.put("ok", false);
+                call.resolve(result);
+                return;
+            }
+            try {
+                ClipboardManager clipboard =
+                        (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard == null) {
+                    result.put("ok", false);
+                    call.resolve(result);
+                    return;
+                }
+                clipboard.setPrimaryClip(
+                        ClipData.newPlainText("AGY Remote", text != null ? text : "")
+                );
+                result.put("ok", true);
+                call.resolve(result);
+            } catch (Exception err) {
+                Log.w(TAG, "writeClipboard failed", err);
+                result.put("ok", false);
+                call.resolve(result);
+            }
+        });
     }
 
     @PluginMethod
@@ -1098,17 +1161,41 @@ public class AgyNativePlugin extends Plugin {
                             active.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                                 @Override
                                 public void onStart(String utteranceId) {
-                                    emitTtsState(true);
+                                    if (utteranceId != null && utteranceId.equals(activeTtsUtteranceId)) {
+                                        emitTtsState(true, false);
+                                    }
                                 }
 
                                 @Override
                                 public void onDone(String utteranceId) {
-                                    emitTtsState(false);
+                                    if (utteranceId != null && utteranceId.equals(activeTtsUtteranceId)) {
+                                        activeTtsUtteranceId = null;
+                                        emitTtsState(false, false);
+                                    }
+                                }
+
+                                @Override
+                                public void onStop(String utteranceId, boolean interrupted) {
+                                    if (utteranceId != null && utteranceId.equals(activeTtsUtteranceId)) {
+                                        activeTtsUtteranceId = null;
+                                        emitTtsState(false, false);
+                                    }
                                 }
 
                                 @Override
                                 public void onError(String utteranceId) {
-                                    emitTtsState(false);
+                                    if (utteranceId != null && utteranceId.equals(activeTtsUtteranceId)) {
+                                        activeTtsUtteranceId = null;
+                                        emitTtsState(false, true);
+                                    }
+                                }
+
+                                @Override
+                                public void onError(String utteranceId, int errorCode) {
+                                    if (utteranceId != null && utteranceId.equals(activeTtsUtteranceId)) {
+                                        activeTtsUtteranceId = null;
+                                        emitTtsState(false, true);
+                                    }
                                 }
                             });
                             String queued = pendingTtsText;
@@ -1120,6 +1207,7 @@ public class AgyNativePlugin extends Plugin {
                     } else {
                         ttsReady.set(false);
                         pendingTtsText = null;
+                        activeTtsUtteranceId = null;
                         TextToSpeech failed = textToSpeech;
                         textToSpeech = null;
                         if (failed != null) {
@@ -1129,7 +1217,7 @@ public class AgyNativePlugin extends Plugin {
                                 // ignore
                             }
                         }
-                        emitTtsState(false);
+                        emitTtsState(false, true);
                     }
                 });
                 call.resolve();
@@ -1150,6 +1238,7 @@ public class AgyNativePlugin extends Plugin {
     public void stopSpeak(PluginCall call) {
         mainHandler.post(() -> {
             pendingTtsText = null;
+            activeTtsUtteranceId = null;
             TextToSpeech tts = this.textToSpeech;
             if (tts != null) {
                 try {
@@ -1158,7 +1247,7 @@ public class AgyNativePlugin extends Plugin {
                     // ignore
                 }
             }
-            emitTtsState(false);
+            emitTtsState(false, false);
             call.resolve();
         });
     }
@@ -1174,16 +1263,26 @@ public class AgyNativePlugin extends Plugin {
             }
             tts.setLanguage(targetLocale);
             tts.setSpeechRate(rate);
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agy_tts_" + System.currentTimeMillis());
+            String utteranceId = "agy_tts_" + System.currentTimeMillis();
+            activeTtsUtteranceId = utteranceId;
+            int speakStatus = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId);
+            if (speakStatus != TextToSpeech.SUCCESS) {
+                activeTtsUtteranceId = null;
+                emitTtsState(false, true);
+            }
         } catch (Exception err) {
             Log.w(TAG, "Failed to speak text", err);
-            emitTtsState(false);
+            activeTtsUtteranceId = null;
+            emitTtsState(false, true);
         }
     }
 
-    private void emitTtsState(boolean speaking) {
+    private void emitTtsState(boolean speaking, boolean failed) {
         JSObject obj = new JSObject();
         obj.put("speaking", speaking);
+        if (failed) {
+            obj.put("failed", true);
+        }
         notifyListeners("ttsState", obj);
     }
 
@@ -1224,17 +1323,27 @@ public class AgyNativePlugin extends Plugin {
                     call.reject("Failed to create download entry");
                     return;
                 }
-                try (OutputStream out = resolver.openOutputStream(itemUri)) {
-                    if (out == null) {
-                        call.reject("Failed to open download output stream");
-                        return;
+                try {
+                    try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                        if (out == null) {
+                            resolver.delete(itemUri, null, null);
+                            call.reject("Failed to open download output stream");
+                            return;
+                        }
+                        out.write(bytes);
+                        out.flush();
                     }
-                    out.write(bytes);
-                    out.flush();
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.Downloads.IS_PENDING, 0);
+                    resolver.update(itemUri, done, null, null);
+                } catch (Exception writeErr) {
+                    try {
+                        resolver.delete(itemUri, null, null);
+                    } catch (Exception ignored) {
+                        // ignore cleanup failure
+                    }
+                    throw writeErr;
                 }
-                ContentValues done = new ContentValues();
-                done.put(MediaStore.Downloads.IS_PENDING, 0);
-                resolver.update(itemUri, done, null, null);
                 location = "文件管理 › Download › AGY-Remote › " + safeName;
             } else {
                 File baseDir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);

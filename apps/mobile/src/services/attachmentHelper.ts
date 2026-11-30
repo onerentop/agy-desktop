@@ -25,7 +25,16 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function readFileAsDataUrl(file: Blob): Promise<string> {
+async function readFileAsDataUrl(file: Blob): Promise<string> {
+  if (typeof FileReader === "undefined") {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    const fallbackMime = file.type || "application/octet-stream";
+    return `data:${fallbackMime};base64,${btoa(binary)}`;
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -117,10 +126,30 @@ async function compressImageDataUrl(
   });
 }
 
+const UNSUPPORTED_NON_IMAGE_EXT_RE =
+  /\.(mp4|mov|m4v|avi|mkv|webm|flv|wmv|mp3|wav|m4a|aac|flac|ogg|opus|apk|ipa|exe|msi|dmg|pkg|deb|rpm|appimage|so|dll|dylib|bin|iso)$/i;
+
 export async function prepareFileForMobileUpload(file: File): Promise<PreparedAttachmentPayload> {
   const mime = (file.type || "").toLowerCase();
+  const isTypeScriptCode = /\.(ts|tsx|mts|cts)$/i.test(file.name || "");
+  const effectiveMime =
+    isTypeScriptCode &&
+    (!mime || mime === "video/mp2t" || mime === "video/mp2ts" || mime === "video/vnd.dlna.mpeg-tts")
+      ? "text/typescript"
+      : mime;
   const isImage =
-    mime.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|heic)$/i.test(file.name);
+    effectiveMime.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|heic)$/i.test(file.name);
+
+  if (
+    !isImage &&
+    (effectiveMime.startsWith("video/") ||
+      effectiveMime.startsWith("audio/") ||
+      UNSUPPORTED_NON_IMAGE_EXT_RE.test(file.name || ""))
+  ) {
+    throw new Error(
+      `暂不支持发送音视频或安装包文件「${file.name || "未命名文件"}」，请选择图片、代码或文档`,
+    );
+  }
 
   if (!isImage && file.size > MAX_MOBILE_ATTACHMENT_BYTES) {
     throw new Error(
@@ -134,8 +163,8 @@ export async function prepareFileForMobileUpload(file: File): Promise<PreparedAt
     const rawSize = estimateBase64Bytes(rawB64);
 
     // Compress large photos/screenshots for fast LAN & Cloud Relay upload
-    if (rawSize > 320 * 1024 || mime === "image/heic" || !mime) {
-      const compressed = await compressImageDataUrl(rawDataUrl, mime || "image/jpeg");
+    if (rawSize > 320 * 1024 || effectiveMime === "image/heic" || !effectiveMime) {
+      const compressed = await compressImageDataUrl(rawDataUrl, effectiveMime || "image/jpeg");
       if (compressed && compressed.sizeBytes <= MAX_MOBILE_ATTACHMENT_BYTES) {
         const extAdjustedName =
           compressed.mimeType === "image/jpeg" && !/\.jpe?g$/i.test(file.name)
@@ -160,7 +189,7 @@ export async function prepareFileForMobileUpload(file: File): Promise<PreparedAt
 
     return {
       name: file.name || "image.png",
-      mimeType: mime || "image/png",
+      mimeType: effectiveMime || "image/png",
       type: "image",
       dataBase64: rawB64,
       sizeBytes: rawSize,
@@ -178,7 +207,7 @@ export async function prepareFileForMobileUpload(file: File): Promise<PreparedAt
 
   return {
     name: file.name || "attachment.txt",
-    mimeType: mime || "text/plain",
+    mimeType: effectiveMime || "text/plain",
     type: "file",
     dataBase64: fileB64,
     sizeBytes: fileSize,

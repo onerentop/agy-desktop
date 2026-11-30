@@ -23,6 +23,7 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
         CAPPluginMethod(name: "speakText", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stopSpeak", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportTextFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "writeClipboard", returnType: CAPPluginReturnPromise),
     ]
 
     private static let defaultFetchTimeoutSeconds: TimeInterval = 15.0
@@ -332,6 +333,37 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
         }
     }
 
+    // MARK: - Native Clipboard Write
+
+    @objc public func writeClipboard(_ call: CAPPluginCall) {
+        let text = call.getString("text") ?? ""
+        DispatchQueue.main.async {
+            UIPasteboard.general.string = text
+            call.resolve(["ok": true])
+        }
+    }
+
+    private func findTopPresenter() -> UIViewController? {
+        guard var current = self.bridge?.viewController,
+              !current.isBeingDismissed,
+              !current.isBeingPresented,
+              current.viewIfLoaded?.window != nil else {
+            return nil
+        }
+        while let presented = current.presentedViewController {
+            if presented.isBeingDismissed || presented.isBeingPresented {
+                return nil
+            }
+            current = presented
+        }
+        guard !current.isBeingDismissed,
+              !current.isBeingPresented,
+              current.viewIfLoaded?.window != nil else {
+            return nil
+        }
+        return current
+    }
+
     // MARK: - Native QR Code Scanner (AVFoundation)
 
     @objc public func scanQrCode(_ call: CAPPluginCall) {
@@ -345,7 +377,7 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
 
         let presentScanner = {
             DispatchQueue.main.async {
-                guard let presenter = self.bridge?.viewController else {
+                guard let presenter = self.findTopPresenter() else {
                     call.resolve([
                         "cancelled": true,
                         "reason": "camera_unavailable",
@@ -353,7 +385,10 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
                     return
                 }
 
+                var resolved = false
                 let scannerVC = AgyQrScannerViewController { result in
+                    guard !resolved else { return }
+                    resolved = true
                     switch result {
                     case .scanned(let code):
                         self.triggerHaptic(style: "success")
@@ -367,6 +402,15 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
                 }
                 scannerVC.modalPresentationStyle = .fullScreen
                 presenter.present(scannerVC, animated: true, completion: nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    if !resolved && scannerVC.presentingViewController == nil {
+                        resolved = true
+                        call.resolve([
+                            "cancelled": true,
+                            "reason": "camera_unavailable",
+                        ])
+                    }
+                }
             }
         }
 
@@ -519,6 +563,7 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
         }
         audioCaptureFileUrl = nil
         audioCaptureStartAt = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     // MARK: - On-Device Speech Recognition (SFSpeechRecognizer)
@@ -627,6 +672,7 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
     @objc public func speakText(_ call: CAPPluginCall) {
         let text = (call.getString("text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
+            notifyListeners("ttsState", data: ["speaking": false, "failed": true])
             call.resolve()
             return
         }
@@ -661,7 +707,8 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
             if self.speechSynthesizer.isSpeaking {
                 self.speechSynthesizer.stopSpeaking(at: .immediate)
             }
-            self.notifyListeners("ttsState", data: ["speaking": false])
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            self.notifyListeners("ttsState", data: ["speaking": false, "failed": false])
             call.resolve()
         }
     }
@@ -703,7 +750,7 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
 
         let location = "文件 App › 我的 iPhone › AGY Remote › Exports"
         DispatchQueue.main.async {
-            guard let presenter = self.bridge?.viewController else {
+            guard let presenter = self.findTopPresenter() else {
                 call.resolve([
                     "saved": true,
                     "shared": false,
@@ -748,16 +795,29 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
                     "location": location,
                 ])
             }
-            presenter.present(activityVC, animated: true)
+            presenter.present(activityVC, animated: true, completion: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                if !resolved && activityVC.presentingViewController == nil {
+                    resolved = true
+                    call.resolve([
+                        "saved": true,
+                        "shared": false,
+                        "cancelled": false,
+                        "filename": safeName,
+                        "location": location,
+                    ])
+                }
+            }
         }
     }
 
     public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
-        notifyListeners("ttsState", data: ["speaking": true])
+        notifyListeners("ttsState", data: ["speaking": true, "failed": false])
     }
 
     public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        notifyListeners("ttsState", data: ["speaking": false])
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        notifyListeners("ttsState", data: ["speaking": false, "failed": false])
     }
 
     public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
@@ -765,7 +825,8 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
             ttsSuppressNextCancel = false
             return
         }
-        notifyListeners("ttsState", data: ["speaking": false])
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        notifyListeners("ttsState", data: ["speaking": false, "failed": false])
     }
 }
 

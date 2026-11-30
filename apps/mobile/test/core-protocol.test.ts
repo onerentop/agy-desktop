@@ -1,6 +1,7 @@
 import type { AcpNormalizedEvent, PlanApproval, Project, Session } from "@agy-desktop/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiClient, MobileApiError } from "../src/services/apiClient.ts";
+import { prepareFileForMobileUpload } from "../src/services/attachmentHelper.ts";
 import {
   type HapticOptions,
   type MobileBridge,
@@ -17,7 +18,10 @@ import {
 } from "../src/services/pairLinkParser.ts";
 import { computeReconnectDelayMs, SseManager } from "../src/services/sseManager.ts";
 import {
+  DEFAULT_BUILTIN_SNIPPETS,
+  MOBILE_DRAFTS_STORAGE_KEY,
   MOBILE_HOSTS_STORAGE_KEY,
+  MOBILE_SNIPPETS_STORAGE_KEY,
   resetMobileStoreForTest,
   useMobileStore,
 } from "../src/stores/mobileStore.ts";
@@ -928,5 +932,509 @@ describe("mobileStore", () => {
     const r3 = await useMobileStore.getState().translateThought(sample, "zh-CN");
     expect(r3.translated).toBe(true);
     expect(translateCalls).toBe(1);
+  });
+});
+
+describe("attachmentHelper (prepareFileForMobileUpload)", () => {
+  it("normalizes TypeScript files misclassified as video/mp2t to text/typescript while still rejecting real videos", async () => {
+    const tsFile = new File(["export const x = 1;"], "app.ts", { type: "video/mp2t" });
+    const preparedTs = await prepareFileForMobileUpload(tsFile);
+    expect(preparedTs.type).toBe("file");
+    expect(preparedTs.name).toBe("app.ts");
+    expect(preparedTs.mimeType).toBe("text/typescript");
+    expect(Buffer.from(preparedTs.dataBase64, "base64").toString("utf8")).toBe(
+      "export const x = 1;",
+    );
+
+    const mtsFile = new File(["export default 42;"], "mod.mts", { type: "video/mp2ts" });
+    const preparedMts = await prepareFileForMobileUpload(mtsFile);
+    expect(preparedMts.type).toBe("file");
+    expect(preparedMts.mimeType).toBe("text/typescript");
+
+    const mp4File = new File(["fake-mp4-data"], "clip.mp4", { type: "video/mp4" });
+    await expect(prepareFileForMobileUpload(mp4File)).rejects.toThrow(/暂不支持发送音视频/);
+  });
+});
+
+describe("Stage 2 Mobile Data Layer (Persisted Drafts/Snippets, Lifecycle Notifications & Top 1-8 APIs)", () => {
+  beforeEach(() => {
+    Object.defineProperty(globalThis, "localStorage", {
+      value: new MemoryStorage(),
+      configurable: true,
+      writable: true,
+    });
+    resetMobileStoreForTest();
+  });
+
+  afterEach(() => {
+    setMobileBridgeForTest(null);
+    resetMobileStoreForTest();
+  });
+
+  it("persists drafts (max 8000 chars, max 40 sessions) and snippets CRUD to localStorage", () => {
+    const store = useMobileStore.getState();
+
+    // 1. Draft persistence, truncation & 40-session LRU cap
+    for (let i = 1; i <= 42; i += 1) {
+      store.setSessionDraft(`sess-${i}`, `draft-${i}`);
+    }
+    store.setSessionDraft("sess-long", "a".repeat(8500));
+
+    const persistedRaw = globalThis.localStorage.getItem(MOBILE_DRAFTS_STORAGE_KEY);
+    expect(persistedRaw).toBeTruthy();
+    const persisted = JSON.parse(persistedRaw!) as Record<string, string>;
+    expect(Object.keys(persisted)).toHaveLength(40);
+    expect(persisted["__default__::sess-1"]).toBeUndefined();
+    expect(persisted["__default__::sess-long"]?.length).toBe(8000);
+
+    // Clear in-memory state and hydrate back from localStorage
+    useMobileStore.setState({ draftsBySession: {} });
+    useMobileStore.getState().hydrateFromStorage();
+    expect(useMobileStore.getState().draftsBySession["sess-42"]).toBe("draft-42");
+    expect(useMobileStore.getState().draftsBySession["sess-long"]?.length).toBe(8000);
+
+    // 2. Snippets defaults & CRUD persistence
+    expect(useMobileStore.getState().snippets).toHaveLength(DEFAULT_BUILTIN_SNIPPETS.length);
+    const added = useMobileStore.getState().addSnippet({
+      title: "检查构建产物",
+      content: "检查 dist 目录体积与 sourcemap 配置",
+    });
+    useMobileStore.getState().updateSnippet(added.id, { title: "核查构建产物" });
+    expect(globalThis.localStorage.getItem(MOBILE_SNIPPETS_STORAGE_KEY)).toContain("核查构建产物");
+
+    useMobileStore.getState().removeSnippet(added.id);
+    useMobileStore.setState({ snippets: [] });
+    useMobileStore.getState().hydrateFromStorage();
+    expect(useMobileStore.getState().snippets.some((s) => s.id === added.id)).toBe(false);
+    expect(useMobileStore.getState().snippets).toHaveLength(DEFAULT_BUILTIN_SNIPPETS.length);
+  });
+
+  it("handles queue_updated, Top 1-8 API pass-through actions, and lifecycle notifications with prefs & dedup", async () => {
+    const pendingPlan: PlanApproval = {
+      id: "plan-stage2-1",
+      sessionId: "sess-s2",
+      turnId: "turn-s2",
+      kind: "plan",
+      version: 1,
+      title: "上线前最终检查计划",
+      planMarkdown: "## 检查项",
+      status: "pending",
+      approvedPermissionMode: null,
+      artifactRelPath: null,
+      artifactSha256: null,
+      executionState: null,
+      createdAt: Date.now(),
+      resolvedAt: null,
+    };
+
+    const mock = createMockBridge((req) => {
+      const url = new URL(req.url);
+      if (req.method === "POST" && url.pathname === "/api/pair") {
+        return jsonRes({
+          token: "tok-stage2",
+          device: {
+            id: "dev-s2",
+            label: "iPhone S2",
+            userAgent: "AGY",
+            pairedAt: 1,
+            lastSeenAt: 1,
+          },
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/status") {
+        return jsonRes({
+          ok: true,
+          deviceId: "dev-s2",
+          label: "iPhone S2",
+          pairedAt: 1,
+          allowRemoteFullAccess: false,
+          capabilities: {
+            projects: true,
+            models: true,
+            createSession: true,
+            updateSession: true,
+            diff: true,
+            plans: true,
+            approvals: true,
+            promptQueue: true,
+            contextPicker: true,
+            compact: true,
+            snapshots: true,
+            todos: true,
+            files: true,
+            bgProcesses: true,
+            worktree: true,
+            gitCommit: true,
+            preview: true,
+          },
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/projects") {
+        return jsonRes([makeProject("proj-1", "agy-desktop")]);
+      }
+      if (req.method === "GET" && url.pathname === "/api/models") {
+        return jsonRes({ models: [], defaultModelId: null, defaultThoughtLevel: null });
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions") {
+        return jsonRes([makeSession("sess-s2", "Stage2 会话")]);
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions/sess-s2/transcript") {
+        return jsonRes({
+          session: makeSession("sess-s2", "Stage2 会话"),
+          blocks: [],
+          pendingPermissions: [],
+          pendingAsks: [],
+          pendingPlans: [],
+          queuedPrompts: [],
+          todos: [],
+          isRunning: false,
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions/sess-s2/diff") {
+        return jsonRes({
+          status: { isGitRepo: true, branch: "main", dirtyCount: 0 },
+          entries: [],
+          projectPath: "/workspace/agy-desktop",
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/approvals") {
+        return jsonRes({ permissions: [], asks: [], plans: [pendingPlan] });
+      }
+      if (req.method === "POST" && url.pathname === "/api/events/ticket") {
+        return jsonRes({ ticket: "tkt-preview-1", expiresInMs: 30_000 });
+      }
+      if (req.method === "DELETE" && url.pathname === "/api/sessions/sess-s2/queue/q1") {
+        return jsonRes({ ok: true });
+      }
+      if (req.method === "POST" && url.pathname === "/api/sessions/sess-s2/queue/q2/steer") {
+        return jsonRes({ ok: true, turnId: "turn-steered" });
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions/sess-s2/files/search") {
+        return jsonRes({ projectPath: "/workspace/agy-desktop", files: ["src/App.tsx"] });
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions/sess-s2/skills") {
+        return jsonRes({
+          skills: [
+            {
+              id: "sk1",
+              name: "Trellis Check",
+              description: "校验",
+              scope: "project",
+              slug: "trellis-check",
+            },
+          ],
+        });
+      }
+      if (req.method === "POST" && url.pathname === "/api/sessions/sess-s2/compact") {
+        return jsonRes({ ok: true });
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions/sess-s2/snapshots") {
+        return jsonRes({ snapshots: [] });
+      }
+      if (req.method === "POST" && url.pathname === "/api/sessions/sess-s2/snapshots/turn-1/rollback") {
+        return jsonRes({ ok: true, rolledBackPaths: ["src/App.tsx"] });
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions/sess-s2/todos") {
+        return jsonRes({
+          todos: [
+            {
+              id: "td-1",
+              sessionId: "sess-s2",
+              content: "验证 Stage 2",
+              status: "completed",
+              priority: "high",
+              sortOrder: 0,
+              updatedAt: 1,
+            },
+          ],
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions/sess-s2/files/tree") {
+        return jsonRes({
+          projectPath: "/workspace/agy-desktop",
+          entries: [{ name: "src", relPath: "src", isDir: true }],
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions/sess-s2/files/read") {
+        return jsonRes({
+          path: "src/App.tsx",
+          content: "export function App() {}",
+          truncated: false,
+          language: "typescript",
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions/sess-s2/bg") {
+        return jsonRes({ processes: [] });
+      }
+      if (req.method === "GET" && url.pathname === "/api/bg/bg-1/output") {
+        return jsonRes({ id: "bg-1", output: "ready on 5173", truncated: false });
+      }
+      if (req.method === "POST" && url.pathname === "/api/bg/bg-1/stop") {
+        return jsonRes({ ok: true, id: "bg-1" });
+      }
+      if (req.method === "GET" && url.pathname === "/api/projects/proj-1/worktree/probe") {
+        return jsonRes({
+          isGitRepo: true,
+          hasCommits: true,
+          isDetachedHead: false,
+          isDirty: false,
+          currentBranch: "main",
+          canCreate: true,
+          reason: null,
+        });
+      }
+      if (req.method === "POST" && url.pathname === "/api/sessions/sess-s2/git/commit") {
+        return jsonRes({ ok: true, commitHash: "deadbeef" });
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions/sess-s2/preview/targets") {
+        return jsonRes({
+          targets: [
+            {
+              id: "tab:1",
+              title: "Vite",
+              url: "http://127.0.0.1:5173/",
+              port: 5173,
+              path: "/",
+              source: "preview_tab",
+            },
+          ],
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/preview/proxy/5173/") {
+        return {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+          body: "<html><body>Hello Mobile Preview</body></html>",
+        };
+      }
+      return jsonRes({ error: "Not found" }, 404);
+    });
+    setMobileBridgeForTest(mock.bridge);
+
+    await useMobileStore.getState().pairHost({
+      baseUrl: "http://127.0.0.1:39393",
+      code: "123456",
+    });
+
+    // Live queue_updated event updates transcript.queuedPrompts immediately
+    useMobileStore.getState().handleAgyEvent({
+      type: "queue_updated",
+      sessionId: "sess-s2",
+      queue: [
+        { id: "q1", text: "第一条", attachments: [], createdAt: 1 },
+        { id: "q2", text: "第二条", attachments: [], createdAt: 2 },
+      ],
+    });
+    expect(useMobileStore.getState().transcript.queuedPrompts?.map((q) => q.id)).toEqual([
+      "q1",
+      "q2",
+    ]);
+
+    await useMobileStore.getState().removeQueuedPrompt("q1");
+    expect(useMobileStore.getState().transcript.queuedPrompts?.map((q) => q.id)).toEqual(["q2"]);
+
+    const steerRes = await useMobileStore.getState().steerQueuedPrompt("q2");
+    expect(steerRes).toMatchObject({ ok: true, turnId: "turn-steered" });
+
+    // Top 2-8 pass-through actions
+    expect((await useMobileStore.getState().searchSessionFiles("App")).files).toEqual([
+      "src/App.tsx",
+    ]);
+    expect((await useMobileStore.getState().listSessionSkills())[0]?.slug).toBe("trellis-check");
+    await useMobileStore.getState().compactSession("重点保留测试");
+    expect(await useMobileStore.getState().listTurnSnapshots()).toEqual([]);
+    expect((await useMobileStore.getState().rollbackTurnSnapshot("turn-1")).ok).toBe(true);
+    expect((await useMobileStore.getState().listSessionTodos())[0]?.id).toBe("td-1");
+    expect((await useMobileStore.getState().listSessionFileTree()).entries[0]?.name).toBe("src");
+    expect((await useMobileStore.getState().readSessionFile("src/App.tsx")).language).toBe(
+      "typescript",
+    );
+    expect(await useMobileStore.getState().listBgProcesses(true)).toEqual([]);
+    expect((await useMobileStore.getState().getBgOutput("bg-1")).output).toBe("ready on 5173");
+    expect((await useMobileStore.getState().stopBgProcess("bg-1")).ok).toBe(true);
+    expect((await useMobileStore.getState().probeProjectWorktree("proj-1")).canCreate).toBe(true);
+    expect((await useMobileStore.getState().commitSessionGit("feat: test")).commitHash).toBe(
+      "deadbeef",
+    );
+    expect((await useMobileStore.getState().listPreviewTargets())[0]?.port).toBe(5173);
+
+    const proxyUrl = await useMobileStore.getState().issuePreviewProxyUrl(5173, "/");
+    expect(proxyUrl).toBe("http://127.0.0.1:39393/api/preview/proxy/5173/?ticket=tkt-preview-1");
+    const previewHtml = await useMobileStore.getState().fetchPreviewContent(5173, "/");
+    expect(previewHtml.body).toContain("Hello Mobile Preview");
+
+    // Lifecycle notifications: foreground active session completion stays quiet;
+    // non-active session completion, error, and plan_updated notify with dedup & prefs toggle
+    useMobileStore.getState().handleAgyEvent({
+      type: "turn_completed",
+      sessionId: "sess-s2",
+      turnId: "turn-fg-quiet",
+      stopReason: "end_turn",
+      status: "completed",
+    });
+    expect(mock.notifications.some((n) => n.title === "任务已完成")).toBe(false);
+
+    useMobileStore.getState().handleAgyEvent({
+      type: "turn_completed",
+      sessionId: "sess-bg-other",
+      turnId: "turn-done-1",
+      stopReason: "end_turn",
+      status: "completed",
+    });
+    // Duplicate same turnId must be deduped
+    useMobileStore.getState().handleAgyEvent({
+      type: "turn_completed",
+      sessionId: "sess-bg-other",
+      turnId: "turn-done-1",
+      stopReason: "end_turn",
+      status: "completed",
+    });
+    useMobileStore.getState().handleAgyEvent({
+      type: "error",
+      sessionId: "sess-s2",
+      message: "上游模型限流",
+    });
+    useMobileStore.getState().handleAgyEvent({
+      type: "plan_updated",
+      sessionId: "sess-s2",
+    });
+    // Wait a tick for async loadApprovals().then(...) inside plan_updated
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(mock.notifications.some((n) => n.title === "任务已完成")).toBe(true);
+    expect(mock.notifications.filter((n) => n.title === "任务已完成")).toHaveLength(1);
+    expect(mock.notifications.some((n) => n.title === "任务执行异常")).toBe(true);
+    expect(mock.notifications.some((n) => n.title === "新的执行计划待审批")).toBe(true);
+
+    // Turning off onComplete suppresses new completion notifications
+    const beforeCount = mock.notifications.length;
+    useMobileStore.getState().setNotificationPrefs({ onComplete: false });
+    useMobileStore.getState().handleAgyEvent({
+      type: "turn_completed",
+      sessionId: "sess-bg-other",
+      turnId: "turn-done-2",
+      stopReason: "end_turn",
+      status: "completed",
+    });
+    expect(mock.notifications.length).toBe(beforeCount);
+  });
+
+  it("isolates persisted drafts per host namespace and clears lifecycle notification dedup on host switch / logout", async () => {
+    const mock = createMockBridge((req) => {
+      const url = new URL(req.url);
+      if (req.method === "GET" && url.pathname === "/api/status") {
+        return jsonRes({
+          ok: true,
+          deviceId: "dev-iso",
+          label: "Iso Phone",
+          pairedAt: 1,
+          allowRemoteFullAccess: false,
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions") {
+        return jsonRes({ sessions: [] });
+      }
+      if (req.method === "GET" && url.pathname === "/api/projects") {
+        return jsonRes({ projects: [] });
+      }
+      if (req.method === "GET" && url.pathname === "/api/models") {
+        return jsonRes({ models: [] });
+      }
+      if (req.method === "GET" && url.pathname === "/api/approvals") {
+        return jsonRes({ permissions: [], asks: [], plans: [] });
+      }
+      if (req.method === "POST" && url.pathname === "/api/events/ticket") {
+        return jsonRes({ ticket: "tkt-iso" });
+      }
+      if (req.method === "POST" && url.pathname === "/api/logout") {
+        return jsonRes({ ok: true });
+      }
+      return jsonRes({ ok: true });
+    });
+    setMobileBridgeForTest(mock.bridge);
+
+    const now = Date.now();
+    const hostA = {
+      id: "host-a",
+      name: "Host A",
+      baseUrl: "http://192.168.1.10:39393",
+      connectionKind: "lan" as const,
+      token: "tok-a",
+      deviceId: "dev-a",
+      deviceLabel: "Phone A",
+      lastConnectedAt: now,
+      latencyMs: 5,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const hostB = {
+      id: "host-b",
+      name: "Host B",
+      baseUrl: "http://192.168.1.20:39393",
+      connectionKind: "lan" as const,
+      token: "tok-b",
+      deviceId: "dev-b",
+      deviceLabel: "Phone B",
+      lastConnectedAt: now,
+      latencyMs: 8,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    useMobileStore.setState({
+      hosts: [hostA, hostB],
+      activeHostId: hostA.id,
+      activeSessionId: "sess-active",
+    });
+
+    // 1. Write draft on Host A
+    useMobileStore.getState().setSessionDraft("sess-shared", "主机A专属草稿");
+    expect(useMobileStore.getState().draftsBySession["sess-shared"]).toBe("主机A专属草稿");
+
+    // Trigger a completion notification for turn-iso-1 on Host A
+    useMobileStore.getState().handleAgyEvent({
+      type: "turn_completed",
+      sessionId: "sess-other",
+      turnId: "turn-iso-1",
+      stopReason: "end_turn",
+      status: "completed",
+    });
+    expect(mock.notifications.filter((n) => n.title === "任务已完成")).toHaveLength(1);
+
+    // 2. Switch to Host B -> Host A's draft MUST NOT leak into memory, and dedup set is cleared
+    await useMobileStore.getState().selectHost(hostB.id);
+    expect(useMobileStore.getState().draftsBySession["sess-shared"]).toBeUndefined();
+
+    // Same turnId on Host B can notify again because notifiedLifecycleKeys was cleared
+    useMobileStore.getState().handleAgyEvent({
+      type: "turn_completed",
+      sessionId: "sess-other",
+      turnId: "turn-iso-1",
+      stopReason: "end_turn",
+      status: "completed",
+    });
+    expect(mock.notifications.filter((n) => n.title === "任务已完成")).toHaveLength(2);
+
+    // Write draft on Host B
+    useMobileStore.getState().setSessionDraft("sess-shared", "主机B专属草稿");
+
+    // 3. Switch back to Host A -> restores Host A's draft accurately
+    await useMobileStore.getState().selectHost(hostA.id);
+    expect(useMobileStore.getState().draftsBySession["sess-shared"]).toBe("主机A专属草稿");
+
+    // 4. Logout Host A -> does not wipe Host B's persisted draft
+    await useMobileStore.getState().logoutActiveHost();
+    const afterLogout = JSON.parse(
+      globalThis.localStorage.getItem(MOBILE_DRAFTS_STORAGE_KEY) || "{}",
+    ) as Record<string, string>;
+    expect(afterLogout["host-b::sess-shared"]).toBe("主机B专属草稿");
+
+    // 5. Remove Host B -> deletes Host B's persisted drafts while keeping Host A's persisted drafts
+    useMobileStore.getState().removeHost(hostB.id);
+    const afterRemoveB = JSON.parse(
+      globalThis.localStorage.getItem(MOBILE_DRAFTS_STORAGE_KEY) || "{}",
+    ) as Record<string, string>;
+    expect(afterRemoveB["host-b::sess-shared"]).toBeUndefined();
+    expect(afterRemoveB["host-a::sess-shared"]).toBe("主机A专属草稿");
   });
 });

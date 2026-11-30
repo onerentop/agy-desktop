@@ -31,7 +31,10 @@ interface SessionDrawerProps {
   open: boolean;
   onClose: () => void;
   onSelectSession: (sessionId: string) => void;
+  onForkCompleted?: (sessionId: string) => void;
   onOpenNewSession: (projectId?: string | null) => void;
+  initialShowArchived?: boolean;
+  initialQuery?: string;
 }
 
 function loadCollapsedProjects(): Record<string, boolean> {
@@ -117,7 +120,10 @@ export function SessionDrawer({
   open,
   onClose,
   onSelectSession,
+  onForkCompleted,
   onOpenNewSession,
+  initialShowArchived = false,
+  initialQuery = "",
 }: SessionDrawerProps) {
   const projects = useMobileStore((s) => s.projects);
   const sessions = useMobileStore((s) => s.sessions);
@@ -129,7 +135,7 @@ export function SessionDrawer({
   const syncing = useMobileStore((s) => s.syncing);
   const syncAll = useMobileStore((s) => s.syncAll);
 
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [sortMode, setSortMode] = useState<MobileSessionSortMode>(() => loadSessionSort());
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>(() =>
@@ -137,7 +143,7 @@ export function SessionDrawer({
   );
   const [expandedLimits, setExpandedLimits] = useState<Record<string, boolean>>({});
   const [expandedSessionTrees, setExpandedSessionTrees] = useState<Record<string, boolean>>({});
-  const [showArchived, setShowArchived] = useState(false);
+  const [showArchived, setShowArchived] = useState(initialShowArchived);
   const [archivedExpanded, setArchivedExpanded] = useState(true);
   const [actionSessionId, setActionSessionId] = useState<string | null>(null);
 
@@ -285,6 +291,7 @@ export function SessionDrawer({
     pinnedSessions,
     tempSessions,
     archivedSessions,
+    totalArchivedCount,
     orphanProjectGroups,
     sessionsByProjectId,
     totalRootCount,
@@ -365,12 +372,17 @@ export function SessionDrawer({
       pinnedSessions: pinned,
       tempSessions: temp,
       archivedSessions: archived,
+      totalArchivedCount: rawArchived.length,
       orphanProjectGroups: orphans,
       sessionsByProjectId: byProj,
       totalRootCount: rootRegular.length,
       visibleRootCount: filteredRoots.length,
     };
   }, [sessions, projects, projectById, sortMode, normalizedQuery, doesSessionOrDescendantMatch]);
+
+  const hasVisibleArchived = archivedSessions.length > 0 && (showArchived || Boolean(normalizedQuery));
+  const matchedSearchCount = visibleRootCount + archivedSessions.length;
+  const totalSearchCount = totalRootCount + totalArchivedCount;
 
   const actionSession = useMemo(
     () => (actionSessionId ? (sessions.find((s) => s.id === actionSessionId) ?? null) : null),
@@ -684,14 +696,15 @@ export function SessionDrawer({
         <div className="no-scrollbar flex-1 overflow-y-auto px-2 pb-4 pt-1">
           {normalizedQuery ? (
             <div className="mb-2 px-2 text-[11px] text-[var(--text-muted)]">
-              匹配 {visibleRootCount} / {totalRootCount} 个会话
+              匹配 {matchedSearchCount} / {totalSearchCount} 个会话
             </div>
           ) : null}
 
           {pinnedSessions.length === 0 &&
           visibleProjects.length === 0 &&
           orphanProjectGroups.length === 0 &&
-          tempSessions.length === 0 ? (
+          tempSessions.length === 0 &&
+          !hasVisibleArchived ? (
             <div className="px-3 py-10 text-center text-[12.5px] text-[var(--text-muted)]">
               {normalizedQuery
                 ? `未找到包含「${query.trim()}」的会话`
@@ -898,7 +911,7 @@ export function SessionDrawer({
               ) : null}
 
               {/* ARCHIVED Sessions Section (matching Desktop Sidebar) */}
-              {archivedSessions.length > 0 && (showArchived || Boolean(normalizedQuery)) ? (
+              {hasVisibleArchived ? (
                 <div className="mt-3">
                   <button
                     type="button"
@@ -982,6 +995,10 @@ export function SessionDrawer({
         onClose={() => setActionSessionId(null)}
         onSelectSession={(sid) => {
           onSelectSession(sid);
+          onClose();
+        }}
+        onForkCompleted={(sid) => {
+          onForkCompleted?.(sid);
           onClose();
         }}
       />

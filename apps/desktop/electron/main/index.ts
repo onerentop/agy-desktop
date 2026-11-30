@@ -21,7 +21,7 @@ import { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import { ExtensionsService } from "./extensionsService.ts";
 import { RustHostClient } from "./hostClient.ts";
 import { registerIpcHandlers } from "./ipc.ts";
-import { LanWebUiServer } from "./lanWebUiServer.ts";
+import { LanWebUiServer, type RemotePreviewTarget } from "./lanWebUiServer.ts";
 import { LauncherService } from "./launcherService.ts";
 import { LocalAppsService } from "./localApps.ts";
 import { applyElectronProxy } from "./networkProxy.ts";
@@ -78,6 +78,75 @@ let thoughtTranslatorInstance: ThoughtTranslatorService | null = null;
 let voiceServiceInstance: VoiceService | null = null;
 let isForceQuitting = false;
 
+const REMOTE_ATTACHMENTS_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+const REMOTE_ATTACHMENTS_MAX_TOTAL_BYTES = 200 * 1024 * 1024;
+const REMOTE_ATTACHMENTS_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+let lastRemoteAttachmentsPruneAt = 0;
+let remoteAttachmentsPruneInFlight: Promise<void> | null = null;
+
+async function pruneRemoteAttachmentsDir(dir: string): Promise<void> {
+  if (remoteAttachmentsPruneInFlight) {
+    return remoteAttachmentsPruneInFlight;
+  }
+  const now = Date.now();
+  if (
+    lastRemoteAttachmentsPruneAt > 0 &&
+    now - lastRemoteAttachmentsPruneAt < REMOTE_ATTACHMENTS_PRUNE_INTERVAL_MS
+  ) {
+    return;
+  }
+  lastRemoteAttachmentsPruneAt = now;
+
+  const run = (async () => {
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    const survivors: Array<{ filePath: string; size: number; mtimeMs: number }> = [];
+    let totalBytes = 0;
+
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const filePath = path.join(dir, entry.name);
+      let stat: fs.Stats;
+      try {
+        stat = await fs.promises.stat(filePath);
+      } catch {
+        continue;
+      }
+      if (now - stat.mtimeMs > REMOTE_ATTACHMENTS_MAX_AGE_MS) {
+        await fs.promises.unlink(filePath).catch(() => {});
+      } else {
+        survivors.push({ filePath, size: stat.size, mtimeMs: stat.mtimeMs });
+        totalBytes += stat.size;
+      }
+    }
+
+    if (totalBytes > REMOTE_ATTACHMENTS_MAX_TOTAL_BYTES) {
+      survivors.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      for (const item of survivors) {
+        if (totalBytes <= REMOTE_ATTACHMENTS_MAX_TOTAL_BYTES) break;
+        try {
+          await fs.promises.unlink(item.filePath);
+          totalBytes -= item.size;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+            totalBytes -= item.size;
+          }
+        }
+      }
+    }
+  })().finally(() => {
+    remoteAttachmentsPruneInFlight = null;
+  });
+
+  remoteAttachmentsPruneInFlight = run;
+  return run;
+}
+
 function showAndFocusMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -119,6 +188,8 @@ app
 
     const defaultUserDataDir = app.getPath("userData");
     const { dataDir: userDataDir } = readEffectiveDataDir(defaultUserDataDir);
+    const remoteAttachmentsDir = path.join(userDataDir, "remote-attachments");
+    void pruneRemoteAttachmentsDir(remoteAttachmentsDir).catch(() => {});
     configureWorkspaceTrustStore(userDataDir);
     void registerWindowsAppUserModelIdentity(userDataDir).catch(() => {});
     const dbPath = path.join(userDataDir, "data", "agy-desktop.sqlite");
@@ -469,6 +540,23 @@ app
       cacheFilePath: path.join(userDataDir, "thought-translations-cache.json"),
     });
     const activeThoughtTranslator = thoughtTranslatorInstance;
+    const activePreviewManager = previewManager;
+
+    const resolveProjectRootPath = async (projectId: string): Promise<string | null> => {
+      const projects = await activeHost
+        .call("project.list", { includeArchived: true })
+        .catch(() => []);
+      const matched = projects.find((p) => p.id === projectId);
+      return matched?.rootPath ?? null;
+    };
+
+    const resolveSessionProjectPath = async (sessionId: string): Promise<string | null> => {
+      const session = await activeHost.call("session.get", { id: sessionId }).catch(() => null);
+      if (!session) return null;
+      if (session.worktreePath) return session.worktreePath;
+      if (!session.projectId) return null;
+      return resolveProjectRootPath(session.projectId);
+    };
 
     lanWebUiServer = new LanWebUiServer({
       devicesFilePath: path.join(userDataDir, "data", "lan-paired-devices.json"),
@@ -484,10 +572,11 @@ app
       listSessions: (opts) =>
         activeHost.call("session.list", { includeArchived: Boolean(opts?.includeArchived) }),
       getSessionTranscript: async (sessionId) => {
-        const [session, blocks, allPlans] = await Promise.all([
+        const [session, blocks, allPlans, todos] = await Promise.all([
           activeHost.call("session.get", { id: sessionId }),
           activeHost.call("transcript.list", { sessionId }),
           activeHost.call("plan.list", { sessionId }).catch(() => []),
+          activeHost.call("todo.list", { sessionId }).catch(() => []),
         ]);
         const activeIds = new Set(activeAgent.listActiveSessionIds());
         return {
@@ -496,6 +585,8 @@ app
           pendingPermissions: activeAgent.getPendingPermissionsForSession(sessionId),
           pendingAsks: activeAgent.getPendingAsksForSession(sessionId),
           pendingPlans: allPlans.filter((p) => p.status === "pending"),
+          queuedPrompts: activeAgent.getQueuedPromptsForSession(sessionId),
+          todos,
           isRunning: activeIds.has(sessionId),
         };
       },
@@ -506,7 +597,8 @@ app
           ...(attachments && attachments.length > 0 ? { attachments } : {}),
         }),
       saveRemoteAttachment: async ({ name, mimeType, bytes, type }) => {
-        const dir = path.join(userDataDir, "remote-attachments");
+        void pruneRemoteAttachmentsDir(remoteAttachmentsDir).catch(() => {});
+        const dir = remoteAttachmentsDir;
         await fs.promises.mkdir(dir, { recursive: true });
         const extFromName = path.extname(name).replace(/[^a-zA-Z0-9.]/g, "").slice(0, 12);
         const ext =
@@ -532,6 +624,16 @@ app
           mimeType,
           type,
         };
+      },
+      deleteRemoteAttachment: async (filePath) => {
+        if (!filePath) return;
+        const resolvedDir = path.resolve(remoteAttachmentsDir);
+        const resolvedFile = path.resolve(filePath);
+        const rel = path.relative(resolvedDir, resolvedFile);
+        if (!rel || rel === "." || rel.startsWith("..") || path.isAbsolute(rel)) {
+          return;
+        }
+        await fs.promises.unlink(resolvedFile).catch(() => {});
       },
       getQuotaStatus: async (opts) => {
         if (opts?.force) {
@@ -588,22 +690,7 @@ app
       },
       resolvePlan: (input) => activeAgent.resolvePlan(input),
       getSessionDiff: async (sessionId) => {
-        const session = await activeHost.call("session.get", { id: sessionId });
-        if (!session) {
-          return {
-            status: { isGitRepo: false, branch: null, dirtyCount: 0 },
-            entries: [],
-            projectPath: null,
-          };
-        }
-        let projectPath = session.worktreePath ?? null;
-        if (!projectPath && session.projectId) {
-          const projects = await activeHost
-            .call("project.list", { includeArchived: true })
-            .catch(() => []);
-          const matched = projects.find((p) => p.id === session.projectId);
-          projectPath = matched?.rootPath ?? null;
-        }
+        const projectPath = await resolveSessionProjectPath(sessionId);
         if (!projectPath) {
           return {
             status: { isGitRepo: false, branch: null, dirtyCount: 0 },
@@ -618,6 +705,219 @@ app
           activeHost.call("review.workingTreeDiff", { projectPath }).catch(() => []),
         ]);
         return { status, entries, projectPath };
+      },
+      getQueuedPrompts: (sessionId) => activeAgent.getQueuedPromptsForSession(sessionId),
+      removeQueuedPrompt: (sessionId, itemId) => activeAgent.removeQueuedPrompt(sessionId, itemId),
+      steerQueuedPrompt: (sessionId, itemId) => activeAgent.steerQueuedPrompt(sessionId, itemId),
+      searchSessionFiles: async (sessionId, query, limit) => {
+        const projectPath = await resolveSessionProjectPath(sessionId);
+        if (!projectPath) {
+          return { projectPath: null, files: [] };
+        }
+        const files = await activeHost
+          .call("files.searchNames", { projectPath, query, limit })
+          .catch(() => []);
+        return { projectPath, files };
+      },
+      listSessionSkills: async (sessionId) => {
+        const projectPath = await resolveSessionProjectPath(sessionId);
+        const allSkills = await extensions.listSkills(projectPath).catch(() => []);
+        return allSkills
+          .filter((s) => s.enabled)
+          .map((s) => ({
+            id: s.key,
+            name: s.name,
+            description: s.description,
+            scope: s.scope,
+            slug: path.basename(path.dirname(s.filePath)) || s.key,
+          }));
+      },
+      compactSession: (sessionId, options) => activeAgent.compactSession(sessionId, options),
+      listSessionSnapshots: (sessionId) =>
+        activeHost.call("review.listTurnSnapshots", { sessionId }).catch(() => []),
+      rollbackSessionTurn: async (sessionId, turnId) => {
+        const snapshots = await activeHost
+          .call("review.listTurnSnapshots", { sessionId })
+          .catch(() => []);
+        if (!snapshots.some((snap) => snap.turnId === turnId)) {
+          throw new Error("Snapshot turn does not belong to this session");
+        }
+        const projectPath = await resolveSessionProjectPath(sessionId);
+        if (!projectPath) {
+          return {
+            ok: false,
+            reason: "Session is not bound to a workspace",
+            rolledBackPaths: [],
+          };
+        }
+        return activeHost.call("review.rollbackTurn", { projectPath, turnId });
+      },
+      listSessionTodos: (sessionId) => activeHost.call("todo.list", { sessionId }).catch(() => []),
+      listSessionFileTree: async (sessionId, relDir, maxDepth) => {
+        const projectPath = await resolveSessionProjectPath(sessionId);
+        if (!projectPath) {
+          return { projectPath: null, entries: [] };
+        }
+        const entries = await activeHost.call("files.listTree", {
+          projectPath,
+          relDir: relDir || undefined,
+          maxDepth,
+        });
+        return { projectPath, entries };
+      },
+      readSessionFile: async (sessionId, relPath) => {
+        const projectPath = await resolveSessionProjectPath(sessionId);
+        if (!projectPath) {
+          throw new Error("Session is not bound to a workspace");
+        }
+        return activeHost.call("files.readText", { projectPath, relPath });
+      },
+      listBgProcesses: async (sessionId, options) => {
+        if (options?.all) {
+          return activeHost.call("bg.list", {}).catch(() => []);
+        }
+        const sessionProcs = await activeHost.call("bg.list", { sessionId }).catch(() => []);
+        if (sessionProcs.length > 0) {
+          return sessionProcs;
+        }
+        const allProcs = await activeHost.call("bg.list", {}).catch(() => []);
+        return allProcs.filter((p) => p.status === "running");
+      },
+      getBgProcessOutput: (id) => activeHost.call("bg.getOutput", { id }),
+      stopBgProcess: (id) => activeHost.call("bg.stop", { id }),
+      probeProjectWorktree: async (projectId) => {
+        const projectPath = await resolveProjectRootPath(projectId);
+        if (!projectPath) return null;
+        return activeHost.call("worktree.probe", { projectPath });
+      },
+      createWorktreeSession: async (input) => {
+        const projectPath = await resolveProjectRootPath(input.projectId);
+        if (!projectPath) {
+          throw new Error("Project not found");
+        }
+        const created = await activeHost.call("worktree.create", {
+          projectId: input.projectId,
+          projectPath,
+          sessionTitle: input.title,
+          baseBranch: input.baseBranch ?? null,
+          mode: input.mode,
+          permissionMode: input.permissionMode,
+          modelId: input.modelId,
+          thoughtLevel: input.thoughtLevel,
+        });
+        if (created.session.worktreePath) {
+          await runWorktreeSetup({
+            projectPath,
+            worktreePath: created.session.worktreePath,
+            branch: created.session.worktreeBranch,
+            onLog: (level, msg) => diagnosticsLogger.log("main", level, msg),
+          }).catch(() => null);
+        }
+        void activeAgent.prewarm().catch(() => {});
+        emitEvent({ type: "sessions_updated", sessionId: created.session.id });
+        void refreshTray();
+        return created.session;
+      },
+      commitSessionChanges: async (sessionId, input) => {
+        const projectPath = await resolveSessionProjectPath(sessionId);
+        if (!projectPath) {
+          return { ok: false, error: "Session is not bound to a workspace" };
+        }
+        return activeHost.call("review.commit", {
+          projectPath,
+          message: input.message,
+          ...(input.relPaths && input.relPaths.length > 0 ? { relPaths: input.relPaths } : {}),
+        });
+      },
+      listPreviewTargets: async (sessionId) => {
+        const targets: RemotePreviewTarget[] = [];
+        const seen = new Set<string>();
+        const lanServerPort = lanWebUiServer?.getStatus().port ?? null;
+
+        const addTarget = (target: RemotePreviewTarget) => {
+          if (
+            !Number.isInteger(target.port) ||
+            target.port < 1024 ||
+            target.port > 65535 ||
+            (lanServerPort !== null && target.port === lanServerPort)
+          ) {
+            return;
+          }
+          const normalizedPath = target.path.startsWith("/") ? target.path : `/${target.path}`;
+          const key = `${target.port}:${normalizedPath}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+          targets.push({ ...target, path: normalizedPath });
+        };
+
+        const previewState = activePreviewManager?.getState();
+        for (const tab of previewState?.tabs ?? []) {
+          if (!tab.url) continue;
+          try {
+            const parsed = new URL(tab.url);
+            if (parsed.protocol !== "http:") continue;
+            const host = parsed.hostname.toLowerCase();
+            if (host !== "localhost" && host !== "127.0.0.1" && host !== "::1") continue;
+            const port = parsed.port ? Number.parseInt(parsed.port, 10) : 80;
+            if (!Number.isInteger(port) || port < 1024 || port > 65535) continue;
+            const targetPath = `${parsed.pathname || "/"}${parsed.search || ""}`;
+            addTarget({
+              id: `tab:${tab.tabId}`,
+              title: tab.title?.trim() || `localhost:${port}`,
+              url: `http://127.0.0.1:${port}${targetPath}`,
+              port,
+              path: targetPath,
+              source: "preview_tab",
+            });
+          } catch {
+            // Ignore non-URL tabs
+          }
+        }
+
+        const allProcs = await activeHost.call("bg.list", {}).catch(() => []);
+        const runningProcs = allProcs
+          .filter((p) => p.status === "running")
+          .sort((a, b) => {
+            const aMine = a.sessionId === sessionId ? 0 : 1;
+            const bMine = b.sessionId === sessionId ? 0 : 1;
+            if (aMine !== bMine) return aMine - bMine;
+            return b.startedAt - a.startedAt;
+          })
+          .slice(0, 12);
+
+        const outputs = await Promise.all(
+          runningProcs.map(async (proc) => {
+            const out = await activeHost
+              .call("bg.getOutput", { id: proc.id })
+              .catch(() => ({ output: "", truncated: false }));
+            return { proc, output: out.output ?? "" };
+          }),
+        );
+
+        const localUrlRe = /https?:\/\/(localhost|127\.0\.0\.1):(\d{2,5})(\/[^\s"'<>)\]`]*)?/gi;
+        for (const { proc, output } of outputs) {
+          if (!output) continue;
+          const tail = output.length > 32_000 ? output.slice(-32_000) : output;
+          let match: RegExpExecArray | null = localUrlRe.exec(tail);
+          while (match !== null) {
+            const port = Number.parseInt(match[2] ?? "", 10);
+            const rawPath = (match[3] ?? "/").replace(/[.,;!?]+$/, "") || "/";
+            if (Number.isInteger(port) && port >= 1024 && port <= 65535) {
+              addTarget({
+                id: `bg:${proc.id}:${port}`,
+                title: proc.command.trim().slice(0, 48) || `localhost:${port}`,
+                url: `http://127.0.0.1:${port}${rawPath}`,
+                port,
+                path: rawPath,
+                source: "bg_process",
+              });
+            }
+            match = localUrlRe.exec(tail);
+          }
+          localUrlRe.lastIndex = 0;
+        }
+
+        return targets;
       },
       getAllPendingApprovals: async () => {
         const sessions = await activeHost.call("session.list", { includeArchived: false });

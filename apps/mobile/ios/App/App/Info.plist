@@ -45,7 +45,9 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>AGY Remote 需要使用相机扫描 AGY Desktop 桌面端展示的配对二维码，快速完成设备配对。</string>
+	<string>AGY Remote 需要使用相机扫描 AGY Desktop 桌面端展示的配对二维码，或拍摄照片作为图片附件发送。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>AGY Remote 需要访问你的相册，以便选择图片作为附件发送给 AGY Desktop。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>AGY Remote 需要使用麦克风进行语音听写，将你的口述指令转为文本草稿发送到 AGY Desktop。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

@@ -47,6 +47,8 @@ export class SseManager {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private activeHandle: SseSubscriptionHandle | null = null;
   private resumeUnsubscribe: (() => void) | null = null;
+  private pauseUnsubscribe: (() => void) | null = null;
+  private pausedInBackground = false;
   private everConnected = false;
   private running = false;
   private status: ConnectionStatus = "disconnected";
@@ -75,10 +77,28 @@ export class SseManager {
     this.reconnectAttempt = 0;
     this.everConnected = false;
 
+    this.pauseUnsubscribe =
+      this.bridge.onAppPause?.(() => {
+        if (!this.running || this.pausedInBackground) return;
+        this.pausedInBackground = true;
+        this.connectSeq += 1;
+        this.clearReconnectTimer();
+        const handle = this.activeHandle;
+        this.activeHandle = null;
+        if (handle) {
+          void handle.close().catch(() => {
+            // ignore
+          });
+        }
+      }) ?? null;
+
     this.resumeUnsubscribe = this.bridge.onAppResume(() => {
       if (!this.running) return;
-      if (this.status !== "live") {
+      const wasPaused = this.pausedInBackground;
+      this.pausedInBackground = false;
+      if (wasPaused || this.status !== "live") {
         this.reconnectNow();
+        this.callbacks.onReconnectSync();
       } else {
         this.callbacks.onReconnectSync();
       }
@@ -89,6 +109,7 @@ export class SseManager {
 
   reconnectNow(): void {
     if (!this.running) return;
+    this.pausedInBackground = false;
     this.clearReconnectTimer();
     this.reconnectAttempt = 0;
     void this.connect();
@@ -100,8 +121,13 @@ export class SseManager {
 
   private stopInternal(emitDisconnected: boolean): void {
     this.running = false;
+    this.pausedInBackground = false;
     this.connectSeq += 1;
     this.clearReconnectTimer();
+    if (this.pauseUnsubscribe) {
+      this.pauseUnsubscribe();
+      this.pauseUnsubscribe = null;
+    }
     if (this.resumeUnsubscribe) {
       this.resumeUnsubscribe();
       this.resumeUnsubscribe = null;

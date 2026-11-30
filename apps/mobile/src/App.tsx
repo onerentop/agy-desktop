@@ -6,16 +6,25 @@ import { SessionActionSheet } from "./components/SessionActionSheet.tsx";
 import { SessionDrawer } from "./components/SessionDrawer.tsx";
 import { ToastHost } from "./components/ToastHost.tsx";
 import { type MobileTabId, TopBar } from "./components/TopBar.tsx";
+import {
+  WorkspaceToolsSheet,
+  type WorkspaceToolTab,
+} from "./components/WorkspaceToolsSheet.tsx";
 import { ApprovalsScreen } from "./screens/ApprovalsScreen.tsx";
 import { ChatScreen } from "./screens/ChatScreen.tsx";
 import { DiffScreen } from "./screens/DiffScreen.tsx";
 import { HostsScreen } from "./screens/HostsScreen.tsx";
 import { PairingScreen } from "./screens/PairingScreen.tsx";
+import { getMobileBridge } from "./services/nativeBridge.ts";
+import { parsePairInput } from "./services/pairLinkParser.ts";
 import { useMobileStore } from "./stores/mobileStore.ts";
 
 interface PairPresetState {
   baseUrl?: string;
   name?: string;
+  code?: string;
+  mode?: "cloud" | "direct";
+  deepLinkSeq?: number;
 }
 
 export function App() {
@@ -33,6 +42,7 @@ export function App() {
   const connectActiveHost = useMobileStore((s) => s.connectActiveHost);
   const selectSession = useMobileStore((s) => s.selectSession);
   const loadDiff = useMobileStore((s) => s.loadDiff);
+  const setSessionDraft = useMobileStore((s) => s.setSessionDraft);
 
   const [activeTab, setActiveTab] = useState<MobileTabId>("chat");
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -41,6 +51,8 @@ export function App() {
   const [newSessionProjectId, setNewSessionProjectId] = useState<string | null>(null);
   const [quotaSheetOpen, setQuotaSheetOpen] = useState(false);
   const [activeSessionActionsOpen, setActiveSessionActionsOpen] = useState(false);
+  const [workspaceToolsOpen, setWorkspaceToolsOpen] = useState(false);
+  const [workspaceToolsTab, setWorkspaceToolsTab] = useState<WorkspaceToolTab>("files");
   const activeSession = transcriptSession ?? sessions.find((s) => s.id === activeSessionId) ?? null;
 
   const openNewSessionFor = (projectId?: string | null) => {
@@ -61,6 +73,23 @@ export function App() {
       void connectActiveHost();
     }
   }, [connectActiveHost]);
+
+  useEffect(() => {
+    const bridge = getMobileBridge();
+    if (!bridge.onAppUrlOpen) return;
+    return bridge.onAppUrlOpen((openedUrl) => {
+      const parsed = parsePairInput(openedUrl);
+      if (!parsed.baseUrl && !parsed.code) return;
+      setDrawerOpen(false);
+      setActiveSessionActionsOpen(false);
+      setPairOverlay({
+        baseUrl: parsed.baseUrl ?? "",
+        code: parsed.code ?? "",
+        mode: "direct",
+        deepLinkSeq: Date.now(),
+      });
+    });
+  }, []);
 
   const handleSelectTab = (tab: MobileTabId) => {
     setActiveTab(tab);
@@ -86,6 +115,9 @@ export function App() {
         <PairingScreen
           initialBaseUrl={pairOverlay.baseUrl ?? ""}
           initialHostName={pairOverlay.name ?? ""}
+          initialCode={pairOverlay.code ?? ""}
+          initialMode={pairOverlay.mode}
+          deepLinkSeq={pairOverlay.deepLinkSeq}
           onCancel={() => setPairOverlay(null)}
           onPaired={() => {
             setPairOverlay(null);
@@ -117,6 +149,7 @@ export function App() {
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         onSelectSession={handleSelectSession}
+        onForkCompleted={() => setActiveTab("chat")}
         onOpenNewSession={(projectId) => openNewSessionFor(projectId)}
       />
 
@@ -132,22 +165,27 @@ export function App() {
         />
 
         <main className="min-h-0 flex-1 overflow-hidden">
-          {activeTab === "chat" ? (
+          <div className={activeTab === "chat" ? "h-full" : "hidden"}>
             <ChatScreen
               controlsOpen={controlsOpen}
               onToggleControls={() => setControlsOpen((prev) => !prev)}
               onOpenApprovalsTab={() => handleSelectTab("approvals")}
               onOpenDiffTab={() => handleSelectTab("diff")}
+              onOpenWorkspaceTools={(tab) => {
+                setWorkspaceToolsTab(tab ?? "files");
+                setWorkspaceToolsOpen(true);
+              }}
               onJumpToSession={handleSelectSession}
               onOpenNewSession={() => openNewSessionFor(null)}
             />
-          ) : activeTab === "approvals" ? (
+          </div>
+          {activeTab === "approvals" ? (
             <ApprovalsScreen onJumpToSession={handleSelectSession} />
           ) : activeTab === "diff" ? (
-            <DiffScreen />
-          ) : (
+            <DiffScreen onJumpToChat={() => setActiveTab("chat")} />
+          ) : activeTab === "hosts" ? (
             <HostsScreen onOpenPairNew={(preset) => setPairOverlay(preset ?? {})} />
-          )}
+          ) : null}
         </main>
 
         <BottomNav
@@ -167,11 +205,26 @@ export function App() {
 
       <QuotaSheet open={quotaSheetOpen} onClose={() => setQuotaSheetOpen(false)} />
 
+      <WorkspaceToolsSheet
+        open={workspaceToolsOpen}
+        initialTab={workspaceToolsTab}
+        onClose={() => setWorkspaceToolsOpen(false)}
+        onInsertFileRef={(relPath) => {
+          const draftKey = useMobileStore.getState().activeSessionId ?? "__none__";
+          setSessionDraft(draftKey, (prev) => {
+            const needsSpace = prev.length > 0 && !/\s$/.test(prev);
+            return `${prev}${needsSpace ? " " : ""}@${relPath} `;
+          });
+          setActiveTab("chat");
+        }}
+      />
+
       <SessionActionSheet
         session={activeSessionActionsOpen ? activeSession : null}
         isRunning={Boolean(transcriptRunning || activeSession?.workerStatus === "running")}
         onClose={() => setActiveSessionActionsOpen(false)}
         onSelectSession={handleSelectSession}
+        onForkCompleted={() => setActiveTab("chat")}
       />
 
       <ToastHost />

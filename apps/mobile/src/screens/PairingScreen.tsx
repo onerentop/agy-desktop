@@ -30,7 +30,9 @@ import { formatRelativeTime } from "../utils/format.ts";
 interface PairingScreenProps {
   initialBaseUrl?: string;
   initialHostName?: string;
+  initialCode?: string;
   initialMode?: "cloud" | "direct";
+  deepLinkSeq?: number;
   reasonMessage?: string | null;
   onCancel?: () => void;
   onPaired?: () => void;
@@ -61,7 +63,9 @@ function getLatencyToneClass(ms: number | null): string {
 export function PairingScreen({
   initialBaseUrl = "",
   initialHostName = "",
+  initialCode = "",
   initialMode,
+  deepLinkSeq,
   reasonMessage = null,
   onCancel,
   onPaired,
@@ -82,7 +86,7 @@ export function PairingScreen({
   const probeHostLatency = useMobileStore((s) => s.probeHostLatency);
 
   const [authTab, setAuthTab] = useState<"cloud" | "direct">(
-    initialMode ?? (initialBaseUrl.trim() ? "direct" : "cloud"),
+    initialMode ?? (initialBaseUrl.trim() || initialCode.trim() ? "direct" : "cloud"),
   );
   const [relayUrl, setRelayUrl] = useState(relayAccount?.relayUrl ?? "");
   const [relayUsername, setRelayUsername] = useState(relayAccount?.username ?? "");
@@ -91,7 +95,7 @@ export function PairingScreen({
   const [connectingRelayHostId, setConnectingRelayHostId] = useState<string | null>(null);
 
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
-  const [code, setCode] = useState("");
+  const [code, setCode] = useState(initialCode);
   const [codeFocused, setCodeFocused] = useState(false);
   const [hostName, setHostName] = useState(initialHostName);
   const [deviceLabel, setDeviceLabel] = useState("");
@@ -105,7 +109,10 @@ export function PairingScreen({
   const [manualLinkText, setManualLinkText] = useState("");
 
   const codeInputRef = useRef<HTMLInputElement | null>(null);
-  const applyUrlRef = useRef<((rawText: string) => void) | null>(null);
+  const executePairRef = useRef<
+    ((targetUrl: string, targetCode: string, customName?: string) => Promise<void>) | null
+  >(null);
+  const handledDeepLinkSeqRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     if (authTab === "cloud" && relayAccount) {
@@ -114,13 +121,27 @@ export function PairingScreen({
   }, [authTab, relayAccount, refreshRelayHosts]);
 
   useEffect(() => {
-    const bridge = getMobileBridge();
-    if (!bridge.onAppUrlOpen) return;
-    return bridge.onAppUrlOpen((openedUrl) => {
-      setAuthTab("direct");
-      applyUrlRef.current?.(openedUrl);
-    });
-  }, []);
+    if (!deepLinkSeq || handledDeepLinkSeqRef.current === deepLinkSeq) return;
+    handledDeepLinkSeqRef.current = deepLinkSeq;
+    setAuthTab("direct");
+    setErrorMsg(null);
+    if (initialBaseUrl.trim()) {
+      setBaseUrl(initialBaseUrl.trim());
+    }
+    const cleanCode = normalizePairingCode(initialCode);
+    if (cleanCode) {
+      setCode(cleanCode);
+    }
+    if (initialBaseUrl.trim() && cleanCode) {
+      showToast("已从配对深链识别地址与配对码，正在自动配对…", "success");
+      void executePairRef.current?.(initialBaseUrl.trim(), cleanCode);
+    } else if (initialBaseUrl.trim()) {
+      showToast("已从配对深链填入主机地址，请输入 6 位配对码", "default");
+      codeInputRef.current?.focus();
+    } else if (cleanCode) {
+      showToast("已从配对深链填入 6 位配对码", "default");
+    }
+  }, [deepLinkSeq, initialBaseUrl, initialCode]);
 
   const inferredKind = baseUrl.trim() ? inferConnectionKind(baseUrl.trim()) : null;
   const activeOtpIndex = Math.min(code.length, 5);
@@ -187,9 +208,7 @@ export function PairingScreen({
     return true;
   };
 
-  applyUrlRef.current = (openedUrl: string) => {
-    void applyParsedInput(openedUrl, "配对深链");
-  };
+  executePairRef.current = executePair;
 
   const handlePasteLink = async () => {
     void getMobileBridge().haptic({ style: "light" });

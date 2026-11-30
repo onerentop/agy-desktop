@@ -1544,6 +1544,558 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     font-size: 12px;
     font-weight: 700;
   }
+
+  /* Todo Strip & Chat Search Bar */
+  .todo-strip {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 7px 12px;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+    cursor: pointer;
+  }
+  .todo-strip:hover { background: var(--subtle); }
+  .todo-strip-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+  }
+  .todo-mini-bar {
+    width: 48px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--subtle);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .todo-mini-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+    transition: width 0.2s ease;
+  }
+  .chat-search-bar {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 7px 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .chat-search-bar input {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 10px;
+    font-size: 13px;
+    min-height: 32px;
+    border-radius: 9px;
+  }
+  .chat-search-count {
+    font-size: 11.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+    min-width: 46px;
+    text-align: center;
+  }
+  .msg.search-match {
+    outline: 1.5px solid var(--border-accent);
+    outline-offset: 4px;
+    border-radius: 12px;
+  }
+  .msg.search-match-active {
+    outline: 2px solid var(--accent);
+    outline-offset: 4px;
+    border-radius: 12px;
+    background: var(--accent-soft);
+  }
+  .msg.user.search-match-active {
+    background: var(--user-bg);
+    box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-user);
+  }
+
+  /* Message Actions (Copy & Quote) */
+  .msg-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 6px;
+    opacity: 0.85;
+  }
+  .msg-action-btn {
+    min-height: 24px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    border-radius: 8px;
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    box-shadow: none;
+  }
+  .msg-action-btn:hover {
+    background: var(--subtle);
+    color: var(--fg);
+  }
+
+  /* Prompt Queue Bar & Composer Assist Overlay */
+  .queue-bar {
+    max-width: 760px;
+    margin: 0 auto 7px;
+    background: var(--surface);
+    border: 1px solid var(--border-accent);
+    border-radius: 15px;
+    padding: 7px 10px;
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .queue-bar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--accent-text);
+  }
+  .queue-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: 10px;
+    background: var(--subtle);
+    font-size: 12px;
+  }
+  .queue-item-text {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    color: var(--fg);
+  }
+  .queue-item-idx {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    flex-shrink: 0;
+  }
+  .queue-item-summary {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+    flex: 1;
+  }
+  .queue-item-btns {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .queue-item-btns button {
+    min-height: 26px;
+    padding: 2px 8px;
+    font-size: 11px;
+    border-radius: 8px;
+  }
+  .composer-assist {
+    max-width: 760px;
+    margin: 0 auto 7px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 16px;
+    box-shadow: var(--shadow-float);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    max-height: 240px;
+  }
+  .assist-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 11px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--muted);
+    background: var(--subtle);
+    border-bottom: 1px solid var(--border);
+  }
+  .assist-list {
+    overflow-y: auto;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .assist-item {
+    width: 100%;
+    text-align: left;
+    justify-content: space-between;
+    background: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    min-height: 36px;
+    padding: 6px 10px;
+    border-radius: 10px;
+    font-size: 12.5px;
+  }
+  .assist-item:hover { background: var(--accent-soft); border-color: var(--border-accent); }
+  .assist-item-main {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    flex: 1;
+  }
+  .assist-item-title {
+    font-weight: 600;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .assist-item-desc {
+    font-size: 11px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    padding-bottom: 2px;
+  }
+  .composer-tool-btn {
+    width: 30px;
+    min-width: 30px;
+    height: 32px;
+    min-height: 32px;
+    padding: 0;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: 700;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--fg-sec);
+    box-shadow: none;
+  }
+  .composer-tool-btn:hover {
+    background: var(--subtle);
+    color: var(--accent);
+  }
+  .composer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .composer-stop-mini {
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
+    border-radius: 999px;
+    font-size: 13px;
+  }
+
+  /* Todo, Snippets & Notification Prefs Modals */
+  .todo-modal-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 9px 11px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    font-size: 13px;
+  }
+  .todo-modal-row.completed { opacity: 0.72; }
+  .todo-prio {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    text-transform: uppercase;
+    flex-shrink: 0;
+  }
+  .todo-prio.high { background: var(--danger-soft); color: var(--danger-fg); }
+  .todo-prio.medium { background: var(--warn-soft); color: var(--warn-fg); }
+  .todo-prio.low { background: var(--surface); color: var(--muted); border: 1px solid var(--border); }
+  .snippet-card {
+    padding: 10px 11px;
+    border-radius: 13px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .snippet-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .notify-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 13px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+  }
+  .toggle-pill {
+    min-width: 48px;
+    min-height: 28px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+  .toggle-pill.on {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+    box-shadow: none;
+  }
+
+  /* Workspace 3-in-1 Tools Modal */
+  .ws-modal-card {
+    width: 100%;
+    max-width: 860px;
+    height: min(86vh, 720px);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    padding: 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-shadow: var(--shadow-float);
+  }
+  .ws-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    background: var(--subtle);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 3px;
+    flex-shrink: 0;
+  }
+  .ws-tab-btn {
+    min-height: 32px;
+    font-size: 12.5px;
+    font-weight: 650;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    color: var(--muted);
+    border-radius: 9px;
+  }
+  .ws-tab-btn.active {
+    background: var(--surface);
+    color: var(--accent);
+    box-shadow: var(--shadow-card);
+  }
+  .ws-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    overflow: hidden;
+  }
+  .ws-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .ws-tree-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .ws-tree-row:hover { background: var(--subtle); }
+  .ws-tree-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ws-code-wrap {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--code-bg);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .ws-code-line {
+    display: flex;
+    align-items: flex-start;
+    min-width: max-content;
+  }
+  .ws-code-ln {
+    width: 44px;
+    padding: 0 8px;
+    text-align: right;
+    color: var(--muted);
+    border-right: 1px solid var(--border);
+    user-select: none;
+    flex-shrink: 0;
+  }
+  .ws-code-txt {
+    padding: 0 10px;
+    white-space: pre;
+    color: var(--fg);
+  }
+  .ws-bg-card {
+    padding: 9px 11px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    cursor: pointer;
+  }
+  .ws-bg-card.selected {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .ws-terminal {
+    flex: 1;
+    min-height: 140px;
+    max-height: 46%;
+    overflow: auto;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: #0b1018;
+    color: #e2e8f0;
+    padding: 10px 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .ws-preview-stage {
+    flex: 1;
+    min-height: 0;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    display: flex;
+    justify-content: center;
+    align-items: stretch;
+    overflow: auto;
+    padding: 6px;
+  }
+  .ws-preview-frame {
+    width: 100%;
+    height: 100%;
+    min-height: 260px;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    background: #ffffff;
+  }
+  .ws-preview-frame.mobile-vp {
+    width: 390px;
+    max-width: 100%;
+    border-radius: 18px;
+    box-shadow: var(--shadow-float);
+  }
+
+  /* Diff Line Number & Annotation + Snapshots / Git Commit */
+  .diff-line-row {
+    display: flex;
+    align-items: stretch;
+    min-width: max-content;
+  }
+  .diff-line-row.clickable { cursor: pointer; }
+  .diff-line-row.clickable:hover { filter: brightness(0.95); }
+  .diff-ln {
+    width: 42px;
+    padding: 0 6px;
+    text-align: right;
+    color: var(--muted);
+    font-size: 11px;
+    border-right: 1px solid var(--border);
+    user-select: none;
+    flex-shrink: 0;
+    opacity: 0.78;
+  }
+  .diff-line-txt {
+    padding: 0 10px;
+    white-space: pre;
+    flex: 1;
+  }
+  .chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .prefix-chip {
+    min-height: 26px;
+    padding: 2px 9px;
+    font-size: 11.5px;
+    font-weight: 650;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    border: 1px solid var(--border-accent);
+    box-shadow: none;
+  }
+  .snapshot-card {
+    padding: 10px 12px;
+    border-radius: 13px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
 </style>
 </head>
 <body>
@@ -1625,13 +2177,159 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   const subagentViewModes = new Map();
   const subagentOpenOverrides = new Map();
   const subagentRowExpanded = new Set();
+  const renderedAssistantTexts = new Map();
+
+  const DRAFTS_STORAGE_KEY = "agy.lan_webui.drafts.v1";
+  const SNIPPETS_STORAGE_KEY = "agy.lan_webui.snippets.v1";
+  const NOTIFY_PREFS_STORAGE_KEY = "agy.lan_webui.notify_prefs.v1";
+  const MAX_PERSISTED_DRAFTS = 40;
+  const MAX_DRAFT_CHARS = 8000;
+  const MAX_NOTIFIED_KEYS = 200;
+
+  const DEFAULT_CAPABILITIES = {
+    projects: false,
+    models: false,
+    createSession: false,
+    updateSession: false,
+    diff: false,
+    plans: false,
+    approvals: false,
+    quota: false,
+    translateThought: false,
+    promptQueue: false,
+    contextPicker: false,
+    compact: false,
+    snapshots: false,
+    todos: false,
+    files: false,
+    bgProcesses: false,
+    worktree: false,
+    gitCommit: false,
+    preview: false,
+  };
+
+  const BUILTIN_SNIPPETS = [
+    {
+      id: "builtin-review",
+      title: "严格代码审查",
+      content: "请对当前工作区未提交的改动进行严格代码审查，按 P0/P1/P2 列出真实缺陷并给出最小修复建议。",
+      isBuiltin: true,
+    },
+    {
+      id: "builtin-test",
+      title: "运行并修复测试",
+      content: "请运行当前项目的类型检查与相关单元测试；如果存在失败项，请定位根因并彻底修复。",
+      isBuiltin: true,
+    },
+    {
+      id: "builtin-explain",
+      title: "梳理实现与数据流",
+      content: "请用简洁的简体中文梳理当前模块的核心数据流、关键文件与边界条件。",
+      isBuiltin: true,
+    },
+    {
+      id: "builtin-commit",
+      title: "生成提交说明",
+      content: "请基于当前 Git Diff 生成一条符合 Conventional Commits 规范的简洁中文提交说明（仅输出建议，不执行 commit）。",
+      isBuiltin: true,
+    },
+  ];
+
+  function loadPersistedDrafts() {
+    try {
+      const raw = localStorage.getItem(DRAFTS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const out = {};
+      const entries = Object.entries(parsed).slice(-MAX_PERSISTED_DRAFTS);
+      for (const [k, v] of entries) {
+        if (typeof k === "string" && typeof v === "string" && v) {
+          out[k] = v.slice(0, MAX_DRAFT_CHARS);
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  function persistDraftsMap(draftsMap) {
+    try {
+      const entries = Object.entries(draftsMap || {})
+        .filter(([k, v]) => typeof k === "string" && typeof v === "string" && v.length > 0)
+        .slice(-MAX_PERSISTED_DRAFTS);
+      const compact = {};
+      for (const [k, v] of entries) {
+        compact[k] = v.slice(0, MAX_DRAFT_CHARS);
+      }
+      localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(compact));
+    } catch {}
+  }
+
+  function loadPersistedSnippets() {
+    const builtins = BUILTIN_SNIPPETS.map((s) => Object.assign({}, s));
+    try {
+      const raw = localStorage.getItem(SNIPPETS_STORAGE_KEY);
+      if (!raw) return builtins;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return builtins;
+      const custom = parsed
+        .filter((s) => s && typeof s === "object" && !s.isBuiltin && typeof s.id === "string" && typeof s.title === "string" && typeof s.content === "string")
+        .map((s) => ({
+          id: s.id,
+          title: s.title.trim().slice(0, 60) || "快捷指令",
+          content: s.content.slice(0, 4000),
+          isBuiltin: false,
+        }));
+      return builtins.concat(custom);
+    } catch {
+      return builtins;
+    }
+  }
+
+  function persistCustomSnippets(list) {
+    try {
+      const custom = (list || [])
+        .filter((s) => s && !s.isBuiltin)
+        .map((s) => ({ id: s.id, title: s.title, content: s.content, isBuiltin: false }));
+      localStorage.setItem(SNIPPETS_STORAGE_KEY, JSON.stringify(custom));
+    } catch {}
+  }
+
+  function loadPersistedNotifyPrefs() {
+    const def = { onApproval: true, onComplete: true, onError: true };
+    try {
+      const raw = localStorage.getItem(NOTIFY_PREFS_STORAGE_KEY);
+      if (!raw) return def;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return def;
+      return {
+        onApproval: parsed.onApproval !== false,
+        onComplete: parsed.onComplete !== false,
+        onError: parsed.onError !== false,
+      };
+    } catch {
+      return def;
+    }
+  }
+
+  function persistNotifyPrefs(prefs) {
+    try {
+      localStorage.setItem(NOTIFY_PREFS_STORAGE_KEY, JSON.stringify({
+        onApproval: Boolean(prefs.onApproval),
+        onComplete: Boolean(prefs.onComplete),
+        onError: Boolean(prefs.onError),
+      }));
+    } catch {}
+  }
 
   const state = {
     authed: false,
     memToken: "",
     deviceLabel: "",
     allowRemoteFullAccess: false,
-    capabilities: {},
+    capabilities: Object.assign({}, DEFAULT_CAPABILITIES),
     projects: [],
     models: [],
     defaultModelId: null,
@@ -1646,11 +2344,32 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       pendingPlans: [],
       isRunning: false,
     },
+    queuedPrompts: [],
+    todos: [],
+    draftsBySession: loadPersistedDrafts(),
+    snippets: loadPersistedSnippets(),
+    notifyPrefs: loadPersistedNotifyPrefs(),
+    notifiedKeys: new Set(),
+    chatSearchOpen: false,
+    chatSearchQuery: "",
+    chatSearchMatches: [],
+    chatSearchIdx: 0,
+    assistMode: null, // "file" | "slash" | null
+    assistQuery: "",
+    assistFiles: [],
+    assistFilesProjectPath: null,
+    assistLoading: false,
+    assistError: null,
+    skillsCache: { sessionId: null, items: [], loading: false },
+    queueBusyIds: new Set(),
     approvals: { permissions: [], asks: [], plans: [] },
     diff: { status: null, entries: [], projectPath: null, loading: false, error: null },
     quota: { data: null, loading: false, error: null, fetchedAt: null },
     quotaModalOpen: false,
     topologyModalOpen: false,
+    todoModalOpen: false,
+    snippetsModalOpen: false,
+    notifyModalOpen: false,
     topologyZoom: 0.95,
     view: "chat", // "chat" | "diff"
     drawerOpen: false,
@@ -1663,6 +2382,60 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     askMultiSelected: new Map(),
     planPermSelection: new Map(),
   };
+
+  let assistDebounceTimer = null;
+  let assistFileReqSeq = 0;
+  let assistSlashReqSeq = 0;
+
+  function setSessionDraft(sid, text) {
+    if (!sid) return;
+    const val = String(text || "").slice(0, MAX_DRAFT_CHARS);
+    const next = Object.assign({}, state.draftsBySession);
+    delete next[sid];
+    if (val.length > 0) {
+      next[sid] = val;
+    }
+    const keys = Object.keys(next);
+    while (keys.length > MAX_PERSISTED_DRAFTS) {
+      const oldest = keys.shift();
+      if (oldest) delete next[oldest];
+    }
+    state.draftsBySession = next;
+    persistDraftsMap(next);
+  }
+
+  function getSessionDraft(sid) {
+    if (!sid) return "";
+    return state.draftsBySession[sid] || "";
+  }
+
+  function resizePromptBox(box) {
+    if (!box) return;
+    box.style.height = "auto";
+    box.style.height = Math.min(130, Math.max(36, box.scrollHeight)) + "px";
+  }
+
+  function syncPromptBoxFromDraft(sid) {
+    const box = document.getElementById("promptBox");
+    if (!box) return;
+    box.value = getSessionDraft(sid);
+    resizePromptBox(box);
+    updateComposerButton();
+  }
+
+  function closeAllModals() {
+    state.quotaModalOpen = false;
+    state.topologyModalOpen = false;
+    state.todoModalOpen = false;
+    state.snippetsModalOpen = false;
+    state.notifyModalOpen = false;
+    state.newSessionOpen = false;
+    if (typeof closeWorkspaceToolsState === "function") {
+      closeWorkspaceToolsState();
+    }
+    const host = document.getElementById("modalHost");
+    if (host) host.innerHTML = "";
+  }
 
   let eventSource = null;
   let connectSeq = 0;
@@ -1866,6 +2639,11 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     });
   }
 
+  function getApiBasePrefix() {
+    const m = String(location.pathname || "").match(/^(\\/t\\/[^/]+)/);
+    return m ? m[1] : "";
+  }
+
   async function api(path, opts = {}) {
     const method = (opts.method || "GET").toUpperCase();
     const headers = Object.assign({}, opts.headers || {});
@@ -1878,7 +2656,8 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     if (state.memToken) {
       headers["Authorization"] = "Bearer " + state.memToken;
     }
-    const res = await fetch(path, Object.assign({}, opts, {
+    const url = typeof path === "string" && path.startsWith("/api/") ? getApiBasePrefix() + path : path;
+    const res = await fetch(url, Object.assign({}, opts, {
       method,
       headers,
       credentials: "same-origin",
@@ -1897,6 +2676,10 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   function handleLoggedOut(errMsg = "") {
     state.authed = false;
     state.memToken = "";
+    state.notifiedKeys.clear();
+    clearTimeout(assistDebounceTimer);
+    assistDebounceTimer = null;
+    closeWorkspaceToolsState();
     if (eventSource) { eventSource.close(); eventSource = null; }
     clearTimeout(reconnectTimer);
     renderPair(errMsg);
@@ -1910,11 +2693,12 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   }
 
   async function pairWithCode(code, label) {
+    const basePrefix = getApiBasePrefix();
     // Strip pairing code from address bar immediately before network roundtrip
     if (location.hash || location.search) {
-      history.replaceState({}, "", "/");
+      history.replaceState({}, "", (basePrefix || "") + "/");
     }
-    const res = await fetch("/api/pair", {
+    const res = await fetch(basePrefix + "/api/pair", {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", "X-AGY-Remote": "1" },
@@ -1927,7 +2711,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     if (!res.ok) throw new Error(data.error || "配对码无效或已过期");
     // Probe whether HttpOnly cookie works; fall back to in-memory token only if cookie blocked
     try {
-      await fetch("/api/status", { credentials: "same-origin" }).then((r) => {
+      await fetch(basePrefix + "/api/status", { credentials: "same-origin" }).then((r) => {
         if (!r.ok && data.token) state.memToken = data.token;
       });
     } catch {
@@ -2005,6 +2789,9 @@ export const REMOTE_SPA_HTML = `<!doctype html>
               </button>
             </div>
             <div class="topbar-right">
+              <button id="chatSearchToggleBtn" class="icon-pill" aria-label="搜索对话" title="搜索当前会话消息">🔍</button>
+              <button id="workspaceToolsBtn" class="icon-pill" aria-label="工作区工具" title="工作区文件 / 后台日志 / 预览">🧰</button>
+              <button id="notifyToggleBtn" class="icon-pill" aria-label="推送通知设置" title="浏览器推送通知设置">🔔</button>
               <button id="quotaToggleBtn" class="compact quota-pill" aria-label="查看模型额度" title="查看模型剩余额度"><span>◔</span><span id="quotaPillText">额度</span></button>
               <button id="themeToggleBtn" class="icon-pill" aria-label="切换深浅主题">\${currentTheme === "dark" ? "☀" : "☾"}</button>
               <button id="diffToggleBtn" class="compact"><span>Diff</span><span id="diffBadge" class="badge muted hidden">0</span></button>
@@ -2015,6 +2802,14 @@ export const REMOTE_SPA_HTML = `<!doctype html>
           <div id="controlsStrip" class="controls-strip hidden"></div>
           <div id="globalBanner" class="global-banner hidden"></div>
           <div id="topologyBanner" class="topo-banner hidden"></div>
+          <div id="todoStrip" class="todo-strip hidden"></div>
+          <div id="chatSearchBar" class="chat-search-bar hidden">
+            <input id="chatSearchInput" placeholder="搜索当前会话消息…" autocomplete="off" />
+            <span id="chatSearchCount" class="chat-search-count">0/0</span>
+            <button type="button" id="chatSearchPrevBtn" class="icon-pill" style="width:30px;min-width:30px;height:30px;min-height:30px" aria-label="上一条">↑</button>
+            <button type="button" id="chatSearchNextBtn" class="icon-pill" style="width:30px;min-width:30px;height:30px;min-height:30px" aria-label="下一条">↓</button>
+            <button type="button" id="chatSearchCloseBtn" class="icon-pill" style="width:30px;min-width:30px;height:30px;min-height:30px" aria-label="关闭搜索">✕</button>
+          </div>
 
           <div id="chatContainer" class="messages-wrap">
             <div id="msgList" class="messages">
@@ -2028,9 +2823,19 @@ export const REMOTE_SPA_HTML = `<!doctype html>
           <div id="approvalDock" class="approval-dock hidden"></div>
 
           <div class="composer-outer">
+            <div id="queueBar" class="queue-bar hidden"></div>
+            <div id="composerAssist" class="composer-assist hidden"></div>
             <div class="composer">
-              <textarea id="promptBox" rows="1" placeholder="输入指令发送到当前会话…"></textarea>
-              <button id="sendOrCancelBtn" class="primary composer-send">发送</button>
+              <div class="composer-tools">
+                <button type="button" id="assistAtBtn" class="composer-tool-btn" title="引用文件 (@)" aria-label="引用文件">@</button>
+                <button type="button" id="assistSlashBtn" class="composer-tool-btn" title="斜杠命令与技能 (/)" aria-label="斜杠命令">/</button>
+                <button type="button" id="snippetsBtn" class="composer-tool-btn" title="快捷指令 (Snippets)" aria-label="快捷指令">⚡</button>
+              </div>
+              <textarea id="promptBox" rows="1" placeholder="输入指令发送到当前会话…（支持 @文件 /命令）"></textarea>
+              <div class="composer-actions">
+                <button type="button" id="compactStopBtn" class="danger composer-stop-mini hidden" title="停止当前生成" aria-label="停止当前生成">■</button>
+                <button type="button" id="sendOrCancelBtn" class="primary composer-send">发送</button>
+              </div>
             </div>
           </div>
         </div>
@@ -2040,6 +2845,9 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
     document.getElementById("menuBtn").onclick = () => toggleDrawer(true);
     document.getElementById("drawerBackdrop").onclick = () => toggleDrawer(false);
+    document.getElementById("chatSearchToggleBtn").onclick = () => toggleChatSearch(!state.chatSearchOpen);
+    document.getElementById("workspaceToolsBtn").onclick = () => openWorkspaceTools();
+    document.getElementById("notifyToggleBtn").onclick = () => openNotifyPrefsModal();
     document.getElementById("quotaToggleBtn").onclick = () => {
       openQuotaModal();
       void loadQuota(false);
@@ -2146,16 +2954,61 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
     const promptBox = document.getElementById("promptBox");
     promptBox.addEventListener("input", () => {
-      promptBox.style.height = "auto";
-      promptBox.style.height = Math.min(130, Math.max(44, promptBox.scrollHeight)) + "px";
+      resizePromptBox(promptBox);
+      setSessionDraft(state.activeSessionId, promptBox.value);
+      updateComposerButton();
+      detectComposerAssist(promptBox);
+    });
+    promptBox.addEventListener("click", () => {
+      detectComposerAssist(promptBox);
+    });
+    promptBox.addEventListener("keyup", (ev) => {
+      if (ev.key === "Escape" && state.assistMode) {
+        closeComposerAssist();
+        return;
+      }
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight" || ev.key === "Home" || ev.key === "End") {
+        detectComposerAssist(promptBox);
+      }
     });
     promptBox.addEventListener("keydown", (ev) => {
-      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter" && !state.transcript.isRunning) {
+      if (ev.key === "Escape" && state.assistMode) {
         ev.preventDefault();
-        void handleComposerAction();
+        closeComposerAssist();
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+        const hasText = Boolean((promptBox.value || "").trim());
+        if (!state.transcript.isRunning || (hasText && state.capabilities.promptQueue)) {
+          ev.preventDefault();
+          void handleComposerAction();
+        }
       }
     });
     document.getElementById("sendOrCancelBtn").onclick = () => void handleComposerAction();
+    document.getElementById("compactStopBtn").onclick = () => void cancelActiveTurn();
+    document.getElementById("assistAtBtn").onclick = () => triggerAssistPrefix("@");
+    document.getElementById("assistSlashBtn").onclick = () => triggerAssistPrefix("/");
+    document.getElementById("snippetsBtn").onclick = () => openSnippetsModal();
+
+    const chatSearchInput = document.getElementById("chatSearchInput");
+    chatSearchInput.addEventListener("input", () => {
+      state.chatSearchQuery = chatSearchInput.value || "";
+      state.chatSearchIdx = 0;
+      applyChatSearch(true);
+    });
+    chatSearchInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        stepChatSearch(ev.shiftKey ? -1 : 1);
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        toggleChatSearch(false);
+      }
+    });
+    document.getElementById("chatSearchPrevBtn").onclick = () => stepChatSearch(-1);
+    document.getElementById("chatSearchNextBtn").onclick = () => stepChatSearch(1);
+    document.getElementById("chatSearchCloseBtn").onclick = () => toggleChatSearch(false);
   }
 
   function toggleDrawer(open) {
@@ -2182,14 +3035,1612 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
   function updateComposerButton() {
     const btn = document.getElementById("sendOrCancelBtn");
+    const stopMini = document.getElementById("compactStopBtn");
+    const box = document.getElementById("promptBox");
     if (!btn) return;
+    const hasText = Boolean(box && (box.value || "").trim());
     if (state.transcript.isRunning) {
-      btn.className = "danger composer-send";
-      btn.textContent = "停止";
+      if (hasText && state.capabilities.promptQueue) {
+        if (stopMini) stopMini.classList.remove("hidden");
+        btn.className = "primary composer-send";
+        btn.textContent = "排队";
+      } else {
+        if (stopMini) stopMini.classList.add("hidden");
+        btn.className = "danger composer-send";
+        btn.textContent = "停止";
+      }
     } else {
+      if (stopMini) stopMini.classList.add("hidden");
       btn.className = "primary composer-send";
       btn.textContent = "发送";
     }
+  }
+
+  // ---- #1 Prompt Queue & Mid-Turn Steer ----
+  async function refreshQueue(sid) {
+    const targetSid = sid || state.activeSessionId;
+    if (!targetSid || !state.capabilities.promptQueue) return;
+    try {
+      const res = await api("/api/sessions/" + encodeURIComponent(targetSid) + "/queue");
+      if (state.activeSessionId !== targetSid) return;
+      state.queuedPrompts = Array.isArray(res.queue) ? res.queue : [];
+      renderQueueBar();
+    } catch {}
+  }
+
+  function renderQueueBar() {
+    const bar = document.getElementById("queueBar");
+    if (!bar) return;
+    const list = state.queuedPrompts || [];
+    if (state.view !== "chat" || list.length === 0) {
+      bar.innerHTML = "";
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+    const itemsHtml = list.map((item, idx) => {
+      const id = String(item.id || idx);
+      const busy = state.queueBusyIds.has(id);
+      const rawText = String(item.text || "").replace(/\\s+/g, " ").trim() || "(仅附件)";
+      const attCount = Array.isArray(item.attachments) ? item.attachments.length : 0;
+      return (
+        '<div class="queue-item">' +
+          '<div class="queue-item-text">' +
+            '<span class="queue-item-idx">#' + (idx + 1) + '</span>' +
+            '<span class="queue-item-summary" title="' + escapeHtml(rawText) + '">' + escapeHtml(rawText) + '</span>' +
+            (attCount > 0 ? '<span class="badge muted">📎 ' + attCount + '</span>' : "") +
+          '</div>' +
+          '<div class="queue-item-btns">' +
+            '<button type="button" class="primary" data-queue-steer="' + escapeHtml(id) + '"' + (busy ? " disabled" : "") + '>' + (busy ? "处理中…" : "立即引导") + '</button>' +
+            '<button type="button" class="danger" data-queue-remove="' + escapeHtml(id) + '"' + (busy ? " disabled" : "") + '>移除</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join("");
+    bar.innerHTML =
+      '<div class="queue-bar-head"><span>⏳ 排队中指令（' + list.length + '）</span><span style="font-weight:500;color:var(--muted)">将按顺序自动执行</span></div>' +
+      itemsHtml;
+
+    bar.querySelectorAll("[data-queue-steer]").forEach((btn) => {
+      btn.onclick = async () => {
+        const itemId = btn.getAttribute("data-queue-steer");
+        const sid = state.activeSessionId;
+        if (!itemId || !sid || state.queueBusyIds.has(itemId)) return;
+        state.queueBusyIds.add(itemId);
+        renderQueueBar();
+        try {
+          const res = await api("/api/sessions/" + encodeURIComponent(sid) + "/queue/" + encodeURIComponent(itemId) + "/steer", {
+            method: "POST",
+          });
+          if (!res || res.ok === false) {
+            showToast((res && (res.reason || res.error)) || "当前无法引导该排队指令");
+            await refreshQueue(sid);
+          } else {
+            showToast("已立即引导当前对话");
+            await refreshQueue(sid);
+            scheduleReloadTranscript(sid);
+          }
+        } catch (err) {
+          showToast(err && err.message ? err.message : String(err));
+        } finally {
+          state.queueBusyIds.delete(itemId);
+          renderQueueBar();
+        }
+      };
+    });
+
+    bar.querySelectorAll("[data-queue-remove]").forEach((btn) => {
+      btn.onclick = async () => {
+        const itemId = btn.getAttribute("data-queue-remove");
+        const sid = state.activeSessionId;
+        if (!itemId || !sid || state.queueBusyIds.has(itemId)) return;
+        state.queueBusyIds.add(itemId);
+        renderQueueBar();
+        try {
+          await api("/api/sessions/" + encodeURIComponent(sid) + "/queue/" + encodeURIComponent(itemId), {
+            method: "DELETE",
+          });
+          state.queuedPrompts = (state.queuedPrompts || []).filter((q) => String(q.id) !== itemId);
+          showToast("已移出队列");
+        } catch (err) {
+          showToast(err && err.message ? err.message : String(err));
+        } finally {
+          state.queueBusyIds.delete(itemId);
+          renderQueueBar();
+        }
+      };
+    });
+  }
+
+  // ---- #2 @File Autocomplete, / Commands & Skills, Snippets ----
+  function closeComposerAssist() {
+    clearTimeout(assistDebounceTimer);
+    assistDebounceTimer = null;
+    assistFileReqSeq += 1;
+    assistSlashReqSeq += 1;
+    state.assistMode = null;
+    state.assistQuery = "";
+    state.assistLoading = false;
+    state.assistError = null;
+    const panel = document.getElementById("composerAssist");
+    if (panel) {
+      panel.innerHTML = "";
+      panel.classList.add("hidden");
+    }
+  }
+
+  function triggerAssistPrefix(prefix) {
+    const box = document.getElementById("promptBox");
+    if (!box) return;
+    if (prefix === "/") {
+      const val = box.value || "";
+      if (!val.startsWith("/")) {
+        box.value = "/" + val;
+      }
+      box.focus();
+      box.setSelectionRange(1, 1);
+    } else {
+      const start = typeof box.selectionStart === "number" ? box.selectionStart : box.value.length;
+      const end = typeof box.selectionEnd === "number" ? box.selectionEnd : start;
+      const before = box.value.slice(0, start);
+      const after = box.value.slice(end);
+      const needSpace = before.length > 0 && !/[\\s(]$/.test(before);
+      const insert = (needSpace ? " @" : "@");
+      box.value = before + insert + after;
+      const nextPos = before.length + insert.length;
+      box.focus();
+      box.setSelectionRange(nextPos, nextPos);
+    }
+    resizePromptBox(box);
+    setSessionDraft(state.activeSessionId, box.value);
+    updateComposerButton();
+    detectComposerAssist(box);
+  }
+
+  function detectComposerAssist(box) {
+    if (!box || !state.activeSessionId) {
+      closeComposerAssist();
+      return;
+    }
+    const cursor = typeof box.selectionStart === "number" ? box.selectionStart : (box.value || "").length;
+    const before = (box.value || "").slice(0, cursor);
+
+    // 1. Check @file query before cursor
+    const atMatch = before.match(/(?:^|[\\s(])@([^\\s@]{0,80})$/);
+    if (atMatch) {
+      const query = atMatch[1] || "";
+      state.assistMode = "file";
+      state.assistQuery = query;
+      if (!state.capabilities.contextPicker) {
+        state.assistLoading = false;
+        state.assistFiles = [];
+        state.assistError = "当前桌面端未启用 @文件 补全接口";
+        renderComposerAssist();
+        return;
+      }
+      state.assistLoading = true;
+      state.assistError = null;
+      renderComposerAssist();
+      clearTimeout(assistDebounceTimer);
+      const reqSeq = ++assistFileReqSeq;
+      const sid = state.activeSessionId;
+      assistDebounceTimer = setTimeout(async () => {
+        try {
+          const res = await api(
+            "/api/sessions/" + encodeURIComponent(sid) + "/files/search?q=" + encodeURIComponent(query) + "&limit=20",
+          );
+          if (reqSeq !== assistFileReqSeq || state.activeSessionId !== sid || state.assistMode !== "file") return;
+          state.assistFiles = Array.isArray(res.files) ? res.files : [];
+          state.assistFilesProjectPath = res.projectPath || null;
+          state.assistLoading = false;
+          state.assistError = null;
+          renderComposerAssist();
+        } catch (err) {
+          if (reqSeq !== assistFileReqSeq || state.activeSessionId !== sid || state.assistMode !== "file") return;
+          state.assistFiles = [];
+          state.assistLoading = false;
+          state.assistError = err && err.message ? err.message : "检索文件失败";
+          renderComposerAssist();
+        }
+      }, 250);
+      return;
+    }
+
+    // 2. Check leading /command or /skill
+    const slashMatch = before.match(/^\\/([^\\s/]{0,60})$/);
+    if (slashMatch) {
+      clearTimeout(assistDebounceTimer);
+      assistDebounceTimer = null;
+      const query = (slashMatch[1] || "").toLowerCase();
+      state.assistMode = "slash";
+      state.assistQuery = query;
+      state.assistError = null;
+      const sid = state.activeSessionId;
+      if (state.capabilities.contextPicker && state.skillsCache.sessionId !== sid && !state.skillsCache.loading) {
+        state.skillsCache = { sessionId: sid, items: [], loading: true };
+        const reqSeq = ++assistSlashReqSeq;
+        renderComposerAssist();
+        api("/api/sessions/" + encodeURIComponent(sid) + "/skills")
+          .then((res) => {
+            if (reqSeq !== assistSlashReqSeq || state.activeSessionId !== sid) return;
+            state.skillsCache = {
+              sessionId: sid,
+              items: Array.isArray(res.skills) ? res.skills : [],
+              loading: false,
+            };
+            if (state.assistMode === "slash") renderComposerAssist();
+          })
+          .catch(() => {
+            if (reqSeq !== assistSlashReqSeq || state.activeSessionId !== sid) return;
+            state.skillsCache = { sessionId: sid, items: [], loading: false };
+            if (state.assistMode === "slash") renderComposerAssist();
+          });
+      } else {
+        renderComposerAssist();
+      }
+      return;
+    }
+
+    if (state.assistMode) {
+      closeComposerAssist();
+    }
+  }
+
+  function applyFileAssistPick(relPath) {
+    const box = document.getElementById("promptBox");
+    if (!box) return;
+    const cursor = typeof box.selectionStart === "number" ? box.selectionStart : box.value.length;
+    const before = box.value.slice(0, cursor);
+    const after = box.value.slice(cursor);
+    const replacedBefore = before.replace(/(^|[\\s(])@[^\\s@]{0,80}$/, "$1@" + relPath + " ");
+    box.value = replacedBefore + after;
+    const nextPos = replacedBefore.length;
+    box.focus();
+    box.setSelectionRange(nextPos, nextPos);
+    resizePromptBox(box);
+    setSessionDraft(state.activeSessionId, box.value);
+    updateComposerButton();
+    closeComposerAssist();
+  }
+
+  async function runSessionCompact() {
+    const sid = state.activeSessionId;
+    if (!sid) return;
+    if (state.transcript.isRunning) {
+      showToast("会话运行中暂不可压缩上下文");
+      return;
+    }
+    if (!state.capabilities.compact) {
+      showToast("当前桌面端未启用 /compact 接口");
+      return;
+    }
+    const box = document.getElementById("promptBox");
+    let focus = "";
+    if (box) {
+      const raw = (box.value || "").trim();
+      const rest = raw.replace(/^\\/compact\\b/i, "").trim();
+      if (rest) focus = rest;
+      box.value = "";
+      resizePromptBox(box);
+      setSessionDraft(sid, "");
+      updateComposerButton();
+    }
+    closeComposerAssist();
+    showToast("正在压缩对话上下文…");
+    try {
+      await api("/api/sessions/" + encodeURIComponent(sid) + "/compact", {
+        method: "POST",
+        body: JSON.stringify(focus ? { focus } : {}),
+      });
+      showToast("上下文压缩完成");
+      await loadTranscript(sid);
+    } catch (err) {
+      showToast(err && err.message ? err.message : String(err));
+    }
+  }
+
+  function applySlashSkillPick(slugOrName) {
+    const box = document.getElementById("promptBox");
+    if (!box) return;
+    const cursor = typeof box.selectionStart === "number" ? box.selectionStart : box.value.length;
+    const after = box.value.slice(cursor);
+    const prefix = "/" + slugOrName + " ";
+    box.value = prefix + after.replace(/^\\s*/, "");
+    box.focus();
+    box.setSelectionRange(prefix.length, prefix.length);
+    resizePromptBox(box);
+    setSessionDraft(state.activeSessionId, box.value);
+    updateComposerButton();
+    closeComposerAssist();
+  }
+
+  function renderComposerAssist() {
+    const panel = document.getElementById("composerAssist");
+    if (!panel) return;
+    if (!state.assistMode || state.view !== "chat") {
+      panel.innerHTML = "";
+      panel.classList.add("hidden");
+      return;
+    }
+    panel.classList.remove("hidden");
+
+    if (state.assistMode === "file") {
+      let listHtml = "";
+      if (state.assistLoading) {
+        listHtml = '<div style="padding:12px;text-align:center;font-size:12px;color:var(--muted)">正在检索工作区文件…</div>';
+      } else if (state.assistError) {
+        listHtml = '<div style="padding:12px;text-align:center;font-size:12px;color:var(--danger-fg)">' + escapeHtml(state.assistError) + '</div>';
+      } else if (!state.assistFilesProjectPath && state.assistFiles.length === 0) {
+        listHtml = '<div style="padding:12px;text-align:center;font-size:12px;color:var(--muted)">当前会话未绑定项目目录，暂无可引用的工作区文件</div>';
+      } else if (state.assistFiles.length === 0) {
+        listHtml = '<div style="padding:12px;text-align:center;font-size:12px;color:var(--muted)">未匹配到相关文件</div>';
+      } else {
+        listHtml = state.assistFiles.map((f) =>
+          '<button type="button" class="assist-item" data-pick-file="' + escapeHtml(f) + '">' +
+            '<div class="assist-item-main">' +
+              '<span class="assist-item-title" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace">@' + escapeHtml(f) + '</span>' +
+            '</div>' +
+            '<span style="font-size:11px;color:var(--accent);flex-shrink:0">插入</span>' +
+          '</button>'
+        ).join("");
+      }
+      panel.innerHTML =
+        '<div class="assist-head"><span>@ 引用工作区文件' + (state.assistQuery ? ' · "' + escapeHtml(state.assistQuery) + '"' : "") + '</span>' +
+        '<button type="button" id="assistCloseBtn" class="ghost compact" style="min-height:22px;padding:0 6px;font-size:11px">关闭</button></div>' +
+        '<div class="assist-list">' + listHtml + '</div>';
+      document.getElementById("assistCloseBtn").onclick = () => closeComposerAssist();
+      panel.querySelectorAll("[data-pick-file]").forEach((btn) => {
+        btn.onclick = () => {
+          const rel = btn.getAttribute("data-pick-file");
+          if (rel) applyFileAssistPick(rel);
+        };
+      });
+      return;
+    }
+
+    // Slash commands & skills
+    const q = (state.assistQuery || "").toLowerCase();
+    const items = [];
+    if (!q || "compact".includes(q) || "压缩".includes(q)) {
+      items.push({
+        kind: "compact",
+        cmd: "compact",
+        title: "/compact",
+        desc: state.transcript.isRunning ? "会话运行中暂不可压缩上下文" : "压缩历史对话上下文并释放窗口额度",
+        disabled: state.transcript.isRunning || !state.capabilities.compact,
+      });
+    }
+    const skills = state.skillsCache.sessionId === state.activeSessionId ? (state.skillsCache.items || []) : [];
+    for (const sk of skills) {
+      const slug = String(sk.slug || sk.name || sk.id || "").trim();
+      if (!slug) continue;
+      const hay = (slug + " " + (sk.name || "") + " " + (sk.description || "")).toLowerCase();
+      if (q && !hay.includes(q)) continue;
+      items.push({
+        kind: "skill",
+        cmd: slug,
+        title: "/" + slug,
+        desc: sk.description || sk.name || "项目技能",
+        scope: sk.scope || "",
+        disabled: false,
+      });
+    }
+    let listHtml = "";
+    if (state.skillsCache.loading && items.length <= 1) {
+      listHtml += '<div style="padding:8px 10px;font-size:11.5px;color:var(--muted)">正在加载技能列表…</div>';
+    }
+    if (items.length === 0) {
+      listHtml += '<div style="padding:12px;text-align:center;font-size:12px;color:var(--muted)">未找到匹配的斜杠命令或技能</div>';
+    } else {
+      listHtml += items.map((it) =>
+        '<button type="button" class="assist-item" data-pick-slash-kind="' + escapeHtml(it.kind) + '" data-pick-slash-cmd="' + escapeHtml(it.cmd) + '"' + (it.disabled ? " disabled" : "") + '>' +
+          '<div class="assist-item-main">' +
+            '<span class="assist-item-title" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace">' + escapeHtml(it.title) + '</span>' +
+            '<span class="assist-item-desc">' + escapeHtml(it.desc) + '</span>' +
+          '</div>' +
+          '<span class="badge muted" style="flex-shrink:0">' + (it.kind === "compact" ? "命令" : escapeHtml(it.scope || "Skill")) + '</span>' +
+        '</button>'
+      ).join("");
+    }
+    panel.innerHTML =
+      '<div class="assist-head"><span>/ 斜杠命令与技能</span>' +
+      '<button type="button" id="assistCloseBtn" class="ghost compact" style="min-height:22px;padding:0 6px;font-size:11px">关闭</button></div>' +
+      '<div class="assist-list">' + listHtml + '</div>';
+    document.getElementById("assistCloseBtn").onclick = () => closeComposerAssist();
+    panel.querySelectorAll("[data-pick-slash-cmd]").forEach((btn) => {
+      btn.onclick = () => {
+        const kind = btn.getAttribute("data-pick-slash-kind");
+        const cmd = btn.getAttribute("data-pick-slash-cmd");
+        if (kind === "compact") {
+          void runSessionCompact();
+        } else if (cmd) {
+          applySlashSkillPick(cmd);
+        }
+      };
+    });
+  }
+
+  function openSnippetsModal(editingId = null) {
+    closeAllModals();
+    state.snippetsModalOpen = true;
+    renderSnippetsModal(editingId);
+  }
+
+  function renderSnippetsModal(editingId = null) {
+    const host = document.getElementById("modalHost");
+    if (!host) return;
+    if (!state.snippetsModalOpen) {
+      host.innerHTML = "";
+      return;
+    }
+    const editing = editingId ? state.snippets.find((s) => s.id === editingId && !s.isBuiltin) : null;
+    const cardsHtml = (state.snippets || []).map((s) =>
+      '<div class="snippet-card">' +
+        '<div class="snippet-card-head">' +
+          '<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">' +
+            '<strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(s.title) + '</strong>' +
+            (s.isBuiltin ? '<span class="badge muted">内置</span>' : "") +
+          '</div>' +
+          '<div style="display:inline-flex;gap:4px;flex-shrink:0">' +
+            '<button type="button" class="compact primary" style="min-height:26px;padding:2px 9px" data-snippet-use="' + escapeHtml(s.id) + '">填入</button>' +
+            (!s.isBuiltin ? '<button type="button" class="compact" style="min-height:26px;padding:2px 8px" data-snippet-edit="' + escapeHtml(s.id) + '">编辑</button>' : "") +
+            (!s.isBuiltin ? '<button type="button" class="compact danger" style="min-height:26px;padding:2px 8px" data-snippet-del="' + escapeHtml(s.id) + '">删除</button>' : "") +
+          '</div>' +
+        '</div>' +
+        '<div style="font-size:12px;color:var(--fg-sec);white-space:pre-wrap;max-height:72px;overflow:hidden">' + escapeHtml(s.content) + '</div>' +
+      '</div>'
+    ).join("");
+
+    host.innerHTML =
+      '<div class="modal-backdrop" id="snippetsBackdrop">' +
+        '<div class="modal-card" style="max-width:480px;max-height:84vh;overflow-y:auto">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+            '<h2 style="margin:0">⚡ 快捷指令（Snippets）</h2>' +
+            '<button type="button" id="snippetsCloseBtn" class="icon-pill" aria-label="关闭">✕</button>' +
+          '</div>' +
+          '<div style="display:flex;flex-direction:column;gap:8px">' + cardsHtml + '</div>' +
+          '<div style="border-top:1px solid var(--border);padding-top:11px;display:flex;flex-direction:column;gap:8px">' +
+            '<div style="font-size:12px;font-weight:700;color:var(--fg)">' + (editing ? "编辑自定义快捷指令" : "新增自定义快捷指令") + '</div>' +
+            '<input id="snippetTitleInput" placeholder="标题（如：排查构建报错）" maxlength="60" value="' + escapeHtml(editing ? editing.title : "") + '" />' +
+            '<textarea id="snippetContentInput" rows="3" placeholder="输入快捷指令内容…" maxlength="4000">' + escapeHtml(editing ? editing.content : "") + '</textarea>' +
+            '<div style="display:flex;gap:8px;justify-content:flex-end">' +
+              (editing ? '<button type="button" id="snippetCancelEditBtn" class="compact">取消编辑</button>' : "") +
+              '<button type="button" id="snippetSaveBtn" class="compact primary">' + (editing ? "保存修改" : "+ 添加快捷指令") + '</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    const close = () => {
+      state.snippetsModalOpen = false;
+      host.innerHTML = "";
+    };
+    document.getElementById("snippetsCloseBtn").onclick = close;
+    document.getElementById("snippetsBackdrop").onclick = (ev) => {
+      if (ev.target && ev.target.id === "snippetsBackdrop") close();
+    };
+    const cancelEditBtn = document.getElementById("snippetCancelEditBtn");
+    if (cancelEditBtn) cancelEditBtn.onclick = () => renderSnippetsModal(null);
+
+    document.getElementById("snippetSaveBtn").onclick = () => {
+      const title = (document.getElementById("snippetTitleInput").value || "").trim().slice(0, 60);
+      const content = (document.getElementById("snippetContentInput").value || "").trim().slice(0, 4000);
+      if (!title || !content) {
+        showToast("请填写快捷指令标题和内容");
+        return;
+      }
+      if (editing) {
+        state.snippets = state.snippets.map((s) => (s.id === editing.id ? Object.assign({}, s, { title, content }) : s));
+        showToast("已更新快捷指令");
+      } else {
+        state.snippets = state.snippets.concat([{
+          id: "snip-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+          title,
+          content,
+          isBuiltin: false,
+        }]);
+        showToast("已添加快捷指令");
+      }
+      persistCustomSnippets(state.snippets);
+      renderSnippetsModal(null);
+    };
+
+    host.querySelectorAll("[data-snippet-use]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.getAttribute("data-snippet-use");
+        const item = state.snippets.find((s) => s.id === id);
+        if (!item) return;
+        const box = document.getElementById("promptBox");
+        if (box) {
+          const cur = box.value || "";
+          box.value = cur.trim() ? cur.replace(/\\s+$/, "") + "\\n" + item.content : item.content;
+          resizePromptBox(box);
+          setSessionDraft(state.activeSessionId, box.value);
+          updateComposerButton();
+          box.focus();
+        }
+        close();
+        showToast("已填入：" + item.title);
+      };
+    });
+    host.querySelectorAll("[data-snippet-edit]").forEach((btn) => {
+      btn.onclick = () => renderSnippetsModal(btn.getAttribute("data-snippet-edit"));
+    });
+    host.querySelectorAll("[data-snippet-del]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.getAttribute("data-snippet-del");
+        state.snippets = state.snippets.filter((s) => s.id !== id || s.isBuiltin);
+        persistCustomSnippets(state.snippets);
+        showToast("已删除快捷指令");
+        renderSnippetsModal(null);
+      };
+    });
+  }
+
+  // ---- #4 Todo Strip / Modal & Browser Lifecycle Notifications ----
+  async function refreshTodos(sid) {
+    const targetSid = sid || state.activeSessionId;
+    if (!targetSid || !state.capabilities.todos) return;
+    try {
+      const res = await api("/api/sessions/" + encodeURIComponent(targetSid) + "/todos");
+      if (state.activeSessionId !== targetSid) return;
+      state.todos = Array.isArray(res.todos) ? res.todos : [];
+      renderTodoStrip();
+      if (state.todoModalOpen) renderTodoModal();
+    } catch {}
+  }
+
+  function renderTodoStrip() {
+    const strip = document.getElementById("todoStrip");
+    if (!strip) return;
+    const list = state.todos || [];
+    if (state.view !== "chat" || list.length === 0) {
+      strip.innerHTML = "";
+      strip.classList.add("hidden");
+      return;
+    }
+    const total = list.length;
+    const doneCount = list.filter((t) => t.status === "completed").length;
+    const activeItem = list.find((t) => t.status === "in_progress") || list.find((t) => t.status === "pending") || null;
+    const pct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
+    const summaryText = activeItem
+      ? ((activeItem.status === "in_progress" ? "进行中：" : "待开始：") + String(activeItem.content || ""))
+      : "全部任务已完成";
+    strip.classList.remove("hidden");
+    strip.innerHTML =
+      '<div class="todo-strip-main">' +
+        '<span class="topo-chip ' + (doneCount === total ? "neutral" : "running") + '">☑ 任务进度 ' + doneCount + '/' + total + '</span>' +
+        '<div class="todo-mini-bar"><div class="todo-mini-fill" style="width:' + pct + '%"></div></div>' +
+        '<span style="color:var(--fg-sec);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1">' + escapeHtml(summaryText) + '</span>' +
+      '</div>' +
+      '<span style="color:var(--muted);font-size:11px;flex-shrink:0">清单 ›</span>';
+    strip.onclick = () => openTodoModal();
+  }
+
+  function openTodoModal() {
+    closeAllModals();
+    state.todoModalOpen = true;
+    renderTodoModal();
+  }
+
+  function renderTodoModal() {
+    const host = document.getElementById("modalHost");
+    if (!host) return;
+    if (!state.todoModalOpen) {
+      host.innerHTML = "";
+      return;
+    }
+    const list = state.todos || [];
+    const total = list.length;
+    const doneCount = list.filter((t) => t.status === "completed").length;
+    const pct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
+    const rowsHtml = list.length === 0
+      ? '<div class="msg system">当前会话暂无 Todo 清单。</div>'
+      : list.map((t) => {
+          const st = String(t.status || "pending");
+          const icon = st === "completed" ? "✓" : st === "in_progress" ? "◐" : st === "cancelled" ? "✕" : "○";
+          const iconColor = st === "completed" ? "var(--ok)" : st === "in_progress" ? "var(--accent)" : st === "cancelled" ? "var(--danger)" : "var(--muted)";
+          const prio = String(t.priority || "medium");
+          return (
+            '<div class="todo-modal-row ' + (st === "completed" ? "completed" : "") + '">' +
+              '<span style="font-weight:700;color:' + iconColor + ';flex-shrink:0;margin-top:1px">' + icon + '</span>' +
+              '<span style="flex:1;min-width:0;line-height:1.5;' + (st === "completed" ? "text-decoration:line-through;color:var(--muted)" : "color:var(--fg)") + '">' + escapeHtml(t.content || "") + '</span>' +
+              '<span class="todo-prio ' + escapeHtml(prio) + '">' + escapeHtml(prio) + '</span>' +
+            '</div>'
+          );
+        }).join("");
+
+    host.innerHTML =
+      '<div class="modal-backdrop" id="todoBackdrop">' +
+        '<div class="modal-card" style="max-width:480px;max-height:82vh;overflow-y:auto">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+            '<h2 style="margin:0">任务清单（' + doneCount + '/' + total + '）</h2>' +
+            '<div style="display:flex;align-items:center;gap:6px">' +
+              '<button type="button" id="todoRefreshBtn" class="compact">↻ 刷新</button>' +
+              '<button type="button" id="todoCloseBtn" class="icon-pill" aria-label="关闭">✕</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="quota-bar-track"><div class="quota-bar-fill" style="width:' + pct + '%;background:var(--accent)"></div></div>' +
+          '<div style="display:flex;flex-direction:column;gap:7px">' + rowsHtml + '</div>' +
+        '</div>' +
+      '</div>';
+
+    const close = () => {
+      state.todoModalOpen = false;
+      host.innerHTML = "";
+    };
+    document.getElementById("todoCloseBtn").onclick = close;
+    document.getElementById("todoBackdrop").onclick = (ev) => {
+      if (ev.target && ev.target.id === "todoBackdrop") close();
+    };
+    document.getElementById("todoRefreshBtn").onclick = () => void refreshTodos(state.activeSessionId);
+  }
+
+  function openNotifyPrefsModal() {
+    closeAllModals();
+    state.notifyModalOpen = true;
+    renderNotifyPrefsModal();
+  }
+
+  function renderNotifyPrefsModal() {
+    const host = document.getElementById("modalHost");
+    if (!host) return;
+    if (!state.notifyModalOpen) {
+      host.innerHTML = "";
+      return;
+    }
+    const supported = typeof Notification !== "undefined";
+    const perm = supported ? Notification.permission : "unsupported";
+    const permText = perm === "granted"
+      ? "已授权（后台/失焦时推送系统通知）"
+      : perm === "denied"
+        ? "已被浏览器拒绝（请在地址栏权限设置中开启）"
+        : perm === "default"
+          ? "尚未授权（点击下方按钮一键申请）"
+          : "当前浏览器环境不支持桌面通知（仅页内 Toast）";
+    const prefs = state.notifyPrefs;
+
+    host.innerHTML =
+      '<div class="modal-backdrop" id="notifyBackdrop">' +
+        '<div class="modal-card">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+            '<h2 style="margin:0">🔔 推送通知设置</h2>' +
+            '<button type="button" id="notifyCloseBtn" class="icon-pill" aria-label="关闭">✕</button>' +
+          '</div>' +
+          '<div class="quota-summary-card">' +
+            '<div style="min-width:0">' +
+              '<div style="font-size:12.5px;font-weight:700;color:var(--fg)">浏览器通知权限</div>' +
+              '<div style="font-size:11.5px;color:var(--muted);margin-top:2px">' + escapeHtml(permText) + '</div>' +
+            '</div>' +
+            (supported && perm === "default"
+              ? '<button type="button" id="reqNotifyPermBtn" class="compact primary" style="flex-shrink:0">开启授权</button>'
+              : "") +
+          '</div>' +
+          '<div style="display:flex;flex-direction:column;gap:8px">' +
+            '<div class="notify-row">' +
+              '<div><div style="font-size:13px;font-weight:650">待审批提醒</div><div style="font-size:11px;color:var(--muted)">权限确认、提问卡片、计划审批</div></div>' +
+              '<button type="button" class="toggle-pill ' + (prefs.onApproval ? "on" : "") + '" data-notify-pref="onApproval">' + (prefs.onApproval ? "已开" : "已关") + '</button>' +
+            '</div>' +
+            '<div class="notify-row">' +
+              '<div><div style="font-size:13px;font-weight:650">任务完成提醒</div><div style="font-size:11px;color:var(--muted)">Agent 完成本轮生成后提醒</div></div>' +
+              '<button type="button" class="toggle-pill ' + (prefs.onComplete ? "on" : "") + '" data-notify-pref="onComplete">' + (prefs.onComplete ? "已开" : "已关") + '</button>' +
+            '</div>' +
+            '<div class="notify-row">' +
+              '<div><div style="font-size:13px;font-weight:650">异常报错提醒</div><div style="font-size:11px;color:var(--muted)">任务执行出错或中断时提醒</div></div>' +
+              '<button type="button" class="toggle-pill ' + (prefs.onError ? "on" : "") + '" data-notify-pref="onError">' + (prefs.onError ? "已开" : "已关") + '</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    const close = () => {
+      state.notifyModalOpen = false;
+      host.innerHTML = "";
+    };
+    document.getElementById("notifyCloseBtn").onclick = close;
+    document.getElementById("notifyBackdrop").onclick = (ev) => {
+      if (ev.target && ev.target.id === "notifyBackdrop") close();
+    };
+    const reqBtn = document.getElementById("reqNotifyPermBtn");
+    if (reqBtn) {
+      reqBtn.onclick = async () => {
+        try {
+          const result = await Notification.requestPermission();
+          showToast(result === "granted" ? "已开启浏览器通知权限" : "通知权限未授予");
+        } catch {}
+        renderNotifyPrefsModal();
+      };
+    }
+    host.querySelectorAll("[data-notify-pref]").forEach((btn) => {
+      btn.onclick = () => {
+        const key = btn.getAttribute("data-notify-pref");
+        if (!key) return;
+        state.notifyPrefs[key] = !state.notifyPrefs[key];
+        persistNotifyPrefs(state.notifyPrefs);
+        renderNotifyPrefsModal();
+      };
+    });
+  }
+
+  function rememberNotifiedKey(key) {
+    if (state.notifiedKeys.has(key)) return false;
+    state.notifiedKeys.add(key);
+    while (state.notifiedKeys.size > MAX_NOTIFIED_KEYS) {
+      const oldest = state.notifiedKeys.values().next().value;
+      if (oldest === undefined) break;
+      state.notifiedKeys.delete(oldest);
+    }
+    return true;
+  }
+
+  function maybeFireBrowserNotification(kind, dedupKey, title, body, sessionId) {
+    const prefKey = kind === "approval" ? "onApproval" : kind === "complete" ? "onComplete" : "onError";
+    if (!state.notifyPrefs[prefKey]) return;
+    if (!rememberNotifiedKey(dedupKey)) return;
+
+    const isUnfocused = Boolean(document.hidden || (typeof document.hasFocus === "function" && !document.hasFocus()));
+    const isOtherSession = Boolean(sessionId && sessionId !== state.activeSessionId);
+    if (kind === "approval" || kind === "error" || isOtherSession) {
+      showToast(title + (body ? "：" + String(body).slice(0, 48) : ""));
+    }
+    if (!isUnfocused) return;
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    try {
+      const n = new Notification(title, {
+        body: String(body || "").slice(0, 140),
+        tag: dedupKey,
+      });
+      n.onclick = () => {
+        try { window.focus(); } catch {}
+        if (sessionId && sessionId !== state.activeSessionId) {
+          state.view = "chat";
+          renderViewVisibility();
+          void selectSession(sessionId);
+        }
+        n.close();
+      };
+    } catch {}
+  }
+
+  // ---- #8 Chat In-Session Search & Workspace Tools Entry ----
+  function toggleChatSearch(open) {
+    state.chatSearchOpen = Boolean(open);
+    const bar = document.getElementById("chatSearchBar");
+    const input = document.getElementById("chatSearchInput");
+    if (!bar) return;
+    if (state.chatSearchOpen && state.view !== "chat") {
+      state.view = "chat";
+      renderViewVisibility();
+    }
+    bar.classList.toggle("hidden", !state.chatSearchOpen);
+    if (state.chatSearchOpen) {
+      if (input) {
+        input.value = state.chatSearchQuery || "";
+        input.focus();
+        input.select();
+      }
+      applyChatSearch(false);
+    } else {
+      state.chatSearchMatches = [];
+      state.chatSearchIdx = 0;
+      clearChatSearchHighlights();
+    }
+  }
+
+  function clearChatSearchHighlights() {
+    const slot = document.getElementById("blocksSlot");
+    if (!slot) return;
+    slot.querySelectorAll(".search-match, .search-match-active").forEach((el) => {
+      el.classList.remove("search-match", "search-match-active");
+    });
+  }
+
+  function applyChatSearch(shouldScroll) {
+    clearChatSearchHighlights();
+    const countEl = document.getElementById("chatSearchCount");
+    const slot = document.getElementById("blocksSlot");
+    const q = (state.chatSearchQuery || "").trim().toLowerCase();
+    if (!state.chatSearchOpen || !slot || !q) {
+      state.chatSearchMatches = [];
+      state.chatSearchIdx = 0;
+      if (countEl) countEl.textContent = "0/0";
+      return;
+    }
+    const matches = [];
+    slot.querySelectorAll("[data-msg-idx]").forEach((el) => {
+      const txt = (el.textContent || "").toLowerCase();
+      if (txt.includes(q)) {
+        el.classList.add("search-match");
+        matches.push(el);
+      }
+    });
+    state.chatSearchMatches = matches;
+    if (matches.length === 0) {
+      state.chatSearchIdx = 0;
+      if (countEl) countEl.textContent = "0/0";
+      return;
+    }
+    if (state.chatSearchIdx >= matches.length || state.chatSearchIdx < 0) {
+      state.chatSearchIdx = 0;
+    }
+    highlightActiveSearchMatch(shouldScroll);
+  }
+
+  function highlightActiveSearchMatch(shouldScroll) {
+    const matches = state.chatSearchMatches || [];
+    const countEl = document.getElementById("chatSearchCount");
+    matches.forEach((el, idx) => {
+      el.classList.toggle("search-match-active", idx === state.chatSearchIdx);
+    });
+    if (countEl) {
+      countEl.textContent = matches.length > 0 ? (state.chatSearchIdx + 1) + "/" + matches.length : "0/0";
+    }
+    if (shouldScroll && matches[state.chatSearchIdx]) {
+      state.autoScroll = false;
+      try {
+        matches[state.chatSearchIdx].scrollIntoView({ behavior: "smooth", block: "center" });
+      } catch {}
+    }
+  }
+
+  function stepChatSearch(delta) {
+    const matches = state.chatSearchMatches || [];
+    if (matches.length === 0) return;
+    state.chatSearchIdx = (state.chatSearchIdx + delta + matches.length) % matches.length;
+    highlightActiveSearchMatch(true);
+  }
+
+  // ---- #5 / #6 / #8 Three-in-One Workspace Tools Modal ----
+  function createEmptyWsTools() {
+    return {
+      open: false,
+      tab: "files", // "files" | "bg" | "preview"
+      // #5 Files
+      treeLoading: false,
+      treeError: null,
+      projectPath: null,
+      treeEntries: [],
+      expandedDirs: new Set(),
+      loadingDirs: new Set(),
+      fileFilter: "",
+      viewingFile: null, // { path, content, truncated, language }
+      fileReadLoading: false,
+      fileReadError: null,
+      // #6 Bg Processes
+      bgLoading: false,
+      bgError: null,
+      bgProcesses: [],
+      selectedBgId: null,
+      bgOutput: "",
+      bgOutputTruncated: false,
+      bgOutputLoading: false,
+      bgStoppingIds: new Set(),
+      // #8 Preview
+      previewLoading: false,
+      previewError: null,
+      previewTargets: [],
+      selectedPreviewId: null,
+      previewViewport: "mobile", // "mobile" | "desktop"
+      previewContentLoading: false,
+      previewContentError: null,
+      previewHtml: "",
+      previewSrcUrl: "",
+    };
+  }
+
+  let wsTools = createEmptyWsTools();
+  let wsTreeSeq = 0;
+  let wsFileSeq = 0;
+  let wsBgListSeq = 0;
+  let wsBgOutSeq = 0;
+  let wsPreviewSeq = 0;
+  let wsBgPollTimer = null;
+
+  function stopWsBgPoll() {
+    if (wsBgPollTimer) {
+      clearInterval(wsBgPollTimer);
+      wsBgPollTimer = null;
+    }
+  }
+
+  function closeWorkspaceToolsState() {
+    wsTreeSeq += 1;
+    wsFileSeq += 1;
+    wsBgListSeq += 1;
+    wsBgOutSeq += 1;
+    wsPreviewSeq += 1;
+    stopWsBgPoll();
+    wsTools = createEmptyWsTools();
+  }
+
+  function insertFileRefIntoComposer(relPath) {
+    if (!relPath) return;
+    const box = document.getElementById("promptBox");
+    closeAllModals();
+    if (state.view !== "chat") {
+      state.view = "chat";
+      renderViewVisibility();
+    }
+    if (box) {
+      const cur = box.value || "";
+      const ref = "@" + relPath + " ";
+      const needSpace = cur.length > 0 && !/[\\s(]$/.test(cur);
+      box.value = cur + (needSpace ? " " : "") + ref;
+      resizePromptBox(box);
+      setSessionDraft(state.activeSessionId, box.value);
+      updateComposerButton();
+      box.focus();
+      const end = box.value.length;
+      box.setSelectionRange(end, end);
+    }
+    showToast("已引用 @" + relPath);
+  }
+
+  function findTreeNodeByPath(nodes, targetPath) {
+    for (const n of nodes || []) {
+      if (n.relPath === targetPath) return n;
+      if (Array.isArray(n.children) && n.children.length > 0) {
+        const hit = findTreeNodeByPath(n.children, targetPath);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  async function loadWsFileTreeRoot() {
+    const sid = state.activeSessionId;
+    if (!sid) return;
+    if (!state.capabilities.files) {
+      wsTools.treeLoading = false;
+      wsTools.treeError = "当前桌面端未启用只读文件浏览接口";
+      renderWorkspaceToolsModal();
+      return;
+    }
+    const seq = ++wsTreeSeq;
+    wsTools.treeLoading = true;
+    wsTools.treeError = null;
+    renderWorkspaceToolsModal();
+    try {
+      const res = await api("/api/sessions/" + encodeURIComponent(sid) + "/files/tree?dir=&depth=2");
+      if (seq !== wsTreeSeq || !wsTools.open || state.activeSessionId !== sid) return;
+      wsTools.projectPath = res.projectPath || null;
+      wsTools.treeEntries = Array.isArray(res.entries) ? res.entries : [];
+      wsTools.treeLoading = false;
+      wsTools.treeError = null;
+      renderWorkspaceToolsModal();
+    } catch (err) {
+      if (seq !== wsTreeSeq || !wsTools.open || state.activeSessionId !== sid) return;
+      wsTools.treeLoading = false;
+      wsTools.treeError = err && err.message ? err.message : "加载目录树失败";
+      renderWorkspaceToolsModal();
+    }
+  }
+
+  async function toggleWsTreeDir(relPath) {
+    const sid = state.activeSessionId;
+    if (!sid || !relPath) return;
+    if (wsTools.expandedDirs.has(relPath)) {
+      wsTools.expandedDirs.delete(relPath);
+      renderWorkspaceToolsModal();
+      return;
+    }
+    wsTools.expandedDirs.add(relPath);
+    const node = findTreeNodeByPath(wsTools.treeEntries, relPath);
+    if (node && node.isDir && (!Array.isArray(node.children) || node.children.length === 0) && !wsTools.loadingDirs.has(relPath)) {
+      const expectedTreeSeq = wsTreeSeq;
+      wsTools.loadingDirs.add(relPath);
+      renderWorkspaceToolsModal();
+      try {
+        const res = await api(
+          "/api/sessions/" + encodeURIComponent(sid) + "/files/tree?dir=" + encodeURIComponent(relPath) + "&depth=2",
+        );
+        if (expectedTreeSeq !== wsTreeSeq || !wsTools.open || state.activeSessionId !== sid) return;
+        const target = findTreeNodeByPath(wsTools.treeEntries, relPath);
+        if (target) target.children = Array.isArray(res.entries) ? res.entries : [];
+      } catch (err) {
+        if (expectedTreeSeq !== wsTreeSeq || !wsTools.open || state.activeSessionId !== sid) return;
+        showToast(err && err.message ? err.message : "加载子目录失败");
+      } finally {
+        wsTools.loadingDirs.delete(relPath);
+        if (expectedTreeSeq === wsTreeSeq && wsTools.open && state.activeSessionId === sid) renderWorkspaceToolsModal();
+      }
+      return;
+    }
+    renderWorkspaceToolsModal();
+  }
+
+  async function openWsFilePreview(relPath) {
+    const sid = state.activeSessionId;
+    if (!sid || !relPath) return;
+    const seq = ++wsFileSeq;
+    wsTools.fileReadLoading = true;
+    wsTools.fileReadError = null;
+    wsTools.viewingFile = { path: relPath, content: "", truncated: false, language: "" };
+    renderWorkspaceToolsModal();
+    try {
+      const res = await api(
+        "/api/sessions/" + encodeURIComponent(sid) + "/files/read?path=" + encodeURIComponent(relPath),
+      );
+      if (seq !== wsFileSeq || !wsTools.open || state.activeSessionId !== sid) return;
+      wsTools.viewingFile = {
+        path: res.path || relPath,
+        content: typeof res.content === "string" ? res.content : "",
+        truncated: Boolean(res.truncated),
+        language: res.language || "",
+      };
+      wsTools.fileReadLoading = false;
+      wsTools.fileReadError = null;
+      renderWorkspaceToolsModal();
+    } catch (err) {
+      if (seq !== wsFileSeq || !wsTools.open || state.activeSessionId !== sid) return;
+      wsTools.fileReadLoading = false;
+      wsTools.fileReadError = err && err.message ? err.message : "读取文件失败";
+      renderWorkspaceToolsModal();
+    }
+  }
+
+  async function loadWsBgList(silent = false) {
+    const sid = state.activeSessionId;
+    if (!sid) return;
+    if (!state.capabilities.bgProcesses) {
+      wsTools.bgLoading = false;
+      wsTools.bgError = "当前桌面端未启用后台命令日志接口";
+      renderWorkspaceToolsModal();
+      return;
+    }
+    const seq = ++wsBgListSeq;
+    if (!silent) {
+      wsTools.bgLoading = true;
+      wsTools.bgError = null;
+      renderWorkspaceToolsModal();
+    }
+    try {
+      const res = await api("/api/sessions/" + encodeURIComponent(sid) + "/bg?all=1");
+      if (seq !== wsBgListSeq || !wsTools.open || state.activeSessionId !== sid) return;
+      const list = Array.isArray(res.processes) ? res.processes : [];
+      wsTools.bgProcesses = list;
+      wsTools.bgLoading = false;
+      wsTools.bgError = null;
+      if (list.length > 0 && (!wsTools.selectedBgId || !list.some((p) => p.id === wsTools.selectedBgId))) {
+        wsTools.selectedBgId = list[0].id;
+      } else if (list.length === 0) {
+        wsTools.selectedBgId = null;
+        wsTools.bgOutput = "";
+        stopWsBgPoll();
+      }
+      renderWorkspaceToolsModal();
+      if (wsTools.selectedBgId) {
+        await loadWsBgOutput(wsTools.selectedBgId, silent);
+        syncWsBgPolling();
+      }
+    } catch (err) {
+      if (seq !== wsBgListSeq || !wsTools.open || state.activeSessionId !== sid) return;
+      wsTools.bgLoading = false;
+      wsTools.bgError = err && err.message ? err.message : "加载后台进程失败";
+      renderWorkspaceToolsModal();
+    }
+  }
+
+  async function loadWsBgOutput(bgId, silent = false) {
+    const sid = state.activeSessionId;
+    if (!bgId || !wsTools.open) return;
+    const seq = ++wsBgOutSeq;
+    if (!silent) {
+      wsTools.bgOutputLoading = true;
+      renderWorkspaceToolsModal();
+    }
+    try {
+      const res = await api("/api/bg/" + encodeURIComponent(bgId) + "/output");
+      if (seq !== wsBgOutSeq || !wsTools.open || state.activeSessionId !== sid || wsTools.selectedBgId !== bgId) return;
+      wsTools.bgOutput = typeof res.output === "string" ? res.output : "";
+      wsTools.bgOutputTruncated = Boolean(res.truncated);
+      wsTools.bgOutputLoading = false;
+      renderWorkspaceToolsModal();
+      const term = document.getElementById("wsBgTerminal");
+      if (term) term.scrollTop = term.scrollHeight;
+    } catch (err) {
+      if (seq !== wsBgOutSeq || !wsTools.open || state.activeSessionId !== sid || wsTools.selectedBgId !== bgId) return;
+      wsTools.bgOutputLoading = false;
+      if (!silent) showToast(err && err.message ? err.message : "拉取输出失败");
+      renderWorkspaceToolsModal();
+    }
+  }
+
+  function syncWsBgPolling() {
+    stopWsBgPoll();
+    if (!wsTools.open || wsTools.tab !== "bg" || !wsTools.selectedBgId) return;
+    const proc = (wsTools.bgProcesses || []).find((p) => p.id === wsTools.selectedBgId);
+    if (!proc || proc.status !== "running") return;
+    const targetId = proc.id;
+    const targetSid = state.activeSessionId;
+    wsBgPollTimer = setInterval(async () => {
+      if (!wsTools.open || wsTools.tab !== "bg" || state.activeSessionId !== targetSid || wsTools.selectedBgId !== targetId) {
+        stopWsBgPoll();
+        return;
+      }
+      const seq = ++wsBgListSeq;
+      try {
+        const listRes = await api("/api/sessions/" + encodeURIComponent(targetSid) + "/bg?all=1");
+        if (seq !== wsBgListSeq || !wsTools.open || wsTools.tab !== "bg" || state.activeSessionId !== targetSid || wsTools.selectedBgId !== targetId) {
+          return;
+        }
+        wsTools.bgProcesses = Array.isArray(listRes.processes) ? listRes.processes : [];
+        const updated = wsTools.bgProcesses.find((p) => p.id === targetId);
+        await loadWsBgOutput(targetId, true);
+        if (wsTools.selectedBgId === targetId && (!updated || updated.status !== "running")) {
+          stopWsBgPoll();
+        }
+      } catch {}
+    }, 3000);
+  }
+
+  async function stopWsBgProcess(bgId) {
+    if (!bgId || wsTools.bgStoppingIds.has(bgId)) return;
+    wsTools.bgStoppingIds.add(bgId);
+    renderWorkspaceToolsModal();
+    try {
+      await api("/api/bg/" + encodeURIComponent(bgId) + "/stop", { method: "POST" });
+      showToast("已发送停止后台进程信号");
+      await loadWsBgList(true);
+    } catch (err) {
+      showToast(err && err.message ? err.message : String(err));
+    } finally {
+      wsTools.bgStoppingIds.delete(bgId);
+      if (wsTools.open) renderWorkspaceToolsModal();
+    }
+  }
+
+  async function loadWsPreviewTargets() {
+    const sid = state.activeSessionId;
+    if (!sid) return;
+    if (!state.capabilities.preview) {
+      wsTools.previewLoading = false;
+      wsTools.previewError = "当前桌面端未启用本地实时预览接口";
+      renderWorkspaceToolsModal();
+      return;
+    }
+    const seq = ++wsPreviewSeq;
+    wsTools.previewLoading = true;
+    wsTools.previewError = null;
+    renderWorkspaceToolsModal();
+    try {
+      const res = await api("/api/sessions/" + encodeURIComponent(sid) + "/preview/targets");
+      if (seq !== wsPreviewSeq || !wsTools.open || state.activeSessionId !== sid) return;
+      const list = Array.isArray(res.targets) ? res.targets : [];
+      wsTools.previewTargets = list;
+      wsTools.previewLoading = false;
+      wsTools.previewError = null;
+      if (list.length > 0 && (!wsTools.selectedPreviewId || !list.some((t) => t.id === wsTools.selectedPreviewId))) {
+        wsTools.selectedPreviewId = list[0].id;
+      } else if (list.length === 0) {
+        wsTools.selectedPreviewId = null;
+        wsTools.previewHtml = "";
+        wsTools.previewSrcUrl = "";
+      }
+      renderWorkspaceToolsModal();
+      const sel = list.find((t) => t.id === wsTools.selectedPreviewId);
+      if (sel) await loadWsPreviewContent(sel);
+    } catch (err) {
+      if (seq !== wsPreviewSeq || !wsTools.open || state.activeSessionId !== sid) return;
+      wsTools.previewLoading = false;
+      wsTools.previewError = err && err.message ? err.message : "发现预览目标失败";
+      renderWorkspaceToolsModal();
+    }
+  }
+
+  async function loadWsPreviewContent(target) {
+    const sid = state.activeSessionId;
+    if (!target || !wsTools.open) return;
+    const seq = ++wsPreviewSeq;
+    wsTools.previewContentLoading = true;
+    wsTools.previewContentError = null;
+    wsTools.previewHtml = "";
+    wsTools.previewSrcUrl = "";
+    renderWorkspaceToolsModal();
+    try {
+      const basePrefix = getApiBasePrefix();
+      const rawPath = String(target.path || "/");
+      const normPath = rawPath.startsWith("/") ? rawPath : "/" + rawPath;
+      const proxyPath = basePrefix + "/api/preview/proxy/" + encodeURIComponent(String(target.port)) + normPath;
+      const headers = {};
+      if (state.memToken) headers["Authorization"] = "Bearer " + state.memToken;
+      let res = await fetch(proxyPath, { method: "GET", headers, credentials: "same-origin" });
+      if (res.status === 401) {
+        const tkt = await api("/api/events/ticket", { method: "POST" });
+        const ticket = tkt && tkt.ticket ? tkt.ticket : "";
+        if (ticket) {
+          const sep = proxyPath.includes("?") ? "&" : "?";
+          res = await fetch(proxyPath + sep + "ticket=" + encodeURIComponent(ticket), {
+            method: "GET",
+            credentials: "same-origin",
+          });
+        }
+      }
+      if (seq !== wsPreviewSeq || !wsTools.open || state.activeSessionId !== sid || wsTools.selectedPreviewId !== target.id) return;
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || ("预览加载失败 (HTTP " + res.status + ")"));
+      }
+      const html = await res.text();
+      if (seq !== wsPreviewSeq || !wsTools.open || state.activeSessionId !== sid || wsTools.selectedPreviewId !== target.id) return;
+      wsTools.previewHtml = html;
+      wsTools.previewContentLoading = false;
+      wsTools.previewContentError = null;
+      renderWorkspaceToolsModal();
+    } catch (err) {
+      if (seq !== wsPreviewSeq || !wsTools.open || state.activeSessionId !== sid || wsTools.selectedPreviewId !== target.id) return;
+      wsTools.previewContentLoading = false;
+      wsTools.previewContentError = err && err.message ? err.message : "预览加载失败";
+      renderWorkspaceToolsModal();
+    }
+  }
+
+  function openWorkspaceTools(initialTab = "files") {
+    if (!state.activeSessionId) {
+      showToast("请先选择一个会话");
+      return;
+    }
+    closeAllModals();
+    wsTools = createEmptyWsTools();
+    wsTools.open = true;
+    wsTools.tab = initialTab === "bg" || initialTab === "preview" ? initialTab : "files";
+    renderWorkspaceToolsModal();
+    if (wsTools.tab === "files") void loadWsFileTreeRoot();
+    else if (wsTools.tab === "bg") void loadWsBgList(false);
+    else void loadWsPreviewTargets();
+  }
+
+  function renderWsTreeNodesHtml(nodes, depth, filterLower) {
+    let html = "";
+    for (const node of nodes || []) {
+      const name = String(node.name || "");
+      const rel = String(node.relPath || name);
+      if (node.isDir) {
+        const children = Array.isArray(node.children) ? node.children : [];
+        const childHtml = filterLower
+          ? renderWsTreeNodesHtml(children, depth + 1, filterLower)
+          : (wsTools.expandedDirs.has(rel) ? renderWsTreeNodesHtml(children, depth + 1, "") : "");
+        const selfMatch = !filterLower || rel.toLowerCase().includes(filterLower);
+        if (filterLower && !selfMatch && !childHtml) continue;
+        const isOpen = filterLower ? true : wsTools.expandedDirs.has(rel);
+        const isLoadingDir = wsTools.loadingDirs.has(rel);
+        html +=
+          '<div class="ws-tree-row" data-ws-dir="' + escapeHtml(rel) + '" style="padding-left:' + (8 + depth * 14) + 'px">' +
+            '<span class="ws-tree-name"><span>' + (isOpen ? "📂" : "📁") + '</span><span>' + escapeHtml(name) + '</span>' +
+            (isLoadingDir ? '<span style="font-size:10.5px;color:var(--muted)">加载中…</span>' : "") + '</span>' +
+            '<span style="color:var(--muted);font-size:11px">' + (isOpen ? "▾" : "›") + '</span>' +
+          '</div>' + childHtml;
+      } else {
+        if (filterLower && !rel.toLowerCase().includes(filterLower)) continue;
+        html +=
+          '<div class="ws-tree-row" data-ws-file="' + escapeHtml(rel) + '" style="padding-left:' + (8 + depth * 14) + 'px">' +
+            '<span class="ws-tree-name" title="' + escapeHtml(rel) + '"><span>📄</span><span>' + escapeHtml(name) + '</span></span>' +
+            '<button type="button" class="compact" style="min-height:24px;padding:1px 8px;font-size:11px;flex-shrink:0" data-ws-ref="' + escapeHtml(rel) + '">@ 引用</button>' +
+          '</div>';
+      }
+    }
+    return html;
+  }
+
+  function renderWorkspaceToolsModal() {
+    const host = document.getElementById("modalHost");
+    if (!host) return;
+    if (!wsTools.open) {
+      host.innerHTML = "";
+      return;
+    }
+    let tabBodyHtml = "";
+
+    if (wsTools.tab === "files") {
+      if (wsTools.viewingFile) {
+        const vf = wsTools.viewingFile;
+        let codeHtml = "";
+        if (wsTools.fileReadLoading) {
+          codeHtml = '<div class="msg system" style="margin:12px">正在读取文件内容…</div>';
+        } else if (wsTools.fileReadError) {
+          codeHtml = '<div class="msg system" style="margin:12px;color:var(--danger-fg)">' + escapeHtml(wsTools.fileReadError) + '</div>';
+        } else {
+          const lines = String(vf.content || "").split("\\n");
+          codeHtml = lines.map((ln, idx) =>
+            '<div class="ws-code-line"><span class="ws-code-ln">' + (idx + 1) + '</span><span class="ws-code-txt">' + escapeHtml(ln) + '</span></div>'
+          ).join("");
+        }
+        tabBodyHtml =
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">' +
+            '<div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">' +
+              '<button type="button" id="wsBackToTreeBtn" class="compact">← 返回</button>' +
+              '<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + escapeHtml(vf.path) + '">' + escapeHtml(vf.path) + '</span>' +
+              (vf.language ? '<span class="badge muted">' + escapeHtml(vf.language) + '</span>' : "") +
+            '</div>' +
+            '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0">' +
+              '<button type="button" id="wsFileRefBtn" class="compact primary">@ 引用</button>' +
+              '<button type="button" id="wsFileCopyBtn" class="compact">复制代码</button>' +
+            '</div>' +
+          '</div>' +
+          (vf.truncated ? '<div style="padding:6px 10px;border-radius:10px;background:var(--warn-soft);color:var(--warn-fg);font-size:11.5px">⚠ 文件较长，已按只读安全上限截断展示</div>' : "") +
+          '<div class="ws-code-wrap">' + codeHtml + '</div>';
+      } else {
+        let treeHtml = "";
+        if (wsTools.treeLoading) {
+          treeHtml = '<div class="msg system">正在加载工作区文件树…</div>';
+        } else if (wsTools.treeError) {
+          treeHtml = '<div class="msg system" style="color:var(--danger-fg)">' + escapeHtml(wsTools.treeError) + '</div>';
+        } else if (!wsTools.projectPath && wsTools.treeEntries.length === 0) {
+          treeHtml = '<div class="msg system">当前会话未绑定项目目录，暂无可浏览的工作区文件。</div>';
+        } else {
+          const fLower = (wsTools.fileFilter || "").trim().toLowerCase();
+          const rendered = renderWsTreeNodesHtml(wsTools.treeEntries, 0, fLower);
+          treeHtml = rendered || '<div class="msg system">未匹配到符合条件的文件</div>';
+        }
+        tabBodyHtml =
+          '<input id="wsFileFilterInput" placeholder="过滤工作区文件名或路径…" value="' + escapeHtml(wsTools.fileFilter || "") + '" style="min-height:34px;padding:6px 10px;font-size:13px" />' +
+          '<div class="ws-scroll">' + treeHtml + '</div>';
+      }
+    } else if (wsTools.tab === "bg") {
+      if (wsTools.bgLoading && wsTools.bgProcesses.length === 0) {
+        tabBodyHtml = '<div class="msg system">正在加载后台任务列表…</div>';
+      } else if (wsTools.bgError) {
+        tabBodyHtml = '<div class="msg system" style="color:var(--danger-fg)">' + escapeHtml(wsTools.bgError) + '</div>';
+      } else if (wsTools.bgProcesses.length === 0) {
+        tabBodyHtml = '<div class="msg system">当前没有记录中的后台命令进程。</div>';
+      } else {
+        const cardsHtml = wsTools.bgProcesses.map((p) => {
+          const sel = p.id === wsTools.selectedBgId;
+          const isRunning = p.status === "running";
+          const stLabel = isRunning ? "运行中" : p.status === "failed" || (typeof p.exitCode === "number" && p.exitCode !== 0) ? "异常结束" : "已结束";
+          const stCls = isRunning ? "in_progress" : (p.status === "failed" || (typeof p.exitCode === "number" && p.exitCode !== 0)) ? "failed" : "completed";
+          const durMs = p.startedAt ? Math.max(0, (p.endedAt || Date.now()) - p.startedAt) : 0;
+          const stopping = wsTools.bgStoppingIds.has(p.id);
+          return (
+            '<div class="ws-bg-card' + (sel ? " selected" : "") + '" data-ws-bg-select="' + escapeHtml(p.id) + '">' +
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+                '<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1" title="' + escapeHtml(p.command || "") + '">' + escapeHtml(p.command || p.id) + '</span>' +
+                '<span class="tool-status ' + stCls + '">' + stLabel + '</span>' +
+                (isRunning ? '<button type="button" class="compact danger" style="min-height:24px;padding:1px 8px;font-size:11px" data-ws-bg-stop="' + escapeHtml(p.id) + '"' + (stopping ? " disabled" : "") + '>' + (stopping ? "停止中…" : "停止") + '</button>' : "") +
+              '</div>' +
+              '<div style="font-size:11px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap">' +
+                (typeof p.exitCode === "number" ? '<span>退出码: ' + escapeHtml(p.exitCode) + '</span>' : "") +
+                (durMs > 0 ? '<span>耗时: ' + escapeHtml(formatProcDuration(durMs) || "<1s") + '</span>' : "") +
+                (p.cwd ? '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(p.cwd) + '</span>' : "") +
+              '</div>' +
+            '</div>'
+          );
+        }).join("");
+        const termText = wsTools.bgOutputLoading && !wsTools.bgOutput
+          ? "正在拉取进程日志…"
+          : (wsTools.bgOutput || "(暂无输出日志)");
+        tabBodyHtml =
+          '<div class="ws-scroll" style="gap:6px">' + cardsHtml + '</div>' +
+          (wsTools.bgOutputTruncated ? '<div style="font-size:11px;color:var(--warn-fg)">⚠ 仅展示最新尾部日志（已按安全上限截断）</div>' : "") +
+          '<pre id="wsBgTerminal" class="ws-terminal">' + escapeHtml(termText) + '</pre>';
+      }
+    } else {
+      // #8 Preview tab
+      const targets = wsTools.previewTargets || [];
+      const activeTarget = targets.find((t) => t.id === wsTools.selectedPreviewId) || null;
+      if (wsTools.previewLoading && targets.length === 0) {
+        tabBodyHtml = '<div class="msg system">正在探测桌面端 Preview 与本地 Dev Server…</div>';
+      } else if (wsTools.previewError) {
+        tabBodyHtml = '<div class="msg system" style="color:var(--danger-fg)">' + escapeHtml(wsTools.previewError) + '</div>';
+      } else if (targets.length === 0) {
+        tabBodyHtml = '<div class="msg system">未发现活跃的本地 Dev Server 或桌面预览页，启动开发服务器后点击刷新重试。</div>';
+      } else {
+        const targetBtns = targets.map((t) =>
+          '<button type="button" class="compact ' + (t.id === wsTools.selectedPreviewId ? "primary" : "") + '" style="min-height:28px;padding:2px 10px" data-ws-preview-target="' + escapeHtml(t.id) + '">' +
+            escapeHtml((t.title || "Port " + t.port) + " :" + t.port) +
+          '</button>'
+        ).join("");
+        let stageInner = "";
+        if (wsTools.previewContentLoading) {
+          stageInner = '<div class="msg system" style="margin:auto">正在通过受控代理加载预览页面…</div>';
+        } else if (wsTools.previewContentError) {
+          stageInner = '<div class="msg system" style="margin:auto;color:var(--danger-fg)">' + escapeHtml(wsTools.previewContentError) + '</div>';
+        } else if (activeTarget) {
+          stageInner =
+            '<iframe id="wsPreviewIframe" class="ws-preview-frame' + (wsTools.previewViewport === "mobile" ? " mobile-vp" : "") + '"' +
+            ' title="本地预览" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe>';
+        }
+        tabBodyHtml =
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+            '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0">' + targetBtns + '</div>' +
+            '<div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0">' +
+              '<button type="button" class="compact ' + (wsTools.previewViewport === "mobile" ? "primary" : "") + '" style="min-height:28px;padding:2px 9px" data-ws-vp="mobile">📱 手机</button>' +
+              '<button type="button" class="compact ' + (wsTools.previewViewport === "desktop" ? "primary" : "") + '" style="min-height:28px;padding:2px 9px" data-ws-vp="desktop">🖥 桌面</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="ws-preview-stage">' + stageInner + '</div>';
+      }
+    }
+
+    host.innerHTML =
+      '<div class="modal-backdrop" id="wsToolsBackdrop">' +
+        '<div class="ws-modal-card">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+            '<h2 style="margin:0;font-size:15.5px">🧰 工作区工具箱</h2>' +
+            '<div style="display:flex;align-items:center;gap:6px">' +
+              '<button type="button" id="wsRefreshBtn" class="compact">↻ 刷新</button>' +
+              '<button type="button" id="wsCloseBtn" class="icon-pill" aria-label="关闭工作区工具箱">✕</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="ws-tabs">' +
+            '<button type="button" class="ws-tab-btn ' + (wsTools.tab === "files" ? "active" : "") + '" data-ws-tab="files">📁 文件</button>' +
+            '<button type="button" class="ws-tab-btn ' + (wsTools.tab === "bg" ? "active" : "") + '" data-ws-tab="bg">⚙ 后台</button>' +
+            '<button type="button" class="ws-tab-btn ' + (wsTools.tab === "preview" ? "active" : "") + '" data-ws-tab="preview">🌐 预览</button>' +
+          '</div>' +
+          '<div class="ws-body">' + tabBodyHtml + '</div>' +
+        '</div>' +
+      '</div>';
+
+    // Set iframe srcdoc safely via DOM property to avoid double-escaping
+    const previewFrame = document.getElementById("wsPreviewIframe");
+    if (previewFrame && wsTools.previewHtml) {
+      previewFrame.srcdoc = wsTools.previewHtml;
+    }
+
+    const close = () => {
+      closeWorkspaceToolsState();
+      host.innerHTML = "";
+    };
+    document.getElementById("wsCloseBtn").onclick = close;
+    document.getElementById("wsToolsBackdrop").onclick = (ev) => {
+      if (ev.target && ev.target.id === "wsToolsBackdrop") close();
+    };
+    document.getElementById("wsRefreshBtn").onclick = () => {
+      if (wsTools.tab === "files") {
+        if (wsTools.viewingFile) void openWsFilePreview(wsTools.viewingFile.path);
+        else void loadWsFileTreeRoot();
+      } else if (wsTools.tab === "bg") {
+        void loadWsBgList(false);
+      } else {
+        void loadWsPreviewTargets();
+      }
+    };
+
+    host.querySelectorAll("[data-ws-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        const nextTab = btn.getAttribute("data-ws-tab");
+        if (!nextTab || nextTab === wsTools.tab) return;
+        stopWsBgPoll();
+        wsTools.tab = nextTab;
+        renderWorkspaceToolsModal();
+        if (nextTab === "files" && wsTools.treeEntries.length === 0 && !wsTools.treeLoading) {
+          void loadWsFileTreeRoot();
+        } else if (nextTab === "bg") {
+          void loadWsBgList(false);
+        } else if (nextTab === "preview") {
+          void loadWsPreviewTargets();
+        }
+      };
+    });
+
+    const filterInput = document.getElementById("wsFileFilterInput");
+    if (filterInput) {
+      filterInput.oninput = () => {
+        const pos = filterInput.selectionStart;
+        wsTools.fileFilter = filterInput.value || "";
+        renderWorkspaceToolsModal();
+        const nextInput = document.getElementById("wsFileFilterInput");
+        if (nextInput) {
+          nextInput.focus();
+          if (typeof pos === "number") nextInput.setSelectionRange(pos, pos);
+        }
+      };
+    }
+
+    const backTreeBtn = document.getElementById("wsBackToTreeBtn");
+    if (backTreeBtn) {
+      backTreeBtn.onclick = () => {
+        wsTools.viewingFile = null;
+        wsTools.fileReadError = null;
+        renderWorkspaceToolsModal();
+      };
+    }
+    const fileRefBtn = document.getElementById("wsFileRefBtn");
+    if (fileRefBtn && wsTools.viewingFile) {
+      fileRefBtn.onclick = () => insertFileRefIntoComposer(wsTools.viewingFile.path);
+    }
+    const fileCopyBtn = document.getElementById("wsFileCopyBtn");
+    if (fileCopyBtn && wsTools.viewingFile) {
+      fileCopyBtn.onclick = () => copyPlainText(wsTools.viewingFile.content || "", "已复制文件内容");
+    }
+
+    host.querySelectorAll("[data-ws-dir]").forEach((row) => {
+      row.onclick = () => {
+        const rel = row.getAttribute("data-ws-dir");
+        if (rel) void toggleWsTreeDir(rel);
+      };
+    });
+    host.querySelectorAll("[data-ws-ref]").forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const rel = btn.getAttribute("data-ws-ref");
+        if (rel) insertFileRefIntoComposer(rel);
+      };
+    });
+    host.querySelectorAll("[data-ws-file]").forEach((row) => {
+      row.onclick = () => {
+        const rel = row.getAttribute("data-ws-file");
+        if (rel) void openWsFilePreview(rel);
+      };
+    });
+
+    host.querySelectorAll("[data-ws-bg-stop]").forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const id = btn.getAttribute("data-ws-bg-stop");
+        if (id) void stopWsBgProcess(id);
+      };
+    });
+    host.querySelectorAll("[data-ws-bg-select]").forEach((card) => {
+      card.onclick = () => {
+        const id = card.getAttribute("data-ws-bg-select");
+        if (!id || id === wsTools.selectedBgId) return;
+        wsTools.selectedBgId = id;
+        wsTools.bgOutput = "";
+        renderWorkspaceToolsModal();
+        void loadWsBgOutput(id, false).then(() => syncWsBgPolling());
+      };
+    });
+
+    host.querySelectorAll("[data-ws-preview-target]").forEach((btn) => {
+      btn.onclick = () => {
+        const tid = btn.getAttribute("data-ws-preview-target");
+        const found = (wsTools.previewTargets || []).find((t) => t.id === tid);
+        if (!found) return;
+        wsTools.selectedPreviewId = found.id;
+        void loadWsPreviewContent(found);
+      };
+    });
+    host.querySelectorAll("[data-ws-vp]").forEach((btn) => {
+      btn.onclick = () => {
+        const vp = btn.getAttribute("data-ws-vp");
+        if (vp === "mobile" || vp === "desktop") {
+          wsTools.previewViewport = vp;
+          renderWorkspaceToolsModal();
+        }
+      };
+    });
+  }
+
+  function copyPlainText(text, successMsg) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(text).then(() => showToast(successMsg)).catch(() => showToast("复制失败"));
+      return;
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      showToast(successMsg);
+    } catch {
+      showToast("复制失败");
+    }
+  }
+
+  function quoteAssistantText(rawText) {
+    const box = document.getElementById("promptBox");
+    if (!box) return;
+    const cleaned = String(rawText || "")
+      .replace(/<!--\\s*FOLLOW_UPS:[\\s\\S]*?-->/g, "")
+      .replace(/\\s+/g, " ")
+      .trim()
+      .slice(0, 160);
+    if (!cleaned) return;
+    const quoteBlock = "> " + cleaned + (rawText.trim().length > 160 ? "…" : "") + "\\n\\n";
+    const cur = box.value || "";
+    box.value = cur.trim() ? cur.replace(/\\s+$/, "") + "\\n\\n" + quoteBlock : quoteBlock;
+    resizePromptBox(box);
+    setSessionDraft(state.activeSessionId, box.value);
+    updateComposerButton();
+    box.focus();
+    const end = box.value.length;
+    box.setSelectionRange(end, end);
+    showToast("已引用到输入框");
   }
 
   function formatRelTime(ts) {
@@ -3317,7 +5768,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   }
 
   function openTopologyModal() {
-    state.quotaModalOpen = false;
+    closeAllModals();
     state.topologyModalOpen = true;
     renderTopologyModal();
   }
@@ -3738,6 +6189,8 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       return;
     }
 
+    renderedAssistantTexts.clear();
+    let msgIdx = 0;
     const parts = [];
     let i = 0;
     while (i < blocks.length) {
@@ -3779,11 +6232,27 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       if (b.kind === "text") {
         const text = String(payload.text || "");
         if (!text) continue;
+        const idxStr = String(msgIdx++);
         if (b.role === "user") {
           const steerTag = payload.steered ? '<span class="steered-badge">引导</span>' : "";
-          parts.push('<div class="msg user">' + steerTag + escapeHtml(text) + '</div>');
+          parts.push('<div class="msg user" data-msg-idx="' + idxStr + '">' + steerTag + escapeHtml(text) + '</div>');
         } else {
-          parts.push('<div class="msg ' + escapeHtml(b.role) + '"><div class="msg-body">' + renderSafeMarkdown(text) + '</div></div>');
+          const isAssistant = b.role === "assistant";
+          if (isAssistant) {
+            renderedAssistantTexts.set(idxStr, text);
+          }
+          const actionsHtml = isAssistant
+            ? '<div class="msg-actions">' +
+                '<button type="button" class="msg-action-btn" data-copy-msg="' + idxStr + '">复制</button>' +
+                '<button type="button" class="msg-action-btn" data-quote-msg="' + idxStr + '">引用</button>' +
+              '</div>'
+            : "";
+          parts.push(
+            '<div class="msg ' + escapeHtml(b.role) + '" data-msg-idx="' + idxStr + '">' +
+              '<div class="msg-body">' + renderSafeMarkdown(text) + '</div>' +
+              actionsHtml +
+            '</div>',
+          );
         }
       } else if (b.kind === "compaction") {
         parts.push('<div class="msg system">上下文已压缩摘要</div>');
@@ -3795,6 +6264,21 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     slot.innerHTML = parts.join("");
     bindProcessInteractions(slot, () => renderBlocks());
     bindCopyButtons(slot);
+    slot.querySelectorAll("[data-copy-msg]").forEach((btn) => {
+      btn.onclick = () => {
+        const raw = renderedAssistantTexts.get(btn.getAttribute("data-copy-msg"));
+        if (raw) copyPlainText(raw, "已复制回复");
+      };
+    });
+    slot.querySelectorAll("[data-quote-msg]").forEach((btn) => {
+      btn.onclick = () => {
+        const raw = renderedAssistantTexts.get(btn.getAttribute("data-quote-msg"));
+        if (raw) quoteAssistantText(raw);
+      };
+    });
+    if (state.chatSearchOpen) {
+      applyChatSearch(false);
+    }
     maybeScrollToBottom();
   }
 
@@ -4109,24 +6593,365 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     const chat = document.getElementById("chatContainer");
     const diff = document.getElementById("diffView");
     const btn = document.getElementById("diffToggleBtn");
+    const searchBar = document.getElementById("chatSearchBar");
     if (!chat || !diff || !btn) return;
     const isDiff = state.view === "diff";
     chat.classList.toggle("hidden", isDiff);
     diff.classList.toggle("hidden", !isDiff);
     btn.classList.toggle("primary", isDiff);
+    if (searchBar) searchBar.classList.toggle("hidden", isDiff || !state.chatSearchOpen);
     renderTopologyBanner();
+    renderTodoStrip();
+    renderQueueBar();
+    renderComposerAssist();
     if (isDiff) renderDiffView();
   }
 
-  function renderDiffLines(diffText) {
+  function renderDiffLines(diffText, relPath) {
     const lines = String(diffText || "").split("\\n");
+    let oldLine = 0;
+    let newLine = 0;
+    let inHunk = false;
     return lines.map((line) => {
-      let cls = "diff-line";
-      if (line.startsWith("+") && !line.startsWith("+++")) cls += " add";
-      else if (line.startsWith("-") && !line.startsWith("---")) cls += " del";
-      else if (line.startsWith("@@")) cls += " hunk";
-      return '<div class="' + cls + '">' + escapeHtml(line) + '</div>';
+      if (line.startsWith("@@")) {
+        const m = line.match(/^@@\\s+-(\\d+)(?:,\\d+)?\\s+\\+(\\d+)(?:,\\d+)?\\s+@@/);
+        if (m) {
+          oldLine = parseInt(m[1], 10) || 1;
+          newLine = parseInt(m[2], 10) || 1;
+          inHunk = true;
+        }
+        return '<div class="diff-line hunk">' + escapeHtml(line) + '</div>';
+      }
+      if (!inHunk || line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff --git") || line.startsWith("index ")) {
+        return '<div class="diff-line">' + escapeHtml(line) + '</div>';
+      }
+      let cls = "diff-line-row clickable";
+      let displayLn = "";
+      let annotLine = 0;
+      if (line.startsWith("+")) {
+        cls += " diff-line add";
+        annotLine = newLine;
+        displayLn = String(newLine);
+        newLine += 1;
+      } else if (line.startsWith("-")) {
+        cls += " diff-line del";
+        annotLine = oldLine;
+        displayLn = String(oldLine);
+        oldLine += 1;
+      } else {
+        cls += " diff-line";
+        annotLine = newLine;
+        displayLn = String(newLine);
+        oldLine += 1;
+        newLine += 1;
+      }
+      return (
+        '<div class="' + cls + '" style="padding:0" title="点击针对此行批注并回传 Agent"' +
+          ' data-diff-annot-file="' + escapeHtml(relPath || "") + '"' +
+          ' data-diff-annot-line="' + escapeHtml(String(annotLine)) + '">' +
+          '<span class="diff-ln">' + escapeHtml(displayLn) + '</span>' +
+          '<span class="diff-line-txt">' + escapeHtml(line) + '</span>' +
+        '</div>'
+      );
     }).join("");
+  }
+
+  function openDiffAnnotModal(relPath, lineNum) {
+    const sid = state.activeSessionId;
+    if (!sid || !relPath) return;
+    closeAllModals();
+    const host = document.getElementById("modalHost");
+    if (!host) return;
+    const targetRef = lineNum ? ("@" + relPath + ":" + lineNum) : ("@" + relPath);
+    host.innerHTML =
+      '<div class="modal-backdrop" id="diffAnnotBackdrop">' +
+        '<div class="modal-card">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+            '<h2 style="margin:0">💬 批注并回传 Agent</h2>' +
+            '<button type="button" id="diffAnnotCloseBtn" class="icon-pill" aria-label="关闭">✕</button>' +
+          '</div>' +
+          '<div style="font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:7px 10px;border-radius:10px;background:var(--accent-soft);color:var(--accent-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+            escapeHtml(targetRef) +
+          '</div>' +
+          '<label class="field-label">' +
+            '<span>修改意见</span>' +
+            '<textarea id="diffAnnotInput" rows="4" placeholder="例如：这里需要补上空值保护，并补充对应单测…"></textarea>' +
+          '</label>' +
+          '<div class="approval-actions">' +
+            '<button type="button" id="diffAnnotCancelBtn">取消</button>' +
+            '<button type="button" id="diffAnnotSendBtn" class="primary">发送给 Agent</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    const close = () => { host.innerHTML = ""; };
+    document.getElementById("diffAnnotCloseBtn").onclick = close;
+    document.getElementById("diffAnnotCancelBtn").onclick = close;
+    document.getElementById("diffAnnotBackdrop").onclick = (ev) => {
+      if (ev.target && ev.target.id === "diffAnnotBackdrop") close();
+    };
+    const inputEl = document.getElementById("diffAnnotInput");
+    if (inputEl) inputEl.focus();
+
+    document.getElementById("diffAnnotSendBtn").onclick = async () => {
+      const comment = (inputEl ? inputEl.value : "").trim();
+      if (!comment) {
+        showToast("请输入批注意见");
+        return;
+      }
+      const btn = document.getElementById("diffAnnotSendBtn");
+      btn.disabled = true;
+      const promptText = "请针对 " + targetRef + " 修改：" + comment;
+      try {
+        await api("/api/sessions/" + encodeURIComponent(sid) + "/prompt", {
+          method: "POST",
+          body: JSON.stringify({ text: promptText }),
+        });
+        close();
+        state.view = "chat";
+        renderViewVisibility();
+        if (state.transcript.isRunning && state.capabilities.promptQueue) {
+          showToast("批注已加入排队指令");
+          await refreshQueue(sid);
+        } else {
+          showToast("批注已发送给 Agent");
+          await loadTranscript(sid);
+        }
+      } catch (err) {
+        showToast(err && err.message ? err.message : String(err));
+        btn.disabled = false;
+      }
+    };
+  }
+
+  function openSnapshotsModal() {
+    const sid = state.activeSessionId;
+    if (!sid) return;
+    if (!state.capabilities.snapshots) {
+      showToast("当前桌面端未启用快照回滚接口");
+      return;
+    }
+    closeAllModals();
+    const host = document.getElementById("modalHost");
+    if (!host) return;
+    const modalState = {
+      loading: true,
+      error: null,
+      groups: [],
+      confirmTurnId: null,
+      rollingTurnId: null,
+    };
+    let closed = false;
+
+    const render = () => {
+      if (closed) return;
+      let bodyHtml = "";
+      if (modalState.loading) {
+        bodyHtml = '<div class="msg system">正在加载可回滚的轮次快照…</div>';
+      } else if (modalState.error) {
+        bodyHtml = '<div class="msg system" style="color:var(--danger-fg)">' + escapeHtml(modalState.error) + '</div>';
+      } else if (modalState.groups.length === 0) {
+        bodyHtml = '<div class="msg system">当前会话暂无可回滚的文件修改快照。</div>';
+      } else {
+        bodyHtml = modalState.groups.map((g) => {
+          const confirming = modalState.confirmTurnId === g.turnId;
+          const rolling = modalState.rollingTurnId === g.turnId;
+          const filesHtml = g.files.map((f) =>
+            '<span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;padding:2px 7px;border-radius:7px;background:var(--surface);border:1px solid var(--border)">' +
+              escapeHtml(f.relPath) + (f.rolledBack ? " (已回滚)" : "") +
+            '</span>'
+          ).join("");
+          return (
+            '<div class="snapshot-card">' +
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+                '<div style="display:flex;align-items:center;gap:6px">' +
+                  '<strong style="font-size:12.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace">Turn ' + escapeHtml(String(g.turnId).slice(0, 10)) + '</strong>' +
+                  '<span style="font-size:11px;color:var(--muted)">' + escapeHtml(formatRelTime(g.latestAt)) + ' · ' + g.files.length + ' 个文件</span>' +
+                  (g.allRolledBack ? '<span class="badge muted">已回滚</span>' : "") +
+                '</div>' +
+                '<div style="display:inline-flex;gap:5px">' +
+                  (confirming
+                    ? '<button type="button" class="compact danger" data-snap-confirm="' + escapeHtml(g.turnId) + '"' + (rolling ? " disabled" : "") + '>' + (rolling ? "回滚中…" : "确认回滚") + '</button>' +
+                      '<button type="button" class="compact" data-snap-cancel="1"' + (rolling ? " disabled" : "") + '>取消</button>'
+                    : '<button type="button" class="compact warn" data-snap-ask="' + escapeHtml(g.turnId) + '"' + (modalState.rollingTurnId ? " disabled" : "") + '>回滚此轮</button>') +
+                '</div>' +
+              '</div>' +
+              '<div style="display:flex;flex-wrap:wrap;gap:5px">' + filesHtml + '</div>' +
+            '</div>'
+          );
+        }).join("");
+      }
+
+      host.innerHTML =
+        '<div class="modal-backdrop" id="snapBackdrop">' +
+          '<div class="modal-card" style="max-width:520px;max-height:82vh;overflow-y:auto">' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+              '<h2 style="margin:0">⏪ 按轮次快照回滚</h2>' +
+              '<button type="button" id="snapCloseBtn" class="icon-pill" aria-label="关闭">✕</button>' +
+            '</div>' +
+            '<div style="font-size:12px;color:var(--muted)">将工作区文件恢复至指定轮次修改前的快照状态，操作前请确认未保存改动。</div>' +
+            '<div style="display:flex;flex-direction:column;gap:8px">' + bodyHtml + '</div>' +
+          '</div>' +
+        '</div>';
+
+      const close = () => {
+        closed = true;
+        host.innerHTML = "";
+      };
+      document.getElementById("snapCloseBtn").onclick = close;
+      document.getElementById("snapBackdrop").onclick = (ev) => {
+        if (ev.target && ev.target.id === "snapBackdrop" && !modalState.rollingTurnId) close();
+      };
+      host.querySelectorAll("[data-snap-ask]").forEach((btn) => {
+        btn.onclick = () => {
+          modalState.confirmTurnId = btn.getAttribute("data-snap-ask");
+          render();
+        };
+      });
+      host.querySelectorAll("[data-snap-cancel]").forEach((btn) => {
+        btn.onclick = () => {
+          modalState.confirmTurnId = null;
+          render();
+        };
+      });
+      host.querySelectorAll("[data-snap-confirm]").forEach((btn) => {
+        btn.onclick = async () => {
+          const turnId = btn.getAttribute("data-snap-confirm");
+          if (!turnId || modalState.rollingTurnId) return;
+          modalState.rollingTurnId = turnId;
+          render();
+          try {
+            const res = await api(
+              "/api/sessions/" + encodeURIComponent(sid) + "/snapshots/" + encodeURIComponent(turnId) + "/rollback",
+              { method: "POST" },
+            );
+            if (!res || res.ok === false) {
+              throw new Error((res && (res.reason || res.error)) || "快照回滚失败，可能存在文件冲突");
+            }
+            const cnt = Array.isArray(res.rolledBackPaths) ? res.rolledBackPaths.length : 0;
+            showToast(cnt > 0 ? ("已回滚 " + cnt + " 个文件") : "快照回滚完成");
+            close();
+            await Promise.all([loadDiff(false), loadTranscript(sid)]);
+          } catch (err) {
+            showToast(err && err.message ? err.message : "快照回滚失败");
+            modalState.rollingTurnId = null;
+            modalState.confirmTurnId = null;
+            if (!closed && document.getElementById("snapBackdrop") && state.activeSessionId === sid) {
+              render();
+            }
+          }
+        };
+      });
+    };
+
+    render();
+    api("/api/sessions/" + encodeURIComponent(sid) + "/snapshots")
+      .then((res) => {
+        if (closed || !document.getElementById("snapBackdrop") || state.activeSessionId !== sid) return;
+        const list = Array.isArray(res.snapshots) ? res.snapshots : [];
+        const byTurn = new Map();
+        for (const s of list) {
+          const tid = String(s.turnId || "unknown");
+          if (!byTurn.has(tid)) byTurn.set(tid, { turnId: tid, latestAt: 0, files: [] });
+          const grp = byTurn.get(tid);
+          grp.files.push(s);
+          if ((s.createdAt || 0) > grp.latestAt) grp.latestAt = s.createdAt || 0;
+        }
+        modalState.groups = Array.from(byTurn.values())
+          .map((g) => Object.assign(g, { allRolledBack: g.files.length > 0 && g.files.every((f) => Boolean(f.rolledBack)) }))
+          .sort((a, b) => b.latestAt - a.latestAt);
+        modalState.loading = false;
+        render();
+      })
+      .catch((err) => {
+        if (closed || !document.getElementById("snapBackdrop") || state.activeSessionId !== sid) return;
+        modalState.loading = false;
+        modalState.error = err && err.message ? err.message : "加载快照失败";
+        render();
+      });
+  }
+
+  function openGitCommitModal() {
+    const sid = state.activeSessionId;
+    if (!sid) return;
+    if (!state.capabilities.gitCommit) {
+      showToast("当前桌面端未启用 Git 提交接口");
+      return;
+    }
+    closeAllModals();
+    const host = document.getElementById("modalHost");
+    if (!host) return;
+    const dirtyCount = state.diff.status ? state.diff.status.dirtyCount : (state.diff.entries || []).length;
+    host.innerHTML =
+      '<div class="modal-backdrop" id="gitCommitBackdrop">' +
+        '<div class="modal-card">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+            '<h2 style="margin:0">✓ Git 提交变更</h2>' +
+            '<button type="button" id="gitCommitCloseBtn" class="icon-pill" aria-label="关闭">✕</button>' +
+          '</div>' +
+          '<div style="font-size:12px;color:var(--muted)">将暂存并提交当前工作区的 <strong>' + dirtyCount + '</strong> 个改动文件（仅本地 commit，不会自动 push）。</div>' +
+          '<div class="chip-row">' +
+            '<button type="button" class="prefix-chip" data-commit-prefix="feat: ">feat:</button>' +
+            '<button type="button" class="prefix-chip" data-commit-prefix="fix: ">fix:</button>' +
+            '<button type="button" class="prefix-chip" data-commit-prefix="refactor: ">refactor:</button>' +
+            '<button type="button" class="prefix-chip" data-commit-prefix="chore: ">chore:</button>' +
+          '</div>' +
+          '<label class="field-label">' +
+            '<span>提交说明（必填，最多 500 字）</span>' +
+            '<textarea id="gitCommitMsgInput" rows="3" maxlength="500" placeholder="例如：feat: 补齐局域网 WebUI 工作区工具箱"></textarea>' +
+          '</label>' +
+          '<div class="approval-actions">' +
+            '<button type="button" id="gitCommitCancelBtn">取消</button>' +
+            '<button type="button" id="gitCommitConfirmBtn" class="primary">确认提交</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    const close = () => { host.innerHTML = ""; };
+    const msgInput = document.getElementById("gitCommitMsgInput");
+    document.getElementById("gitCommitCloseBtn").onclick = close;
+    document.getElementById("gitCommitCancelBtn").onclick = close;
+    document.getElementById("gitCommitBackdrop").onclick = (ev) => {
+      if (ev.target && ev.target.id === "gitCommitBackdrop") close();
+    };
+    host.querySelectorAll("[data-commit-prefix]").forEach((chip) => {
+      chip.onclick = () => {
+        const prefix = chip.getAttribute("data-commit-prefix") || "";
+        if (!msgInput) return;
+        const cur = (msgInput.value || "").replace(/^(?:feat|fix|refactor|chore):\\s*/i, "");
+        msgInput.value = prefix + cur;
+        msgInput.focus();
+      };
+    });
+    if (msgInput) msgInput.focus();
+
+    document.getElementById("gitCommitConfirmBtn").onclick = async () => {
+      const message = (msgInput ? msgInput.value : "").trim();
+      if (!message) {
+        showToast("请输入提交说明");
+        return;
+      }
+      const btn = document.getElementById("gitCommitConfirmBtn");
+      btn.disabled = true;
+      btn.textContent = "提交中…";
+      try {
+        const res = await api("/api/sessions/" + encodeURIComponent(sid) + "/git/commit", {
+          method: "POST",
+          body: JSON.stringify({ message }),
+        });
+        if (!res || res.ok === false) {
+          throw new Error((res && (res.error || res.reason)) || "Git 提交失败");
+        }
+        const hash = res && res.commitHash ? String(res.commitHash).slice(0, 8) : "";
+        showToast(hash ? ("提交成功 (" + hash + ")") : "Git 提交成功");
+        close();
+        await loadDiff(false);
+      } catch (err) {
+        showToast(err && err.message ? err.message : "Git 提交失败");
+        btn.disabled = false;
+        btn.textContent = "确认提交";
+      }
+    };
   }
 
   function renderDiffView() {
@@ -4157,22 +6982,30 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         return \`
           <div class="diff-file-card">
             <div class="diff-file-head" data-diff-file="\${escapeHtml(entry.relPath)}">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">\${escapeHtml(entry.relPath)}</span>
-              <span class="diff-tag \${escapeHtml(entry.status)}">\${escapeHtml(entry.status)}</span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0">\${escapeHtml(entry.relPath)}</span>
+              <div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0">
+                <button type="button" class="compact" style="min-height:24px;padding:1px 8px;font-size:11px" data-diff-file-annot="\${escapeHtml(entry.relPath)}">批注</button>
+                <span class="diff-tag \${escapeHtml(entry.status)}">\${escapeHtml(entry.status)}</span>
+              </div>
             </div>
-            \${open ? '<div class="diff-code">' + renderDiffLines(entry.diff) + '</div>' : ""}
+            \${open ? '<div class="diff-code">' + renderDiffLines(entry.diff, entry.relPath) + '</div>' : ""}
           </div>
         \`;
       }).join("");
     }
 
+    const canCommit = Boolean(state.capabilities.gitCommit && st && st.isGitRepo && entries.length > 0);
+    const canRollback = Boolean(state.capabilities.snapshots);
+
     el.innerHTML = \`
       <div class="diff-header">
-        <div class="diff-header-row">
+        <div class="diff-header-row" style="flex-wrap:wrap">
           <span class="badge muted" style="font-family:ui-monospace,monospace;padding:4px 10px;height:auto">🌿 \${escapeHtml(st && st.branch ? st.branch : "未绑定分支")}</span>
-          <div style="display:flex;gap:6px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            \${canRollback ? '<button type="button" id="diffRollbackBtn" class="compact warn">⏪ 回滚快照</button>' : ""}
+            \${canCommit ? '<button type="button" id="diffCommitBtn" class="compact primary">✓ 提交变更</button>' : ""}
             <button type="button" id="diffRefreshBtn" class="compact">刷新</button>
-            <button type="button" id="diffCloseBtn" class="compact primary">返回对话</button>
+            <button type="button" id="diffCloseBtn" class="compact">返回对话</button>
           </div>
         </div>
         <div class="diff-bento">
@@ -4189,11 +7022,29 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       <div class="diff-list">\${bodyHtml}</div>
     \`;
 
+    const rbBtn = document.getElementById("diffRollbackBtn");
+    if (rbBtn) rbBtn.onclick = () => openSnapshotsModal();
+    const cmBtn = document.getElementById("diffCommitBtn");
+    if (cmBtn) cmBtn.onclick = () => openGitCommitModal();
     document.getElementById("diffRefreshBtn").onclick = () => void loadDiff();
     document.getElementById("diffCloseBtn").onclick = () => {
       state.view = "chat";
       renderViewVisibility();
     };
+    el.querySelectorAll("[data-diff-file-annot]").forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const rel = btn.getAttribute("data-diff-file-annot");
+        if (rel) openDiffAnnotModal(rel, null);
+      };
+    });
+    el.querySelectorAll("[data-diff-annot-file]").forEach((row) => {
+      row.onclick = () => {
+        const rel = row.getAttribute("data-diff-annot-file");
+        const ln = row.getAttribute("data-diff-annot-line");
+        if (rel) openDiffAnnotModal(rel, ln ? Number(ln) : null);
+      };
+    });
     el.querySelectorAll("[data-diff-file]").forEach((head) => {
       head.onclick = () => {
         const rel = head.getAttribute("data-diff-file");
@@ -4204,12 +7055,17 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     });
   }
 
+  let newSessProbeSeq = 0;
+
   function openNewSessionModal() {
+    closeAllModals();
+    state.newSessionOpen = true;
     const host = document.getElementById("modalHost");
     if (!host) return;
+    const defaultModel = state.defaultModelId || "";
     host.innerHTML = \`
       <div class="modal-backdrop" id="newSessBackdrop">
-        <div class="modal-card">
+        <div class="modal-card" style="max-height:86vh;overflow-y:auto">
           <h2>新建远程会话</h2>
           <label class="field-label">
             <span>所属项目</span>
@@ -4218,10 +7074,20 @@ export const REMOTE_SPA_HTML = `<!doctype html>
               \${state.projects.map((p) => \`<option value="\${escapeHtml(p.id)}">\${escapeHtml(p.name)}</option>\`).join("")}
             </select>
           </label>
+          <div id="newSessWorktreeWrap" class="hidden" style="padding:10px 12px;border-radius:12px;border:1px solid var(--border);background:var(--subtle);display:flex;flex-direction:column;gap:8px"></div>
           <label class="field-label">
             <span>会话标题（可选）</span>
             <input id="newSessTitle" placeholder="例如：排查线上支付回调" />
           </label>
+          \${state.models.length > 0 ? \`
+            <label class="field-label">
+              <span>初始模型</span>
+              <select id="newSessModel">
+                <option value="">默认模型</option>
+                \${state.models.map((m) => \`<option value="\${escapeHtml(m.id)}" \${defaultModel === m.id ? "selected" : ""}>\${escapeHtml(m.name)}</option>\`).join("")}
+              </select>
+            </label>
+          \` : ""}
           <div class="control-grid">
             <label class="field-label">
               <span>运行模式</span>
@@ -4248,7 +7114,78 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         </div>
       </div>
     \`;
-    const close = () => { host.innerHTML = ""; };
+
+    let wtState = { probed: null, enabled: false, branch: "" };
+    const wtWrap = document.getElementById("newSessWorktreeWrap");
+    const renderWorktreeSection = (loading = false) => {
+      if (!wtWrap) return;
+      if (loading) {
+        wtWrap.classList.remove("hidden");
+        wtWrap.innerHTML = '<div style="font-size:12px;color:var(--muted)">正在探测项目 Git Worktree 能力…</div>';
+        return;
+      }
+      const p = wtState.probed;
+      if (!p || !p.isGitRepo) {
+        wtWrap.classList.add("hidden");
+        wtWrap.innerHTML = "";
+        return;
+      }
+      wtWrap.classList.remove("hidden");
+      if (!p.canCreate) {
+        wtWrap.innerHTML = '<div style="font-size:12px;color:var(--muted)">⎇ Git Worktree 暂不可用：' + escapeHtml(p.reason || "仓库状态不支持创建独立工作树") + '</div>';
+        return;
+      }
+      wtWrap.innerHTML =
+        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:650;color:var(--fg)">' +
+          '<input type="checkbox" id="newSessWtCheck" style="width:16px;height:16px;margin:0"' + (wtState.enabled ? " checked" : "") + ' />' +
+          '<span>⎇ Git Worktree 隔离分支</span>' +
+          (p.currentBranch ? '<span class="badge muted" style="margin-left:auto">基于 ' + escapeHtml(p.currentBranch) + '</span>' : "") +
+        '</label>' +
+        (wtState.enabled
+          ? '<input id="newSessWtBranch" placeholder="分支名（可选，如 feat/mobile-fix；禁止空格或 ..）" value="' + escapeHtml(wtState.branch) + '" style="min-height:34px;padding:6px 10px;font-size:12.5px" />'
+          : '<div style="font-size:11px;color:var(--muted)">勾选后将在独立 Worktree 目录中开发，不污染主工作区</div>');
+      const chk = document.getElementById("newSessWtCheck");
+      if (chk) {
+        chk.onchange = () => {
+          wtState.enabled = Boolean(chk.checked);
+          renderWorktreeSection(false);
+        };
+      }
+      const brInput = document.getElementById("newSessWtBranch");
+      if (brInput) {
+        brInput.oninput = () => { wtState.branch = brInput.value || ""; };
+      }
+    };
+
+    const projSel = document.getElementById("newSessProject");
+    if (projSel) {
+      projSel.onchange = async () => {
+        const pid = projSel.value || "";
+        wtState = { probed: null, enabled: false, branch: "" };
+        const seq = ++newSessProbeSeq;
+        if (!pid || !state.capabilities.worktree) {
+          renderWorktreeSection(false);
+          return;
+        }
+        renderWorktreeSection(true);
+        try {
+          const probe = await api("/api/projects/" + encodeURIComponent(pid) + "/worktree/probe");
+          if (seq !== newSessProbeSeq || !state.newSessionOpen) return;
+          wtState.probed = probe || null;
+          renderWorktreeSection(false);
+        } catch {
+          if (seq !== newSessProbeSeq || !state.newSessionOpen) return;
+          wtState.probed = null;
+          renderWorktreeSection(false);
+        }
+      };
+    }
+
+    const close = () => {
+      newSessProbeSeq += 1;
+      state.newSessionOpen = false;
+      host.innerHTML = "";
+    };
     document.getElementById("cancelNewSess").onclick = close;
     document.getElementById("newSessBackdrop").onclick = (ev) => {
       if (ev.target && ev.target.id === "newSessBackdrop") close();
@@ -4261,21 +7198,41 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         const title = document.getElementById("newSessTitle").value.trim() || undefined;
         const mode = document.getElementById("newSessMode").value;
         const permissionMode = document.getElementById("newSessPerm").value;
+        const modelEl = document.getElementById("newSessModel");
+        const modelId = modelEl && modelEl.value ? modelEl.value : undefined;
+        const payload = { projectId, title, mode, permissionMode };
+        if (modelId) payload.modelId = modelId;
+        if (projectId && wtState.enabled && wtState.probed && wtState.probed.canCreate) {
+          payload.worktree = true;
+          const br = (wtState.branch || "").trim();
+          if (br) payload.worktreeBranch = br;
+        }
         const created = await api("/api/sessions", {
           method: "POST",
-          body: JSON.stringify({ projectId, title, mode, permissionMode }),
+          body: JSON.stringify(payload),
         });
         close();
         state.sessions = [created, ...state.sessions.filter((s) => s.id !== created.id)];
         state.view = "chat";
         renderViewVisibility();
         await selectSession(created.id);
-        showToast("已创建新会话");
+        showToast(payload.worktree ? "已创建 Worktree 隔离会话" : "已创建新会话");
       } catch (err) {
         showToast(err && err.message ? err.message : String(err));
         btn.disabled = false;
       }
     };
+  }
+
+  async function cancelActiveTurn() {
+    const targetSid = state.activeSessionId;
+    if (!targetSid) return;
+    try {
+      await api("/api/sessions/" + encodeURIComponent(targetSid) + "/cancel", { method: "POST" });
+      showToast("已发送停止信号");
+    } catch (err) {
+      showToast(err && err.message ? err.message : String(err));
+    }
   }
 
   async function handleComposerAction() {
@@ -4284,18 +7241,44 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       showToast("请先选择或新建一个会话");
       return;
     }
+    const box = document.getElementById("promptBox");
+    const text = (box ? box.value : "").trim();
+
     if (state.transcript.isRunning) {
+      if (!text || !state.capabilities.promptQueue) {
+        await cancelActiveTurn();
+        return;
+      }
+      const btn = document.getElementById("sendOrCancelBtn");
+      btn.disabled = true;
       try {
-        await api("/api/sessions/" + encodeURIComponent(targetSid) + "/cancel", { method: "POST" });
-        showToast("已发送停止信号");
+        await api("/api/sessions/" + encodeURIComponent(targetSid) + "/prompt", {
+          method: "POST",
+          body: JSON.stringify({ text }),
+        });
+        if (box) {
+          box.value = "";
+          resizePromptBox(box);
+        }
+        setSessionDraft(targetSid, "");
+        closeComposerAssist();
+        updateComposerButton();
+        showToast("已加入队列，可在上方点击「立即引导」");
+        await refreshQueue(targetSid);
       } catch (err) {
         showToast(err && err.message ? err.message : String(err));
+      } finally {
+        btn.disabled = false;
+        updateComposerButton();
       }
       return;
     }
-    const box = document.getElementById("promptBox");
-    const text = (box.value || "").trim();
+
     if (!text) return;
+    if (/^\\/compact(?:\\s|$)/i.test(text) && state.capabilities.compact) {
+      await runSessionCompact();
+      return;
+    }
     const btn = document.getElementById("sendOrCancelBtn");
     btn.disabled = true;
     try {
@@ -4303,8 +7286,12 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         method: "POST",
         body: JSON.stringify({ text }),
       });
-      box.value = "";
-      box.style.height = "44px";
+      if (box) {
+        box.value = "";
+        resizePromptBox(box);
+      }
+      setSessionDraft(targetSid, "");
+      closeComposerAssist();
       state.autoScroll = true;
       if (state.activeSessionId === targetSid) {
         await loadTranscript(targetSid);
@@ -4313,6 +7300,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       showToast(err && err.message ? err.message : String(err));
     } finally {
       btn.disabled = false;
+      updateComposerButton();
     }
   }
 
@@ -4320,7 +7308,8 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     const st = await api("/api/status");
     state.deviceLabel = st.label || "";
     state.allowRemoteFullAccess = Boolean(st.allowRemoteFullAccess);
-    state.capabilities = st.capabilities || {};
+    state.capabilities = Object.assign({}, DEFAULT_CAPABILITIES, st.capabilities || {});
+    updateComposerButton();
   }
 
   async function loadMeta() {
@@ -4367,8 +7356,18 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   }
 
   async function selectSession(sid) {
+    const prevSid = state.activeSessionId;
+    const box = document.getElementById("promptBox");
+    if (prevSid && box) {
+      setSessionDraft(prevSid, box.value);
+    }
     state.activeSessionId = sid;
-    state.topologyModalOpen = false;
+    closeAllModals();
+    closeComposerAssist();
+    state.queuedPrompts = [];
+    state.todos = [];
+    state.queueBusyIds.clear();
+    state.skillsCache = { sessionId: null, items: [], loading: false };
     state.liveStream = createEmptyLiveStream();
     clearTimeout(liveThinkTransTimer);
     liveThinkTransTimer = null;
@@ -4377,8 +7376,11 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     liveThinkShowOriginal = false;
     state.autoScroll = true;
     state.diff = { status: null, entries: [], projectPath: null, loading: false, error: null };
+    syncPromptBoxFromDraft(sid);
     renderDrawer();
     renderTopologyBanner();
+    renderQueueBar();
+    renderTodoStrip();
     await loadTranscript(sid);
     void loadDiff(true);
   }
@@ -4395,11 +7397,16 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       pendingPlans: data.pendingPlans || [],
       isRunning: Boolean(data.isRunning),
     };
+    state.queuedPrompts = Array.isArray(data.queuedPrompts) ? data.queuedPrompts : [];
+    state.todos = Array.isArray(data.todos) ? data.todos : [];
     if (!state.transcript.isRunning || state.liveStream.settling) {
       state.liveStream = createEmptyLiveStream();
     }
     renderHeaderAndControls();
     renderTopologyBanner();
+    renderTodoStrip();
+    renderQueueBar();
+    if (state.todoModalOpen) renderTodoModal();
     renderBlocks();
     renderLiveStream();
     maybeScrollToBottom();
@@ -4485,7 +7492,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   }
 
   function openQuotaModal() {
-    state.topologyModalOpen = false;
+    closeAllModals();
     state.quotaModalOpen = true;
     renderQuotaModal();
   }
@@ -4682,7 +7689,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       return;
     }
 
-    const es = new EventSource("/api/events?ticket=" + encodeURIComponent(ticket));
+    const es = new EventSource(getApiBasePrefix() + "/api/events?ticket=" + encodeURIComponent(ticket));
     eventSource = es;
     es.onopen = () => {
       if (eventSource !== es) return;
@@ -4802,6 +7809,29 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       void loadSessions();
       return;
     }
+    if (ev.type === "queue_updated") {
+      if (sid === state.activeSessionId) {
+        if (Array.isArray(ev.queue)) {
+          state.queuedPrompts = ev.queue;
+          renderQueueBar();
+        } else {
+          void refreshQueue(sid);
+        }
+      }
+      return;
+    }
+    if (ev.type === "todos_updated") {
+      if (sid === state.activeSessionId) {
+        if (Array.isArray(ev.todos)) {
+          state.todos = ev.todos;
+          renderTodoStrip();
+          if (state.todoModalOpen) renderTodoModal();
+        } else {
+          void refreshTodos(sid);
+        }
+      }
+      return;
+    }
     if (ev.type === "turn_completed" || ev.type === "error") {
       if (sid === state.activeSessionId) {
         state.transcript.isRunning = false;
@@ -4812,11 +7842,74 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         scheduleReloadTranscript(sid);
         void loadDiff(true);
       }
+      if (ev.type === "turn_completed" && ev.status !== "cancelled") {
+        const sessObj = (state.sessions || []).find((s) => s.id === sid);
+        const titleLabel = sessObj && sessObj.title ? sessObj.title : "当前会话";
+        maybeFireBrowserNotification(
+          "complete",
+          "done:" + String(ev.turnId || sid || Date.now()),
+          "任务已完成",
+          titleLabel + " 已完成本轮回复",
+          sid,
+        );
+      } else if (ev.type === "error") {
+        maybeFireBrowserNotification(
+          "error",
+          "err:" + String(sid || "global") + ":" + String(ev.message || "").slice(0, 60),
+          "任务执行异常",
+          String(ev.message || "Agent 执行过程中出现错误"),
+          sid,
+        );
+      }
       void loadSessions();
       void loadApprovals();
       return;
     }
-    if (ev.type === "permission_request" || ev.type === "ask_question" || ev.type === "plan_updated") {
+    if (
+      ev.type === "permission_request" ||
+      ev.type === "permission_requested" ||
+      ev.type === "ask_question" ||
+      ev.type === "ask_requested" ||
+      ev.type === "plan_updated"
+    ) {
+      if (ev.type === "permission_request" || ev.type === "permission_requested") {
+        const req = ev.request || ev;
+        const reqId = req.requestId || req.id || (sid + ":" + Date.now());
+        maybeFireBrowserNotification(
+          "approval",
+          "perm:" + String(reqId),
+          "新的权限审批请求",
+          String(req.toolTitle || req.title || "需要你确认工具执行权限"),
+          sid,
+        );
+      } else if (ev.type === "ask_question" || ev.type === "ask_requested") {
+        const req = ev.request || ev;
+        const reqId = req.requestId || req.id || (sid + ":" + Date.now());
+        maybeFireBrowserNotification(
+          "approval",
+          "ask:" + String(reqId),
+          "智能体等待你的回复",
+          String(req.title || req.prompt || "有一条交互问题等待确认"),
+          sid,
+        );
+      } else if (ev.type === "plan_updated") {
+        void loadApprovals().then(() => {
+          const pending = (state.approvals.plans || []).find((p) => p.status === "pending" && (!sid || p.sessionId === sid));
+          if (pending) {
+            maybeFireBrowserNotification(
+              "approval",
+              "plan:" + String(pending.id) + ":v" + String(pending.version || 1),
+              "新的执行计划待审批",
+              String(pending.title || "请审阅并批准执行计划"),
+              pending.sessionId || sid,
+            );
+          }
+        });
+        if (sid === state.activeSessionId) {
+          scheduleReloadTranscript(sid);
+        }
+        return;
+      }
       void loadApprovals();
       if (sid === state.activeSessionId) {
         scheduleReloadTranscript(sid);
@@ -4854,6 +7947,9 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     mountShell();
     await loadMeta();
     await syncAll();
+    if (state.activeSessionId) {
+      syncPromptBoxFromDraft(state.activeSessionId);
+    }
     void connectEvents();
   }
 

@@ -108,6 +108,7 @@ export interface SpeakTextOptions {
 
 export interface TtsStatePayload {
   speaking: boolean;
+  failed?: boolean;
 }
 
 export interface ExportTextFileOptions {
@@ -151,6 +152,7 @@ export interface AgyNativePlugin {
   speakText(options: SpeakTextOptions): Promise<void>;
   stopSpeak(): Promise<void>;
   exportTextFile(options: ExportTextFileOptions): Promise<ExportTextFileResult>;
+  writeClipboard(options: { text: string }): Promise<{ ok: boolean }>;
   addListener(
     eventName: "sseOpen",
     listenerFunc: (payload: NativeSseOpenPayload) => void,
@@ -229,7 +231,9 @@ export interface MobileBridge {
   }) => Promise<void>;
   stopSpeak?: () => Promise<void>;
   exportTextFile?: (options: ExportTextFileOptions) => Promise<ExportTextFileResult>;
+  copyText?: (text: string) => Promise<boolean>;
   onAppResume(listener: () => void): () => void;
+  onAppPause?: (listener: () => void) => () => void;
   onAppUrlOpen?: (listener: (url: string) => void) => () => void;
 }
 
@@ -259,6 +263,45 @@ function normalizeHeaders(headers: Headers): Record<string, string> {
     out[key.toLowerCase()] = value;
   });
   return out;
+}
+
+async function copyTextWeb(text: string): Promise<boolean> {
+  try {
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to execCommand fallback
+  }
+
+  if (typeof document === "undefined" || !document.body) {
+    return false;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.readOnly = true;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return Boolean(document.execCommand("copy"));
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
 }
 
 function createWebBridge(): MobileBridge {
@@ -468,6 +511,10 @@ function createWebBridge(): MobileBridge {
       };
     },
 
+    async copyText(text: string): Promise<boolean> {
+      return copyTextWeb(text);
+    },
+
     onAppResume(listener: () => void): () => void {
       const cleanups: Array<() => void> = [];
       if (typeof document !== "undefined") {
@@ -484,6 +531,19 @@ function createWebBridge(): MobileBridge {
       }
       return () => {
         for (const fn of cleanups) fn();
+      };
+    },
+
+    onAppPause(listener: () => void): () => void {
+      if (typeof document === "undefined") {
+        return () => {};
+      }
+      const onVis = () => {
+        if (document.visibilityState === "hidden") listener();
+      };
+      document.addEventListener("visibilitychange", onVis);
+      return () => {
+        document.removeEventListener("visibilitychange", onVis);
       };
     },
   };
@@ -727,10 +787,11 @@ function createNativeBridge(): MobileBridge {
           const handle = await AgyNative.addListener("ttsState", (payload) => {
             if (mySeq !== ttsSeq) return;
             const speaking = Boolean(payload.speaking);
+            const failed = Boolean(payload.failed);
             if (speaking) {
               seenStarted = true;
               cb(true);
-            } else if (seenStarted) {
+            } else if (seenStarted || failed) {
               cb(false);
               void clearTtsListener();
             }
@@ -784,12 +845,33 @@ function createNativeBridge(): MobileBridge {
       }
     },
 
+    async copyText(text: string): Promise<boolean> {
+      try {
+        const res = await AgyNative.writeClipboard({ text });
+        if (res?.ok) return true;
+      } catch (err) {
+        if (!isPluginMethodUnimplemented(err)) {
+          // Fall through to web clipboard fallback
+        }
+      }
+      return copyTextWeb(text);
+    },
+
     onAppResume(listener: () => void): () => void {
       let disposed = false;
       let capHandle: PluginListenerHandle | null = null;
+      let lastFiredAt = 0;
+      const emitResume = () => {
+        if (disposed) return;
+        const now = Date.now();
+        if (now - lastFiredAt < 300) return;
+        lastFiredAt = now;
+        listener();
+      };
+
       void CapacitorApp.addListener("appStateChange", ({ isActive }) => {
-        if (!disposed && isActive) {
-          listener();
+        if (isActive) {
+          emitResume();
         }
       })
         .then((handle) => {
@@ -803,8 +885,17 @@ function createNativeBridge(): MobileBridge {
           // ignore if Capacitor App plugin unavailable
         });
 
+      const onVis = () => {
+        if (document.visibilityState === "visible") {
+          emitResume();
+        }
+      };
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", onVis);
+      }
+
       const onOnline = () => {
-        if (!disposed) listener();
+        emitResume();
       };
       if (typeof window !== "undefined") {
         window.addEventListener("online", onOnline);
@@ -816,8 +907,60 @@ function createNativeBridge(): MobileBridge {
           void capHandle.remove();
           capHandle = null;
         }
+        if (typeof document !== "undefined") {
+          document.removeEventListener("visibilitychange", onVis);
+        }
         if (typeof window !== "undefined") {
           window.removeEventListener("online", onOnline);
+        }
+      };
+    },
+
+    onAppPause(listener: () => void): () => void {
+      let disposed = false;
+      let capHandle: PluginListenerHandle | null = null;
+      let lastFiredAt = 0;
+      const emitPause = () => {
+        if (disposed) return;
+        const now = Date.now();
+        if (now - lastFiredAt < 300) return;
+        lastFiredAt = now;
+        listener();
+      };
+
+      void CapacitorApp.addListener("appStateChange", ({ isActive }) => {
+        if (!isActive) {
+          emitPause();
+        }
+      })
+        .then((handle) => {
+          if (disposed) {
+            void handle.remove();
+          } else {
+            capHandle = handle;
+          }
+        })
+        .catch(() => {
+          // ignore if Capacitor App plugin unavailable
+        });
+
+      const onVis = () => {
+        if (document.visibilityState === "hidden") {
+          emitPause();
+        }
+      };
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", onVis);
+      }
+
+      return () => {
+        disposed = true;
+        if (capHandle) {
+          void capHandle.remove();
+          capHandle = null;
+        }
+        if (typeof document !== "undefined") {
+          document.removeEventListener("visibilitychange", onVis);
         }
       };
     },

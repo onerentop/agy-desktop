@@ -14,12 +14,21 @@ import {
   PlanApprovalCard,
 } from "../src/components/ApprovalCards.tsx";
 import { BottomNav } from "../src/components/BottomNav.tsx";
+import {
+  ComposerAssistOverlay,
+  detectComposerTrigger,
+  SnippetsSheet,
+} from "../src/components/ComposerAssistOverlay.tsx";
 import { MarkdownView } from "../src/components/MarkdownView.tsx";
 import { SessionTopologySheet } from "../src/components/MobileTopologyGraph.tsx";
+import { NewSessionModal } from "../src/components/NewSessionModal.tsx";
+import { PromptQueueBar } from "../src/components/PromptQueueBar.tsx";
 import { QuotaSheet } from "../src/components/QuotaSheet.tsx";
 import { SessionActionSheet } from "../src/components/SessionActionSheet.tsx";
 import { SessionDrawer } from "../src/components/SessionDrawer.tsx";
+import { TodoListSheet, TodoProgressStrip } from "../src/components/TodoListSheet.tsx";
 import { TopBar } from "../src/components/TopBar.tsx";
+import { WorkspaceToolsSheet } from "../src/components/WorkspaceToolsSheet.tsx";
 import { ApprovalsScreen } from "../src/screens/ApprovalsScreen.tsx";
 import { ChatScreen, normalizeLegacyTurnBlockOrder } from "../src/screens/ChatScreen.tsx";
 import { DiffScreen } from "../src/screens/DiffScreen.tsx";
@@ -1310,5 +1319,605 @@ describe("Mobile UI Screens & Components", () => {
     expect(sheetHtml).toContain("归档会话");
     expect(sheetHtml).toContain("删除会话");
     expect(sheetHtml).toContain("feat/mobile-actions");
+  });
+
+  it("does not short-circuit archived-only SessionDrawer when showing archived or searching", () => {
+    const archivedOnly = makeSession({
+      id: "sess-archived-only-1",
+      projectId: null,
+      title: "历史归档排查记录",
+      archived: true,
+    });
+
+    useMobileStore.setState({
+      projects: [],
+      sessions: [archivedOnly],
+      activeSessionId: null,
+    });
+
+    // 默认折叠已归档时：主体显示空态，但底部仍展示「已归档 1」切换按钮
+    const collapsedHtml = renderToStaticMarkup(
+      createElement(SessionDrawer, {
+        open: true,
+        onClose: () => {},
+        onSelectSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(collapsedHtml).toContain("暂无远程会话");
+    expect(collapsedHtml).toContain("已归档 1");
+    expect(collapsedHtml).not.toContain("历史归档排查记录");
+
+    // 点击显示已归档时：不再被空态分支短路，直接渲染已归档列表
+    const expandedHtml = renderToStaticMarkup(
+      createElement(SessionDrawer, {
+        open: true,
+        initialShowArchived: true,
+        onClose: () => {},
+        onSelectSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(expandedHtml).not.toContain("暂无远程会话");
+    expect(expandedHtml).toContain("历史归档排查记录");
+    expect(expandedHtml).toContain('aria-pressed="true"');
+
+    // 搜索已归档关键字时：即使未手动打开已归档，也不应被空态短路隐藏
+    const searchHtml = renderToStaticMarkup(
+      createElement(SessionDrawer, {
+        open: true,
+        initialQuery: "历史归档",
+        onClose: () => {},
+        onSelectSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(searchHtml).not.toContain("未找到包含");
+    expect(searchHtml).toContain("匹配 1 / 1 个会话");
+    expect(searchHtml).toContain("历史归档排查记录");
+  });
+
+  it("counts pending approvals.plans in ChatScreen pendingApprovalCountBySession and topology banner", () => {
+    const now = Date.now();
+    const rootSess = makeSession({
+      id: "sess-plan-root",
+      title: "主控会话",
+      createdAt: now - 60_000,
+      updatedAt: now - 1_000,
+    });
+    const childSess = makeSession({
+      id: "sess-plan-child",
+      title: "子任务方案审阅",
+      parentSessionId: rootSess.id,
+      workerRole: "架构师",
+      workerStatus: "completed",
+      createdAt: now - 30_000,
+      updatedAt: now - 500,
+    });
+    const pendingPlan: PlanApproval = {
+      id: "plan-pending-1",
+      sessionId: childSess.id,
+      turnId: "turn-p1",
+      kind: "plan",
+      version: 1,
+      title: "迁移存储层方案",
+      planMarkdown: "## 计划\n- 迁移表结构",
+      status: "pending",
+      approvedPermissionMode: null,
+      artifactRelPath: null,
+      artifactSha256: null,
+      executionState: null,
+      createdAt: now,
+      resolvedAt: null,
+    };
+    const approvedPlan: PlanApproval = {
+      ...pendingPlan,
+      id: "plan-approved-2",
+      status: "approved",
+      resolvedAt: now,
+    };
+
+    useMobileStore.setState({
+      sessions: [rootSess, childSess],
+      activeSessionId: rootSess.id,
+      transcript: {
+        session: rootSess,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        isRunning: false,
+        loading: false,
+        error: null,
+      },
+      approvals: {
+        permissions: [],
+        asks: [],
+        plans: [pendingPlan, approvedPlan],
+      },
+    });
+
+    const withPendingPlanHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(withPendingPlanHtml).toContain("其他会话有 1 项待审批");
+    expect(withPendingPlanHtml).toContain("chat-topology-banner");
+    expect(withPendingPlanHtml).toContain("bg-[var(--status-warning-soft)]");
+
+    // 仅存在已审批（非 pending）计划时，不计入待审批数量
+    useMobileStore.setState({
+      approvals: {
+        permissions: [],
+        asks: [],
+        plans: [approvedPlan],
+      },
+    });
+    const resolvedOnlyHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(resolvedOnlyHtml).not.toContain("其他会话有");
+    expect(resolvedOnlyHtml).not.toContain("bg-[var(--status-warning-soft)]");
+  });
+
+  it("preserves per-session composer drafts across ChatScreen mounts and keeps ChatScreen mounted in App", () => {
+    const sessA = makeSession({ id: "sess-draft-a", title: "会话 A" });
+    const sessB = makeSession({ id: "sess-draft-b", title: "会话 B" });
+
+    const now = Date.now();
+    useMobileStore.setState({
+      hosts: [
+        {
+          id: "host-draft-1",
+          name: "测试主机",
+          baseUrl: "http://127.0.0.1:39393",
+          token: "tok-draft-123456",
+          connectionKind: "lan",
+          deviceId: "dev-draft-1",
+          deviceLabel: "iPhone",
+          latencyMs: 12,
+          createdAt: now,
+          updatedAt: now,
+          lastConnectedAt: now,
+        },
+      ],
+      activeHostId: "host-draft-1",
+      connectionStatus: "live",
+      sessions: [sessA, sessB],
+      activeSessionId: sessA.id,
+      transcript: {
+        session: sessA,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        isRunning: false,
+        loading: false,
+        error: null,
+      },
+    });
+
+    useMobileStore.getState().setSessionDraft(sessA.id, "会话 A 未发送草稿");
+    useMobileStore.getState().setSessionDraft(sessB.id, "会话 B 未发送草稿");
+
+    // App 保持 ChatScreen 常驻挂载并展示当前会话草稿
+    const appHtml = renderToStaticMarkup(createElement(App));
+    expect(appHtml).toContain("会话 A 未发送草稿");
+
+    // 切换活跃会话后读取对应草稿，切回后原草稿保持不丢失
+    useMobileStore.setState({
+      activeSessionId: sessB.id,
+      transcript: {
+        ...useMobileStore.getState().transcript,
+        session: sessB,
+      },
+    });
+    const chatBHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(chatBHtml).toContain("会话 B 未发送草稿");
+    expect(chatBHtml).not.toContain("会话 A 未发送草稿");
+
+    useMobileStore.setState({
+      activeSessionId: sessA.id,
+      transcript: {
+        ...useMobileStore.getState().transcript,
+        session: sessA,
+      },
+    });
+    const chatARemountHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(chatARemountHtml).toContain("会话 A 未发送草稿");
+
+    // 显式清空后草稿才移除
+    useMobileStore.getState().clearSessionComposer(sessA.id);
+    const chatAClearedHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(chatAClearedHtml).not.toContain("会话 A 未发送草稿");
+  });
+
+  it("renders Stage 3 chat upgrades: PromptQueueBar, running dual stop+queue buttons, ComposerAssistOverlay, SnippetsSheet, TodoProgressStrip/Sheet, and copy/quote/search/tools", () => {
+    // 1. detectComposerTrigger pure contract
+    expect(detectComposerTrigger("查看 @src/App", 11)).toEqual({
+      kind: "file",
+      query: "src/App",
+      start: 3,
+      end: 11,
+    });
+    expect(detectComposerTrigger("/comp", 5)).toEqual({
+      kind: "slash",
+      query: "comp",
+      start: 0,
+      end: 5,
+    });
+    expect(detectComposerTrigger("普通消息 email@example.com", 24)).toBeNull();
+
+    // 2. ChatScreen with running queue + todos + assistant reply + draft + workspace tools entry
+    const sess = makeSession({ id: "sess-stage3", title: "第 3 阶段联调" });
+    useMobileStore.setState({
+      sessions: [sess],
+      activeSessionId: sess.id,
+      capabilities: {
+        projects: true,
+        models: true,
+        createSession: true,
+        updateSession: true,
+        diff: true,
+        plans: true,
+        approvals: true,
+        promptQueue: true,
+        contextPicker: true,
+        compact: true,
+        todos: true,
+        files: true,
+      },
+      draftsBySession: {
+        [sess.id]: "顺便跑一下移动端构建",
+      },
+      transcript: {
+        session: sess,
+        blocks: [
+          {
+            id: "b-ai-1",
+            sessionId: sess.id,
+            turnId: "t1",
+            role: "assistant",
+            kind: "text",
+            payload: { text: "已经定位到登录回调丢失的原因。" },
+            seq: 1,
+            createdAt: Date.now(),
+          },
+        ],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        queuedPrompts: [
+          {
+            id: "q-stage3-1",
+            text: "排查完成后帮我补充单测",
+            attachments: [
+              {
+                name: "err.png",
+                path: "/tmp/err.png",
+                mimeType: "image/png",
+                type: "image",
+              },
+            ],
+            createdAt: Date.now(),
+          },
+        ],
+        todos: [
+          {
+            id: "td-1",
+            sessionId: sess.id,
+            content: "分析报错日志",
+            status: "completed",
+            priority: "high",
+            sortOrder: 0,
+            updatedAt: Date.now(),
+          },
+          {
+            id: "td-2",
+            sessionId: sess.id,
+            content: "修复登录回调",
+            status: "in_progress",
+            priority: "high",
+            sortOrder: 1,
+            updatedAt: Date.now(),
+          },
+        ],
+        isRunning: true,
+        loading: false,
+        error: null,
+      },
+    });
+
+    const chatHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onOpenWorkspaceTools: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+
+    // #1 Queue bar & running dual Stop + Queue buttons
+    expect(chatHtml).toContain("prompt-queue-bar");
+    expect(chatHtml).toContain("发送队列 · 1 条待执行");
+    expect(chatHtml).toContain("排查完成后帮我补充单测");
+    expect(chatHtml).toContain("1 个附件");
+    expect(chatHtml).toContain("立即引导");
+    expect(chatHtml).toContain("停止生成");
+    expect(chatHtml).toContain("加入发送队列");
+    expect(chatHtml).toContain(">排队<");
+
+    // #4 Todo progress strip
+    expect(chatHtml).toContain("chat-todo-strip");
+    expect(chatHtml).toContain("任务进度 1/2");
+    expect(chatHtml).toContain("进行中：修复登录回调");
+
+    // #8 Copy/Quote actions, Search & Workspace Tools entry
+    expect(chatHtml).toContain("复制回复");
+    expect(chatHtml).toContain("引用回复");
+    expect(chatHtml).toContain("搜索对话");
+    expect(chatHtml).toContain("工作区工具");
+
+    // Standalone overlays & sheets render cleanly
+    const slashOverlayHtml = renderToStaticMarkup(
+      createElement(ComposerAssistOverlay, {
+        trigger: { kind: "slash", query: "", start: 0, end: 1 },
+        sessionId: sess.id,
+        isRunning: false,
+        onClose: () => {},
+        onSelectFile: () => {},
+        onSelectSkill: () => {},
+        onRunCompact: () => {},
+      }),
+    );
+    expect(slashOverlayHtml).toContain("composer-assist-overlay");
+    expect(slashOverlayHtml).toContain("/compact");
+    expect(slashOverlayHtml).toContain("压缩当前会话历史上下文");
+
+    const snippetsHtml = renderToStaticMarkup(
+      createElement(SnippetsSheet, {
+        open: true,
+        onClose: () => {},
+        onApplySnippet: () => {},
+      }),
+    );
+    expect(snippetsHtml).toContain("snippets-sheet");
+    expect(snippetsHtml).toContain("只读排查并给根因");
+    expect(snippetsHtml).toContain("内置");
+
+    const todoSheetHtml = renderToStaticMarkup(
+      createElement(TodoListSheet, {
+        open: true,
+        todos: useMobileStore.getState().transcript.todos ?? [],
+        onClose: () => {},
+      }),
+    );
+    expect(todoSheetHtml).toContain("todo-list-sheet");
+    expect(todoSheetHtml).toContain("已完成 1 / 2 项");
+    expect(todoSheetHtml).toContain("修复登录回调");
+
+    const queueBarHtml = renderToStaticMarkup(createElement(PromptQueueBar));
+    expect(queueBarHtml).toContain("立即引导");
+
+    const stripHtml = renderToStaticMarkup(
+      createElement(TodoProgressStrip, {
+        todos: useMobileStore.getState().transcript.todos ?? [],
+        onOpenSheet: () => {},
+      }),
+    );
+    expect(stripHtml).toContain("任务进度 1/2");
+  });
+
+  it("renders Stage 4 upgrades: WorkspaceToolsSheet (files/bg/preview), DiffScreen (annotate/snapshots/commit), NewSessionModal (worktree/model), and HostsScreen (notification prefs & capabilities)", () => {
+    const now = Date.now();
+    const sess = makeSession({ id: "sess-stage4", title: "第 4 阶段验证" });
+    useMobileStore.setState({
+      projects: [
+        {
+          id: "proj-1",
+          name: "agy-desktop",
+          rootPath: "/workspace/agy-desktop",
+          pinned: false,
+          archived: false,
+          sortOrder: 0,
+          instructionsEnabled: true,
+          remoteHostId: null,
+          remotePath: null,
+          roots: [],
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      models: [
+        {
+          id: "gemini-2.5-pro",
+          name: "Gemini 2.5 Pro",
+          thoughtLevels: [{ value: "high", label: "High" }],
+        },
+        {
+          id: "claude-sonnet-4",
+          name: "Claude Sonnet 4",
+          thoughtLevels: [],
+        },
+      ],
+      defaultModelId: "gemini-2.5-pro",
+      sessions: [sess],
+      activeSessionId: sess.id,
+      capabilities: {
+        projects: true,
+        models: true,
+        createSession: true,
+        updateSession: true,
+        diff: true,
+        plans: true,
+        approvals: true,
+        promptQueue: true,
+        contextPicker: true,
+        compact: true,
+        snapshots: true,
+        todos: true,
+        files: true,
+        bgProcesses: true,
+        worktree: true,
+        gitCommit: true,
+        preview: true,
+      },
+      diff: {
+        status: { isGitRepo: true, branch: "feat/stage4", dirtyCount: 1 },
+        entries: [
+          {
+            relPath: "apps/mobile/src/App.tsx",
+            status: "modified",
+            diff: "@@ -1,2 +1,3 @@\n const a = 1;\n+const b = 2;",
+          },
+        ],
+        projectPath: "/workspace/agy-desktop",
+        loading: false,
+        error: null,
+        fetchedAt: now,
+      },
+      notificationPrefs: {
+        onApproval: true,
+        onComplete: true,
+        onError: false,
+      },
+    });
+
+    // 1. WorkspaceToolsSheet renders all 3 tabs cleanly
+    const filesSheetHtml = renderToStaticMarkup(
+      createElement(WorkspaceToolsSheet, {
+        open: true,
+        initialTab: "files",
+        onClose: () => {},
+        onInsertFileRef: () => {},
+      }),
+    );
+    expect(filesSheetHtml).toContain("workspace-tools-sheet");
+    expect(filesSheetHtml).toContain(">文件<");
+    expect(filesSheetHtml).toContain(">后台日志<");
+    expect(filesSheetHtml).toContain(">预览<");
+    expect(filesSheetHtml).toContain("过滤工作区文件名");
+
+    const bgSheetHtml = renderToStaticMarkup(
+      createElement(WorkspaceToolsSheet, {
+        open: true,
+        initialTab: "bg",
+        onClose: () => {},
+        onInsertFileRef: () => {},
+      }),
+    );
+    expect(bgSheetHtml).toContain("后台命令 · 0 个任务");
+
+    const previewSheetHtml = renderToStaticMarkup(
+      createElement(WorkspaceToolsSheet, {
+        open: true,
+        initialTab: "preview",
+        onClose: () => {},
+        onInsertFileRef: () => {},
+      }),
+    );
+    expect(previewSheetHtml).toContain("未发现活跃的本地 Dev Server");
+
+    // 2. DiffScreen exposes snapshots rollback, git commit & file/line annotation buttons
+    const diffHtml = renderToStaticMarkup(
+      createElement(DiffScreen, { onJumpToChat: () => {} }),
+    );
+    expect(diffHtml).toContain("回滚快照");
+    expect(diffHtml).toContain("提交变更");
+    expect(diffHtml).toContain("批注文件 apps/mobile/src/App.tsx");
+    expect(diffHtml).toContain("点击针对此行批注并回传 Agent");
+
+    // 3. NewSessionModal exposes Worktree toggle (when Git repo probed) & initial model selector
+    const modalHtml = renderToStaticMarkup(
+      createElement(NewSessionModal, {
+        open: true,
+        initialProjectId: "proj-1",
+        initialWorktreeProbe: {
+          isGitRepo: true,
+          hasCommits: true,
+          isDetachedHead: false,
+          isDirty: false,
+          currentBranch: "main",
+          canCreate: true,
+          reason: null,
+        },
+        onClose: () => {},
+        onCreated: () => {},
+      }),
+    );
+    expect(modalHtml).toContain("new-session-worktree-section");
+    expect(modalHtml).toContain("Git Worktree 隔离分支");
+    expect(modalHtml).toContain("基于 main 创建独立工作树");
+    expect(modalHtml).toContain("初始模型");
+    expect(modalHtml).toContain("Gemini 2.5 Pro");
+    expect(modalHtml).toContain("Claude Sonnet 4");
+
+    // 4. HostsScreen renders Notification Prefs card & all new capability tags
+    const hostsHtml = renderToStaticMarkup(
+      createElement(HostsScreen, { onOpenPairNew: () => {} }),
+    );
+    expect(hostsHtml).toContain("notification-prefs-card");
+    expect(hostsHtml).toContain("推送通知设置");
+    expect(hostsHtml).toContain("待审批提醒");
+    expect(hostsHtml).toContain("任务完成提醒");
+    expect(hostsHtml).toContain("异常报错提醒");
+    for (const label of [
+      "排队引导",
+      "上下文补全",
+      "快照回滚",
+      "文件浏览",
+      "后台日志",
+      "Worktree",
+      "Git 提交",
+      "本地预览",
+    ]) {
+      expect(hostsHtml).toContain(label);
+    }
+  });
+
+  it("enforces strict sandbox without allow-same-origin on WorkspaceToolsSheet preview iframes", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const sheetSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/WorkspaceToolsSheet.tsx"),
+      "utf8",
+    );
+    const sandboxMatches = [...sheetSrc.matchAll(/sandbox="([^"]*)"/g)].map((m) => m[1]);
+    expect(sandboxMatches.length).toBeGreaterThanOrEqual(2);
+    for (const val of sandboxMatches) {
+      expect(val).toBe("allow-scripts allow-forms");
+      expect(val).not.toContain("allow-same-origin");
+    }
   });
 });

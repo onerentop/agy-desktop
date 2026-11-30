@@ -372,8 +372,13 @@ export function MobileSubagentGroupCard({
     for (const a of approvals.asks) {
       map[a.sessionId] = (map[a.sessionId] ?? 0) + 1;
     }
+    for (const pl of approvals.plans) {
+      if (pl.status === "pending") {
+        map[pl.sessionId] = (map[pl.sessionId] ?? 0) + 1;
+      }
+    }
     return map;
-  }, [approvals.permissions, approvals.asks]);
+  }, [approvals.permissions, approvals.asks, approvals.plans]);
 
   const assignedByToolId = useMemo(
     () =>

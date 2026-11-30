@@ -1,18 +1,38 @@
-import type { PlanApproval, Project, QuotaStatus, Session } from "@agy-desktop/shared";
+import type {
+  BackgroundTaskSummary,
+  PlanApproval,
+  Project,
+  QueuedPromptItem,
+  QuotaStatus,
+  ReviewSnapshot,
+  RollbackResult,
+  Session,
+  SessionTodo,
+  WorktreeProbeResult,
+} from "@agy-desktop/shared";
 import type {
   ApprovalsSnapshot,
+  BgOutputResponse,
   CreateSessionPayload,
+  GitCommitResponse,
   MobileApiErrorCode,
   ModelsResponse,
   PairResponse,
+  PreviewContentResponse,
+  RemotePreviewTarget,
+  RemoteSkillSummary,
   RemoteStatusResponse,
   ResolvePlanPayload,
   RespondAskPayload,
   RespondPermissionPayload,
   SendPromptResponse,
   SessionDiffResponse,
+  SessionFileReadResponse,
+  SessionFileSearchResponse,
+  SessionFileTreeResponse,
   SessionTranscriptResponse,
   SseTicketResponse,
+  SteerPromptResponse,
   TranslateThoughtResponse,
   UpdateSessionPayload,
   UploadedAttachmentResult,
@@ -334,6 +354,8 @@ export class MobileApiClient {
       pendingPermissions: Array.isArray(res?.pendingPermissions) ? res.pendingPermissions : [],
       pendingAsks: Array.isArray(res?.pendingAsks) ? res.pendingAsks : [],
       pendingPlans: Array.isArray(res?.pendingPlans) ? res.pendingPlans : [],
+      queuedPrompts: Array.isArray(res?.queuedPrompts) ? res.queuedPrompts : [],
+      todos: Array.isArray(res?.todos) ? res.todos : [],
       isRunning: Boolean(res?.isRunning),
     };
   }
@@ -465,6 +487,257 @@ export class MobileApiClient {
     const startedAt = Date.now();
     await this.request<RemoteStatusResponse>("GET", "/api/status", { timeoutMs: 5_000 });
     return Math.max(1, Date.now() - startedAt);
+  }
+
+  // #1 Prompt Queue & Mid-Turn Steer
+  async getQueue(sessionId: string): Promise<QueuedPromptItem[]> {
+    const res = await this.request<{ queue?: QueuedPromptItem[] }>(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue`,
+    );
+    return Array.isArray(res?.queue) ? res.queue : [];
+  }
+
+  async removeQueuedPrompt(sessionId: string, itemId: string): Promise<{ ok: true }> {
+    return this.request<{ ok: true }>(
+      "DELETE",
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+    );
+  }
+
+  async steerQueuedPrompt(sessionId: string, itemId: string): Promise<SteerPromptResponse> {
+    return this.request<SteerPromptResponse>(
+      "POST",
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}/steer`,
+      { body: {} },
+    );
+  }
+
+  // #2 @File Search, Skills & /compact
+  async searchSessionFiles(
+    sessionId: string,
+    query: string,
+    limit = 20,
+  ): Promise<SessionFileSearchResponse> {
+    const qs = new URLSearchParams();
+    if (query) qs.set("q", query);
+    if (Number.isFinite(limit)) qs.set("limit", String(limit));
+    const res = await this.request<SessionFileSearchResponse>(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/files/search?${qs.toString()}`,
+    );
+    return {
+      projectPath: res?.projectPath ?? null,
+      files: Array.isArray(res?.files) ? res.files : [],
+    };
+  }
+
+  async listSessionSkills(sessionId: string): Promise<RemoteSkillSummary[]> {
+    const res = await this.request<{ skills?: RemoteSkillSummary[] }>(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/skills`,
+    );
+    return Array.isArray(res?.skills) ? res.skills : [];
+  }
+
+  async compactSession(sessionId: string, focus?: string): Promise<{ ok: true }> {
+    return this.request<{ ok: true }>(
+      "POST",
+      `/api/sessions/${encodeURIComponent(sessionId)}/compact`,
+      {
+        body: focus?.trim() ? { focus: focus.trim() } : {},
+        timeoutMs: 60_000,
+      },
+    );
+  }
+
+  // #3 Per-Turn Snapshots & Rollback
+  async listTurnSnapshots(sessionId: string): Promise<ReviewSnapshot[]> {
+    const res = await this.request<{ snapshots?: ReviewSnapshot[] }>(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/snapshots`,
+    );
+    return Array.isArray(res?.snapshots) ? res.snapshots : [];
+  }
+
+  async rollbackTurnSnapshot(sessionId: string, turnId: string): Promise<RollbackResult> {
+    const res = await this.request<RollbackResult>(
+      "POST",
+      `/api/sessions/${encodeURIComponent(sessionId)}/snapshots/${encodeURIComponent(turnId)}/rollback`,
+      { body: {}, timeoutMs: 25_000 },
+    );
+    return {
+      ok: Boolean(res?.ok),
+      conflict: res?.conflict,
+      reason: res?.reason,
+      rolledBackPaths: Array.isArray(res?.rolledBackPaths) ? res.rolledBackPaths : [],
+    };
+  }
+
+  // #4 Session Todos
+  async listSessionTodos(sessionId: string): Promise<SessionTodo[]> {
+    const res = await this.request<{ todos?: SessionTodo[] }>(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/todos`,
+    );
+    return Array.isArray(res?.todos) ? res.todos : [];
+  }
+
+  // #5 Read-only Workspace File Tree & File Preview
+  async listSessionFileTree(
+    sessionId: string,
+    dir = "",
+    depth = 2,
+  ): Promise<SessionFileTreeResponse> {
+    const qs = new URLSearchParams();
+    if (dir) qs.set("dir", dir);
+    if (Number.isFinite(depth)) qs.set("depth", String(depth));
+    const res = await this.request<SessionFileTreeResponse>(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/files/tree?${qs.toString()}`,
+    );
+    return {
+      projectPath: res?.projectPath ?? null,
+      entries: Array.isArray(res?.entries) ? res.entries : [],
+    };
+  }
+
+  async readSessionFile(sessionId: string, path: string): Promise<SessionFileReadResponse> {
+    const qs = new URLSearchParams({ path });
+    const res = await this.request<SessionFileReadResponse>(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/files/read?${qs.toString()}`,
+      { timeoutMs: 20_000 },
+    );
+    return {
+      path: typeof res?.path === "string" ? res.path : path,
+      content: typeof res?.content === "string" ? res.content : "",
+      truncated: Boolean(res?.truncated),
+      ...(typeof res?.language === "string" ? { language: res.language } : {}),
+    };
+  }
+
+  // #6 Background Processes
+  async listBgProcesses(sessionId: string, all = false): Promise<BackgroundTaskSummary[]> {
+    const qs = all ? "?all=1" : "";
+    const res = await this.request<{ processes?: BackgroundTaskSummary[] }>(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/bg${qs}`,
+    );
+    return Array.isArray(res?.processes) ? res.processes : [];
+  }
+
+  async getBgOutput(id: string): Promise<BgOutputResponse> {
+    const res = await this.request<BgOutputResponse>(
+      "GET",
+      `/api/bg/${encodeURIComponent(id)}/output`,
+    );
+    return {
+      id: typeof res?.id === "string" ? res.id : id,
+      output: typeof res?.output === "string" ? res.output : "",
+      truncated: Boolean(res?.truncated),
+    };
+  }
+
+  async stopBgProcess(id: string): Promise<{ ok: true; id: string }> {
+    return this.request<{ ok: true; id: string }>(
+      "POST",
+      `/api/bg/${encodeURIComponent(id)}/stop`,
+      { body: {} },
+    );
+  }
+
+  // #7 Git Worktree Probe & Lightweight Git Commit
+  async probeProjectWorktree(projectId: string): Promise<WorktreeProbeResult> {
+    return this.request<WorktreeProbeResult>(
+      "GET",
+      `/api/projects/${encodeURIComponent(projectId)}/worktree/probe`,
+    );
+  }
+
+  async commitSessionGit(
+    sessionId: string,
+    message: string,
+    relPaths?: string[],
+  ): Promise<GitCommitResponse> {
+    return this.request<GitCommitResponse>(
+      "POST",
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/commit`,
+      {
+        body: {
+          message,
+          ...(relPaths && relPaths.length > 0 ? { relPaths } : {}),
+        },
+        timeoutMs: 25_000,
+      },
+    );
+  }
+
+  // #8 Local Dev Preview Targets & Controlled Proxy
+  async listPreviewTargets(sessionId: string): Promise<RemotePreviewTarget[]> {
+    const res = await this.request<{ targets?: RemotePreviewTarget[] }>(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/preview/targets`,
+    );
+    return Array.isArray(res?.targets) ? res.targets : [];
+  }
+
+  buildPreviewProxyUrl(port: number, subPath = "/", ticket?: string): string {
+    const normalizedSub = subPath.startsWith("/") ? subPath : `/${subPath}`;
+    const base = `${this.baseUrl}/api/preview/proxy/${encodeURIComponent(String(port))}${normalizedSub}`;
+    if (!ticket?.trim()) return base;
+    const sep = base.includes("?") ? "&" : "?";
+    return `${base}${sep}ticket=${encodeURIComponent(ticket.trim())}`;
+  }
+
+  async fetchPreviewHtml(port: number, subPath = "/"): Promise<PreviewContentResponse> {
+    const url = this.buildPreviewProxyUrl(port, subPath);
+    const headers: Record<string, string> = {
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "X-AGY-Remote": "1",
+    };
+    if (shouldAttachDeviceIdentityHeaders(this.bridge, url)) {
+      headers["X-AGY-Device-Id"] = getStableMobileDeviceId();
+      headers["X-AGY-Device-Name"] = deriveMobileDeviceName(this.bridge);
+    }
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`;
+    }
+
+    let res: { status: number; headers: Record<string, string>; body: string };
+    try {
+      res = await this.bridge.fetch({
+        url,
+        method: "GET",
+        headers,
+        timeoutMs: 15_000,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTimeout = /timeout|timed out|abort/i.test(msg);
+      throw new MobileApiError({
+        message: msg || "无法加载本地预览内容",
+        status: 0,
+        code: isTimeout ? "timeout" : "network",
+      });
+    }
+
+    if (res.status < 200 || res.status >= 300) {
+      const parsed = parseJsonSafe(res.body);
+      throw new MobileApiError({
+        message: extractErrorMessage(parsed, `预览加载失败 (HTTP ${res.status})`),
+        status: res.status,
+        code: classifyHttpStatus(res.status),
+        details: parsed,
+      });
+    }
+
+    return {
+      status: res.status,
+      contentType: res.headers["content-type"] ?? "text/html; charset=utf-8",
+      body: res.body,
+      url,
+    };
   }
 }
 

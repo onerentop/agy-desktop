@@ -1,17 +1,34 @@
 import type {
+  BackgroundTaskSummary,
+  FileTreeNode,
   LanPairedDevice,
   ModelOption,
   PendingAskRequest,
   PendingPermissionRequest,
   PermissionMode,
   PlanApproval,
+  QueuedPromptItem,
   QuotaStatus,
+  ReviewSnapshot,
   ReviewStatusResult,
+  RollbackResult,
   Session,
   SessionMode,
+  SessionTodo,
   TranscriptBlock,
   WorkingTreeDiffEntry,
+  WorktreeProbeResult,
 } from "@agy-desktop/shared";
+
+export type {
+  BackgroundTaskSummary,
+  FileTreeNode,
+  QueuedPromptItem,
+  ReviewSnapshot,
+  RollbackResult,
+  SessionTodo,
+  WorktreeProbeResult,
+};
 
 export type HostConnectionKind = "lan" | "tailscale" | "tunnel" | "local";
 
@@ -61,6 +78,16 @@ export interface RemoteServerCapabilities {
   voiceTranscribe?: boolean;
   attachments?: boolean;
   quota?: boolean;
+  promptQueue?: boolean;
+  contextPicker?: boolean;
+  compact?: boolean;
+  snapshots?: boolean;
+  todos?: boolean;
+  files?: boolean;
+  bgProcesses?: boolean;
+  worktree?: boolean;
+  gitCommit?: boolean;
+  preview?: boolean;
 }
 
 export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
@@ -77,6 +104,16 @@ export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
   voiceTranscribe: false,
   attachments: false,
   quota: false,
+  promptQueue: false,
+  contextPicker: false,
+  compact: false,
+  snapshots: false,
+  todos: false,
+  files: false,
+  bgProcesses: false,
+  worktree: false,
+  gitCommit: false,
+  preview: false,
 };
 
 export interface UploadedAttachmentResult {
@@ -138,7 +175,82 @@ export interface SessionTranscriptResponse {
   pendingPermissions: PendingPermissionRequest[];
   pendingAsks: PendingAskRequest[];
   pendingPlans: PlanApproval[];
+  queuedPrompts?: QueuedPromptItem[];
+  todos?: SessionTodo[];
   isRunning: boolean;
+}
+
+export interface RemoteSkillSummary {
+  id: string;
+  name: string;
+  description: string;
+  scope: "global" | "project";
+  slug?: string;
+}
+
+export interface RemotePreviewTarget {
+  id: string;
+  title: string;
+  url: string;
+  port: number;
+  path: string;
+  source: "preview_tab" | "bg_process";
+}
+
+export interface MobileSnippetItem {
+  id: string;
+  title: string;
+  content: string;
+  isBuiltin?: boolean;
+}
+
+export interface NotificationPrefs {
+  onApproval: boolean;
+  onComplete: boolean;
+  onError: boolean;
+}
+
+export interface SteerPromptResponse {
+  ok: boolean;
+  turnId?: string;
+  queued?: boolean;
+  reason?: string;
+}
+
+export interface SessionFileSearchResponse {
+  projectPath: string | null;
+  files: string[];
+}
+
+export interface SessionFileTreeResponse {
+  projectPath: string | null;
+  entries: FileTreeNode[];
+}
+
+export interface SessionFileReadResponse {
+  path: string;
+  content: string;
+  truncated: boolean;
+  language?: string;
+}
+
+export interface BgOutputResponse {
+  id: string;
+  output: string;
+  truncated: boolean;
+}
+
+export interface GitCommitResponse {
+  ok: boolean;
+  commitHash?: string;
+  error?: string;
+}
+
+export interface PreviewContentResponse {
+  status: number;
+  contentType: string;
+  body: string;
+  url: string;
 }
 
 export interface SessionDiffResponse {
@@ -166,6 +278,8 @@ export interface CreateSessionPayload {
   permissionMode?: PermissionMode;
   modelId?: string | null;
   thoughtLevel?: string | null;
+  worktree?: boolean;
+  worktreeBranch?: string;
 }
 
 export interface UpdateSessionPayload {
@@ -228,6 +342,8 @@ export interface TranscriptViewState {
   pendingPermissions: PendingPermissionRequest[];
   pendingAsks: PendingAskRequest[];
   pendingPlans: PlanApproval[];
+  queuedPrompts?: QueuedPromptItem[];
+  todos?: SessionTodo[];
   isRunning: boolean;
   loading: boolean;
   error: string | null;

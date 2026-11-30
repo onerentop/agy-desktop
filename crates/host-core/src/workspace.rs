@@ -2,6 +2,7 @@ use anyhow::{bail, Context, Result};
 use ignore::WalkBuilder;
 use serde::Serialize;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 const DEFAULT_MAX_READ_BYTES: usize = 256 * 1024;
@@ -145,19 +146,27 @@ pub fn read_text(
 ) -> Result<ReadTextResult> {
     let resolved = resolve_jailed_path(project_path, rel_path)?;
     let limit = max_bytes.unwrap_or(DEFAULT_MAX_READ_BYTES).clamp(1024, 2 * 1024 * 1024);
-    let bytes = fs::read(&resolved)
+    let meta = fs::metadata(&resolved)
+        .with_context(|| format!("failed to stat file {}", resolved.display()))?;
+    let total = meta.len() as usize;
+    let file = fs::File::open(&resolved)
+        .with_context(|| format!("failed to open file {}", resolved.display()))?;
+    let mut bytes = Vec::with_capacity(limit.min(total).saturating_add(1));
+    file.take((limit + 1) as u64)
+        .read_to_end(&mut bytes)
         .with_context(|| format!("failed to read file {}", resolved.display()))?;
-    let total = bytes.len();
-    let truncated = total > limit;
-    let slice = if truncated { &bytes[..limit] } else { &bytes };
-    if slice.contains(&0) {
+    let truncated = bytes.len() > limit || total > limit;
+    if bytes.len() > limit {
+        bytes.truncate(limit);
+    }
+    if bytes.contains(&0) {
         bail!("binary file cannot be previewed as text: {rel_path}");
     }
-    let content = String::from_utf8_lossy(slice).into_owned();
+    let content = String::from_utf8_lossy(&bytes).into_owned();
     Ok(ReadTextResult {
         content,
         truncated,
-        byte_length: total,
+        byte_length: total.max(bytes.len()),
     })
 }
 
@@ -301,5 +310,18 @@ mod tests {
         assert!(reread.content.contains("Be careful."));
 
         assert!(write_text(&root, "../escape.md", "nope").is_err());
+    }
+
+    #[test]
+    fn read_text_streams_and_truncates_at_limit() {
+        let dir = TempDir::new().expect("tempdir");
+        let payload = "A".repeat(4096);
+        fs::write(dir.path().join("big.txt"), &payload).unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+
+        let res = read_text(&root, "big.txt", Some(2048)).expect("truncated read");
+        assert!(res.truncated);
+        assert_eq!(res.content.len(), 2048);
+        assert_eq!(res.byte_length, 4096);
     }
 }

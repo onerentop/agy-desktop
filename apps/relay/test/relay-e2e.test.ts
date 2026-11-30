@@ -51,6 +51,23 @@ describe("AGY Relay End-to-End Tunnel (Auth, Tenant Isolation, HTTP & SSE)", () 
         return;
       }
 
+      if (req.method === "GET" && url.pathname.startsWith("/api/preview/proxy/5173/")) {
+        const ticket = url.searchParams.get("ticket") ?? "";
+        const authedByBearer = req.headers.authorization === `Bearer ${internalToken}`;
+        const authedByTicket = Boolean(ticket && issuedTickets.has(ticket));
+        if (!authedByBearer && !authedByTicket) {
+          res.writeHead(401, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Unauthorized preview" }));
+          return;
+        }
+        if (authedByTicket) {
+          issuedTickets.delete(ticket);
+        }
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(`<html><body>Relay Preview OK: ${url.pathname}</body></html>`);
+        return;
+      }
+
       if (req.headers.authorization !== `Bearer ${internalToken}`) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "Missing internal bridge token" }));
@@ -196,6 +213,32 @@ describe("AGY Relay End-to-End Tunnel (Auth, Tenant Isolation, HTTP & SSE)", () 
     // Reusing single-use ticket MUST be rejected with 401
     const replaySse = await fetch(`${proxyBaseUrl}/api/events?ticket=${encodeURIComponent(ticket)}`);
     expect(replaySse.status).toBe(401);
+
+    // 7b. Preview proxy through Relay tunnel via single-use ?ticket= (no Authorization header)
+    const previewTicketRes = await fetch(`${proxyBaseUrl}/api/events/ticket`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    });
+    expect(previewTicketRes.status).toBe(200);
+    const { ticket: previewTicket } = (await previewTicketRes.json()) as { ticket: string };
+
+    const previewProxyRes = await fetch(
+      `${proxyBaseUrl}/api/preview/proxy/5173/hello?ticket=${encodeURIComponent(previewTicket)}`,
+    );
+    expect(previewProxyRes.status).toBe(200);
+    expect(await previewProxyRes.text()).toContain("Relay Preview OK: /api/preview/proxy/5173/hello");
+
+    // Reusing the same preview ticket MUST return 401
+    const replayPreviewRes = await fetch(
+      `${proxyBaseUrl}/api/preview/proxy/5173/hello?ticket=${encodeURIComponent(previewTicket)}`,
+    );
+    expect(replayPreviewRes.status).toBe(401);
+
+    // Forged ticket on preview proxy MUST return 401
+    const forgedPreviewRes = await fetch(
+      `${proxyBaseUrl}/api/preview/proxy/5173/hello?ticket=invalid_ticket_xyz`,
+    );
+    expect(forgedPreviewRes.status).toBe(401);
 
     // 8. Disconnect returns 503; reconnect restores 200 immediately
     await client.disconnect();

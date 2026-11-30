@@ -12,6 +12,7 @@ import type {
 } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
+import { REMOTE_SPA_HTML } from "../electron/main/remoteSpa.ts";
 import {
   CloudflareTunnelController,
   classifyNetworkAddresses,
@@ -1540,5 +1541,895 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     });
     expect(delRes.status).toBe(200);
     expect(deleteSpy).toHaveBeenCalledWith("sess-mgmt-1");
+  });
+
+  it("invokes deleteRemoteAttachment when remote attachment cache exceeds 128 entries and evicts oldest orphans", async () => {
+    let seq = 0;
+    const deleteAttachmentSpy = vi.fn(async (_filePath: string) => {});
+    const sendPromptSpy = vi.fn(async (_sid: string, _text: string, _atts?: unknown[]) => ({
+      turnId: "t-evict",
+    }));
+
+    const srv = new LanWebUiServer({
+      listSessions: async () => [],
+      getSessionTranscript: async () => ({
+        session: null,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        isRunning: false,
+      }),
+      sendPrompt: sendPromptSpy,
+      cancelTurn: async () => {},
+      respondPermission: async () => {},
+      respondAsk: async () => {},
+      saveRemoteAttachment: async ({ name, mimeType, type }) => {
+        seq += 1;
+        return {
+          name,
+          path: `/tmp/remote-attachments/evict-${seq}-${name}`,
+          mimeType,
+          type,
+        };
+      },
+      deleteRemoteAttachment: deleteAttachmentSpy,
+    });
+    activeServers.push(srv);
+    const st = await srv.start(0);
+    const base = `http://127.0.0.1:${st.port}`;
+
+    // 配对 3 台设备分摊 130 次上传，避免触发单设备 60次/10s 写限流
+    const pairDevice = async (label: string): Promise<Record<string, string>> => {
+      const code = srv.refreshPairingCode().pairingCode;
+      const res = await fetch(`${base}/api/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, label }),
+      });
+      expect(res.status).toBe(200);
+      const { token } = (await res.json()) as { token: string };
+      return {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      };
+    };
+
+    const devices = [
+      await pairDevice("iPhone-Evict-1"),
+      await pairDevice("iPhone-Evict-2"),
+      await pairDevice("iPhone-Evict-3"),
+    ];
+    const sampleB64 = Buffer.from("tiny-payload").toString("base64");
+    const uploadedIds: string[] = [];
+
+    for (let i = 0; i < 130; i += 1) {
+      const headers = devices[Math.floor(i / 50)]!;
+      const uploadRes = await fetch(`${base}/api/attachments/upload`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          name: `file-${i + 1}.png`,
+          mimeType: "image/png",
+          type: "image",
+          dataBase64: sampleB64,
+        }),
+      });
+      expect(uploadRes.status).toBe(200);
+      const uploaded = (await uploadRes.json()) as { id: string };
+      uploadedIds.push(uploaded.id);
+      if (i < 128) {
+        expect(deleteAttachmentSpy).not.toHaveBeenCalled();
+      }
+    }
+
+    // 第 129、130 次上传依次淘汰第 1、2 个最老未消费附件
+    expect(deleteAttachmentSpy).toHaveBeenCalledTimes(2);
+    expect(deleteAttachmentSpy).toHaveBeenNthCalledWith(
+      1,
+      "/tmp/remote-attachments/evict-1-file-1.png",
+    );
+    expect(deleteAttachmentSpy).toHaveBeenNthCalledWith(
+      2,
+      "/tmp/remote-attachments/evict-2-file-2.png",
+    );
+
+    // 已被淘汰的第 1 条返回 404 且不会误触发 sendPrompt，仍留在缓存中的第 130 条可正常消费
+    const evictedPromptRes = await fetch(`${base}/api/sessions/sess-1/prompt`, {
+      method: "POST",
+      headers: devices[0]!,
+      body: JSON.stringify({ text: "use evicted", attachmentIds: [uploadedIds[0]] }),
+    });
+    expect(evictedPromptRes.status).toBe(404);
+    expect(sendPromptSpy).not.toHaveBeenCalled();
+
+    const activePromptRes = await fetch(`${base}/api/sessions/sess-1/prompt`, {
+      method: "POST",
+      headers: devices[2]!,
+      body: JSON.stringify({ text: "use latest", attachmentIds: [uploadedIds[129]] }),
+    });
+    expect(activePromptRes.status).toBe(200);
+    expect(sendPromptSpy).toHaveBeenLastCalledWith("sess-1", "use latest", [
+      {
+        name: "file-130.png",
+        path: "/tmp/remote-attachments/evict-130-file-130.png",
+        mimeType: "image/png",
+        type: "image",
+      },
+    ]);
+  });
+
+  it("exposes Top 1-8 remote control endpoints (queue, context/compact, snapshots, todos, files, bg, worktree/commit, preview proxy) with strict security boundaries", async () => {
+    // 启动真实本地测试 HTTP 服务器模拟 Dev Preview 上游
+    const previewUpstream = http.createServer((req, res) => {
+      if (req.url === "/redirect-ext") {
+        res.writeHead(302, { Location: "https://evil.example.com/steal" });
+        res.end();
+        return;
+      }
+      if (req.url === "/redirect-local") {
+        res.writeHead(302, { Location: "/dashboard?tab=1" });
+        res.end();
+        return;
+      }
+      if (req.url === "/redirect-loop") {
+        res.writeHead(302, { Location: "/redirect-loop" });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<html><body>Preview OK: ${req.url}</body></html>`);
+    });
+    await new Promise<void>((resolve) => previewUpstream.listen(0, "127.0.0.1", () => resolve()));
+    const previewAddr = previewUpstream.address();
+    const previewPort =
+      typeof previewAddr === "object" && previewAddr ? previewAddr.port : 0;
+
+    try {
+      const sess = makeSession({ id: "sess-top8", title: "Top8 联调会话" });
+      const audits: Array<{ action: string; severity?: string }> = [];
+      const queueItems = [
+        {
+          id: "q-1",
+          text: "先跑完单测",
+          attachments: [],
+          createdAt: Date.now() - 2_000,
+        },
+        {
+          id: "q-2",
+          text: "顺便检查类型",
+          attachments: [],
+          createdAt: Date.now() - 1_000,
+        },
+      ];
+      const todos = [
+        {
+          id: "td-1",
+          sessionId: sess.id,
+          content: "补齐远程接口",
+          status: "in_progress" as const,
+          priority: "high" as const,
+          sortOrder: 0,
+          updatedAt: Date.now(),
+        },
+      ];
+      const removeQueueSpy = vi.fn((_sid: string, _itemId: string) => {});
+      const steerQueueSpy = vi.fn(async (_sid: string, _itemId: string) => ({
+        ok: true,
+        turnId: "turn-steered-1",
+      }));
+      const searchFilesSpy = vi.fn(async (_sid: string, query: string, limit: number) => ({
+        projectPath: "/workspace/agy-desktop",
+        files: [`src/${query || "index"}.ts`, `limit-${limit}.ts`],
+      }));
+      const compactSpy = vi.fn(async (_sid: string, _opts?: { focus?: string }) => ({}));
+      const rollbackSpy = vi.fn(async (_sid: string, turnId: string) => ({
+        ok: true,
+        rolledBackPaths: [`src/${turnId}.ts`],
+      }));
+      const treeSpy = vi.fn(async (_sid: string, relDir: string, maxDepth: number) => ({
+        projectPath: "/workspace/agy-desktop",
+        entries: [
+          {
+            name: relDir || "src",
+            relPath: relDir || "src",
+            isDir: true,
+            children: [{ name: `depth-${maxDepth}.ts`, relPath: "src/a.ts", isDir: false }],
+          },
+        ],
+      }));
+      const stopBgSpy = vi.fn(async (_id: string) => {});
+      const createWorktreeSpy = vi.fn(async (input: { projectId: string; title?: string; baseBranch?: string | null }) =>
+        makeSession({
+          id: "sess-wt-1",
+          projectId: input.projectId,
+          title: input.title ?? "WT Session",
+          worktreePath: "/workspace/.worktrees/feat-1",
+          worktreeBranch: input.baseBranch ?? "feat/mobile-wt",
+          worktreeBaseBranch: input.baseBranch ?? "main",
+          worktreeStatus: "active",
+        }),
+      );
+      const commitSpy = vi.fn(async (_sid: string, _input: { message: string; relPaths?: string[] }) => ({
+        ok: true,
+        commitHash: "abc1234",
+      }));
+
+      const srv = new LanWebUiServer({
+        listSessions: async () => [sess],
+        getSessionTranscript: async () => ({
+          session: sess,
+          blocks: [],
+          pendingPermissions: [],
+          pendingAsks: [],
+          pendingPlans: [],
+          queuedPrompts: queueItems,
+          todos,
+          isRunning: true,
+        }),
+        sendPrompt: async () => ({ turnId: "t1" }),
+        cancelTurn: async () => {},
+        respondPermission: async () => {},
+        respondAsk: async () => {},
+        createSession: async (input) => makeSession({ id: "sess-normal", projectId: input.projectId }),
+        getQueuedPrompts: () => queueItems,
+        removeQueuedPrompt: removeQueueSpy,
+        steerQueuedPrompt: steerQueueSpy,
+        searchSessionFiles: searchFilesSpy,
+        listSessionSkills: async () => [
+          {
+            id: "skill-check",
+            name: "Trellis Check",
+            description: "质量校验",
+            scope: "project",
+            slug: "trellis-check",
+          },
+        ],
+        compactSession: compactSpy,
+        listSessionSnapshots: async () => [
+          {
+            id: "snap-1",
+            sessionId: sess.id,
+            turnId: "turn-1",
+            relPath: "src/app.ts",
+            op: "modified",
+            preHash: "h1",
+            postHash: "h2",
+            preBlobOid: "b1",
+            diffHunks: ["@@ -1 +1 @@"],
+            rolledBack: false,
+            createdAt: Date.now(),
+          },
+        ],
+        rollbackSessionTurn: rollbackSpy,
+        listSessionTodos: async () => todos,
+        listSessionFileTree: treeSpy,
+        readSessionFile: async (_sid, _relPath) => ({
+          content: "a".repeat(205_000),
+          truncated: false,
+          byteLength: 205_000,
+        }),
+        listBgProcesses: async (_sid, opts) => [
+          {
+            id: opts?.all ? "bg-all" : "bg-1",
+            sessionId: sess.id,
+            command: "pnpm dev",
+            cwd: "/workspace/agy-desktop",
+            status: "running",
+            exitCode: null,
+            startedAt: Date.now(),
+            endedAt: null,
+            outputBytes: 128_000,
+          },
+        ],
+        getBgProcessOutput: async () => ({
+          output: `START_${"x".repeat(125_000)}_TAIL_END`,
+          truncated: false,
+        }),
+        stopBgProcess: stopBgSpy,
+        probeProjectWorktree: async (projectId) =>
+          projectId === "proj-1"
+            ? {
+                isGitRepo: true,
+                hasCommits: true,
+                isDetachedHead: false,
+                isDirty: false,
+                currentBranch: "main",
+                canCreate: true,
+                reason: null,
+              }
+            : null,
+        createWorktreeSession: createWorktreeSpy,
+        commitSessionChanges: commitSpy,
+        listPreviewTargets: async () => [
+          {
+            id: "tab:1",
+            title: "Vite Dev",
+            url: `http://127.0.0.1:${previewPort}/`,
+            port: previewPort,
+            path: "/",
+            source: "preview_tab",
+          },
+        ],
+        onAudit: (action, _summary, _detail, severity) => {
+          audits.push({ action, severity });
+        },
+      });
+      activeServers.push(srv);
+      const st = await srv.start(0);
+      const base = `http://127.0.0.1:${st.port}`;
+
+      const pairJson = (await (
+        await fetch(`${base}/api/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: st.pairingCode, label: "iPhone Top8" }),
+        })
+      ).json()) as { token: string };
+      const headers = {
+        Authorization: `Bearer ${pairJson.token}`,
+        "Content-Type": "application/json",
+      };
+
+      // 0. /api/status exposes all new capability flags
+      const statusBody = (await (await fetch(`${base}/api/status`, { headers })).json()) as {
+        capabilities: Record<string, boolean>;
+      };
+      for (const cap of [
+        "promptQueue",
+        "contextPicker",
+        "compact",
+        "snapshots",
+        "todos",
+        "files",
+        "bgProcesses",
+        "worktree",
+        "gitCommit",
+        "preview",
+      ]) {
+        expect(statusBody.capabilities[cap]).toBe(true);
+      }
+
+      // 1. Prompt Queue & Mid-Turn Steer + transcript inline fields
+      const trBody = (await (
+        await fetch(`${base}/api/sessions/${sess.id}/transcript`, { headers })
+      ).json()) as { queuedPrompts: unknown[]; todos: unknown[] };
+      expect(trBody.queuedPrompts).toHaveLength(2);
+      expect(trBody.todos).toHaveLength(1);
+
+      const queueBody = (await (
+        await fetch(`${base}/api/sessions/${sess.id}/queue`, { headers })
+      ).json()) as { queue: Array<{ id: string }> };
+      expect(queueBody.queue.map((q) => q.id)).toEqual(["q-1", "q-2"]);
+
+      const delQueueRes = await fetch(`${base}/api/sessions/${sess.id}/queue/q-1`, {
+        method: "DELETE",
+        headers,
+      });
+      expect(delQueueRes.status).toBe(200);
+      expect(removeQueueSpy).toHaveBeenCalledWith(sess.id, "q-1");
+
+      const steerRes = await fetch(`${base}/api/sessions/${sess.id}/queue/q-2/steer`, {
+        method: "POST",
+        headers,
+      });
+      expect(steerRes.status).toBe(200);
+      expect(await steerRes.json()).toMatchObject({ ok: true, turnId: "turn-steered-1" });
+      expect(steerQueueSpy).toHaveBeenCalledWith(sess.id, "q-2");
+
+      // 2. @File search (limit clamped to 50), Skills, /compact
+      const searchRes = await fetch(
+        `${base}/api/sessions/${sess.id}/files/search?q=app&limit=999`,
+        { headers },
+      );
+      expect(searchRes.status).toBe(200);
+      expect(searchFilesSpy).toHaveBeenCalledWith(sess.id, "app", 50);
+
+      const skillsBody = (await (
+        await fetch(`${base}/api/sessions/${sess.id}/skills`, { headers })
+      ).json()) as { skills: Array<{ id: string; slug?: string }> };
+      expect(skillsBody.skills).toHaveLength(1);
+      expect(skillsBody.skills[0]?.slug).toBe("trellis-check");
+
+      const compactRes = await fetch(`${base}/api/sessions/${sess.id}/compact`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ focus: "保留最新测试上下文" }),
+      });
+      expect(compactRes.status).toBe(200);
+      expect(compactSpy).toHaveBeenCalledWith(sess.id, { focus: "保留最新测试上下文" });
+
+      // 3. Snapshots & Rollback
+      const snapsBody = (await (
+        await fetch(`${base}/api/sessions/${sess.id}/snapshots`, { headers })
+      ).json()) as { snapshots: Array<{ id: string }> };
+      expect(snapsBody.snapshots).toHaveLength(1);
+
+      const rollbackRes = await fetch(
+        `${base}/api/sessions/${sess.id}/snapshots/turn-1/rollback`,
+        { method: "POST", headers },
+      );
+      expect(rollbackRes.status).toBe(200);
+      expect(await rollbackRes.json()).toEqual({ ok: true, rolledBackPaths: ["src/turn-1.ts"] });
+      expect(rollbackSpy).toHaveBeenCalledWith(sess.id, "turn-1");
+      expect(
+        audits.some((a) => a.action === "lan.snapshot_rollback" && a.severity === "warn"),
+      ).toBe(true);
+
+      // 4. Todos
+      const todosBody = (await (
+        await fetch(`${base}/api/sessions/${sess.id}/todos`, { headers })
+      ).json()) as { todos: Array<{ id: string }> };
+      expect(todosBody.todos.map((t) => t.id)).toEqual(["td-1"]);
+
+      // 5. Read-only File Tree & File Read (path traversal blocked, depth clamped, content truncated)
+      const treeRes = await fetch(
+        `${base}/api/sessions/${sess.id}/files/tree?dir=src&depth=99`,
+        { headers },
+      );
+      expect(treeRes.status).toBe(200);
+      expect(treeSpy).toHaveBeenCalledWith(sess.id, "src", 3);
+
+      const badTreeRes = await fetch(
+        `${base}/api/sessions/${sess.id}/files/tree?dir=../etc`,
+        { headers },
+      );
+      expect(badTreeRes.status).toBe(400);
+
+      for (const unsafePath of ["../../secret.env", "/etc/passwd", "C:\\Windows\\win.ini", ""]) {
+        const badReadRes = await fetch(
+          `${base}/api/sessions/${sess.id}/files/read?path=${encodeURIComponent(unsafePath)}`,
+          { headers },
+        );
+        expect(badReadRes.status).toBe(400);
+      }
+
+      const readRes = await fetch(
+        `${base}/api/sessions/${sess.id}/files/read?path=src/index.ts`,
+        { headers },
+      );
+      expect(readRes.status).toBe(200);
+      const readJson = (await readRes.json()) as {
+        path: string;
+        content: string;
+        truncated: boolean;
+        language?: string;
+      };
+      expect(readJson.path).toBe("src/index.ts");
+      expect(readJson.content.length).toBe(200_000);
+      expect(readJson.truncated).toBe(true);
+      expect(readJson.language).toBe("typescript");
+
+      // 6. Background Processes list, tail-truncated output & stop
+      const bgRes = await fetch(`${base}/api/sessions/${sess.id}/bg?all=1`, { headers });
+      expect(bgRes.status).toBe(200);
+      expect(((await bgRes.json()) as { processes: Array<{ id: string }> }).processes[0]?.id).toBe(
+        "bg-all",
+      );
+
+      const bgOutRes = await fetch(`${base}/api/bg/bg-1/output`, { headers });
+      expect(bgOutRes.status).toBe(200);
+      const bgOutJson = (await bgOutRes.json()) as {
+        id: string;
+        output: string;
+        truncated: boolean;
+      };
+      expect(bgOutJson.id).toBe("bg-1");
+      expect(bgOutJson.output.length).toBe(120_000);
+      expect(bgOutJson.output.endsWith("_TAIL_END")).toBe(true);
+      expect(bgOutJson.truncated).toBe(true);
+
+      const bgStopRes = await fetch(`${base}/api/bg/bg-1/stop`, { method: "POST", headers });
+      expect(bgStopRes.status).toBe(200);
+      expect(stopBgSpy).toHaveBeenCalledWith("bg-1");
+
+      // 7. Worktree probe / create & Git commit validation
+      const probeOk = await fetch(`${base}/api/projects/proj-1/worktree/probe`, { headers });
+      expect(probeOk.status).toBe(200);
+      expect(((await probeOk.json()) as { canCreate: boolean }).canCreate).toBe(true);
+
+      const probeMissing = await fetch(`${base}/api/projects/missing/worktree/probe`, { headers });
+      expect(probeMissing.status).toBe(404);
+
+      const wtNoProj = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ worktree: true }),
+      });
+      expect(wtNoProj.status).toBe(400);
+
+      const wtCreatedRes = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          projectId: "proj-1",
+          title: "隔离开发",
+          worktree: true,
+          worktreeBranch: "main",
+        }),
+      });
+      expect(wtCreatedRes.status).toBe(201);
+      expect(createWorktreeSpy).toHaveBeenCalledTimes(1);
+      expect(((await wtCreatedRes.json()) as Session).worktreePath).toBe(
+        "/workspace/.worktrees/feat-1",
+      );
+
+      const emptyCommit = await fetch(`${base}/api/sessions/${sess.id}/git/commit`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ message: "   " }),
+      });
+      expect(emptyCommit.status).toBe(400);
+
+      const longCommit = await fetch(`${base}/api/sessions/${sess.id}/git/commit`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ message: "x".repeat(501) }),
+      });
+      expect(longCommit.status).toBe(400);
+
+      const traversalCommit = await fetch(`${base}/api/sessions/${sess.id}/git/commit`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ message: "fix", relPaths: ["../evil.ts"] }),
+      });
+      expect(traversalCommit.status).toBe(400);
+
+      const okCommit = await fetch(`${base}/api/sessions/${sess.id}/git/commit`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ message: "feat: mobile remote api", relPaths: ["src/app.ts"] }),
+      });
+      expect(okCommit.status).toBe(200);
+      expect(await okCommit.json()).toEqual({ ok: true, commitHash: "abc1234" });
+      expect(commitSpy).toHaveBeenCalledWith(sess.id, {
+        message: "feat: mobile remote api",
+        relPaths: ["src/app.ts"],
+      });
+
+      // 8. Local Dev Preview Discovery & SSRF-protected Proxy (port allowlist, ticket auth, redirect block)
+      const beforeDiscoveryProxy = await fetch(`${base}/api/preview/proxy/${previewPort}/`, {
+        headers,
+      });
+      expect(beforeDiscoveryProxy.status).toBe(403);
+      expect(audits.some((a) => a.action === "lan.preview_port_blocked")).toBe(true);
+
+      const lowPortProxy = await fetch(`${base}/api/preview/proxy/22/`, { headers });
+      expect(lowPortProxy.status).toBe(403);
+
+      const targetsRes = await fetch(`${base}/api/sessions/${sess.id}/preview/targets`, {
+        headers,
+      });
+      expect(targetsRes.status).toBe(200);
+      const targetsJson = (await targetsRes.json()) as {
+        targets: Array<{ port: number; source: string }>;
+      };
+      expect(targetsJson.targets).toHaveLength(1);
+      expect(targetsJson.targets[0]?.port).toBe(previewPort);
+
+      // Bearer auth proxy succeeds
+      const proxyOk = await fetch(`${base}/api/preview/proxy/${previewPort}/hello?foo=bar`, {
+        headers,
+      });
+      expect(proxyOk.status).toBe(200);
+      expect(proxyOk.headers.get("content-type")).toContain("text/html");
+      expect(await proxyOk.text()).toContain("Preview OK: /hello?foo=bar");
+
+      // Single-use ticket auth proxy succeeds & strips ?ticket= before forwarding upstream
+      const tktJson = (await (
+        await fetch(`${base}/api/events/ticket`, { method: "POST", headers })
+      ).json()) as { ticket: string };
+      const proxyTicketOk = await fetch(
+        `${base}/api/preview/proxy/${previewPort}/page?ticket=${encodeURIComponent(tktJson.ticket)}&v=2`,
+      );
+      expect(proxyTicketOk.status).toBe(200);
+      const ticketHtml = await proxyTicketOk.text();
+      expect(ticketHtml).toContain("Preview OK: /page?v=2");
+      expect(ticketHtml).not.toContain(tktJson.ticket);
+
+      // Non-GET blocked with 405
+      const postProxy = await fetch(`${base}/api/preview/proxy/${previewPort}/`, {
+        method: "POST",
+        headers,
+      });
+      expect(postProxy.status).toBe(405);
+
+      // Redirect to external host blocked with 502; same-port local redirect followed internally on server
+      const extRedirect = await fetch(`${base}/api/preview/proxy/${previewPort}/redirect-ext`, {
+        headers,
+        redirect: "manual",
+      });
+      expect(extRedirect.status).toBe(502);
+
+      const localRedirect = await fetch(`${base}/api/preview/proxy/${previewPort}/redirect-local`, {
+        headers,
+        redirect: "manual",
+      });
+      expect(localRedirect.status).toBe(200);
+      expect(await localRedirect.text()).toContain("Preview OK: /dashboard?tab=1");
+
+      // Exceeding max internal redirect hops returns 502
+      const loopRedirect = await fetch(`${base}/api/preview/proxy/${previewPort}/redirect-loop`, {
+        headers,
+        redirect: "manual",
+      });
+      expect(loopRedirect.status).toBe(502);
+    } finally {
+      await new Promise<void>((resolve) => previewUpstream.close(() => resolve()));
+    }
+  });
+
+  it("enforces review hardening: worktreeBranch validation, .git blocking, snapshot ownership & session mutex, preview port TTL merge & boundPort exclusion", async () => {
+    const startMockUpstream = async (tag: string) => {
+      const server = http.createServer((req, res) => {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(`<html><body>${tag}:${req.url}</body></html>`);
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      return { server, port };
+    };
+
+    const up1 = await startMockUpstream("UP1");
+    const up2 = await startMockUpstream("UP2");
+    try {
+      const sess = makeSession({ id: "sess-hardening", title: "安全加固回归" });
+      let previewPhase = 1;
+      let serverBoundPort = 0;
+
+      let releaseRollback: (() => void) | null = null;
+      const rollbackSpy = vi.fn(
+        async (_sid: string, _turnId: string) =>
+          await new Promise<{ ok: boolean; rolledBackPaths: string[] }>((resolve) => {
+            releaseRollback = () => resolve({ ok: true, rolledBackPaths: ["src/a.ts"] });
+          }),
+      );
+      const commitSpy = vi.fn(async (_sid: string, _input: { message: string }) => ({
+        ok: true,
+        commitHash: "beef123",
+      }));
+      const createWorktreeSpy = vi.fn(
+        async (input: { projectId: string; title?: string; baseBranch?: string | null }) =>
+          makeSession({
+            id: "sess-wt-valid",
+            projectId: input.projectId,
+            title: input.title ?? "WT",
+            worktreeBranch: input.baseBranch ?? "feat/ok",
+          }),
+      );
+
+      const srv = new LanWebUiServer({
+        listSessions: async () => [sess],
+        getSessionTranscript: async () => ({
+          session: sess,
+          blocks: [],
+          pendingPermissions: [],
+          pendingAsks: [],
+          pendingPlans: [],
+          isRunning: false,
+        }),
+        sendPrompt: async () => ({ turnId: "t1" }),
+        cancelTurn: async () => {},
+        respondPermission: async () => {},
+        respondAsk: async () => {},
+        createSession: async (input) => makeSession({ id: "sess-normal", projectId: input.projectId }),
+        createWorktreeSession: createWorktreeSpy,
+        listSessionSnapshots: async () => [
+          {
+            id: "snap-owned",
+            sessionId: sess.id,
+            turnId: "turn-owned",
+            relPath: "src/a.ts",
+            op: "modified",
+            preHash: "h1",
+            postHash: "h2",
+            preBlobOid: "b1",
+            diffHunks: [],
+            rolledBack: false,
+            createdAt: Date.now(),
+          },
+        ],
+        rollbackSessionTurn: rollbackSpy,
+        commitSessionChanges: commitSpy,
+        listSessionFileTree: async () => ({ projectPath: "/repo", entries: [] }),
+        readSessionFile: async () => ({ content: "ok", truncated: false, byteLength: 2 }),
+        listPreviewTargets: async () =>
+          previewPhase === 1
+            ? [
+                {
+                  id: "t1",
+                  title: "Dev1",
+                  url: `http://127.0.0.1:${up1.port}/`,
+                  port: up1.port,
+                  path: "/",
+                  source: "preview_tab",
+                },
+                {
+                  id: "self",
+                  title: "Self LAN Server",
+                  url: `http://127.0.0.1:${serverBoundPort}/`,
+                  port: serverBoundPort,
+                  path: "/",
+                  source: "bg_process",
+                },
+              ]
+            : [
+                {
+                  id: "t2",
+                  title: "Dev2",
+                  url: `http://127.0.0.1:${up2.port}/`,
+                  port: up2.port,
+                  path: "/",
+                  source: "preview_tab",
+                },
+              ],
+      });
+      activeServers.push(srv);
+      const st = await srv.start(0);
+      serverBoundPort = st.port;
+      const base = `http://127.0.0.1:${st.port}`;
+
+      const pairJson = (await (
+        await fetch(`${base}/api/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: st.pairingCode, label: "iPhone Harden" }),
+        })
+      ).json()) as { token: string };
+      const headers = {
+        Authorization: `Bearer ${pairJson.token}`,
+        "Content-Type": "application/json",
+      };
+
+      // 1. Strict worktreeBranch validation rejects git option injection & illegal ref names
+      for (const badBranch of ["--orphan", "-f", "feat..bad", "a.lock", "/lead", "bad name", "a@{1}"]) {
+        const res = await fetch(`${base}/api/sessions`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            projectId: "proj-1",
+            worktree: true,
+            worktreeBranch: badBranch,
+          }),
+        });
+        expect(res.status, `branch ${badBranch} should be rejected`).toBe(400);
+      }
+      const okBranchRes = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          projectId: "proj-1",
+          worktree: true,
+          worktreeBranch: "feat/mobile-v2",
+        }),
+      });
+      expect(okBranchRes.status).toBe(201);
+      expect(createWorktreeSpy).toHaveBeenCalledTimes(1);
+
+      // 2. .git metadata path segment blocked (case-insensitive) in files/read and files/tree
+      for (const gitPath of [".git/config", ".GIT/HEAD", "sub/.git/index", ".git"]) {
+        const readRes = await fetch(
+          `${base}/api/sessions/${sess.id}/files/read?path=${encodeURIComponent(gitPath)}`,
+          { headers },
+        );
+        expect(readRes.status, `read ${gitPath} should be 403`).toBe(403);
+      }
+      const gitTreeRes = await fetch(`${base}/api/sessions/${sess.id}/files/tree?dir=.git`, {
+        headers,
+      });
+      expect(gitTreeRes.status).toBe(403);
+
+      // 3. Snapshot rollback turn ownership check -> 404 for foreign turnId
+      const foreignRollback = await fetch(
+        `${base}/api/sessions/${sess.id}/snapshots/turn-foreign/rollback`,
+        { method: "POST", headers },
+      );
+      expect(foreignRollback.status).toBe(404);
+      expect(rollbackSpy).not.toHaveBeenCalled();
+
+      // 4. Session-level mutex rejects concurrent rollback / git commit with 409
+      const inFlightRollback = fetch(
+        `${base}/api/sessions/${sess.id}/snapshots/turn-owned/rollback`,
+        { method: "POST", headers },
+      );
+      // Wait until rollbackSpy enters
+      await vi.waitFor(() => expect(rollbackSpy).toHaveBeenCalledTimes(1));
+
+      const concurrentCommit = await fetch(`${base}/api/sessions/${sess.id}/git/commit`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ message: "concurrent commit" }),
+      });
+      expect(concurrentCommit.status).toBe(409);
+      expect(commitSpy).not.toHaveBeenCalled();
+
+      releaseRollback!();
+      const firstRollbackRes = await inFlightRollback;
+      expect(firstRollbackRes.status).toBe(200);
+
+      // After mutex releases, git commit succeeds
+      const afterCommit = await fetch(`${base}/api/sessions/${sess.id}/git/commit`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ message: "after mutex release" }),
+      });
+      expect(afterCommit.status).toBe(200);
+      expect(commitSpy).toHaveBeenCalledTimes(1);
+
+      // 5. Preview port allowlist filters boundPort and merges/retains previous ports on refresh
+      const phase1Targets = (await (
+        await fetch(`${base}/api/sessions/${sess.id}/preview/targets`, { headers })
+      ).json()) as { targets: Array<{ port: number }> };
+      expect(phase1Targets.targets.map((t) => t.port)).toEqual([up1.port]);
+
+      const selfProxyRes = await fetch(`${base}/api/preview/proxy/${st.port}/`, { headers });
+      expect(selfProxyRes.status).toBe(403);
+
+      previewPhase = 2;
+      const phase2Targets = (await (
+        await fetch(`${base}/api/sessions/${sess.id}/preview/targets`, { headers })
+      ).json()) as { targets: Array<{ port: number }> };
+      expect(phase2Targets.targets.map((t) => t.port)).toEqual([up2.port]);
+
+      // Old port up1.port remains allowed within TTL alongside new port up2.port
+      const up1ProxyRes = await fetch(`${base}/api/preview/proxy/${up1.port}/still-ok`, {
+        headers,
+      });
+      expect(up1ProxyRes.status).toBe(200);
+      expect(await up1ProxyRes.text()).toContain("UP1:/still-ok");
+
+      const up2ProxyRes = await fetch(`${base}/api/preview/proxy/${up2.port}/new-ok`, {
+        headers,
+      });
+      expect(up2ProxyRes.status).toBe(200);
+      expect(await up2ProxyRes.text()).toContain("UP2:/new-ok");
+    } finally {
+      await new Promise<void>((resolve) => up1.server.close(() => resolve()));
+      await new Promise<void>((resolve) => up2.server.close(() => resolve()));
+    }
+  });
+
+  it("validates LAN WebUI (REMOTE_SPA_HTML) inline JS syntax, Top 1-8 route/UI coverage, and strict iframe sandbox", () => {
+    const scriptMatch = REMOTE_SPA_HTML.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch?.[1]).toBeTruthy();
+    // Must parse with 0 syntax errors
+    expect(() => new Function(scriptMatch![1])).not.toThrow();
+
+    // Must cover all Top 1-8 endpoints & interactive UI contracts
+    const requiredTokens = [
+      "/queue",
+      "/steer",
+      "/files/search",
+      "/skills",
+      "/compact",
+      "/snapshots",
+      "/rollback",
+      "/todos",
+      "/files/tree",
+      "/files/read",
+      "/bg",
+      "/worktree/probe",
+      "/git/commit",
+      "/preview/targets",
+      "/api/preview/proxy/",
+      "Notification",
+      "snippets",
+      "queueBar",
+      "composerAssist",
+      "todoStrip",
+      "chatSearchBar",
+      "wsPreviewIframe",
+    ];
+    for (const token of requiredTokens) {
+      expect(REMOTE_SPA_HTML, `missing LAN WebUI token: ${token}`).toContain(token);
+    }
+
+    // Strict iframe sandbox: NEVER allow-same-origin anywhere in REMOTE_SPA_HTML
+    expect(REMOTE_SPA_HTML).not.toContain("allow-same-origin");
+    const sandboxMatches = [...REMOTE_SPA_HTML.matchAll(/sandbox="([^"]*)"/g)].map((m) => m[1]);
+    expect(sandboxMatches.length).toBeGreaterThanOrEqual(1);
+    for (const val of sandboxMatches) {
+      expect(val).toBe("allow-scripts allow-forms");
+    }
   });
 });
