@@ -1920,4 +1920,170 @@ describe("Mobile UI Screens & Components", () => {
       expect(val).not.toContain("allow-same-origin");
     }
   });
+
+  it("renders inline Visual Replies (html:viz/viz/svg in MarkdownView, hoisted html_render in ChatScreen) with strict iframe sandbox", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+
+    // 1. VisualRenderCard source MUST use strict sandbox and NEVER contain allow-same-origin
+    const cardSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/VisualRenderCard.tsx"),
+      "utf8",
+    );
+    expect(cardSrc).not.toContain("allow-same-origin");
+    const sandboxMatches = [...cardSrc.matchAll(/sandbox="([^"]*)"/g)].map((m) => m[1]);
+    expect(sandboxMatches.length).toBeGreaterThanOrEqual(2);
+    for (const val of sandboxMatches) {
+      expect(val).toBe("allow-scripts allow-forms");
+    }
+
+    // 2. MarkdownView renders html:viz, viz, and svg blocks as VisualRenderCard
+    const mdHtml = renderToStaticMarkup(
+      createElement(MarkdownView, {
+        text: [
+          "图表示例：",
+          "```html:viz",
+          "<div><strong>吞吐对比</strong></div>",
+          "```",
+          "```viz",
+          "<section>指标卡片</section>",
+          "```",
+          "```svg",
+          '<svg viewBox="0 0 100 40"><rect width="100" height="40" /></svg>',
+          "```",
+        ].join("\n"),
+      }),
+    );
+    const cardHits = mdHtml.match(/data-testid="mobile-visual-render-card"/g) ?? [];
+    expect(cardHits).toHaveLength(3);
+    expect(mdHtml).toContain('sandbox="allow-scripts allow-forms"');
+    expect(mdHtml).not.toContain("allow-same-origin");
+
+    // 3. ChatScreen hoists completed html_render out of collapsed process block and skips duplicate in_progress snapshot
+    const now = Date.now();
+    const sess = makeSession({ id: "sess-visual", title: "视觉图表会话" });
+    useMobileStore.setState({
+      sessions: [sess],
+      activeSessionId: sess.id,
+      capabilities: {
+        ...useMobileStore.getState().capabilities,
+        visualRenders: true,
+      },
+      transcript: {
+        session: sess,
+        blocks: [
+          {
+            id: "u-vis-1",
+            sessionId: sess.id,
+            turnId: "turn-vis-1",
+            role: "user",
+            kind: "text",
+            payload: { text: "画一个延迟对比图" },
+            seq: 1,
+            createdAt: now - 3000,
+          },
+          {
+            id: "tc-vis-pending",
+            sessionId: sess.id,
+            turnId: "turn-vis-1",
+            role: "assistant",
+            kind: "tool_call",
+            payload: {
+              toolCallId: "call-vis-1",
+              title: "mcp_agy-browser_html_render",
+              kind: "other",
+              status: "in_progress",
+              rawInput: { title: "延迟对比图", height: 320 },
+            },
+            seq: 2,
+            createdAt: now - 2500,
+          },
+          {
+            id: "tc-vis-done",
+            sessionId: sess.id,
+            turnId: "turn-vis-1",
+            role: "assistant",
+            kind: "tool_call",
+            payload: {
+              toolCallId: "call-vis-1",
+              title: "mcp_agy-browser_html_render",
+              kind: "other",
+              status: "completed",
+              rawInput: { title: "延迟对比图", height: 320 },
+              output: JSON.stringify({
+                ok: true,
+                visualRender: {
+                  visualId: "vis_mobile_01",
+                  title: "延迟对比图",
+                  height: 320,
+                },
+              }),
+            },
+            seq: 3,
+            createdAt: now - 2000,
+          },
+          {
+            id: "tc-vis-dup-same-id",
+            sessionId: sess.id,
+            turnId: "turn-vis-1",
+            role: "assistant",
+            kind: "tool_call",
+            payload: {
+              toolCallId: "call-vis-2",
+              title: "mcp_agy-browser_html_render",
+              kind: "other",
+              status: "completed",
+              rawInput: { title: "延迟对比图", height: 320 },
+              output: JSON.stringify({
+                ok: true,
+                visualRender: {
+                  visualId: "vis_mobile_01",
+                  title: "延迟对比图",
+                  height: 320,
+                },
+              }),
+            },
+            seq: 4,
+            createdAt: now - 1500,
+          },
+          {
+            id: "a-vis-1",
+            sessionId: sess.id,
+            turnId: "turn-vis-1",
+            role: "assistant",
+            kind: "text",
+            payload: { text: "如上图所示，P95 延迟降低了 42%。" },
+            seq: 5,
+            createdAt: now - 1000,
+          },
+        ],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        isRunning: false,
+        loading: false,
+        error: null,
+      },
+    });
+
+    const chatHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(chatHtml.match(/data-visual-id="vis_mobile_01"/g) ?? []).toHaveLength(1);
+    expect(chatHtml).toContain('data-testid="mobile-visual-render-card"');
+    expect(chatHtml).toContain('data-visual-id="vis_mobile_01"');
+    expect(chatHtml).toContain("延迟对比图");
+    expect(chatHtml).toContain("P95 延迟降低了 42%");
+    // No redundant collapsed process step emitted for the skipped in_progress html_render block
+    expect(chatHtml).not.toContain("1 项操作");
+
+    // 4. HostsScreen advertises 内联图表 capability badge
+    const hostsHtml = renderToStaticMarkup(createElement(HostsScreen, { onOpenPairNew: () => {} }));
+    expect(hostsHtml).toContain("内联图表");
+  });
 });

@@ -811,6 +811,14 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
     if (memoryBlock) {
       sections.push(`[PROJECT MEMORY]\n${memoryBlock}`);
     }
+
+    if (!input.isWorkerSession && !compactTurn) {
+      sections.push(
+        isZh
+          ? "[内联视觉图表 — Visual Replies]\n当回答涉及**多维度数据对比、能力评分矩阵、趋势变化、KPI 摘要、架构/流程总览**，或用户要求以图表/卡片/原型展示时，优先调用内置 MCP 工具 `html_render` 输出自包含的高质感 HTML/CSS/SVG 视觉卡片（使用 `:root` 主题变量、自适应桌面/手机宽度、禁止 `vh` 和硬编码颜色）；图表会直接渲染在你的文字回复上方并在桌面端/手机端/局域网 WebUI 同步展示，文字部分只需提炼关键结论，不必重复罗列图表数据。"
+          : "[INLINE VISUAL REPLIES]\nWhen answering with multi-dimensional comparisons, score matrices, trends, KPI summaries, architecture/flow overviews, or requested charts/cards/prototypes, proactively call the built-in MCP tool `html_render` with self-contained HTML/CSS/SVG (use `:root` theme variables, responsive layout, no `vh` or hardcoded colors). The visual renders above your reply across Desktop, Mobile, and LAN WebUI; keep prose focused on key takeaways without restating all chart data.",
+      );
+    }
   }
 
   if (

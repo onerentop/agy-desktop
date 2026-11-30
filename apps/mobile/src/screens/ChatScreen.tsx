@@ -57,6 +57,7 @@ import { SessionTopologySheet } from "../components/MobileTopologyGraph.tsx";
 import { PromptQueueBar } from "../components/PromptQueueBar.tsx";
 import { showToast } from "../components/ToastHost.tsx";
 import { TodoListSheet, TodoProgressStrip } from "../components/TodoListSheet.tsx";
+import { VisualRenderCard } from "../components/VisualRenderCard.tsx";
 import {
   useVoiceDictation,
   VoiceDictationTray,
@@ -77,6 +78,7 @@ import {
   filterSupersededLiveBlocks,
   mergePersistedAndLiveProcessEntries,
   normalizeLegacyTurnBlockOrder,
+  partitionLiveMobileVisualRenders,
   projectMobileTranscriptSegments,
   resolveEffectiveLiveTimeline,
 } from "../utils/turnProcessModel.ts";
@@ -461,16 +463,21 @@ export function ChatScreen({
     liveStream.active,
   ]);
 
-  const mergedLiveSummary = useMemo(
-    () => buildProcessSummary(mergedLiveEntries),
+  const { processEntries: liveProcessEntries, visualRenders: liveVisualRenders } = useMemo(
+    () => partitionLiveMobileVisualRenders(mergedLiveEntries),
     [mergedLiveEntries],
+  );
+
+  const mergedLiveSummary = useMemo(
+    () => buildProcessSummary(liveProcessEntries),
+    [liveProcessEntries],
   );
 
   const visibleSegments = useMemo(() => {
     const filtered = showLiveArea
       ? filterSupersededLiveBlocks(transcript.blocks, {
           activeRunningTurnId,
-          hasLiveProcess: mergedLiveEntries.length > 0,
+          hasLiveProcess: liveProcessEntries.length > 0 || liveVisualRenders.length > 0,
           hasLiveText: Boolean(liveStream.text),
         })
       : transcript.blocks;
@@ -482,7 +489,8 @@ export function ChatScreen({
     transcript.blocks,
     transcript.isRunning,
     activeRunningTurnId,
-    mergedLiveEntries.length,
+    liveProcessEntries.length,
+    liveVisualRenders.length,
     liveStream.text,
   ]);
 
@@ -1130,6 +1138,12 @@ export function ChatScreen({
                       durationMs={segment.durationMs}
                       onSelectSession={onJumpToSession}
                     />
+                  ) : segment.type === "visual_render" ? (
+                    <VisualRenderCard
+                      key={segment.key}
+                      reference={segment.reference}
+                      status={segment.status}
+                    />
                   ) : (
                     <TranscriptBlockView
                       key={segment.key}
@@ -1144,9 +1158,9 @@ export function ChatScreen({
                 {/* Zero-flicker Live Stream Area (matches Desktop chronological timeline) */}
                 {showLiveArea ? (
                   <div className="flex flex-col gap-3">
-                    {mergedLiveEntries.length > 0 ? (
+                    {liveProcessEntries.length > 0 ? (
                       <MobileProcessDisclosure
-                        entries={mergedLiveEntries}
+                        entries={liveProcessEntries}
                         summary={mergedLiveSummary}
                         isRunning={liveStream.active}
                         hasAnswerText={Boolean(liveStream.text) && !liveStream.settling}
@@ -1155,6 +1169,14 @@ export function ChatScreen({
                         onSelectSession={onJumpToSession}
                       />
                     ) : null}
+
+                    {liveVisualRenders.map((visual) => (
+                      <VisualRenderCard
+                        key={visual.key}
+                        reference={visual.reference}
+                        status={visual.status}
+                      />
+                    ))}
 
                     {liveStream.text ? (
                       <div className="min-w-0 py-0.5">
@@ -1166,7 +1188,9 @@ export function ChatScreen({
                           </div>
                         ) : null}
                       </div>
-                    ) : liveStream.active && mergedLiveEntries.length === 0 ? (
+                    ) : liveStream.active &&
+                      liveProcessEntries.length === 0 &&
+                      liveVisualRenders.length === 0 ? (
                       <div className="porcelain-card inline-flex w-fit items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px] font-medium text-[var(--text-secondary)]">
                         <span className="animate-agy-breathe h-2 w-2 rounded-full bg-[var(--accent-brand)]" />
                         <span>{liveStream.runtimeMessage || "Agent 正在响应…"}</span>

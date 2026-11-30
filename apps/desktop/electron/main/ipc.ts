@@ -87,6 +87,7 @@ import type { TeamCoordinationService } from "./teamCoordinationService.ts";
 import { InteractiveTerminalService } from "./terminalService.ts";
 import { ThoughtTranslatorService } from "./thoughtTranslator.ts";
 import type { VaultSyncService } from "./vaultSyncService.ts";
+import type { VisualRenderStore } from "./visualRenderStore.ts";
 import type { VoiceService } from "./voiceService.ts";
 import { applyWindowTheme } from "./window.ts";
 import { searchWorkspaceContent } from "./workspaceContentSearch.ts";
@@ -477,6 +478,7 @@ export function registerIpcHandlers(deps: {
   remoteSsh: RemoteSshService;
   computerUse: ComputerUseService;
   teamCoordination: TeamCoordinationService;
+  visualRenderStore?: VisualRenderStore;
   diagnosticsLogger: DiagnosticsLogger;
   thoughtTranslator?: ThoughtTranslatorService;
   defaultDataDir: string;
@@ -507,6 +509,7 @@ export function registerIpcHandlers(deps: {
     remoteSsh,
     computerUse,
     teamCoordination,
+    visualRenderStore,
     diagnosticsLogger,
     defaultDataDir,
     activeDataDir,
@@ -3706,5 +3709,13 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("team:unsubscribeIdle", (ev, subscriptionId: string) => {
     assertTrustedIpcSender(ev);
     return { ok: teamCoordination.unsubscribeIdle(subscriptionId) };
+  });
+
+  ipcMain.handle("visuals:read", (ev, visualId: string) => {
+    assertTrustedIpcSender(ev);
+    if (!visualRenderStore) {
+      return { ok: false, error: "Visual render store is not initialized", status: 503 };
+    }
+    return visualRenderStore.readVisualRender(String(visualId ?? ""));
   });
 }

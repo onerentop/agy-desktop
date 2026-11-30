@@ -147,8 +147,8 @@ export function parseSafeMarkdown(rawText: string): MarkdownBlockNode[] {
     const line = lines[i] ?? "";
     const trimmed = line.trim();
 
-    // Fenced code block (supports unclosed fence while streaming)
-    const fenceMatch = /^```([a-zA-Z0-9_+-]*)\s*$/.exec(trimmed);
+    // Fenced code block (supports unclosed fence while streaming, including html:viz)
+    const fenceMatch = /^```([a-zA-Z0-9_:+.-]*)\s*$/.exec(trimmed);
     if (fenceMatch) {
       const lang = fenceMatch[1] || "code";
       const codeLines: string[] = [];

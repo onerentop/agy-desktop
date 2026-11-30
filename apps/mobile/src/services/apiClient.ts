@@ -36,6 +36,7 @@ import type {
   TranslateThoughtResponse,
   UpdateSessionPayload,
   UploadedAttachmentResult,
+  VisualRenderContentResponse,
   VoiceTranscribeResponse,
 } from "../types/mobile.ts";
 import { getMobileBridge, type MobileBridge } from "./nativeBridge.ts";
@@ -737,6 +738,23 @@ export class MobileApiClient {
       contentType: res.headers["content-type"] ?? "text/html; charset=utf-8",
       body: res.body,
       url,
+    };
+  }
+
+  async getVisualRender(visualId: string): Promise<VisualRenderContentResponse> {
+    const res = await this.request<VisualRenderContentResponse>(
+      "GET",
+      `/api/visuals/${encodeURIComponent(visualId)}`,
+      { timeoutMs: 15_000 },
+    );
+    const html = typeof res?.html === "string" ? res.html : "";
+    return {
+      ok: res?.ok !== false && html.length > 0,
+      visualId: res?.visualId ?? visualId,
+      html,
+      ...(typeof res?.title === "string" ? { title: res.title } : {}),
+      ...(typeof res?.height === "number" ? { height: res.height } : {}),
+      ...(typeof res?.createdAt === "number" ? { createdAt: res.createdAt } : {}),
     };
   }
 }

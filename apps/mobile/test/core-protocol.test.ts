@@ -1437,4 +1437,96 @@ describe("Stage 2 Mobile Data Layer (Persisted Drafts/Snippets, Lifecycle Notifi
     expect(afterRemoveB["host-b::sess-shared"]).toBeUndefined();
     expect(afterRemoveB["host-a::sess-shared"]).toBe("主机A专属草稿");
   });
+
+  it("fetches /api/visuals/:visualId via apiClient and isolates visualRenderCache strictly per host", async () => {
+    let hostAFetches = 0;
+    let hostBFetches = 0;
+    const mock = createMockBridge((req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/api/visuals/vis_shared_01") {
+        if (url.hostname === "192.168.1.10") {
+          hostAFetches += 1;
+          return jsonRes({
+            ok: true,
+            visualId: "vis_shared_01",
+            title: "主机 A 图表",
+            height: 300,
+            html: "<div>Host A Visual</div>",
+            createdAt: 1001,
+          });
+        }
+        if (url.hostname === "192.168.1.20") {
+          hostBFetches += 1;
+          return jsonRes({
+            ok: true,
+            visualId: "vis_shared_01",
+            title: "主机 B 图表",
+            height: 420,
+            html: "<div>Host B Visual</div>",
+            createdAt: 2002,
+          });
+        }
+      }
+      if (url.pathname === "/api/logout") {
+        return jsonRes({ ok: true });
+      }
+      return jsonRes({ ok: true });
+    });
+    setMobileBridgeForTest(mock.bridge);
+
+    const now = Date.now();
+    const hostA = {
+      id: "host-vis-a",
+      name: "Host A",
+      baseUrl: "http://192.168.1.10:39393",
+      connectionKind: "lan" as const,
+      token: "tok-vis-a",
+      deviceId: "dev-a",
+      deviceLabel: "Phone A",
+      lastConnectedAt: now,
+      latencyMs: 5,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const hostB = {
+      id: "host-vis-b",
+      name: "Host B",
+      baseUrl: "http://192.168.1.20:39393",
+      connectionKind: "lan" as const,
+      token: "tok-vis-b",
+      deviceId: "dev-b",
+      deviceLabel: "Phone B",
+      lastConnectedAt: now,
+      latencyMs: 8,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    useMobileStore.setState({
+      hosts: [hostA, hostB],
+      activeHostId: hostA.id,
+    });
+
+    // 1. Fetch on Host A & hit LRU cache on second call
+    const resA1 = await useMobileStore.getState().getVisualRender("vis_shared_01");
+    expect(resA1.html).toBe("<div>Host A Visual</div>");
+    expect(resA1.title).toBe("主机 A 图表");
+    const resA2 = await useMobileStore.getState().getVisualRender("vis_shared_01");
+    expect(resA2.html).toBe("<div>Host A Visual</div>");
+    expect(hostAFetches).toBe(1);
+
+    // 2. Switch to Host B (without autoConnect) -> same visualId MUST NOT hit Host A's cache
+    await useMobileStore.getState().selectHost(hostB.id, { autoConnect: false });
+    const resB1 = await useMobileStore.getState().getVisualRender("vis_shared_01");
+    expect(resB1.html).toBe("<div>Host B Visual</div>");
+    expect(resB1.title).toBe("主机 B 图表");
+    expect(hostBFetches).toBe(1);
+
+    // 3. Logout Host B clears Host B's cache, while Host A's cache remains intact
+    await useMobileStore.getState().logoutActiveHost(false);
+    await useMobileStore.getState().selectHost(hostA.id, { autoConnect: false });
+    const resA3 = await useMobileStore.getState().getVisualRender("vis_shared_01");
+    expect(resA3.html).toBe("<div>Host A Visual</div>");
+    expect(hostAFetches).toBe(1);
+  });
 });

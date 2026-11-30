@@ -2,32 +2,33 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import type {
-  AcpNormalizedEvent,
-  AttachmentInput,
-  BackgroundTaskOutput,
-  BackgroundTaskSummary,
-  FileTreeNode,
-  LanPairedDevice,
-  LanWebUiStatus,
-  ModelOption,
-  PendingAskRequest,
-  PendingPermissionRequest,
-  PermissionMode,
-  PlanApproval,
-  Project,
-  QueuedPromptItem,
-  QuotaStatus,
-  ReviewSnapshot,
-  ReviewStatusResult,
-  RollbackResult,
-  Session,
-  SessionMode,
-  SessionTodo,
-  TailscaleStatus,
-  TranscriptBlock,
-  WorkingTreeDiffEntry,
-  WorktreeProbeResult,
+import {
+  type AcpNormalizedEvent,
+  type AttachmentInput,
+  type BackgroundTaskOutput,
+  type BackgroundTaskSummary,
+  type FileTreeNode,
+  isValidVisualRenderId,
+  type LanPairedDevice,
+  type LanWebUiStatus,
+  type ModelOption,
+  type PendingAskRequest,
+  type PendingPermissionRequest,
+  type PermissionMode,
+  type PlanApproval,
+  type Project,
+  type QueuedPromptItem,
+  type QuotaStatus,
+  type ReviewSnapshot,
+  type ReviewStatusResult,
+  type RollbackResult,
+  type Session,
+  type SessionMode,
+  type SessionTodo,
+  type TailscaleStatus,
+  type TranscriptBlock,
+  type WorkingTreeDiffEntry,
+  type WorktreeProbeResult,
 } from "@agy-desktop/shared";
 import { generateQrSvg } from "./qrCodeSvg.ts";
 import {
@@ -265,6 +266,15 @@ export interface LanWebUiDelegate {
     input: { message: string; relPaths?: string[] },
   ) => Promise<{ ok: boolean; commitHash?: string; error?: string }>;
   listPreviewTargets?: (sessionId: string) => Promise<RemotePreviewTarget[]>;
+  readVisualRender?: (
+    visualId: string,
+  ) =>
+    | Promise<
+        | { ok: true; visualId: string; html: string; title?: string; height?: number }
+        | { ok: false; error: string; status: number }
+      >
+    | { ok: true; visualId: string; html: string; title?: string; height?: number }
+    | { ok: false; error: string; status: number };
 }
 
 export type LanWebUiServerOptions = LanWebUiDelegate & {
@@ -1896,6 +1906,7 @@ export class LanWebUiServer {
               ),
               gitCommit: Boolean(this.delegate.commitSessionChanges),
               preview: Boolean(this.delegate.listPreviewTargets),
+              visualRenders: Boolean(this.delegate.readVisualRender),
             },
           });
           return;
@@ -2868,6 +2879,41 @@ export class LanWebUiServer {
             return;
           }
           await this.proxyLocalPreview(port, subPath, url.searchParams, res);
+          return;
+        }
+
+        // Visual Replies persisted HTML retrieval (Cookie / Bearer auth, Relay compatible)
+        const visualRenderMatch = pathname.match(/^\/api\/visuals\/([^/]+)$/);
+        if (method === "GET" && visualRenderMatch?.[1]) {
+          if (!this.delegate.readVisualRender) {
+            sendJson(res, 501, { error: "Visual renders endpoint is not configured" });
+            return;
+          }
+          const visualId = safeDecodePathParam(visualRenderMatch[1]);
+          if (!isValidVisualRenderId(visualId)) {
+            sendJson(res, 400, { error: "Invalid visualId" });
+            return;
+          }
+          const result = await this.delegate.readVisualRender(visualId);
+          if (!result.ok) {
+            sendJson(res, result.status || 404, { error: result.error });
+            return;
+          }
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              visualId: result.visualId,
+              html: result.html,
+              ...(typeof result.title === "string" ? { title: result.title } : {}),
+              ...(typeof result.height === "number" ? { height: result.height } : {}),
+            },
+            {
+              "Cache-Control": "private, max-age=300",
+              "X-Content-Type-Options": "nosniff",
+            },
+          );
           return;
         }
 

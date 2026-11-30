@@ -673,4 +673,113 @@ describe("Turn process presentation & deduplication", () => {
     // Post-steer process segment remains active (not sealed)
     expect(processSegments[1]?.sealedBySteer).toBeUndefined();
   });
+
+  it("computes per-segment durations for multi-segment turns and deduplicates file counts across repeated normalized paths", () => {
+    const turn: Turn = {
+      id: "turn-multi",
+      sessionId: "sess-1",
+      status: "completed",
+      startedAt: 1_000,
+      endedAt: 763_000, // 12m 42s total turn duration
+      inputTokens: 1000,
+      outputTokens: 500,
+      thinkingTokens: 100,
+      preTreeOid: null,
+      postTreeOid: null,
+    };
+    const mk = (
+      id: string,
+      role: TranscriptBlock["role"],
+      kind: TranscriptBlock["kind"],
+      createdAt: number,
+      payload: Record<string, unknown>,
+    ): TranscriptBlock => ({
+      id,
+      sessionId: "sess-1",
+      turnId: turn.id,
+      role,
+      kind,
+      payload,
+      createdAt,
+    });
+
+    const blocks: TranscriptBlock[] = [
+      mk("u1", "user", "text", 1_000, { text: "Fix bug" }),
+      // Segment 1: repeated reads & edits on the same file with both `D:/...` and `/D:/...` variants
+      mk("r1", "assistant", "tool_call", 2_000, {
+        toolCallId: "tc-r1",
+        title: "Read VisualRenderCard.tsx",
+        kind: "read",
+        status: "completed",
+        changedPaths: ["D:/repo/src/VisualRenderCard.tsx", "/D:/repo/src/VisualRenderCard.tsx"],
+      }),
+      mk("r2", "assistant", "tool_call", 5_000, {
+        toolCallId: "tc-r2",
+        title: "Read VisualRenderCard.tsx again",
+        kind: "read",
+        status: "completed",
+        rawInput: { Path: "D:\\repo\\src\\VisualRenderCard.tsx" },
+      }),
+      mk("r3", "assistant", "tool_call", 8_000, {
+        toolCallId: "tc-r3",
+        title: "Read ChatPane.tsx",
+        kind: "read",
+        status: "completed",
+        rawInput: { Path: "D:/repo/src/ChatPane.tsx" },
+      }),
+      mk("e1", "assistant", "tool_call", 12_000, {
+        toolCallId: "tc-e1",
+        title: "Edit VisualRenderCard.tsx",
+        kind: "edit",
+        status: "completed",
+        changedPaths: ["D:/repo/src/VisualRenderCard.tsx", "/D:/repo/src/VisualRenderCard.tsx"],
+      }),
+      mk("e2", "assistant", "tool_call", 18_000, {
+        toolCallId: "tc-e2",
+        title: "Edit VisualRenderCard.tsx second hunk",
+        kind: "edit",
+        status: "completed",
+        changedPaths: ["/D:/repo/src/VisualRenderCard.tsx"],
+      }),
+      mk("a1", "assistant", "text", 22_000, { text: "Progress update 1" }),
+      // Segment 2: a single command taking 30s
+      mk("c1", "assistant", "tool_call", 30_000, {
+        toolCallId: "tc-c1",
+        title: "pnpm test",
+        kind: "execute",
+        status: "completed",
+      }),
+      mk("a2", "assistant", "text", 60_000, { text: "Progress update 2" }),
+      // Segment 3: short thinking before final reply
+      mk("th3", "assistant", "thinking", 760_000, { text: "Final wrap-up" }),
+      mk("a3", "assistant", "text", 763_000, { text: "All done." }),
+    ];
+
+    const segments = projectTranscriptSegments(blocks, {
+      projectPath: "D:/repo",
+      turnById: new Map([[turn.id, turn]]),
+      showThinking: true,
+    });
+
+    const procSegs = segments.filter((s) => s.type === "process");
+    expect(procSegs).toHaveLength(3);
+
+    // Segment 1: 3 read calls across 2 unique read files, 2 edit calls across 1 unique edited file; duration 20s (not 762s)
+    expect(procSegs[0]?.summary.readCount).toBe(3);
+    expect(procSegs[0]?.summary.readFileCount).toBe(2);
+    expect(procSegs[0]?.summary.editCount).toBe(2);
+    expect(procSegs[0]?.summary.editFileCount).toBe(1);
+    expect(procSegs[0]?.startedAt).toBe(2_000);
+    expect(procSegs[0]?.endedAt).toBe(22_000);
+
+    // Segment 2: duration 30s (30_000 -> 60_000), not 762s
+    expect(procSegs[1]?.summary.execCount).toBe(1);
+    expect(procSegs[1]?.startedAt).toBe(30_000);
+    expect(procSegs[1]?.endedAt).toBe(60_000);
+
+    // Segment 3: duration 3s (760_000 -> 763_000), not 762s
+    expect(procSegs[2]?.summary.thinkingCount).toBe(1);
+    expect(procSegs[2]?.startedAt).toBe(760_000);
+    expect(procSegs[2]?.endedAt).toBe(763_000);
+  });
 });

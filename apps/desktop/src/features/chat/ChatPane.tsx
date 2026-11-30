@@ -68,8 +68,10 @@ import {
   buildProcessEntries,
   filterSupersededLiveBlocks,
   mergePersistedAndLiveProcessEntries,
+  partitionLiveVisualRenders,
   projectTranscriptSegments,
 } from "./turnProcessModel.ts";
+import { VisualRenderCard } from "./VisualRenderCard.tsx";
 
 const EMPTY_LIVE_TIMELINE: LiveProcessItem[] = [];
 const EMPTY_PERMISSIONS: PendingPermissionRequest[] = [];
@@ -653,20 +655,29 @@ export function ChatPane() {
     return isSettling ? (turns[turns.length - 1]?.id ?? null) : null;
   }, [showLiveOutput, isSettling, turns]);
 
-  const liveProcess = useMemo(() => {
-    if (!showLiveOutput) return null;
+  const resolvedIsDark = useAppStore((s) => s.resolvedIsDark);
+
+  const livePartition = useMemo(() => {
+    if (!showLiveOutput) return { liveProcess: null, liveVisualRenders: [] };
     const mergedRaw = mergePersistedAndLiveProcessEntries(
       blocks,
       activeRunningTurnId,
       streamTimeline,
     );
-    if (mergedRaw.length === 0) return null;
-    const built = buildProcessEntries(mergedRaw, {
-      projectPath: effectiveWorkspacePath,
-      turnSettled: !isRunning,
-      showThinking: config.showThinking,
-    });
-    return built.entries.length > 0 ? built : null;
+    if (mergedRaw.length === 0) return { liveProcess: null, liveVisualRenders: [] };
+    const { processEntries, visualRenders } = partitionLiveVisualRenders(mergedRaw);
+    const built =
+      processEntries.length > 0
+        ? buildProcessEntries(processEntries, {
+            projectPath: effectiveWorkspacePath,
+            turnSettled: !isRunning,
+            showThinking: config.showThinking,
+          })
+        : null;
+    return {
+      liveProcess: built && built.entries.length > 0 ? built : null,
+      liveVisualRenders: visualRenders,
+    };
   }, [
     showLiveOutput,
     isRunning,
@@ -676,8 +687,10 @@ export function ChatPane() {
     streamTimeline,
     effectiveWorkspacePath,
   ]);
+  const liveProcess = livePartition.liveProcess;
+  const liveVisualRenders = livePartition.liveVisualRenders;
 
-  const hasLiveProcess = Boolean(liveProcess);
+  const hasLiveProcess = Boolean(liveProcess || liveVisualRenders.length > 0);
   const hasLiveText = streamText.length > 0;
 
   const visibleBlocks = useMemo(
@@ -705,7 +718,9 @@ export function ChatPane() {
       transcriptSegments.findIndex((seg) =>
         seg.type === "process"
           ? seg.blockIds.includes(targetBlockId)
-          : seg.block.id === targetBlockId,
+          : seg.type === "visual_render"
+            ? seg.blockId === targetBlockId
+            : seg.block.id === targetBlockId,
       ),
     [transcriptSegments],
   );
@@ -1399,9 +1414,13 @@ export function ChatPane() {
                           autoTranslateThinking={
                             config.locale === "zh-CN" && config.autoTranslateThinking !== false
                           }
-                          startedAt={turn?.startedAt}
+                          startedAt={segment.startedAt ?? turn?.startedAt}
                           durationLabel={
-                            turn ? formatDuration(turn.startedAt, turn.endedAt) : undefined
+                            segment.startedAt !== undefined
+                              ? formatDuration(segment.startedAt, segment.endedAt ?? null)
+                              : turn
+                                ? formatDuration(turn.startedAt, turn.endedAt)
+                                : undefined
                           }
                           onOpenFile={openFileInWorkPanel}
                         />
@@ -1420,6 +1439,83 @@ export function ChatPane() {
                             onRewind={footerRewind}
                             onCopySessionRef={() =>
                               void copySessionRef(activeSession.id, segment.lastBlockId)
+                            }
+                          />
+                        )}
+                      </div>
+                    );
+                  }
+
+                  if (segment.type === "visual_render") {
+                    if (showBookmarksOnly && !bookmarkedSet.has(segment.blockId)) {
+                      return null;
+                    }
+                    const turnFooter = turnFooterByLastBlockId.get(segment.blockId);
+                    const isHighlighted = highlightBlockId === segment.blockId;
+                    const origUserText = turnFooter
+                      ? userTextByTurnId.get(turnFooter.turn.id)
+                      : undefined;
+                    const footerRegenerate =
+                      turnFooter && origUserText
+                        ? (modelId?: string) => {
+                            void regenerateTurn(
+                              activeSession.id,
+                              turnFooter.turn.id,
+                              origUserText,
+                              modelId ? { modelId } : undefined,
+                            );
+                          }
+                        : undefined;
+                    const footerUserBlockId = turnFooter
+                      ? userBlockByTurnId.get(turnFooter.turn.id)
+                      : undefined;
+                    const footerRewind =
+                      turnFooter && footerUserBlockId
+                        ? () =>
+                            setRewindTarget({
+                              blockId: footerUserBlockId,
+                              turnId: turnFooter.turn.id,
+                              turnSeq: turnFooter.turn.seq,
+                              promptPreview: (origUserText ?? "").slice(0, 200),
+                              hasFileSnapshot: Boolean(
+                                effectiveWorkspacePath && snapshotTurnIds.has(turnFooter.turn.id),
+                              ),
+                            })
+                        : undefined;
+                    const isBookmarked = bookmarkedSet.has(segment.blockId);
+                    return (
+                      <div
+                        key={segment.key}
+                        ref={(el) => {
+                          if (el) blockRefs.current.set(segment.blockId, el);
+                          else blockRefs.current.delete(segment.blockId);
+                        }}
+                        className={
+                          isHighlighted
+                            ? "group rounded-xl ring-2 ring-[var(--status-running)] bg-[var(--status-running)]/10 transition-all"
+                            : "group"
+                        }
+                      >
+                        <VisualRenderCard
+                          reference={segment.reference}
+                          isDark={resolvedIsDark}
+                          status={segment.status}
+                        />
+                        {turnFooter && (
+                          <TurnMetaFooter
+                            turn={turnFooter.turn}
+                            copyText={turnFooter.copyText}
+                            models={availableModelCatalog}
+                            currentModelId={activeSession.modelId ?? config.defaultModelId}
+                            onRegenerate={footerRegenerate}
+                            disabledRegenerate={isRunning}
+                            bookmarked={isBookmarked}
+                            onToggleBookmark={() =>
+                              toggleBookmarkBlock(activeSession.id, segment.blockId)
+                            }
+                            onRewind={footerRewind}
+                            onCopySessionRef={() =>
+                              void copySessionRef(activeSession.id, segment.blockId)
                             }
                           />
                         )}
@@ -1921,8 +2017,16 @@ export function ChatPane() {
                         onOpenFile={openFileInWorkPanel}
                       />
                     )}
+                    {liveVisualRenders.map((item) => (
+                      <VisualRenderCard
+                        key={item.key}
+                        reference={item.reference}
+                        isDark={resolvedIsDark}
+                        status={item.status}
+                      />
+                    ))}
                     {streamText && <MarkdownRenderer content={streamText} streaming={isRunning} />}
-                    {isRunning && !hasBlockingInteraction && !liveProcess && (
+                    {isRunning && !hasBlockingInteraction && !liveProcess && liveVisualRenders.length === 0 && (
                       <LiveWorkingRow startedAt={turnStartedAt} runtimeStatus={runtimeStatus} />
                     )}
                   </div>

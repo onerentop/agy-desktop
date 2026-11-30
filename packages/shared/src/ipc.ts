@@ -1138,4 +1138,12 @@ export interface AgyDesktopApi {
     }) => Promise<IdleNotifySubscription>;
     unsubscribeIdle: (subscriptionId: string) => Promise<{ ok: boolean }>;
   };
+  visuals: {
+    read: (
+      visualId: string,
+    ) => Promise<
+      | { ok: true; visualId: string; html: string; title?: string; height?: number }
+      | { ok: false; error: string; status: number }
+    >;
+  };
 }

@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { getMobileBridge } from "../services/nativeBridge.ts";
 import { type MarkdownInlineNode, parseSafeMarkdown } from "../utils/markdown.ts";
 import { showToast } from "./ToastHost.tsx";
+import { VisualRenderCard } from "./VisualRenderCard.tsx";
 
 interface MarkdownViewProps {
   text: string;
@@ -138,8 +139,23 @@ export function MarkdownView({ text, className = "" }: MarkdownViewProps) {
                 <InlineNodes nodes={block.children} />
               </p>
             );
-          case "code_block":
+          case "code_block": {
+            const normalizedLang = block.lang.trim().toLowerCase();
+            if (
+              normalizedLang === "html:viz" ||
+              normalizedLang === "viz" ||
+              normalizedLang === "svg"
+            ) {
+              return (
+                <VisualRenderCard
+                  key={block.id}
+                  inlineCode={block.code}
+                  language={normalizedLang}
+                />
+              );
+            }
             return <CodeBlockCard key={block.id} lang={block.lang} code={block.code} />;
+          }
           case "blockquote":
             return (
               <blockquote

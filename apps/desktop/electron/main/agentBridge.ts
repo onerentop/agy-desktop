@@ -35,6 +35,7 @@ import {
   type CustomSubagent,
   classifyModelGroup,
   type InstructionsSnapshot,
+  isVisualRenderToolCall,
   type ModelOption,
   type NotificationKind,
   type OfficialQuotaSnapshot,
@@ -184,6 +185,7 @@ interface TurnAccumulator {
   thinkingContent: string;
   totalThinkingContent: string;
   toolStates: Map<string, TurnToolState>;
+  pendingVisualOutputs?: Array<{ title: string; output: string }>;
   persistChain: Promise<void>;
   pendingSteerPromises: Array<Promise<{ stopReason: string; failed?: boolean }>>;
   inputTokens: number;
@@ -3417,6 +3419,73 @@ export class AgentBridge {
     await this.pool.stopAll();
   }
 
+  /**
+   * Backfills the compact `{ ok: true, visualRender }` output onto the active turn's `html_render`
+   * tool call block and emits a live `tool_call` update so Desktop, Mobile, and LAN WebUI render
+   * the inline visual card immediately even when upstream ACP runtimes omit MCP tool outputs.
+   */
+  recordRenderedVisual(
+    sessionId: string,
+    visualRender: { visualId: string; title: string; height: number },
+  ): void {
+    const acc = this.activeTurns.get(sessionId);
+    if (!acc || acc.finalized) return;
+    const outputJson = JSON.stringify({ ok: true, visualRender });
+
+    const applyToExisting = async (): Promise<boolean> => {
+      const candidates = [...acc.toolStates.values()].reverse();
+      const target =
+        candidates.find(
+          (entry) =>
+            !entry.payload.output &&
+            isVisualRenderToolCall({
+              toolCallId: entry.payload.toolCallId,
+              title: entry.payload.title,
+              kind: entry.payload.kind,
+              rawInput: entry.payload.rawInput,
+            }),
+        ) ??
+        candidates.find(
+          (entry) =>
+            !entry.payload.output &&
+            typeof entry.payload.rawInput?.title === "string" &&
+            entry.payload.rawInput.title.trim() === visualRender.title.trim(),
+        );
+      if (!target) return false;
+      target.payload = {
+        ...target.payload,
+        status: "completed",
+        output: outputJson,
+      };
+      await this.host
+        .call("transcript.updateBlock", { id: target.blockId, payload: target.payload })
+        .catch(() => {});
+      this.emitEvent({
+        type: "tool_call",
+        sessionId: acc.sessionId,
+        turnId: acc.turnId,
+        toolCallId: target.payload.toolCallId,
+        title: target.payload.title,
+        kind: target.payload.kind,
+        status: "completed",
+        rawInput: target.payload.rawInput,
+        output: outputJson,
+        changedPaths: target.payload.changedPaths,
+      });
+      return true;
+    };
+
+    acc.persistChain = acc.persistChain
+      .then(async () => {
+        const applied = await applyToExisting();
+        if (!applied) {
+          if (!acc.pendingVisualOutputs) acc.pendingVisualOutputs = [];
+          acc.pendingVisualOutputs.push({ title: visualRender.title, output: outputJson });
+        }
+      })
+      .catch(() => {});
+  }
+
   private makeCallbacks(allowedRoots: string[] = []) {
     return {
       onEvent: (event: AcpNormalizedEvent) => {
@@ -3714,15 +3783,56 @@ export class AgentBridge {
       if (isMutatingToolCall(nextKind, nextTitle)) {
         acc.hasFileSystemMutation = true;
       }
+      let resolvedOutput = event.output ?? existing?.payload.output;
+      let backfilledFromPending = false;
+      if (
+        !resolvedOutput &&
+        acc.pendingVisualOutputs &&
+        acc.pendingVisualOutputs.length > 0 &&
+        isVisualRenderToolCall({
+          toolCallId: event.toolCallId,
+          title: nextTitle,
+          kind: nextKind,
+          rawInput: event.rawInput ?? existing?.payload.rawInput,
+        })
+      ) {
+        const rawTitle =
+          typeof (event.rawInput ?? existing?.payload.rawInput)?.title === "string"
+            ? String((event.rawInput ?? existing?.payload.rawInput)?.title).trim()
+            : "";
+        const matchIdx = rawTitle
+          ? acc.pendingVisualOutputs.findIndex((item) => item.title.trim() === rawTitle)
+          : 0;
+        const pickedIdx = matchIdx >= 0 ? matchIdx : 0;
+        const picked = acc.pendingVisualOutputs.splice(pickedIdx, 1)[0];
+        if (picked) {
+          resolvedOutput = picked.output;
+          backfilledFromPending = true;
+        }
+      }
       const payload: TurnToolState["payload"] = {
         toolCallId: event.toolCallId,
         title: nextTitle,
         kind: nextKind,
-        status: event.status,
+        status: backfilledFromPending ? "completed" : event.status,
         rawInput: event.rawInput ?? existing?.payload.rawInput,
-        output: event.output ?? existing?.payload.output,
+        output: resolvedOutput,
         changedPaths: mergedPaths.size > 0 ? [...mergedPaths] : undefined,
       };
+      if (backfilledFromPending && resolvedOutput) {
+        this.emitEvent({
+          type: "tool_call",
+          sessionId: acc.sessionId,
+          turnId: acc.turnId,
+          toolCallId: payload.toolCallId,
+          title: payload.title,
+          kind: payload.kind,
+          status: payload.status,
+          rawInput: payload.rawInput,
+          output: resolvedOutput,
+          changedPaths: payload.changedPaths,
+        });
+      }
       if (existing) {
         existing.payload = payload;
         await this.host

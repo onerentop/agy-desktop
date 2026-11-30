@@ -1,4 +1,10 @@
-import type { TranscriptBlock, Turn } from "@agy-desktop/shared";
+import {
+  extractVisualRenderRef,
+  isVisualRenderToolCall,
+  type TranscriptBlock,
+  type Turn,
+  type VisualRenderReference,
+} from "@agy-desktop/shared";
 import type { LiveToolCall } from "../../stores/appStore.ts";
 
 export type ToolCategory = "read" | "search" | "edit" | "execute" | "other";
@@ -21,8 +27,12 @@ export type ProcessEntry =
 
 export interface ProcessSummaryCounts {
   readCount: number;
+  /** Unique normalized file count across read steps (falls back to unpathed call count). */
+  readFileCount: number;
   searchCount: number;
   editCount: number;
+  /** Unique normalized file count across edit steps (falls back to unpathed call count). */
+  editFileCount: number;
   execCount: number;
   otherToolCount: number;
   totalTools: number;
@@ -39,6 +49,10 @@ export interface TurnProcessSegment {
   entries: ProcessEntry[];
   summary: ProcessSummaryCounts;
   lastBlockId: string;
+  /** Segment-scoped start timestamp (ms). Falls back to turn.startedAt when single-segment. */
+  startedAt?: number;
+  /** Segment-scoped end timestamp (ms), or null while the segment is actively running. */
+  endedAt?: number | null;
   /** True when a mid-turn steered user message already follows this segment in the same turn. */
   sealedBySteer?: boolean;
 }
@@ -48,7 +62,16 @@ export interface SingleBlockSegment {
   block: TranscriptBlock;
 }
 
-export type TranscriptSegment = TurnProcessSegment | SingleBlockSegment;
+export interface VisualRenderSegment {
+  type: "visual_render";
+  key: string;
+  turnId: string | null;
+  blockId: string;
+  reference: VisualRenderReference;
+  status?: LiveToolCall["status"];
+}
+
+export type TranscriptSegment = TurnProcessSegment | SingleBlockSegment | VisualRenderSegment;
 
 /**
  * Normalizes Windows/URI paths emitted by ACP tools (e.g., `/E:/workspace/foo.ts` or
@@ -199,8 +222,10 @@ export function formatCompactToolLabel(
 function summarizeEntries(entries: ProcessEntry[]): ProcessSummaryCounts {
   const counts: ProcessSummaryCounts = {
     readCount: 0,
+    readFileCount: 0,
     searchCount: 0,
     editCount: 0,
+    editFileCount: 0,
     execCount: 0,
     otherToolCount: 0,
     totalTools: 0,
@@ -208,14 +233,34 @@ function summarizeEntries(entries: ProcessEntry[]): ProcessSummaryCounts {
     failedCount: 0,
     runningCount: 0,
   };
+  const uniqueReadPaths = new Set<string>();
+  const uniqueEditPaths = new Set<string>();
+  let unpathedReadCalls = 0;
+  let unpathedEditCalls = 0;
 
   const countTool = (item: NormalizedProcessTool) => {
     counts.totalTools += 1;
-    if (item.category === "read") counts.readCount += 1;
-    else if (item.category === "search") counts.searchCount += 1;
-    else if (item.category === "edit") counts.editCount += 1;
-    else if (item.category === "execute") counts.execCount += 1;
-    else counts.otherToolCount += 1;
+    if (item.category === "read") {
+      counts.readCount += 1;
+      if (item.relativePaths.length > 0) {
+        for (const p of item.relativePaths) uniqueReadPaths.add(p.toLowerCase());
+      } else {
+        unpathedReadCalls += 1;
+      }
+    } else if (item.category === "search") {
+      counts.searchCount += 1;
+    } else if (item.category === "edit") {
+      counts.editCount += 1;
+      if (item.relativePaths.length > 0) {
+        for (const p of item.relativePaths) uniqueEditPaths.add(p.toLowerCase());
+      } else {
+        unpathedEditCalls += 1;
+      }
+    } else if (item.category === "execute") {
+      counts.execCount += 1;
+    } else {
+      counts.otherToolCount += 1;
+    }
 
     if (item.tool.status === "failed") counts.failedCount += 1;
     if (item.tool.status === "in_progress" || item.tool.status === "pending") {
@@ -232,6 +277,9 @@ function summarizeEntries(entries: ProcessEntry[]): ProcessSummaryCounts {
       for (const item of entry.items) countTool(item);
     }
   }
+
+  counts.readFileCount = uniqueReadPaths.size + unpathedReadCalls;
+  counts.editFileCount = uniqueEditPaths.size + unpathedEditCalls;
 
   return counts;
 }
@@ -577,6 +625,89 @@ function isProcessBlock(block: TranscriptBlock): boolean {
   );
 }
 
+export function extractVisualRenderFromBlock(block: TranscriptBlock): {
+  toolCallId: string;
+  reference: VisualRenderReference;
+  status?: LiveToolCall["status"];
+} | null {
+  if (block.kind !== "tool_call") return null;
+  const payload = block.payload as Record<string, unknown>;
+  const toolCallId = String(payload.toolCallId ?? block.id);
+  const status = (payload.status as LiveToolCall["status"]) ?? "completed";
+  const toolLike = {
+    toolCallId,
+    title: typeof payload.title === "string" ? payload.title : undefined,
+    kind: typeof payload.kind === "string" ? payload.kind : undefined,
+    status,
+    rawInput: payload.rawInput,
+    output: payload.output,
+  };
+  if (!isVisualRenderToolCall(toolLike)) return null;
+  const reference = extractVisualRenderRef(toolLike);
+  if (!reference) return null;
+  return {
+    toolCallId,
+    reference,
+    status,
+  };
+}
+
+/**
+ * Separates completed `html_render` visual cards out of live process entries so inline
+ * visuals appear immediately above streaming prose without waiting for turn completion.
+ */
+export function partitionLiveVisualRenders(rawEntries: RawProcessEntry[]): {
+  processEntries: RawProcessEntry[];
+  visualRenders: Array<{
+    key: string;
+    reference: VisualRenderReference;
+    status?: LiveToolCall["status"];
+  }>;
+} {
+  const completedVisualByCallId = new Map<
+    string,
+    { key: string; reference: VisualRenderReference; status?: LiveToolCall["status"] }
+  >();
+
+  for (const entry of rawEntries) {
+    if (entry.kind !== "tool") continue;
+    if (!isVisualRenderToolCall(entry.tool)) continue;
+    const reference = extractVisualRenderRef(entry.tool);
+    if (!reference) continue;
+    completedVisualByCallId.set(entry.tool.toolCallId, {
+      key: `live-visual-${reference.visualId}-${entry.tool.toolCallId}`,
+      reference,
+      status: entry.tool.status,
+    });
+  }
+
+  if (completedVisualByCallId.size === 0) {
+    return { processEntries: rawEntries, visualRenders: [] };
+  }
+
+  const processEntries: RawProcessEntry[] = [];
+  const emittedVisualIds = new Set<string>();
+  const visualRenders: Array<{
+    key: string;
+    reference: VisualRenderReference;
+    status?: LiveToolCall["status"];
+  }> = [];
+
+  for (const entry of rawEntries) {
+    if (entry.kind === "tool" && completedVisualByCallId.has(entry.tool.toolCallId)) {
+      const visual = completedVisualByCallId.get(entry.tool.toolCallId);
+      if (visual && !emittedVisualIds.has(visual.reference.visualId)) {
+        emittedVisualIds.add(visual.reference.visualId);
+        visualRenders.push(visual);
+      }
+      continue;
+    }
+    processEntries.push(entry);
+  }
+
+  return { processEntries, visualRenders };
+}
+
 /**
  * Filters out already-persisted blocks belonging to the currently streaming turn when the live
  * stream overlay (`liveProcess` / `streamText`) is actively rendering them. Prevents duplicate
@@ -694,7 +825,16 @@ export function projectTranscriptSegments(
   },
 ): TranscriptSegment[] {
   const orderedBlocks = normalizeLegacyTurnBlockOrder(blocks);
+  const completedVisualCallIds = new Set<string>();
+  for (const b of orderedBlocks) {
+    const visual = extractVisualRenderFromBlock(b);
+    if (visual) {
+      completedVisualCallIds.add(visual.toolCallId);
+    }
+  }
+
   const segments: TranscriptSegment[] = [];
+  const emittedVisualIds = new Set<string>();
   let i = 0;
 
   while (i < orderedBlocks.length) {
@@ -707,11 +847,47 @@ export function projectTranscriptSegments(
       continue;
     }
 
+    const directVisual = extractVisualRenderFromBlock(block);
+    if (directVisual) {
+      if (!emittedVisualIds.has(directVisual.reference.visualId)) {
+        emittedVisualIds.add(directVisual.reference.visualId);
+        segments.push({
+          type: "visual_render",
+          key: `visual-${block.id}`,
+          turnId: block.turnId,
+          blockId: block.id,
+          reference: directVisual.reference,
+          status: directVisual.status,
+        });
+      }
+      i += 1;
+      continue;
+    }
+
+    // Skip earlier `in_progress` snapshots of an `html_render` call that already has a completed visual block
+    if (block.kind === "tool_call") {
+      const payload = block.payload as Record<string, unknown>;
+      const callId = String(payload.toolCallId ?? block.id);
+      if (completedVisualCallIds.has(callId)) {
+        i += 1;
+        continue;
+      }
+    }
+
     const turnId = block.turnId;
     const rawGroup: TranscriptBlock[] = [];
     while (i < orderedBlocks.length) {
       const next = orderedBlocks[i];
       if (!next || !isProcessBlock(next) || next.turnId !== turnId) break;
+      if (extractVisualRenderFromBlock(next)) break;
+      if (next.kind === "tool_call") {
+        const nextPayload = next.payload as Record<string, unknown>;
+        const nextCallId = String(nextPayload.toolCallId ?? next.id);
+        if (completedVisualCallIds.has(nextCallId)) {
+          i += 1;
+          continue;
+        }
+      }
       rawGroup.push(next);
       i += 1;
     }
@@ -742,16 +918,55 @@ export function projectTranscriptSegments(
 
     const lastBlock = rawGroup[rawGroup.length - 1];
     if (entries.length > 0 && lastBlock) {
+      const firstBlock = rawGroup[0];
+      const nextSameTurnBlock =
+        i < orderedBlocks.length && orderedBlocks[i]?.turnId === turnId
+          ? orderedBlocks[i]
+          : undefined;
+      const segStartedAt =
+        firstBlock && firstBlock.createdAt > 0 ? firstBlock.createdAt : turn?.startedAt;
+      let segEndedAt: number | null | undefined;
+      if (!turnSettled) {
+        segEndedAt = null;
+      } else if (nextSameTurnBlock && nextSameTurnBlock.createdAt > 0) {
+        segEndedAt = Math.max(lastBlock.createdAt, nextSameTurnBlock.createdAt);
+      } else if (turn?.endedAt && turn.endedAt > 0) {
+        segEndedAt = Math.max(lastBlock.createdAt, turn.endedAt);
+      } else if (lastBlock.createdAt > 0) {
+        segEndedAt = lastBlock.createdAt;
+      }
+
       segments.push({
         type: "process",
-        key: `proc-${rawGroup[0]?.id ?? i}`,
+        key: `proc-${firstBlock?.id ?? i}`,
         turnId,
         blockIds: rawGroup.map((b) => b.id),
         entries,
         summary,
         lastBlockId: lastBlock.id,
+        startedAt: segStartedAt,
+        endedAt: segEndedAt,
         ...(sealedBySteer ? { sealedBySteer: true } : {}),
       });
+    }
+  }
+
+  // When a turn has only one unsteered process segment, prefer the authoritative turn bounds so
+  // single-segment turns keep exact whole-turn duration; multi-segment turns keep per-segment bounds.
+  const processSegsByTurn = new Map<string, TurnProcessSegment[]>();
+  for (const seg of segments) {
+    if (seg.type !== "process" || !seg.turnId) continue;
+    const list = processSegsByTurn.get(seg.turnId);
+    if (list) list.push(seg);
+    else processSegsByTurn.set(seg.turnId, [seg]);
+  }
+  for (const [tid, list] of processSegsByTurn) {
+    if (list.length !== 1) continue;
+    const only = list[0];
+    const turn = options.turnById.get(tid);
+    if (only && !only.sealedBySteer && turn) {
+      only.startedAt = turn.startedAt;
+      only.endedAt = turn.endedAt;
     }
   }
 

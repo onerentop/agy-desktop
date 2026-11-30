@@ -1,5 +1,6 @@
+import { getVisualThemeVariables } from "@agy-desktop/shared";
 import { Check, Code2, Copy, ExternalLink, Eye, Maximize2, X } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { buildGenUiSrcDoc } from "../../lib/genUiUtils.ts";
@@ -18,16 +19,55 @@ export function GenUiCard({
   const pushLightbox = useAppStore((s) => s.pushLightbox);
   const popLightbox = useAppStore((s) => s.popLightbox);
   const frameId = useId();
+  const fullscreenFrameId = `${frameId}-fs`;
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const fullscreenIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const initialIsDarkRef = useRef(isDark);
   const [viewMode, setViewMode] = useState<"preview" | "source">("preview");
   const [height, setHeight] = useState(260);
   const [copied, setCopied] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
 
+  // Build srcDoc once per code/language payload so theme changes switch live via postMessage without flashing
   const srcDoc = useMemo(
-    () => buildGenUiSrcDoc(code, language, isDark, frameId),
-    [code, language, isDark, frameId],
+    () => buildGenUiSrcDoc(code, language, initialIsDarkRef.current, frameId),
+    [code, language, frameId],
   );
+
+  const fullscreenSrcDoc = useMemo(
+    () => (fullscreen ? buildGenUiSrcDoc(code, language, isDark, fullscreenFrameId) : null),
+    [code, language, isDark, fullscreen, fullscreenFrameId],
+  );
+
+  const postThemeToFrame = useCallback(
+    (frame: HTMLIFrameElement | null, targetFrameId: string) => {
+      if (!frame?.contentWindow) return;
+      try {
+        frame.contentWindow.postMessage(
+          {
+            type: "agy-visual-theme",
+            frameId: targetFrameId,
+            isDark,
+            variables: getVisualThemeVariables(isDark),
+          },
+          "*",
+        );
+      } catch {
+        // Ignore teardown messaging errors
+      }
+    },
+    [isDark],
+  );
+
+  useEffect(() => {
+    postThemeToFrame(iframeRef.current, frameId);
+  }, [postThemeToFrame, frameId, srcDoc]);
+
+  useEffect(() => {
+    if (fullscreen) {
+      postThemeToFrame(fullscreenIframeRef.current, fullscreenFrameId);
+    }
+  }, [fullscreen, postThemeToFrame, fullscreenFrameId]);
 
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
@@ -39,12 +79,12 @@ export function GenUiCard({
       const data = ev.data as { type?: string; frameId?: string; height?: number } | null;
       if (
         data &&
-        data.type === "agy-genui-height" &&
+        (data.type === "agy-visual-height" || data.type === "agy-genui-height") &&
         data.frameId === frameId &&
         typeof data.height === "number" &&
         Number.isFinite(data.height)
       ) {
-        setHeight(Math.min(720, Math.max(96, Math.round(data.height) + 8)));
+        setHeight(Math.min(2000, Math.max(80, Math.round(data.height) + 4)));
       }
     };
     window.addEventListener("message", onMessage);
@@ -75,8 +115,8 @@ export function GenUiCard({
 
   return (
     <>
-      <div className="my-2.5 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-sidebar)]">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1.5 text-[11px]">
+      <div className="my-2.5 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-transparent">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/45 px-3 py-1.5 text-[11px]">
           <div className="flex items-center gap-2">
             <span className="font-medium text-[var(--text-primary)]">{t("genUiTitle")}</span>
             <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
@@ -133,7 +173,10 @@ export function GenUiCard({
             </button>
             <button
               type="button"
-              onClick={() => void window.agyDesktop.genUi.openExternal(srcDoc, language)}
+              onClick={() => {
+                const themedDoc = buildGenUiSrcDoc(code, language, isDark, `${frameId}-ext`);
+                void window.agyDesktop.genUi.openExternal(themedDoc, language);
+              }}
               title={t("genUiOpenExternal")}
               className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
@@ -146,10 +189,12 @@ export function GenUiCard({
           <iframe
             ref={iframeRef}
             title={t("genUiTitle")}
-            sandbox="allow-scripts"
+            sandbox="allow-scripts allow-forms"
+            referrerPolicy="no-referrer"
             srcDoc={srcDoc}
+            onLoad={() => postThemeToFrame(iframeRef.current, frameId)}
             style={{ height }}
-            className="block w-full border-0 bg-transparent"
+            className="block w-full border-0 bg-transparent transition-[height] duration-150 ease-out"
           />
         ) : (
           <pre className="selectable-content m-0 max-h-96 overflow-auto p-3 font-mono text-[12px] leading-relaxed text-[var(--text-primary)]">
@@ -159,6 +204,7 @@ export function GenUiCard({
       </div>
 
       {fullscreen &&
+        fullscreenSrcDoc &&
         (typeof document !== "undefined"
           ? createPortal(
               <div
@@ -187,10 +233,13 @@ export function GenUiCard({
                     </button>
                   </div>
                   <iframe
+                    ref={fullscreenIframeRef}
                     title={t("genUiTitle")}
-                    sandbox="allow-scripts"
-                    srcDoc={srcDoc}
-                    className="min-h-0 w-full flex-1 border-0"
+                    sandbox="allow-scripts allow-forms"
+                    referrerPolicy="no-referrer"
+                    srcDoc={fullscreenSrcDoc}
+                    onLoad={() => postThemeToFrame(fullscreenIframeRef.current, fullscreenFrameId)}
+                    className="min-h-0 w-full flex-1 border-0 bg-transparent"
                   />
                 </div>
               </div>,

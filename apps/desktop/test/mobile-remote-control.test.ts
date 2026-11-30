@@ -2419,6 +2419,18 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
       "todoStrip",
       "chatSearchBar",
       "wsPreviewIframe",
+      "/api/visuals/",
+      "html_render",
+      "agy-visual-height",
+      "agy-visual-theme",
+      "visualRenders",
+      "form-action 'none'",
+      "base-uri 'none'",
+      "visualHtmlInFlight",
+      "live-visuals-slot",
+      "emittedVisualIds",
+      "frame.onload",
+      'setAttribute("sandbox", "allow-scripts allow-forms")',
     ];
     for (const token of requiredTokens) {
       expect(REMOTE_SPA_HTML, `missing LAN WebUI token: ${token}`).toContain(token);

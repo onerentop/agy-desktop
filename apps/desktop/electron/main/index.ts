@@ -41,6 +41,7 @@ import { TeamCoordinationService } from "./teamCoordinationService.ts";
 import { ThoughtTranslatorService } from "./thoughtTranslator.ts";
 import { TrayService } from "./trayService.ts";
 import { VaultSyncService } from "./vaultSyncService.ts";
+import { VisualRenderStore } from "./visualRenderStore.ts";
 import { VoiceService } from "./voiceService.ts";
 import { createMainWindow } from "./window.ts";
 import { configureWorkspaceTrustStore } from "./workspaceTrustService.ts";
@@ -306,9 +307,11 @@ app
       },
     );
 
+    const visualRenderStore = new VisualRenderStore(userDataDir);
     builtInBrowserMcp = new BuiltInBrowserMcpServer({
       browser: previewManager,
       screenshotsDir: path.join(userDataDir, "browser-screenshots"),
+      visualRenderStore,
       deferSecondaryTools: true,
       onRevealPreview: () => {
         emitEvent({ type: "open_work_panel", tab: "preview" });
@@ -487,6 +490,27 @@ app
     });
     builtInBrowserMcp.setComputerUse(computerUse);
     builtInBrowserMcp.setRemoteSsh(remoteSsh);
+    builtInBrowserMcp.setOnVisualRendered(({ sessionId, visualRender }) => {
+      agentBridge?.recordRenderedVisual(sessionId, visualRender);
+    });
+    builtInBrowserMcp.setSessionAllowedRootsResolver(async (sessionId) => {
+      const roots: string[] = [];
+      if (sessionId) {
+        const sess = await activeHost.call("session.get", { id: sessionId }).catch(() => null);
+        if (sess?.worktreePath) roots.push(sess.worktreePath);
+        if (sess?.projectId) {
+          const projects = await activeHost
+            .call("project.list", { includeArchived: true })
+            .catch(() => []);
+          const proj = projects.find((p) => p.id === sess.projectId);
+          if (proj?.rootPath) roots.push(proj.rootPath);
+          for (const root of proj?.roots ?? []) {
+            if (root?.path) roots.push(root.path);
+          }
+        }
+      }
+      return roots;
+    });
     builtInBrowserMcp.setPrewarmFallbackSessionResolver(async () => {
       const activeIds = activeAgent.listActiveSessionIds();
       if (activeIds.length === 0) return null;
@@ -919,6 +943,7 @@ app
 
         return targets;
       },
+      readVisualRender: (visualId) => visualRenderStore.readVisualRender(visualId),
       getAllPendingApprovals: async () => {
         const sessions = await activeHost.call("session.list", { includeArchived: false });
         const permissions = sessions.flatMap((s) =>
@@ -1012,6 +1037,7 @@ app
       remoteSsh,
       computerUse,
       teamCoordination,
+      visualRenderStore,
       diagnosticsLogger,
       thoughtTranslator: activeThoughtTranslator,
       defaultDataDir: defaultUserDataDir,

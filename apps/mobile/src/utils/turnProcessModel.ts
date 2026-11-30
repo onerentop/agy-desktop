@@ -1,4 +1,9 @@
-import type { TranscriptBlock } from "@agy-desktop/shared";
+import {
+  extractVisualRenderRef,
+  isVisualRenderToolCall,
+  type TranscriptBlock,
+  type VisualRenderReference,
+} from "@agy-desktop/shared";
 import type {
   LiveProcessTimelineItem,
   LiveStreamState,
@@ -69,9 +74,119 @@ export interface MobileProcessSegment {
   durationMs: number | null;
 }
 
+export interface MobileVisualRenderSegment {
+  type: "visual_render";
+  key: string;
+  turnId: string | null;
+  blockId: string;
+  reference: VisualRenderReference;
+  status?: "pending" | "in_progress" | "completed" | "failed";
+}
+
 export type MobileTranscriptSegment =
   | { type: "block"; key: string; block: TranscriptBlock }
-  | MobileProcessSegment;
+  | MobileProcessSegment
+  | MobileVisualRenderSegment;
+
+export function extractMobileVisualRenderFromBlock(block: TranscriptBlock): {
+  toolCallId: string;
+  reference: VisualRenderReference;
+  status?: "pending" | "in_progress" | "completed" | "failed";
+} | null {
+  if (block.kind !== "tool_call") return null;
+  const payload = (block.payload ?? {}) as Record<string, unknown>;
+  const toolCallId = String(payload.toolCallId ?? block.id);
+  const rawStatus = typeof payload.status === "string" ? payload.status : undefined;
+  const toolLike = {
+    toolCallId,
+    title:
+      typeof payload.title === "string"
+        ? payload.title
+        : typeof payload.toolTitle === "string"
+          ? payload.toolTitle
+          : undefined,
+    kind:
+      typeof payload.kind === "string"
+        ? payload.kind
+        : typeof payload.toolKind === "string"
+          ? payload.toolKind
+          : undefined,
+    status: rawStatus,
+    rawInput: payload.rawInput,
+    output: payload.output,
+  };
+  if (!isVisualRenderToolCall(toolLike)) return null;
+  const reference = extractVisualRenderRef(toolLike);
+  if (!reference) return null;
+  return {
+    toolCallId,
+    reference,
+    status: normalizeToolStatus(payload.status, true),
+  };
+}
+
+export function partitionLiveMobileVisualRenders(entries: MobileProcessEntry[]): {
+  processEntries: MobileProcessEntry[];
+  visualRenders: Array<{
+    key: string;
+    reference: VisualRenderReference;
+    status?: "pending" | "in_progress" | "completed" | "failed";
+  }>;
+} {
+  const completedVisualByCallId = new Map<
+    string,
+    {
+      key: string;
+      reference: VisualRenderReference;
+      status?: "pending" | "in_progress" | "completed" | "failed";
+    }
+  >();
+
+  for (const entry of entries) {
+    if (entry.kind !== "tool") continue;
+    const toolLike = {
+      toolCallId: entry.toolCallId,
+      title: entry.rawTitle,
+      status: entry.status,
+      rawInput: entry.rawInput,
+      output: entry.output,
+    };
+    if (!isVisualRenderToolCall(toolLike)) continue;
+    const reference = extractVisualRenderRef(toolLike);
+    if (!reference) continue;
+    completedVisualByCallId.set(entry.toolCallId, {
+      key: `live-visual-${reference.visualId}-${entry.toolCallId}`,
+      reference,
+      status: entry.status,
+    });
+  }
+
+  if (completedVisualByCallId.size === 0) {
+    return { processEntries: entries, visualRenders: [] };
+  }
+
+  const processEntries: MobileProcessEntry[] = [];
+  const emittedVisualIds = new Set<string>();
+  const visualRenders: Array<{
+    key: string;
+    reference: VisualRenderReference;
+    status?: "pending" | "in_progress" | "completed" | "failed";
+  }> = [];
+
+  for (const entry of entries) {
+    if (entry.kind === "tool" && completedVisualByCallId.has(entry.toolCallId)) {
+      const visual = completedVisualByCallId.get(entry.toolCallId);
+      if (visual && !emittedVisualIds.has(visual.reference.visualId)) {
+        emittedVisualIds.add(visual.reference.visualId);
+        visualRenders.push(visual);
+      }
+      continue;
+    }
+    processEntries.push(entry);
+  }
+
+  return { processEntries, visualRenders };
+}
 
 export function isProcessBlock(block: TranscriptBlock): boolean {
   return (
@@ -271,10 +386,40 @@ function liveItemToProcessEntry(
   };
 }
 
+function normalizePathKeyForCount(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^file:\/\//i, "")
+    .replace(/\\/g, "/")
+    .replace(/^\/([A-Za-z]:\/)/, "$1")
+    .replace(/^\.\//, "")
+    .toLowerCase();
+}
+
+function collectToolPathKeys(e: Extract<MobileProcessEntry, { kind: "tool" }>): string[] {
+  const keys = new Set<string>();
+  for (const p of e.changedPaths ?? []) {
+    const k = normalizePathKeyForCount(p);
+    if (k) keys.add(k);
+  }
+  if (e.rawInput) {
+    for (const field of ["path", "Path", "filePath", "file_path", "TargetFile", "relPath"]) {
+      const val = e.rawInput[field];
+      if (typeof val === "string") {
+        const k = normalizePathKeyForCount(val);
+        if (k) keys.add(k);
+      }
+    }
+  }
+  return [...keys];
+}
+
 export function buildProcessSummary(entries: MobileProcessEntry[]): MobileProcessSummary {
   let thinkingCount = 0;
-  let readCount = 0;
-  let editCount = 0;
+  const uniqueReadFiles = new Set<string>();
+  const uniqueEditFiles = new Set<string>();
+  let unpathedReadCalls = 0;
+  let unpathedEditCalls = 0;
   let commandCount = 0;
   let searchCount = 0;
   let otherToolCount = 0;
@@ -290,12 +435,24 @@ export function buildProcessSummary(entries: MobileProcessEntry[]): MobileProces
       if (e.status === "failed") failedCount += 1;
       else if (e.status === "in_progress" || e.status === "pending") runningCount += 1;
       switch (e.category) {
-        case "read":
-          readCount += 1;
+        case "read": {
+          const keys = collectToolPathKeys(e);
+          if (keys.length > 0) {
+            for (const k of keys) uniqueReadFiles.add(k);
+          } else {
+            unpathedReadCalls += 1;
+          }
           break;
-        case "edit":
-          editCount += 1;
+        }
+        case "edit": {
+          const keys = collectToolPathKeys(e);
+          if (keys.length > 0) {
+            for (const k of keys) uniqueEditFiles.add(k);
+          } else {
+            unpathedEditCalls += 1;
+          }
           break;
+        }
         case "command":
           commandCount += 1;
           break;
@@ -312,9 +469,12 @@ export function buildProcessSummary(entries: MobileProcessEntry[]): MobileProces
     otherToolCount += 1;
   }
 
+  const readCount = uniqueReadFiles.size + unpathedReadCalls;
+  const editCount = uniqueEditFiles.size + unpathedEditCalls;
+
   const parts: string[] = [];
   if (readCount > 0) parts.push(`读取 ${readCount} 个文件`);
-  if (editCount > 0) parts.push(`编辑 ${editCount} 处`);
+  if (editCount > 0) parts.push(`修改 ${editCount} 个文件`);
   if (commandCount > 0) parts.push(`${commandCount} 条命令`);
   if (searchCount > 0) parts.push(`${searchCount} 次检索`);
   if (otherToolCount > 0) parts.push(`${otherToolCount} 项操作`);
@@ -578,7 +738,16 @@ export function projectMobileTranscriptSegments(
   options: { activeRunningTurnId: string | null },
 ): MobileTranscriptSegment[] {
   const orderedBlocks = normalizeLegacyTurnBlockOrder(blocks);
+  const completedVisualCallIds = new Set<string>();
+  for (const b of orderedBlocks) {
+    const visual = extractMobileVisualRenderFromBlock(b);
+    if (visual) {
+      completedVisualCallIds.add(visual.toolCallId);
+    }
+  }
+
   const segments: MobileTranscriptSegment[] = [];
+  const emittedVisualIds = new Set<string>();
   let i = 0;
 
   while (i < orderedBlocks.length) {
@@ -591,11 +760,46 @@ export function projectMobileTranscriptSegments(
       continue;
     }
 
+    const directVisual = extractMobileVisualRenderFromBlock(block);
+    if (directVisual) {
+      if (!emittedVisualIds.has(directVisual.reference.visualId)) {
+        emittedVisualIds.add(directVisual.reference.visualId);
+        segments.push({
+          type: "visual_render",
+          key: `visual-${block.id}`,
+          turnId: block.turnId,
+          blockId: block.id,
+          reference: directVisual.reference,
+          status: directVisual.status,
+        });
+      }
+      i += 1;
+      continue;
+    }
+
+    if (block.kind === "tool_call") {
+      const payload = (block.payload ?? {}) as Record<string, unknown>;
+      const callId = String(payload.toolCallId ?? block.id);
+      if (completedVisualCallIds.has(callId)) {
+        i += 1;
+        continue;
+      }
+    }
+
     const turnId = block.turnId;
     const rawGroup: TranscriptBlock[] = [];
     while (i < orderedBlocks.length) {
       const next = orderedBlocks[i];
       if (!next || !isProcessBlock(next) || next.turnId !== turnId) break;
+      if (extractMobileVisualRenderFromBlock(next)) break;
+      if (next.kind === "tool_call") {
+        const nextPayload = (next.payload ?? {}) as Record<string, unknown>;
+        const nextCallId = String(nextPayload.toolCallId ?? next.id);
+        if (completedVisualCallIds.has(nextCallId)) {
+          i += 1;
+          continue;
+        }
+      }
       rawGroup.push(next);
       i += 1;
     }
@@ -624,7 +828,12 @@ export function projectMobileTranscriptSegments(
     if (entries.length > 0) {
       const firstTs = rawGroup[0]?.createdAt ?? 0;
       const lastTs = rawGroup[rawGroup.length - 1]?.createdAt ?? 0;
-      const durationMs = firstTs > 0 && lastTs > firstTs ? lastTs - firstTs : null;
+      const nextSameTurnTs =
+        i < orderedBlocks.length && orderedBlocks[i]?.turnId === turnId
+          ? (orderedBlocks[i]?.createdAt ?? 0)
+          : 0;
+      const endTs = Math.max(lastTs, nextSameTurnTs);
+      const durationMs = firstTs > 0 && endTs > firstTs ? endTs - firstTs : null;
       segments.push({
         type: "process",
         key: `proc-${rawGroup[0]?.id ?? i}`,

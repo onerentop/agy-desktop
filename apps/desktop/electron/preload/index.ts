@@ -476,6 +476,9 @@ const agyDesktop: AgyDesktopApi = {
     subscribeIdle: (input) => ipcRenderer.invoke("team:subscribeIdle", input),
     unsubscribeIdle: (subscriptionId) => ipcRenderer.invoke("team:unsubscribeIdle", subscriptionId),
   },
+  visuals: {
+    read: (visualId) => ipcRenderer.invoke("visuals:read", visualId),
+  },
 };
 
 contextBridge.exposeInMainWorld("agyDesktop", agyDesktop);

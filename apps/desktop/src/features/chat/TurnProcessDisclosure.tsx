@@ -739,9 +739,11 @@ export function TurnProcessDisclosure({
 
   const summaryParts = useMemo(() => {
     const parts: string[] = [];
-    if (summary.readCount > 0) parts.push(t("processReadFiles", { count: summary.readCount }));
+    const displayReadCount = summary.readFileCount ?? summary.readCount;
+    const displayEditCount = summary.editFileCount ?? summary.editCount;
+    if (displayReadCount > 0) parts.push(t("processReadFiles", { count: displayReadCount }));
     if (summary.searchCount > 0) parts.push(t("processSearches", { count: summary.searchCount }));
-    if (summary.editCount > 0) parts.push(t("processEdits", { count: summary.editCount }));
+    if (displayEditCount > 0) parts.push(t("processEdits", { count: displayEditCount }));
     if (summary.execCount > 0) parts.push(t("processCommands", { count: summary.execCount }));
     if (summary.otherToolCount > 0) {
       parts.push(t("processOtherTools", { count: summary.otherToolCount }));

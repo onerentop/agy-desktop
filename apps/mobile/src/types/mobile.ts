@@ -16,6 +16,7 @@ import type {
   SessionMode,
   SessionTodo,
   TranscriptBlock,
+  VisualRenderReference,
   WorkingTreeDiffEntry,
   WorktreeProbeResult,
 } from "@agy-desktop/shared";
@@ -27,6 +28,7 @@ export type {
   ReviewSnapshot,
   RollbackResult,
   SessionTodo,
+  VisualRenderReference,
   WorktreeProbeResult,
 };
 
@@ -88,6 +90,7 @@ export interface RemoteServerCapabilities {
   worktree?: boolean;
   gitCommit?: boolean;
   preview?: boolean;
+  visualRenders?: boolean;
 }
 
 export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
@@ -114,7 +117,17 @@ export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
   worktree: false,
   gitCommit: false,
   preview: false,
+  visualRenders: false,
 };
+
+export interface VisualRenderContentResponse {
+  ok: boolean;
+  visualId: string;
+  html: string;
+  title?: string;
+  height?: number;
+  createdAt?: number;
+}
 
 export interface UploadedAttachmentResult {
   id: string;

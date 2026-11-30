@@ -1,8 +1,17 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import type { AcpMcpServerInput } from "@agy-desktop/antigravity-acp";
+import {
+  VISUAL_RENDER_DEFAULT_HEIGHT,
+  VISUAL_RENDER_LAYOUT_GUIDE,
+  VISUAL_RENDER_MAX_HEIGHT,
+  VISUAL_RENDER_MIN_HEIGHT,
+  VISUAL_RENDER_THEME_GUIDE,
+  VISUAL_RENDER_TOOL_NAME,
+} from "@agy-desktop/shared";
 import type { ComputerUseService } from "./computerUseService.ts";
 import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import type { PreviewBrowserController } from "./previewView.ts";
@@ -12,6 +21,7 @@ import {
   SESSION_ORCHESTRATION_MCP_TOOLS,
   type SessionOrchestrationMcpService,
 } from "./sessionOrchestrationMcp.ts";
+import type { VisualRenderStore } from "./visualRenderStore.ts";
 
 export const BUILT_IN_BROWSER_MCP_NAME = "agy-browser";
 const MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
@@ -543,7 +553,51 @@ export interface SessionMcpToolPolicy {
 export const MCP_TOOL_SEARCH_NAME = "tool_search";
 export const MCP_TOOL_CALL_NAME = "tool_call";
 
-const CORE_MCP_TOOL_NAMES = new Set<string>(["delegate_task", "browser_open"]);
+const VISUAL_RENDER_MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: VISUAL_RENDER_TOOL_NAME,
+    description: [
+      "Render a self-contained interactive HTML/CSS/SVG visual card inline directly above your reply across Desktop, Mobile, and LAN WebUI.",
+      "Use this proactively for multi-dimensional comparisons, capability/score matrices, trend charts, KPI dashboards, architecture/flow overviews, or visual prototypes. Keep your prose focused on key takeaways—do NOT repeat every table cell or chart value in text.",
+      VISUAL_RENDER_LAYOUT_GUIDE,
+      VISUAL_RENDER_THEME_GUIDE,
+    ].join("\n\n"),
+    inputSchema: {
+      type: "object",
+      // Do NOT declare `toolSummary` in properties/required: `agy acp` 1.5.x automatically
+      // injects `toolSummary` into every MCP tool's properties and appends it to `required`.
+      // Declaring it here produces duplicate `required` items and fails JSON Schema 2020-12 validation.
+      required: ["title"],
+      properties: {
+        title: {
+          type: "string",
+          description: "Short display title for the visual card (1-120 characters).",
+        },
+        html: {
+          type: "string",
+          description:
+            "Self-contained HTML/CSS/SVG markup to render inline (provide either `html` or `path`).",
+        },
+        path: {
+          type: "string",
+          description:
+            "Absolute path to a local `.html`/`.htm` file inside the session workspace or temp directory (alternative to `html`).",
+        },
+        height: {
+          type: "number",
+          description: `Suggested initial iframe height in pixels (${VISUAL_RENDER_MIN_HEIGHT}-${VISUAL_RENDER_MAX_HEIGHT}, default ${VISUAL_RENDER_DEFAULT_HEIGHT}); auto-resizes to fit content.`,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+const CORE_MCP_TOOL_NAMES = new Set<string>([
+  "delegate_task",
+  "browser_open",
+  VISUAL_RENDER_TOOL_NAME,
+]);
 
 const DEFERRED_PROXY_MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -629,6 +683,7 @@ export function selectMcpToolsForSession(input: {
   hasSessionOrchestration: boolean;
   hasComputerUse: boolean;
   hasRemoteSsh: boolean;
+  hasVisualRender?: boolean;
   policy: SessionMcpToolPolicy | null;
   deferSecondaryTools?: boolean;
 }): {
@@ -636,12 +691,19 @@ export function selectMcpToolsForSession(input: {
   includeOrchestration: boolean;
   includeComputerUse: boolean;
   includeRemoteSsh: boolean;
+  includeVisualRender: boolean;
   tools: McpToolDefinition[];
   deferredTools: McpToolDefinition[];
   allTools: McpToolDefinition[];
 } {
-  const { hasSessionOrchestration, hasComputerUse, hasRemoteSsh, policy, deferSecondaryTools } =
-    input;
+  const {
+    hasSessionOrchestration,
+    hasComputerUse,
+    hasRemoteSsh,
+    hasVisualRender,
+    policy,
+    deferSecondaryTools,
+  } = input;
   const allowSet =
     policy?.allowedSubagentTools && policy.allowedSubagentTools.length > 0
       ? new Set(policy.allowedSubagentTools.map((t) => t.trim().toLowerCase()))
@@ -649,6 +711,14 @@ export function selectMcpToolsForSession(input: {
 
   const includeBrowser =
     !policy?.isWorker || !allowSet || allowSet.has("browserpreview") || allowSet.has("mcp");
+
+  const includeVisualRender =
+    Boolean(hasVisualRender) &&
+    (!policy?.isWorker ||
+      !allowSet ||
+      allowSet.has("browserpreview") ||
+      allowSet.has("mcp") ||
+      allowSet.has(VISUAL_RENDER_TOOL_NAME));
 
   const includeOrchestration = hasSessionOrchestration && !policy?.isWorker;
 
@@ -664,6 +734,7 @@ export function selectMcpToolsForSession(input: {
 
   const allTools: McpToolDefinition[] = [
     ...(includeBrowser ? BROWSER_MCP_TOOLS : []),
+    ...(includeVisualRender ? VISUAL_RENDER_MCP_TOOLS : []),
     ...(includeOrchestration ? SESSION_ORCHESTRATION_MCP_TOOLS : []),
     ...(includeComputerUse ? COMPUTER_USE_MCP_TOOLS : []),
     ...(includeRemoteSsh ? REMOTE_SSH_MCP_TOOLS : []),
@@ -676,6 +747,7 @@ export function selectMcpToolsForSession(input: {
       includeOrchestration,
       includeComputerUse,
       includeRemoteSsh,
+      includeVisualRender,
       tools: canonicalAll,
       deferredTools: [],
       allTools: canonicalAll,
@@ -703,6 +775,7 @@ export function selectMcpToolsForSession(input: {
     includeOrchestration,
     includeComputerUse,
     includeRemoteSsh,
+    includeVisualRender,
     tools,
     deferredTools: canonicalDeferred,
     allTools: canonicalAll,
@@ -796,6 +869,16 @@ export class BuiltInBrowserMcpServer {
   private sessionOrchestration: SessionOrchestrationMcpService | null;
   private computerUse: ComputerUseService | null;
   private remoteSsh: RemoteSshService | null;
+  private visualRenderStore: VisualRenderStore | null;
+  private sessionAllowedRootsResolver:
+    | ((sessionId: string | null) => Promise<string[]> | string[])
+    | null = null;
+  private onVisualRendered:
+    | ((event: {
+        sessionId: string;
+        visualRender: { visualId: string; title: string; height: number };
+      }) => void)
+    | null = null;
   private sessionToolPolicyResolver:
     | ((sessionId: string | null) => Promise<SessionMcpToolPolicy | null>)
     | null = null;
@@ -812,6 +895,10 @@ export class BuiltInBrowserMcpServer {
     sessionOrchestration?: SessionOrchestrationMcpService | null;
     computerUse?: ComputerUseService | null;
     remoteSsh?: RemoteSshService | null;
+    visualRenderStore?: VisualRenderStore | null;
+    resolveSessionAllowedRoots?:
+      | ((sessionId: string | null) => Promise<string[]> | string[])
+      | null;
     resolveSessionToolPolicy?:
       | ((sessionId: string | null) => Promise<SessionMcpToolPolicy | null>)
       | null;
@@ -827,10 +914,33 @@ export class BuiltInBrowserMcpServer {
     this.sessionOrchestration = options.sessionOrchestration ?? null;
     this.computerUse = options.computerUse ?? null;
     this.remoteSsh = options.remoteSsh ?? null;
+    this.visualRenderStore = options.visualRenderStore ?? null;
+    this.sessionAllowedRootsResolver = options.resolveSessionAllowedRoots ?? null;
     this.sessionToolPolicyResolver = options.resolveSessionToolPolicy ?? null;
     this.prewarmFallbackSessionResolver = options.resolvePrewarmFallbackSession ?? null;
     this.onRevealPreview = options.onRevealPreview;
     this.logger = options.logger;
+  }
+
+  setVisualRenderStore(store: VisualRenderStore | null): void {
+    this.visualRenderStore = store;
+  }
+
+  setSessionAllowedRootsResolver(
+    resolver: ((sessionId: string | null) => Promise<string[]> | string[]) | null,
+  ): void {
+    this.sessionAllowedRootsResolver = resolver;
+  }
+
+  setOnVisualRendered(
+    callback:
+      | ((event: {
+          sessionId: string;
+          visualRender: { visualId: string; title: string; height: number };
+        }) => void)
+      | null,
+  ): void {
+    this.onVisualRendered = callback;
   }
 
   setSessionToolPolicyResolver(
@@ -1203,6 +1313,7 @@ export class BuiltInBrowserMcpServer {
           hasSessionOrchestration: Boolean(this.sessionOrchestration),
           hasComputerUse: Boolean(this.computerUse),
           hasRemoteSsh: Boolean(this.remoteSsh),
+          hasVisualRender: Boolean(this.visualRenderStore),
           policy,
           deferSecondaryTools: this.deferSecondaryTools,
         });
@@ -1210,6 +1321,11 @@ export class BuiltInBrowserMcpServer {
         if (selected.includeBrowser) {
           parts.push(
             "AGY Desktop built-in interactive browser (right-side Preview panel). Use browser_open / browser_snapshot / browser_screenshot directly, or browser_navigate / browser_click / browser_type / browser_press / browser_scroll via tool_call.",
+          );
+        }
+        if (selected.includeVisualRender) {
+          parts.push(
+            "Inline Visual Replies are enabled: use html_render({ title, html, height }) to render rich self-contained HTML/CSS/SVG charts, scorecards, and diagrams directly above your reply across Desktop, Mobile, and LAN WebUI (use :root theme variables, no vh/hardcoded colors).",
           );
         }
         if (selected.includeOrchestration) {
@@ -1254,6 +1370,7 @@ export class BuiltInBrowserMcpServer {
           hasSessionOrchestration: Boolean(this.sessionOrchestration),
           hasComputerUse: Boolean(this.computerUse),
           hasRemoteSsh: Boolean(this.remoteSsh),
+          hasVisualRender: Boolean(this.visualRenderStore),
           policy,
           deferSecondaryTools: this.deferSecondaryTools,
         });
@@ -1322,6 +1439,7 @@ export class BuiltInBrowserMcpServer {
         hasSessionOrchestration: Boolean(this.sessionOrchestration),
         hasComputerUse: Boolean(this.computerUse),
         hasRemoteSsh: Boolean(this.remoteSsh),
+        hasVisualRender: Boolean(this.visualRenderStore),
         policy,
         deferSecondaryTools: this.deferSecondaryTools,
       });
@@ -1347,7 +1465,9 @@ export class BuiltInBrowserMcpServer {
     }
 
     let result: unknown;
-    if (this.sessionOrchestration?.isOrchestrationTool(name)) {
+    if (this.visualRenderStore && name === VISUAL_RENDER_TOOL_NAME) {
+      result = await this.handleVisualRenderToolCall(args, callerSessionId);
+    } else if (this.sessionOrchestration?.isOrchestrationTool(name)) {
       result = await this.sessionOrchestration.handleToolCall(name, args, callerSessionId, signal);
     } else if (this.computerUse && name.startsWith("computer_")) {
       result = await this.handleComputerUseToolCall(name, args, callerSessionId);
@@ -1357,6 +1477,78 @@ export class BuiltInBrowserMcpServer {
       result = await this.handleToolCall(name, args);
     }
     return compactMcpToolResult(result);
+  }
+
+  private async handleVisualRenderToolCall(
+    args: Record<string, unknown>,
+    callerSessionId: string | null,
+  ): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
+    const store = this.visualRenderStore;
+    if (!store) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "Visual render store is unavailable." }],
+      };
+    }
+    try {
+      const title = (asString(args.title) ?? "").trim();
+      if (!title) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Error: 'title' is required." }],
+        };
+      }
+      const html = asString(args.html);
+      const filePath = asString(args.path);
+      const height = asNumber(args.height);
+
+      const resolvedRoots = this.sessionAllowedRootsResolver
+        ? await Promise.resolve(this.sessionAllowedRootsResolver(callerSessionId)).catch(() => [])
+        : [];
+      const allowedRoots = [...resolvedRoots, os.tmpdir()];
+      const saved = store.saveVisualRender({
+        title,
+        html,
+        path: filePath,
+        height,
+        allowedRoots,
+      });
+
+      const visualRender = {
+        visualId: saved.visualId,
+        title: saved.title,
+        height: saved.height,
+      };
+      if (callerSessionId) {
+        try {
+          this.onVisualRendered?.({ sessionId: callerSessionId, visualRender });
+        } catch {
+          // Non-fatal visual render notification hook
+        }
+      }
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              ok: true,
+              visualRender,
+              inlinedImages: saved.inlinedImages,
+              message:
+                "Rendered inline visual above your reply. Do not restate all chart data in prose.",
+            }),
+          },
+        ],
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger?.log("main", "warn", `Built-in MCP html_render failed: ${message}`);
+      return {
+        isError: true,
+        content: [{ type: "text", text: `html_render error: ${message}` }],
+      };
+    }
   }
 
   private async handleDeferredToolSearch(
@@ -1370,6 +1562,7 @@ export class BuiltInBrowserMcpServer {
       hasSessionOrchestration: Boolean(this.sessionOrchestration),
       hasComputerUse: Boolean(this.computerUse),
       hasRemoteSsh: Boolean(this.remoteSsh),
+      hasVisualRender: Boolean(this.visualRenderStore),
       policy,
       deferSecondaryTools: true,
     });
@@ -1445,6 +1638,7 @@ export class BuiltInBrowserMcpServer {
       hasSessionOrchestration: Boolean(this.sessionOrchestration),
       hasComputerUse: Boolean(this.computerUse),
       hasRemoteSsh: Boolean(this.remoteSsh),
+      hasVisualRender: Boolean(this.visualRenderStore),
       policy,
       deferSecondaryTools: this.deferSecondaryTools,
     });

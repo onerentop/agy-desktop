@@ -214,6 +214,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
     { key: "worktree", label: "Worktree" },
     { key: "gitCommit", label: "Git 提交" },
     { key: "preview", label: "本地预览" },
+    { key: "visualRenders", label: "内联图表" },
   ];
 
   const enabledCapCount = capabilityItems.filter((item) => Boolean(capabilities[item.key])).length;

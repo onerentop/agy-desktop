@@ -58,6 +58,7 @@ import {
   type TranslateThoughtResponse,
   type UpdateSessionPayload,
   type UploadedAttachmentResult,
+  type VisualRenderContentResponse,
   type VoiceEngineMode,
   type VoiceLanguageCode,
   type VoiceTranscribeResponse,
@@ -470,6 +471,50 @@ const MAX_THOUGHT_TRANSLATION_CACHE = 300;
 const thoughtTranslationCache = new Map<string, string>();
 const thoughtTranslationInFlight = new Map<string, Promise<TranslateThoughtResponse>>();
 
+const MAX_VISUAL_RENDER_CACHE = 60;
+const visualRenderCache = new Map<string, VisualRenderContentResponse>();
+
+function makeVisualCacheKey(hostId: string | null, visualId: string): string {
+  return `${hostId || "__default__"}::${visualId}`;
+}
+
+function getCachedVisualRender(
+  hostId: string | null,
+  visualId: string,
+): VisualRenderContentResponse | undefined {
+  const key = makeVisualCacheKey(hostId, visualId);
+  const hit = visualRenderCache.get(key);
+  if (hit !== undefined) {
+    visualRenderCache.delete(key);
+    visualRenderCache.set(key, hit);
+  }
+  return hit;
+}
+
+function setCachedVisualRender(
+  hostId: string | null,
+  visualId: string,
+  entry: VisualRenderContentResponse,
+): void {
+  const key = makeVisualCacheKey(hostId, visualId);
+  if (visualRenderCache.has(key)) {
+    visualRenderCache.delete(key);
+  } else if (visualRenderCache.size >= MAX_VISUAL_RENDER_CACHE) {
+    const oldest = visualRenderCache.keys().next().value;
+    if (oldest !== undefined) visualRenderCache.delete(oldest);
+  }
+  visualRenderCache.set(key, entry);
+}
+
+function clearVisualRenderCacheForHost(hostId: string | null): void {
+  const prefix = `${hostId || "__default__"}::`;
+  for (const key of Array.from(visualRenderCache.keys())) {
+    if (key.startsWith(prefix)) {
+      visualRenderCache.delete(key);
+    }
+  }
+}
+
 function getCachedThoughtTranslation(key: string): string | undefined {
   const hit = thoughtTranslationCache.get(key);
   if (hit !== undefined) {
@@ -825,6 +870,7 @@ export interface MobileStoreState {
   listPreviewTargets: (sessionId?: string) => Promise<RemotePreviewTarget[]>;
   issuePreviewProxyUrl: (port: number, path?: string) => Promise<string>;
   fetchPreviewContent: (port: number, path?: string) => Promise<PreviewContentResponse>;
+  getVisualRender: (visualId: string) => Promise<VisualRenderContentResponse>;
 }
 
 function getInitialPersistedState(): PersistedHostStorage {
@@ -1096,6 +1142,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       const nextActiveId = removingActive ? (nextHosts[0]?.id ?? null) : activeHostId;
 
       deletePersistedDraftsForHost(hostId);
+      clearVisualRenderCacheForHost(hostId);
 
       if (removingActive) {
         hostConnectSeq += 1;
@@ -1402,6 +1449,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       activeApiClient = null;
       notifiedApprovalIds.clear();
       notifiedLifecycleKeys.clear();
+      if (host?.id) {
+        clearVisualRenderCacheForHost(host.id);
+      }
       void get().stopSpeaking();
       set({
         connectionStatus: "disconnected",
@@ -2532,6 +2582,20 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       const client = ensureClientForActiveHost();
       return client.fetchPreviewHtml(port, path);
     },
+
+    async getVisualRender(visualId) {
+      const hostId = get().activeHostId;
+      const cached = getCachedVisualRender(hostId, visualId);
+      if (cached !== undefined) {
+        return cached;
+      }
+      const client = ensureClientForActiveHost();
+      const res = await client.getVisualRender(visualId);
+      if (res.ok && res.html) {
+        setCachedVisualRender(hostId, visualId, res);
+      }
+      return res;
+    },
   };
 });
 
@@ -2550,6 +2614,7 @@ export function resetMobileStoreForTest(): void {
   notifiedLifecycleKeys.clear();
   thoughtTranslationCache.clear();
   thoughtTranslationInFlight.clear();
+  visualRenderCache.clear();
   useMobileStore.setState({
     hosts: [],
     activeHostId: null,
