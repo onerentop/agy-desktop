@@ -7,7 +7,7 @@ import {
   ShieldCheck,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { isSubagentDelegationTool, SubagentGroupCard } from "./SubagentChatCard.tsx";
 import {
@@ -674,6 +674,7 @@ export function TurnProcessDisclosure({
   const [open, setOpen] = useState(defaultOpen || forceReveal);
   const userChoiceRef = useRef<boolean | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const listContentRef = useRef<HTMLDivElement | null>(null);
   const listPinnedRef = useRef(true);
   const [elapsedSec, setElapsedSec] = useState(0);
 
@@ -704,17 +705,28 @@ export function TurnProcessDisclosure({
     }
   }, [open, isActive]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open || !isActive || !listPinnedRef.current) return;
     if (listScrollSignal < 0) return;
-    const raf = window.requestAnimationFrame(() => {
-      const el = listScrollRef.current;
-      if (el && listPinnedRef.current) {
-        el.scrollTop = el.scrollHeight;
+    const el = listScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [open, isActive, listScrollSignal]);
+
+  useEffect(() => {
+    if (!open || !isActive) return;
+    const contentEl = listContentRef.current;
+    if (!contentEl || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const scrollEl = listScrollRef.current;
+      if (scrollEl && listPinnedRef.current) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
       }
     });
-    return () => window.cancelAnimationFrame(raf);
-  }, [open, isActive, listScrollSignal]);
+    observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, [open, isActive]);
 
   useEffect(() => {
     if (!processStillWorking) return;
@@ -882,13 +894,24 @@ export function TurnProcessDisclosure({
       {open && (
         <div
           ref={listScrollRef}
+          onWheel={(e) => {
+            if (e.deltaY < 0) {
+              listPinnedRef.current = false;
+            }
+          }}
           onScroll={(e) => {
             const el = e.currentTarget;
-            listPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
+            const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+            if (dist <= 48) {
+              listPinnedRef.current = true;
+            }
           }}
           className={`mt-2 ml-1.5 ${isActive ? "max-h-60 overflow-y-auto pr-1" : ""}`}
         >
-          <div className="group/timeline relative ml-1.5 flex min-w-0 flex-col gap-1 border-l border-[var(--border-subtle)] pl-4 transition-colors hover:border-[var(--border-strong)]">
+          <div
+            ref={listContentRef}
+            className="group/timeline relative ml-1.5 flex min-w-0 flex-col gap-1 border-l border-[var(--border-subtle)] pl-4 transition-colors hover:border-[var(--border-strong)]"
+          >
             <button
               type="button"
               title={t("processHideDetails")}

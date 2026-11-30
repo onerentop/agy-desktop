@@ -1564,15 +1564,81 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     document.getElementById("logoutBtn").onclick = () => void logout();
 
     const msgList = document.getElementById("msgList");
+    const blocksSlot = document.getElementById("blocksSlot");
+    const liveStreamSlot = document.getElementById("liveStreamSlot");
     const scrollBtn = document.getElementById("scrollBottomBtn");
+    let lastScrollTop = 0;
+    let programmaticScrollUntil = 0;
+    let userScrolledUp = false;
+    let touchStartY = null;
+
+    function scrollToBottomNow() {
+      programmaticScrollUntil = performance.now() + 120;
+      userScrolledUp = false;
+      msgList.scrollTop = msgList.scrollHeight;
+      lastScrollTop = msgList.scrollTop;
+    }
+    msgList.__snapToBottom = scrollToBottomNow;
+
+    msgList.addEventListener("wheel", (ev) => {
+      if (ev.deltaY < 0) {
+        programmaticScrollUntil = 0;
+        userScrolledUp = true;
+      }
+    }, { passive: true });
+    msgList.addEventListener("touchstart", (ev) => {
+      touchStartY = ev.touches && ev.touches[0] ? ev.touches[0].clientY : null;
+    }, { passive: true });
+    msgList.addEventListener("touchmove", (ev) => {
+      if (touchStartY !== null && ev.touches && ev.touches[0]) {
+        // Swiping finger down scrolls viewport upward toward older history
+        if (ev.touches[0].clientY - touchStartY > 4) {
+          programmaticScrollUntil = 0;
+          userScrolledUp = true;
+        }
+      }
+    }, { passive: true });
+    msgList.addEventListener("touchend", () => {
+      touchStartY = null;
+    }, { passive: true });
+
     msgList.addEventListener("scroll", () => {
-      const dist = msgList.scrollHeight - msgList.scrollTop - msgList.clientHeight;
-      state.autoScroll = dist < 80;
+      const now = performance.now();
+      const dist = Math.max(0, msgList.scrollHeight - msgList.scrollTop - msgList.clientHeight);
+      const movedUp = msgList.scrollTop < lastScrollTop - 2;
+      if (now < programmaticScrollUntil && !userScrolledUp) {
+        lastScrollTop = msgList.scrollTop;
+        scrollBtn.classList.add("hidden");
+        return;
+      }
+      if (dist <= 64 && !userScrolledUp) {
+        state.autoScroll = true;
+      } else if (userScrolledUp || (movedUp && dist > 72)) {
+        if (dist > 72) state.autoScroll = false;
+      } else if (state.autoScroll && dist > 0) {
+        // Content grew downward while pinned (e.g. expanded details card / streaming block) -> keep pinned
+        scrollToBottomNow();
+        scrollBtn.classList.add("hidden");
+        return;
+      }
+      lastScrollTop = msgList.scrollTop;
+      userScrolledUp = false;
       scrollBtn.classList.toggle("hidden", state.autoScroll);
     });
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(() => {
+        if (state.autoScroll) {
+          scrollToBottomNow();
+          scrollBtn.classList.add("hidden");
+        }
+      });
+      ro.observe(msgList);
+      if (blocksSlot) ro.observe(blocksSlot);
+      if (liveStreamSlot) ro.observe(liveStreamSlot);
+    }
     scrollBtn.onclick = () => {
       state.autoScroll = true;
-      msgList.scrollTop = msgList.scrollHeight;
+      scrollToBottomNow();
       scrollBtn.classList.add("hidden");
     };
 
@@ -2063,7 +2129,12 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   function maybeScrollToBottom() {
     if (!state.autoScroll) return;
     const msgList = document.getElementById("msgList");
-    if (msgList) msgList.scrollTop = msgList.scrollHeight;
+    if (!msgList) return;
+    if (typeof msgList.__snapToBottom === "function") {
+      msgList.__snapToBottom();
+    } else {
+      msgList.scrollTop = msgList.scrollHeight;
+    }
   }
 
   function renderApprovalDock() {
@@ -2606,6 +2677,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     renderHeaderAndControls();
     renderBlocks();
     renderLiveStream();
+    maybeScrollToBottom();
     renderApprovalDock();
     renderGlobalApprovalBanner();
   }

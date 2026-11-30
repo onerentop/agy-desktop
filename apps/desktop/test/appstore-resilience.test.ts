@@ -8,6 +8,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppErrorBoundary } from "../src/components/AppErrorBoundary.tsx";
+import { evaluateAutoScrollPin } from "../src/features/chat/autoScrollUtils.ts";
 import { createEmptySessionTelemetry } from "../src/lib/contextUsageMetrics.ts";
 import { useAppStore } from "../src/stores/appStore.ts";
 
@@ -617,5 +618,139 @@ describe("appStore resilience & cleanup", () => {
     await useAppStore.getState().refreshWorkers("s-parent");
     expect(useAppStore.getState().runningSessions["w-1"]).toBe(false);
     expect(useAppStore.getState().turnStartedAtBySession["w-1"]).toBeUndefined();
+  });
+
+  it("holds active session streamed output in settlingSessions until refreshActiveTranscript atomically swaps persisted blocks", async () => {
+    const bridge = installMockDomAndBridge();
+    let resolveTranscript!: (value: unknown) => void;
+    bridge.sessions.getTranscript = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveTranscript = resolve;
+        }),
+    );
+    bridge.sessions.list = vi.fn().mockResolvedValue([makeSession("s-handoff")]);
+
+    useAppStore.setState({
+      activeSessionId: "s-handoff",
+      runningSessions: { "s-handoff": true },
+      streamingTextBySession: { "s-handoff": "Final streamed conclusion" },
+      streamingTimelineBySession: {
+        "s-handoff": [{ kind: "thinking", id: "live-t-0", text: "Deep reasoning" }],
+      },
+      blocks: [],
+      turns: [],
+    });
+
+    // Turn completes -> runningSessions flips to false immediately, while live output stays visible
+    useAppStore.getState().handleAgentEvent({
+      type: "turn_completed",
+      sessionId: "s-handoff",
+      turnId: "t-1",
+      stopReason: "end_turn",
+    });
+
+    const midState = useAppStore.getState();
+    expect(midState.runningSessions["s-handoff"]).toBe(false);
+    expect(midState.settlingSessions["s-handoff"]).toBe(true);
+    expect(midState.streamingTextBySession["s-handoff"]).toBe("Final streamed conclusion");
+    expect(midState.streamingTimelineBySession["s-handoff"]).toHaveLength(1);
+
+    // Persisted transcript resolves -> blocks & clearing of live buffers happen atomically together
+    resolveTranscript({
+      turns: [
+        {
+          id: "t-1",
+          sessionId: "s-handoff",
+          seq: 1,
+          status: "completed",
+          startedAt: 1,
+          endedAt: 2,
+        },
+      ],
+      blocks: [
+        {
+          id: "b-1",
+          sessionId: "s-handoff",
+          turnId: "t-1",
+          seq: 1,
+          role: "assistant",
+          kind: "text",
+          payload: { text: "Final streamed conclusion" },
+          createdAt: 2,
+        },
+      ],
+      planApprovals: [],
+      pendingPermissions: [],
+      pendingAsks: [],
+      queuedPrompts: [],
+    });
+
+    // Flush microtasks for refreshActiveTranscript Promise.all
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const finalState = useAppStore.getState();
+    expect(finalState.blocks).toHaveLength(1);
+    expect(finalState.settlingSessions["s-handoff"]).toBeUndefined();
+    expect(finalState.streamingTextBySession["s-handoff"]).toBe("");
+    expect(finalState.streamingTimelineBySession["s-handoff"]).toEqual([]);
+  });
+
+  it("evaluateAutoScrollPin keeps sticky follow during smooth scroll & DOM growth, and unpins only on user upward scroll", () => {
+    // 1. Mid-smooth-scroll animation: never unpin even if still 320px above bottom
+    const duringSmooth = evaluateAutoScrollPin({
+      wasPinned: true,
+      scrollTop: 500,
+      prevScrollTop: 200,
+      distFromBottom: 320,
+      nowMs: 1000,
+      programmaticScrollUntilMs: 1500,
+      userScrolledUp: false,
+    });
+    expect(duringSmooth.pinned).toBe(true);
+    expect(duringSmooth.showScrollBottom).toBe(false);
+
+    // 2. Content grew downward by 220px (e.g. topology graph / code block appeared) while pinned
+    const contentGrew = evaluateAutoScrollPin({
+      wasPinned: true,
+      scrollTop: 800,
+      prevScrollTop: 800,
+      distFromBottom: 220,
+      nowMs: 2000,
+      programmaticScrollUntilMs: 0,
+      userScrolledUp: false,
+    });
+    expect(contentGrew.pinned).toBe(true);
+    expect(contentGrew.shouldSnapToBottom).toBe(true);
+    expect(contentGrew.showScrollBottom).toBe(false);
+
+    // 3. User scrolled upward past unpin threshold -> unlock immediately
+    const userUp = evaluateAutoScrollPin({
+      wasPinned: true,
+      scrollTop: 650,
+      prevScrollTop: 800,
+      distFromBottom: 150,
+      nowMs: 2100,
+      programmaticScrollUntilMs: 0,
+      userScrolledUp: true,
+    });
+    expect(userUp.pinned).toBe(false);
+    expect(userUp.showScrollBottom).toBe(true);
+    expect(userUp.shouldSnapToBottom).toBe(false);
+
+    // 4. User scrolls back near bottom (<= 64px) -> re-pin
+    const repin = evaluateAutoScrollPin({
+      wasPinned: false,
+      scrollTop: 950,
+      prevScrollTop: 850,
+      distFromBottom: 50,
+      nowMs: 2200,
+      programmaticScrollUntilMs: 0,
+      userScrolledUp: false,
+    });
+    expect(repin.pinned).toBe(true);
+    expect(repin.showScrollBottom).toBe(false);
   });
 });

@@ -17,7 +17,7 @@ import {
   Wrench,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApprovalDock } from "../components/ApprovalDock.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
 import { showToast } from "../components/ToastHost.tsx";
@@ -519,6 +519,12 @@ export function ChatScreen({
   const [autoScroll, setAutoScroll] = useState(true);
 
   const msgListRef = useRef<HTMLDivElement | null>(null);
+  const msgContentRef = useRef<HTMLDivElement | null>(null);
+  const isPinnedRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const programmaticScrollUntilRef = useRef(0);
+  const userScrolledUpRef = useRef(false);
+  const touchStartYRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const draftKey = activeSessionId ?? "__none__";
   const promptValue = draftsBySession[draftKey] ?? "";
@@ -566,12 +572,15 @@ export function ChatScreen({
   const scrollToBottom = useCallback(() => {
     const el = msgListRef.current;
     if (!el) return;
+    programmaticScrollUntilRef.current = performance.now() + 120;
+    userScrolledUpRef.current = false;
     el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
   }, []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when transcript or streaming text updates
-  useEffect(() => {
-    if (autoScroll) {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll synchronously before paint when transcript or streaming text updates
+  useLayoutEffect(() => {
+    if (isPinnedRef.current) {
       scrollToBottom();
     }
   }, [
@@ -583,10 +592,30 @@ export function ChatScreen({
     liveStream.thinking,
     liveStream.toolCalls.length,
     liveStream.active,
+    liveStream.settling,
   ]);
+
+  // Observe both viewport and inner content container so dynamic height changes
+  // (expanded <details> cards, code blocks, images, soft keyboard resize) stay pinned automatically.
+  useEffect(() => {
+    const listEl = msgListRef.current;
+    if (!listEl || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (isPinnedRef.current) {
+        scrollToBottom();
+      }
+    });
+    observer.observe(listEl);
+    const contentEl = msgContentRef.current;
+    if (contentEl) observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, [scrollToBottom]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset scroll tracking on session change
   useEffect(() => {
+    isPinnedRef.current = true;
+    userScrolledUpRef.current = false;
+    programmaticScrollUntilRef.current = performance.now() + 200;
     setAutoScroll(true);
   }, [activeSessionId]);
 
@@ -601,8 +630,30 @@ export function ChatScreen({
   const handleScroll = () => {
     const el = msgListRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setAutoScroll(distanceFromBottom < 80);
+    const now = performance.now();
+    const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+    const movedUp = el.scrollTop < lastScrollTopRef.current - 2;
+
+    if (now < programmaticScrollUntilRef.current && !userScrolledUpRef.current) {
+      lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
+
+    if (distFromBottom <= 64 && !userScrolledUpRef.current) {
+      isPinnedRef.current = true;
+      setAutoScroll(true);
+    } else if (userScrolledUpRef.current || (movedUp && distFromBottom > 72)) {
+      if (distFromBottom > 72) {
+        isPinnedRef.current = false;
+        setAutoScroll(false);
+      }
+    } else if (isPinnedRef.current && distFromBottom > 0) {
+      // Content grew downward while pinned -> keep locked and snap back to bottom
+      scrollToBottom();
+      return;
+    }
+    lastScrollTopRef.current = el.scrollTop;
+    userScrolledUpRef.current = false;
   };
 
   const handlePatchSession = async (patch: {
@@ -646,7 +697,10 @@ export function ChatScreen({
     try {
       await sendPrompt(trimmed, activeSessionId);
       setDraftsBySession((prev) => ({ ...prev, [draftKey]: "" }));
+      isPinnedRef.current = true;
+      userScrolledUpRef.current = false;
       setAutoScroll(true);
+      scrollToBottom();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
@@ -776,8 +830,32 @@ export function ChatScreen({
 
       {/* Transcript & Live Stream Container */}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <div ref={msgListRef} onScroll={handleScroll} className="flex-1 overflow-y-auto px-4 py-4">
-          <div className="mx-auto flex w-full max-w-2xl flex-col gap-3.5 pb-4">
+        <div
+          ref={msgListRef}
+          onScroll={handleScroll}
+          onWheel={(e) => {
+            if (e.deltaY < 0) {
+              programmaticScrollUntilRef.current = 0;
+              userScrolledUpRef.current = true;
+            }
+          }}
+          onTouchStart={(e) => {
+            touchStartYRef.current = e.touches[0]?.clientY ?? null;
+          }}
+          onTouchMove={(e) => {
+            const startY = touchStartYRef.current;
+            const curY = e.touches[0]?.clientY;
+            if (startY !== null && curY !== undefined && curY - startY > 4) {
+              programmaticScrollUntilRef.current = 0;
+              userScrolledUpRef.current = true;
+            }
+          }}
+          onTouchEnd={() => {
+            touchStartYRef.current = null;
+          }}
+          className="flex-1 overflow-y-auto px-4 py-4"
+        >
+          <div ref={msgContentRef} className="mx-auto flex w-full max-w-2xl flex-col gap-3.5 pb-4">
             {!activeSessionId ? (
               <div className="porcelain-card mx-auto mt-14 flex w-full max-w-[310px] flex-col items-center rounded-[20px] px-6 py-8 text-center">
                 <div className="flex h-12 w-12 items-center justify-center rounded-[15px] bg-[var(--accent-brand)] text-white shadow-[var(--shadow-cta)]">
@@ -871,6 +949,8 @@ export function ChatScreen({
             type="button"
             aria-label="回到底部"
             onClick={() => {
+              isPinnedRef.current = true;
+              userScrolledUpRef.current = false;
               setAutoScroll(true);
               scrollToBottom();
             }}

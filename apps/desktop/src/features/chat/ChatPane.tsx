@@ -49,6 +49,7 @@ import {
 import { Composer } from "../composer/Composer.tsx";
 import { TaskDock } from "../composer/TaskDock.tsx";
 import { ModeRunStatusBar } from "../modes/ModeRunStatusBar.tsx";
+import { evaluateAutoScrollPin } from "./autoScrollUtils.ts";
 import { ConversationWidthHandles } from "./ConversationWidthHandles.tsx";
 import { FileAttachmentCard } from "./FileAttachmentCard.tsx";
 import { ImageAttachmentThumb } from "./ImageAttachmentThumb.tsx";
@@ -314,6 +315,10 @@ export function ChatPane() {
   const isRunning = useAppStore((s) =>
     s.activeSessionId ? s.runningSessions[s.activeSessionId] === true : false,
   );
+  const isSettling = useAppStore((s) =>
+    s.activeSessionId ? s.settlingSessions[s.activeSessionId] === true : false,
+  );
+  const showLiveOutput = isRunning || isSettling;
   const turnStartedAt = useAppStore((s) =>
     s.activeSessionId ? s.turnStartedAtBySession[s.activeSessionId] : undefined,
   );
@@ -389,9 +394,13 @@ export function ChatPane() {
   }, [config.chatMaxWidth]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const userMessageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const blockRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const isPinnedRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const programmaticScrollUntilRef = useRef(0);
+  const userScrolledUpRef = useRef(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [hasOverflow, setHasOverflow] = useState(false);
   const [activeMinimapId, setActiveMinimapId] = useState<string | null>(null);
@@ -638,15 +647,15 @@ export function ChatPane() {
   }, [blocks, turnById]);
 
   const activeRunningTurnId = useMemo(() => {
-    if (!isRunning) return null;
+    if (!showLiveOutput) return null;
     for (let i = turns.length - 1; i >= 0; i -= 1) {
       if (turns[i]?.status === "running") return turns[i]?.id ?? null;
     }
-    return null;
-  }, [isRunning, turns]);
+    return isSettling ? (turns[turns.length - 1]?.id ?? null) : null;
+  }, [showLiveOutput, isSettling, turns]);
 
   const liveProcess = useMemo(() => {
-    if (!isRunning) return null;
+    if (!showLiveOutput) return null;
     const mergedRaw = mergePersistedAndLiveProcessEntries(
       blocks,
       activeRunningTurnId,
@@ -655,11 +664,12 @@ export function ChatPane() {
     if (mergedRaw.length === 0) return null;
     const built = buildProcessEntries(mergedRaw, {
       projectPath: effectiveWorkspacePath,
-      turnSettled: false,
+      turnSettled: !isRunning,
       showThinking: config.showThinking,
     });
     return built.entries.length > 0 ? built : null;
   }, [
+    showLiveOutput,
     isRunning,
     blocks,
     activeRunningTurnId,
@@ -763,16 +773,31 @@ export function ChatPane() {
     }
   }, [transcriptWindow.startIndex, blocks.length, transcriptLoadingOlder]);
 
+  const snapToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || pendingScrollAdjustRef.current) return;
+    programmaticScrollUntilRef.current = performance.now() + 120;
+    userScrolledUpRef.current = false;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+  }, []);
+
   const scrollToBottom = useCallback((smooth = true) => {
     const el = scrollRef.current;
     if (!el) return;
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    const shouldSmooth = smooth && !reduced;
     isPinnedRef.current = true;
+    userScrolledUpRef.current = false;
+    programmaticScrollUntilRef.current = performance.now() + (shouldSmooth ? 650 : 120);
     setShowScrollBottom(false);
     el.scrollTo({
       top: el.scrollHeight,
-      behavior: smooth && !reduced ? "smooth" : "auto",
+      behavior: shouldSmooth ? "smooth" : "auto",
     });
+    if (!shouldSmooth) {
+      lastScrollTopRef.current = el.scrollTop;
+    }
   }, []);
 
   const scrollMetricsRafRef = useRef<number | null>(null);
@@ -780,15 +805,24 @@ export function ChatPane() {
   const runScrollMetrics = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
     setHasOverflow(el.scrollHeight > el.clientHeight + 32);
 
-    if (distFromBottom > 48) {
-      isPinnedRef.current = false;
-      setShowScrollBottom(true);
-    } else if (distFromBottom <= 24) {
-      isPinnedRef.current = true;
-      setShowScrollBottom(false);
+    const decision = evaluateAutoScrollPin({
+      wasPinned: isPinnedRef.current,
+      scrollTop: el.scrollTop,
+      prevScrollTop: lastScrollTopRef.current,
+      distFromBottom,
+      nowMs: performance.now(),
+      programmaticScrollUntilMs: programmaticScrollUntilRef.current,
+      userScrolledUp: userScrolledUpRef.current,
+    });
+    lastScrollTopRef.current = el.scrollTop;
+    userScrolledUpRef.current = false;
+    isPinnedRef.current = decision.pinned;
+    setShowScrollBottom(decision.showScrollBottom);
+    if (decision.shouldSnapToBottom && !pendingScrollAdjustRef.current) {
+      snapToBottom();
     }
 
     // Track active visible user block for minimap highlight
@@ -807,7 +841,7 @@ export function ChatPane() {
       }
       setActiveMinimapId(closestId);
     }
-  }, [userBlocks]);
+  }, [userBlocks, snapToBottom]);
 
   const runScrollMetricsRef = useRef(runScrollMetrics);
   runScrollMetricsRef.current = runScrollMetrics;
@@ -834,6 +868,8 @@ export function ChatPane() {
     if (activeSessionId !== undefined) {
       if (!useAppStore.getState().highlightBlockId) {
         isPinnedRef.current = true;
+        userScrolledUpRef.current = false;
+        programmaticScrollUntilRef.current = performance.now() + 200;
       }
       setShowScrollBottom(false);
       setDismissedErrorIds({});
@@ -882,41 +918,62 @@ export function ChatPane() {
   useEffect(() => {
     if (userBlocks.length > 0 && !highlightBlockId) {
       isPinnedRef.current = true;
+      userScrolledUpRef.current = false;
       setShowScrollBottom(false);
+      snapToBottom();
     }
-  }, [userBlocks.length, highlightBlockId]);
+  }, [userBlocks.length, highlightBlockId, snapToBottom]);
 
   const streamTimelineSignal = useMemo(() => {
     if (streamTimeline.length === 0) return 0;
     let total = streamTimeline.length;
     for (const item of streamTimeline) {
       if (item.kind === "thinking") total += item.text.length;
+      else if (item.kind === "tool") {
+        total += (item.tool.output?.length ?? 0) + (item.tool.status === "completed" ? 3 : 1);
+      }
     }
     return total;
   }, [streamTimeline]);
 
   const scrollSignal =
-    blocks.length + streamText.length + streamTimelineSignal + (isRunning ? 1 : 0);
+    blocks.length +
+    transcriptSegments.length +
+    streamText.length +
+    streamTimelineSignal +
+    (showLiveOutput ? 1 : 0);
 
-  useEffect(() => {
+  // Use useLayoutEffect so pinned chat snaps to the bottom synchronously BEFORE paint,
+  // preventing 1-frame jank during streaming tokens and turn-completion handoff.
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || scrollSignal < 0) return;
-    if (isPinnedRef.current) {
-      el.scrollTop = el.scrollHeight;
+    if (isPinnedRef.current && !pendingScrollAdjustRef.current) {
+      snapToBottom();
     }
     setHasOverflow(el.scrollHeight > el.clientHeight + 32);
-  }, [scrollSignal]);
+  }, [scrollSignal, snapToBottom]);
 
+  // Observe BOTH the scroll viewport and the inner content wrapper so dynamic height changes
+  // (topology graphs, tool cards, code blocks, images, disclosure expansion) keep pinned scroll
+  // locked at the latest content automatically.
   useEffect(() => {
     if (!activeSessionId) return;
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
+      if (isPinnedRef.current && !pendingScrollAdjustRef.current) {
+        snapToBottom();
+      }
       setHasOverflow(el.scrollHeight > el.clientHeight + 32);
     });
     observer.observe(el);
+    const contentEl = contentRef.current;
+    if (contentEl) {
+      observer.observe(contentEl);
+    }
     return () => observer.disconnect();
-  }, [activeSessionId]);
+  }, [activeSessionId, snapToBottom]);
 
   const handleContinueAfterError = async () => {
     if (!activeSession) return;
@@ -1184,18 +1241,24 @@ export function ChatPane() {
           }}
           onWheel={(e) => {
             if (e.deltaY < 0) {
+              programmaticScrollUntilRef.current = 0;
+              userScrolledUpRef.current = true;
               isPinnedRef.current = false;
             }
           }}
           className="flex-1 overflow-y-auto px-6 py-6"
         >
-          <div style={{ maxWidth: liveChatWidth }} className="relative mx-auto w-full">
+          <div
+            ref={contentRef}
+            style={{ maxWidth: liveChatWidth }}
+            className="relative mx-auto w-full"
+          >
             <ConversationWidthHandles
               width={liveChatWidth}
               onLiveChange={setLiveChatWidth}
               onCommit={(w) => void updateConfig({ chatMaxWidth: w })}
             />
-            {blocks.length === 0 && !isRunning ? (
+            {blocks.length === 0 && !showLiveOutput ? (
               <div className="flex min-h-[46vh] flex-col items-center justify-center py-14 text-center">
                 <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
                   {t("heroTitle")}
@@ -1839,14 +1902,14 @@ export function ChatPane() {
                 ))}
                 <PlanHistoryDrawer approvals={planApprovals} />
 
-                {/* Live Streaming Output */}
-                {isRunning && (
+                {/* Live Streaming Output (held seamlessly across turn_completed until persisted blocks swap in) */}
+                {showLiveOutput && (
                   <div className="flex flex-col gap-2">
                     {liveProcess && (
                       <TurnProcessDisclosure
                         entries={liveProcess.entries}
                         summary={liveProcess.summary}
-                        isActive
+                        isActive={isRunning}
                         hasAnswerText={Boolean(streamText)}
                         projectPath={effectiveWorkspacePath}
                         autoCollapseThinking={config.autoCollapseThinking}
@@ -1857,8 +1920,8 @@ export function ChatPane() {
                         onOpenFile={openFileInWorkPanel}
                       />
                     )}
-                    {streamText && <MarkdownRenderer content={streamText} streaming />}
-                    {!hasBlockingInteraction && !liveProcess && (
+                    {streamText && <MarkdownRenderer content={streamText} streaming={isRunning} />}
+                    {isRunning && !hasBlockingInteraction && !liveProcess && (
                       <LiveWorkingRow startedAt={turnStartedAt} runtimeStatus={runtimeStatus} />
                     )}
                   </div>
@@ -1872,7 +1935,7 @@ export function ChatPane() {
         {showScrollBottom && (
           <button
             type="button"
-            onClick={() => scrollToBottom(true)}
+            onClick={() => scrollToBottom(!isRunning)}
             title={t("scrollToBottom")}
             aria-label={t("scrollToBottom")}
             className="absolute right-7 bottom-4 z-20 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--ds-bg-popover)]/95 text-[var(--text-secondary)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"

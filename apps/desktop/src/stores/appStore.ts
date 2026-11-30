@@ -165,6 +165,11 @@ interface AppState {
 
   // Live streaming state (keyed by sessionId)
   runningSessions: Record<string, boolean>;
+  /**
+   * Sessions whose turn just finished and whose final streamed output is held on screen until
+   * `refreshActiveTranscript()` atomically swaps in the persisted blocks (eliminating blank gaps).
+   */
+  settlingSessions: Record<string, boolean>;
   compactingSessions: Record<string, boolean>;
   turnStartedAtBySession: Record<string, number>;
   telemetryBySession: Record<string, SessionTelemetry>;
@@ -748,6 +753,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   reviewStatus: null,
 
   runningSessions: {},
+  settlingSessions: {},
   compactingSessions: {},
   turnStartedAtBySession: {},
   telemetryBySession: {},
@@ -1503,27 +1509,39 @@ export const useAppStore = create<AppState>((set, get) => ({
       : null;
     const effectivePath = session?.worktreePath ?? proj?.rootPath ?? null;
 
-    set((s) => ({
-      sessions,
-      turns: data.turns,
-      blocks: data.blocks,
-      transcriptHasMoreBlocks: Boolean(data.hasMoreBlocks),
-      transcriptTotalBlockCount: data.totalBlockCount ?? data.blocks.length,
-      transcriptOldestSeq: data.oldestBlockSeq ?? data.blocks[0]?.seq ?? null,
-      planApprovals: data.planApprovals,
-      pendingPermissionsBySession: {
-        ...s.pendingPermissionsBySession,
-        [sid]: data.pendingPermissions,
-      },
-      pendingAsksBySession: {
-        ...s.pendingAsksBySession,
-        [sid]: data.pendingAsks,
-      },
-      queuedPromptsBySession: {
-        ...s.queuedPromptsBySession,
-        [sid]: data.queuedPrompts,
-      },
-    }));
+    set((s) => {
+      const shouldClearSettling = Boolean(s.settlingSessions[sid]) && !s.runningSessions[sid];
+      return {
+        sessions,
+        turns: data.turns,
+        blocks: data.blocks,
+        transcriptHasMoreBlocks: Boolean(data.hasMoreBlocks),
+        transcriptTotalBlockCount: data.totalBlockCount ?? data.blocks.length,
+        transcriptOldestSeq: data.oldestBlockSeq ?? data.blocks[0]?.seq ?? null,
+        planApprovals: data.planApprovals,
+        pendingPermissionsBySession: {
+          ...s.pendingPermissionsBySession,
+          [sid]: data.pendingPermissions,
+        },
+        pendingAsksBySession: {
+          ...s.pendingAsksBySession,
+          [sid]: data.pendingAsks,
+        },
+        queuedPromptsBySession: {
+          ...s.queuedPromptsBySession,
+          [sid]: data.queuedPrompts,
+        },
+        ...(shouldClearSettling
+          ? {
+              settlingSessions: omitKey(s.settlingSessions, sid),
+              streamingTextBySession: { ...s.streamingTextBySession, [sid]: "" },
+              streamingThinkingBySession: { ...s.streamingThinkingBySession, [sid]: "" },
+              streamingToolsBySession: { ...s.streamingToolsBySession, [sid]: [] },
+              streamingTimelineBySession: { ...s.streamingTimelineBySession, [sid]: [] },
+            }
+          : {}),
+      };
+    });
 
     if (effectivePath) {
       const reviewSeq = ++reviewStatusLoadSeq;
@@ -1662,6 +1680,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         navHistory: nextNavHistory,
         navIndex: nextNavIndex,
         runningSessions: omitKey(s.runningSessions, sessionId),
+        settlingSessions: omitKey(s.settlingSessions, sessionId),
         turnStartedAtBySession: omitKey(s.turnStartedAtBySession, sessionId),
         telemetryBySession: omitKey(s.telemetryBySession, sessionId),
         runtimeStatusBySession: omitKey(s.runtimeStatusBySession, sessionId),
@@ -2064,6 +2083,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return {
         blocks: nextBlocks,
         runningSessions: { ...s.runningSessions, [sessionId]: true },
+        settlingSessions: omitKey(s.settlingSessions, sessionId),
         turnStartedAtBySession: { ...s.turnStartedAtBySession, [sessionId]: now },
         runtimeStatusBySession: {
           ...s.runtimeStatusBySession,
@@ -2334,6 +2354,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           const startedAt = s.turnStartedAtBySession[event.sessionId] ?? event.startedAt;
           return {
             runningSessions: { ...s.runningSessions, [event.sessionId]: true },
+            settlingSessions: omitKey(s.settlingSessions, event.sessionId),
             turnStartedAtBySession: {
               ...s.turnStartedAtBySession,
               [event.sessionId]: startedAt,
@@ -2641,7 +2662,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       case "available_commands_updated":
         set({ availableCommands: event.commands });
         break;
-      case "turn_completed":
+      case "turn_completed": {
+        const isActiveCompleted = get().activeSessionId === event.sessionId;
         set((s) => {
           const now = Date.now();
           const nextStarted = { ...s.turnStartedAtBySession };
@@ -2649,35 +2671,82 @@ export const useAppStore = create<AppState>((set, get) => ({
           const nextRuntimeStatus = { ...s.runtimeStatusBySession };
           delete nextRuntimeStatus[event.sessionId];
 
+          const liveText = s.streamingTextBySession[event.sessionId] ?? "";
+          const liveThinking = s.streamingThinkingBySession[event.sessionId] ?? "";
+          const liveTools = s.streamingToolsBySession[event.sessionId] ?? [];
+          const liveTimeline = s.streamingTimelineBySession[event.sessionId] ?? [];
+          const hasLiveContent =
+            liveText.length > 0 ||
+            liveThinking.length > 0 ||
+            liveTools.length > 0 ||
+            liveTimeline.length > 0;
+          const deferClearUntilTranscript = isActiveCompleted && hasLiveContent;
+
           const prevTel = s.telemetryBySession[event.sessionId] ?? createEmptySessionTelemetry();
           const settledTel = settleCompletedTurnTelemetry({
             prevTel,
             turnStart: s.turnStartedAtBySession[event.sessionId],
             nowMs: now,
-            liveText: s.streamingTextBySession[event.sessionId] ?? "",
-            liveThinking: s.streamingThinkingBySession[event.sessionId] ?? "",
-            liveTools: s.streamingToolsBySession[event.sessionId] ?? [],
+            liveText,
+            liveThinking,
+            liveTools,
           });
 
           return {
             runningSessions: { ...s.runningSessions, [event.sessionId]: false },
+            settlingSessions: deferClearUntilTranscript
+              ? { ...s.settlingSessions, [event.sessionId]: true }
+              : omitKey(s.settlingSessions, event.sessionId),
             turnStartedAtBySession: nextStarted,
             runtimeStatusBySession: nextRuntimeStatus,
-            streamingTextBySession: { ...s.streamingTextBySession, [event.sessionId]: "" },
-            streamingThinkingBySession: { ...s.streamingThinkingBySession, [event.sessionId]: "" },
-            streamingToolsBySession: { ...s.streamingToolsBySession, [event.sessionId]: [] },
-            streamingTimelineBySession: { ...s.streamingTimelineBySession, [event.sessionId]: [] },
+            ...(deferClearUntilTranscript
+              ? {}
+              : {
+                  streamingTextBySession: { ...s.streamingTextBySession, [event.sessionId]: "" },
+                  streamingThinkingBySession: {
+                    ...s.streamingThinkingBySession,
+                    [event.sessionId]: "",
+                  },
+                  streamingToolsBySession: { ...s.streamingToolsBySession, [event.sessionId]: [] },
+                  streamingTimelineBySession: {
+                    ...s.streamingTimelineBySession,
+                    [event.sessionId]: [],
+                  },
+                }),
             telemetryBySession: {
               ...s.telemetryBySession,
               [event.sessionId]: settledTel,
             },
           };
         });
-        if (get().activeSessionId === event.sessionId) {
-          void get().refreshActiveTranscript();
+        if (isActiveCompleted) {
+          void get()
+            .refreshActiveTranscript()
+            .catch(() => {
+              // Safety fallback: if transcript refresh fails, clear settling buffers so UI never stalls
+              set((s) => {
+                if (!s.settlingSessions[event.sessionId] || s.runningSessions[event.sessionId]) {
+                  return s;
+                }
+                return {
+                  settlingSessions: omitKey(s.settlingSessions, event.sessionId),
+                  streamingTextBySession: { ...s.streamingTextBySession, [event.sessionId]: "" },
+                  streamingThinkingBySession: {
+                    ...s.streamingThinkingBySession,
+                    [event.sessionId]: "",
+                  },
+                  streamingToolsBySession: { ...s.streamingToolsBySession, [event.sessionId]: [] },
+                  streamingTimelineBySession: {
+                    ...s.streamingTimelineBySession,
+                    [event.sessionId]: [],
+                  },
+                };
+              });
+            });
         }
         void get().refreshQuotaStatus();
         break;
+      }
       case "error":
         get().showToast(event.message, "error");
         if (event.code !== "steer_failed") {
@@ -2697,6 +2766,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             const prevTel = s.telemetryBySession[event.sessionId];
             return {
               runningSessions: { ...s.runningSessions, [event.sessionId]: false },
+              settlingSessions: omitKey(s.settlingSessions, event.sessionId),
               turnStartedAtBySession: nextStarted,
               runtimeStatusBySession: nextStatus,
               streamingTextBySession: nextText,
