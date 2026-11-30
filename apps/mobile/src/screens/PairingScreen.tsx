@@ -2,10 +2,14 @@ import {
   ArrowLeft,
   ChevronDown,
   ClipboardPaste,
+  Cloud,
   Gauge,
   Link2,
   Loader2,
+  LogOut,
+  Monitor,
   QrCode,
+  RefreshCw,
   Server,
   ShieldCheck,
   Trash2,
@@ -18,6 +22,7 @@ import {
   normalizePairingCode,
   parsePairInput,
 } from "../services/pairLinkParser.ts";
+import type { RelayRemoteHost } from "../services/relayClient.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import type { HostConnectionKind, HostProfile } from "../types/mobile.ts";
 import { formatRelativeTime } from "../utils/format.ts";
@@ -25,6 +30,7 @@ import { formatRelativeTime } from "../utils/format.ts";
 interface PairingScreenProps {
   initialBaseUrl?: string;
   initialHostName?: string;
+  initialMode?: "cloud" | "direct";
   reasonMessage?: string | null;
   onCancel?: () => void;
   onPaired?: () => void;
@@ -55,16 +61,34 @@ function getLatencyToneClass(ms: number | null): string {
 export function PairingScreen({
   initialBaseUrl = "",
   initialHostName = "",
+  initialMode,
   reasonMessage = null,
   onCancel,
   onPaired,
 }: PairingScreenProps) {
   const hosts = useMobileStore((s) => s.hosts);
   const activeHostId = useMobileStore((s) => s.activeHostId);
+  const relayAccount = useMobileStore((s) => s.relayAccount);
+  const relayHosts = useMobileStore((s) => s.relayHosts);
+  const relayLoading = useMobileStore((s) => s.relayLoading);
+  const relayError = useMobileStore((s) => s.relayError);
+  const loginRelay = useMobileStore((s) => s.loginRelay);
+  const refreshRelayHosts = useMobileStore((s) => s.refreshRelayHosts);
+  const connectRelayHost = useMobileStore((s) => s.connectRelayHost);
+  const logoutRelay = useMobileStore((s) => s.logoutRelay);
   const pairHost = useMobileStore((s) => s.pairHost);
   const selectHost = useMobileStore((s) => s.selectHost);
   const removeHost = useMobileStore((s) => s.removeHost);
   const probeHostLatency = useMobileStore((s) => s.probeHostLatency);
+
+  const [authTab, setAuthTab] = useState<"cloud" | "direct">(
+    initialMode ?? (initialBaseUrl.trim() ? "direct" : "cloud"),
+  );
+  const [relayUrl, setRelayUrl] = useState(relayAccount?.relayUrl ?? "");
+  const [relayUsername, setRelayUsername] = useState(relayAccount?.username ?? "");
+  const [relayPassword, setRelayPassword] = useState("");
+  const [relayRegisterMode, setRelayRegisterMode] = useState(false);
+  const [connectingRelayHostId, setConnectingRelayHostId] = useState<string | null>(null);
 
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
   const [code, setCode] = useState("");
@@ -84,9 +108,16 @@ export function PairingScreen({
   const applyUrlRef = useRef<((rawText: string) => void) | null>(null);
 
   useEffect(() => {
+    if (authTab === "cloud" && relayAccount) {
+      void refreshRelayHosts().catch(() => {});
+    }
+  }, [authTab, relayAccount, refreshRelayHosts]);
+
+  useEffect(() => {
     const bridge = getMobileBridge();
     if (!bridge.onAppUrlOpen) return;
     return bridge.onAppUrlOpen((openedUrl) => {
+      setAuthTab("direct");
       applyUrlRef.current?.(openedUrl);
     });
   }, []);
@@ -223,6 +254,60 @@ export function PairingScreen({
     }
   };
 
+  const handleRelayConnectHost = async (target: RelayRemoteHost) => {
+    if (!target.online) {
+      showToast("该电脑当前离线，请确认桌面端已连接云端中继", "warn");
+      return;
+    }
+    setConnectingRelayHostId(target.hostId);
+    setErrorMsg(null);
+    void getMobileBridge().haptic({ style: "light" });
+    try {
+      const ok = await connectRelayHost(target);
+      if (ok) {
+        showToast(`已直连 ${target.name}`, "success");
+        onPaired?.();
+      } else {
+        const err = useMobileStore.getState().connectionError;
+        setErrorMsg(err ?? "连接桌面端失败，请检查桌面端状态");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      showToast(msg, "error");
+    } finally {
+      setConnectingRelayHostId(null);
+    }
+  };
+
+  const handleRelaySubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setErrorMsg(null);
+    void getMobileBridge().haptic({ style: "light" });
+    try {
+      const discovered = await loginRelay({
+        relayUrl,
+        username: relayUsername,
+        password: relayPassword,
+        register: relayRegisterMode,
+      });
+      setRelayPassword("");
+      const onlineList = discovered.filter((h) => h.online);
+      if (onlineList.length === 1 && onlineList[0]) {
+        showToast(`登录成功，正在直连 ${onlineList[0].name}…`, "success");
+        await handleRelayConnectHost(onlineList[0]);
+      } else if (onlineList.length > 1) {
+        showToast(`登录成功，发现 ${onlineList.length} 台在线电脑，请选择连接`, "success");
+      } else {
+        showToast("登录成功，暂未发现在线电脑，请在桌面端登录同一云端账号", "default");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      showToast(msg, "error");
+    }
+  };
+
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     void executePair(baseUrl, code);
@@ -308,7 +393,279 @@ export function PairingScreen({
           </header>
         )}
 
-        {/* Primary Pairing Flow */}
+        {/* Segmented Mode Switch: Cloud Login vs LAN/QR Pairing */}
+        <div
+          role="tablist"
+          aria-label="连接方式"
+          className="porcelain-card mb-3.5 grid grid-cols-2 gap-1 rounded-[15px] p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={authTab === "cloud"}
+            onClick={() => {
+              setAuthTab("cloud");
+              setErrorMsg(null);
+            }}
+            className={`flex h-9 items-center justify-center gap-1.5 rounded-[11px] text-[12.5px] font-semibold transition ${
+              authTab === "cloud"
+                ? "bg-[var(--accent-brand)] text-white shadow-[var(--shadow-cta)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Cloud className="h-3.5 w-3.5" />
+            <span>云端账号直连</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={authTab === "direct"}
+            onClick={() => {
+              setAuthTab("direct");
+              setErrorMsg(null);
+            }}
+            className={`flex h-9 items-center justify-center gap-1.5 rounded-[11px] text-[12.5px] font-semibold transition ${
+              authTab === "direct"
+                ? "bg-[var(--accent-brand)] text-white shadow-[var(--shadow-cta)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <QrCode className="h-3.5 w-3.5" />
+            <span>局域网 / 扫码</span>
+          </button>
+        </div>
+
+        {/* Mode 1: Cloud Relay Login & Direct Connect */}
+        {authTab === "cloud" ? (
+          <div className="space-y-3.5">
+            {relayAccount ? (
+              <div className="porcelain-card space-y-3 rounded-[20px] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[13px] font-bold text-[var(--text-primary)]">
+                      <Cloud className="h-4 w-4 text-[var(--accent-brand)]" />
+                      <span className="truncate">{relayAccount.username}</span>
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                      {relayAccount.relayUrl}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={relayLoading}
+                      onClick={() => void refreshRelayHosts()}
+                      aria-label="刷新云端电脑"
+                      className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[10px] active:scale-95 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${relayLoading ? "animate-spin text-[var(--accent-brand)]" : ""}`}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        logoutRelay();
+                        showToast("已退出云端账号", "default");
+                      }}
+                      aria-label="退出云端账号"
+                      className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[10px] text-[var(--text-muted)] hover:text-[var(--status-error)] active:scale-95"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {errorMsg || relayError ? (
+                  <div
+                    role="alert"
+                    className="rounded-[12px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-3 py-2 text-[12px] text-[var(--status-error-fg)]"
+                  >
+                    {errorMsg ?? relayError}
+                  </div>
+                ) : null}
+
+                {relayHosts.length === 0 ? (
+                  <div className="rounded-[14px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3.5 py-5 text-center">
+                    <p className="m-0 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      {relayLoading ? "正在查找在线电脑…" : "暂未发现绑定的电脑"}
+                    </p>
+                    <p className="m-0 mt-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                      在电脑端打开「设置 → 局域网 WebUI → 云端中继」登录同一账号后，点击右上角刷新即可直连。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-[14px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
+                    {relayHosts.map((item) => {
+                      const isConnecting = connectingRelayHostId === item.hostId;
+                      return (
+                        <button
+                          key={item.hostId}
+                          type="button"
+                          disabled={!item.online || Boolean(connectingRelayHostId)}
+                          onClick={() => void handleRelayConnectHost(item)}
+                          className="flex w-full items-center justify-between gap-2.5 px-3 py-3 text-left transition hover:bg-[var(--bg-hover)] active:opacity-80 disabled:opacity-55"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] ${
+                                item.online
+                                  ? "bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
+                                  : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                              }`}
+                            >
+                              <Monitor className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`h-2 w-2 shrink-0 rounded-full ${
+                                    item.online
+                                      ? "bg-[var(--status-success)]"
+                                      : "bg-[var(--text-muted)]"
+                                  }`}
+                                />
+                                <span className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
+                                  {item.name}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                                {item.online
+                                  ? `在线 · ${item.platform}`
+                                  : `离线 · 上次在线 ${formatRelativeTime(item.lastSeenAt)}`}
+                              </div>
+                            </div>
+                          </div>
+
+                          <span
+                            className={`shrink-0 rounded-[9px] px-2.5 py-1 text-[11.5px] font-semibold ${
+                              item.online
+                                ? "bg-[var(--accent-brand)] text-white"
+                                : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                            }`}
+                          >
+                            {isConnecting ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : item.online ? (
+                              "直连"
+                            ) : (
+                              "离线"
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <form onSubmit={(e) => void handleRelaySubmit(e)} className="space-y-3.5">
+                <div className="porcelain-card space-y-3.5 rounded-[20px] p-4">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="relay-server-url"
+                      className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-secondary)]"
+                    >
+                      <Cloud className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+                      <span>自建中继域名</span>
+                    </label>
+                    <input
+                      id="relay-server-url"
+                      type="url"
+                      inputMode="url"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      value={relayUrl}
+                      onChange={(e) => setRelayUrl(e.target.value)}
+                      placeholder="https://agy.topren.top"
+                      className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 font-mono text-[13px] text-[var(--text-primary)] outline-none transition-colors placeholder:font-sans placeholder:text-[12.5px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="relay-username"
+                        className="block text-[12px] font-semibold text-[var(--text-secondary)]"
+                      >
+                        账号用户名
+                      </label>
+                      <input
+                        id="relay-username"
+                        type="text"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        autoComplete="username"
+                        value={relayUsername}
+                        onChange={(e) => setRelayUsername(e.target.value)}
+                        placeholder="输入你的账号"
+                        className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 text-[13.5px] text-[var(--text-primary)] outline-none transition-colors placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="relay-password"
+                        className="block text-[12px] font-semibold text-[var(--text-secondary)]"
+                      >
+                        密码
+                      </label>
+                      <input
+                        id="relay-password"
+                        type="password"
+                        autoComplete="current-password"
+                        value={relayPassword}
+                        onChange={(e) => setRelayPassword(e.target.value)}
+                        placeholder="输入登录密码"
+                        className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 text-[13.5px] text-[var(--text-primary)] outline-none transition-colors placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={relayRegisterMode}
+                      onChange={(e) => setRelayRegisterMode(e.target.checked)}
+                      className="h-4 w-4 rounded accent-[var(--accent-brand)]"
+                    />
+                    <span>首次使用，注册新账号</span>
+                  </label>
+
+                  {errorMsg || relayError ? (
+                    <div
+                      role="alert"
+                      className="animate-fade-in rounded-[12px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-error-fg)]"
+                    >
+                      {errorMsg ?? relayError}
+                    </div>
+                  ) : null}
+
+                  <button
+                    type="submit"
+                    disabled={
+                      relayLoading || !relayUrl.trim() || !relayUsername.trim() || !relayPassword
+                    }
+                    className="btn-cobalt flex h-11 w-full items-center justify-center gap-2 rounded-[13px] px-4 text-[14px] font-semibold transition active:scale-[0.985] disabled:opacity-40"
+                  >
+                    {relayLoading ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>正在登录并查找电脑…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Cloud className="h-4 w-4 stroke-[2.2]" />
+                        <span>{relayRegisterMode ? "注册并连接电脑" : "登录并直连电脑"}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        ) : (
+        /* Primary Pairing Flow (LAN / Tailscale / Direct QR) */
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="porcelain-card space-y-4 rounded-[20px] p-4">
             {/* Host URL input */}
@@ -557,6 +914,7 @@ export function PairingScreen({
             ) : null}
           </div>
         </form>
+        )}
 
         {/* Saved Hosts Compact Switcher */}
         {hosts.length > 0 ? (

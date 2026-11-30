@@ -1,11 +1,13 @@
 import {
   ArrowRightLeft,
   Check,
+  Cloud,
   Gauge,
   KeyRound,
   Loader2,
   Lock,
   LogOut,
+  Monitor,
   Moon,
   Plus,
   RefreshCw,
@@ -40,7 +42,7 @@ function getKindPill(kind: HostConnectionKind): { label: string; className: stri
       };
     case "tunnel":
       return {
-        label: "Tunnel",
+        label: "公网",
         className:
           "bg-[var(--status-warning-soft)] text-[var(--status-warning-fg)] border-[var(--status-warning-border)]",
       };
@@ -79,6 +81,12 @@ function getLatencyTextClass(ms: number | null | undefined): string {
 export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const hosts = useMobileStore((s) => s.hosts);
   const activeHostId = useMobileStore((s) => s.activeHostId);
+  const relayAccount = useMobileStore((s) => s.relayAccount);
+  const relayHosts = useMobileStore((s) => s.relayHosts);
+  const relayLoading = useMobileStore((s) => s.relayLoading);
+  const refreshRelayHosts = useMobileStore((s) => s.refreshRelayHosts);
+  const connectRelayHost = useMobileStore((s) => s.connectRelayHost);
+  const logoutRelay = useMobileStore((s) => s.logoutRelay);
   const connectionStatus = useMobileStore((s) => s.connectionStatus);
   const connectionError = useMobileStore((s) => s.connectionError);
   const deviceLabel = useMobileStore((s) => s.deviceLabel);
@@ -281,6 +289,88 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               <span>新增主机</span>
             </button>
           </div>
+
+          {relayAccount ? (
+            <div className="porcelain-card mb-3 space-y-2.5 rounded-[16px] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
+                    <Cloud className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-[13px] font-bold text-[var(--text-primary)]">
+                      云端账号 · {relayAccount.username}
+                    </div>
+                    <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                      {relayAccount.relayUrl}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={relayLoading}
+                    onClick={() => void refreshRelayHosts()}
+                    aria-label="刷新云端主机"
+                    className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[9px] active:scale-95 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${relayLoading ? "animate-spin text-[var(--accent-brand)]" : ""}`}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      logoutRelay();
+                      showToast("已退出云端中继账号", "default");
+                    }}
+                    aria-label="退出云端账号"
+                    className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[9px] text-[var(--text-muted)] hover:text-[var(--status-error)] active:scale-95"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {relayHosts.length > 0 ? (
+                <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
+                  {relayHosts.map((rh) => (
+                    <div
+                      key={rh.hostId}
+                      className="flex items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Monitor className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            rh.online ? "bg-[var(--status-success)]" : "bg-[var(--text-muted)]"
+                          }`}
+                        />
+                        <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                          {rh.name}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!rh.online}
+                        onClick={() => {
+                          void connectRelayHost(rh).then((ok) => {
+                            showToast(
+                              ok ? `已切换到云端主机 ${rh.name}` : "连接失败，请确认桌面端在线",
+                              ok ? "success" : "error",
+                            );
+                          });
+                        }}
+                        className="shrink-0 rounded-[8px] bg-[var(--accent-brand-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-brand)] active:opacity-80 disabled:opacity-45"
+                      >
+                        {rh.online ? "直连" : "离线"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {hosts.length === 0 ? (
             <div className="porcelain-card rounded-[16px] px-4 py-7 text-center">

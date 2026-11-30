@@ -1,0 +1,9 @@
+{$RELAY_DOMAIN} {
+    reverse_proxy agy-relay:8787 {
+        flush_interval -1
+        transport http {
+            read_timeout 24h
+            write_timeout 24h
+        }
+    }
+}

@@ -1,0 +1,43 @@
+services:
+  agy-relay:
+    build: .
+    container_name: agy-relay
+    restart: unless-stopped
+    environment:
+      RELAY_HOST: "0.0.0.0"
+      RELAY_PORT: "8787"
+      # Replace with your public domain (e.g. https://agy.topren.top)
+      RELAY_PUBLIC_URL: "https://${RELAY_DOMAIN:?Set RELAY_DOMAIN in .env}"
+      # Initial login credentials (created automatically on first boot)
+      RELAY_ADMIN_USER: "${RELAY_ADMIN_USER:-admin}"
+      RELAY_ADMIN_PASS: "${RELAY_ADMIN_PASS:?Set RELAY_ADMIN_PASS in .env}"
+      # Keep false for private single-user / team use; set true to allow self-signup
+      RELAY_ALLOW_REGISTRATION: "${RELAY_ALLOW_REGISTRATION:-false}"
+      RELAY_JWT_SECRET: "${RELAY_JWT_SECRET:-}"
+      RELAY_DATA_FILE: "/data/relay-store.json"
+    volumes:
+      - ./data:/data
+    networks:
+      - relay-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: agy-relay-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      RELAY_DOMAIN: "${RELAY_DOMAIN:?Set RELAY_DOMAIN in .env}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy-data:/data
+      - ./caddy-config:/config
+    depends_on:
+      - agy-relay
+    networks:
+      - relay-net
+
+networks:
+  relay-net:
+    driver: bridge

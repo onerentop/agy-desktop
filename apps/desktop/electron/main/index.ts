@@ -24,6 +24,7 @@ import { OrchestratorService } from "./orchestratorService.ts";
 import { PowerService } from "./powerService.ts";
 import { PREVIEW_ARTIFACT_SCHEME, PreviewArtifactRegistry } from "./previewArtifactProtocol.ts";
 import { PreviewViewManager } from "./previewView.ts";
+import { RelayTunnelClient } from "./relayClient.ts";
 import { RemoteSshService } from "./remoteSshService.ts";
 import { SchedulerService } from "./schedulerService.ts";
 import { SecretStore } from "./secrets.ts";
@@ -66,6 +67,7 @@ let trayService: TrayService | null = null;
 let launcherService: LauncherService | null = null;
 let powerService: PowerService | null = null;
 let lanWebUiServer: LanWebUiServer | null = null;
+let relayClientInstance: RelayTunnelClient | null = null;
 let thoughtTranslatorInstance: ThoughtTranslatorService | null = null;
 let voiceServiceInstance: VoiceService | null = null;
 let isForceQuitting = false;
@@ -594,6 +596,25 @@ app
       power: powerService,
       vaultSync,
       lanWebUi: lanWebUiServer,
+      relayClient: (relayClientInstance = new RelayTunnelClient({
+        stateFilePath: path.join(userDataDir, "data", "relay-client.json"),
+        desktopVersion: app.getVersion(),
+        ensureLocalBackend: async () => {
+          if (!lanWebUiServer) {
+            throw new Error("LAN WebUI server is not initialized");
+          }
+          const existing = lanWebUiServer.getRelayBridgeCredentials();
+          if (existing) return existing;
+          const currentCfg = await agentBridge?.getConfig().catch(() => null);
+          await lanWebUiServer.start(currentCfg?.lanWebUi?.port ?? 39393);
+          const started = lanWebUiServer.getRelayBridgeCredentials();
+          if (!started) {
+            throw new Error("Failed to obtain local LAN WebUI bridge credentials");
+          }
+          return started;
+        },
+        onLog: (level, message) => diagnosticsLogger.log("main", level, message),
+      })),
       voiceService,
       remoteSsh,
       computerUse,
@@ -673,6 +694,7 @@ app
           );
         });
       }
+      void relayClientInstance?.autoConnectIfConfigured();
 
       powerService?.apply({
         keepAwake: cfg?.keepAwake ?? false,
@@ -724,6 +746,7 @@ app.on("before-quit", (event) => {
       // Shut down agentBridge BEFORE HTTP servers so agy acp keep-alive sockets close first
       await safeRun(() => agentBridge?.shutdown());
       await safeRun(() => builtInBrowserMcp?.stop());
+      await safeRun(() => relayClientInstance?.dispose());
       await safeRun(() => lanWebUiServer?.stop());
       await safeRun(() => previewManager?.destroy());
       await safeRun(() => launcherService?.destroy());

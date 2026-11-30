@@ -13,6 +13,12 @@ import {
   normalizeBaseUrl,
   suggestHostName,
 } from "../services/pairLinkParser.ts";
+import {
+  fetchRelayHosts,
+  loginRelayAccount,
+  type RelayAccountSession,
+  type RelayRemoteHost,
+} from "../services/relayClient.ts";
 import { SseManager } from "../services/sseManager.ts";
 import {
   type ApprovalsSnapshot,
@@ -36,6 +42,7 @@ import {
 } from "../types/mobile.ts";
 
 export const MOBILE_HOSTS_STORAGE_KEY = "agy_mobile_hosts_v1";
+export const MOBILE_RELAY_STORAGE_KEY = "agy_mobile_relay_v1";
 
 interface PersistedHostStorage {
   hosts: HostProfile[];
@@ -167,6 +174,47 @@ function savePersistedHosts(hosts: HostProfile[], activeHostId: string | null): 
   }
 }
 
+function loadPersistedRelay(): RelayAccountSession | null {
+  const storage = getStorageSafe();
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(MOBILE_RELAY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RelayAccountSession>;
+    if (
+      typeof parsed.relayUrl === "string" &&
+      parsed.relayUrl.trim() &&
+      typeof parsed.username === "string" &&
+      parsed.username.trim() &&
+      typeof parsed.token === "string" &&
+      parsed.token.trim()
+    ) {
+      return {
+        relayUrl: parsed.relayUrl.trim(),
+        username: parsed.username.trim(),
+        token: parsed.token.trim(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedRelay(session: RelayAccountSession | null): void {
+  const storage = getStorageSafe();
+  if (!storage) return;
+  try {
+    if (!session) {
+      storage.removeItem(MOBILE_RELAY_STORAGE_KEY);
+    } else {
+      storage.setItem(MOBILE_RELAY_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function clearTranscriptReloadTimer(): void {
   if (transcriptReloadTimer !== null) {
     clearTimeout(transcriptReloadTimer);
@@ -216,6 +264,12 @@ export interface MobileStoreState {
   hosts: HostProfile[];
   activeHostId: string | null;
 
+  // Cloud Relay account & discovered hosts
+  relayAccount: RelayAccountSession | null;
+  relayHosts: RelayRemoteHost[];
+  relayLoading: boolean;
+  relayError: string | null;
+
   // Connection & server metadata
   connectionStatus: ConnectionStatus;
   connectionError: string | null;
@@ -253,6 +307,15 @@ export interface MobileStoreState {
   probeHostLatency: (hostId?: string) => Promise<number | null>;
 
   // Actions: Auth & Connection
+  loginRelay: (input: {
+    relayUrl: string;
+    username: string;
+    password: string;
+    register?: boolean;
+  }) => Promise<RelayRemoteHost[]>;
+  refreshRelayHosts: () => Promise<RelayRemoteHost[]>;
+  connectRelayHost: (host: RelayRemoteHost) => Promise<boolean>;
+  logoutRelay: () => void;
   pairHost: (input: {
     baseUrl: string;
     code: string;
@@ -293,6 +356,7 @@ function getInitialPersistedState(): PersistedHostStorage {
 }
 
 const initialPersisted = getInitialPersistedState();
+const initialRelayAccount = loadPersistedRelay();
 
 export const useMobileStore = create<MobileStoreState>((set, get) => {
   const getActiveHost = (): HostProfile | null => {
@@ -355,6 +419,11 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     hosts: initialPersisted.hosts,
     activeHostId: initialPersisted.activeHostId,
 
+    relayAccount: initialRelayAccount,
+    relayHosts: [],
+    relayLoading: false,
+    relayError: null,
+
     connectionStatus: "disconnected",
     connectionError: null,
     capabilities: { ...DEFAULT_REMOTE_CAPABILITIES },
@@ -384,6 +453,65 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       set({
         hosts: loaded.hosts,
         activeHostId: loaded.activeHostId,
+        relayAccount: loadPersistedRelay(),
+      });
+    },
+
+    async loginRelay(input) {
+      set({ relayLoading: true, relayError: null });
+      try {
+        const account = await loginRelayAccount(input);
+        savePersistedRelay(account);
+        set({ relayAccount: account });
+        const hosts = await fetchRelayHosts(account.relayUrl, account.token);
+        set({ relayHosts: hosts, relayLoading: false, relayError: null });
+        return hosts;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set({ relayLoading: false, relayError: msg });
+        throw err;
+      }
+    },
+
+    async refreshRelayHosts() {
+      const account = get().relayAccount;
+      if (!account) return [];
+      set({ relayLoading: true, relayError: null });
+      try {
+        const hosts = await fetchRelayHosts(account.relayUrl, account.token);
+        set({ relayHosts: hosts, relayLoading: false, relayError: null });
+        return hosts;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set({ relayLoading: false, relayError: msg });
+        throw err;
+      }
+    },
+
+    async connectRelayHost(remoteHost) {
+      const account = get().relayAccount;
+      if (!account) {
+        throw new Error("请先登录云端中继账号");
+      }
+      const saved = get().addOrUpdateHost({
+        name: remoteHost.name,
+        baseUrl: remoteHost.proxyBaseUrl,
+        connectionKind: "tunnel",
+        token: account.token,
+        deviceLabel: `${account.username} · Relay`,
+      });
+      await get().selectHost(saved.id, { autoConnect: true });
+      const status = get().connectionStatus;
+      return status === "live" || status === "connecting";
+    },
+
+    logoutRelay() {
+      savePersistedRelay(null);
+      set({
+        relayAccount: null,
+        relayHosts: [],
+        relayLoading: false,
+        relayError: null,
       });
     },
 
@@ -1282,6 +1410,10 @@ export function resetMobileStoreForTest(): void {
   useMobileStore.setState({
     hosts: [],
     activeHostId: null,
+    relayAccount: null,
+    relayHosts: [],
+    relayLoading: false,
+    relayError: null,
     connectionStatus: "disconnected",
     connectionError: null,
     capabilities: { ...DEFAULT_REMOTE_CAPABILITIES },

@@ -317,6 +317,15 @@ export class LanWebUiServer {
   private devices = new Map<string, StoredDevice>();
   private sseClients = new Map<ServerResponse, string>();
   private sseTickets = new Map<string, { deviceId: string; expiresAt: number }>();
+  private readonly relayBridgeToken = crypto.randomBytes(32).toString("hex");
+  private readonly relayBridgeDevice: StoredDevice = {
+    id: "relay-cloud-bridge",
+    label: "Cloud Relay",
+    userAgent: "AGY Cloud Relay",
+    pairedAt: Date.now(),
+    lastSeenAt: Date.now(),
+    tokenHash: sha256Buf(this.relayBridgeToken),
+  };
   private pairFailuresByIp = new Map<
     string,
     { count: number; windowStart: number; lockedUntil: number }
@@ -784,12 +793,20 @@ export class LanWebUiServer {
     return ticket;
   }
 
+  getRelayBridgeCredentials(): { port: number; token: string } | null {
+    if (!this.server?.listening) return null;
+    return { port: this.boundPort, token: this.relayBridgeToken };
+  }
+
   private consumeSseTicket(ticket: string, remoteIp: string): StoredDevice | null {
     const entry = this.sseTickets.get(ticket);
     if (!entry) return null;
     this.sseTickets.delete(ticket);
     if (entry.expiresAt <= Date.now()) return null;
-    const device = this.devices.get(entry.deviceId);
+    const device =
+      entry.deviceId === this.relayBridgeDevice.id && isLoopbackIp(remoteIp)
+        ? this.relayBridgeDevice
+        : this.devices.get(entry.deviceId);
     if (!device) return null;
     device.lastSeenAt = Date.now();
     device.lastIp = remoteIp;
@@ -924,6 +941,14 @@ export class LanWebUiServer {
   private matchDeviceByToken(rawToken: string, remoteIp: string): StoredDevice | null {
     if (!rawToken) return null;
     const candidateHash = sha256Buf(rawToken);
+    if (
+      isLoopbackIp(remoteIp) &&
+      constantTimeEquals(this.relayBridgeDevice.tokenHash, candidateHash)
+    ) {
+      this.relayBridgeDevice.lastSeenAt = Date.now();
+      this.relayBridgeDevice.lastIp = remoteIp;
+      return this.relayBridgeDevice;
+    }
     for (const device of this.devices.values()) {
       if (constantTimeEquals(device.tokenHash, candidateHash)) {
         device.lastSeenAt = Date.now();

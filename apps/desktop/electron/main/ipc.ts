@@ -67,6 +67,7 @@ import {
   normalizeLocalPreviewFilePath,
 } from "./previewArtifactProtocol.ts";
 import type { PreviewViewManager } from "./previewView.ts";
+import type { RelayTunnelClient } from "./relayClient.ts";
 import type { RemoteSshService } from "./remoteSshService.ts";
 import type { SchedulerService } from "./schedulerService.ts";
 import { isAppRendererOrigin } from "./security.ts";
@@ -471,6 +472,7 @@ export function registerIpcHandlers(deps: {
   power: PowerService;
   vaultSync: VaultSyncService;
   lanWebUi: LanWebUiServer;
+  relayClient?: RelayTunnelClient;
   voiceService: VoiceService;
   remoteSsh: RemoteSshService;
   computerUse: ComputerUseService;
@@ -500,6 +502,7 @@ export function registerIpcHandlers(deps: {
     power,
     vaultSync,
     lanWebUi,
+    relayClient,
     voiceService,
     remoteSsh,
     computerUse,
@@ -3227,6 +3230,48 @@ export function registerIpcHandlers(deps: {
       return status;
     },
   );
+
+  // --- Cloud Relay Login & Reverse Tunnel ---
+  ipcMain.handle("relay:getStatus", (ev) => {
+    assertTrustedIpcSender(ev);
+    if (!relayClient) {
+      throw new Error("Relay client not initialized");
+    }
+    return relayClient.getStatus();
+  });
+  ipcMain.handle(
+    "relay:loginAndConnect",
+    (
+      ev,
+      input: {
+        relayUrl: string;
+        username: string;
+        password: string;
+        hostName?: string;
+        register?: boolean;
+        autoConnect?: boolean;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      if (!relayClient) throw new Error("Relay client not initialized");
+      return relayClient.loginAndConnect(input);
+    },
+  );
+  ipcMain.handle("relay:connect", (ev) => {
+    assertTrustedIpcSender(ev);
+    if (!relayClient) throw new Error("Relay client not initialized");
+    return relayClient.connect();
+  });
+  ipcMain.handle("relay:disconnect", (ev) => {
+    assertTrustedIpcSender(ev);
+    if (!relayClient) throw new Error("Relay client not initialized");
+    return relayClient.disconnect();
+  });
+  ipcMain.handle("relay:logout", (ev) => {
+    assertTrustedIpcSender(ev);
+    if (!relayClient) throw new Error("Relay client not initialized");
+    return relayClient.logout();
+  });
 
   // --- Batch 9: Voice Dictation & Local/Custom STT (B9-VOICE-1) ---
   ipcMain.handle("voice:getSecretState", () => voiceService.getSecretState());

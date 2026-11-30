@@ -220,12 +220,19 @@ describe("format utilities & Unified Diff parser", () => {
 });
 
 describe("Mobile UI Screens & Components", () => {
-  it("renders PairingScreen with paste link and QR scan without MuMu preset", () => {
-    const html = renderToStaticMarkup(createElement(PairingScreen));
-    expect(html).toContain("粘贴配对链接");
-    expect(html).toContain("原生扫码");
-    expect(html).not.toContain("MuMu 本机");
-    expect(html).not.toContain("10.0.2.2:39393");
+  it("renders PairingScreen with cloud login mode by default and direct LAN/QR mode without MuMu preset", () => {
+    const cloudHtml = renderToStaticMarkup(createElement(PairingScreen));
+    expect(cloudHtml).toContain("云端账号直连");
+    expect(cloudHtml).toContain("自建中继域名");
+    expect(cloudHtml).toContain("登录并直连电脑");
+
+    const directHtml = renderToStaticMarkup(
+      createElement(PairingScreen, { initialMode: "direct" }),
+    );
+    expect(directHtml).toContain("粘贴配对链接");
+    expect(directHtml).toContain("原生扫码");
+    expect(directHtml).not.toContain("MuMu 本机");
+    expect(directHtml).not.toContain("10.0.2.2:39393");
   });
 
   it("renders BottomNav with approval and dirty file badges", () => {

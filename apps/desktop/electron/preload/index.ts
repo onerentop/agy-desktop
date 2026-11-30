@@ -390,6 +390,13 @@ const agyDesktop: AgyDesktopApi = {
     stopTunnel: () => ipcRenderer.invoke("lanWebUi:stopTunnel"),
     updateSettings: (patch) => ipcRenderer.invoke("lanWebUi:updateSettings", patch),
   },
+  relay: {
+    getStatus: () => ipcRenderer.invoke("relay:getStatus"),
+    loginAndConnect: (input) => ipcRenderer.invoke("relay:loginAndConnect", input),
+    connect: () => ipcRenderer.invoke("relay:connect"),
+    disconnect: () => ipcRenderer.invoke("relay:disconnect"),
+    logout: () => ipcRenderer.invoke("relay:logout"),
+  },
   voice: {
     getSecretState: () => ipcRenderer.invoke("voice:getSecretState"),
     saveApiKey: (apiKey) => ipcRenderer.invoke("voice:saveApiKey", apiKey),

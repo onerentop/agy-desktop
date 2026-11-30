@@ -28,6 +28,8 @@ import type {
   InstalledPlugin,
   InstructionsSnapshot,
   LanWebUiStatus,
+  RelayClientState,
+  RelayLoginInput,
   LauncherAction,
   LauncherStatus,
   LocalAppInfo,
@@ -967,6 +969,13 @@ export interface AgyDesktopApi {
     startTunnel: () => Promise<LanWebUiStatus>;
     stopTunnel: () => Promise<LanWebUiStatus>;
     updateSettings: (patch: { allowRemoteFullAccess?: boolean }) => Promise<LanWebUiStatus>;
+  };
+  relay: {
+    getStatus: () => Promise<RelayClientState>;
+    loginAndConnect: (input: RelayLoginInput) => Promise<RelayClientState>;
+    connect: () => Promise<RelayClientState>;
+    disconnect: () => Promise<RelayClientState>;
+    logout: () => Promise<RelayClientState>;
   };
   voice: {
     getSecretState: () => Promise<{ hasApiKey: boolean }>;

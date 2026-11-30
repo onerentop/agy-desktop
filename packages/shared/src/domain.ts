@@ -1191,6 +1191,34 @@ export interface LanWebUiStatus {
   allowRemoteFullAccess?: boolean;
 }
 
+export type RelayConnectionStatus =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "error";
+
+export interface RelayClientState {
+  status: RelayConnectionStatus;
+  relayUrl: string;
+  username: string;
+  hostId: string;
+  hostName: string;
+  loggedIn: boolean;
+  autoConnect: boolean;
+  connectedAt: number | null;
+  lastError: string | null;
+}
+
+export interface RelayLoginInput {
+  relayUrl: string;
+  username: string;
+  password: string;
+  hostName?: string;
+  register?: boolean;
+  autoConnect?: boolean;
+}
+
 export const RemoteHostAuthKindSchema = z.enum(["key", "password", "agent"]);
 export type RemoteHostAuthKind = z.infer<typeof RemoteHostAuthKindSchema>;
 

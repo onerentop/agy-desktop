@@ -1,0 +1,213 @@
+import http from "node:http";
+import { afterEach, describe, expect, it } from "vitest";
+import { RelayTunnelClient } from "../../desktop/electron/main/relayClient.ts";
+import { AgyRelayServer } from "../src/relayServer.ts";
+
+describe("AGY Relay End-to-End Tunnel (Auth, Tenant Isolation, HTTP & SSE)", () => {
+  let relay: AgyRelayServer | null = null;
+  let localBackend: http.Server | null = null;
+  let client: RelayTunnelClient | null = null;
+
+  afterEach(async () => {
+    await client?.dispose();
+    client = null;
+    await relay?.stop();
+    relay = null;
+    if (localBackend) {
+      const srv = localBackend;
+      localBackend = null;
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it("authenticates users, enforces tenant isolation, proxies REST & SSE over WebSocket tunnel, and handles reconnects", async () => {
+    const internalToken = "internal-local-bridge-secret";
+    const issuedTickets = new Set<string>();
+    const receivedPrompts: string[] = [];
+
+    // 1. Start a real local backend simulating LanWebUiServer (HTTP + SSE)
+    localBackend = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.method === "GET" && url.pathname === "/api/events") {
+        const ticket = url.searchParams.get("ticket") ?? "";
+        if (!issuedTickets.has(ticket)) {
+          res.writeHead(401, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid ticket" }));
+          return;
+        }
+        issuedTickets.delete(ticket);
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        });
+        res.write('event: agy\ndata: {"type":"text_delta","delta":"你好世界"}\n\n');
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.write('event: agy\ndata: {"type":"turn_completed","status":"completed"}\n\n');
+            res.end();
+          }
+        }, 40);
+        return;
+      }
+
+      if (req.headers.authorization !== `Bearer ${internalToken}`) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Missing internal bridge token" }));
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/api/status") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, label: "Cloud Relay", deviceId: "relay-cloud-bridge" }));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/events/ticket") {
+        const ticket = `tkt_${Math.random().toString(36).slice(2, 10)}`;
+        issuedTickets.add(ticket);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ticket, expiresInMs: 30_000 }));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/sessions/s1/prompt") {
+        const chunks: Buffer[] = [];
+        req.on("data", (c: Buffer) => chunks.push(c));
+        req.on("end", () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { text?: string };
+          receivedPrompts.push(parsed.text ?? "");
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, turnId: "turn-e2e-1" }));
+        });
+        return;
+      }
+
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Not found" }));
+    });
+
+    await new Promise<void>((resolve) => localBackend!.listen(0, "127.0.0.1", () => resolve()));
+    const localAddr = localBackend.address();
+    const localPort = typeof localAddr === "object" && localAddr ? localAddr.port : 0;
+
+    // 2. Start real AgyRelayServer
+    relay = new AgyRelayServer({
+      host: "127.0.0.1",
+      port: 0,
+      allowRegistration: true,
+      seedAdmin: { username: "alice", password: "alice-password-123" },
+    });
+    const relayAddr = await relay.start();
+    const relayBase = `http://127.0.0.1:${relayAddr.port}`;
+
+    // Health check
+    const healthRes = await fetch(`${relayBase}/relay/health`);
+    expect(healthRes.status).toBe(200);
+    expect(await healthRes.json()).toMatchObject({ ok: true, service: "agy-relay" });
+
+    // Register a second user (Bob) to verify strict tenant isolation
+    const bobReg = await fetch(`${relayBase}/relay/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "bob", password: "bob-password-123" }),
+    });
+    expect(bobReg.status).toBe(201);
+    const bobToken = ((await bobReg.json()) as { token: string }).token;
+
+    // 3. Desktop RelayTunnelClient logs in as Alice and opens persistent WebSocket tunnel
+    client = new RelayTunnelClient({
+      stateFilePath: null,
+      desktopVersion: "0.1.0",
+      ensureLocalBackend: async () => ({ port: localPort, token: internalToken }),
+    });
+
+    const connectedState = await client.loginAndConnect({
+      relayUrl: relayBase,
+      username: "alice",
+      password: "alice-password-123",
+      hostName: "Alice Home PC",
+    });
+    expect(connectedState.status).toBe("connected");
+    expect(connectedState.loggedIn).toBe(true);
+    expect(connectedState.hostName).toBe("Alice Home PC");
+
+    // 4. Mobile logs in as Alice and discovers online host
+    const aliceLogin = await fetch(`${relayBase}/relay/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "alice", password: "alice-password-123" }),
+    });
+    expect(aliceLogin.status).toBe(200);
+    const aliceToken = ((await aliceLogin.json()) as { token: string }).token;
+
+    const hostsRes = await fetch(`${relayBase}/relay/hosts`, {
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    });
+    expect(hostsRes.status).toBe(200);
+    const { hosts } = (await hostsRes.json()) as {
+      hosts: Array<{ hostId: string; name: string; online: boolean; proxyBaseUrl: string }>;
+    };
+    expect(hosts).toHaveLength(1);
+    expect(hosts[0]?.online).toBe(true);
+    expect(hosts[0]?.name).toBe("Alice Home PC");
+    const proxyBaseUrl = hosts[0]!.proxyBaseUrl;
+
+    // 5. Tenant isolation: Bob MUST be forbidden from accessing Alice's host
+    const bobAttempt = await fetch(`${proxyBaseUrl}/api/status`, {
+      headers: { Authorization: `Bearer ${bobToken}` },
+    });
+    expect(bobAttempt.status).toBe(403);
+
+    // 6. Alice accesses REST GET & POST through tunnel
+    const statusRes = await fetch(`${proxyBaseUrl}/api/status`, {
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    });
+    expect(statusRes.status).toBe(200);
+    expect(await statusRes.json()).toMatchObject({ ok: true, label: "Cloud Relay" });
+
+    const promptRes = await fetch(`${proxyBaseUrl}/api/sessions/s1/prompt`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${aliceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ text: "检查公网直连状态" }),
+    });
+    expect(promptRes.status).toBe(200);
+    expect(await promptRes.json()).toMatchObject({ ok: true, turnId: "turn-e2e-1" });
+    expect(receivedPrompts).toEqual(["检查公网直连状态"]);
+
+    // 7. Real SSE stream through tunnel via single-use ticket (no Authorization header on GET /api/events)
+    const ticketRes = await fetch(`${proxyBaseUrl}/api/events/ticket`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    });
+    expect(ticketRes.status).toBe(200);
+    const { ticket } = (await ticketRes.json()) as { ticket: string };
+    expect(ticket).toBeTruthy();
+
+    const sseRes = await fetch(`${proxyBaseUrl}/api/events?ticket=${encodeURIComponent(ticket)}`);
+    expect(sseRes.status).toBe(200);
+    const sseBody = await sseRes.text();
+    expect(sseBody).toContain("你好世界");
+    expect(sseBody).toContain("turn_completed");
+
+    // Reusing single-use ticket MUST be rejected with 401
+    const replaySse = await fetch(`${proxyBaseUrl}/api/events?ticket=${encodeURIComponent(ticket)}`);
+    expect(replaySse.status).toBe(401);
+
+    // 8. Disconnect returns 503; reconnect restores 200 immediately
+    await client.disconnect();
+    const offlineRes = await fetch(`${proxyBaseUrl}/api/status`, {
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    });
+    expect(offlineRes.status).toBe(503);
+
+    await client.connect();
+    const recoveredRes = await fetch(`${proxyBaseUrl}/api/status`, {
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    });
+    expect(recoveredRes.status).toBe(200);
+  });
+});

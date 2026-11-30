@@ -162,6 +162,8 @@ importers:
         specifier: ^8.4.0
         version: 8.4.0(@types/node@24.19.4)(jiti@2.7.0)
 
+  apps/relay: {}
+
   packages/antigravity-acp:
     dependencies:
       '@agentclientprotocol/sdk':
