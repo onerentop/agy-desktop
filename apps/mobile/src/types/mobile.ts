@@ -1,4 +1,5 @@
 import type {
+  AcpNormalizedEvent,
   BackgroundTaskSummary,
   FileTreeNode,
   LanPairedDevice,
@@ -91,6 +92,7 @@ export interface RemoteServerCapabilities {
   gitCommit?: boolean;
   preview?: boolean;
   visualRenders?: boolean;
+  computerUse?: boolean;
 }
 
 export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
@@ -118,7 +120,57 @@ export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
   gitCommit: false,
   preview: false,
   visualRenders: false,
+  computerUse: false,
 };
+
+export interface MobileComputerUseGrant {
+  id: string;
+  sessionId: string | null;
+  grantedAt: number;
+  expiresAt: number;
+  maxSteps: number;
+  stepsUsed: number;
+  revoked: boolean;
+}
+
+export interface MobileComputerUsePolicyState {
+  enabled: boolean;
+  defaultMaxSteps: number;
+  defaultTtlSeconds: number;
+  activeGrant: MobileComputerUseGrant | null;
+}
+
+export interface MobileComputerGrantNeededEvent {
+  sessionId: string | null;
+  toolName: string;
+  code: string;
+  reason: string;
+  timestamp: number;
+}
+
+export interface MobileComputerStatusResponse {
+  policy: MobileComputerUsePolicyState;
+  pendingGrantPrompt: MobileComputerGrantNeededEvent | null;
+  lastActionLabel: string | null;
+  emergencyShortcut: string;
+}
+
+export interface MobileComputerPolicyChangedSseEvent {
+  type: "computer_policy_changed";
+  policy: MobileComputerUsePolicyState;
+  lastActionLabel?: string | null;
+  emergencyShortcut?: string;
+  reason?: string;
+}
+
+export interface MobileComputerGrantNeededSseEvent extends MobileComputerGrantNeededEvent {
+  type: "computer_grant_needed";
+}
+
+export type MobileSseEvent =
+  | AcpNormalizedEvent
+  | MobileComputerPolicyChangedSseEvent
+  | MobileComputerGrantNeededSseEvent;
 
 export interface VisualRenderContentResponse {
   ok: boolean;

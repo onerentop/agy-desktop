@@ -1,5 +1,4 @@
-import type { AcpNormalizedEvent } from "@agy-desktop/shared";
-import type { ConnectionStatus } from "../types/mobile.ts";
+import type { ConnectionStatus, MobileSseEvent } from "../types/mobile.ts";
 import { type MobileApiClient, MobileApiError } from "./apiClient.ts";
 import { getMobileBridge, type MobileBridge, type SseSubscriptionHandle } from "./nativeBridge.ts";
 
@@ -22,7 +21,7 @@ export function computeReconnectDelayMs(
 
 export interface SseManagerCallbacks {
   onStatusChange: (status: ConnectionStatus, detail?: string) => void;
-  onEvent: (event: AcpNormalizedEvent) => void;
+  onEvent: (event: MobileSseEvent) => void;
   onReconnectSync: () => void;
   onUnauthorized: (message: string) => void;
 }
@@ -232,7 +231,7 @@ export class SseManager {
           }
           if (eventName !== "agy" && eventName !== "message") return;
           try {
-            const parsed = JSON.parse(data) as AcpNormalizedEvent;
+            const parsed = JSON.parse(data) as MobileSseEvent;
             if (parsed && typeof parsed === "object" && "type" in parsed) {
               this.callbacks.onEvent(parsed);
             }

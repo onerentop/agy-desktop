@@ -42,19 +42,41 @@ export class RustHostClient {
   static resolveBinaryPath(): string {
     const exeName =
       process.platform === "win32" ? "agy-desktop-host-core.exe" : "agy-desktop-host-core";
-    const candidates = [
+    const explicit = [
       process.env.AGY_HOST_CORE_BIN,
       path.resolve(process.resourcesPath ?? "", "bin", exeName),
+    ].filter((value): value is string => Boolean(value));
+
+    for (const candidate of explicit) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+
+    // In development, both target/release and target/debug may exist; pick whichever was built most recently
+    // so `pnpm run build:host` (debug) is never silently shadowed by a stale release binary.
+    const devCandidates = [
       path.resolve(process.cwd(), "target", "release", exeName),
       path.resolve(process.cwd(), "target", "debug", exeName),
       path.resolve(process.cwd(), "..", "..", "target", "release", exeName),
       path.resolve(process.cwd(), "..", "..", "target", "debug", exeName),
-    ].filter((value): value is string => Boolean(value));
+    ];
 
-    for (const candidate of candidates) {
-      if (fs.existsSync(candidate)) {
-        return candidate;
+    let newestPath: string | null = null;
+    let newestMtime = -1;
+    for (const candidate of devCandidates) {
+      try {
+        const st = fs.statSync(candidate);
+        if (st.isFile() && st.mtimeMs > newestMtime) {
+          newestMtime = st.mtimeMs;
+          newestPath = candidate;
+        }
+      } catch {
+        // Ignore missing candidates
       }
+    }
+    if (newestPath) {
+      return newestPath;
     }
     return path.resolve(process.cwd(), "..", "..", "target", "debug", exeName);
   }

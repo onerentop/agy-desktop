@@ -17,6 +17,9 @@ import type {
   ComputerActionInput,
   ComputerActionResult,
   ComputerCaptureSource,
+  ComputerDisplayMetrics,
+  ComputerGrantNeededEvent,
+  ComputerPolicyChangedEvent,
   ComputerUseGrant,
   ComputerUsePolicyState,
   ContextCheckpoint,
@@ -1045,6 +1048,7 @@ export interface AgyDesktopApi {
   };
   computer: {
     getPolicyState: () => Promise<ComputerUsePolicyState>;
+    getDisplayMetrics: () => Promise<ComputerDisplayMetrics>;
     updateSettings: (input: {
       enabled?: boolean;
       defaultMaxSteps?: number;
@@ -1059,6 +1063,8 @@ export interface AgyDesktopApi {
     emergencyStop: () => Promise<ComputerUsePolicyState>;
     listCaptureSources: () => Promise<ComputerCaptureSource[]>;
     executeAction: (input: ComputerActionInput) => Promise<ComputerActionResult>;
+    onPolicyChanged: (listener: (event: ComputerPolicyChangedEvent) => void) => () => void;
+    onGrantNeeded: (listener: (event: ComputerGrantNeededEvent) => void) => () => void;
   };
   translate: {
     thought: (text: string, targetLang?: string) => Promise<{ text: string; translated: boolean }>;

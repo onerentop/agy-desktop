@@ -1,5 +1,4 @@
 import type {
-  AcpNormalizedEvent,
   BackgroundTaskSummary,
   ModelOption,
   PlanApproval,
@@ -38,7 +37,11 @@ import {
   type LiveProcessTimelineItem,
   type LiveStreamState,
   type LiveToolCallItem,
+  type MobileComputerGrantNeededEvent,
+  type MobileComputerStatusResponse,
+  type MobileComputerUsePolicyState,
   type MobileSnippetItem,
+  type MobileSseEvent,
   type NotificationPrefs,
   type PreviewContentResponse,
   type QuotaViewState,
@@ -672,7 +675,7 @@ function getDefaultDeviceLabel(): string {
   return bridge.platform === "ios" ? "AGY iPhone" : "AGY Android";
 }
 
-function extractEventSessionId(event: AcpNormalizedEvent): string | null {
+function extractEventSessionId(event: MobileSseEvent): string | null {
   if ("sessionId" in event && typeof event.sessionId === "string") {
     return event.sessionId;
   }
@@ -732,6 +735,12 @@ export interface MobileStoreState {
 
   // Desktop account & model quota snapshot
   quota: QuotaViewState;
+
+  // Computer Use remote lease & emergency stop state
+  computerPolicy: MobileComputerUsePolicyState | null;
+  computerGrantPrompt: MobileComputerGrantNeededEvent | null;
+  computerLastAction: string | null;
+  computerBusy: boolean;
 
   // Voice dictation & TTS preferences / runtime state
   voiceEngine: VoiceEngineMode;
@@ -830,8 +839,18 @@ export interface MobileStoreState {
 
   // Actions: Event dispatch & utility
   translateThought: (text: string, targetLang?: string) => Promise<TranslateThoughtResponse>;
-  handleAgyEvent: (event: AcpNormalizedEvent) => void;
+  handleAgyEvent: (event: MobileSseEvent) => void;
   clearError: () => void;
+
+  // Actions: Computer Use remote lease & emergency stop
+  refreshComputerStatus: () => Promise<MobileComputerStatusResponse | null>;
+  grantComputerLease: (input?: {
+    sessionId?: string | null;
+    maxSteps?: number;
+    ttlSeconds?: number;
+  }) => Promise<MobileComputerUsePolicyState>;
+  emergencyStopComputer: () => Promise<MobileComputerUsePolicyState>;
+  dismissComputerGrantPrompt: () => void;
 
   // Actions: Snippets & Notification Prefs
   addSnippet: (input: { title: string; content: string }) => MobileSnippetItem;
@@ -998,6 +1017,10 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     approvals: { ...EMPTY_APPROVALS },
     pendingApprovalCount: 0,
     quota: { ...EMPTY_QUOTA },
+    computerPolicy: null,
+    computerGrantPrompt: null,
+    computerLastAction: null,
+    computerBusy: false,
 
     voiceEngine: initialVoicePrefs.voiceEngine,
     voiceLanguage: initialVoicePrefs.voiceLanguage,
@@ -1181,6 +1204,10 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
               approvals: { ...EMPTY_APPROVALS },
               pendingApprovalCount: 0,
               quota: { ...EMPTY_QUOTA },
+              computerPolicy: null,
+              computerGrantPrompt: null,
+              computerLastAction: null,
+              computerBusy: false,
             }
           : {}),
       });
@@ -1225,6 +1252,10 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         approvals: { ...EMPTY_APPROVALS },
         pendingApprovalCount: 0,
         quota: { ...EMPTY_QUOTA },
+        computerPolicy: null,
+        computerGrantPrompt: null,
+        computerLastAction: null,
+        computerBusy: false,
         lastError: null,
       });
 
@@ -1428,7 +1459,13 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       clearOfflineReconnect();
       stopActiveSse();
       clearTranscriptReloadTimer();
-      set({ connectionStatus: "disconnected" });
+      set({
+        connectionStatus: "disconnected",
+        computerPolicy: null,
+        computerGrantPrompt: null,
+        computerLastAction: null,
+        computerBusy: false,
+      });
     },
 
     async logoutActiveHost(revoke = true) {
@@ -1469,6 +1506,10 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         approvals: { ...EMPTY_APPROVALS },
         pendingApprovalCount: 0,
         quota: { ...EMPTY_QUOTA },
+        computerPolicy: null,
+        computerGrantPrompt: null,
+        computerLastAction: null,
+        computerBusy: false,
       });
     },
 
@@ -1551,6 +1592,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         await Promise.all([statusTask, get().loadSessions(), get().loadApprovals()]);
         if (get().capabilities.quota) {
           void get().loadQuota({ silent: true });
+        }
+        if (get().capabilities.computerUse) {
+          void get().refreshComputerStatus();
         }
         const sid = get().activeSessionId;
         if (sid) {
@@ -1918,7 +1962,53 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       }
     },
 
-    handleAgyEvent(event: AcpNormalizedEvent) {
+    handleAgyEvent(event: MobileSseEvent) {
+      if (event.type === "computer_policy_changed") {
+        set((state) => {
+          const policy = event.policy ?? null;
+          const grant = policy?.activeGrant ?? null;
+          const hasEffectiveGrant = Boolean(
+            policy?.enabled &&
+              grant &&
+              !grant.revoked &&
+              grant.expiresAt > Date.now() &&
+              grant.stepsUsed < grant.maxSteps,
+          );
+          return {
+            computerPolicy: policy,
+            ...(event.lastActionLabel !== undefined
+              ? { computerLastAction: event.lastActionLabel }
+              : {}),
+            computerGrantPrompt: hasEffectiveGrant ? null : state.computerGrantPrompt,
+          };
+        });
+        return;
+      }
+
+      if (event.type === "computer_grant_needed") {
+        const prompt: MobileComputerGrantNeededEvent = {
+          sessionId: event.sessionId ?? null,
+          toolName: event.toolName,
+          code: event.code,
+          reason: event.reason,
+          timestamp: event.timestamp,
+        };
+        set({ computerGrantPrompt: prompt });
+        if (get().notificationPrefs.onApproval) {
+          const notifyKey = `computer_grant:${prompt.sessionId ?? "global"}:${prompt.timestamp}`;
+          if (markNotifiedOnce(notifiedLifecycleKeys, notifyKey)) {
+            const bridge = getMobileBridge();
+            void bridge.haptic({ style: "warning" });
+            void bridge.notifyApproval({
+              title: "AI 请求电脑操控授权",
+              body: prompt.reason || `请求执行 ${prompt.toolName}`,
+              ...(prompt.sessionId ? { sessionId: prompt.sessionId } : {}),
+            });
+          }
+        }
+        return;
+      }
+
       const sid = extractEventSessionId(event);
       const activeSid = get().activeSessionId;
 
@@ -2345,6 +2435,111 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       set({ lastError: null, connectionError: null });
     },
 
+    async refreshComputerStatus(): Promise<MobileComputerStatusResponse | null> {
+      const host = getActiveHost();
+      if (!host?.token || !get().capabilities.computerUse) {
+        return null;
+      }
+      const reqSeq = hostConnectSeq;
+      const targetHostId = host.id;
+      const client = ensureClientForActiveHost();
+      try {
+        const res = await client.getComputerStatus();
+        if (reqSeq !== hostConnectSeq || get().activeHostId !== targetHostId) {
+          return null;
+        }
+        set({
+          computerPolicy: res.policy ?? null,
+          computerGrantPrompt: res.pendingGrantPrompt ?? null,
+          computerLastAction: res.lastActionLabel ?? null,
+        });
+        return res;
+      } catch (err) {
+        if (reqSeq !== hostConnectSeq || get().activeHostId !== targetHostId) {
+          return null;
+        }
+        if (err instanceof MobileApiError && err.code === "unauthorized") {
+          handleUnauthorizedError(err.message);
+        }
+        return null;
+      }
+    },
+
+    async grantComputerLease(input?: {
+      sessionId?: string | null;
+      maxSteps?: number;
+      ttlSeconds?: number;
+    }): Promise<MobileComputerUsePolicyState> {
+      const host = getActiveHost();
+      const reqSeq = hostConnectSeq;
+      const targetHostId = host?.id ?? null;
+      const client = ensureClientForActiveHost();
+      const bridge = getMobileBridge();
+      set({ computerBusy: true });
+      try {
+        const res = await client.grantComputerLease(input);
+        if (reqSeq === hostConnectSeq && get().activeHostId === targetHostId) {
+          set({
+            computerPolicy: res.policy,
+            computerGrantPrompt: null,
+          });
+          void bridge.haptic({ style: "success" });
+        }
+        return res.policy;
+      } catch (err) {
+        if (reqSeq === hostConnectSeq && get().activeHostId === targetHostId) {
+          if (err instanceof MobileApiError && err.code === "unauthorized") {
+            handleUnauthorizedError(err.message);
+          } else {
+            void bridge.haptic({ style: "error" });
+          }
+        }
+        throw err;
+      } finally {
+        if (reqSeq === hostConnectSeq && get().activeHostId === targetHostId) {
+          set({ computerBusy: false });
+        }
+      }
+    },
+
+    async emergencyStopComputer(): Promise<MobileComputerUsePolicyState> {
+      const host = getActiveHost();
+      const reqSeq = hostConnectSeq;
+      const targetHostId = host?.id ?? null;
+      const client = ensureClientForActiveHost();
+      const bridge = getMobileBridge();
+      set({ computerBusy: true });
+      try {
+        const res = await client.emergencyStopComputer();
+        if (reqSeq === hostConnectSeq && get().activeHostId === targetHostId) {
+          set({
+            computerPolicy: res.policy,
+            computerGrantPrompt: null,
+            computerLastAction: null,
+          });
+          void bridge.haptic({ style: "warning" });
+        }
+        return res.policy;
+      } catch (err) {
+        if (reqSeq === hostConnectSeq && get().activeHostId === targetHostId) {
+          if (err instanceof MobileApiError && err.code === "unauthorized") {
+            handleUnauthorizedError(err.message);
+          } else {
+            void bridge.haptic({ style: "error" });
+          }
+        }
+        throw err;
+      } finally {
+        if (reqSeq === hostConnectSeq && get().activeHostId === targetHostId) {
+          set({ computerBusy: false });
+        }
+      }
+    },
+
+    dismissComputerGrantPrompt() {
+      set({ computerGrantPrompt: null });
+    },
+
     addSnippet(input) {
       const title = input.title.trim().slice(0, 60) || "自定义指令";
       const content = input.content.trim().slice(0, 4_000);
@@ -2642,6 +2837,10 @@ export function resetMobileStoreForTest(): void {
     approvals: { ...EMPTY_APPROVALS },
     pendingApprovalCount: 0,
     quota: { ...EMPTY_QUOTA },
+    computerPolicy: null,
+    computerGrantPrompt: null,
+    computerLastAction: null,
+    computerBusy: false,
     voiceEngine: DEFAULT_VOICE_PREFS.voiceEngine,
     voiceLanguage: DEFAULT_VOICE_PREFS.voiceLanguage,
     voiceTtsRate: DEFAULT_VOICE_PREFS.voiceTtsRate,

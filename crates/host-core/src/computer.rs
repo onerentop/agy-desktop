@@ -103,7 +103,7 @@ fn process_matches(candidate: &str, blocked: &str) -> bool {
 fn allows_empty_target_process(action_kind: &str) -> bool {
     matches!(
         action_kind.trim().to_ascii_lowercase().as_str(),
-        "list_sources" | "open_url" | "screenshot"
+        "list_sources" | "open_url" | "screenshot" | "get_active_window" | "wait"
     )
 }
 
@@ -410,6 +410,187 @@ impl ComputerUseEngine {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.active_grant.take().is_some()
     }
+
+    /// Lightweight check used during multi-step drags or typing loops to abort immediately
+    /// if the lease was revoked/expired or Computer Use was disabled mid-action.
+    pub fn has_active_valid_grant(&self, session_id: Option<&str>) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.enabled {
+            return false;
+        }
+        let Some(ref active) = guard.active_grant else {
+            return false;
+        };
+        if active.grant.revoked {
+            return false;
+        }
+        if let Some(ref bound) = active.grant.session_id {
+            if session_id != Some(bound.as_str()) {
+                return false;
+            }
+        }
+        let now = now_ms();
+        Instant::now() < active.expires_instant
+            && now < active.grant.expires_at
+            && now >= active.grant.granted_at
+    }
+
+    /// Pre-checks enabled flag and active lease validity (without consuming a step) so actions
+    /// that inspect OS state (such as `focus_hint` window enumeration) stay strictly gated.
+    pub fn preflight_lease_check(&self, session_id: Option<&str>) -> ComputerUseCheckResult {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.enabled {
+            return ComputerUseCheckResult {
+                allowed: false,
+                code: "COMPUTER_USE_DISABLED".to_string(),
+                reason: "Computer Use is currently disabled.".to_string(),
+                remaining_steps: 0,
+            };
+        }
+        let Some(ref active) = guard.active_grant else {
+            return ComputerUseCheckResult {
+                allowed: false,
+                code: "NO_ACTIVE_GRANT".to_string(),
+                reason: "No active Computer Use lease grant. Request a lease first.".to_string(),
+                remaining_steps: 0,
+            };
+        };
+        if active.grant.revoked {
+            guard.active_grant = None;
+            return ComputerUseCheckResult {
+                allowed: false,
+                code: "GRANT_REVOKED".to_string(),
+                reason: "Active Computer Use lease was revoked.".to_string(),
+                remaining_steps: 0,
+            };
+        }
+        if let Some(ref bound_session) = active.grant.session_id {
+            if session_id != Some(bound_session.as_str()) {
+                return ComputerUseCheckResult {
+                    allowed: false,
+                    code: "GRANT_SESSION_MISMATCH".to_string(),
+                    reason: "Active Computer Use lease is bound to a different session."
+                        .to_string(),
+                    remaining_steps: active
+                        .grant
+                        .max_steps
+                        .saturating_sub(active.grant.steps_used),
+                };
+            }
+        }
+        let now = now_ms();
+        if Instant::now() >= active.expires_instant
+            || now >= active.grant.expires_at
+            || now < active.grant.granted_at
+        {
+            guard.active_grant = None;
+            return ComputerUseCheckResult {
+                allowed: false,
+                code: "GRANT_EXPIRED".to_string(),
+                reason: "Computer Use lease has expired. Request a fresh grant.".to_string(),
+                remaining_steps: 0,
+            };
+        }
+        if active.grant.steps_used >= active.grant.max_steps {
+            return ComputerUseCheckResult {
+                allowed: false,
+                code: "STEP_BUDGET_EXHAUSTED".to_string(),
+                reason: format!(
+                    "Computer Use step budget exhausted ({}/{}).",
+                    active.grant.steps_used, active.grant.max_steps
+                ),
+                remaining_steps: 0,
+            };
+        }
+        ComputerUseCheckResult {
+            allowed: true,
+            code: "LEASE_OK".to_string(),
+            reason: "Lease valid.".to_string(),
+            remaining_steps: active
+                .grant
+                .max_steps
+                .saturating_sub(active.grant.steps_used),
+        }
+    }
+
+    /// Pre-checks a secondary target (e.g. drag start or end point) without consuming a lease step.
+    pub fn validate_target_only(
+        &self,
+        target_process: &str,
+        target_window_title: &str,
+        target_pid: Option<u32>,
+        self_pid: Option<u32>,
+        action_kind: &str,
+    ) -> ComputerUseCheckResult {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let current_remaining = guard
+            .active_grant
+            .as_ref()
+            .map(|a| a.grant.max_steps.saturating_sub(a.grant.steps_used))
+            .unwrap_or(0);
+        if !guard.enabled {
+            return ComputerUseCheckResult {
+                allowed: false,
+                code: "COMPUTER_USE_DISABLED".to_string(),
+                reason: "Computer Use is currently disabled.".to_string(),
+                remaining_steps: 0,
+            };
+        }
+        if is_self_target(target_pid, self_pid, target_window_title) {
+            return ComputerUseCheckResult {
+                allowed: false,
+                code: "SELF_TARGET_BLOCKED".to_string(),
+                reason: "Blocked attempt to control AGY Desktop's own window or process.".to_string(),
+                remaining_steps: current_remaining,
+            };
+        }
+        let proc_norm = normalize_process_name(target_process);
+        if proc_norm.is_empty() && !allows_empty_target_process(action_kind) {
+            return ComputerUseCheckResult {
+                allowed: false,
+                code: "UNKNOWN_TARGET_PROCESS_BLOCKED".to_string(),
+                reason: format!(
+                    "Action '{action_kind}' requires an identified target process (fail-closed)."
+                ),
+                remaining_steps: current_remaining,
+            };
+        }
+        if !proc_norm.is_empty()
+            && HARD_BLOCKED_PROCESSES
+                .iter()
+                .any(|blocked| process_matches(&proc_norm, blocked))
+        {
+            return ComputerUseCheckResult {
+                allowed: false,
+                code: "HARD_BLACKLIST_BLOCKED".to_string(),
+                reason: format!(
+                    "Target process '{proc_norm}' is protected by the non-bypassable system security blacklist."
+                ),
+                remaining_steps: current_remaining,
+            };
+        }
+        if !proc_norm.is_empty()
+            && guard
+                .custom_blocked_processes
+                .iter()
+                .any(|blocked| process_matches(&proc_norm, blocked))
+        {
+            return ComputerUseCheckResult {
+                allowed: false,
+                code: "CUSTOM_BLACKLIST_BLOCKED".to_string(),
+                reason: format!(
+                    "Target process '{proc_norm}' is blocked by user custom blacklist."
+                ),
+                remaining_steps: current_remaining,
+            };
+        }
+        ComputerUseCheckResult {
+            allowed: true,
+            code: "TARGET_OK".to_string(),
+            reason: "Target verified.".to_string(),
+            remaining_steps: current_remaining,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -695,5 +876,36 @@ mod tests {
         let updated = engine.update_settings(Some(true), Some(10), Some(60), None);
         assert!(updated.enabled);
         assert!(!engine.emergency_stop());
+    }
+
+    #[test]
+    fn validate_target_only_blocks_without_consuming_steps_and_active_grant_tracks_stop() {
+        let engine = ComputerUseEngine::new();
+        engine.update_settings(Some(true), Some(3), Some(60), Some(vec!["slack.exe".into()]));
+        let _grant = engine
+            .request_grant(Some("sess-1"), Some(3), Some(60))
+            .expect("grant");
+
+        assert!(engine.has_active_valid_grant(Some("sess-1")));
+        assert!(!engine.has_active_valid_grant(Some("sess-other")));
+
+        // Hard blacklist, custom blacklist, and self-target blocked without burning budget
+        let hard = engine.validate_target_only("1password.exe", "Vault", Some(10), Some(99), "drag");
+        assert!(!hard.allowed);
+        assert_eq!(hard.code, "HARD_BLACKLIST_BLOCKED");
+        assert_eq!(hard.remaining_steps, 3);
+
+        let self_hit = engine.validate_target_only("electron.exe", "AGY Desktop", Some(99), Some(99), "drag");
+        assert!(!self_hit.allowed);
+        assert_eq!(self_hit.code, "SELF_TARGET_BLOCKED");
+        assert_eq!(self_hit.remaining_steps, 3);
+
+        let ok = engine.validate_target_only("notepad.exe", "Draft", Some(12), Some(99), "drag");
+        assert!(ok.allowed);
+        assert_eq!(ok.remaining_steps, 3);
+
+        // Emergency stop immediately invalidates active grant for mid-drag/mid-type abort checks
+        assert!(engine.emergency_stop());
+        assert!(!engine.has_active_valid_grant(Some("sess-1")));
     }
 }

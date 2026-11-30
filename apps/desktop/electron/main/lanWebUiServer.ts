@@ -7,6 +7,9 @@ import {
   type AttachmentInput,
   type BackgroundTaskOutput,
   type BackgroundTaskSummary,
+  type ComputerGrantNeededEvent,
+  type ComputerPolicyChangedEvent,
+  type ComputerUsePolicyState,
   type FileTreeNode,
   isValidVisualRenderId,
   type LanPairedDevice,
@@ -275,6 +278,14 @@ export interface LanWebUiDelegate {
       >
     | { ok: true; visualId: string; html: string; title?: string; height?: number }
     | { ok: false; error: string; status: number };
+  getComputerPolicy?: () => Promise<ComputerUsePolicyState>;
+  grantComputerLease?: (input?: {
+    sessionId?: string | null;
+    maxSteps?: number;
+    ttlSeconds?: number;
+  }) => Promise<ComputerUsePolicyState>;
+  emergencyStopComputer?: () => Promise<ComputerUsePolicyState>;
+  getComputerEmergencyShortcut?: () => string;
 }
 
 export type LanWebUiServerOptions = LanWebUiDelegate & {
@@ -1135,9 +1146,52 @@ export class LanWebUiServer {
     }
   }
 
+  private pendingComputerGrantPrompt: ComputerGrantNeededEvent | null = null;
+  private lastComputerActionLabel: string | null = null;
+
   broadcastEvent(event: AcpNormalizedEvent): void {
     if (this.sseClients.size === 0) return;
     const payload = `event: agy\ndata: ${JSON.stringify(event)}\n\n`;
+    for (const res of Array.from(this.sseClients.keys())) {
+      this.writeSseChunk(res, payload);
+    }
+  }
+
+  private isComputerGrantEffectivelyActive(policy: ComputerUsePolicyState | null | undefined): boolean {
+    const grant = policy?.activeGrant;
+    return Boolean(
+      policy?.enabled &&
+        grant &&
+        !grant.revoked &&
+        grant.expiresAt > Date.now() &&
+        grant.stepsUsed < grant.maxSteps,
+    );
+  }
+
+  broadcastComputerPolicyChanged(ev: ComputerPolicyChangedEvent): void {
+    if (ev.lastActionLabel !== undefined) {
+      this.lastComputerActionLabel = ev.lastActionLabel ?? null;
+    }
+    if (this.isComputerGrantEffectivelyActive(ev.policy)) {
+      this.pendingComputerGrantPrompt = null;
+    }
+    if (this.sseClients.size === 0) return;
+    const payload = `event: agy\ndata: ${JSON.stringify({
+      type: "computer_policy_changed",
+      ...ev,
+    })}\n\n`;
+    for (const res of Array.from(this.sseClients.keys())) {
+      this.writeSseChunk(res, payload);
+    }
+  }
+
+  broadcastComputerGrantNeeded(ev: ComputerGrantNeededEvent): void {
+    this.pendingComputerGrantPrompt = ev;
+    if (this.sseClients.size === 0) return;
+    const payload = `event: agy\ndata: ${JSON.stringify({
+      type: "computer_grant_needed",
+      ...ev,
+    })}\n\n`;
     for (const res of Array.from(this.sseClients.keys())) {
       this.writeSseChunk(res, payload);
     }
@@ -1907,6 +1961,11 @@ export class LanWebUiServer {
               gitCommit: Boolean(this.delegate.commitSessionChanges),
               preview: Boolean(this.delegate.listPreviewTargets),
               visualRenders: Boolean(this.delegate.readVisualRender),
+              computerUse: Boolean(
+                this.delegate.getComputerPolicy &&
+                  this.delegate.grantComputerLease &&
+                  this.delegate.emergencyStopComputer,
+              ),
             },
           });
           return;
@@ -1999,6 +2058,84 @@ export class LanWebUiServer {
           }
           const approvals = await this.delegate.getAllPendingApprovals();
           sendJson(res, 200, approvals);
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/computer/status") {
+          if (!this.delegate.getComputerPolicy) {
+            sendJson(res, 501, { error: "Computer Use endpoint is not configured" });
+            return;
+          }
+          const policy = await this.delegate.getComputerPolicy();
+          const now = Date.now();
+          if (
+            this.pendingComputerGrantPrompt &&
+            now - this.pendingComputerGrantPrompt.timestamp > 120_000
+          ) {
+            this.pendingComputerGrantPrompt = null;
+          }
+          if (this.isComputerGrantEffectivelyActive(policy)) {
+            this.pendingComputerGrantPrompt = null;
+          }
+          sendJson(res, 200, {
+            policy,
+            pendingGrantPrompt: this.pendingComputerGrantPrompt,
+            lastActionLabel: this.lastComputerActionLabel,
+            emergencyShortcut:
+              this.delegate.getComputerEmergencyShortcut?.() ?? "CommandOrControl+Shift+F12",
+          });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/computer/grant") {
+          if (!this.delegate.grantComputerLease) {
+            sendJson(res, 501, { error: "Computer Use grant endpoint is not configured" });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const sessionId =
+            typeof body.sessionId === "string" && body.sessionId.trim()
+              ? body.sessionId.trim()
+              : null;
+          const maxSteps =
+            typeof body.maxSteps === "number" && Number.isFinite(body.maxSteps)
+              ? Math.max(1, Math.min(200, Math.round(body.maxSteps)))
+              : undefined;
+          const ttlSeconds =
+            typeof body.ttlSeconds === "number" && Number.isFinite(body.ttlSeconds)
+              ? Math.max(15, Math.min(3600, Math.round(body.ttlSeconds)))
+              : undefined;
+          const policy = await this.delegate.grantComputerLease({
+            sessionId,
+            maxSteps,
+            ttlSeconds,
+          });
+          this.pendingComputerGrantPrompt = null;
+          this.delegate.onAudit?.(
+            "lan.computer_grant",
+            `Remote device ${authed.label} granted Computer Use lease`,
+            { deviceId: authed.id, sessionId, maxSteps, ttlSeconds },
+            "warn",
+          );
+          sendJson(res, 200, { ok: true, policy });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/computer/emergency-stop") {
+          if (!this.delegate.emergencyStopComputer) {
+            sendJson(res, 501, { error: "Computer Use stop endpoint is not configured" });
+            return;
+          }
+          const policy = await this.delegate.emergencyStopComputer();
+          this.pendingComputerGrantPrompt = null;
+          this.lastComputerActionLabel = null;
+          this.delegate.onAudit?.(
+            "lan.computer_emergency_stop",
+            `Remote device ${authed.label} triggered Computer Use emergency stop`,
+            { deviceId: authed.id },
+            "warn",
+          );
+          sendJson(res, 200, { ok: true, policy });
           return;
         }
 

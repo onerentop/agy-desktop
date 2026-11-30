@@ -16,6 +16,8 @@ import type {
   CreateSessionPayload,
   GitCommitResponse,
   MobileApiErrorCode,
+  MobileComputerStatusResponse,
+  MobileComputerUsePolicyState,
   ModelsResponse,
   PairResponse,
   PreviewContentResponse,
@@ -756,6 +758,30 @@ export class MobileApiClient {
       ...(typeof res?.height === "number" ? { height: res.height } : {}),
       ...(typeof res?.createdAt === "number" ? { createdAt: res.createdAt } : {}),
     };
+  }
+
+  async getComputerStatus(): Promise<MobileComputerStatusResponse> {
+    return this.request<MobileComputerStatusResponse>("GET", "/api/computer/status");
+  }
+
+  async grantComputerLease(input?: {
+    sessionId?: string | null;
+    maxSteps?: number;
+    ttlSeconds?: number;
+  }): Promise<{ ok: boolean; policy: MobileComputerUsePolicyState }> {
+    return this.request<{ ok: boolean; policy: MobileComputerUsePolicyState }>(
+      "POST",
+      "/api/computer/grant",
+      { body: input ?? {} },
+    );
+  }
+
+  async emergencyStopComputer(): Promise<{ ok: boolean; policy: MobileComputerUsePolicyState }> {
+    return this.request<{ ok: boolean; policy: MobileComputerUsePolicyState }>(
+      "POST",
+      "/api/computer/emergency-stop",
+      { body: {} },
+    );
   }
 }
 

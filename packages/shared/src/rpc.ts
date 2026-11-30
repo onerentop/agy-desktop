@@ -7,9 +7,11 @@ import type {
   AuthProfile,
   BackgroundTaskOutput,
   BackgroundTaskSummary,
+  ComputerDisplayMetrics,
   ComputerUseCheckResult,
   ComputerUseGrant,
   ComputerUsePolicyState,
+  ComputerWindowInfo,
   ContextCheckpoint,
   CustomMode,
   CustomSubagent,
@@ -879,6 +881,43 @@ export interface HostRpcMethods {
   "computer.emergencyStop": {
     params: Record<string, never>;
     result: ComputerUsePolicyState;
+  };
+  "computer.nativeInfo": {
+    params: Record<string, never>;
+    result: ComputerDisplayMetrics;
+  };
+  "computer.nativeExecute": {
+    params: {
+      actionKind: string;
+      sessionId?: string | null;
+      selfPid?: number | null;
+      x?: number;
+      y?: number;
+      fromX?: number;
+      fromY?: number;
+      toX?: number;
+      toY?: number;
+      button?: string;
+      clicks?: number;
+      modifiers?: string[];
+      deltaX?: number;
+      deltaY?: number;
+      text?: string;
+      submit?: boolean;
+      key?: string;
+      windowTitle?: string;
+      targetProcess?: string;
+    };
+    result: {
+      ok: boolean;
+      check: ComputerUseCheckResult;
+      message: string;
+      displayMetrics?: ComputerDisplayMetrics;
+      activeWindow?: ComputerWindowInfo | null;
+      targetWindow?: ComputerWindowInfo | null;
+      resolvedPoint?: { x: number; y: number };
+      cornerAbortTriggered?: boolean;
+    };
   };
 }
 

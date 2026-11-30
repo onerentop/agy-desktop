@@ -48,6 +48,7 @@ import {
   ModePermissionSheet,
   ModelPickerSheet,
 } from "../components/ComposerBottomSheets.tsx";
+import { ComputerUseBanner } from "../components/ComputerUseBanner.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
 import {
   isLikelyEnglishThought,
@@ -1055,6 +1056,9 @@ export function ChatScreen({
           </div>
         )
       ) : null}
+
+      {/* Computer Use Active Lease / Grant Prompt Banner */}
+      <ComputerUseBanner sessionId={activeSessionId} className="shrink-0 px-3 pt-2" />
 
       {/* Transcript & Live Stream Container */}
       <div className="relative flex min-h-0 flex-1 flex-col">

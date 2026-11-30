@@ -485,6 +485,19 @@ app
     const computerUse = new ComputerUseService({
       host: activeHost,
       settingsFilePath: path.join(userDataDir, "data", "computer-use-settings.json"),
+      enableRuntimeOverlays: true,
+    });
+    computerUse.onPolicyChanged((ev) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("computer:policyChanged", ev);
+      }
+      lanWebUiServer?.broadcastComputerPolicyChanged(ev);
+    });
+    computerUse.onGrantNeeded((ev) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("computer:grantNeeded", ev);
+      }
+      lanWebUiServer?.broadcastComputerGrantNeeded(ev);
     });
     const computerUseHydratePromise = computerUse.hydratePersistedSettings().catch(() => {});
     hostClient.setOnRespawn(() => {
@@ -963,6 +976,23 @@ app
         const plans = planLists.flat();
         return { permissions, asks, plans };
       },
+      getComputerPolicy: () => computerUse.getPolicyState(),
+      grantComputerLease: async (input) => {
+        const current = await computerUse.getPolicyState();
+        if (!current.enabled) {
+          throw new Error(
+            "Computer Use is disabled in Desktop Settings. Enable it on the desktop first.",
+          );
+        }
+        await computerUse.requestGrant({
+          sessionId: input?.sessionId ?? null,
+          maxSteps: input?.maxSteps,
+          ttlSeconds: input?.ttlSeconds,
+        });
+        return await computerUse.getPolicyState();
+      },
+      emergencyStopComputer: () => computerUse.emergencyStop("remote_emergency_stop"),
+      getComputerEmergencyShortcut: () => computerUse.getEmergencyShortcutLabel(),
       onAudit: (action, summary, detail, severity) => {
         void activeHost
           .call("audit.record", {

@@ -281,6 +281,7 @@ interface AppState {
   setReleaseNotesOpen: (open: boolean) => void;
   refreshRemoteHosts: () => Promise<void>;
   refreshComputerPolicy: () => Promise<void>;
+  setComputerPolicy: (policy: ComputerUsePolicyState | null) => void;
   refreshLocalApps: (forceRefresh?: boolean) => Promise<void>;
   deleteProject: (projectId: string) => Promise<boolean>;
   openLocalHtmlInPreview: (workspacePath: string, relPath: string) => Promise<void>;
@@ -1038,6 +1039,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshComputerPolicy: async () => {
     const computerPolicy = await window.agyDesktop.computer.getPolicyState().catch(() => null);
+    set({ computerPolicy });
+  },
+  setComputerPolicy: (computerPolicy) => {
     set({ computerPolicy });
   },
 

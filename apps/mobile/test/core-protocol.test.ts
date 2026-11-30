@@ -17,6 +17,7 @@ import {
   parsePairInput,
 } from "../src/services/pairLinkParser.ts";
 import { computeReconnectDelayMs, SseManager } from "../src/services/sseManager.ts";
+import type { MobileSseEvent } from "../src/types/mobile.ts";
 import {
   DEFAULT_BUILTIN_SNIPPETS,
   MOBILE_DRAFTS_STORAGE_KEY,
@@ -468,7 +469,7 @@ describe("SseManager", () => {
     });
 
     const statuses: string[] = [];
-    const receivedEvents: AcpNormalizedEvent[] = [];
+    const receivedEvents: MobileSseEvent[] = [];
     let reconnectSyncCount = 0;
     let unauthorizedCount = 0;
 

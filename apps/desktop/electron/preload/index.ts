@@ -429,11 +429,24 @@ const agyDesktop: AgyDesktopApi = {
   },
   computer: {
     getPolicyState: () => ipcRenderer.invoke("computer:getPolicyState"),
+    getDisplayMetrics: () => ipcRenderer.invoke("computer:getDisplayMetrics"),
     updateSettings: (input) => ipcRenderer.invoke("computer:updateSettings", input),
     requestGrant: (input) => ipcRenderer.invoke("computer:requestGrant", input),
     emergencyStop: () => ipcRenderer.invoke("computer:emergencyStop"),
     listCaptureSources: () => ipcRenderer.invoke("computer:listCaptureSources"),
     executeAction: (input) => ipcRenderer.invoke("computer:executeAction", input),
+    onPolicyChanged: (listener) => {
+      const wrapped = (_ev: Electron.IpcRendererEvent, data: Parameters<typeof listener>[0]) =>
+        listener(data);
+      ipcRenderer.on("computer:policyChanged", wrapped);
+      return () => ipcRenderer.removeListener("computer:policyChanged", wrapped);
+    },
+    onGrantNeeded: (listener) => {
+      const wrapped = (_ev: Electron.IpcRendererEvent, data: Parameters<typeof listener>[0]) =>
+        listener(data);
+      ipcRenderer.on("computer:grantNeeded", wrapped);
+      return () => ipcRenderer.removeListener("computer:grantNeeded", wrapped);
+    },
   },
   translate: {
     thought: (text, targetLang) => ipcRenderer.invoke("translate:thought", text, targetLang),

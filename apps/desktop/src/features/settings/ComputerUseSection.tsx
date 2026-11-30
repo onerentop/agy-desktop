@@ -70,9 +70,12 @@ export function ComputerUseSection() {
   const handleRequestGrant = async () => {
     setBusy(true);
     try {
-      await window.agyDesktop.computer.requestGrant({ sessionId: activeSessionId });
+      const grant = await window.agyDesktop.computer.requestGrant({ sessionId: activeSessionId });
       await refreshComputerPolicy();
-      showToast(t("computerGrantActive"), "success");
+      showToast(
+        t("computerGrantActive", { used: grant.stepsUsed, max: grant.maxSteps }),
+        "success",
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
@@ -234,6 +237,15 @@ export function ComputerUseSection() {
               className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
             />
           </label>
+        </div>
+
+        <div className="mt-3">
+          <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+            {t("computerCapabilitiesTitle")}
+          </div>
+          <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+            {t("computerCapabilitiesDesc")}
+          </p>
         </div>
 
         <div className="mt-3">

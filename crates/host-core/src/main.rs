@@ -1,6 +1,7 @@
 mod audit;
 mod background_tasks;
 mod computer;
+mod computer_native;
 mod config_sync;
 mod db;
 mod network_proxy;
@@ -1906,6 +1907,12 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             );
             Ok(serde_json::to_value(ctx.computer.get_policy_state())?)
         }
+        "computer.nativeInfo" => {
+            Ok(serde_json::to_value(computer_native::get_display_metrics())?)
+        }
+        "computer.nativeExecute" => {
+            Ok(handle_computer_native_execute(ctx, params)?)
+        }
 
         other => anyhow::bail!(MethodNotFound(other.to_string())),
     }
@@ -1940,6 +1947,658 @@ fn dispatch_with_method_code(ctx: &HostContext, req: RpcRequest) -> RpcResponse 
     }
 }
 
+fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<Value> {
+    let action_kind = params
+        .get("actionKind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let session_id = params.get("sessionId").and_then(Value::as_str);
+    let self_pid = params
+        .get("selfPid")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+
+    let record_audit = |action: &str, summary: &str, detail: Value, severity: &str| {
+        let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = db.audit_record(
+            "computer_use",
+            action,
+            "agent",
+            session_id,
+            summary,
+            &detail,
+            severity,
+        );
+    };
+
+    let make_rejected = |code: &str, reason: String, remaining_steps: u32, corner: bool| -> Value {
+        json!({
+            "ok": false,
+            "check": {
+                "allowed": false,
+                "code": code,
+                "reason": reason,
+                "remainingSteps": remaining_steps,
+            },
+            "message": reason,
+            "cornerAbortTriggered": corner,
+        })
+    };
+
+    if action_kind == "get_active_window" {
+        let check = ctx
+            .computer
+            .check_action("", "", None, self_pid, "get_active_window", session_id);
+        if !check.allowed {
+            return Ok(json!({
+                "ok": false,
+                "check": check,
+                "message": check.reason,
+            }));
+        }
+        let metrics = computer_native::get_display_metrics();
+        let active_window = metrics.foreground_window.clone();
+        record_audit(
+            "computer.get_active_window",
+            "Read active desktop window and display metrics",
+            json!({
+                "remainingSteps": check.remaining_steps,
+                "foregroundProcess": active_window.as_ref().map(|w| w.process_name.as_str()).unwrap_or(""),
+            }),
+            "info",
+        );
+        return Ok(json!({
+            "ok": true,
+            "check": check,
+            "message": match &active_window {
+                Some(w) => format!("Active window: {} ({})", w.title, w.process_name),
+                None => "No foreground window detected.".to_string(),
+            },
+            "displayMetrics": metrics,
+            "activeWindow": active_window,
+        }));
+    }
+
+    let check_corner_abort = || -> Option<Value> {
+        if computer_native::is_cursor_in_abort_corner() {
+            let _ = ctx.computer.emergency_stop();
+            record_audit(
+                "computer.corner_abort",
+                "Corner-abort failsafe triggered: cursor moved to top-left corner, revoked active lease",
+                json!({ "actionKind": action_kind }),
+                "warn",
+            );
+            return Some(make_rejected(
+                "CORNER_ABORT_TRIGGERED",
+                "Corner-abort failsafe triggered (cursor in top-left corner). Active Computer Use lease has been revoked.".to_string(),
+                0,
+                true,
+            ));
+        }
+        None
+    };
+
+    let param_i32 = |key: &str| -> Result<i32> {
+        let num = params
+            .get(key)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| anyhow::Error::new(ParamError(format!("missing numeric param '{key}'"))))?;
+        if !num.is_finite() {
+            return Err(anyhow::Error::new(ParamError(format!(
+                "param '{key}' must be finite"
+            ))));
+        }
+        Ok(num.round().clamp(-32768.0, 32768.0) as i32)
+    };
+
+    match action_kind {
+        "click" => {
+            let x = param_i32("x")?;
+            let y = param_i32("y")?;
+            let button = computer_native::MouseButton::parse(
+                params.get("button").and_then(Value::as_str),
+            )
+            .map_err(|e| anyhow::Error::new(ParamError(e.to_string())))?;
+            let clicks = params
+                .get("clicks")
+                .and_then(Value::as_u64)
+                .map(|v| (v as u32).clamp(1, 3))
+                .unwrap_or(1);
+            let raw_mods: Vec<String> = params
+                .get("modifiers")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mod_vks = computer_native::parse_modifiers_list(&raw_mods)
+                .map_err(|e| anyhow::Error::new(ParamError(e.to_string())))?;
+            if let Some(aborted) = check_corner_abort() {
+                return Ok(aborted);
+            }
+
+            let target = computer_native::inspect_window_at_point(x, y);
+            let (t_proc, t_title, t_pid) = match &target {
+                Some(w) => (w.process_name.as_str(), w.title.as_str(), Some(w.pid)),
+                None => ("", "", None),
+            };
+            let check = ctx
+                .computer
+                .check_action(t_proc, t_title, t_pid, self_pid, "click", session_id);
+            if !check.allowed {
+                record_audit(
+                    "computer.action_blocked",
+                    &format!("Blocked click at ({x}, {y}): {}", check.code),
+                    json!({
+                        "code": check.code,
+                        "x": x,
+                        "y": y,
+                        "targetProcess": t_proc,
+                        "targetTitle": t_title,
+                    }),
+                    "warn",
+                );
+                return Ok(json!({
+                    "ok": false,
+                    "check": check,
+                    "message": check.reason,
+                    "resolvedPoint": { "x": x, "y": y },
+                    "targetWindow": target,
+                }));
+            }
+
+            if let Err(err) = computer_native::send_mouse_click(x, y, button, clicks, &mod_vks) {
+                return Ok(json!({
+                    "ok": false,
+                    "check": check,
+                    "message": format!("Click failed: {err}"),
+                    "resolvedPoint": { "x": x, "y": y },
+                    "targetWindow": target,
+                }));
+            }
+            record_audit(
+                "computer.click",
+                &format!("Clicked ({x}, {y}) on {t_proc}"),
+                json!({
+                    "x": x,
+                    "y": y,
+                    "button": format!("{button:?}").to_ascii_lowercase(),
+                    "clicks": clicks,
+                    "targetProcess": t_proc,
+                    "remainingSteps": check.remaining_steps,
+                }),
+                "info",
+            );
+            Ok(json!({
+                "ok": true,
+                "check": check,
+                "message": format!("Clicked ({x}, {y}) on {t_proc} ({t_title})"),
+                "resolvedPoint": { "x": x, "y": y },
+                "targetWindow": target,
+            }))
+        }
+        "move" => {
+            let x = param_i32("x")?;
+            let y = param_i32("y")?;
+            if let Some(aborted) = check_corner_abort() {
+                return Ok(aborted);
+            }
+            let target = computer_native::inspect_window_at_point(x, y);
+            let (t_proc, t_title, t_pid) = match &target {
+                Some(w) => (w.process_name.as_str(), w.title.as_str(), Some(w.pid)),
+                None => ("", "", None),
+            };
+            let check = ctx
+                .computer
+                .check_action(t_proc, t_title, t_pid, self_pid, "move", session_id);
+            if !check.allowed {
+                return Ok(json!({
+                    "ok": false,
+                    "check": check,
+                    "message": check.reason,
+                    "resolvedPoint": { "x": x, "y": y },
+                    "targetWindow": target,
+                }));
+            }
+            if let Err(err) = computer_native::send_mouse_move(x, y) {
+                return Ok(json!({
+                    "ok": false,
+                    "check": check,
+                    "message": format!("Mouse move failed: {err}"),
+                    "resolvedPoint": { "x": x, "y": y },
+                    "targetWindow": target,
+                }));
+            }
+            record_audit(
+                "computer.move",
+                &format!("Moved cursor to ({x}, {y})"),
+                json!({ "x": x, "y": y, "targetProcess": t_proc, "remainingSteps": check.remaining_steps }),
+                "info",
+            );
+            Ok(json!({
+                "ok": true,
+                "check": check,
+                "message": format!("Moved cursor to ({x}, {y})"),
+                "resolvedPoint": { "x": x, "y": y },
+                "targetWindow": target,
+            }))
+        }
+        "drag" => {
+            let from_x = param_i32("fromX")?;
+            let from_y = param_i32("fromY")?;
+            let to_x = param_i32("toX")?;
+            let to_y = param_i32("toY")?;
+            let button = computer_native::MouseButton::parse(
+                params.get("button").and_then(Value::as_str),
+            )
+            .map_err(|e| anyhow::Error::new(ParamError(e.to_string())))?;
+            if let Some(aborted) = check_corner_abort() {
+                return Ok(aborted);
+            }
+
+            let start_win = computer_native::inspect_window_at_point(from_x, from_y);
+            let (s_proc, s_title, s_pid) = match &start_win {
+                Some(w) => (w.process_name.as_str(), w.title.as_str(), Some(w.pid)),
+                None => ("", "", None),
+            };
+            let start_check = ctx
+                .computer
+                .validate_target_only(s_proc, s_title, s_pid, self_pid, "drag");
+            if !start_check.allowed {
+                return Ok(json!({
+                    "ok": false,
+                    "check": start_check,
+                    "message": format!("Drag start blocked: {}", start_check.reason),
+                    "targetWindow": start_win,
+                }));
+            }
+
+            let end_win = computer_native::inspect_window_at_point(to_x, to_y);
+            let (e_proc, e_title, e_pid) = match &end_win {
+                Some(w) => (w.process_name.as_str(), w.title.as_str(), Some(w.pid)),
+                None => ("", "", None),
+            };
+            let check = ctx
+                .computer
+                .check_action(e_proc, e_title, e_pid, self_pid, "drag", session_id);
+            if !check.allowed {
+                return Ok(json!({
+                    "ok": false,
+                    "check": check,
+                    "message": check.reason,
+                    "targetWindow": end_win,
+                }));
+            }
+
+            let mut corner_hit = false;
+            let res = computer_native::send_mouse_drag(from_x, from_y, to_x, to_y, button, || {
+                if computer_native::is_cursor_in_abort_corner() {
+                    corner_hit = true;
+                    let _ = ctx.computer.emergency_stop();
+                    return true;
+                }
+                !ctx.computer.has_active_valid_grant(session_id)
+            });
+            if let Err(err) = res {
+                return Ok(json!({
+                    "ok": false,
+                    "check": check,
+                    "message": format!("Drag failed: {err}"),
+                    "cornerAbortTriggered": corner_hit,
+                    "targetWindow": end_win,
+                }));
+            }
+            record_audit(
+                "computer.drag",
+                &format!("Dragged ({from_x}, {from_y}) -> ({to_x}, {to_y})"),
+                json!({
+                    "fromX": from_x,
+                    "fromY": from_y,
+                    "toX": to_x,
+                    "toY": to_y,
+                    "targetProcess": e_proc,
+                    "remainingSteps": check.remaining_steps,
+                }),
+                "info",
+            );
+            Ok(json!({
+                "ok": true,
+                "check": check,
+                "message": format!("Dragged ({from_x}, {from_y}) -> ({to_x}, {to_y})"),
+                "resolvedPoint": { "x": to_x, "y": to_y },
+                "targetWindow": end_win,
+            }))
+        }
+        "scroll" => {
+            let x = param_i32("x")?;
+            let y = param_i32("y")?;
+            let delta_x = params
+                .get("deltaX")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+                .map(|v| v.round().clamp(-2400.0, 2400.0) as i32)
+                .unwrap_or(0);
+            let delta_y = params
+                .get("deltaY")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+                .map(|v| v.round().clamp(-2400.0, 2400.0) as i32)
+                .unwrap_or(360);
+            if let Some(aborted) = check_corner_abort() {
+                return Ok(aborted);
+            }
+            let target = computer_native::inspect_window_at_point(x, y);
+            let (t_proc, t_title, t_pid) = match &target {
+                Some(w) => (w.process_name.as_str(), w.title.as_str(), Some(w.pid)),
+                None => ("", "", None),
+            };
+            let check = ctx
+                .computer
+                .check_action(t_proc, t_title, t_pid, self_pid, "scroll", session_id);
+            if !check.allowed {
+                return Ok(json!({
+                    "ok": false,
+                    "check": check,
+                    "message": check.reason,
+                    "resolvedPoint": { "x": x, "y": y },
+                    "targetWindow": target,
+                }));
+            }
+            if let Err(err) = computer_native::send_mouse_scroll(x, y, delta_x, delta_y) {
+                return Ok(json!({
+                    "ok": false,
+                    "check": check,
+                    "message": format!("Scroll failed: {err}"),
+                    "resolvedPoint": { "x": x, "y": y },
+                    "targetWindow": target,
+                }));
+            }
+            record_audit(
+                "computer.scroll",
+                &format!("Scrolled ({delta_x}, {delta_y}) at ({x}, {y})"),
+                json!({
+                    "x": x,
+                    "y": y,
+                    "deltaX": delta_x,
+                    "deltaY": delta_y,
+                    "targetProcess": t_proc,
+                    "remainingSteps": check.remaining_steps,
+                }),
+                "info",
+            );
+            Ok(json!({
+                "ok": true,
+                "check": check,
+                "message": format!("Scrolled (deltaX={delta_x}, deltaY={delta_y}) at ({x}, {y})"),
+                "resolvedPoint": { "x": x, "y": y },
+                "targetWindow": target,
+            }))
+        }
+        "type_text" => {
+            let text = param_str(params, "text")?;
+            let char_count = text.chars().count();
+            if char_count == 0 {
+                return Err(anyhow::Error::new(ParamError(
+                    "'text' cannot be empty".to_string(),
+                )));
+            }
+            if char_count > 2000 {
+                return Err(anyhow::Error::new(ParamError(
+                    "'text' exceeds 2000 character safety limit".to_string(),
+                )));
+            }
+            let submit = params
+                .get("submit")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if let Some(aborted) = check_corner_abort() {
+                return Ok(aborted);
+            }
+            let fg = computer_native::inspect_foreground_window();
+            let (t_proc, t_title, t_pid) = match &fg {
+                Some(w) => (w.process_name.as_str(), w.title.as_str(), Some(w.pid)),
+                None => ("", "", None),
+            };
+            let check = ctx
+                .computer
+                .check_action(t_proc, t_title, t_pid, self_pid, "type_text", session_id);
+            if !check.allowed {
+                record_audit(
+                    "computer.action_blocked",
+                    &format!("Blocked type_text on {t_proc}: {}", check.code),
+                    json!({
+                        "code": check.code,
+                        "targetProcess": t_proc,
+                        "targetTitle": t_title,
+                        "charCount": char_count,
+                    }),
+                    "warn",
+                );
+                return Ok(json!({
+                    "ok": false,
+                    "check": check,
+                    "message": check.reason,
+                    "targetWindow": fg,
+                }));
+            }
+            let mut corner_hit = false;
+            let res = computer_native::send_unicode_text(text, submit, || {
+                if computer_native::is_cursor_in_abort_corner() {
+                    corner_hit = true;
+                    let _ = ctx.computer.emergency_stop();
+                    return true;
+                }
+                !ctx.computer.has_active_valid_grant(session_id)
+            });
+            if let Err(err) = res {
+                return Ok(json!({
+                    "ok": false,
+                    "check": check,
+                    "message": format!("Type text failed: {err}"),
+                    "cornerAbortTriggered": corner_hit,
+                    "targetWindow": fg,
+                }));
+            }
+            // Never log plaintext typed input into audit logs to avoid recording secrets.
+            record_audit(
+                "computer.type_text",
+                &format!("Typed {char_count} char(s) into {t_proc}"),
+                json!({
+                    "charCount": char_count,
+                    "submit": submit,
+                    "targetProcess": t_proc,
+                    "remainingSteps": check.remaining_steps,
+                }),
+                "info",
+            );
+            Ok(json!({
+                "ok": true,
+                "check": check,
+                "message": format!("Typed {char_count} character(s) into {t_proc}{}", if submit { " and pressed Enter" } else { "" }),
+                "targetWindow": fg,
+            }))
+        }
+        "press_key" => {
+            let raw_key = param_str(params, "key")?;
+            let parsed = match computer_native::parse_key_combo(raw_key) {
+                Ok(p) => p,
+                Err(err) => {
+                    return Ok(make_rejected(
+                        "INVALID_OR_BLOCKED_KEY",
+                        err.to_string(),
+                        0,
+                        false,
+                    ));
+                }
+            };
+            if let Some(aborted) = check_corner_abort() {
+                return Ok(aborted);
+            }
+            let fg = computer_native::inspect_foreground_window();
+            let (t_proc, t_title, t_pid) = match &fg {
+                Some(w) => (w.process_name.as_str(), w.title.as_str(), Some(w.pid)),
+                None => ("", "", None),
+            };
+            let check = ctx
+                .computer
+                .check_action(t_proc, t_title, t_pid, self_pid, "press_key", session_id);
+            if !check.allowed {
+                record_audit(
+                    "computer.action_blocked",
+                    &format!("Blocked key '{}' on {t_proc}: {}", parsed.canonical, check.code),
+                    json!({
+                        "code": check.code,
+                        "key": parsed.canonical,
+                        "targetProcess": t_proc,
+                    }),
+                    "warn",
+                );
+                return Ok(json!({
+                    "ok": false,
+                    "check": check,
+                    "message": check.reason,
+                    "targetWindow": fg,
+                }));
+            }
+            if let Err(err) = computer_native::send_key_combo(&parsed) {
+                return Ok(json!({
+                    "ok": false,
+                    "check": check,
+                    "message": format!("Key press failed: {err}"),
+                    "targetWindow": fg,
+                }));
+            }
+            record_audit(
+                "computer.press_key",
+                &format!("Pressed '{}' on {t_proc}", parsed.canonical),
+                json!({
+                    "key": parsed.canonical,
+                    "targetProcess": t_proc,
+                    "remainingSteps": check.remaining_steps,
+                }),
+                "info",
+            );
+            Ok(json!({
+                "ok": true,
+                "check": check,
+                "message": format!("Pressed '{}' on {t_proc}", parsed.canonical),
+                "targetWindow": fg,
+            }))
+        }
+        "focus_hint" => {
+            let window_title = params
+                .get("windowTitle")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let target_process = params
+                .get("targetProcess")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if window_title.is_empty() && target_process.is_empty() {
+                return Err(anyhow::Error::new(ParamError(
+                    "Provide windowTitle or targetProcess to focus a window.".to_string(),
+                )));
+            }
+            let preflight = ctx.computer.preflight_lease_check(session_id);
+            if !preflight.allowed {
+                return Ok(json!({
+                    "ok": false,
+                    "check": preflight,
+                    "message": preflight.reason,
+                }));
+            }
+            if let Some(aborted) = check_corner_abort() {
+                return Ok(aborted);
+            }
+            #[cfg(windows)]
+            {
+                let Some((hwnd, info)) =
+                    computer_native::find_window_by_hint(window_title, target_process, self_pid)
+                else {
+                    return Ok(make_rejected(
+                        "WINDOW_NOT_FOUND",
+                        format!(
+                            "No visible window matched \"{}\"",
+                            if !window_title.is_empty() {
+                                window_title
+                            } else {
+                                target_process
+                            }
+                        ),
+                        0,
+                        false,
+                    ));
+                };
+                let check = ctx.computer.check_action(
+                    &info.process_name,
+                    &info.title,
+                    Some(info.pid),
+                    self_pid,
+                    "focus_hint",
+                    session_id,
+                );
+                if !check.allowed {
+                    record_audit(
+                        "computer.action_blocked",
+                        &format!("Blocked focus_hint on {}: {}", info.process_name, check.code),
+                        json!({
+                            "code": check.code,
+                            "targetProcess": info.process_name,
+                            "targetTitle": info.title,
+                        }),
+                        "warn",
+                    );
+                    return Ok(json!({
+                        "ok": false,
+                        "check": check,
+                        "message": check.reason,
+                        "targetWindow": info,
+                    }));
+                }
+                let ok = computer_native::bring_hwnd_to_foreground(hwnd);
+                record_audit(
+                    "computer.focus_hint",
+                    &format!("Focused {} ({})", info.process_name, info.title),
+                    json!({
+                        "targetProcess": info.process_name,
+                        "targetTitle": info.title,
+                        "focused": ok,
+                        "remainingSteps": check.remaining_steps,
+                    }),
+                    "info",
+                );
+                return Ok(json!({
+                    "ok": ok,
+                    "check": check,
+                    "message": if ok {
+                        format!("Focused window ({} | {})", info.process_name, info.title)
+                    } else {
+                        format!("Attempted to focus window ({} | {}) but OS did not transfer foreground focus", info.process_name, info.title)
+                    },
+                    "targetWindow": info,
+                }));
+            }
+            #[cfg(not(windows))]
+            {
+                Ok(make_rejected(
+                    "UNSUPPORTED_PLATFORM",
+                    "Native window focus in host-core is currently supported on Windows.".to_string(),
+                    0,
+                    false,
+                ))
+            }
+        }
+        other => Err(anyhow::Error::new(ParamError(format!(
+            "Unsupported native Computer Use actionKind '{other}'"
+        )))),
+    }
+}
+
 /// Returns true for slow external-process (git) or deep filesystem-walk RPCs that should run on
 /// Tokio's blocking thread pool so they never head-of-line block fast SQLite queries on stdin.
 fn is_blocking_rpc_method(method: &str) -> bool {
@@ -1962,6 +2621,8 @@ fn is_blocking_rpc_method(method: &str) -> bool {
             | "worktree.remove"
             | "files.tree"
             | "files.search"
+            | "computer.nativeInfo"
+            | "computer.nativeExecute"
     )
 }
 

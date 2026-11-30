@@ -3418,6 +3418,10 @@ export function registerIpcHandlers(deps: {
     assertTrustedIpcSender(ev);
     return computerUse.getPolicyState();
   });
+  ipcMain.handle("computer:getDisplayMetrics", (ev) => {
+    assertTrustedIpcSender(ev);
+    return computerUse.getDisplayMetrics();
+  });
   ipcMain.handle(
     "computer:updateSettings",
     (
@@ -3541,6 +3545,7 @@ export function registerIpcHandlers(deps: {
   app.once("before-quit", () => {
     terminalService.disposeAll();
     cancelAllWorkspaceChecks();
+    computerUse.dispose();
   });
 
   ipcMain.handle("terminal:create", (ev, cwd?: string | null) => {

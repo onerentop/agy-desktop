@@ -1527,6 +1527,48 @@ export interface ComputerUseCheckResult {
   remainingSteps: number;
 }
 
+export type ComputerCoordinateSpace = "screenshot" | "normalized_1000" | "screen";
+export type ComputerMouseButton = "left" | "right" | "middle";
+
+export interface ComputerRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface ComputerWindowInfo {
+  pid: number;
+  processName: string;
+  title: string;
+  rect: ComputerRect;
+}
+
+export interface ComputerDisplayMetrics {
+  virtualScreen: ComputerRect;
+  primaryWidth: number;
+  primaryHeight: number;
+  cursorX: number;
+  cursorY: number;
+  foregroundWindow: ComputerWindowInfo | null;
+  platform: string;
+  nativeControlSupported: boolean;
+}
+
+export interface ComputerScreenshotMeta {
+  imageWidth: number;
+  imageHeight: number;
+  sourceKind: "screen" | "window";
+  sourceName: string;
+  /** Physical virtual-screen rectangle represented by this screenshot image */
+  region: ComputerRect;
+  scaleFactor: number;
+  virtualScreen: ComputerRect;
+  cursorX: number;
+  cursorY: number;
+  foregroundWindow: ComputerWindowInfo | null;
+}
+
 export interface ComputerCaptureSource {
   id: string;
   name: string;
@@ -1534,13 +1576,44 @@ export interface ComputerCaptureSource {
   thumbnailDataUrl: string;
 }
 
+export type ComputerActionKind =
+  | "screenshot"
+  | "list_sources"
+  | "open_url"
+  | "focus_hint"
+  | "get_active_window"
+  | "click"
+  | "move"
+  | "drag"
+  | "scroll"
+  | "type_text"
+  | "press_key"
+  | "wait";
+
 export interface ComputerActionInput {
-  kind: "screenshot" | "list_sources" | "open_url" | "focus_hint";
+  kind: ComputerActionKind;
   targetProcess?: string;
   windowTitle?: string;
   targetPid?: number | null;
   url?: string;
   sessionId?: string | null;
+  x?: number;
+  y?: number;
+  fromX?: number;
+  fromY?: number;
+  toX?: number;
+  toY?: number;
+  coordinateSpace?: ComputerCoordinateSpace;
+  button?: ComputerMouseButton;
+  clicks?: number;
+  modifiers?: string[];
+  deltaX?: number;
+  deltaY?: number;
+  text?: string;
+  submit?: boolean;
+  key?: string;
+  durationMs?: number;
+  region?: { x: number; y: number; width: number; height: number };
 }
 
 export interface ComputerActionResult {
@@ -1549,6 +1622,26 @@ export interface ComputerActionResult {
   message: string;
   sources?: ComputerCaptureSource[];
   capturedDataUrl?: string;
+  screenshotMeta?: ComputerScreenshotMeta;
+  displayMetrics?: ComputerDisplayMetrics;
+  activeWindow?: ComputerWindowInfo | null;
+  resolvedPoint?: { x: number; y: number };
+  targetWindow?: ComputerWindowInfo | null;
+}
+
+export interface ComputerGrantNeededEvent {
+  sessionId: string | null;
+  toolName: string;
+  code: string;
+  reason: string;
+  timestamp: number;
+}
+
+export interface ComputerPolicyChangedEvent {
+  policy: ComputerUsePolicyState;
+  lastActionLabel?: string | null;
+  emergencyShortcut?: string | null;
+  reason?: string | null;
 }
 
 export const PI_DEFAULT_SYSTEM_PROMPT = [

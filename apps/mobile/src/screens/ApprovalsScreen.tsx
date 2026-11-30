@@ -5,6 +5,7 @@ import {
   PermissionApprovalCard,
   PlanApprovalCard,
 } from "../components/ApprovalCards.tsx";
+import { ComputerUseBanner } from "../components/ComputerUseBanner.tsx";
 import { showToast } from "../components/ToastHost.tsx";
 import { useMobileStore } from "../stores/mobileStore.ts";
 
@@ -16,8 +17,10 @@ export function ApprovalsScreen({ onJumpToSession }: ApprovalsScreenProps) {
   const approvals = useMobileStore((s) => s.approvals);
   const sessions = useMobileStore((s) => s.sessions);
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
+  const canComputerUse = useMobileStore((s) => Boolean(s.capabilities.computerUse));
 
   const loadApprovals = useMobileStore((s) => s.loadApprovals);
+  const refreshComputerStatus = useMobileStore((s) => s.refreshComputerStatus);
   const respondPermission = useMobileStore((s) => s.respondPermission);
   const respondAsk = useMobileStore((s) => s.respondAsk);
   const resolvePlan = useMobileStore((s) => s.resolvePlan);
@@ -42,7 +45,10 @@ export function ApprovalsScreen({ onJumpToSession }: ApprovalsScreenProps) {
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await loadApprovals();
+      await Promise.all([
+        loadApprovals(),
+        canComputerUse ? refreshComputerStatus() : Promise.resolve(null),
+      ]);
       showToast("审批列表已刷新", "default");
     } finally {
       setRefreshing(false);
@@ -106,6 +112,7 @@ export function ApprovalsScreen({ onJumpToSession }: ApprovalsScreenProps) {
               </div>
             </div>
           </div>
+          <ComputerUseBanner showIdleGrantCard />
         </div>
       </div>
 

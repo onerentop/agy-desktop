@@ -2222,6 +2222,142 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     display: block;
     background: transparent;
   }
+
+  /* Computer Use Control Bar */
+  .computer-use-bar {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 8px 14px;
+    font-size: 12.5px;
+    line-height: 1.4;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--fg);
+  }
+  .computer-use-bar.state-active {
+    background: var(--danger-soft);
+    border-bottom-color: var(--danger-border);
+    color: var(--danger-fg);
+  }
+  .computer-use-bar.state-prompt {
+    background: var(--warn-soft);
+    border-bottom-color: var(--warn-border);
+    color: var(--warn-fg);
+  }
+  .cu-main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    min-width: 0;
+    flex: 1 1 220px;
+  }
+  .cu-title-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .cu-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--danger);
+    box-shadow: 0 0 0 3px var(--danger-soft);
+    display: inline-block;
+    flex-shrink: 0;
+    animation: agyPulse 1.2s ease-in-out infinite;
+  }
+  .cu-metrics {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .cu-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--fg);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .computer-use-bar.state-active .cu-chip {
+    border-color: var(--danger-border);
+    color: var(--danger-fg);
+  }
+  .cu-detail {
+    font-size: 12px;
+    color: var(--fg-sec);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+  }
+  .computer-use-bar.state-prompt .cu-detail {
+    white-space: normal;
+    word-break: break-word;
+    color: var(--fg);
+  }
+  .cu-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+  button.cu-stop-btn {
+    background: var(--danger);
+    color: #ffffff;
+    border-color: var(--danger);
+    font-weight: 700;
+    box-shadow: none;
+  }
+  button.cu-close-btn {
+    min-height: 32px;
+    min-width: 32px;
+    padding: 4px 8px;
+    font-size: 13px;
+    color: var(--fg-sec);
+  }
+  .controls-cu-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+  .controls-cu-hint {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  @media (max-width: 520px) {
+    .computer-use-bar {
+      padding: 8px 12px;
+    }
+    .cu-actions {
+      width: 100%;
+      justify-content: flex-end;
+      margin-left: 0;
+    }
+    .cu-detail {
+      white-space: normal;
+    }
+  }
 </style>
 </head>
 <body>
@@ -2336,6 +2472,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     gitCommit: false,
     preview: false,
     visualRenders: false,
+    computerUse: false,
   };
 
   const BUILTIN_SNIPPETS = [
@@ -2511,6 +2648,11 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     expandedDiffFiles: new Set(),
     askMultiSelected: new Map(),
     planPermSelection: new Map(),
+    computerPolicy: null,
+    computerGrantPrompt: null,
+    computerLastAction: null,
+    computerBusy: false,
+    computerEmergencyShortcut: "",
   };
 
   let assistDebounceTimer = null;
@@ -2572,6 +2714,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   let reconnectAttempt = 0;
   let reconnectTimer = null;
   let reloadTimer = null;
+  let computerUseTimer = null;
   let rafStreamPending = false;
   let toastTimer = null;
   const thoughtTransCache = new Map();
@@ -3579,6 +3722,12 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     closeVisualFullscreen();
     clearTimeout(assistDebounceTimer);
     assistDebounceTimer = null;
+    if (computerUseTimer) { clearInterval(computerUseTimer); computerUseTimer = null; }
+    state.computerPolicy = null;
+    state.computerGrantPrompt = null;
+    state.computerLastAction = null;
+    state.computerBusy = false;
+    state.computerEmergencyShortcut = "";
     closeWorkspaceToolsState();
     if (eventSource) { eventSource.close(); eventSource = null; }
     clearTimeout(reconnectTimer);
@@ -3690,6 +3839,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
             </div>
             <div class="topbar-right">
               <button id="chatSearchToggleBtn" class="icon-pill" aria-label="搜索对话" title="搜索当前会话消息">🔍</button>
+              <button id="computerGrantTopBtn" class="icon-pill hidden" aria-label="授予电脑操控租约" title="授予电脑操控租约">🖥</button>
               <button id="workspaceToolsBtn" class="icon-pill" aria-label="工作区工具" title="工作区文件 / 后台日志 / 预览">🧰</button>
               <button id="notifyToggleBtn" class="icon-pill" aria-label="推送通知设置" title="浏览器推送通知设置">🔔</button>
               <button id="quotaToggleBtn" class="compact quota-pill" aria-label="查看模型额度" title="查看模型剩余额度"><span>◔</span><span id="quotaPillText">额度</span></button>
@@ -3711,6 +3861,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
             <button type="button" id="chatSearchCloseBtn" class="icon-pill" style="width:30px;min-width:30px;height:30px;min-height:30px" aria-label="关闭搜索">✕</button>
           </div>
 
+          <div id="computerUseBar" class="computer-use-bar hidden"></div>
           <div id="chatContainer" class="messages-wrap">
             <div id="msgList" class="messages">
               <div id="blocksSlot"></div>
@@ -3746,6 +3897,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     document.getElementById("menuBtn").onclick = () => toggleDrawer(true);
     document.getElementById("drawerBackdrop").onclick = () => toggleDrawer(false);
     document.getElementById("chatSearchToggleBtn").onclick = () => toggleChatSearch(!state.chatSearchOpen);
+    document.getElementById("computerGrantTopBtn").onclick = () => void grantComputerUseLease();
     document.getElementById("workspaceToolsBtn").onclick = () => openWorkspaceTools();
     document.getElementById("notifyToggleBtn").onclick = () => openNotifyPrefsModal();
     document.getElementById("quotaToggleBtn").onclick = () => {
@@ -5560,6 +5712,284 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     return n;
   }
 
+  function el(tag, attrs, children) {
+    const node = document.createElement(tag);
+    if (attrs && typeof attrs === "object") {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v === undefined || v === null || v === false) continue;
+        if (k === "className") node.className = String(v);
+        else if (k === "textContent") node.textContent = String(v);
+        else if (k === "disabled") node.disabled = Boolean(v);
+        else if (k.startsWith("on") && typeof v === "function") node[k] = v;
+        else node.setAttribute(k, String(v));
+      }
+    }
+    if (Array.isArray(children)) {
+      for (const child of children) {
+        if (child === undefined || child === null || child === false) continue;
+        if (typeof child === "string" || typeof child === "number") {
+          node.appendChild(document.createTextNode(String(child)));
+        } else {
+          node.appendChild(child);
+        }
+      }
+    }
+    return node;
+  }
+
+  function getActiveComputerGrant() {
+    const policy = state.computerPolicy;
+    if (!policy || !policy.enabled) return null;
+    const grant = policy.activeGrant;
+    if (!grant || grant.revoked) return null;
+    const now = Date.now();
+    if (!(Number(grant.expiresAt) > now)) return null;
+    if (!(Number(grant.stepsUsed || 0) < Number(grant.maxSteps || 0))) return null;
+    return grant;
+  }
+
+  function formatComputerCountdown(ms) {
+    const totalSec = Math.max(0, Math.ceil(ms / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0");
+  }
+
+  function getComputerGrantDefaults() {
+    const policy = state.computerPolicy;
+    const steps = Math.max(1, Number((policy && policy.defaultMaxSteps) || 20));
+    const ttlSec = Math.max(60, Number((policy && policy.defaultTtlSeconds) || 300));
+    const mins = Math.max(1, Math.round(ttlSec / 60));
+    return { steps, mins };
+  }
+
+  function stopComputerUseTimer() {
+    if (computerUseTimer) {
+      clearInterval(computerUseTimer);
+      computerUseTimer = null;
+    }
+  }
+
+  function syncComputerUseTimer(active) {
+    if (!active) {
+      stopComputerUseTimer();
+      return;
+    }
+    if (computerUseTimer) return;
+    computerUseTimer = setInterval(() => {
+      const grant = getActiveComputerGrant();
+      if (!grant) {
+        stopComputerUseTimer();
+        renderComputerUseBar();
+        renderControlsStrip();
+        return;
+      }
+      const cd = document.getElementById("computerUseCountdown");
+      if (cd) {
+        cd.textContent = formatComputerCountdown(Math.max(0, Number(grant.expiresAt) - Date.now()));
+      } else {
+        renderComputerUseBar();
+      }
+    }, 1000);
+  }
+
+  function updateComputerGrantTopButton() {
+    const btn = document.getElementById("computerGrantTopBtn");
+    if (!btn) return;
+    const canPreGrant = Boolean(
+      state.capabilities.computerUse &&
+      !getActiveComputerGrant() &&
+      (!state.computerPolicy || state.computerPolicy.enabled !== false),
+    );
+    btn.classList.toggle("hidden", !canPreGrant);
+    btn.disabled = Boolean(state.computerBusy);
+  }
+
+  function renderComputerUseBar() {
+    updateComputerGrantTopButton();
+    const bar = document.getElementById("computerUseBar");
+    if (!bar) return;
+    bar.replaceChildren();
+    bar.className = "computer-use-bar";
+
+    if (!state.capabilities.computerUse) {
+      stopComputerUseTimer();
+      bar.classList.add("hidden");
+      return;
+    }
+
+    const activeGrant = getActiveComputerGrant();
+    if (activeGrant) {
+      bar.classList.add("state-active");
+      const maxSteps = Math.max(0, Number(activeGrant.maxSteps || 0));
+      const stepsUsed = Math.max(0, Number(activeGrant.stepsUsed || 0));
+      const remainingSteps = Math.max(0, maxSteps - stepsUsed);
+      const remainMs = Math.max(0, Number(activeGrant.expiresAt) - Date.now());
+
+      const mainChildren = [
+        el("span", { className: "cu-title-row" }, [
+          el("span", { className: "cu-dot", "aria-hidden": "true" }),
+          el("span", { textContent: "电脑操控中" }),
+        ]),
+        el("span", { className: "cu-metrics" }, [
+          el("span", { className: "cu-chip", textContent: "剩余 " + remainingSteps + "/" + maxSteps + " 步" }),
+          el("span", {
+            className: "cu-chip",
+            id: "computerUseCountdown",
+            textContent: formatComputerCountdown(remainMs),
+          }),
+        ]),
+      ];
+      if (state.computerLastAction) {
+        const lastText = String(state.computerLastAction);
+        mainChildren.push(
+          el("span", {
+            className: "cu-detail",
+            title: lastText,
+            textContent: "最近：" + lastText,
+          }),
+        );
+      }
+
+      const actionsEl = el("div", { className: "cu-actions" }, [
+        el("button", {
+          type: "button",
+          className: "compact cu-stop-btn",
+          disabled: Boolean(state.computerBusy),
+          textContent: state.computerBusy ? "停止中…" : "紧急停止",
+          onclick: () => void triggerComputerEmergencyStop(),
+        }),
+      ]);
+
+      bar.appendChild(el("div", { className: "cu-main" }, mainChildren));
+      bar.appendChild(actionsEl);
+      syncComputerUseTimer(true);
+      return;
+    }
+
+    stopComputerUseTimer();
+
+    const prompt = state.computerGrantPrompt;
+    const promptMatches = Boolean(
+      prompt && (!prompt.sessionId || prompt.sessionId === state.activeSessionId),
+    );
+    if (promptMatches) {
+      bar.classList.add("state-prompt");
+      const { steps, mins } = getComputerGrantDefaults();
+      const rawReason = String(prompt.reason || "").trim();
+      const rawTool = String(prompt.toolName || "").trim();
+      const reasonSummary = rawReason
+        ? (rawTool && !rawReason.includes(rawTool) ? (rawTool + "：" + rawReason) : rawReason)
+        : (rawTool || "请求临时桌面操控权限");
+
+      const mainEl = el("div", { className: "cu-main" }, [
+        el("span", { className: "cu-title-row" }, [
+          el("span", { textContent: "AI 请求电脑操控授权" }),
+        ]),
+        el("span", { className: "cu-detail", textContent: reasonSummary }),
+      ]);
+
+      const actionsEl = el("div", { className: "cu-actions" }, [
+        el("button", {
+          type: "button",
+          className: "compact primary",
+          disabled: Boolean(state.computerBusy),
+          textContent: state.computerBusy
+            ? "授权中…"
+            : ("授予临时租约（" + steps + " 步 / " + mins + " 分钟）"),
+          onclick: () => void grantComputerUseLease(),
+        }),
+        el("button", {
+          type: "button",
+          className: "compact ghost cu-close-btn",
+          "aria-label": "关闭授权提示",
+          title: "关闭提示",
+          textContent: "✕",
+          onclick: () => {
+            state.computerGrantPrompt = null;
+            renderComputerUseBar();
+          },
+        }),
+      ]);
+
+      bar.appendChild(mainEl);
+      bar.appendChild(actionsEl);
+      return;
+    }
+
+    bar.classList.add("hidden");
+  }
+
+  async function refreshComputerStatus() {
+    if (!state.capabilities.computerUse) {
+      stopComputerUseTimer();
+      state.computerPolicy = null;
+      state.computerGrantPrompt = null;
+      state.computerLastAction = null;
+      renderComputerUseBar();
+      return;
+    }
+    try {
+      const data = await api("/api/computer/status");
+      state.computerPolicy = data && data.policy ? data.policy : null;
+      state.computerGrantPrompt = data && data.pendingGrantPrompt ? data.pendingGrantPrompt : null;
+      state.computerLastAction = data && data.lastActionLabel ? String(data.lastActionLabel) : null;
+      if (data && typeof data.emergencyShortcut === "string") {
+        state.computerEmergencyShortcut = data.emergencyShortcut;
+      }
+      renderComputerUseBar();
+      renderControlsStrip();
+    } catch {}
+  }
+
+  async function grantComputerUseLease() {
+    if (state.computerBusy || !state.capabilities.computerUse) return;
+    state.computerBusy = true;
+    renderComputerUseBar();
+    renderControlsStrip();
+    try {
+      const res = await api("/api/computer/grant", {
+        method: "POST",
+        body: JSON.stringify({ sessionId: state.activeSessionId || null }),
+      });
+      if (res && res.policy) {
+        state.computerPolicy = res.policy;
+      }
+      state.computerGrantPrompt = null;
+      showToast("已授予电脑操控临时租约");
+    } catch (err) {
+      showToast(err && err.message ? err.message : String(err));
+    } finally {
+      state.computerBusy = false;
+      renderComputerUseBar();
+      renderControlsStrip();
+    }
+  }
+
+  async function triggerComputerEmergencyStop() {
+    if (state.computerBusy) return;
+    state.computerBusy = true;
+    renderComputerUseBar();
+    renderControlsStrip();
+    try {
+      const res = await api("/api/computer/emergency-stop", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (res && res.policy) {
+        state.computerPolicy = res.policy;
+      }
+      state.computerGrantPrompt = null;
+      showToast("已紧急停止电脑操控");
+    } catch (err) {
+      showToast(err && err.message ? err.message : String(err));
+    } finally {
+      state.computerBusy = false;
+      renderComputerUseBar();
+      renderControlsStrip();
+    }
+  }
+
   function renderGlobalApprovalBanner() {
     const banner = document.getElementById("globalBanner");
     const menuBadge = document.getElementById("menuBadge");
@@ -5723,6 +6153,27 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     if (modelSel) modelSel.onchange = () => void patchActiveSession({ modelId: modelSel.value || null });
     const thoughtSel = document.getElementById("ctrlThoughtSelect");
     if (thoughtSel) thoughtSel.onchange = () => void patchActiveSession({ thoughtLevel: thoughtSel.value || null });
+
+    if (
+      state.capabilities.computerUse &&
+      !getActiveComputerGrant() &&
+      (!state.computerPolicy || state.computerPolicy.enabled !== false)
+    ) {
+      const { steps, mins } = getComputerGrantDefaults();
+      const cuRow = el("div", { className: "controls-cu-row" }, [
+        el("span", { className: "controls-cu-hint", textContent: "电脑操控（Computer Use）" }),
+        el("button", {
+          type: "button",
+          className: "compact primary",
+          disabled: Boolean(state.computerBusy),
+          textContent: state.computerBusy
+            ? "授权中…"
+            : ("授予电脑操控租约（" + steps + " 步 / " + mins + " 分钟）"),
+          onclick: () => void grantComputerUseLease(),
+        }),
+      ]);
+      strip.appendChild(cuRow);
+    }
   }
 
   async function patchActiveSession(patch) {
@@ -8329,6 +8780,11 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     state.allowRemoteFullAccess = Boolean(st.allowRemoteFullAccess);
     state.capabilities = Object.assign({}, DEFAULT_CAPABILITIES, st.capabilities || {});
     updateComposerButton();
+    if (state.capabilities.computerUse) {
+      void refreshComputerStatus();
+    } else {
+      renderComputerUseBar();
+    }
   }
 
   async function loadMeta() {
@@ -8398,6 +8854,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     syncPromptBoxFromDraft(sid);
     renderDrawer();
     renderTopologyBanner();
+    renderComputerUseBar();
     renderQueueBar();
     renderTodoStrip();
     await loadTranscript(sid);
@@ -8716,7 +9173,12 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       reconnectAttempt = 0;
       state.connState = "live";
       updateConnIndicator();
-      if (wasReconnect) void syncAll();
+      if (wasReconnect) {
+        void syncAll();
+        if (state.capabilities.computerUse) {
+          void refreshComputerStatus();
+        }
+      }
     };
     es.onerror = () => {
       if (eventSource !== es) return;
@@ -8935,6 +9397,41 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       }
       return;
     }
+    if (ev.type === "computer_policy_changed") {
+      if (ev.policy !== undefined) {
+        state.computerPolicy = ev.policy || null;
+      }
+      if (ev.lastActionLabel !== undefined) {
+        state.computerLastAction = ev.lastActionLabel ? String(ev.lastActionLabel) : null;
+      }
+      if (typeof ev.emergencyShortcut === "string") {
+        state.computerEmergencyShortcut = ev.emergencyShortcut;
+      }
+      if (getActiveComputerGrant()) {
+        state.computerGrantPrompt = null;
+      }
+      renderComputerUseBar();
+      renderControlsStrip();
+      return;
+    }
+    if (ev.type === "computer_grant_needed") {
+      state.computerGrantPrompt = {
+        sessionId: ev.sessionId !== undefined ? ev.sessionId : null,
+        toolName: ev.toolName ? String(ev.toolName) : "",
+        code: ev.code ? String(ev.code) : "",
+        reason: ev.reason ? String(ev.reason) : "",
+        timestamp: typeof ev.timestamp === "number" ? ev.timestamp : Date.now(),
+      };
+      renderComputerUseBar();
+      maybeFireBrowserNotification(
+        "approval",
+        "cu:" + String(state.computerGrantPrompt.timestamp) + ":" + String(state.computerGrantPrompt.sessionId || "global"),
+        "AI 请求电脑操控授权",
+        state.computerGrantPrompt.reason || state.computerGrantPrompt.toolName || "请在控制条中确认是否授予临时租约",
+        state.computerGrantPrompt.sessionId,
+      );
+      return;
+    }
     if (ev.type === "sessions_updated") {
       void loadSessions();
       return;
@@ -8964,6 +9461,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     await loadStatus();
     state.authed = true;
     mountShell();
+    renderComputerUseBar();
     await loadMeta();
     await syncAll();
     if (state.activeSessionId) {

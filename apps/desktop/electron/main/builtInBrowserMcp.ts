@@ -376,19 +376,25 @@ const COMPUTER_USE_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "computer_status",
     description:
-      "Read AGY Desktop's Computer Use safety policy state: whether enabled, whether an active temporary grant lease exists, remaining steps, TTL, and blocked processes.",
+      "Read AGY Desktop's Computer Use safety policy state: whether enabled, whether an active temporary grant lease exists, remaining steps, TTL, emergency stop shortcut, and blocked processes.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "computer_list_sources",
     description:
-      "List capturable OS screens and windows (requires Computer Use enabled + an active grant lease in Settings → Computer Use).",
+      "List capturable OS screens and windows (requires Computer Use enabled + active grant lease).",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "computer_get_active_window",
+    description:
+      "Inspect the current OS foreground window (pid, processName, title, rect), cursor coordinates, and virtual display resolution.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "computer_screenshot",
     description:
-      "Capture a guarded OS screen or window screenshot (requires Computer Use enabled + active grant lease). Saves PNG to disk and returns the image.",
+      "Capture a high-legibility guarded OS screen or window screenshot (up to 1440px) with exact coordinate metadata for click/drag inverse mapping. Pass `region` to zoom into a dense UI area at native 1:1 resolution.",
     inputSchema: {
       type: "object",
       properties: {
@@ -399,6 +405,171 @@ const COMPUTER_USE_MCP_TOOLS: McpToolDefinition[] = [
         targetProcess: {
           type: "string",
           description: "Optional process name for policy/blacklist validation.",
+        },
+        region: {
+          type: "object",
+          description:
+            "Optional zoom crop rectangle `{ x, y, width, height }` in the current coordinateSpace (default: last screenshot pixels) for 1:1 detail inspection.",
+          required: ["x", "y", "width", "height"],
+          properties: {
+            x: { type: "number" },
+            y: { type: "number" },
+            width: { type: "number" },
+            height: { type: "number" },
+          },
+          additionalProperties: false,
+        },
+        coordinateSpace: {
+          type: "string",
+          enum: ["screenshot", "normalized_1000", "screen"],
+          description: "Coordinate space for `region` (default: 'screenshot').",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_click",
+    description:
+      "Click at desktop coordinates (default: last screenshot pixel space, auto-mapped to physical DPI screen coordinates). Verifies the actual window process under `(x, y)` against the security blacklist before injecting input.",
+    inputSchema: {
+      type: "object",
+      required: ["x", "y"],
+      properties: {
+        x: { type: "number", description: "Target X coordinate." },
+        y: { type: "number", description: "Target Y coordinate." },
+        coordinateSpace: {
+          type: "string",
+          enum: ["screenshot", "normalized_1000", "screen"],
+          description: "Coordinate space (default: 'screenshot' from the latest computer_screenshot).",
+        },
+        button: {
+          type: "string",
+          enum: ["left", "right", "middle"],
+          description: "Mouse button (default: 'left').",
+        },
+        clicks: {
+          type: "number",
+          description: "Click count: 1 for single click, 2 for double click (default: 1).",
+        },
+        modifiers: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional modifier keys held during click (e.g. ['ctrl'], ['shift']).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_move",
+    description:
+      "Move the OS mouse cursor to desktop coordinates (useful for hover menus/tooltips) under policy and blacklist verification.",
+    inputSchema: {
+      type: "object",
+      required: ["x", "y"],
+      properties: {
+        x: { type: "number", description: "Target X coordinate." },
+        y: { type: "number", description: "Target Y coordinate." },
+        coordinateSpace: {
+          type: "string",
+          enum: ["screenshot", "normalized_1000", "screen"],
+          description: "Coordinate space (default: 'screenshot').",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_drag",
+    description:
+      "Smoothly drag the mouse from (fromX, fromY) to (toX, toY). Validates both start and end target windows against the security blacklist and aborts immediately on emergency stop.",
+    inputSchema: {
+      type: "object",
+      required: ["fromX", "fromY", "toX", "toY"],
+      properties: {
+        fromX: { type: "number" },
+        fromY: { type: "number" },
+        toX: { type: "number" },
+        toY: { type: "number" },
+        coordinateSpace: {
+          type: "string",
+          enum: ["screenshot", "normalized_1000", "screen"],
+        },
+        button: {
+          type: "string",
+          enum: ["left", "right", "middle"],
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_scroll",
+    description:
+      "Scroll the mouse wheel at desktop coordinates (positive deltaY scrolls down, negative scrolls up).",
+    inputSchema: {
+      type: "object",
+      required: ["x", "y"],
+      properties: {
+        x: { type: "number" },
+        y: { type: "number" },
+        deltaX: { type: "number", description: "Horizontal wheel delta (default 0)." },
+        deltaY: {
+          type: "number",
+          description: "Vertical wheel delta (positive = scroll down, default 360).",
+        },
+        coordinateSpace: {
+          type: "string",
+          enum: ["screenshot", "normalized_1000", "screen"],
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_type",
+    description:
+      "Type Unicode text (supports CJK, English, symbols, newlines) into the currently focused desktop window via native SendInput. Verifies the foreground window is not AGY Desktop or blacklisted.",
+    inputSchema: {
+      type: "object",
+      required: ["text"],
+      properties: {
+        text: { type: "string", description: "Text to type (1..2000 characters)." },
+        submit: {
+          type: "boolean",
+          description: "If true, press Enter immediately after typing.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_press_key",
+    description:
+      "Press a keyboard key or shortcut combination in the focused desktop window (e.g. 'Enter', 'Escape', 'Tab', 'Ctrl+C', 'Ctrl+S', 'Alt+Tab'). Dangerous OS security combos (Ctrl+Alt+Delete, Win+L, Ctrl+Shift+Escape) are blocked.",
+    inputSchema: {
+      type: "object",
+      required: ["key"],
+      properties: {
+        key: {
+          type: "string",
+          description: "Key or shortcut combo (e.g. 'Enter', 'Ctrl+A', 'Ctrl+Shift+S', 'F5').",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_wait",
+    description:
+      "Wait briefly (100..5000ms) for a desktop application to finish rendering or loading; cancels immediately on emergency stop.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        durationMs: {
+          type: "number",
+          description: "Wait duration in milliseconds (clamped to 100..5000, default 500).",
         },
       },
       additionalProperties: false,
@@ -420,14 +591,14 @@ const COMPUTER_USE_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "computer_focus_window",
     description:
-      "Bring a matching desktop application window to the foreground (requires Computer Use enabled + active grant lease).",
+      "Bring a matching desktop application window to the foreground using native OS window APIs (requires Computer Use enabled + active grant lease).",
     inputSchema: {
       type: "object",
       properties: {
         windowTitle: { type: "string", description: "Partial window title to match." },
         targetProcess: {
           type: "string",
-          description: "Process name to match (e.g. 'Code', 'chrome').",
+          description: "Process name to match (e.g. 'notepad', 'chrome', 'Code').",
         },
       },
       additionalProperties: false,
@@ -1335,7 +1506,7 @@ export class BuiltInBrowserMcpServer {
         }
         if (selected.includeComputerUse) {
           parts.push(
-            "Guarded Computer Use tools (computer_status/computer_list_sources/computer_screenshot/computer_open_url/computer_focus_window) are available when enabled with an active user lease.",
+            "Guarded Computer Use tools (computer_status/computer_list_sources/computer_get_active_window/computer_screenshot/computer_click/computer_move/computer_drag/computer_scroll/computer_type/computer_press_key/computer_wait/computer_open_url/computer_focus_window) are available when enabled with an active user lease. Always inspect with computer_screenshot first and use its screenshot pixel coordinates (or pass region to zoom) for accurate DPI-mapped clicks.",
           );
         }
         if (selected.includeRemoteSsh) {
@@ -1698,9 +1869,78 @@ export class BuiltInBrowserMcpServer {
       };
     }
     try {
+      const parseCoordSpace = (): "screenshot" | "normalized_1000" | "screen" | undefined => {
+        const raw = asString(args.coordinateSpace);
+        if (raw === "screenshot" || raw === "normalized_1000" || raw === "screen") return raw;
+        return undefined;
+      };
+      const parseButton = (): "left" | "right" | "middle" | undefined => {
+        const raw = asString(args.button);
+        if (raw === "left" || raw === "right" || raw === "middle") return raw;
+        return undefined;
+      };
+      const formatActionResult = (res: Awaited<ReturnType<ComputerUseService["executeAction"]>>) => {
+        const needsGrant =
+          !res.ok &&
+          [
+            "NO_ACTIVE_GRANT",
+            "GRANT_EXPIRED",
+            "GRANT_REVOKED",
+            "STEP_BUDGET_EXHAUSTED",
+            "COMPUTER_USE_DISABLED",
+          ].includes(res.check.code);
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify(
+                {
+                  ok: res.ok,
+                  code: res.check.code,
+                  message: res.message,
+                  remainingSteps: res.check.remainingSteps,
+                  ...(res.resolvedPoint ? { resolvedPoint: res.resolvedPoint } : {}),
+                  ...(res.targetWindow ? { targetWindow: res.targetWindow } : {}),
+                  ...(res.activeWindow !== undefined ? { activeWindow: res.activeWindow } : {}),
+                  ...(res.displayMetrics ? { displayMetrics: res.displayMetrics } : {}),
+                  ...(needsGrant
+                    ? {
+                        userActionHint:
+                          "An inline Computer Use authorization banner has been displayed at the top of the chat. Ask the user to click 'Grant Lease' there (or in Settings → Computer Use) to continue.",
+                      }
+                    : {}),
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+          isError: !res.ok || undefined,
+        };
+      };
+
       if (name === "computer_status") {
-        const policy = await cu.getPolicyState();
-        return { content: [{ type: "text", text: JSON.stringify(policy, null, 2) }] };
+        const [policy, metrics] = await Promise.all([
+          cu.getPolicyState(),
+          cu.getDisplayMetrics().catch(() => null),
+        ]);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  ...policy,
+                  emergencyShortcut: cu.getEmergencyShortcutLabel(),
+                  cornerAbortEnabled: true,
+                  displayMetrics: metrics,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
       }
       if (name === "computer_list_sources") {
         const res = await cu.executeAction({
@@ -1715,6 +1955,7 @@ export class BuiltInBrowserMcpServer {
               text: JSON.stringify(
                 {
                   ok: res.ok,
+                  code: res.check.code,
                   message: res.message,
                   remainingSteps: res.check.remainingSteps,
                   sources: slimSources,
@@ -1727,20 +1968,53 @@ export class BuiltInBrowserMcpServer {
           isError: !res.ok || undefined,
         };
       }
+      if (name === "computer_get_active_window") {
+        const res = await cu.executeAction({
+          kind: "get_active_window",
+          sessionId: callerSessionId,
+        });
+        return formatActionResult(res);
+      }
       if (name === "computer_screenshot") {
+        const rawRegion =
+          args.region && typeof args.region === "object"
+            ? (args.region as Record<string, unknown>)
+            : null;
+        const rx = rawRegion ? asNumber(rawRegion.x) : undefined;
+        const ry = rawRegion ? asNumber(rawRegion.y) : undefined;
+        const rw = rawRegion ? asNumber(rawRegion.width) : undefined;
+        const rh = rawRegion ? asNumber(rawRegion.height) : undefined;
+        const region =
+          rx !== undefined && ry !== undefined && rw !== undefined && rh !== undefined
+            ? { x: rx, y: ry, width: rw, height: rh }
+            : undefined;
         const res = await cu.executeAction({
           kind: "screenshot",
           sessionId: callerSessionId,
           windowTitle: asString(args.windowTitle),
           targetProcess: asString(args.targetProcess),
+          region,
+          coordinateSpace: parseCoordSpace(),
         });
         if (!res.ok || !res.capturedDataUrl) {
-          return { content: [{ type: "text", text: res.message }], isError: true };
+          return formatActionResult(res);
         }
         const base64 = res.capturedDataUrl.replace(/^data:image\/\w+;base64,/, "");
         const savedPath = this.persistScreenshot(base64);
+        const meta = res.screenshotMeta;
         const lines = [
           `${res.message} (remainingSteps=${res.check.remainingSteps})`,
+          ...(meta
+            ? [
+                `Coordinate metadata: image=${meta.imageWidth}x${meta.imageHeight}, physicalRegion=(${meta.region.left},${meta.region.top},${meta.region.width}x${meta.region.height}), scaleFactor=${meta.scaleFactor}, cursor=(${meta.cursorX},${meta.cursorY})`,
+                ...(meta.foregroundWindow
+                  ? [
+                      `Foreground window: ${meta.foregroundWindow.processName} | "${meta.foregroundWindow.title}" (pid=${meta.foregroundWindow.pid})`,
+                    ]
+                  : []),
+                `Pass screenshot pixel coordinates (0..${meta.imageWidth}, 0..${meta.imageHeight}) directly to computer_click / computer_move / computer_drag / computer_scroll (or pass region to zoom).`,
+              ]
+            : []),
           ...(savedPath
             ? [
                 `Saved file: ${savedPath}`,
@@ -1755,6 +2029,129 @@ export class BuiltInBrowserMcpServer {
           ],
         };
       }
+      if (name === "computer_click") {
+        const x = asNumber(args.x);
+        const y = asNumber(args.y);
+        if (x === undefined || y === undefined) {
+          return {
+            content: [{ type: "text", text: "'x' and 'y' numbers are required." }],
+            isError: true,
+          };
+        }
+        const modifiers = Array.isArray(args.modifiers)
+          ? args.modifiers.filter((m): m is string => typeof m === "string")
+          : undefined;
+        const res = await cu.executeAction({
+          kind: "click",
+          sessionId: callerSessionId,
+          x,
+          y,
+          coordinateSpace: parseCoordSpace(),
+          button: parseButton(),
+          clicks: asNumber(args.clicks),
+          modifiers,
+        });
+        return formatActionResult(res);
+      }
+      if (name === "computer_move") {
+        const x = asNumber(args.x);
+        const y = asNumber(args.y);
+        if (x === undefined || y === undefined) {
+          return {
+            content: [{ type: "text", text: "'x' and 'y' numbers are required." }],
+            isError: true,
+          };
+        }
+        const res = await cu.executeAction({
+          kind: "move",
+          sessionId: callerSessionId,
+          x,
+          y,
+          coordinateSpace: parseCoordSpace(),
+        });
+        return formatActionResult(res);
+      }
+      if (name === "computer_drag") {
+        const fromX = asNumber(args.fromX);
+        const fromY = asNumber(args.fromY);
+        const toX = asNumber(args.toX);
+        const toY = asNumber(args.toY);
+        if (
+          fromX === undefined ||
+          fromY === undefined ||
+          toX === undefined ||
+          toY === undefined
+        ) {
+          return {
+            content: [{ type: "text", text: "'fromX', 'fromY', 'toX', 'toY' are required." }],
+            isError: true,
+          };
+        }
+        const res = await cu.executeAction({
+          kind: "drag",
+          sessionId: callerSessionId,
+          fromX,
+          fromY,
+          toX,
+          toY,
+          coordinateSpace: parseCoordSpace(),
+          button: parseButton(),
+        });
+        return formatActionResult(res);
+      }
+      if (name === "computer_scroll") {
+        const x = asNumber(args.x);
+        const y = asNumber(args.y);
+        if (x === undefined || y === undefined) {
+          return {
+            content: [{ type: "text", text: "'x' and 'y' numbers are required." }],
+            isError: true,
+          };
+        }
+        const res = await cu.executeAction({
+          kind: "scroll",
+          sessionId: callerSessionId,
+          x,
+          y,
+          deltaX: asNumber(args.deltaX),
+          deltaY: asNumber(args.deltaY),
+          coordinateSpace: parseCoordSpace(),
+        });
+        return formatActionResult(res);
+      }
+      if (name === "computer_type") {
+        const text = asString(args.text);
+        if (!text) {
+          return { content: [{ type: "text", text: "'text' is required." }], isError: true };
+        }
+        const res = await cu.executeAction({
+          kind: "type_text",
+          sessionId: callerSessionId,
+          text,
+          submit: asBoolean(args.submit),
+        });
+        return formatActionResult(res);
+      }
+      if (name === "computer_press_key") {
+        const key = asString(args.key)?.trim();
+        if (!key) {
+          return { content: [{ type: "text", text: "'key' is required." }], isError: true };
+        }
+        const res = await cu.executeAction({
+          kind: "press_key",
+          sessionId: callerSessionId,
+          key,
+        });
+        return formatActionResult(res);
+      }
+      if (name === "computer_wait") {
+        const res = await cu.executeAction({
+          kind: "wait",
+          sessionId: callerSessionId,
+          durationMs: asNumber(args.durationMs),
+        });
+        return formatActionResult(res);
+      }
       if (name === "computer_open_url") {
         const url = asString(args.url)?.trim();
         if (!url) return { content: [{ type: "text", text: "'url' is required." }], isError: true };
@@ -1763,10 +2160,7 @@ export class BuiltInBrowserMcpServer {
           url,
           sessionId: callerSessionId,
         });
-        return {
-          content: [{ type: "text", text: res.message }],
-          isError: !res.ok || undefined,
-        };
+        return formatActionResult(res);
       }
       if (name === "computer_focus_window") {
         const res = await cu.executeAction({
@@ -1775,10 +2169,7 @@ export class BuiltInBrowserMcpServer {
           targetProcess: asString(args.targetProcess),
           sessionId: callerSessionId,
         });
-        return {
-          content: [{ type: "text", text: res.message }],
-          isError: !res.ok || undefined,
-        };
+        return formatActionResult(res);
       }
       return {
         content: [{ type: "text", text: `Unknown Computer Use tool: ${name}` }],
