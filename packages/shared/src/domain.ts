@@ -1156,6 +1156,7 @@ export interface LanPairedDevice {
   online?: boolean;
   connectedCount?: number;
   lastIp?: string;
+  channel?: "lan" | "relay";
 }
 
 export type RemoteAccessEndpointKind = "lan" | "tailscale" | "tunnel";

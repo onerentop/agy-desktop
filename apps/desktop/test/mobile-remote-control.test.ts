@@ -1097,4 +1097,99 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     });
     expect(badLangRes.status).toBe(400);
   });
+
+  it("tracks cloud relay mobile clients via forwarded headers, binds SSE presence, and supports disconnecting them", async () => {
+    const srv = new LanWebUiServer({
+      listSessions: async () => [],
+      getSessionTranscript: async () => ({
+        session: null,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        isRunning: false,
+      }),
+      sendPrompt: async () => ({ turnId: "t1" }),
+      cancelTurn: async () => {},
+      respondPermission: async () => {},
+      respondAsk: async () => {},
+    });
+    activeServers.push(srv);
+    const st = await srv.start(0);
+    const creds = srv.getRelayBridgeCredentials();
+    expect(creds).not.toBeNull();
+    const base = `http://127.0.0.1:${st.port}`;
+
+    // 1. Legacy mobile client without custom X-AGY-Device-* headers (identified by User-Agent + X-Forwarded-For)
+    const legacyTicketRes = await fetch(`${base}/api/events/ticket`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${creds!.token}`,
+        "User-Agent": "okhttp/4.12.0 (Android 15)",
+        "X-Forwarded-For": "203.0.113.42, 10.0.0.1",
+      },
+    });
+    expect(legacyTicketRes.status).toBe(200);
+    const { ticket: legacyTicket } = (await legacyTicketRes.json()) as { ticket: string };
+
+    // Open SSE stream over loopback (simulating RelayTunnelClient)
+    const sseAbort = new AbortController();
+    const sseRes = await fetch(`${base}/api/events?ticket=${encodeURIComponent(legacyTicket)}`, {
+      signal: sseAbort.signal,
+    });
+    expect(sseRes.status).toBe(200);
+
+    // Wait briefly for initial SSE connected chunk
+    const reader = sseRes.body?.getReader();
+    expect(reader).toBeDefined();
+    const firstChunk = await reader!.read();
+    expect(new TextDecoder().decode(firstChunk.value)).toContain("event: connected");
+
+    const statusWithLegacy = srv.getStatus();
+    const legacyDev = statusWithLegacy.pairedDevices.find((d) => d.channel === "relay");
+    expect(legacyDev).toBeDefined();
+    expect(legacyDev?.label).toBe("AGY Android");
+    expect(legacyDev?.online).toBe(true);
+    expect(legacyDev?.connectedCount).toBe(1);
+    // Must preserve real client IP instead of overwriting with loopback 127.0.0.1 on SSE ticket consume
+    expect(legacyDev?.lastIp).toBe("203.0.113.42");
+
+    // 2. Modern mobile client with explicit X-AGY-Device-Id keeps stable identity across IP changes
+    const explicit1 = await fetch(`${base}/api/status`, {
+      headers: {
+        Authorization: `Bearer ${creds!.token}`,
+        "X-AGY-Device-Id": "mob_iphone16pro",
+        "X-AGY-Device-Name": "AGY iPhone",
+        "X-Forwarded-For": "198.51.100.8",
+      },
+    });
+    expect(explicit1.status).toBe(200);
+
+    const explicit2 = await fetch(`${base}/api/status`, {
+      headers: {
+        Authorization: `Bearer ${creds!.token}`,
+        "X-AGY-Device-Id": "mob_iphone16pro",
+        "X-AGY-Device-Name": "AGY iPhone",
+        "X-Forwarded-For": "198.51.100.99",
+      },
+    });
+    expect(explicit2.status).toBe(200);
+
+    const statusWithBoth = srv.getStatus();
+    const relayDevices = statusWithBoth.pairedDevices.filter((d) => d.channel === "relay");
+    expect(relayDevices).toHaveLength(2);
+    // Online device should sort ahead of offline device
+    expect(relayDevices[0]?.id).toBe(legacyDev!.id);
+    const iphoneDev = relayDevices.find((d) => d.id === "relay:mob_iphone16pro");
+    expect(iphoneDev).toBeDefined();
+    expect(iphoneDev?.label).toBe("AGY iPhone");
+    expect(iphoneDev?.lastIp).toBe("198.51.100.99");
+
+    // 3. Disconnecting a relay device closes its SSE stream and removes it from the list
+    const afterDisconnect = srv.revokeDevice(legacyDev!.id);
+    expect(afterDisconnect.pairedDevices.some((d) => d.id === legacyDev!.id)).toBe(false);
+    expect(afterDisconnect.activeConnections).toBe(0);
+
+    sseAbort.abort();
+    await reader?.cancel().catch(() => {});
+  });
 });

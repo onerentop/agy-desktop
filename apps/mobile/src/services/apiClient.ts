@@ -19,6 +19,69 @@ import type {
 import { getMobileBridge, type MobileBridge } from "./nativeBridge.ts";
 import { normalizeBaseUrl } from "./pairLinkParser.ts";
 
+const MOBILE_DEVICE_ID_STORAGE_KEY = "agy.mobile.device_id.v1";
+let fallbackMobileDeviceId: string | null = null;
+
+function generateDeviceId(): string {
+  try {
+    if (typeof globalThis.crypto?.randomUUID === "function") {
+      return `mob_${globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    }
+  } catch {
+    // ignore
+  }
+  const partA = Math.random().toString(16).slice(2, 10);
+  const partB = Date.now().toString(16).slice(-8);
+  return `mob_${partA}${partB}`;
+}
+
+export function getStableMobileDeviceId(): string {
+  try {
+    if (typeof globalThis.localStorage !== "undefined") {
+      const existing = globalThis.localStorage.getItem(MOBILE_DEVICE_ID_STORAGE_KEY)?.trim();
+      if (existing && /^[a-zA-Z0-9._:-]{6,64}$/.test(existing)) {
+        return existing;
+      }
+      const created = generateDeviceId();
+      globalThis.localStorage.setItem(MOBILE_DEVICE_ID_STORAGE_KEY, created);
+      return created;
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+  if (!fallbackMobileDeviceId) {
+    fallbackMobileDeviceId = generateDeviceId();
+  }
+  return fallbackMobileDeviceId;
+}
+
+function deriveMobileDeviceName(bridge: MobileBridge): string {
+  const ua = typeof globalThis.navigator?.userAgent === "string" ? globalThis.navigator.userAgent : "";
+  if (bridge.platform === "ios") {
+    return /ipad/i.test(ua) ? "AGY iPad" : "AGY iPhone";
+  }
+  if (bridge.platform === "android") {
+    return "AGY Android";
+  }
+  if (/iphone/i.test(ua)) return "AGY iPhone";
+  if (/ipad/i.test(ua)) return "AGY iPad";
+  if (/android/i.test(ua)) return "AGY Android";
+  return "AGY Mobile";
+}
+
+function shouldAttachDeviceIdentityHeaders(bridge: MobileBridge, targetUrl: string): boolean {
+  if (bridge.mode === "native") return true;
+  if (typeof globalThis.window === "undefined" || !globalThis.window.location?.origin) {
+    return false;
+  }
+  try {
+    const parsed = new URL(targetUrl, globalThis.window.location.href);
+    return parsed.origin === globalThis.window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 export class MobileApiError extends Error {
   readonly status: number;
   readonly code: MobileApiErrorCode;
@@ -110,11 +173,17 @@ export class MobileApiClient {
       timeoutMs?: number;
     },
   ): Promise<T> {
+    const url = `${this.baseUrl}${path}`;
     const useAuth = options?.auth !== false;
     const headers: Record<string, string> = {
       Accept: "application/json",
       "X-AGY-Remote": "1",
     };
+
+    if (shouldAttachDeviceIdentityHeaders(this.bridge, url)) {
+      headers["X-AGY-Device-Id"] = getStableMobileDeviceId();
+      headers["X-AGY-Device-Name"] = deriveMobileDeviceName(this.bridge);
+    }
 
     if (useAuth && this.token) {
       headers.Authorization = `Bearer ${this.token}`;
@@ -126,7 +195,6 @@ export class MobileApiClient {
       serializedBody = JSON.stringify(options.body);
     }
 
-    const url = `${this.baseUrl}${path}`;
     let res: { status: number; headers: Record<string, string>; body: string };
     try {
       res = await this.bridge.fetch({

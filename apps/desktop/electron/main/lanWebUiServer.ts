@@ -48,6 +48,8 @@ const WRITE_RATE_WINDOW_MS = 10 * 1000;
 const MAX_WRITES_PER_WINDOW = 60;
 const SESSION_COOKIE_NAME = "agy_remote_session";
 const SESSION_COOKIE_MAX_AGE_SEC = 30 * 24 * 60 * 60;
+const MAX_RELAY_DEVICES = 32;
+const RELAY_DEVICE_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
 
 class HttpRequestError extends Error {
   readonly statusCode: number;
@@ -171,6 +173,71 @@ function normalizeRemoteIp(rawIp: string | undefined): string {
 
 function isLoopbackIp(ip: string): boolean {
   return ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+}
+
+function readSingleHeader(req: IncomingMessage, name: string): string {
+  const val = req.headers[name];
+  if (typeof val === "string") return val.trim();
+  if (Array.isArray(val) && typeof val[0] === "string") return val[0].trim();
+  return "";
+}
+
+function extractRelayClientIp(req: IncomingMessage): string {
+  const cfIp = readSingleHeader(req, "cf-connecting-ip");
+  if (cfIp) {
+    const normalized = normalizeRemoteIp(cfIp);
+    if (normalized && normalized !== "unknown" && !isLoopbackIp(normalized)) return normalized;
+  }
+  const xff = readSingleHeader(req, "x-forwarded-for");
+  if (xff) {
+    const first = normalizeRemoteIp(xff.split(",")[0]?.trim());
+    if (first && first !== "unknown" && !isLoopbackIp(first)) return first;
+  }
+  const realIp = readSingleHeader(req, "x-real-ip");
+  if (realIp) {
+    const normalized = normalizeRemoteIp(realIp);
+    if (normalized && normalized !== "unknown" && !isLoopbackIp(normalized)) return normalized;
+  }
+  return "";
+}
+
+function sanitizeRelayDeviceId(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[^a-zA-Z0-9._:-]/g, "")
+    .slice(0, 64);
+}
+
+function sanitizeRelayDeviceName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  let decoded = trimmed;
+  if (/%[0-9a-fA-F]{2}/.test(trimmed)) {
+    try {
+      decoded = decodeURIComponent(trimmed);
+    } catch {
+      decoded = trimmed;
+    }
+  }
+  return decoded
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .trim()
+    .slice(0, 48);
+}
+
+function deriveRelayDeviceLabel(userAgent: string): string {
+  const ua = userAgent.toLowerCase();
+  if (ua.includes("iphone")) return "AGY iPhone";
+  if (ua.includes("ipad")) return "AGY iPad";
+  if (ua.includes("android") || ua.includes("okhttp") || ua.includes("dalvik")) {
+    return "AGY Android";
+  }
+  if (ua.includes("cfnetwork") || ua.includes("darwin")) return "AGY iPhone";
+  if (ua.includes("mobile")) return "AGY Mobile";
+  if (ua.includes("macintosh") || ua.includes("mac os")) return "Mac Client";
+  if (ua.includes("windows")) return "Windows Client";
+  if (ua.includes("linux")) return "Linux Client";
+  return "Relay Client";
 }
 
 function parseHostHeader(
@@ -315,6 +382,7 @@ export class LanWebUiServer {
   private pairingCode: string | null = null;
   private pairingExpiresAt: number | null = null;
   private devices = new Map<string, StoredDevice>();
+  private relayDevices = new Map<string, StoredDevice>();
   private sseClients = new Map<ServerResponse, string>();
   private sseTickets = new Map<string, { deviceId: string; expiresAt: number }>();
   private readonly relayBridgeToken = crypto.randomBytes(32).toString("hex");
@@ -552,21 +620,46 @@ export class LanWebUiServer {
         : validSelected;
     const qrSvg = qrTarget ? generateQrSvg(qrTarget) : null;
 
+    this.pruneRelayDevices();
+
     const connCounts = new Map<string, number>();
     for (const devId of this.sseClients.values()) {
       connCounts.set(devId, (connCounts.get(devId) ?? 0) + 1);
     }
 
-    const pairedDevices: LanPairedDevice[] = Array.from(this.devices.values())
-      .map(({ tokenHash: _omit, ...rest }) => {
+    const lanDevices: LanPairedDevice[] = Array.from(this.devices.values()).map(
+      ({ tokenHash: _omit, ...rest }) => {
         const connectedCount = connCounts.get(rest.id) ?? 0;
         return {
           ...rest,
+          channel: "lan",
           connectedCount,
           online: connectedCount > 0,
         };
-      })
-      .sort((a, b) => b.pairedAt - a.pairedAt);
+      },
+    );
+
+    const relayPairedDevices: LanPairedDevice[] = Array.from(this.relayDevices.values()).map(
+      ({ tokenHash: _omit, ...rest }) => {
+        const connectedCount = connCounts.get(rest.id) ?? 0;
+        return {
+          ...rest,
+          channel: "relay",
+          connectedCount,
+          online: connectedCount > 0,
+        };
+      },
+    );
+
+    const pairedDevices: LanPairedDevice[] = [...lanDevices, ...relayPairedDevices].sort((a, b) => {
+      const aOnline = a.online ? 1 : 0;
+      const bOnline = b.online ? 1 : 0;
+      if (aOnline !== bOnline) return bOnline - aOnline;
+      const aLast = a.lastSeenAt || a.pairedAt;
+      const bLast = b.lastSeenAt || b.pairedAt;
+      if (aLast !== bLast) return bLast - aLast;
+      return b.pairedAt - a.pairedAt;
+    });
 
     return {
       running,
@@ -694,7 +787,8 @@ export class LanWebUiServer {
   }
 
   revokeDevice(deviceId: string): LanWebUiStatus {
-    const existed = this.devices.delete(deviceId);
+    const existedLan = this.devices.delete(deviceId);
+    const existedRelay = this.relayDevices.delete(deviceId);
     this.writeRateByDevice.delete(deviceId);
     for (const [ticket, entry] of this.sseTickets.entries()) {
       if (entry.deviceId === deviceId) {
@@ -711,7 +805,7 @@ export class LanWebUiServer {
         this.sseClients.delete(res);
       }
     }
-    if (existed) {
+    if (existedLan) {
       this.persistDevices();
       this.delegate.onAudit?.(
         "lan.revoke_device",
@@ -719,16 +813,28 @@ export class LanWebUiServer {
         { deviceId },
         "warn",
       );
+    } else if (existedRelay) {
+      this.delegate.onAudit?.(
+        "lan.disconnect_relay_device",
+        `Disconnected cloud relay client ${deviceId}`,
+        { deviceId },
+        "info",
+      );
     }
     return this.getStatus();
   }
 
   revokeAll(): LanWebUiStatus {
-    const count = this.devices.size;
+    const lanCount = this.devices.size;
+    const relayCount = this.relayDevices.size;
+    const count = lanCount + relayCount;
     this.devices.clear();
+    this.relayDevices.clear();
     this.writeRateByDevice.clear();
     this.sseTickets.clear();
-    this.persistDevices();
+    if (lanCount > 0) {
+      this.persistDevices();
+    }
     for (const res of this.sseClients.keys()) {
       try {
         res.end();
@@ -740,8 +846,8 @@ export class LanWebUiServer {
     if (count > 0) {
       this.delegate.onAudit?.(
         "lan.revoke_all",
-        `Revoked all ${count} paired LAN devices`,
-        { count },
+        `Revoked all ${count} remote devices (${lanCount} LAN, ${relayCount} relay)`,
+        { count, lanCount, relayCount },
         "warn",
       );
     }
@@ -803,13 +909,22 @@ export class LanWebUiServer {
     if (!entry) return null;
     this.sseTickets.delete(ticket);
     if (entry.expiresAt <= Date.now()) return null;
-    const device =
-      entry.deviceId === this.relayBridgeDevice.id && isLoopbackIp(remoteIp)
-        ? this.relayBridgeDevice
-        : this.devices.get(entry.deviceId);
+    let device: StoredDevice | undefined;
+    let isRelay = false;
+    if (isLoopbackIp(remoteIp) && entry.deviceId === this.relayBridgeDevice.id) {
+      device = this.relayBridgeDevice;
+      isRelay = true;
+    } else if (isLoopbackIp(remoteIp) && this.relayDevices.has(entry.deviceId)) {
+      device = this.relayDevices.get(entry.deviceId);
+      isRelay = true;
+    } else {
+      device = this.devices.get(entry.deviceId);
+    }
     if (!device) return null;
     device.lastSeenAt = Date.now();
-    device.lastIp = remoteIp;
+    if (!isRelay || !isLoopbackIp(remoteIp)) {
+      device.lastIp = remoteIp;
+    }
     return device;
   }
 
@@ -938,7 +1053,76 @@ export class LanWebUiServer {
     return { allowed: true };
   }
 
-  private matchDeviceByToken(rawToken: string, remoteIp: string): StoredDevice | null {
+  private pruneRelayDevices(now = Date.now()): void {
+    const activeIds = new Set<string>(this.sseClients.values());
+    for (const [id, dev] of this.relayDevices.entries()) {
+      if (!activeIds.has(id) && now - dev.lastSeenAt > RELAY_DEVICE_IDLE_TTL_MS) {
+        this.relayDevices.delete(id);
+      }
+    }
+    if (this.relayDevices.size <= MAX_RELAY_DEVICES) return;
+    const candidates = Array.from(this.relayDevices.values()).sort((a, b) => {
+      const aActive = activeIds.has(a.id) ? 1 : 0;
+      const bActive = activeIds.has(b.id) ? 1 : 0;
+      if (aActive !== bActive) return aActive - bActive;
+      return a.lastSeenAt - b.lastSeenAt;
+    });
+    while (this.relayDevices.size > MAX_RELAY_DEVICES && candidates.length > 0) {
+      const victim = candidates.shift();
+      if (!victim) break;
+      this.relayDevices.delete(victim.id);
+    }
+  }
+
+  private resolveRelayClientDevice(req: IncomingMessage): StoredDevice {
+    const now = Date.now();
+    const userAgent = readSingleHeader(req, "user-agent").slice(0, 180);
+    const clientIp = extractRelayClientIp(req);
+    const explicitId = sanitizeRelayDeviceId(readSingleHeader(req, "x-agy-device-id"));
+    const explicitName = sanitizeRelayDeviceName(readSingleHeader(req, "x-agy-device-name"));
+    const derivedLabel = deriveRelayDeviceLabel(userAgent);
+
+    const id = explicitId
+      ? `relay:${explicitId}`
+      : `relay:ua_${crypto
+          .createHash("sha256")
+          .update(`${derivedLabel}|${userAgent.slice(0, 80)}|${clientIp}`, "utf8")
+          .digest("hex")
+          .slice(0, 12)}`;
+    const label = explicitName || derivedLabel;
+
+    const existing = this.relayDevices.get(id);
+    if (existing) {
+      existing.lastSeenAt = now;
+      if (explicitName) {
+        existing.label = explicitName;
+      } else if (existing.label === "Relay Client" && derivedLabel !== "Relay Client") {
+        existing.label = derivedLabel;
+      }
+      if (userAgent) existing.userAgent = userAgent;
+      if (clientIp) existing.lastIp = clientIp;
+      return existing;
+    }
+
+    const created: StoredDevice = {
+      id,
+      label,
+      userAgent: userAgent || "AGY Cloud Relay",
+      pairedAt: now,
+      lastSeenAt: now,
+      ...(clientIp ? { lastIp: clientIp } : {}),
+      tokenHash: this.relayBridgeDevice.tokenHash,
+    };
+    this.relayDevices.set(id, created);
+    this.pruneRelayDevices(now);
+    return created;
+  }
+
+  private matchDeviceByToken(
+    rawToken: string,
+    remoteIp: string,
+    req?: IncomingMessage,
+  ): StoredDevice | null {
     if (!rawToken) return null;
     const candidateHash = sha256Buf(rawToken);
     if (
@@ -947,7 +1131,7 @@ export class LanWebUiServer {
     ) {
       this.relayBridgeDevice.lastSeenAt = Date.now();
       this.relayBridgeDevice.lastIp = remoteIp;
-      return this.relayBridgeDevice;
+      return req ? this.resolveRelayClientDevice(req) : this.relayBridgeDevice;
     }
     for (const device of this.devices.values()) {
       if (constantTimeEquals(device.tokenHash, candidateHash)) {
@@ -975,14 +1159,14 @@ export class LanWebUiServer {
     const authHeader = req.headers.authorization;
     if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
       const rawToken = authHeader.slice(7).trim();
-      const dev = this.matchDeviceByToken(rawToken, remoteIp);
+      const dev = this.matchDeviceByToken(rawToken, remoteIp, req);
       return dev ? { device: dev, authMethod: "bearer" } : null;
     }
 
     const cookies = parseCookies(req.headers.cookie);
     const cookieToken = cookies[SESSION_COOKIE_NAME]?.trim() ?? "";
     if (cookieToken) {
-      const dev = this.matchDeviceByToken(cookieToken, remoteIp);
+      const dev = this.matchDeviceByToken(cookieToken, remoteIp, req);
       return dev ? { device: dev, authMethod: "cookie" } : null;
     }
 

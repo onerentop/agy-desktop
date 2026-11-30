@@ -130,7 +130,10 @@ function setCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
     res.setHeader("Access-Control-Allow-Origin", "*");
   }
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-AGY-Remote");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Authorization, Content-Type, X-AGY-Remote, X-AGY-Device-Id, X-AGY-Device-Name",
+  );
   res.setHeader("Access-Control-Max-Age", "600");
 }
 

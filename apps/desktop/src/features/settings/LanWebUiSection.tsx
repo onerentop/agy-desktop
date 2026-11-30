@@ -303,12 +303,12 @@ export function LanWebUiSection() {
     }
   };
 
-  const handleRevoke = async (deviceId: string) => {
+  const handleRevoke = async (deviceId: string, isRelay = false) => {
     setBusy(true);
     try {
       const next = await window.agyDesktop.lanWebUi.revokeDevice(deviceId);
       setStatus(next);
-      showToast(t("lanRevokedToast"), "info");
+      showToast(t(isRelay ? "lanDisconnectedToast" : "lanRevokedToast"), "info");
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
@@ -343,6 +343,9 @@ export function LanWebUiSection() {
 
   const lanEndpoint = firstByKind("lan");
   const tailscaleEndpoint = firstByKind("tailscale");
+  const relayOnlineClientCount = (status?.pairedDevices ?? []).filter(
+    (d) => d.channel === "relay" && d.online,
+  ).length;
   const tunnelEndpoint = firstByKind("tunnel");
 
   const fullPairLink =
@@ -623,6 +626,11 @@ export function LanWebUiSection() {
                     ? "连接异常"
                     : "未连接"}
             </span>
+            {relayOnlineClientCount > 0 && (
+              <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-400">
+                {t("lanRelayOnlineClientsBadge", { count: relayOnlineClientCount })}
+              </span>
+            )}
           </div>
 
           {relayState?.loggedIn ? (
@@ -896,7 +904,10 @@ export function LanWebUiSection() {
         ) : (
           <div className="flex flex-col gap-2">
             {status?.pairedDevices.map((dev) => {
-              const isMobile = /mobile|iphone|android|ipad/i.test(dev.userAgent);
+              const isRelay = dev.channel === "relay";
+              const isMobile =
+                /mobile|iphone|android|ipad|okhttp|dalvik|cfnetwork|agy/i.test(dev.userAgent) ||
+                /iphone|android|ipad|mobile/i.test(dev.label);
               const isOnline = Boolean(dev.online);
               const connCount = dev.connectedCount ?? 0;
               return (
@@ -918,10 +929,16 @@ export function LanWebUiSection() {
                       />
                     </div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate font-medium text-[var(--text-primary)]">
                           {dev.label}
                         </span>
+                        {isRelay && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/15 px-1.5 py-0.2 text-[10px] font-medium text-sky-400">
+                            <Cloud className="h-2.5 w-2.5" />
+                            <span>{t("lanDeviceChannelRelay")}</span>
+                          </span>
+                        )}
                         <span
                           className={`shrink-0 rounded-full px-1.5 py-0.2 text-[10px] ${
                             isOnline
@@ -935,7 +952,11 @@ export function LanWebUiSection() {
                         </span>
                       </div>
                       <div className="truncate text-[10.5px] text-[var(--text-muted)]">
-                        {dev.lastIp ? `${dev.lastIp} · ` : ""}
+                        {dev.lastIp
+                          ? `${dev.lastIp} · `
+                          : isRelay
+                            ? `${t("lanDeviceChannelRelay")} · `
+                            : ""}
                         {t("lanDeviceLastSeen", {
                           time: new Date(dev.lastSeenAt || dev.pairedAt).toLocaleString(),
                         })}
@@ -944,10 +965,10 @@ export function LanWebUiSection() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => void handleRevoke(dev.id)}
+                    onClick={() => void handleRevoke(dev.id, isRelay)}
                     className="shrink-0 rounded-md border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
                   >
-                    {t("lanRevokeBtn")}
+                    {isRelay ? t("lanDisconnectBtn") : t("lanRevokeBtn")}
                   </button>
                 </div>
               );
