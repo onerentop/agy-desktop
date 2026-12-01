@@ -48,6 +48,18 @@ function hashPassword(password: string, saltHex: string): string {
   return crypto.scryptSync(password, saltHex, 64).toString("hex");
 }
 
+function hashPasswordAsync(password: string, saltHex: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, saltHex, 64, (err, derivedKey) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve(derivedKey.toString("hex"));
+    });
+  });
+}
+
 function safeEqualHex(a: string, b: string): boolean {
   const bufA = Buffer.from(a, "hex");
   const bufB = Buffer.from(b, "hex");
@@ -128,11 +140,56 @@ export class RelayAuthStore {
     return record;
   }
 
+  async createUserAsync(rawUsername: string, password: string): Promise<RelayUserRecord> {
+    const username = rawUsername.trim();
+    if (!USERNAME_RE.test(username)) {
+      throw new Error("用户名需为 2-48 位字母、数字或 . _ @ -");
+    }
+    if (password.length < 6 || password.length > 128) {
+      throw new Error("密码长度需为 6-128 位");
+    }
+    const key = username.toLowerCase();
+    if (this.usersByName.has(key)) {
+      throw new Error("该用户名已存在");
+    }
+
+    const salt = crypto.randomBytes(16).toString("hex");
+    const passwordHash = await hashPasswordAsync(password, salt);
+    if (this.usersByName.has(key)) {
+      throw new Error("该用户名已存在");
+    }
+    const record: RelayUserRecord = {
+      id: `usr_${crypto.randomBytes(8).toString("hex")}`,
+      username,
+      passwordSalt: salt,
+      passwordHash,
+      createdAt: Date.now(),
+    };
+    this.usersByName.set(key, record);
+    this.usersById.set(record.id, record);
+    this.saveToDisk();
+    return record;
+  }
+
   verifyCredentials(rawUsername: string, password: string): RelayUserRecord | null {
     const key = rawUsername.trim().toLowerCase();
     const user = this.usersByName.get(key);
     if (!user) return null;
     const candidateHash = hashPassword(password, user.passwordSalt);
+    if (!safeEqualHex(candidateHash, user.passwordHash)) {
+      return null;
+    }
+    return user;
+  }
+
+  async verifyCredentialsAsync(
+    rawUsername: string,
+    password: string,
+  ): Promise<RelayUserRecord | null> {
+    const key = rawUsername.trim().toLowerCase();
+    const user = this.usersByName.get(key);
+    if (!user) return null;
+    const candidateHash = await hashPasswordAsync(password, user.passwordSalt);
     if (!safeEqualHex(candidateHash, user.passwordHash)) {
       return null;
     }

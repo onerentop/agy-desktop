@@ -1,7 +1,9 @@
 import http from "node:http";
+import { Duplex } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import { RelayTunnelClient } from "../../desktop/electron/main/relayClient.ts";
 import { AgyRelayServer } from "../src/relayServer.ts";
+import { SimpleWebSocket } from "../src/wsServer.ts";
 
 describe("AGY Relay End-to-End Tunnel (Auth, Tenant Isolation, HTTP & SSE)", () => {
   let relay: AgyRelayServer | null = null;
@@ -252,5 +254,158 @@ describe("AGY Relay End-to-End Tunnel (Auth, Tenant Isolation, HTTP & SSE)", () 
       headers: { Authorization: `Bearer ${aliceToken}` },
     });
     expect(recoveredRes.status).toBe(200);
+  });
+
+  it("enforces trustProxy/allowedHosts origin validation, per-username rate limit, and rejects spoofed X-Forwarded headers", async () => {
+    relay = new AgyRelayServer({
+      host: "127.0.0.1",
+      port: 0,
+      trustProxy: false,
+      allowRegistration: false,
+      seedAdmin: { username: "admin", password: "correct-password-123" },
+    });
+    const addr = await relay.start();
+    const relayBase = `http://127.0.0.1:${addr.port}`;
+
+    // Log in with valid credentials
+    const loginOk = await fetch(`${relayBase}/relay/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "correct-password-123" }),
+    });
+    expect(loginOk.status).toBe(200);
+    const { token } = (await loginOk.json()) as { token: string };
+
+    // When trustProxy=false, spoofed X-Forwarded-Host / X-Forwarded-Proto MUST be ignored
+    const hostsRes = await fetch(`${relayBase}/relay/hosts`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "X-Forwarded-Host": "evil.attacker.test",
+        "X-Forwarded-Proto": "https",
+      },
+    });
+    expect(hostsRes.status).toBe(200);
+    expect(await hostsRes.json()).toEqual({ hosts: [] });
+
+    // Spoofing rotating X-Forwarded-For MUST NOT bypass rate limit when trustProxy=false
+    for (let i = 0; i < 20; i += 1) {
+      const failRes = await fetch(`${relayBase}/relay/auth/login`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": `10.0.0.${i + 1}`,
+        },
+        body: JSON.stringify({ username: "admin", password: "wrong-password" }),
+      });
+      expect(failRes.status).toBe(401);
+    }
+    const blockedRes = await fetch(`${relayBase}/relay/auth/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "10.0.0.99",
+      },
+      body: JSON.stringify({ username: "admin", password: "correct-password-123" }),
+    });
+    expect(blockedRes.status).toBe(429);
+
+    // With trustProxy=true + allowedHosts, non-allowlisted X-Forwarded-Host MUST be rejected (400)
+    await relay.stop();
+    relay = new AgyRelayServer({
+      host: "127.0.0.1",
+      port: 0,
+      trustProxy: true,
+      allowedHosts: ["relay.example.com"],
+      allowRegistration: false,
+      seedAdmin: { username: "admin", password: "correct-password-123" },
+    });
+    const addr2 = await relay.start();
+    const relayBase2 = `http://127.0.0.1:${addr2.port}`;
+    const login2 = await fetch(`${relayBase2}/relay/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "correct-password-123" }),
+    });
+    const { token: token2 } = (await login2.json()) as { token: string };
+
+    const evilHostRes = await fetch(`${relayBase2}/relay/hosts`, {
+      headers: {
+        Authorization: `Bearer ${token2}`,
+        "X-Forwarded-Host": "evil.example.net",
+      },
+    });
+    expect(evilHostRes.status).toBe(400);
+
+    const allowedHostRes = await fetch(`${relayBase2}/relay/hosts`, {
+      headers: {
+        Authorization: `Bearer ${token2}`,
+        "X-Forwarded-Host": "relay.example.com",
+        "X-Forwarded-Proto": "https",
+      },
+    });
+    expect(allowedHostRes.status).toBe(200);
+
+    // With trustProxy=true, rotating spoofed leftmost X-Forwarded-For entries MUST NOT bypass IP rate limit
+    // because the rightmost proxy-appended client IP is used.
+    for (let i = 0; i < 20; i += 1) {
+      const failRes = await fetch(`${relayBase2}/relay/auth/login`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": `198.51.100.${i + 1}, 203.0.113.7`,
+        },
+        body: JSON.stringify({ username: `nonexistent_${i}`, password: "wrong-password" }),
+      });
+      expect(failRes.status).toBe(401);
+    }
+    const blockedRightmost = await fetch(`${relayBase2}/relay/auth/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "198.51.100.250, 203.0.113.7",
+      },
+      body: JSON.stringify({ username: "nonexistent_final", password: "wrong-password" }),
+    });
+    expect(blockedRightmost.status).toBe(429);
+  });
+
+  it("SimpleWebSocket rejects nested fragmented data frames with 1002 and reassembles multi-chunk frames", () => {
+    const makeMaskedClientFrame = (fin: boolean, opcode: number, payload: Buffer): Buffer => {
+      const mask = Buffer.from([0x12, 0x34, 0x56, 0x78]);
+      const header = Buffer.alloc(2);
+      header[0] = (fin ? 0x80 : 0x00) | (opcode & 0x0f);
+      header[1] = 0x80 | payload.length;
+      const masked = Buffer.alloc(payload.length);
+      for (let i = 0; i < payload.length; i += 1) {
+        masked[i] = (payload[i] ?? 0) ^ (mask[i & 3] ?? 0);
+      }
+      return Buffer.concat([header, mask, masked]);
+    };
+
+    // 1. Multi-chunk reassembly without O(N^2) loss
+    const sock1 = new Duplex({ read() {}, write(_c, _e, cb) { cb(); } });
+    const ws1 = new SimpleWebSocket(sock1);
+    const messages: string[] = [];
+    ws1.on("message", (m: string) => messages.push(m));
+
+    const frame = makeMaskedClientFrame(true, 0x1, Buffer.from("hello-relay", "utf8"));
+    for (let i = 0; i < frame.length; i += 2) {
+      sock1.emit("data", frame.subarray(i, i + 2));
+    }
+    expect(messages).toEqual(["hello-relay"]);
+    ws1.close();
+
+    // 2. Nested fragmented data frame MUST close with 1002
+    const sock2 = new Duplex({ read() {}, write(_c, _e, cb) { cb(); } });
+    const ws2 = new SimpleWebSocket(sock2);
+    let closeCode = 0;
+    ws2.on("close", (code: number) => {
+      closeCode = code;
+    });
+    const frag1 = makeMaskedClientFrame(false, 0x1, Buffer.from("part1", "utf8"));
+    const illegalNested = makeMaskedClientFrame(true, 0x1, Buffer.from("nested", "utf8"));
+    sock2.emit("data", Buffer.concat([frag1, illegalNested]));
+    expect(closeCode).toBe(1002);
+    expect(ws2.isOpen).toBe(false);
   });
 });

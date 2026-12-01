@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import net from "node:net";
 import type { Duplex } from "node:stream";
 import { RelayAuthStore, type VerifiedRelayToken } from "./authStore.ts";
 import { acceptWebSocketUpgrade, type SimpleWebSocket } from "./wsServer.ts";
@@ -8,6 +9,8 @@ export interface RelayServerOptions {
   host?: string;
   port?: number;
   publicBaseUrl?: string;
+  trustProxy?: boolean;
+  allowedHosts?: string[];
   dataFilePath?: string | null;
   jwtSecret?: string;
   allowRegistration?: boolean;
@@ -38,6 +41,7 @@ interface ActiveAgentSession {
   desktopVersion: string;
   connectedAt: number;
   lastHeartbeatAt: number;
+  lastPongAt: number;
   ws: SimpleWebSocket;
   pendingHttp: Map<string, PendingHttpTunnelCall>;
   activeSse: Map<string, ActiveSseStream>;
@@ -62,6 +66,12 @@ const VOICE_TRANSCRIBE_TUNNEL_TIMEOUT_MS = 50_000;
 const SSE_TICKET_TTL_MS = 45_000;
 const AUTH_RATE_WINDOW_MS = 5 * 60 * 1000;
 const AUTH_MAX_FAILURES = 20;
+const MAX_AUTH_FAILURE_ENTRIES = 10_000;
+const MAX_PENDING_HTTP_PER_AGENT = 128;
+const MAX_ACTIVE_SSE_PER_AGENT = 32;
+const MAX_SSE_TICKETS = 2048;
+const MAX_SSE_RES_BACKPRESSURE_BYTES = 2 * 1024 * 1024; // 2 MiB
+const VALID_HOST_HEADER_RE = /^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(?::\d{1,5})?$/;
 
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
@@ -147,13 +157,33 @@ function extractBearerToken(req: IncomingMessage): string | null {
   return null;
 }
 
-function resolveClientIp(req: IncomingMessage): string {
-  const xff = req.headers["x-forwarded-for"];
-  if (typeof xff === "string" && xff.trim()) {
-    const first = xff.split(",")[0]?.trim();
-    if (first) return first;
+function resolveClientIp(req: IncomingMessage, trustProxy: boolean): string {
+  if (trustProxy) {
+    const xff = req.headers["x-forwarded-for"];
+    if (typeof xff === "string" && xff.trim()) {
+      const parts = xff
+        .split(",")
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0 && net.isIP(p) !== 0);
+      const rightmost = parts[parts.length - 1];
+      if (rightmost) return rightmost;
+    }
   }
   return req.socket.remoteAddress ?? "unknown";
+}
+
+function isValidHostHeader(host: string): boolean {
+  if (!host || host.length > 255 || !VALID_HOST_HEADER_RE.test(host)) {
+    return false;
+  }
+  const portIdx = host.lastIndexOf(":");
+  if (portIdx > -1 && !host.endsWith("]")) {
+    const portNum = Number.parseInt(host.slice(portIdx + 1), 10);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function sanitizeHostId(raw: unknown): string {
@@ -168,6 +198,8 @@ export class AgyRelayServer {
   private readonly host: string;
   private readonly requestedPort: number;
   private readonly publicBaseUrl: string;
+  private readonly trustProxy: boolean;
+  private readonly allowedHosts: Set<string>;
   private readonly allowRegistration: boolean;
   private readonly requestTimeoutMs: number;
   readonly authStore: RelayAuthStore;
@@ -183,6 +215,12 @@ export class AgyRelayServer {
     this.host = options.host ?? "0.0.0.0";
     this.requestedPort = options.port ?? 8787;
     this.publicBaseUrl = (options.publicBaseUrl ?? "").trim().replace(/\/+$/, "");
+    this.trustProxy = options.trustProxy === true;
+    this.allowedHosts = new Set(
+      (options.allowedHosts ?? [])
+        .map((h) => h.trim().toLowerCase())
+        .filter((h) => isValidHostHeader(h)),
+    );
     this.allowRegistration = options.allowRegistration ?? true;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_TUNNEL_TIMEOUT_MS;
     this.authStore = new RelayAuthStore({
@@ -228,7 +266,7 @@ export class AgyRelayServer {
       this.pruneExpiredTickets();
       const now = Date.now();
       for (const agent of Array.from(this.agentsByHostId.values())) {
-        if (!agent.ws.isOpen || now - agent.lastHeartbeatAt > 90_000) {
+        if (!agent.ws.isOpen || now - agent.lastPongAt > 90_000) {
           agent.ws.close(1001, "Heartbeat timeout");
           this.cleanupAgent(agent);
         } else {
@@ -262,37 +300,77 @@ export class AgyRelayServer {
     }
   }
 
-  private resolvePublicOrigin(req: IncomingMessage): string {
+  private resolvePublicOrigin(req: IncomingMessage): string | null {
     if (this.publicBaseUrl) return this.publicBaseUrl;
-    const forwardedProto = String(req.headers["x-forwarded-proto"] ?? "")
-      .split(",")[0]
-      ?.trim()
-      .toLowerCase();
-    const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : "http";
-    const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? `127.0.0.1:${this.boundPort}`)
-      .split(",")[0]
-      ?.trim();
+
+    let proto = "http";
+    if (this.trustProxy) {
+      const forwardedProto = String(req.headers["x-forwarded-proto"] ?? "")
+        .split(",")[0]
+        ?.trim()
+        .toLowerCase();
+      if (forwardedProto === "https" || forwardedProto === "http") {
+        proto = forwardedProto;
+      }
+    }
+
+    if (this.trustProxy && this.allowedHosts.size > 0) {
+      const forwardedHost = String(req.headers["x-forwarded-host"] ?? "")
+        .split(",")[0]
+        ?.trim();
+      if (forwardedHost) {
+        if (!isValidHostHeader(forwardedHost)) return null;
+        if (!this.allowedHosts.has(forwardedHost.toLowerCase())) return null;
+        return `${proto}://${forwardedHost}`;
+      }
+    }
+
+    const rawHost = String(req.headers.host ?? "").trim();
+    const host = rawHost || `127.0.0.1:${this.boundPort}`;
+    if (!isValidHostHeader(host)) {
+      return null;
+    }
+    if (this.allowedHosts.size > 0 && !this.allowedHosts.has(host.toLowerCase())) {
+      return null;
+    }
     return `${proto}://${host}`;
   }
 
-  private checkAuthRateLimit(ip: string): boolean {
+  private checkAuthRateLimit(key: string): boolean {
     const now = Date.now();
-    const rec = this.authFailures.get(ip);
+    const rec = this.authFailures.get(key);
     if (!rec) return true;
     if (now - rec.windowStart >= AUTH_RATE_WINDOW_MS) {
-      this.authFailures.delete(ip);
+      this.authFailures.delete(key);
       return true;
     }
     return rec.count < AUTH_MAX_FAILURES;
   }
 
-  private recordAuthFailure(ip: string): void {
+  private recordAuthFailure(key: string): void {
     const now = Date.now();
-    const rec = this.authFailures.get(ip);
+    const rec = this.authFailures.get(key);
     if (!rec || now - rec.windowStart >= AUTH_RATE_WINDOW_MS) {
-      this.authFailures.set(ip, { count: 1, windowStart: now });
+      if (!rec && this.authFailures.size >= MAX_AUTH_FAILURE_ENTRIES) {
+        this.pruneExpiredAuthFailures(now);
+        if (this.authFailures.size >= MAX_AUTH_FAILURE_ENTRIES) {
+          const oldestKey = this.authFailures.keys().next().value;
+          if (oldestKey !== undefined) {
+            this.authFailures.delete(oldestKey);
+          }
+        }
+      }
+      this.authFailures.set(key, { count: 1, windowStart: now });
     } else {
       rec.count += 1;
+    }
+  }
+
+  private pruneExpiredAuthFailures(now = Date.now()): void {
+    for (const [key, rec] of this.authFailures.entries()) {
+      if (now - rec.windowStart >= AUTH_RATE_WINDOW_MS) {
+        this.authFailures.delete(key);
+      }
     }
   }
 
@@ -303,6 +381,7 @@ export class AgyRelayServer {
         this.sseTickets.delete(ticket);
       }
     }
+    this.pruneExpiredAuthFailures(now);
   }
 
   private authenticateRequest(req: IncomingMessage): VerifiedRelayToken | null {
@@ -340,7 +419,9 @@ export class AgyRelayServer {
 
     ws.on("pong", () => {
       if (boundAgent) {
-        boundAgent.lastHeartbeatAt = Date.now();
+        const now = Date.now();
+        boundAgent.lastPongAt = now;
+        boundAgent.lastHeartbeatAt = now;
         this.authStore.touchHost(boundAgent.hostId);
       }
     });
@@ -365,6 +446,10 @@ export class AgyRelayServer {
 
       if (type === "register") {
         clearTimeout(authTimeout);
+        if (boundAgent) {
+          this.cleanupAgent(boundAgent);
+          boundAgent = null;
+        }
         const hostId = sanitizeHostId(msg.hostId) || `host_${crypto.randomBytes(6).toString("hex")}`;
         const name = String(msg.name ?? "AGY Desktop").trim() || "AGY Desktop";
         const platform = String(msg.platform ?? "desktop").trim() || "desktop";
@@ -406,6 +491,7 @@ export class AgyRelayServer {
           desktopVersion: hostRecord.desktopVersion,
           connectedAt: now,
           lastHeartbeatAt: now,
+          lastPongAt: now,
           ws,
           pendingHttp: new Map(),
           activeSse: new Map(),
@@ -488,7 +574,28 @@ export class AgyRelayServer {
         }
         const chunk = typeof msg.chunk === "string" ? msg.chunk : "";
         if (chunk) {
-          stream.res.write(chunk);
+          if (stream.res.writableLength > MAX_SSE_RES_BACKPRESSURE_BYTES) {
+            clearTimeout(stream.openTimer);
+            boundAgent.activeSse.delete(streamId);
+            try {
+              stream.res.destroy();
+            } catch {
+              // Ignore destroy error
+            }
+            if (boundAgent.ws.isOpen) {
+              boundAgent.ws.sendText(JSON.stringify({ type: "sse_close", streamId }));
+            }
+            return;
+          }
+          try {
+            stream.res.write(chunk);
+          } catch {
+            clearTimeout(stream.openTimer);
+            boundAgent.activeSse.delete(streamId);
+            if (boundAgent.ws.isOpen) {
+              boundAgent.ws.sendText(JSON.stringify({ type: "sse_close", streamId }));
+            }
+          }
         }
         return;
       }
@@ -563,8 +670,8 @@ export class AgyRelayServer {
       }
 
       if (method === "POST" && pathname === "/relay/auth/register") {
-        const ip = resolveClientIp(req);
-        if (!this.checkAuthRateLimit(ip)) {
+        const ipKey = `ip:${resolveClientIp(req, this.trustProxy)}`;
+        if (!this.checkAuthRateLimit(ipKey)) {
           sendJson(res, 429, { error: "尝试次数过多，请稍后再试" });
           return;
         }
@@ -576,32 +683,44 @@ export class AgyRelayServer {
         const body = await readJsonBody(req);
         const username = String(body.username ?? "");
         const password = String(body.password ?? "");
+        const userKey = username.trim() ? `user:${username.trim().toLowerCase()}` : null;
+        if (userKey && !this.checkAuthRateLimit(userKey)) {
+          sendJson(res, 429, { error: "尝试次数过多，请稍后再试" });
+          return;
+        }
         try {
-          const user = this.authStore.createUser(username, password);
+          const user = await this.authStore.createUserAsync(username, password);
           const token = this.authStore.signToken(user);
           sendJson(res, 201, {
             token,
             user: { id: user.id, username: user.username },
           });
         } catch (err) {
-          this.recordAuthFailure(ip);
+          this.recordAuthFailure(ipKey);
+          if (userKey) this.recordAuthFailure(userKey);
           sendJson(res, 400, { error: err instanceof Error ? err.message : "注册失败" });
         }
         return;
       }
 
       if (method === "POST" && pathname === "/relay/auth/login") {
-        const ip = resolveClientIp(req);
-        if (!this.checkAuthRateLimit(ip)) {
+        const ipKey = `ip:${resolveClientIp(req, this.trustProxy)}`;
+        if (!this.checkAuthRateLimit(ipKey)) {
           sendJson(res, 429, { error: "登录尝试过于频繁，请 5 分钟后再试" });
           return;
         }
         const body = await readJsonBody(req);
         const username = String(body.username ?? "");
         const password = String(body.password ?? "");
-        const user = this.authStore.verifyCredentials(username, password);
+        const userKey = username.trim() ? `user:${username.trim().toLowerCase()}` : null;
+        if (userKey && !this.checkAuthRateLimit(userKey)) {
+          sendJson(res, 429, { error: "登录尝试过于频繁，请 5 分钟后再试" });
+          return;
+        }
+        const user = await this.authStore.verifyCredentialsAsync(username, password);
         if (!user) {
-          this.recordAuthFailure(ip);
+          this.recordAuthFailure(ipKey);
+          if (userKey) this.recordAuthFailure(userKey);
           sendJson(res, 401, { error: "用户名或密码错误" });
           return;
         }
@@ -632,6 +751,10 @@ export class AgyRelayServer {
           return;
         }
         const origin = this.resolvePublicOrigin(req);
+        if (!origin) {
+          sendJson(res, 400, { error: "Invalid Host header" });
+          return;
+        }
         const records = this.authStore.listHostsForUser(auth.userId);
         const hosts = records.map((rec) => {
           const live = this.agentsByHostId.get(rec.hostId);
@@ -740,6 +863,10 @@ export class AgyRelayServer {
       sendJson(res, 503, { error: "桌面端当前离线，请确认电脑上的 AGY Desktop 已连接云端中继" });
       return;
     }
+    if (agent.pendingHttp.size >= MAX_PENDING_HTTP_PER_AGENT) {
+      sendJson(res, 503, { error: "桌面端并发请求过多，请稍后重试" });
+      return;
+    }
 
     const bodyBuf = await readBodyBuffer(req);
     const forwardedHeaders: Record<string, string> = {};
@@ -811,6 +938,12 @@ export class AgyRelayServer {
         const parsed = JSON.parse(upstreamRes.body) as { ticket?: unknown };
         if (typeof parsed.ticket === "string" && parsed.ticket.trim()) {
           this.pruneExpiredTickets();
+          if (this.sseTickets.size >= MAX_SSE_TICKETS) {
+            const oldestTicket = this.sseTickets.keys().next().value;
+            if (oldestTicket !== undefined) {
+              this.sseTickets.delete(oldestTicket);
+            }
+          }
           this.sseTickets.set(parsed.ticket.trim(), {
             hostId,
             userId: authorizedUserId,
@@ -875,6 +1008,10 @@ export class AgyRelayServer {
       sendJson(res, 503, { error: "Desktop host offline" });
       return;
     }
+    if (agent.activeSse.size >= MAX_ACTIVE_SSE_PER_AGENT) {
+      sendJson(res, 503, { error: "Too many active SSE streams for host" });
+      return;
+    }
 
     const streamId = `sse_${crypto.randomBytes(8).toString("hex")}`;
     const openTimer = setTimeout(() => {
@@ -906,6 +1043,7 @@ export class AgyRelayServer {
 
     req.on("close", cleanupStream);
     res.on("close", cleanupStream);
+    res.on("error", cleanupStream);
 
     const sent = agent.ws.sendText(
       JSON.stringify({
