@@ -3,7 +3,8 @@ import { Loader2, Minimize2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  computeContextInspectorView,
+  computeContextUsageStaticSnapshot,
+  finalizeContextInspectorView,
   formatCompactTokens,
   formatDurationCompact,
 } from "../../lib/contextUsageMetrics.ts";
@@ -13,6 +14,9 @@ import { PrismContextVial } from "./PrismContextVial.tsx";
 const EMPTY_LIVE_TOOLS: LiveToolCall[] = [];
 const EMPTY_WORKERS: Session[] = [];
 const EMPTY_WORKER_METRICS: WorkerMetricsSummary[] = [];
+const EMPTY_RUNNING_SESSIONS: Record<string, boolean> = {};
+const EMPTY_TURN_STARTED_AT: Record<string, number> = {};
+const EMPTY_STREAMING_TOOLS_MAP: Record<string, LiveToolCall[]> = {};
 
 export function ContextUsagePopover({
   sessionId,
@@ -45,9 +49,16 @@ export function ContextUsagePopover({
   const workers = useAppStore((s) => s.workersByParent[sessionId]) ?? EMPTY_WORKERS;
   const workerMetrics =
     useAppStore((s) => s.workerMetricsByParent[sessionId]) ?? EMPTY_WORKER_METRICS;
-  const runningSessions = useAppStore((s) => s.runningSessions);
-  const turnStartedAtBySession = useAppStore((s) => s.turnStartedAtBySession);
-  const streamingToolsBySession = useAppStore((s) => s.streamingToolsBySession);
+  const hasWorkers = workers.length > 0;
+  const runningSessions = useAppStore((s) =>
+    hasWorkers ? s.runningSessions : EMPTY_RUNNING_SESSIONS,
+  );
+  const turnStartedAtBySession = useAppStore((s) =>
+    hasWorkers ? s.turnStartedAtBySession : EMPTY_TURN_STARTED_AT,
+  );
+  const streamingToolsBySession = useAppStore((s) =>
+    hasWorkers ? s.streamingToolsBySession : EMPTY_STREAMING_TOOLS_MAP,
+  );
 
   const anyWorkerRunning = useMemo(
     () => workers.some((w) => runningSessions[w.id] === true || w.workerStatus === "running"),
@@ -84,9 +95,9 @@ export function ContextUsagePopover({
     [workers, turnStartedAtBySession, streamingToolsBySession, runningSessions],
   );
 
-  const view = useMemo(
+  const staticSnap = useMemo(
     () =>
-      computeContextInspectorView({
+      computeContextUsageStaticSnapshot({
         blocks,
         turns,
         liveText,
@@ -96,9 +107,6 @@ export function ContextUsagePopover({
         telemetry,
         modelId,
         orchestratorModels,
-        nowMs,
-        workerMetrics,
-        activeWorkerLiveMeta,
       }),
     [
       blocks,
@@ -110,10 +118,20 @@ export function ContextUsagePopover({
       telemetry,
       modelId,
       orchestratorModels,
-      nowMs,
-      workerMetrics,
-      activeWorkerLiveMeta,
     ],
+  );
+
+  const view = useMemo(
+    () =>
+      finalizeContextInspectorView(staticSnap, {
+        isRunning,
+        telemetry,
+        modelId,
+        nowMs,
+        workerMetrics,
+        activeWorkerLiveMeta,
+      }),
+    [staticSnap, isRunning, telemetry, modelId, nowMs, workerMetrics, activeWorkerLiveMeta],
   );
 
   const ringRadius = 7;

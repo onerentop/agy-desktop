@@ -2,46 +2,58 @@ import type { Session } from "@agy-desktop/shared";
 import { ArrowUp, Check, Copy, CornerDownLeft, Loader2, MessageSquareText, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useAppStore } from "../../stores/appStore.ts";
+import { type SideChatMessage, useAppStore } from "../../stores/appStore.ts";
 import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
 
-interface SideChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-  quote?: string | null;
-  modelId?: string | null;
-  error?: boolean;
-}
-
-const MAX_HISTORY_PER_SESSION = 30;
+const EMPTY_SIDE_CHAT_MESSAGES: SideChatMessage[] = [];
 
 export function SideChatTab({ session }: { session: Session | null }) {
   const { i18n } = useTranslation();
   const isZh = i18n.language.startsWith("zh");
+  const sessionId = session?.id ?? null;
+
   const pendingSideChatQuote = useAppStore((s) => s.pendingSideChatQuote);
   const clearPendingSideChatQuote = useAppStore((s) => s.clearPendingSideChatQuote);
   const insertComposerText = useAppStore((s) => s.insertComposerText);
   const showToast = useAppStore((s) => s.showToast);
+  const setSideChatInput = useAppStore((s) => s.setSideChatInput);
+  const setSideChatQuote = useAppStore((s) => s.setSideChatQuote);
+  const clearSideChatHistory = useAppStore((s) => s.clearSideChatHistory);
+  const sendSideChatQuestion = useAppStore((s) => s.sendSideChatQuestion);
 
-  const [historyBySession, setHistoryBySession] = useState<Record<string, SideChatMessage[]>>({});
-  const [input, setInput] = useState("");
-  const [activeQuote, setActiveQuote] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const messages = useAppStore((s) =>
+    sessionId ? (s.sideChatHistoryBySession[sessionId] ?? EMPTY_SIDE_CHAT_MESSAGES) : EMPTY_SIDE_CHAT_MESSAGES,
+  );
+  const input = useAppStore((s) => (sessionId ? (s.sideChatInputBySession[sessionId] ?? "") : ""));
+  const activeQuote = useAppStore((s) =>
+    sessionId ? (s.sideChatQuoteBySession[sessionId] ?? null) : null,
+  );
+  const loading = useAppStore((s) =>
+    sessionId ? s.sideChatLoadingBySession[sessionId] === true : false,
+  );
+
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
-  const sessionId = session?.id ?? null;
-  const messages = sessionId ? (historyBySession[sessionId] ?? []) : [];
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!sessionId || !pendingSideChatQuote) return;
     if (pendingSideChatQuote.sessionId !== sessionId) return;
-    setActiveQuote(pendingSideChatQuote.quote);
+    setSideChatQuote(sessionId, pendingSideChatQuote.quote);
     clearPendingSideChatQuote();
-    window.requestAnimationFrame(() => inputRef.current?.focus());
-  }, [sessionId, pendingSideChatQuote, clearPendingSideChatQuote]);
+    const rafId = window.requestAnimationFrame(() => inputRef.current?.focus());
+    return () => window.cancelAnimationFrame(rafId);
+  }, [sessionId, pendingSideChatQuote, setSideChatQuote, clearPendingSideChatQuote]);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -57,62 +69,7 @@ export function SideChatTab({ session }: { session: Session | null }) {
   }
 
   const handleSend = async () => {
-    const q = input.trim();
-    if (!q || loading) return;
-    const currentSid = session.id;
-    const quoteToSend = activeQuote;
-    const priorHistory = (historyBySession[currentSid] ?? [])
-      .filter((m) => !m.error)
-      .slice(-12)
-      .map((m) => ({ role: m.role, text: m.text }));
-
-    const userMsg: SideChatMessage = {
-      id: `sc-u-${Date.now()}`,
-      role: "user",
-      text: q,
-      quote: quoteToSend,
-    };
-
-    setHistoryBySession((prev) => ({
-      ...prev,
-      [currentSid]: [...(prev[currentSid] ?? []), userMsg].slice(-MAX_HISTORY_PER_SESSION),
-    }));
-    setInput("");
-    setActiveQuote(null);
-    setLoading(true);
-
-    try {
-      const res = await window.agyDesktop.sessions.askSideChat({
-        sessionId: currentSid,
-        question: q,
-        quote: quoteToSend,
-        history: priorHistory,
-      });
-      const assistantMsg: SideChatMessage = {
-        id: `sc-a-${Date.now()}`,
-        role: "assistant",
-        text: res.ok
-          ? res.answer || (isZh ? "（未返回有效内容）" : "(Empty response)")
-          : res.error || (isZh ? "侧边追问失败，请重试。" : "Side chat request failed."),
-        modelId: res.modelId,
-        error: !res.ok,
-      };
-      setHistoryBySession((prev) => ({
-        ...prev,
-        [currentSid]: [...(prev[currentSid] ?? []), assistantMsg].slice(-MAX_HISTORY_PER_SESSION),
-      }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setHistoryBySession((prev) => ({
-        ...prev,
-        [currentSid]: [
-          ...(prev[currentSid] ?? []),
-          { id: `sc-e-${Date.now()}`, role: "assistant" as const, text: msg, error: true },
-        ].slice(-MAX_HISTORY_PER_SESSION),
-      }));
-    } finally {
-      setLoading(false);
-    }
+    await sendSideChatQuestion(session.id, isZh);
   };
 
   return (
@@ -126,13 +83,7 @@ export function SideChatTab({ session }: { session: Session | null }) {
           <button
             type="button"
             title={isZh ? "清空侧边记录" : "Clear side chat"}
-            onClick={() =>
-              setHistoryBySession((prev) => {
-                const next = { ...prev };
-                delete next[session.id];
-                return next;
-              })
-            }
+            onClick={() => clearSideChatHistory(session.id)}
             className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <Trash2 className="h-3 w-3" />
@@ -190,7 +141,13 @@ export function SideChatTab({ session }: { session: Session | null }) {
                         onClick={() => {
                           void navigator.clipboard.writeText(m.text);
                           setCopiedId(m.id);
-                          window.setTimeout(() => setCopiedId(null), 1500);
+                          if (copyTimerRef.current !== null) {
+                            window.clearTimeout(copyTimerRef.current);
+                          }
+                          copyTimerRef.current = window.setTimeout(() => {
+                            copyTimerRef.current = null;
+                            setCopiedId(null);
+                          }, 1500);
                         }}
                         className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
@@ -238,7 +195,7 @@ export function SideChatTab({ session }: { session: Session | null }) {
             </span>
             <button
               type="button"
-              onClick={() => setActiveQuote(null)}
+              onClick={() => setSideChatQuote(session.id, null)}
               className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3 w-3" />
@@ -251,7 +208,9 @@ export function SideChatTab({ session }: { session: Session | null }) {
             ref={inputRef}
             rows={2}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setSideChatInput(session.id, e.target.value);
+            }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter" && !e.shiftKey) {

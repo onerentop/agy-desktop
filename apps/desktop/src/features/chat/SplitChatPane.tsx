@@ -33,9 +33,21 @@ export function SplitChatPane({ sessionId }: { sessionId: string }) {
 
   const [blocks, setBlocks] = useState<TranscriptBlock[]>([]);
   const [loading, setLoading] = useState(false);
+  const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState("");
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevSessionIdRef = useRef(sessionId);
   const prevRunningRef = useRef(running);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
 
   const currentSession = useMemo(
     () => sessions.find((s) => s.id === sessionId) ?? null,
@@ -51,14 +63,18 @@ export function SplitChatPane({ sessionId }: { sessionId: string }) {
   );
 
   const loadTranscript = useCallback(async () => {
-    setLoading(true);
+    const seq = ++loadSeqRef.current;
+    if (mountedRef.current) setLoading(true);
     try {
       const res = await window.agyDesktop.sessions.getTranscript(sessionId, { limit: 200 });
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setBlocks(res.blocks ?? []);
     } catch {
       // Ignore transient read errors
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [sessionId]);
 
@@ -66,13 +82,18 @@ export function SplitChatPane({ sessionId }: { sessionId: string }) {
     void loadTranscript();
   }, [loadTranscript]);
 
-  // Auto-refresh transcript when background turn finishes
+  // Auto-refresh transcript when background turn finishes; sync ref when switching sessions
   useEffect(() => {
+    if (prevSessionIdRef.current !== sessionId) {
+      prevSessionIdRef.current = sessionId;
+      prevRunningRef.current = running;
+      return;
+    }
     if (prevRunningRef.current && !running) {
       void loadTranscript();
     }
     prevRunningRef.current = running;
-  }, [running, loadTranscript]);
+  }, [sessionId, running, loadTranscript]);
 
   // Auto-scroll to bottom when new blocks or streaming output arrive
   useEffect(() => {
@@ -83,13 +104,23 @@ export function SplitChatPane({ sessionId }: { sessionId: string }) {
 
   const handleSend = async () => {
     const text = draft.trim();
-    if (!text || running) return;
+    if (!text || running || sending) return;
+    const targetSessionId = sessionId;
+    setSending(true);
     setDraft("");
     try {
-      await window.agyDesktop.agent.sendPrompt({ sessionId, text });
+      await window.agyDesktop.agent.sendPrompt({ sessionId: targetSessionId, text });
+      if (!mountedRef.current || prevSessionIdRef.current !== targetSessionId) return;
       void loadTranscript();
     } catch (err) {
+      if (mountedRef.current && prevSessionIdRef.current === targetSessionId) {
+        setDraft(text);
+      }
       showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      if (mountedRef.current && prevSessionIdRef.current === targetSessionId) {
+        setSending(false);
+      }
     }
   };
 
@@ -247,6 +278,7 @@ export function SplitChatPane({ sessionId }: { sessionId: string }) {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void handleSend();
@@ -267,7 +299,7 @@ export function SplitChatPane({ sessionId }: { sessionId: string }) {
           ) : (
             <button
               type="button"
-              disabled={!draft.trim()}
+              disabled={!draft.trim() || sending}
               onClick={() => void handleSend()}
               title={isZh ? "发送" : "Send"}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-neutral)] text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"

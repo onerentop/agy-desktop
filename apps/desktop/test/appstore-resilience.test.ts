@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppErrorBoundary } from "../src/components/AppErrorBoundary.tsx";
 import { evaluateAutoScrollPin } from "../src/features/chat/autoScrollUtils.ts";
+import { computePromptCacheStatus } from "../src/features/composer/promptCacheClock.ts";
 import { createEmptySessionTelemetry } from "../src/lib/contextUsageMetrics.ts";
 import { useAppStore } from "../src/stores/appStore.ts";
 
@@ -844,5 +845,200 @@ describe("appStore resilience & cleanup", () => {
     expect(succeeded).toEqual({ ok: true, turnId: "turn-1" });
     expect(steerMock).toHaveBeenCalledWith("s-q", "q-1");
     expect(getTranscriptMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("P1-1: refreshActiveTranscript clears settling buffers on stale early return and decouples older block loads & sessionsListSeq", async () => {
+    let resolveTranscript!: (v: unknown) => void;
+    let resolveOldSessionsList!: (v: Session[]) => void;
+    let resolveOlderBlocks!: (v: unknown) => void;
+
+    const s1 = makeSession("s1");
+    const s2 = makeSession("s2");
+    const s3 = makeSession("s3");
+
+    const bridge = installMockDomAndBridge();
+    bridge.sessions.getTranscript = vi.fn().mockImplementation((sid: string) => {
+      if (sid === "s1") {
+        return new Promise((r) => {
+          resolveTranscript = r;
+        });
+      }
+      return Promise.resolve({
+        turns: [],
+        blocks: [],
+        hasMoreBlocks: false,
+        totalBlockCount: 0,
+        oldestBlockSeq: null,
+        planApprovals: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        queuedPrompts: [],
+      });
+    });
+    let listCall = 0;
+    bridge.sessions.list = vi.fn().mockImplementation(() => {
+      listCall += 1;
+      if (listCall === 1) {
+        return new Promise<Session[]>((r) => {
+          resolveOldSessionsList = r;
+        });
+      }
+      return Promise.resolve([s1, s2, s3]);
+    });
+    bridge.sessions = {
+      ...bridge.sessions,
+      loadOlderBlocks: vi.fn().mockImplementation(
+        () =>
+          new Promise((r) => {
+            resolveOlderBlocks = r;
+          }),
+      ),
+    } as typeof bridge.sessions;
+
+    useAppStore.setState({
+      sessions: [s1, s2],
+      activeSessionId: "s1",
+      runningSessions: { s1: false },
+      settlingSessions: { s1: true },
+      streamingTextBySession: { s1: "stale stream text" },
+      streamingThinkingBySession: { s1: "stale thinking" },
+      streamingToolsBySession: {
+        s1: [{ toolCallId: "t1", title: "Read", kind: "read", status: "completed" }],
+      },
+      streamingTimelineBySession: { s1: [{ kind: "thinking", id: "live-1", text: "stale" }] },
+      transcriptHasMoreBlocks: true,
+      transcriptOldestSeq: 50,
+    });
+
+    // Kick off refreshActiveTranscript for s1, then concurrently loadOlderBlocks & refreshProjectsAndSessions
+    const refreshP = useAppStore.getState().refreshActiveTranscript();
+    const olderP = useAppStore.getState().loadOlderTranscriptBlocks(false);
+    // Newer sessions list finishes BEFORE the stale list inside refreshActiveTranscript
+    await useAppStore.getState().refreshProjectsAndSessions();
+    expect(useAppStore.getState().sessions.map((s) => s.id)).toEqual(["s1", "s2", "s3"]);
+
+    // Switch away to s2 before s1's refreshActiveTranscript finishes
+    await useAppStore.getState().selectSession("s2");
+
+    resolveOlderBlocks({ blocks: [], hasMore: false, totalCount: 0, oldestSeq: null });
+    resolveTranscript({
+      turns: [],
+      blocks: [],
+      hasMoreBlocks: false,
+      totalBlockCount: 0,
+      oldestBlockSeq: null,
+      planApprovals: [],
+      pendingPermissions: [],
+      pendingAsks: [],
+      queuedPrompts: [],
+    });
+    resolveOldSessionsList([s1]); // stale shorter list
+    await Promise.all([refreshP, olderP]);
+
+    const state = useAppStore.getState();
+    // Stale early return MUST clear settling buffers for s1 and MUST NOT overwrite newer sessions list
+    expect(state.settlingSessions.s1).toBeUndefined();
+    expect(state.streamingTextBySession.s1).toBe("");
+    expect(state.streamingThinkingBySession.s1).toBe("");
+    expect(state.streamingToolsBySession.s1).toEqual([]);
+    expect(state.streamingTimelineBySession.s1).toEqual([]);
+    expect(state.sessions.map((s) => s.id)).toEqual(["s1", "s2", "s3"]);
+  });
+
+  it("P1-2: beginOptimisticSend clears pendingStreamDeltas and rollbackOptimisticSend keepRunning preserves running state", () => {
+    installMockDomAndBridge();
+    const s1 = makeSession("s1");
+    useAppStore.setState({
+      sessions: [s1],
+      activeSessionId: "s1",
+      blocks: [],
+    });
+
+    // Enqueue a pending delta right before optimistic send
+    useAppStore.getState().handleAgentEvent({
+      type: "text_delta",
+      sessionId: "s1",
+      delta: "leftover-delta",
+    });
+
+    const tempId = useAppStore.getState().beginOptimisticSend("s1", "Hello", []);
+    vi.advanceTimersByTime(50);
+
+    // Leftover delta must have been discarded
+    expect(useAppStore.getState().streamingTextBySession.s1).toBe("");
+    expect(useAppStore.getState().blocks.some((b) => b.id === tempId)).toBe(true);
+    expect(useAppStore.getState().runningSessions.s1).toBe(true);
+
+    // Rollback with keepRunning=true (queued fallback) keeps runningSessions & telemetry intact
+    useAppStore.getState().rollbackOptimisticSend("s1", tempId, { keepRunning: true });
+    const afterQueuedRollback = useAppStore.getState();
+    expect(afterQueuedRollback.blocks.some((b) => b.id === tempId)).toBe(false);
+    expect(afterQueuedRollback.runningSessions.s1).toBe(true);
+    expect(afterQueuedRollback.telemetryBySession.s1?.activeTurnStartedAt).not.toBeNull();
+  });
+
+  it("P1-3: computePromptCacheStatus clamps nowMs >= lastTurnEndedAt and remainingMs <= totalMs", () => {
+    const status = computePromptCacheStatus({
+      lastTurnEndedAt: 10_000_000,
+      modelId: "claude-sonnet-4-5",
+      isRunning: false,
+      nowMs: 9_000_000, // stale clock value after idle restart
+    });
+    expect(status).not.toBeNull();
+    expect(status?.remainingMs).toBe(status?.totalMs);
+    expect(status?.formatted).toBe("05:00");
+  });
+
+  it("P1-6 & P2-2: deleteSession cleans compacting/bookmarks/sideChat and blocks stale side-panel & side-chat writes", async () => {
+    let resolveTodos!: (v: unknown[]) => void;
+    let resolveSideChat!: (v: unknown) => void;
+    const s1 = makeSession("s1");
+    const s2 = makeSession("s2");
+    const bridge = installMockDomAndBridge();
+    bridge.todos.list = vi.fn().mockImplementation(
+      () =>
+        new Promise((r) => {
+          resolveTodos = r;
+        }),
+    );
+    bridge.sessions = {
+      ...bridge.sessions,
+      list: vi.fn().mockResolvedValue([s2]),
+      askSideChat: vi.fn().mockImplementation(
+        () =>
+          new Promise((r) => {
+            resolveSideChat = r;
+          }),
+      ),
+    } as typeof bridge.sessions;
+
+    useAppStore.setState({
+      sessions: [s1, s2],
+      activeSessionId: "s2",
+      compactingSessions: { s1: true },
+      bookmarkedBlockIdsBySession: { s1: ["b1"] },
+      pendingSideChatQuote: { sessionId: "s1", quote: "hello", nonce: 1 },
+      sideChatInputBySession: { s1: "What is this?" },
+    });
+
+    const todosP = useAppStore.getState().refreshTodos("s1");
+    const sideChatP = useAppStore.getState().sendSideChatQuestion("s1", true);
+
+    await useAppStore.getState().deleteSession("s1");
+
+    // Resolve stale in-flight responses after s1 deletion
+    resolveTodos([{ id: "t1", sessionId: "s1", content: "stale", status: "pending", priority: "low", createdAt: 1, updatedAt: 1 }]);
+    resolveSideChat({ ok: true, answer: "stale answer" });
+    await Promise.all([todosP, sideChatP]);
+
+    const state = useAppStore.getState();
+    expect("s1" in state.compactingSessions).toBe(false);
+    expect("s1" in state.bookmarkedBlockIdsBySession).toBe(false);
+    expect(state.pendingSideChatQuote).toBeNull();
+    expect("s1" in state.todosBySession).toBe(false);
+    expect("s1" in state.sideChatHistoryBySession).toBe(false);
+    expect("s1" in state.sideChatInputBySession).toBe(false);
+    expect("s1" in state.sideChatQuoteBySession).toBe(false);
+    expect("s1" in state.sideChatLoadingBySession).toBe(false);
   });
 });

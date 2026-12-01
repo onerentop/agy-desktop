@@ -1,6 +1,6 @@
 import { isOutOfCreditMessage, type TranscriptBlock } from "@agy-desktop/shared";
 import { AlertTriangle, ArrowRightLeft, Settings2, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 
@@ -60,6 +60,18 @@ export function OutOfCreditStrip({
 
   const [dismissedBlockId, setDismissedBlockId] = useState<string | null>(null);
   const [switchingProfileId, setSwitchingProfileId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setDismissedBlockId(null);
+  }, [sessionId]);
 
   const creditErrorBlock = useMemo(
     () => (isRunning ? null : findOutOfCreditErrorBlock(blocks)),
@@ -81,12 +93,16 @@ export function OutOfCreditStrip({
 
   const handleSwitchAndContinue = async (profileId: string, profileName: string) => {
     if (switchingProfileId) return;
+    const targetSessionId = sessionId;
+    const targetErrorBlockId = creditErrorBlock.id;
     setSwitchingProfileId(profileId);
     try {
       await window.agyDesktop.profiles.activate(profileId);
       await Promise.all([refreshAuthProfiles(), refreshAuthAndBinary(), refreshQuotaStatus()]);
-      setDismissedBlockId(creditErrorBlock.id);
-      if (lastUserText) {
+      if (mountedRef.current && useAppStore.getState().activeSessionId === targetSessionId) {
+        setDismissedBlockId(targetErrorBlockId);
+      }
+      if (lastUserText && useAppStore.getState().activeSessionId === targetSessionId) {
         showToast(
           isZh
             ? `已切换到账号「${profileName}」，正在续跑上一条请求…`
@@ -103,13 +119,14 @@ export function OutOfCreditStrip({
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
-      setSwitchingProfileId(null);
+      if (mountedRef.current) {
+        setSwitchingProfileId(null);
+      }
     }
   };
 
   return (
     <div
-      key={sessionId}
       style={{ maxWidth }}
       className="mx-auto mb-2 flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-warning)]/40 bg-[var(--status-warning)]/10 px-3 py-2 text-[11.5px] text-[var(--text-primary)] shadow-xs"
     >

@@ -91,6 +91,15 @@ export type SettingsSectionId =
   | "bot-channels"
   | "system-info";
 
+export interface SideChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  quote?: string | null;
+  modelId?: string | null;
+  error?: boolean;
+}
+
 export interface LiveToolCall {
   toolCallId: string;
   title: string;
@@ -274,6 +283,10 @@ interface AppState {
   settingsSection: SettingsSectionId;
   composerInsertText: string | null;
   pendingSideChatQuote: { sessionId: string; quote: string; nonce: number } | null;
+  sideChatHistoryBySession: Record<string, SideChatMessage[]>;
+  sideChatInputBySession: Record<string, string>;
+  sideChatQuoteBySession: Record<string, string | null>;
+  sideChatLoadingBySession: Record<string, boolean>;
   toasts: ToastItem[];
 
   // Actions
@@ -430,12 +443,20 @@ interface AppState {
   insertComposerText: (text: string) => void;
   openSideChatWithQuote: (sessionId: string, quote: string) => void;
   clearPendingSideChatQuote: () => void;
+  setSideChatInput: (sessionId: string, value: string) => void;
+  setSideChatQuote: (sessionId: string, quote: string | null) => void;
+  clearSideChatHistory: (sessionId: string) => void;
+  sendSideChatQuestion: (sessionId: string, isZh: boolean) => Promise<void>;
   consumeComposerInsertText: () => void;
   setSessionDraft: (sessionId: string, draft: Partial<SessionDraft>) => void;
   attachImageToActiveDraft: (attachment: AttachmentInput) => void;
   clearSessionDraft: (sessionId: string) => void;
   beginOptimisticSend: (sessionId: string, text: string, attachments: AttachmentInput[]) => string;
-  rollbackOptimisticSend: (sessionId: string, tempBlockId: string) => void;
+  rollbackOptimisticSend: (
+    sessionId: string,
+    tempBlockId: string,
+    options?: { keepRunning?: boolean },
+  ) => void;
   resetLiveStreamSegment: (sessionId: string) => void;
   pushInputHistory: (sessionId: string, text: string) => void;
   setAskDraft: (requestId: string, patch: Partial<AskDraft>) => void;
@@ -467,6 +488,7 @@ interface AppState {
   ) => Promise<void>;
   refreshActiveTranscript: () => Promise<void>;
   loadOlderTranscriptBlocks: (loadAll?: boolean) => Promise<void>;
+  refreshReviewStatus: (sessionId: string, effectivePath: string | null) => Promise<void>;
 }
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -570,6 +592,13 @@ interface PendingStreamDelta {
 
 const pendingStreamDeltas = new Map<string, PendingStreamDelta>();
 const workerRefreshSeqByParent = new Map<string, number>();
+const contextCheckpointsRefreshSeqBySession = new Map<string, number>();
+const modeRunRefreshSeqBySession = new Map<string, number>();
+const todosRefreshSeqBySession = new Map<string, number>();
+const bgTasksRefreshSeqBySession = new Map<string, number>();
+const artifactsRefreshSeqBySession = new Map<string, number>();
+const sideChatReqSeqBySession = new Map<string, number>();
+const MAX_SIDE_CHAT_HISTORY_PER_SESSION = 30;
 let pendingStreamFlushHandle: number | null = null;
 let pendingStreamFlushUsesTimeout = false;
 
@@ -727,9 +756,21 @@ function pushNavHistory(
 }
 
 let transcriptLoadSeq = 0;
+let olderBlocksLoadSeq = 0;
+let sessionsListSeq = 0;
 let reviewStatusLoadSeq = 0;
 let skillsLoadSeq = 0;
 let highlightTimerId: ReturnType<typeof setTimeout> | null = null;
+
+function isSessionKnown(state: AppState, sessionId: string): boolean {
+  if (state.activeSessionId === sessionId || state.splitSessionId === sessionId) {
+    return true;
+  }
+  if (state.sessions.length === 0) {
+    return true;
+  }
+  return state.sessions.some((item) => item.id === sessionId);
+}
 
 const BOOKMARKED_BLOCKS_STORAGE_KEY = "agy-bookmarked-blocks";
 
@@ -885,10 +926,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   settingsSection: "appearance",
   composerInsertText: null,
   pendingSideChatQuote: null,
+  sideChatHistoryBySession: {},
+  sideChatInputBySession: {},
+  sideChatQuoteBySession: {},
+  sideChatLoadingBySession: {},
   toasts: [],
 
   bootstrap: async () => {
     try {
+      const listSeq = ++sessionsListSeq;
       const [config, authStatus, allProjects, sessions] = await Promise.all([
         window.agyDesktop.config.get(),
         window.agyDesktop.auth.getStatus(),
@@ -903,20 +949,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       void i18n.changeLanguage(config.locale);
 
       const firstSession = sessions.find((s) => !s.isScheduled && !s.parentSessionId)?.id ?? null;
-      set({
+      set((s) => ({
         initialized: true,
         config,
         resolvedIsDark,
         authStatus,
-        projects,
-        allProjects,
-        sessions,
+        ...(listSeq === sessionsListSeq
+          ? { projects, allProjects, sessions }
+          : {
+              projects: s.projects,
+              allProjects: s.allProjects,
+              sessions: s.sessions,
+            }),
         models: config.cachedModels,
         activeSessionId: firstSession,
         navHistory: [{ sessionId: firstSession }],
         navIndex: 0,
         onboardingOpen: !config.onboardingCompleted,
-      });
+      }));
 
       if (firstSession) {
         await get().selectSession(firstSession);
@@ -1300,6 +1350,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     set((s) => {
+      if (!isSessionKnown(s, parentSessionId)) {
+        return s;
+      }
       let nextRunning = s.runningSessions;
       let nextStarted = s.turnStartedAtBySession;
       let nextStatus = s.runtimeStatusBySession;
@@ -1341,10 +1394,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshContextCheckpoints: async (sessionId) => {
+    const seq = (contextCheckpointsRefreshSeqBySession.get(sessionId) ?? 0) + 1;
+    contextCheckpointsRefreshSeqBySession.set(sessionId, seq);
     const checkpoints = await window.agyDesktop.context.listCheckpoints(sessionId).catch(() => []);
-    if (get().activeSessionId === sessionId) {
-      set({ contextCheckpoints: checkpoints });
+    if (contextCheckpointsRefreshSeqBySession.get(sessionId) !== seq) {
+      return;
     }
+    set((s) => {
+      if (s.activeSessionId !== sessionId || !isSessionKnown(s, sessionId)) {
+        return s;
+      }
+      return { contextCheckpoints: checkpoints };
+    });
   },
 
   compactSession: async (sessionId, options) => {
@@ -1453,11 +1514,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshProjectsAndSessions: async () => {
+    const listSeq = ++sessionsListSeq;
     const includeArchived = get().showArchivedSessions;
     const [allProjects, sessions] = await Promise.all([
       window.agyDesktop.projects.list(true),
       window.agyDesktop.sessions.list(undefined, includeArchived),
     ]);
+    if (listSeq !== sessionsListSeq) return;
     const projects = allProjects.filter((p) => !p.archived);
     set({ projects, allProjects, sessions });
     void get().refreshAllWorktreeStatuses();
@@ -1466,6 +1529,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectSession: async (sessionId, options) => {
     const state = get();
     const reqSeq = ++transcriptLoadSeq;
+    olderBlocksLoadSeq += 1;
     reviewStatusLoadSeq += 1;
     const pushHistory = options?.pushHistory ?? true;
     const navPatch = pushHistory ? pushNavHistory(state.navHistory, state.navIndex, sessionId) : {};
@@ -1569,6 +1633,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const sid = get().activeSessionId;
     if (!sid) return;
     const reqSeq = ++transcriptLoadSeq;
+    const listSeq = ++sessionsListSeq;
     const includeArchived = get().showArchivedSessions;
     const keepPaged = get().transcriptHasMoreBlocks;
     const pageLimit = keepPaged ? Math.max(120, get().blocks.length + 24) : undefined;
@@ -1577,10 +1642,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       window.agyDesktop.sessions.list(undefined, includeArchived),
     ]);
     if (reqSeq !== transcriptLoadSeq || get().activeSessionId !== sid) {
-      set({ sessions });
+      set((s) => {
+        const shouldClearSettling = Boolean(s.settlingSessions[sid]) && !s.runningSessions[sid];
+        const canUpdateSessions = listSeq === sessionsListSeq;
+        if (!shouldClearSettling && !canUpdateSessions) return s;
+        return {
+          ...(canUpdateSessions ? { sessions } : {}),
+          ...(shouldClearSettling
+            ? {
+                settlingSessions: omitKey(s.settlingSessions, sid),
+                streamingTextBySession: { ...s.streamingTextBySession, [sid]: "" },
+                streamingThinkingBySession: { ...s.streamingThinkingBySession, [sid]: "" },
+                streamingToolsBySession: { ...s.streamingToolsBySession, [sid]: [] },
+                streamingTimelineBySession: { ...s.streamingTimelineBySession, [sid]: [] },
+              }
+            : {}),
+        };
+      });
       return;
     }
-    const session = sessions.find((s) => s.id === sid);
+    const session = sessions.find((s) => s.id === sid) ?? get().sessions.find((s) => s.id === sid);
     const proj = session?.projectId
       ? get().allProjects.find((p) => p.id === session.projectId)
       : null;
@@ -1589,7 +1670,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => {
       const shouldClearSettling = Boolean(s.settlingSessions[sid]) && !s.runningSessions[sid];
       return {
-        sessions,
+        ...(listSeq === sessionsListSeq ? { sessions } : {}),
         turns: data.turns,
         blocks: data.blocks,
         transcriptHasMoreBlocks: Boolean(data.hasMoreBlocks),
@@ -1621,18 +1702,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
 
     if (effectivePath) {
-      const reviewSeq = ++reviewStatusLoadSeq;
-      void window.agyDesktop.review
-        .status(effectivePath)
-        .then((reviewStatus) => {
-          if (reviewSeq === reviewStatusLoadSeq && get().activeSessionId === sid) {
-            set({ reviewStatus });
-          }
-        })
-        .catch(() => {});
+      void get().refreshReviewStatus(sid, effectivePath);
     }
     if (session?.worktreePath) {
       void get().refreshWorktreeStatus(session.id);
+    }
+  },
+
+  refreshReviewStatus: async (sessionId, effectivePath) => {
+    const reviewSeq = ++reviewStatusLoadSeq;
+    if (!effectivePath) {
+      if (get().activeSessionId === sessionId) {
+        set({ reviewStatus: null });
+      }
+      return;
+    }
+    const reviewStatus = await window.agyDesktop.review.status(effectivePath).catch(() => null);
+    if (reviewSeq === reviewStatusLoadSeq && get().activeSessionId === sessionId && reviewStatus) {
+      set({ reviewStatus });
     }
   },
 
@@ -1641,26 +1728,36 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!sid || get().transcriptLoadingOlder || !get().transcriptHasMoreBlocks) return;
     const oldestSeq = get().transcriptOldestSeq;
     if (!loadAll && oldestSeq === null) return;
-    const reqSeq = ++transcriptLoadSeq;
+    const olderSeq = ++olderBlocksLoadSeq;
 
     set({ transcriptLoadingOlder: true });
     try {
       if (loadAll) {
         const full = await window.agyDesktop.sessions.getTranscript(sid);
-        if (reqSeq !== transcriptLoadSeq || get().activeSessionId !== sid) return;
-        set({
-          turns: full.turns,
-          blocks: full.blocks,
-          transcriptHasMoreBlocks: false,
-          transcriptTotalBlockCount: full.blocks.length,
-          transcriptOldestSeq: full.blocks[0]?.seq ?? null,
-          transcriptLoadingOlder: false,
+        if (olderSeq !== olderBlocksLoadSeq || get().activeSessionId !== sid) return;
+        set((s) => {
+          const seen = new Set(full.blocks.map((b) => b.id));
+          const trailingOptimistic = s.blocks.filter(
+            (b) =>
+              !seen.has(b.id) &&
+              Boolean((b.payload as Record<string, unknown> | undefined)?.optimistic),
+          );
+          const mergedBlocks =
+            trailingOptimistic.length > 0 ? [...full.blocks, ...trailingOptimistic] : full.blocks;
+          return {
+            turns: full.turns,
+            blocks: mergedBlocks,
+            transcriptHasMoreBlocks: false,
+            transcriptTotalBlockCount: full.blocks.length,
+            transcriptOldestSeq: full.blocks[0]?.seq ?? null,
+            transcriptLoadingOlder: false,
+          };
         });
         return;
       }
 
       const page = await window.agyDesktop.sessions.loadOlderBlocks(sid, oldestSeq as number, 120);
-      if (reqSeq !== transcriptLoadSeq || get().activeSessionId !== sid) return;
+      if (olderSeq !== olderBlocksLoadSeq || get().activeSessionId !== sid) return;
       set((s) => {
         const seen = new Set(s.blocks.map((b) => b.id));
         const prepended = page.blocks.filter((b) => !seen.has(b.id));
@@ -1674,7 +1771,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         };
       });
     } catch {
-      if (reqSeq === transcriptLoadSeq && get().activeSessionId === sid) {
+      if (olderSeq === olderBlocksLoadSeq && get().activeSessionId === sid) {
         set({ transcriptLoadingOlder: false });
       }
     }
@@ -1723,7 +1820,15 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   deleteSession: async (sessionId) => {
     await window.agyDesktop.sessions.delete(sessionId);
+    sessionsListSeq += 1;
     pendingStreamDeltas.delete(sessionId);
+    workerRefreshSeqByParent.delete(sessionId);
+    contextCheckpointsRefreshSeqBySession.delete(sessionId);
+    modeRunRefreshSeqBySession.delete(sessionId);
+    todosRefreshSeqBySession.delete(sessionId);
+    bgTasksRefreshSeqBySession.delete(sessionId);
+    artifactsRefreshSeqBySession.delete(sessionId);
+    sideChatReqSeqBySession.delete(sessionId);
     if (pendingStreamDeltas.size === 0) {
       cancelScheduledStreamDeltaFlush();
     }
@@ -1735,6 +1840,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         for (const ask of pendingAsks) {
           delete nextAskDrafts[ask.requestId];
         }
+      }
+
+      const nextBookmarks = omitKey(s.bookmarkedBlockIdsBySession, sessionId);
+      if (nextBookmarks !== s.bookmarkedBlockIdsBySession) {
+        saveBookmarkedBlocks(nextBookmarks);
       }
 
       let removedAtOrBeforeIndex = 0;
@@ -1754,11 +1864,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
 
       return {
+        sessions: s.sessions.filter((item) => item.id !== sessionId),
         splitSessionId: s.splitSessionId === sessionId ? null : s.splitSessionId,
         navHistory: nextNavHistory,
         navIndex: nextNavIndex,
         runningSessions: omitKey(s.runningSessions, sessionId),
         settlingSessions: omitKey(s.settlingSessions, sessionId),
+        compactingSessions: omitKey(s.compactingSessions, sessionId),
+        bookmarkedBlockIdsBySession: nextBookmarks,
+        pendingSideChatQuote:
+          s.pendingSideChatQuote?.sessionId === sessionId ? null : s.pendingSideChatQuote,
+        sideChatHistoryBySession: omitKey(s.sideChatHistoryBySession, sessionId),
+        sideChatInputBySession: omitKey(s.sideChatInputBySession, sessionId),
+        sideChatQuoteBySession: omitKey(s.sideChatQuoteBySession, sessionId),
+        sideChatLoadingBySession: omitKey(s.sideChatLoadingBySession, sessionId),
         turnStartedAtBySession: omitKey(s.turnStartedAtBySession, sessionId),
         telemetryBySession: omitKey(s.telemetryBySession, sessionId),
         runtimeStatusBySession: omitKey(s.runtimeStatusBySession, sessionId),
@@ -1789,11 +1908,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (next) {
         await get().selectSession(next);
       } else {
+        transcriptLoadSeq += 1;
+        olderBlocksLoadSeq += 1;
         reviewStatusLoadSeq += 1;
         set({
           activeSessionId: null,
           turns: [],
           blocks: [],
+          transcriptHasMoreBlocks: false,
+          transcriptTotalBlockCount: 0,
+          transcriptOldestSeq: null,
+          transcriptLoadingOlder: false,
           planApprovals: [],
           reviewStatus: null,
           contextCheckpoints: [],
@@ -1882,6 +2007,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     transcriptLoadSeq += 1;
+    olderBlocksLoadSeq += 1;
     reviewStatusLoadSeq += 1;
     const savedPanel = { ...DEFAULT_WORK_PANEL_STATE };
     set({
@@ -1916,6 +2042,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     transcriptLoadSeq += 1;
+    olderBlocksLoadSeq += 1;
     reviewStatusLoadSeq += 1;
     const savedPanel = { ...DEFAULT_WORK_PANEL_STATE };
     set({
@@ -2122,6 +2249,109 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   clearPendingSideChatQuote: () => set({ pendingSideChatQuote: null }),
 
+  setSideChatInput: (sessionId, value) =>
+    set((s) => ({
+      sideChatInputBySession: { ...s.sideChatInputBySession, [sessionId]: value },
+    })),
+
+  setSideChatQuote: (sessionId, quote) =>
+    set((s) => ({
+      sideChatQuoteBySession: { ...s.sideChatQuoteBySession, [sessionId]: quote },
+    })),
+
+  clearSideChatHistory: (sessionId) => {
+    const nextSeq = (sideChatReqSeqBySession.get(sessionId) ?? 0) + 1;
+    sideChatReqSeqBySession.set(sessionId, nextSeq);
+    set((s) => ({
+      sideChatHistoryBySession: omitKey(s.sideChatHistoryBySession, sessionId),
+      sideChatLoadingBySession: { ...s.sideChatLoadingBySession, [sessionId]: false },
+    }));
+  },
+
+  sendSideChatQuestion: async (sessionId, isZh) => {
+    const state = get();
+    const q = (state.sideChatInputBySession[sessionId] ?? "").trim();
+    if (!q || state.sideChatLoadingBySession[sessionId]) return;
+    const reqSeq = (sideChatReqSeqBySession.get(sessionId) ?? 0) + 1;
+    sideChatReqSeqBySession.set(sessionId, reqSeq);
+    const quoteToSend = state.sideChatQuoteBySession[sessionId] ?? null;
+    const priorHistory = (state.sideChatHistoryBySession[sessionId] ?? [])
+      .filter((m) => !m.error)
+      .slice(-12)
+      .map((m) => ({ role: m.role, text: m.text }));
+
+    const userMsg: SideChatMessage = {
+      id: `sc-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: "user",
+      text: q,
+      quote: quoteToSend,
+    };
+
+    set((s) => ({
+      sideChatHistoryBySession: {
+        ...s.sideChatHistoryBySession,
+        [sessionId]: [...(s.sideChatHistoryBySession[sessionId] ?? []), userMsg].slice(
+          -MAX_SIDE_CHAT_HISTORY_PER_SESSION,
+        ),
+      },
+      sideChatInputBySession: { ...s.sideChatInputBySession, [sessionId]: "" },
+      sideChatQuoteBySession: { ...s.sideChatQuoteBySession, [sessionId]: null },
+      sideChatLoadingBySession: { ...s.sideChatLoadingBySession, [sessionId]: true },
+    }));
+
+    try {
+      const res = await window.agyDesktop.sessions.askSideChat({
+        sessionId,
+        question: q,
+        quote: quoteToSend,
+        history: priorHistory,
+      });
+      if (sideChatReqSeqBySession.get(sessionId) !== reqSeq) return;
+      const assistantMsg: SideChatMessage = {
+        id: `sc-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: "assistant",
+        text: res.ok
+          ? res.answer || (isZh ? "（未返回有效内容）" : "(Empty response)")
+          : res.error || (isZh ? "侧边追问失败，请重试。" : "Side chat request failed."),
+        modelId: res.modelId,
+        error: !res.ok,
+      };
+      set((s) => {
+        if (!isSessionKnown(s, sessionId)) return s;
+        return {
+          sideChatHistoryBySession: {
+            ...s.sideChatHistoryBySession,
+            [sessionId]: [...(s.sideChatHistoryBySession[sessionId] ?? []), assistantMsg].slice(
+              -MAX_SIDE_CHAT_HISTORY_PER_SESSION,
+            ),
+          },
+          sideChatLoadingBySession: { ...s.sideChatLoadingBySession, [sessionId]: false },
+        };
+      });
+    } catch (err) {
+      if (sideChatReqSeqBySession.get(sessionId) !== reqSeq) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      set((s) => {
+        if (!isSessionKnown(s, sessionId)) return s;
+        return {
+          sideChatHistoryBySession: {
+            ...s.sideChatHistoryBySession,
+            [sessionId]: [
+              ...(s.sideChatHistoryBySession[sessionId] ?? []),
+              {
+                id: `sc-e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                role: "assistant" as const,
+                text: msg,
+                error: true,
+              },
+            ].slice(-MAX_SIDE_CHAT_HISTORY_PER_SESSION),
+          },
+          sideChatLoadingBySession: { ...s.sideChatLoadingBySession, [sessionId]: false },
+        };
+      });
+    }
+  },
+
   consumeComposerInsertText: () => set({ composerInsertText: null }),
 
   setSessionDraft: (sessionId, patch) =>
@@ -2159,6 +2389,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
 
   beginOptimisticSend: (sessionId, text, attachments) => {
+    pendingStreamDeltas.delete(sessionId);
+    if (pendingStreamDeltas.size === 0) {
+      cancelScheduledStreamDeltaFlush();
+    }
     const now = Date.now();
     const tempBlockId = `optimistic-${now}-${Math.random().toString(36).slice(2, 7)}`;
     set((s) => {
@@ -2215,8 +2449,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     return tempBlockId;
   },
 
-  rollbackOptimisticSend: (sessionId, tempBlockId) =>
+  rollbackOptimisticSend: (sessionId, tempBlockId, options) =>
     set((s) => {
+      if (options?.keepRunning) {
+        return {
+          blocks: s.blocks.filter((b) => b.id !== tempBlockId),
+        };
+      }
       const nextStarted = { ...s.turnStartedAtBySession };
       delete nextStarted[sessionId];
       const nextStatus = { ...s.runtimeStatusBySession };
@@ -3038,31 +3277,55 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshModeRun: async (sessionId) => {
+    const seq = (modeRunRefreshSeqBySession.get(sessionId) ?? 0) + 1;
+    modeRunRefreshSeqBySession.set(sessionId, seq);
     const run = await window.agyDesktop.modeRun.get(sessionId).catch(() => null);
-    set((s) => ({
-      modeRunBySession: { ...s.modeRunBySession, [sessionId]: run },
-    }));
+    if (modeRunRefreshSeqBySession.get(sessionId) !== seq) return;
+    set((s) => {
+      if (!isSessionKnown(s, sessionId)) return s;
+      return {
+        modeRunBySession: { ...s.modeRunBySession, [sessionId]: run },
+      };
+    });
   },
 
   refreshTodos: async (sessionId) => {
+    const seq = (todosRefreshSeqBySession.get(sessionId) ?? 0) + 1;
+    todosRefreshSeqBySession.set(sessionId, seq);
     const todos = await window.agyDesktop.todos.list(sessionId).catch(() => []);
-    set((s) => ({
-      todosBySession: { ...s.todosBySession, [sessionId]: todos },
-    }));
+    if (todosRefreshSeqBySession.get(sessionId) !== seq) return;
+    set((s) => {
+      if (!isSessionKnown(s, sessionId)) return s;
+      return {
+        todosBySession: { ...s.todosBySession, [sessionId]: todos },
+      };
+    });
   },
 
   refreshBgTasks: async (sessionId) => {
+    const seq = (bgTasksRefreshSeqBySession.get(sessionId) ?? 0) + 1;
+    bgTasksRefreshSeqBySession.set(sessionId, seq);
     const tasks = await window.agyDesktop.bg.list(sessionId).catch(() => []);
-    set((s) => ({
-      bgTasksBySession: { ...s.bgTasksBySession, [sessionId]: tasks },
-    }));
+    if (bgTasksRefreshSeqBySession.get(sessionId) !== seq) return;
+    set((s) => {
+      if (!isSessionKnown(s, sessionId)) return s;
+      return {
+        bgTasksBySession: { ...s.bgTasksBySession, [sessionId]: tasks },
+      };
+    });
   },
 
   refreshArtifacts: async (sessionId) => {
+    const seq = (artifactsRefreshSeqBySession.get(sessionId) ?? 0) + 1;
+    artifactsRefreshSeqBySession.set(sessionId, seq);
     const artifacts = await window.agyDesktop.artifacts.list(sessionId, 100).catch(() => []);
-    set((s) => ({
-      artifactsBySession: { ...s.artifactsBySession, [sessionId]: artifacts },
-    }));
+    if (artifactsRefreshSeqBySession.get(sessionId) !== seq) return;
+    set((s) => {
+      if (!isSessionKnown(s, sessionId)) return s;
+      return {
+        artifactsBySession: { ...s.artifactsBySession, [sessionId]: artifacts },
+      };
+    });
   },
 
   pushLightbox: () =>
@@ -3119,8 +3382,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   jumpToSessionBlock: async (sessionId, blockId) => {
     set({ mainView: "chat", notificationsOpen: false });
     await get().selectSession(sessionId);
+    if (get().activeSessionId !== sessionId) return;
     if (blockId && get().transcriptHasMoreBlocks && !get().blocks.some((b) => b.id === blockId)) {
       await get().loadOlderTranscriptBlocks(true);
+      if (get().activeSessionId !== sessionId) return;
     }
     if (blockId) {
       if (highlightTimerId !== null) {

@@ -4,10 +4,12 @@ import {
   calculateTokensPerSecond,
   closeTelemetryWaitWindowIfIdle,
   computeContextInspectorView,
+  computeContextUsageStaticSnapshot,
   computeGeneratedTokens,
   createEmptySessionTelemetry,
   estimateApiCostUsd,
   estimateToolCallArgsTokens,
+  finalizeContextInspectorView,
   formatCompactTokens,
   formatDurationCompact,
   inferContextWindowForModel,
@@ -1157,5 +1159,55 @@ describe("Context usage inspector & live token throughput metrics", () => {
     expect(view.contextWindow).toBe(1_000_000);
     expect(view.remainingTokens).toBe(624_600);
     expect(view.remainPct).toBe(62);
+  });
+
+  it("P2-1: splits static block estimation from high-frequency nowMs finalization with identical output", () => {
+    const telemetry = {
+      ...createEmptySessionTelemetry(),
+      activeTurnStartedAt: 100_000,
+      activeFirstTokenAt: 101_000,
+      activeLastTokenAt: 104_000,
+      activeTurnOutputTokens: 300,
+    };
+    const baseInput = {
+      blocks: [
+        {
+          id: "b1",
+          sessionId: "s1",
+          turnId: "t1",
+          seq: 1,
+          role: "user" as const,
+          kind: "text" as const,
+          payload: { text: "请分析这段中文和 TypeScript 代码的性能开销" },
+          createdAt: 99_000,
+        },
+      ],
+      turns: [],
+      liveText: "正在分析结果",
+      liveThinking: "检查高频渲染路径",
+      liveTools: [],
+      isRunning: true,
+      telemetry,
+      modelId: "claude-sonnet-4-5",
+    };
+
+    const staticSnap = computeContextUsageStaticSnapshot(baseInput);
+    const finalizedT1 = finalizeContextInspectorView(staticSnap, {
+      isRunning: true,
+      telemetry,
+      modelId: "claude-sonnet-4-5",
+      nowMs: 104_000,
+    });
+    const combinedT1 = computeContextInspectorView({ ...baseInput, nowMs: 104_000 });
+    expect(finalizedT1).toEqual(combinedT1);
+
+    const finalizedT2 = finalizeContextInspectorView(staticSnap, {
+      isRunning: true,
+      telemetry,
+      modelId: "claude-sonnet-4-5",
+      nowMs: 106_000,
+    });
+    expect(finalizedT2.sessionTotalMs).toBeGreaterThan(finalizedT1.sessionTotalMs);
+    expect(finalizedT2.usedTokens).toBe(finalizedT1.usedTokens);
   });
 });

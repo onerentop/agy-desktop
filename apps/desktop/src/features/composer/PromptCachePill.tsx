@@ -44,6 +44,10 @@ export function PromptCachePill({
   );
   const nowMs = useSharedSecondClock(shouldTick);
 
+  if (!shouldTick) {
+    return null;
+  }
+
   const status = computePromptCacheStatus({
     lastTurnEndedAt,
     modelId,

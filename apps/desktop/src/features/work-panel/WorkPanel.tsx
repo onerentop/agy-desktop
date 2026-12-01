@@ -72,6 +72,13 @@ export function WorkPanel() {
   const [refreshNonce, setRefreshNonce] = useState(0);
 
   useEffect(() => {
+    if (!workPanelOpen) {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    }
+  }, [workPanelOpen]);
+
+  useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
@@ -156,6 +163,7 @@ export function WorkPanel() {
   const onMouseDownResize = (ev: React.MouseEvent) => {
     if (workPanelMaximized) return;
     ev.preventDefault();
+    dragCleanupRef.current?.();
     dragging.current = true;
     setIsResizing(true);
     const prevCursor = document.body.style.cursor;
@@ -176,7 +184,6 @@ export function WorkPanel() {
       window.removeEventListener("blur", cleanup);
       dragCleanupRef.current = null;
     };
-    dragCleanupRef.current?.();
     dragCleanupRef.current = cleanup;
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", cleanup);
@@ -321,7 +328,12 @@ export function WorkPanel() {
         {workPanelTab === "workers" && (
           <WorkersTab key={`workers-${refreshNonce}`} parentSessionId={effectiveWorkerParentId} />
         )}
-        {workPanelTab === "side-chat" && <SideChatTab session={activeSession} />}
+        {workPanelTab === "side-chat" && (
+          <SideChatTab
+            key={`side-chat-${activeSession?.id ?? "none"}-${refreshNonce}`}
+            session={activeSession}
+          />
+        )}
         {activePluginView && (
           <SandboxedPluginFrame
             key={`${activePluginView.tabId}-${refreshNonce}`}

@@ -354,6 +354,7 @@ export function ChatPane() {
   const openFileInWorkPanel = useAppStore((s) => s.openFileInWorkPanel);
   const openSettings = useAppStore((s) => s.openSettings);
   const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
+  const refreshReviewStatus = useAppStore((s) => s.refreshReviewStatus);
   const showToast = useAppStore((s) => s.showToast);
   const scheduledTasks = useAppStore((s) => s.scheduledTasks);
   const subagents = useAppStore((s) => s.subagents);
@@ -406,6 +407,11 @@ export function ChatPane() {
   const lastScrollTopRef = useRef(0);
   const programmaticScrollUntilRef = useRef(0);
   const userScrolledUpRef = useRef(false);
+  const prevLastUserBlockRef = useRef<{ sessionId: string | null; blockId: string | null }>({
+    sessionId: null,
+    blockId: null,
+  });
+  const outlineHighlightTimerRef = useRef<number | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [hasOverflow, setHasOverflow] = useState(false);
   const [activeMinimapId, setActiveMinimapId] = useState<string | null>(null);
@@ -574,39 +580,41 @@ export function ChatPane() {
   const handleExecuteRewind = useCallback(
     async (scope: RewindScope) => {
       if (!activeSession || !rewindTarget) return;
+      const targetSessionId = activeSession.id;
+      const targetWorkspacePath = effectiveWorkspacePath;
       try {
         if (
           (scope === "both" || scope === "files_only") &&
-          effectiveWorkspacePath &&
+          targetWorkspacePath &&
           rewindTarget.turnId
         ) {
           const rollbackRes = await window.agyDesktop.review.rollbackTurn(
-            effectiveWorkspacePath,
+            targetWorkspacePath,
             rewindTarget.turnId,
           );
           if (!rollbackRes.ok) {
             showToast(rollbackRes.reason || t("rewindFailedToast"), "error");
             return;
           }
-          void window.agyDesktop.review
-            .status(effectiveWorkspacePath)
-            .then((rs) => useAppStore.setState({ reviewStatus: rs }))
-            .catch(() => {});
+          void refreshReviewStatus(targetSessionId, targetWorkspacePath);
         }
         if (scope === "both" || scope === "chat_only") {
           await window.agyDesktop.sessions.branchAndTruncate({
-            sessionId: activeSession.id,
+            sessionId: targetSessionId,
             fromBlockId: rewindTarget.blockId,
           });
         }
         await refreshProjectsAndSessions();
-        await refreshActiveTranscript();
-        if (effectiveWorkspacePath) {
+        if (useAppStore.getState().activeSessionId === targetSessionId) {
+          await refreshActiveTranscript();
+        }
+        if (targetWorkspacePath && useAppStore.getState().activeSessionId === targetSessionId) {
           void window.agyDesktop.review
-            .listTurnSnapshots(activeSession.id)
-            .then((list) =>
-              setSnapshotTurnIds(new Set(list.filter((s) => !s.rolledBack).map((s) => s.turnId))),
-            )
+            .listTurnSnapshots(targetSessionId)
+            .then((list) => {
+              if (useAppStore.getState().activeSessionId !== targetSessionId) return;
+              setSnapshotTurnIds(new Set(list.filter((s) => !s.rolledBack).map((s) => s.turnId)));
+            })
             .catch(() => {});
         }
         showToast(t("rewindDoneToast"), "success");
@@ -618,6 +626,7 @@ export function ChatPane() {
       activeSession,
       rewindTarget,
       effectiveWorkspacePath,
+      refreshReviewStatus,
       refreshProjectsAndSessions,
       refreshActiveTranscript,
       showToast,
@@ -743,6 +752,7 @@ export function ChatPane() {
 
   const expandOlderSegments = useCallback(
     (showAll = false) => {
+      const targetSessionId = activeSessionId;
       const el = scrollRef.current;
       if (el) {
         isPinnedRef.current = false;
@@ -754,7 +764,9 @@ export function ChatPane() {
       if (showAll) {
         if (transcriptHasMoreBlocks) {
           void loadOlderTranscriptBlocks(true).then(() => {
-            setVisibleSegmentLimit(Number.MAX_SAFE_INTEGER);
+            if (useAppStore.getState().activeSessionId === targetSessionId) {
+              setVisibleSegmentLimit(Number.MAX_SAFE_INTEGER);
+            }
           });
         } else {
           setVisibleSegmentLimit(Math.max(visibleSegmentLimit, transcriptSegments.length));
@@ -769,6 +781,7 @@ export function ChatPane() {
       }
     },
     [
+      activeSessionId,
       transcriptHasMoreBlocks,
       loadOlderTranscriptBlocks,
       visibleSegmentLimit,
@@ -878,6 +891,10 @@ export function ChatPane() {
         window.cancelAnimationFrame(scrollMetricsRafRef.current);
         scrollMetricsRafRef.current = null;
       }
+      if (outlineHighlightTimerRef.current !== null) {
+        window.clearTimeout(outlineHighlightTimerRef.current);
+        outlineHighlightTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -889,6 +906,7 @@ export function ChatPane() {
         userScrolledUpRef.current = false;
         programmaticScrollUntilRef.current = performance.now() + 200;
       }
+      prevLastUserBlockRef.current = { sessionId: activeSessionId ?? null, blockId: null };
       setShowScrollBottom(false);
       setDismissedErrorIds({});
       setEditingBlockId(null);
@@ -933,14 +951,23 @@ export function ChatPane() {
     setPendingScrollTarget(null);
   }, [pendingScrollTarget, transcriptWindow.startIndex]);
 
+  const lastUserBlockId = userBlocks[userBlocks.length - 1]?.id ?? null;
+
   useEffect(() => {
-    if (userBlocks.length > 0 && !highlightBlockId) {
+    const prev = prevLastUserBlockRef.current;
+    const sameSession = prev.sessionId === (activeSessionId ?? null);
+    prevLastUserBlockRef.current = {
+      sessionId: activeSessionId ?? null,
+      blockId: lastUserBlockId,
+    };
+    if (!lastUserBlockId) return;
+    if (sameSession && prev.blockId !== lastUserBlockId && !useAppStore.getState().highlightBlockId) {
       isPinnedRef.current = true;
       userScrolledUpRef.current = false;
       setShowScrollBottom(false);
       snapToBottom();
     }
-  }, [userBlocks.length, highlightBlockId, snapToBottom]);
+  }, [activeSessionId, lastUserBlockId, snapToBottom]);
 
   const streamTimelineSignal = useMemo(() => {
     if (streamTimeline.length === 0) return 0;
@@ -2046,13 +2073,18 @@ export function ChatPane() {
 
         {/* Right-edge Session Outline Navigation Rail */}
         <SessionOutlineRail
+          key={activeSession.id}
           blocks={blocks}
           scrollRef={scrollRef}
           hasCollapsedHistory={transcriptWindow.hiddenCount > 0 || transcriptHasMoreBlocks}
           onExpandAllHistory={() => expandOlderSegments(true)}
           onHighlightBlock={(bid) => {
             useAppStore.setState({ highlightBlockId: bid });
-            window.setTimeout(() => {
+            if (outlineHighlightTimerRef.current !== null) {
+              window.clearTimeout(outlineHighlightTimerRef.current);
+            }
+            outlineHighlightTimerRef.current = window.setTimeout(() => {
+              outlineHighlightTimerRef.current = null;
               if (useAppStore.getState().highlightBlockId === bid) {
                 useAppStore.setState({ highlightBlockId: null });
               }
@@ -2113,6 +2145,7 @@ export function ChatPane() {
           </div>
         )}
         <OutOfCreditStrip
+          key={activeSession.id}
           blocks={blocks}
           sessionId={activeSession.id}
           isRunning={isRunning}

@@ -74,6 +74,9 @@ export function SessionOutlineRail({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const jumpTimerRef = useRef<number | null>(null);
+  const jumpRafRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const clearTimers = () => {
     if (openTimerRef.current !== null) {
@@ -83,6 +86,18 @@ export function SessionOutlineRail({
     if (closeTimerRef.current !== null) {
       window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
+    }
+    if (jumpTimerRef.current !== null) {
+      window.clearTimeout(jumpTimerRef.current);
+      jumpTimerRef.current = null;
+    }
+    if (jumpRafRef.current !== null) {
+      window.cancelAnimationFrame(jumpRafRef.current);
+      jumpRafRef.current = null;
+    }
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
     }
   };
 
@@ -147,8 +162,17 @@ export function SessionOutlineRail({
 
     if (!scrollToEl() && hasCollapsedHistory && onExpandAllHistory) {
       onExpandAllHistory();
-      window.setTimeout(() => {
-        window.requestAnimationFrame(() => {
+      if (jumpTimerRef.current !== null) {
+        window.clearTimeout(jumpTimerRef.current);
+      }
+      if (jumpRafRef.current !== null) {
+        window.cancelAnimationFrame(jumpRafRef.current);
+        jumpRafRef.current = null;
+      }
+      jumpTimerRef.current = window.setTimeout(() => {
+        jumpTimerRef.current = null;
+        jumpRafRef.current = window.requestAnimationFrame(() => {
+          jumpRafRef.current = null;
           scrollToEl();
         });
       }, 80);
@@ -245,7 +269,13 @@ export function SessionOutlineRail({
                       ev.stopPropagation();
                       void navigator.clipboard.writeText(item.fullText);
                       setCopiedId(item.blockId);
-                      window.setTimeout(() => setCopiedId(null), 1500);
+                      if (copyTimerRef.current !== null) {
+                        window.clearTimeout(copyTimerRef.current);
+                      }
+                      copyTimerRef.current = window.setTimeout(() => {
+                        copyTimerRef.current = null;
+                        setCopiedId(null);
+                      }, 1500);
                     }}
                     className="shrink-0 rounded p-1 text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] group-hover/row:opacity-100"
                   >

@@ -1,5 +1,5 @@
 import { Check, Copy, Languages, MessageSquareQuote, Sparkles } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
@@ -64,9 +64,22 @@ export function SelectionQuoteBar({
   const { t } = useTranslation();
   const [selectionState, setSelectionState] = useState<FloatingSelectionState | null>(null);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let selectionRafId: number | null = null;
+
     const computeSelection = () => {
+      selectionRafId = null;
       const container = containerRef.current;
       if (!container) {
         setSelectionState(null);
@@ -108,7 +121,10 @@ export function SelectionQuoteBar({
     };
 
     const onMouseUp = () => {
-      window.requestAnimationFrame(computeSelection);
+      if (selectionRafId !== null) {
+        window.cancelAnimationFrame(selectionRafId);
+      }
+      selectionRafId = window.requestAnimationFrame(computeSelection);
     };
     const onMouseDown = (ev: MouseEvent) => {
       if ((ev.target as HTMLElement | null)?.closest("[data-selection-quote-bar]")) return;
@@ -118,16 +134,23 @@ export function SelectionQuoteBar({
       if (ev.key === "Escape") setSelectionState(null);
     };
     const onScroll = () => setSelectionState(null);
+    const onBlur = () => setSelectionState(null);
 
     document.addEventListener("mouseup", onMouseUp);
     document.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onBlur);
     const el = containerRef.current;
     el?.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      if (selectionRafId !== null) {
+        window.cancelAnimationFrame(selectionRafId);
+        selectionRafId = null;
+      }
       document.removeEventListener("mouseup", onMouseUp);
       document.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onBlur);
       el?.removeEventListener("scroll", onScroll);
     };
   }, [containerRef]);
@@ -207,7 +230,11 @@ export function SelectionQuoteBar({
         onClick={() => {
           void navigator.clipboard.writeText(selectionState.text);
           setCopied(true);
-          window.setTimeout(() => {
+          if (copyTimerRef.current !== null) {
+            window.clearTimeout(copyTimerRef.current);
+          }
+          copyTimerRef.current = window.setTimeout(() => {
+            copyTimerRef.current = null;
             setCopied(false);
             clearSelection();
           }, 500);

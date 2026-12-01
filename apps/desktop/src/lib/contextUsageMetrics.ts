@@ -617,29 +617,56 @@ export function estimateApiCostUsd(
   return inCost + cacheCost + outCost;
 }
 
-export function computeContextInspectorView(input: {
+export interface ContextUsageStaticSnapshot {
+  contextWindow: number;
+  contextWindowEstimated: boolean;
+  usedTokens: number;
+  remainingTokens: number;
+  usedRatio: number;
+  usedPct: number;
+  remainPct: number;
+  turnTotalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  cachedReadTokens: number | undefined;
+  cacheHitRate: number | null;
+  cachedWriteTokens: number | undefined;
+  thinkingIncludedInOutput: boolean;
+  toolKindCount: number;
+  toolCallCount: number;
+  toolContextTokens: number;
+  liveStreamOutputTokens: number;
+  liveStreamThinkingTokens: number;
+  liveToolCallArgsTokens: number;
+  persistedDurationMs: number;
+  parentIntervalsBase: Array<[number, number]>;
+  referenceTurn: Turn | undefined;
+  estTurnCostUsd: number;
+  priorTurnsCostUsd: number;
+}
+
+/**
+ * Computes static + stream token/cost snapshot that does NOT depend on `nowMs`.
+ * Separating this from high-frequency timer ticks avoids re-running full block
+ * `JSON.stringify` and CJK character scans every 250ms while streaming.
+ */
+export function computeContextUsageStaticSnapshot(input: {
   blocks: TranscriptBlock[];
   turns: Turn[];
   liveText: string;
   liveThinking: string;
-  liveTools: LiveToolCall[];
+  liveTools: Array<{
+    toolCallId: string;
+    kind: string;
+    rawInput?: Record<string, unknown>;
+    output?: string;
+  }>;
   isRunning: boolean;
   telemetry: SessionTelemetry | undefined;
   modelId: string | null | undefined;
-  orchestratorModels?: {
-    plannerModelId?: string | null;
-    executorModelId?: string | null;
-  };
-  nowMs: number;
-  workerMetrics?: WorkerMetricsSummary[];
-  activeWorkerLiveMeta?: Array<{
-    sessionId: string;
-    startedAt: number | null;
-    fallbackCreatedAt?: number | null;
-    liveStepCount: number;
-    running: boolean;
-  }>;
-}): ComputedContextInspectorView {
+  orchestratorModels?: { plannerModelId?: string | null; executorModelId?: string | null };
+}): ContextUsageStaticSnapshot {
   const {
     blocks,
     turns,
@@ -650,9 +677,6 @@ export function computeContextInspectorView(input: {
     telemetry,
     modelId,
     orchestratorModels,
-    nowMs,
-    workerMetrics = [],
-    activeWorkerLiveMeta = [],
   } = input;
 
   const inferredWin = inferContextWindowForModel(modelId, orchestratorModels);
@@ -756,9 +780,11 @@ export function computeContextInspectorView(input: {
   // (NEVER sum all historical turns' inputTokens into single-turn/context occupancy) and finally
   // to accurate CJK/ASCII block estimation.
   let persistedDurationMs = 0;
+  const parentIntervalsBase: Array<[number, number]> = [];
   for (const tr of turns) {
     if (tr.endedAt && tr.endedAt > tr.startedAt) {
       persistedDurationMs += tr.endedAt - tr.startedAt;
+      parentIntervalsBase.push([tr.startedAt, tr.endedAt]);
     }
   }
   const latestTurn = turns[turns.length - 1];
@@ -895,6 +921,107 @@ export function computeContextInspectorView(input: {
   const usedPct = Math.round(usedRatio * 100);
   const remainPct = Math.max(0, 100 - usedPct);
 
+  const estTurnCostUsd = estimateApiCostUsd(
+    modelId,
+    inputTokens,
+    outputTokens,
+    thinkingTokens,
+    cachedReadTokens ?? 0,
+    thinkingIncludedInOutput,
+  );
+  let priorTurnsCostUsd = 0;
+  const completedTurns = turns.filter((tr) => tr.status !== "running");
+  const excludedCostTurnId = isRunning ? null : (referenceTurn?.id ?? null);
+  const assumedLegacyCacheRatio =
+    cacheHitRate !== null ? Math.min(0.95, Math.max(0.5, cacheHitRate / 100)) : 0.85;
+  for (let i = 0; i < completedTurns.length; i++) {
+    const tr = completedTurns[i];
+    if (!tr) continue;
+    if (excludedCostTurnId && tr.id === excludedCostTurnId) continue;
+    const prevTr = i > 0 ? completedTurns[i - 1] : undefined;
+    const nextTr = i + 1 < completedTurns.length ? completedTurns[i + 1] : undefined;
+    const looksLikeLegacyContextOccupancy =
+      tr.inputTokens >= 200_000 ||
+      (tr.inputTokens >= 80_000 &&
+        ((prevTr !== undefined && prevTr.inputTokens >= 80_000) ||
+          (nextTr !== undefined && nextTr.inputTokens >= 80_000)));
+    const histInput = looksLikeLegacyContextOccupancy
+      ? tr.inputTokens * (1 - assumedLegacyCacheRatio)
+      : tr.inputTokens;
+    const histCachedRead = looksLikeLegacyContextOccupancy
+      ? tr.inputTokens * assumedLegacyCacheRatio
+      : 0;
+    const histThinkingIncluded =
+      thinkingIncludedInOutput && tr.thinkingTokens > 0 && tr.outputTokens >= tr.thinkingTokens;
+    priorTurnsCostUsd += estimateApiCostUsd(
+      modelId,
+      histInput,
+      tr.outputTokens,
+      tr.thinkingTokens,
+      histCachedRead,
+      histThinkingIncluded,
+    );
+  }
+
+  return {
+    contextWindow,
+    contextWindowEstimated,
+    usedTokens,
+    remainingTokens,
+    usedRatio,
+    usedPct,
+    remainPct,
+    turnTotalTokens,
+    inputTokens,
+    outputTokens,
+    thinkingTokens,
+    cachedReadTokens,
+    cacheHitRate,
+    cachedWriteTokens,
+    thinkingIncludedInOutput,
+    toolKindCount: toolKinds.size,
+    toolCallCount,
+    toolContextTokens: estToolContextTokens,
+    liveStreamOutputTokens,
+    liveStreamThinkingTokens,
+    liveToolCallArgsTokens,
+    persistedDurationMs,
+    parentIntervalsBase,
+    referenceTurn,
+    estTurnCostUsd,
+    priorTurnsCostUsd,
+  };
+}
+
+/**
+ * Lightweight time-dependent finalization driven by `nowMs` (250ms/1s ticks).
+ */
+export function finalizeContextInspectorView(
+  staticSnap: ContextUsageStaticSnapshot,
+  input: {
+    isRunning: boolean;
+    telemetry: SessionTelemetry | undefined;
+    modelId: string | null | undefined;
+    nowMs: number;
+    workerMetrics?: WorkerMetricsSummary[];
+    activeWorkerLiveMeta?: Array<{
+      sessionId: string;
+      startedAt: number | null;
+      fallbackCreatedAt?: number | null;
+      liveStepCount: number;
+      running: boolean;
+    }>;
+  },
+): ComputedContextInspectorView {
+  const {
+    isRunning,
+    telemetry,
+    modelId,
+    nowMs,
+    workerMetrics = [],
+    activeWorkerLiveMeta = [],
+  } = input;
+
   // Live & settled timing breakdown (mutually exclusive tool/approval, network/prefill, and decode)
   const activeStart = telemetry?.activeTurnStartedAt ?? null;
   const activeFirstTok = telemetry?.activeFirstTokenAt ?? null;
@@ -916,15 +1043,10 @@ export function computeContextInspectorView(input: {
   // Roll up child subagent intervals (union-merged so parallel workers aren't double-counted),
   // step counts, token usage, and estimated cost into the parent session summary.
   const liveWorkerMap = new Map(activeWorkerLiveMeta.map((w) => [w.sessionId, w]));
-  const parentIntervals: Array<[number, number]> = [];
-  for (const tr of turns) {
-    if (tr.endedAt && tr.endedAt > tr.startedAt) {
-      parentIntervals.push([tr.startedAt, tr.endedAt]);
-    }
-  }
-  if (isRunning && activeStart && nowMs > activeStart) {
-    parentIntervals.push([activeStart, nowMs]);
-  }
+  const parentIntervals: Array<[number, number]> =
+    isRunning && activeStart && nowMs > activeStart
+      ? [...staticSnap.parentIntervalsBase, [activeStart, nowMs]]
+      : staticSnap.parentIntervalsBase;
 
   const childIntervals: Array<[number, number]> = [];
   let subagentTotalSteps = 0;
@@ -956,8 +1078,6 @@ export function computeContextInspectorView(input: {
       }
     } else if (wm.startedAt && wm.endedAt && wm.endedAt > wm.startedAt) {
       const spanMs = wm.endedAt - wm.startedAt;
-      // Legacy summary without per-turn intervals: if span exceeds recorded durationMs,
-      // avoid counting inter-turn idle gaps by falling back to recorded active durationMs.
       if (wm.durationMs > 0 && spanMs > wm.durationMs) {
         subagentFallbackDurationMs += wm.durationMs;
       } else {
@@ -970,7 +1090,6 @@ export function computeContextInspectorView(input: {
     }
 
     if (live?.running) {
-      // Never stretch an active re-run turn back to Turn 1's `wm.startedAt` across idle gaps.
       const activeTurnStart =
         live.startedAt ??
         wm.activeTurnStartedAt ??
@@ -996,17 +1115,13 @@ export function computeContextInspectorView(input: {
     mergeTimeIntervalsMs([...parentIntervals, ...childIntervals]) + subagentFallbackDurationMs;
   const sessionTotalMs = Math.max(
     mergedWallClockMs,
-    persistedDurationMs + activeTurnElapsed + subagentFallbackDurationMs,
+    staticSnap.persistedDurationMs + activeTurnElapsed + subagentFallbackDurationMs,
     trackedBreakdownMs,
   );
 
   const pctOf = (part: number, denom = sessionTotalMs) =>
     denom > 0 && part > 0 ? Math.min(100, Math.round((part / denom) * 100)) : null;
 
-  // Phase timings (`networkRequestMs`, `modelResponseMs`, `toolCallMs`) live in renderer memory
-  // and reset across app restarts, whereas `sessionTotalMs` accumulates all persisted SQLite turns.
-  // When tracked phase timings cover less than half of persisted session duration, compute their
-  // percentages against `trackedBreakdownMs` instead of displaying misleading `0%` across all phases.
   const phaseTimingScope: "session" | "since_restart" =
     trackedBreakdownMs > 0 && sessionTotalMs > 0 && trackedBreakdownMs < sessionTotalMs * 0.5
       ? "since_restart"
@@ -1020,18 +1135,21 @@ export function computeContextInspectorView(input: {
     const activeReportedGen = computeGeneratedTokens(
       telemetry?.activeTurnOutputTokens ?? 0,
       telemetry?.activeTurnThinkingTokens ?? 0,
-      thinkingIncludedInOutput,
+      staticSnap.thinkingIncludedInOutput,
     );
     const legacyReportedGen =
       telemetry?.activeTurnOutputTokens === undefined && activeFirstTok !== null
         ? computeGeneratedTokens(
             telemetry?.lastTurnOutputTokens ?? 0,
             telemetry?.lastTurnThinkingTokens ?? 0,
-            thinkingIncludedInOutput,
+            staticSnap.thinkingIncludedInOutput,
           )
         : 0;
     const liveReportedGen = activeReportedGen > 0 ? activeReportedGen : legacyReportedGen;
-    const liveEstGen = liveStreamOutputTokens + liveStreamThinkingTokens + liveToolCallArgsTokens;
+    const liveEstGen =
+      staticSnap.liveStreamOutputTokens +
+      staticSnap.liveStreamThinkingTokens +
+      staticSnap.liveToolCallArgsTokens;
     const genTokens = liveReportedGen > 0 ? liveReportedGen : liveEstGen;
     tokensPerSecEstimated = liveReportedGen === 0;
     const streamingWindowMs =
@@ -1047,92 +1165,49 @@ export function computeContextInspectorView(input: {
       telemetry.lastTurnResponseMs,
     );
     tokensPerSecEstimated = telemetry.lastTurnOutputEstimated;
-  } else if (referenceTurn?.endedAt && referenceTurn.endedAt > referenceTurn.startedAt) {
+  } else if (
+    staticSnap.referenceTurn?.endedAt &&
+    staticSnap.referenceTurn.endedAt > staticSnap.referenceTurn.startedAt
+  ) {
     const histThinkingIncluded =
-      thinkingIncludedInOutput &&
-      referenceTurn.thinkingTokens > 0 &&
-      referenceTurn.outputTokens >= referenceTurn.thinkingTokens;
+      staticSnap.thinkingIncludedInOutput &&
+      staticSnap.referenceTurn.thinkingTokens > 0 &&
+      staticSnap.referenceTurn.outputTokens >= staticSnap.referenceTurn.thinkingTokens;
     const turnGen = computeGeneratedTokens(
-      referenceTurn.outputTokens,
-      referenceTurn.thinkingTokens,
+      staticSnap.referenceTurn.outputTokens,
+      staticSnap.referenceTurn.thinkingTokens,
       histThinkingIncluded,
     );
     if (turnGen > 0) {
       tokensPerSec = calculateTokensPerSecond(
         turnGen,
-        referenceTurn.endedAt - referenceTurn.startedAt,
+        staticSnap.referenceTurn.endedAt - staticSnap.referenceTurn.startedAt,
       );
-      // Persisted turns only store end-to-end wall clock (including TTFT & tools) and may hold
-      // fallback character estimates, so always mark post-restart fallback speed as approximate.
       tokensPerSecEstimated = true;
     }
   }
 
-  const estTurnCostUsd = estimateApiCostUsd(
-    modelId,
-    inputTokens,
-    outputTokens,
-    thinkingTokens,
-    cachedReadTokens ?? 0,
-    thinkingIncludedInOutput,
-  );
-  let priorTurnsCostUsd = 0;
-  const completedTurns = turns.filter((tr) => tr.status !== "running");
-  const excludedCostTurnId = isRunning ? null : (referenceTurn?.id ?? null);
-  const assumedLegacyCacheRatio =
-    cacheHitRate !== null ? Math.min(0.95, Math.max(0.5, cacheHitRate / 100)) : 0.85;
-  for (let i = 0; i < completedTurns.length; i++) {
-    const tr = completedTurns[i];
-    if (!tr) continue;
-    if (excludedCostTurnId && tr.id === excludedCostTurnId) continue;
-    const prevTr = i > 0 ? completedTurns[i - 1] : undefined;
-    const nextTr = i + 1 < completedTurns.length ? completedTurns[i + 1] : undefined;
-    // Legacy builds persisted ACP `usage_update.used` (entire cached context window) into
-    // `turns.input_tokens`. Detect those high-watermark window-polluted rows and split them
-    // into uncached + cached-read buckets instead of billing the whole window at full input rate.
-    const looksLikeLegacyContextOccupancy =
-      tr.inputTokens >= 200_000 ||
-      (tr.inputTokens >= 80_000 &&
-        ((prevTr !== undefined && prevTr.inputTokens >= 80_000) ||
-          (nextTr !== undefined && nextTr.inputTokens >= 80_000)));
-    const histInput = looksLikeLegacyContextOccupancy
-      ? tr.inputTokens * (1 - assumedLegacyCacheRatio)
-      : tr.inputTokens;
-    const histCachedRead = looksLikeLegacyContextOccupancy
-      ? tr.inputTokens * assumedLegacyCacheRatio
-      : 0;
-    const histThinkingIncluded =
-      thinkingIncludedInOutput && tr.thinkingTokens > 0 && tr.outputTokens >= tr.thinkingTokens;
-    priorTurnsCostUsd += estimateApiCostUsd(
-      modelId,
-      histInput,
-      tr.outputTokens,
-      tr.thinkingTokens,
-      histCachedRead,
-      histThinkingIncluded,
-    );
-  }
-  const estSessionCostUsd = priorTurnsCostUsd + estTurnCostUsd + subagentCostUsd;
-
+  const estSessionCostUsd =
+    staticSnap.priorTurnsCostUsd + staticSnap.estTurnCostUsd + subagentCostUsd;
   const hasReportedTurnCost =
     telemetry?.lastTurnCostAmount !== undefined && telemetry.lastTurnCostAmount > 0;
   const hasReportedSessionCost =
     telemetry?.sessionCostAmount !== undefined && telemetry.sessionCostAmount > 0;
 
   return {
-    contextWindow,
-    contextWindowEstimated,
-    usedTokens,
-    remainingTokens,
-    usedRatio,
-    usedPct,
-    remainPct,
-    turnTotalTokens,
+    contextWindow: staticSnap.contextWindow,
+    contextWindowEstimated: staticSnap.contextWindowEstimated,
+    usedTokens: staticSnap.usedTokens,
+    remainingTokens: staticSnap.remainingTokens,
+    usedRatio: staticSnap.usedRatio,
+    usedPct: staticSnap.usedPct,
+    remainPct: staticSnap.remainPct,
+    turnTotalTokens: staticSnap.turnTotalTokens,
     tokensPerSec,
     tokensPerSecEstimated,
     turnCostLabel: hasReportedTurnCost
       ? formatCost(telemetry?.lastTurnCostAmount, telemetry?.costCurrency, false)
-      : formatCost(estTurnCostUsd, "USD", true),
+      : formatCost(staticSnap.estTurnCostUsd, "USD", true),
     sessionCostLabel: hasReportedSessionCost
       ? formatCost(telemetry?.sessionCostAmount, telemetry?.costCurrency, false)
       : formatCost(estSessionCostUsd, "USD", true),
@@ -1144,15 +1219,15 @@ export function computeContextInspectorView(input: {
     toolCallMs,
     toolCallPct: pctOf(toolCallMs, phaseDenomMs),
     phaseTimingScope,
-    inputTokens,
-    outputTokens,
-    cachedReadTokens,
-    cacheHitRate,
-    cachedWriteTokens,
-    thinkingTokens,
-    toolKindCount: toolKinds.size,
-    toolCallCount,
-    toolContextTokens: estToolContextTokens,
+    inputTokens: staticSnap.inputTokens,
+    outputTokens: staticSnap.outputTokens,
+    cachedReadTokens: staticSnap.cachedReadTokens,
+    cacheHitRate: staticSnap.cacheHitRate,
+    cachedWriteTokens: staticSnap.cachedWriteTokens,
+    thinkingTokens: staticSnap.thinkingTokens,
+    toolKindCount: staticSnap.toolKindCount,
+    toolCallCount: staticSnap.toolCallCount,
+    toolContextTokens: staticSnap.toolContextTokens,
     autoCompactionCount: telemetry?.autoCompactionCount ?? 0,
     lastAutoCompactionBeforeTokens: telemetry?.lastAutoCompactionBeforeTokens ?? null,
     lastAutoCompactionAfterTokens: telemetry?.lastAutoCompactionAfterTokens ?? null,
@@ -1162,4 +1237,33 @@ export function computeContextInspectorView(input: {
     subagentDurationPct: pctOf(subagentDurationMs, sessionTotalMs),
     subagentTotalTokens,
   };
+}
+
+export function computeContextInspectorView(input: {
+  blocks: TranscriptBlock[];
+  turns: Turn[];
+  liveText: string;
+  liveThinking: string;
+  liveTools: Array<{
+    toolCallId: string;
+    kind: string;
+    rawInput?: Record<string, unknown>;
+    output?: string;
+  }>;
+  isRunning: boolean;
+  telemetry: SessionTelemetry | undefined;
+  modelId: string | null | undefined;
+  orchestratorModels?: { plannerModelId?: string | null; executorModelId?: string | null };
+  nowMs: number;
+  workerMetrics?: WorkerMetricsSummary[];
+  activeWorkerLiveMeta?: Array<{
+    sessionId: string;
+    startedAt: number | null;
+    fallbackCreatedAt?: number | null;
+    liveStepCount: number;
+    running: boolean;
+  }>;
+}): ComputedContextInspectorView {
+  const staticSnap = computeContextUsageStaticSnapshot(input);
+  return finalizeContextInspectorView(staticSnap, input);
 }

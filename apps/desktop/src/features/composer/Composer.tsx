@@ -9,6 +9,7 @@ import {
   isCloudOrchestratorModel,
   isCustomOrchestratorModel,
   type PermissionMode,
+  type QueuedPromptItem,
   parseSessionContextRefs,
   resolveEffectiveOrchestratorPair,
   type Session,
@@ -39,7 +40,7 @@ import { extractFollowUpSuggestions } from "../../lib/followUpSuggestions.ts";
 import { buildImageGenerationPrompt } from "../../lib/imageControlUtils.ts";
 import { extractEmbeddedClipboardImages } from "../../lib/richClipboard.ts";
 import { insertTextAtCursor } from "../../lib/voiceState.ts";
-import { useAppStore } from "../../stores/appStore.ts";
+import { type SessionDraft, useAppStore } from "../../stores/appStore.ts";
 import { FileAttachmentCard } from "../chat/FileAttachmentCard.tsx";
 import { ImageAttachmentThumb } from "../chat/ImageAttachmentThumb.tsx";
 import { PrismComposerMascots } from "../prism/PrismMascot.tsx";
@@ -78,6 +79,10 @@ interface SessionContextChip {
   uri: string;
 }
 
+const EMPTY_DRAFT: SessionDraft = { text: "", attachments: [] };
+const EMPTY_QUEUED_PROMPTS: QueuedPromptItem[] = [];
+const EMPTY_INPUT_HISTORY: string[] = [];
+
 export function Composer({
   session,
   projectPath,
@@ -98,10 +103,14 @@ export function Composer({
   const skills = useAppStore((s) => s.skills);
   const subagents = useAppStore((s) => s.subagents);
   const customModes = useAppStore((s) => s.customModes);
-  const runningSessions = useAppStore((s) => s.runningSessions);
-  const queuedPromptsBySession = useAppStore((s) => s.queuedPromptsBySession);
-  const draftsBySession = useAppStore((s) => s.draftsBySession);
-  const inputHistoryBySession = useAppStore((s) => s.inputHistoryBySession);
+  const isRunning = useAppStore((s) => s.runningSessions[session.id] === true);
+  const queuedPrompts = useAppStore(
+    (s) => s.queuedPromptsBySession[session.id] ?? EMPTY_QUEUED_PROMPTS,
+  );
+  const draft = useAppStore((s) => s.draftsBySession[session.id] ?? EMPTY_DRAFT);
+  const inputHistory = useAppStore(
+    (s) => s.inputHistoryBySession[session.id] ?? EMPTY_INPUT_HISTORY,
+  );
   const composerInsertText = useAppStore((s) => s.composerInsertText);
 
   const consumeComposerInsertText = useAppStore((s) => s.consumeComposerInsertText);
@@ -128,11 +137,8 @@ export function Composer({
   const [dictating, setDictating] = useState(false);
   const [steeringQueueId, setSteeringQueueId] = useState<string | null>(null);
 
-  const draft = draftsBySession[session.id] ?? { text: "", attachments: [] };
   const text = draft.text;
   const attachments = draft.attachments;
-  const queuedPrompts = queuedPromptsBySession[session.id] ?? [];
-  const inputHistory = inputHistoryBySession[session.id] ?? [];
 
   const [slashMatches, setSlashMatches] = useState<
     Array<{ name: string; description?: string; group: "commands" | "skills" }>
@@ -160,8 +166,8 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelSearchInputRef = useRef<HTMLInputElement>(null);
   const wasEmptyBeforeCompRef = useRef(false);
+  const sendingRef = useRef(false);
 
-  const isRunning = runningSessions[session.id] === true;
   const sessionOrchOverride = config.sessionOrchestratorOverrides?.[session.id] ?? null;
   const selectableModels = useMemo(
     () =>
@@ -194,6 +200,16 @@ export function Composer({
         cliLabels: config.cachedCliModelLabels,
       }),
     [models, config.orchestratorSettings, sessionOrchOverride, config.cachedCliModelLabels],
+  );
+  const orchestratorModels = useMemo(
+    () =>
+      isCustomOrch && effectiveOrchPair
+        ? {
+            plannerModelId: effectiveOrchPair.planner.modelId,
+            executorModelId: effectiveOrchPair.executor.modelId,
+          }
+        : undefined,
+    [isCustomOrch, effectiveOrchPair?.planner.modelId, effectiveOrchPair?.executor.modelId],
   );
   const compactPlannerBadge = useMemo(() => {
     if (!effectiveOrchPair) return t("orchestratorCustomBadge");
@@ -504,7 +520,7 @@ export function Composer({
   ]);
 
   const handleSend = async (opts?: { steer?: boolean; overrideText?: string }) => {
-    if (lockedByPendingPlan) return;
+    if (lockedByPendingPlan || sendingRef.current) return;
     if (isCompacting) {
       showToast(t("cannotSendWhileCompacting"), "info");
       return;
@@ -523,140 +539,149 @@ export function Composer({
     const trimmed = mergedParts.join("\n\n");
     if (!trimmed && attachments.length === 0) return;
 
-    let payloadText = trimmed;
-
-    // Built-in slash command handling (supporting aliases & inline prompt arguments)
-    if (trimmed.startsWith("/")) {
-      const match = /^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
-      if (match) {
-        const cmd = (match[1] ?? "").toLowerCase();
-        const rest = (match[2] ?? "").trim();
-
-        if (cmd === "image") {
-          if (!rest) {
-            setText("");
-            setSlashMatches([]);
-            setOpenPopover("imageGen");
-            return;
-          }
-          payloadText = buildImageGenerationPrompt({
-            prompt: rest,
-            aspectRatio: "1:1",
-            style: "auto",
-            referenceRole: "edit",
-            hasReferenceImages: attachments.some((a) => a.type === "image"),
-            locale: config.locale,
-          });
-        }
-
-        if (cmd === "new" || cmd === "clear") {
-          clearSessionDraft(session.id);
-          await createSession(session.projectId, { reuseEmpty: false });
-          showToast(t("clearedContext"), "info");
-          return;
-        }
-
-        if (cmd === "rewind") {
-          clearSessionDraft(session.id);
-          useAppStore.getState().requestRewindModal();
-          return;
-        }
-
-        if (cmd === "compact") {
-          if (isRunning) {
-            showToast(
-              t("cannotCompactWhileRunning", { defaultValue: "Cannot compact while running." }),
-              "info",
-            );
-            return;
-          }
-          clearSessionDraft(session.id);
-          await compactSession(session.id, rest ? { focus: rest } : undefined);
-          return;
-        }
-
-        const modeMap: Record<string, SessionMode> = {
-          plan: "plan",
-          "plan-mode": "plan",
-          goal: "goal",
-          "goal-mode": "goal",
-          agent: "agent",
-          "agent-mode": "agent",
-        };
-        const targetMode = modeMap[cmd];
-        if (targetMode) {
-          await updateSession({ id: session.id, mode: targetMode, customModeId: null });
-          const modeLabel =
-            targetMode === "plan"
-              ? t("modePlan")
-              : targetMode === "goal"
-                ? t("modeGoal")
-                : t("modeAgent");
-          if (!rest) {
-            clearSessionDraft(session.id);
-            showToast(t("switchedMode", { mode: modeLabel }), "info");
-            return;
-          }
-          // Fall through to send `rest` immediately in the new mode
-          pushInputHistory(session.id, trimmed);
-          const payloadAttachments = [...attachments];
-          clearSessionDraft(session.id);
-          setSlashMatches([]);
-          setAtMatches([]);
-          const optimisticId = !isRunning
-            ? beginOptimisticSend(session.id, rest, payloadAttachments)
-            : null;
-          try {
-            const res = await window.agyDesktop.agent.sendPrompt({
-              sessionId: session.id,
-              text: rest,
-              attachments: payloadAttachments,
-              steer: opts?.steer,
-            });
-            if (res.queued) {
-              if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
-              showToast(opts?.steer ? t("steerFallbackQueued") : t("promptQueued"), "info");
-            }
-            await refreshActiveTranscript();
-          } catch (err) {
-            if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
-            setSessionDraft(session.id, { text: trimmed, attachments: payloadAttachments });
-            showToast(err instanceof Error ? err.message : String(err), "error");
-          }
-          return;
-        }
-      }
-    }
-
-    const payloadAttachments = [...attachments];
-    if (payloadText) pushInputHistory(session.id, payloadText);
-    clearSessionDraft(session.id);
-    setLargeTexts([]);
-    setSessionChips([]);
-    setHistoryCursor(null);
-    setSlashMatches([]);
-    setAtMatches([]);
-
-    const optimisticId = !isRunning
-      ? beginOptimisticSend(session.id, payloadText, payloadAttachments)
-      : null;
-
+    sendingRef.current = true;
     try {
-      const res = await window.agyDesktop.agent.sendPrompt({
-        sessionId: session.id,
-        text: payloadText,
-        attachments: payloadAttachments,
-        steer: opts?.steer,
-      });
-      if (res.queued) {
-        if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
-        showToast(opts?.steer ? t("steerFallbackQueued") : t("promptQueued"), "info");
+      let payloadText = trimmed;
+
+      // Built-in slash command handling (supporting aliases & inline prompt arguments)
+      if (trimmed.startsWith("/")) {
+        const match = /^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+        if (match) {
+          const cmd = (match[1] ?? "").toLowerCase();
+          const rest = (match[2] ?? "").trim();
+
+          if (cmd === "image") {
+            if (!rest) {
+              setText("");
+              setSlashMatches([]);
+              setOpenPopover("imageGen");
+              return;
+            }
+            payloadText = buildImageGenerationPrompt({
+              prompt: rest,
+              aspectRatio: "1:1",
+              style: "auto",
+              referenceRole: "edit",
+              hasReferenceImages: attachments.some((a) => a.type === "image"),
+              locale: config.locale,
+            });
+          }
+
+          if (cmd === "new" || cmd === "clear") {
+            clearSessionDraft(session.id);
+            await createSession(session.projectId, { reuseEmpty: false });
+            showToast(t("clearedContext"), "info");
+            return;
+          }
+
+          if (cmd === "rewind") {
+            clearSessionDraft(session.id);
+            useAppStore.getState().requestRewindModal();
+            return;
+          }
+
+          if (cmd === "compact") {
+            if (isRunning) {
+              showToast(
+                t("cannotCompactWhileRunning", { defaultValue: "Cannot compact while running." }),
+                "info",
+              );
+              return;
+            }
+            clearSessionDraft(session.id);
+            await compactSession(session.id, rest ? { focus: rest } : undefined);
+            return;
+          }
+
+          const modeMap: Record<string, SessionMode> = {
+            plan: "plan",
+            "plan-mode": "plan",
+            goal: "goal",
+            "goal-mode": "goal",
+            agent: "agent",
+            "agent-mode": "agent",
+          };
+          const targetMode = modeMap[cmd];
+          if (targetMode) {
+            await updateSession({ id: session.id, mode: targetMode, customModeId: null });
+            const modeLabel =
+              targetMode === "plan"
+                ? t("modePlan")
+                : targetMode === "goal"
+                  ? t("modeGoal")
+                  : t("modeAgent");
+            if (!rest) {
+              clearSessionDraft(session.id);
+              showToast(t("switchedMode", { mode: modeLabel }), "info");
+              return;
+            }
+            // Fall through to send `rest` immediately in the new mode
+            pushInputHistory(session.id, trimmed);
+            const payloadAttachments = [...attachments];
+            clearSessionDraft(session.id);
+            setSlashMatches([]);
+            setAtMatches([]);
+            const optimisticId = !isRunning
+              ? beginOptimisticSend(session.id, rest, payloadAttachments)
+              : null;
+            try {
+              const res = await window.agyDesktop.agent.sendPrompt({
+                sessionId: session.id,
+                text: rest,
+                attachments: payloadAttachments,
+                steer: opts?.steer,
+              });
+              if (res.queued) {
+                if (optimisticId) {
+                  rollbackOptimisticSend(session.id, optimisticId, { keepRunning: true });
+                }
+                showToast(opts?.steer ? t("steerFallbackQueued") : t("promptQueued"), "info");
+              }
+              await refreshActiveTranscript();
+            } catch (err) {
+              if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
+              setSessionDraft(session.id, { text: trimmed, attachments: payloadAttachments });
+              showToast(err instanceof Error ? err.message : String(err), "error");
+            }
+            return;
+          }
+        }
       }
-      await refreshActiveTranscript();
-    } catch (err) {
-      if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
-      setSessionDraft(session.id, { text: payloadText, attachments: payloadAttachments });
-      showToast(err instanceof Error ? err.message : String(err), "error");
+
+      const payloadAttachments = [...attachments];
+      if (payloadText) pushInputHistory(session.id, payloadText);
+      clearSessionDraft(session.id);
+      setLargeTexts([]);
+      setSessionChips([]);
+      setHistoryCursor(null);
+      setSlashMatches([]);
+      setAtMatches([]);
+
+      const optimisticId = !isRunning
+        ? beginOptimisticSend(session.id, payloadText, payloadAttachments)
+        : null;
+
+      try {
+        const res = await window.agyDesktop.agent.sendPrompt({
+          sessionId: session.id,
+          text: payloadText,
+          attachments: payloadAttachments,
+          steer: opts?.steer,
+        });
+        if (res.queued) {
+          if (optimisticId) {
+            rollbackOptimisticSend(session.id, optimisticId, { keepRunning: true });
+          }
+          showToast(opts?.steer ? t("steerFallbackQueued") : t("promptQueued"), "info");
+        }
+        await refreshActiveTranscript();
+      } catch (err) {
+        if (optimisticId) rollbackOptimisticSend(session.id, optimisticId);
+        setSessionDraft(session.id, { text: payloadText, attachments: payloadAttachments });
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    } finally {
+      sendingRef.current = false;
     }
   };
 
@@ -1685,14 +1710,7 @@ export function Composer({
               <ContextUsagePopover
                 sessionId={session.id}
                 modelId={activeModel?.id ?? session.modelId}
-                orchestratorModels={
-                  isCustomOrch && effectiveOrchPair
-                    ? {
-                        plannerModelId: effectiveOrchPair.planner.modelId,
-                        executorModelId: effectiveOrchPair.executor.modelId,
-                      }
-                    : undefined
-                }
+                orchestratorModels={orchestratorModels}
                 open={openPopover === "context"}
                 onToggle={() => setOpenPopover(openPopover === "context" ? null : "context")}
                 onClose={() => setOpenPopover(null)}

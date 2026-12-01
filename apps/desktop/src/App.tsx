@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { AppErrorBoundary } from "./components/AppErrorBoundary.tsx";
 import { ChatPane } from "./features/chat/ChatPane.tsx";
 import { PluginFloatingWidgets } from "./features/extensions/PluginFloatingWidgets.tsx";
@@ -115,6 +115,22 @@ export function App() {
   );
   // Keep WorkPanel mounted once ever opened so closing it still runs its preview.hide cleanup.
   const [workPanelMounted, setWorkPanelMounted] = useState(workPanelOpen);
+  const splitDragListenersRef = useRef<{
+    onMove: (moveEv: MouseEvent) => void;
+    onUp: () => void;
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      const active = splitDragListenersRef.current;
+      if (active) {
+        window.removeEventListener("mousemove", active.onMove);
+        window.removeEventListener("mouseup", active.onUp);
+        window.removeEventListener("blur", active.onUp);
+        splitDragListenersRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (workPanelOpen && !workPanelMounted) {
@@ -373,6 +389,21 @@ export function App() {
                           ev.preventDefault();
                           const container = ev.currentTarget.parentElement;
                           if (!container) return;
+                          if (splitDragListenersRef.current) {
+                            window.removeEventListener(
+                              "mousemove",
+                              splitDragListenersRef.current.onMove,
+                            );
+                            window.removeEventListener(
+                              "mouseup",
+                              splitDragListenersRef.current.onUp,
+                            );
+                            window.removeEventListener(
+                              "blur",
+                              splitDragListenersRef.current.onUp,
+                            );
+                            splitDragListenersRef.current = null;
+                          }
                           const rect = container.getBoundingClientRect();
                           const onMove = (moveEv: MouseEvent) => {
                             if (rect.width <= 0) return;
@@ -382,9 +413,15 @@ export function App() {
                           const onUp = () => {
                             window.removeEventListener("mousemove", onMove);
                             window.removeEventListener("mouseup", onUp);
+                            window.removeEventListener("blur", onUp);
+                            if (splitDragListenersRef.current?.onUp === onUp) {
+                              splitDragListenersRef.current = null;
+                            }
                           };
+                          splitDragListenersRef.current = { onMove, onUp };
                           window.addEventListener("mousemove", onMove);
                           window.addEventListener("mouseup", onUp);
+                          window.addEventListener("blur", onUp);
                         }}
                         className="w-1 shrink-0 cursor-col-resize bg-[var(--border-subtle)]/60 transition-colors hover:bg-[var(--accent-neutral)]/50"
                       />
@@ -397,7 +434,7 @@ export function App() {
                           label="Split Chat"
                           resetKey={splitSessionId}
                         >
-                          <SplitChatPane sessionId={splitSessionId} />
+                          <SplitChatPane key={splitSessionId} sessionId={splitSessionId} />
                         </AppErrorBoundary>
                       </div>
                     </>

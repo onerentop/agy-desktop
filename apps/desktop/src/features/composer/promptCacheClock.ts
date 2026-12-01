@@ -51,7 +51,8 @@ export function computePromptCacheStatus(input: {
     return null;
   }
   const totalMs = resolvePromptCacheTtlMs(input.modelId);
-  const remainingMs = input.lastTurnEndedAt + totalMs - input.nowMs;
+  const effectiveNowMs = Math.max(input.nowMs, input.lastTurnEndedAt);
+  const remainingMs = Math.min(totalMs, input.lastTurnEndedAt + totalMs - effectiveNowMs);
   if (remainingMs <= 0) {
     return null;
   }
@@ -76,13 +77,22 @@ let intervalId: ReturnType<typeof setInterval> | null = null;
 
 function ensureClockRunning() {
   if (intervalId !== null || listeners.size === 0) return;
-  currentSecondMs = Date.now();
+  const freshNow = Date.now();
+  const changed = freshNow !== currentSecondMs;
+  currentSecondMs = freshNow;
   intervalId = setInterval(() => {
     currentSecondMs = Date.now();
     for (const cb of listeners) {
       cb();
     }
   }, 1000);
+  if (changed) {
+    queueMicrotask(() => {
+      for (const cb of listeners) {
+        cb();
+      }
+    });
+  }
 }
 
 function stopClockIfIdle() {
