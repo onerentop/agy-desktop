@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useFocusTrap } from "../../hooks/useFocusTrap.ts";
 import { type ExtensionsTab, useAppStore } from "../../stores/appStore.ts";
 import { SubagentsSection } from "../settings/SubagentsSection.tsx";
 
@@ -69,10 +70,24 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
   const [editing, setEditing] = useState<McpServer | "new" | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [busyMcpId, setBusyMcpId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, McpTestResult>>({});
   const [securityByServer, setSecurityByServer] = useState<
     Record<string, McpServerSecurityStatus>
   >({});
+
+  useEffect(() => {
+    if (!editing) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setEditing(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [editing]);
 
   useEffect(() => {
     void window.agyDesktop.mcp
@@ -178,6 +193,7 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
   };
 
   const handleTest = async (srv: McpServer) => {
+    if (testingId) return;
     setTestingId(srv.id);
     try {
       const res = await window.agyDesktop.mcp.test(srv.id);
@@ -186,22 +202,32 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
       if (sec) setSecurityByServer(sec);
       showToast(
         res.rugPullDrift?.hasDrift
-          ? `检测到 ${srv.name} 工具定义发生变更（Rug-Pull 预警），请确认是否信任新基线`
+          ? t("mcpRugPullToast", { name: srv.name })
           : res.ok
             ? t("mcpTestPassed", { ms: res.latencyMs, msg: res.message })
             : t("mcpTestFailed", { ms: res.latencyMs, msg: res.message }),
         res.rugPullDrift?.hasDrift ? "error" : res.ok ? "success" : "error",
       );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setTestingId(null);
     }
   };
 
   const handleTrustBaseline = async (serverId: string) => {
-    const updated = await window.agyDesktop.mcp.trustBaseline(serverId);
-    if (updated) {
-      setSecurityByServer((prev) => ({ ...prev, [serverId]: updated }));
-      showToast("已确认并更新 MCP 工具安全基线", "success");
+    if (busyMcpId) return;
+    setBusyMcpId(`trust:${serverId}`);
+    try {
+      const updated = await window.agyDesktop.mcp.trustBaseline(serverId);
+      if (updated) {
+        setSecurityByServer((prev) => ({ ...prev, [serverId]: updated }));
+        showToast(t("mcpBaselineTrustedToast"), "success");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusyMcpId(null);
     }
   };
 
@@ -247,6 +273,7 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
             </span>
             <button
               type="button"
+              aria-label={t("close")}
               onClick={() => setEditing(null)}
               className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
@@ -419,12 +446,12 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
                     {drift ? (
                       <span className="inline-flex items-center gap-1 rounded bg-[var(--status-error)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-error)]">
                         <ShieldAlert className="h-3 w-3" />
-                        <span>Rug-Pull 预警</span>
+                        <span>{t("mcpRugPullBadge")}</span>
                       </span>
                     ) : sec ? (
                       <span className="inline-flex items-center gap-1 rounded bg-[var(--status-success)]/12 px-1.5 py-0.5 text-[10px] text-[var(--status-success)]">
                         <ShieldCheck className="h-3 w-3" />
-                        <span>{sec.baselineCount} tools 已校验</span>
+                        <span>{t("mcpToolsVerifiedBadge", { count: sec.baselineCount })}</span>
                       </span>
                     ) : null}
                   </div>
@@ -448,6 +475,7 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
                       type="button"
                       onClick={() => openEditor(srv)}
                       title={t("edit")}
+                      aria-label={t("edit")}
                       className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -455,17 +483,26 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
 
                     <button
                       type="button"
+                      aria-label={confirmDeleteId === srv.id ? t("confirmDelete") : t("delete")}
+                      disabled={busyMcpId !== null}
                       onClick={async () => {
                         if (confirmDeleteId === srv.id) {
                           setConfirmDeleteId(null);
-                          await window.agyDesktop.mcp.delete(srv.id);
-                          await refreshExtensions();
-                          showToast(t("mcpDeleted"), "info");
+                          setBusyMcpId(`delete:${srv.id}`);
+                          try {
+                            await window.agyDesktop.mcp.delete(srv.id);
+                            await refreshExtensions();
+                            showToast(t("mcpDeleted"), "info");
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : String(err), "error");
+                          } finally {
+                            setBusyMcpId(null);
+                          }
                         } else {
                           setConfirmDeleteId(srv.id);
                         }
                       }}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] ${
+                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] disabled:opacity-40 ${
                         confirmDeleteId === srv.id
                           ? "bg-[var(--status-error)]/15 font-medium text-[var(--status-error)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--status-error)]/10 hover:text-[var(--status-error)]"
@@ -479,11 +516,21 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
                       type="button"
                       role="switch"
                       aria-checked={srv.enabled}
+                      aria-label={srv.name}
+                      disabled={busyMcpId !== null}
                       onClick={async () => {
-                        await window.agyDesktop.mcp.toggle(srv.id, !srv.enabled);
-                        await refreshExtensions();
+                        if (busyMcpId) return;
+                        setBusyMcpId(`toggle:${srv.id}`);
+                        try {
+                          await window.agyDesktop.mcp.toggle(srv.id, !srv.enabled);
+                          await refreshExtensions();
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : String(err), "error");
+                        } finally {
+                          setBusyMcpId(null);
+                        }
                       }}
-                      className={`relative ml-1 h-5 w-9 shrink-0 rounded-full transition-colors ${
+                      className={`relative ml-1 h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
                         srv.enabled ? "bg-[var(--accent-neutral)]" : "bg-[var(--border-strong)]"
                       }`}
                     >
@@ -525,20 +572,27 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-3 py-2 text-[11px] text-[var(--status-error)]">
                     <div className="min-w-0 flex-1">
                       <div className="font-medium">
-                        检测到工具 Schema 漂移（{drift.baselineHash} → {drift.currentHash}）
+                        {t("mcpSchemaDriftTitle", {
+                          baseline: drift.baselineHash,
+                          current: drift.currentHash,
+                        })}
                       </div>
                       <div className="truncate text-[10.5px] opacity-90">
-                        {drift.added.length > 0 && `新增: ${drift.added.join(", ")} `}
-                        {drift.modified.length > 0 && `变更: ${drift.modified.join(", ")} `}
-                        {drift.removed.length > 0 && `移除: ${drift.removed.join(", ")}`}
+                        {drift.added.length > 0 &&
+                          t("mcpSchemaDriftAdded", { items: drift.added.join(", ") })}
+                        {drift.modified.length > 0 &&
+                          t("mcpSchemaDriftModified", { items: drift.modified.join(", ") })}
+                        {drift.removed.length > 0 &&
+                          t("mcpSchemaDriftRemoved", { items: drift.removed.join(", ") })}
                       </div>
                     </div>
                     <button
                       type="button"
+                      disabled={busyMcpId !== null}
                       onClick={() => void handleTrustBaseline(srv.id)}
-                      className="shrink-0 rounded-md bg-[var(--status-error)] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90"
+                      className="shrink-0 rounded-md bg-[var(--status-error)] px-2.5 py-1 text-[11px] font-medium text-[var(--status-contrast)] hover:opacity-90 disabled:opacity-40"
                     >
-                      信任新基线
+                      {t("mcpTrustNewBaselineBtn")}
                     </button>
                   </div>
                 )}
@@ -560,6 +614,7 @@ function SkillsTab({ activeProjectPath }: { activeProjectPath: string | null }) 
   const [selectedKey, setSelectedKey] = useState<string | null>(skills[0]?.key ?? null);
   const [editorContent, setEditorContent] = useState("");
   const [dirty, setDirty] = useState(false);
+  const [togglingSkillKey, setTogglingSkillKey] = useState<string | null>(null);
 
   const [creating, setCreating] = useState(false);
   const [newScope, setNewScope] = useState<"global" | "project">(
@@ -776,11 +831,21 @@ function SkillsTab({ activeProjectPath }: { activeProjectPath: string | null }) 
                     type="button"
                     role="switch"
                     aria-checked={skill.enabled}
+                    aria-label={skill.name}
+                    disabled={togglingSkillKey !== null}
                     onClick={async () => {
-                      await window.agyDesktop.skills.toggle(skill.key, !skill.enabled);
-                      await refreshExtensions();
+                      if (togglingSkillKey) return;
+                      setTogglingSkillKey(skill.key);
+                      try {
+                        await window.agyDesktop.skills.toggle(skill.key, !skill.enabled);
+                        await refreshExtensions();
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : String(err), "error");
+                      } finally {
+                        setTogglingSkillKey(null);
+                      }
                     }}
-                    className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+                    className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
                       skill.enabled ? "bg-[var(--accent-neutral)]" : "bg-[var(--border-strong)]"
                     }`}
                   >
@@ -876,17 +941,12 @@ function PluginsTab() {
     setNotesDraft(existing?.notes ?? "");
   };
 
-  useEffect(() => {
-    if (!detailTarget) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        setDetailTarget(null);
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [detailTarget]);
+  const [busyPluginId, setBusyPluginId] = useState<string | null>(null);
+  const detailDrawerRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(detailDrawerRef, {
+    active: Boolean(detailTarget),
+    onEscape: () => setDetailTarget(null),
+  });
 
   const handleCreateSample = async () => {
     setBusy(true);
@@ -1081,12 +1141,21 @@ function PluginsTab() {
                       </button>
                       <button
                         type="button"
+                        disabled={busy || busyPluginId !== null}
                         onClick={async () => {
-                          await window.agyDesktop.plugins.uninstall(plugin.manifest.id);
-                          await refreshExtensions();
-                          showToast(t("pluginUninstalled"), "info");
+                          if (busyPluginId) return;
+                          setBusyPluginId(`uninstall:${plugin.manifest.id}`);
+                          try {
+                            await window.agyDesktop.plugins.uninstall(plugin.manifest.id);
+                            await refreshExtensions();
+                            showToast(t("pluginUninstalled"), "info");
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : String(err), "error");
+                          } finally {
+                            setBusyPluginId(null);
+                          }
                         }}
-                        className="rounded-lg border border-[var(--status-error)]/30 px-2.5 py-1 text-[11px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                        className="rounded-lg border border-[var(--status-error)]/30 px-2.5 py-1 text-[11px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10 disabled:opacity-40"
                       >
                         {t("uninstall")}
                       </button>
@@ -1094,14 +1163,24 @@ function PluginsTab() {
                         type="button"
                         role="switch"
                         aria-checked={plugin.enabled}
+                        aria-label={plugin.manifest.name}
+                        disabled={busy || busyPluginId !== null}
                         onClick={async () => {
-                          await window.agyDesktop.plugins.toggle(
-                            plugin.manifest.id,
-                            !plugin.enabled,
-                          );
-                          await refreshExtensions();
+                          if (busyPluginId) return;
+                          setBusyPluginId(`toggle:${plugin.manifest.id}`);
+                          try {
+                            await window.agyDesktop.plugins.toggle(
+                              plugin.manifest.id,
+                              !plugin.enabled,
+                            );
+                            await refreshExtensions();
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : String(err), "error");
+                          } finally {
+                            setBusyPluginId(null);
+                          }
                         }}
-                        className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+                        className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
                           plugin.enabled
                             ? "bg-[var(--accent-neutral)]"
                             : "bg-[var(--border-strong)]"
@@ -1276,13 +1355,16 @@ function PluginsTab() {
           aria-label={t("pluginDetailsTitle")}
           className="fixed inset-0 z-50 flex justify-end"
         >
-          <button
-            type="button"
-            aria-label={t("close")}
+          <div
+            aria-hidden="true"
             onClick={() => setDetailTarget(null)}
             className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
           />
-          <div className="relative z-10 flex h-full w-full max-w-[440px] flex-col border-l border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--ds-shadow-popover)]">
+          <div
+            ref={detailDrawerRef}
+            tabIndex={-1}
+            className="relative z-10 flex h-full w-full max-w-[440px] flex-col border-l border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--ds-shadow-popover)] outline-none"
+          >
             <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
               <div className="flex min-w-0 items-center gap-2">
                 <Puzzle className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
@@ -1562,6 +1644,7 @@ export function ExtensionsCenter() {
             type="button"
             onClick={() => void refreshExtensions()}
             title={t("refresh")}
+            aria-label={t("refresh")}
             className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <RefreshCw className="h-3.5 w-3.5" />

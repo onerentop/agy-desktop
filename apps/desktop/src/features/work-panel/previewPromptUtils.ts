@@ -6,7 +6,7 @@ import type { PreviewConsoleEntry, PreviewPickedElement } from "@agy-desktop/sha
  */
 export function formatPickedElementPrompt(el: PreviewPickedElement): string {
   const styleEntries = Object.entries(el.styles)
-    .filter(([, v]) => Boolean(v && v !== "none" && v !== "0px" && v !== "rgba(0, 0, 0, 0)"))
+    .filter(([, v]) => Boolean(v && v !== "none" && v !== "0px" && v !== "rgba(0, 0, 0, 0)")) // design-lint-ignore: computed transparent check
     .map(([k, v]) => `${k}: ${v}`);
 
   const lines: string[] = [

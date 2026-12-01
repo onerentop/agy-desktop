@@ -39,10 +39,10 @@ export function PrismContextVial({
 
   const [stopTop, stopBottom] =
     remainPct <= 10
-      ? ["#fb7185", "#e11d48"]
+      ? ["var(--status-error)", "var(--status-error)"]
       : remainPct <= 25
-        ? ["#fbbf24", "#f59e0b"]
-        : ["var(--prism-2, #38bdf8)", "var(--prism-1, #818cf8)"];
+        ? ["var(--status-warning)", "var(--status-warning)"]
+        : ["var(--prism-2)", "var(--prism-1)"];
 
   return (
     <button
@@ -56,7 +56,7 @@ export function PrismContextVial({
         className="h-4.5 w-3.5 shrink-0"
         viewBox="0 0 18 24"
         aria-hidden="true"
-        style={{ filter: "drop-shadow(0 0 4px var(--prism-glow, rgba(129,140,248,0.28)))" }}
+        style={{ filter: "drop-shadow(0 0 4px var(--prism-glow))" }}
       >
         <defs>
           <clipPath id={clipId}>
@@ -115,7 +115,7 @@ export function PrismContextVial({
           y1="7.2"
           x2="5.6"
           y2="17.2"
-          stroke="#ffffff"
+          stroke="currentColor"
           strokeOpacity="0.45"
           strokeWidth="1.15"
           strokeLinecap="round"

@@ -3,6 +3,7 @@ import path from "node:path";
 
 const rootDir = process.cwd();
 const globalsCssPath = path.join(rootDir, "apps", "desktop", "src", "styles", "globals.css");
+const prismCssPath = path.join(rootDir, "apps", "desktop", "src", "styles", "prism.css");
 const featuresDir = path.join(rootDir, "apps", "desktop", "src", "features");
 const strictMode = process.argv.includes("--strict");
 
@@ -54,25 +55,12 @@ function extractThemeVars(blockText) {
 }
 
 const css = fs.readFileSync(globalsCssPath, "utf8");
-const lightMatch = css.match(/:root,\s*\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/);
-const darkMatch = css.match(/\.dark,\s*\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/);
+const lightMatch = css.match(/:root,\s*\[data-theme="light"\]\s*\{([\s\S]*?)\r?\n\}/);
+const darkMatch = css.match(/\.dark,\s*\[data-theme="dark"\]\s*\{([\s\S]*?)\r?\n\}/);
 
 let contrastFailures = 0;
-for (const [themeName, match] of [
-  ["light", lightMatch],
-  ["dark", darkMatch],
-]) {
-  if (!match) {
-    console.error(`[design-lint] Missing theme block: ${themeName}`);
-    contrastFailures += 1;
-    continue;
-  }
-  const vars = extractThemeVars(match[1]);
-  const pairs = [
-    ["--text-primary", "--bg-canvas", 4.5],
-    ["--text-primary", "--bg-surface", 4.5],
-    ["--text-secondary", "--bg-canvas", 4.5],
-  ];
+
+function checkContrastPairs(themeName, vars, pairs) {
   for (const [fg, bg, minRatio] of pairs) {
     const ratio = contrastRatio(vars[fg], vars[bg]);
     if (ratio === null || ratio < minRatio) {
@@ -88,6 +76,53 @@ for (const [themeName, match] of [
   }
 }
 
+for (const [themeName, match] of [
+  ["light", lightMatch],
+  ["dark", darkMatch],
+]) {
+  if (!match) {
+    console.error(`[design-lint] Missing theme block: ${themeName}`);
+    contrastFailures += 1;
+    continue;
+  }
+  const vars = extractThemeVars(match[1]);
+  checkContrastPairs(themeName, vars, [
+    ["--text-primary", "--bg-canvas", 4.5],
+    ["--text-primary", "--bg-surface", 4.5],
+    ["--text-secondary", "--bg-canvas", 4.5],
+    ["--text-muted", "--bg-canvas", 4.5],
+    ["--text-muted", "--bg-surface", 4.5],
+    ["--status-contrast", "--status-success", 4.5],
+    ["--status-contrast", "--status-warning", 4.5],
+    ["--status-contrast", "--status-error", 4.5],
+    ["--status-contrast", "--status-running", 4.5],
+  ]);
+}
+
+if (fs.existsSync(prismCssPath)) {
+  const prismCss = fs.readFileSync(prismCssPath, "utf8");
+  const prismPalettes = ["deep-obsidian", "warm-charcoal", "light-crystal", "warm-alabaster"];
+  for (const palette of prismPalettes) {
+    const re = new RegExp(
+      `:root\\[data-prism-palette="${palette}"\\]\\s*\\{([\\s\\S]*?)\\r?\\n\\}`,
+    );
+    const match = prismCss.match(re);
+    if (!match) {
+      console.error(`[design-lint] Missing prism palette block: ${palette}`);
+      contrastFailures += 1;
+      continue;
+    }
+    const vars = extractThemeVars(match[1]);
+    checkContrastPairs(`prism:${palette}`, vars, [
+      ["--text-primary", "--bg-canvas", 4.5],
+      ["--text-primary", "--bg-surface", 4.5],
+      ["--text-secondary", "--bg-canvas", 4.5],
+      ["--text-muted", "--bg-canvas", 4.5],
+      ["--text-muted", "--bg-surface", 4.5],
+    ]);
+  }
+}
+
 const hardcodedViolations = [];
 const colorRegex = /(#[0-9a-fA-F]{3,8}\b|\brgba?\()/;
 
@@ -98,7 +133,9 @@ function walkFeatures(dir) {
     if (entry.isDirectory()) {
       walkFeatures(full);
     } else if (/\.(ts|tsx)$/.test(entry.name)) {
-      const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+      const content = fs.readFileSync(full, "utf8");
+      if (content.includes("design-lint-ignore-file")) continue;
+      const lines = content.split(/\r?\n/);
       lines.forEach((line, idx) => {
         if (line.includes("design-lint-ignore")) return;
         if (colorRegex.test(line)) {

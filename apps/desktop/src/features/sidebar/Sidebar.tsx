@@ -152,6 +152,14 @@ export function Sidebar() {
   const showToast = useAppStore((s) => s.showToast);
 
   const dragging = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
 
   // Menus & inline rename states
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -346,18 +354,23 @@ export function Sidebar() {
   );
 
   const onMouseDownResize = () => {
+    dragCleanupRef.current?.();
     dragging.current = true;
     const onMove = (ev: MouseEvent) => {
       if (!dragging.current) return;
       setSidebarWidth(ev.clientX);
     };
-    const onUp = () => {
+    const cleanup = () => {
       dragging.current = false;
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("mouseup", cleanup);
+      window.removeEventListener("blur", cleanup);
+      dragCleanupRef.current = null;
     };
+    dragCleanupRef.current = cleanup;
     window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("mouseup", cleanup);
+    window.addEventListener("blur", cleanup);
   };
 
   if (sidebarCollapsed) {
@@ -368,6 +381,7 @@ export function Sidebar() {
             type="button"
             onClick={() => void createSession(null, { reuseEmpty: true })}
             title={t("newSession")}
+            aria-label={t("newSession")}
             className="flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
           >
             <Plus className="h-4 w-4" />
@@ -376,6 +390,7 @@ export function Sidebar() {
             type="button"
             onClick={() => setCommandPaletteOpen(true)}
             title={t("search")}
+            aria-label={t("search")}
             className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <Search className="h-4 w-4" />
@@ -384,6 +399,7 @@ export function Sidebar() {
             type="button"
             onClick={() => void openProjectDialog()}
             title={t("addProject")}
+            aria-label={t("addProject")}
             className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <FolderPlus className="h-4 w-4" />
@@ -394,6 +410,7 @@ export function Sidebar() {
             type="button"
             onClick={() => (mainView === "board" ? closeBoard() : openBoard())}
             title="Activity Board & Usage"
+            aria-label="Activity Board & Usage"
             className={`relative flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
               mainView === "board"
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
@@ -402,7 +419,7 @@ export function Sidebar() {
           >
             <Activity className="h-4 w-4" />
             {boardBadgeCount > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-running)] px-1 text-[9px] font-semibold text-white">
+              <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-running)] px-1 text-[9px] font-semibold text-[var(--status-contrast)]">
                 {boardBadgeCount > 9 ? "9+" : boardBadgeCount}
               </span>
             )}
@@ -411,6 +428,7 @@ export function Sidebar() {
             type="button"
             onClick={() => (mainView === "projects" ? closeProjectsPage() : openProjectsPage())}
             title={t("projectsWorkbenchTitle")}
+            aria-label={t("projectsWorkbenchTitle")}
             className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
               mainView === "projects"
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
@@ -424,6 +442,7 @@ export function Sidebar() {
               type="button"
               onClick={() => (mainView === "scheduled" ? closeScheduled() : openScheduled())}
               title={t("scheduled")}
+              aria-label={t("scheduled")}
               className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
                 mainView === "scheduled"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
@@ -437,6 +456,7 @@ export function Sidebar() {
             type="button"
             onClick={() => (mainView === "extensions" ? closeExtensions() : openExtensions())}
             title={t("extensions")}
+            aria-label={t("extensions")}
             className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
               mainView === "extensions"
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
@@ -449,6 +469,7 @@ export function Sidebar() {
             type="button"
             onClick={() => openSettings()}
             title={t("settings")}
+            aria-label={t("settings")}
             className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
               settingsOpen
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
@@ -590,6 +611,7 @@ export function Sidebar() {
                   void commitSessionRename(sess);
                 } else if (e.key === "Escape") {
                   e.preventDefault();
+                  e.stopPropagation();
                   setRenamingSessionId(null);
                 }
               }}
@@ -768,6 +790,7 @@ export function Sidebar() {
                   <button
                     type="button"
                     title={sess.pinned ? t("unpin") : t("pin")}
+                    aria-label={sess.pinned ? t("unpin") : t("pin")}
                     onClick={(e) => {
                       e.stopPropagation();
                       void updateSession({ id: sess.id, pinned: !sess.pinned });
@@ -781,11 +804,12 @@ export function Sidebar() {
                   <button
                     type="button"
                     title={t("copySessionRefTooltip")}
+                    aria-label={t("copySessionRef")}
                     onClick={(e) => {
                       e.stopPropagation();
                       void copySessionRef(sess.id);
                     }}
-                    className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-indigo-400"
+                    className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--status-approval)]"
                   >
                     <Link2 className="h-3 w-3" />
                   </button>
@@ -880,7 +904,7 @@ export function Sidebar() {
                 title={t("copySessionRefTooltip")}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
-                <Link2 className="h-3.5 w-3.5 text-indigo-400" />
+                <Link2 className="h-3.5 w-3.5 text-[var(--status-approval)]" />
                 <span>{t("copySessionRef")}</span>
               </button>
               <button
@@ -893,7 +917,7 @@ export function Sidebar() {
                 title={t("copySessionContextTooltip")}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
-                <ClipboardCopy className="h-3.5 w-3.5 text-emerald-400" />
+                <ClipboardCopy className="h-3.5 w-3.5 text-[var(--status-success)]" />
                 <span>{t("copySessionContext")}</span>
               </button>
               <button
@@ -929,7 +953,7 @@ export function Sidebar() {
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
-                <FileText className="h-3.5 w-3.5 text-rose-400" />
+                <FileText className="h-3.5 w-3.5 text-[var(--status-error)]" />
                 <span>{t("exportPdf")}</span>
               </button>
               <button
@@ -941,7 +965,7 @@ export function Sidebar() {
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
-                <ImageIcon className="h-3.5 w-3.5 text-sky-400" />
+                <ImageIcon className="h-3.5 w-3.5 text-[var(--prism-2)]" />
                 <span>{t("exportPng")}</span>
               </button>
               <button
@@ -1074,6 +1098,7 @@ export function Sidebar() {
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
           title={t("search")}
+          aria-label={t("search")}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <Search className="h-3.5 w-3.5" />
@@ -1084,6 +1109,9 @@ export function Sidebar() {
           <button
             type="button"
             title={t("sortRecent")}
+            aria-label={t("sortRecent")}
+            aria-expanded={sortMenuOpen}
+            aria-haspopup="menu"
             onClick={() => {
               setOpenSessionMenuId(null);
               setOpenProjectMenuId(null);
@@ -1154,6 +1182,7 @@ export function Sidebar() {
           type="button"
           onClick={toggleSidebarCollapsed}
           title={t("toggleSidebar")}
+          aria-label={t("toggleSidebar")}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <PanelLeftClose className="h-3.5 w-3.5" />
@@ -1191,6 +1220,7 @@ export function Sidebar() {
               type="button"
               onClick={() => setCloneModalOpen(true)}
               title={t("cloneRepoBtn")}
+              aria-label={t("cloneRepoBtn")}
               className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <Download className="h-3.5 w-3.5" />
@@ -1199,6 +1229,7 @@ export function Sidebar() {
               type="button"
               onClick={() => void openProjectDialog()}
               title={t("addProject")}
+              aria-label={t("addProject")}
               className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <FolderPlus className="h-3.5 w-3.5" />
@@ -1266,6 +1297,7 @@ export function Sidebar() {
                             void commitProjectRename(proj);
                           } else if (e.key === "Escape") {
                             e.preventDefault();
+                            e.stopPropagation();
                             setRenamingProjectId(null);
                           }
                         }}

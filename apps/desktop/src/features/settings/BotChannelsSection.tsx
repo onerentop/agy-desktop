@@ -1,6 +1,6 @@
 import type { BotChannelKind, BotGatewayConfig, BotGatewayStatus } from "@agy-desktop/shared";
 import { Bot, CheckCircle2, Loader2, RefreshCw, Send, Shield, XCircle } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 
@@ -16,18 +16,31 @@ export function BotChannelsSection() {
   const [testingKind, setTestingKind] = useState<BotChannelKind | null>(null);
   const [tgAllowedInput, setTgAllowedInput] = useState("");
   const [fsAllowedInput, setFsAllowedInput] = useState("");
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
       const [cfg, st] = await Promise.all([
         window.agyDesktop.bots.getConfig(),
         window.agyDesktop.bots.getStatus(),
       ]);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setConfig(cfg);
       setStatus(st);
       setTgAllowedInput(cfg.telegram.allowedChatIds.join(", "));
       setFsAllowedInput(cfg.feishu.allowedChatIds.join(", "));
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       showToast(err instanceof Error ? err.message : String(err), "error");
     }
   }, [showToast]);
@@ -42,8 +55,8 @@ export function BotChannelsSection() {
       .map((s) => s.trim())
       .filter(Boolean);
 
-  const handleSave = async () => {
-    if (!config) return;
+  const handleSave = async (): Promise<boolean> => {
+    if (!config) return false;
     setSaving(true);
     try {
       const updated = await window.agyDesktop.bots.updateConfig({
@@ -56,27 +69,45 @@ export function BotChannelsSection() {
           allowedChatIds: parseCsv(fsAllowedInput),
         },
       });
+      if (!mountedRef.current) return false;
       setConfig(updated);
       const st = await window.agyDesktop.bots.getStatus();
+      if (!mountedRef.current) return false;
       setStatus(st);
       showToast(isZh ? "IM Bot 通道配置已保存" : "Bot channel configuration saved", "success");
+      return true;
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "error");
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      }
+      return false;
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   const handleTest = async (kind: BotChannelKind) => {
+    if (testingKind) return;
     setTestingKind(kind);
     try {
-      await handleSave();
+      const saved = await handleSave();
+      if (!saved) return;
       const res = await window.agyDesktop.bots.testChannel(kind);
+      if (!mountedRef.current) return;
       const st = await window.agyDesktop.bots.getStatus();
+      if (!mountedRef.current) return;
       setStatus(st);
       showToast(res.message, res.ok ? "success" : "error");
+    } catch (err) {
+      if (mountedRef.current) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      }
     } finally {
-      setTestingKind(null);
+      if (mountedRef.current) {
+        setTestingKind(null);
+      }
     }
   };
 

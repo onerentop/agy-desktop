@@ -18,6 +18,11 @@
   --prism-glass-sidebar: rgba(20, 20, 24, 0.76);
   --prism-glass-inner: rgba(255, 255, 255, 0.07);
   --prism-chip-bg: rgba(129, 140, 248, 0.14);
+  --prism-swatch-default: linear-gradient(135deg, #212121 50%, #ececec 50%);
+  --prism-swatch-deep-obsidian: linear-gradient(135deg, #0d0f16, #818cf8, #38bdf8);
+  --prism-swatch-warm-charcoal: linear-gradient(135deg, #141210, #f59e0b, #fb7185);
+  --prism-swatch-light-crystal: linear-gradient(135deg, #eef3fa, #38bdf8, #2563eb);
+  --prism-swatch-warm-alabaster: linear-gradient(135deg, #f7f3ec, #f59e0b, #e11d48);
 }
 
 :root[data-theme="light"] {
@@ -47,9 +52,10 @@
   --border-strong: rgba(165, 180, 252, 0.24);
   --text-primary: #eef2ff;
   --text-secondary: #98a2c2;
-  --text-muted: #667091;
+  --text-muted: #8b96ba;
   --accent-neutral: #c7d2fe;
   --accent-contrast: #0d0f16;
+  --status-contrast: #0d0f16;
   --selection-bg: rgba(129, 140, 248, 0.28);
 
   --ds-bg-canvas: #0d0f16;
@@ -89,9 +95,10 @@
   --border-strong: rgba(254, 215, 170, 0.24);
   --text-primary: #f7f1e8;
   --text-secondary: #b9aa97;
-  --text-muted: #857664;
+  --text-muted: #a1917d;
   --accent-neutral: #fde68a;
   --accent-contrast: #141210;
+  --status-contrast: #141210;
   --selection-bg: rgba(245, 158, 11, 0.28);
 
   --ds-bg-canvas: #141210;
@@ -131,9 +138,10 @@
   --border-strong: rgba(99, 102, 241, 0.34);
   --text-primary: #0f172a;
   --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-muted: #526277;
   --accent-neutral: #1d4ed8;
   --accent-contrast: #ffffff;
+  --status-contrast: #ffffff;
   --selection-bg: rgba(56, 189, 248, 0.26);
 
   --ds-bg-canvas: #eef3fa;
@@ -173,9 +181,10 @@
   --border-strong: rgba(217, 119, 6, 0.36);
   --text-primary: #292118;
   --text-secondary: #6b5b4a;
-  --text-muted: #8f7e6d;
+  --text-muted: #6d5d4e;
   --accent-neutral: #b45309;
   --accent-contrast: #fffdf9;
+  --status-contrast: #ffffff;
   --selection-bg: rgba(245, 158, 11, 0.24);
 
   --ds-bg-canvas: #f7f3ec;

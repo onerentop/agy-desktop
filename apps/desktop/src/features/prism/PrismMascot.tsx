@@ -1,3 +1,4 @@
+/* design-lint-ignore-file: decorative SVG mascot artwork palette */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";

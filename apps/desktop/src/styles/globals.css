@@ -17,7 +17,7 @@
   --border-strong: rgba(0, 0, 0, 0.16);
   --text-primary: #171717;
   --text-secondary: #5e5e5e;
-  --text-muted: #8a8a8a;
+  --text-muted: #666666;
   --accent-neutral: #171717;
   --accent-contrast: #ffffff;
   --selection-bg: rgba(0, 0, 0, 0.14);
@@ -34,12 +34,13 @@
   --ds-tile-hover: #eaecef;
   --ds-tile-deep: #e4e5e9;
 
-  /* Status Semantics (PI-Desktop aligned) */
-  --status-running: #e25507;
+  /* Status Semantics (PI-Desktop aligned, WCAG 2.1 AA >= 4.5:1) */
+  --status-running: #c2410c;
   --status-approval: #7c3aed;
-  --status-success: #00a240;
-  --status-warning: #d97706;
-  --status-error: #e02e2a;
+  --status-success: #007a30;
+  --status-warning: #b45309;
+  --status-error: #c81e1a;
+  --status-contrast: #ffffff;
 }
 
 .dark,
@@ -54,7 +55,7 @@
   --border-strong: rgba(255, 255, 255, 0.16);
   --text-primary: #ececec;
   --text-secondary: #9b9b9b;
-  --text-muted: #707070;
+  --text-muted: #949494;
   --accent-neutral: #ececec;
   --accent-contrast: #141414;
   --selection-bg: rgba(255, 255, 255, 0.18);
@@ -71,12 +72,13 @@
   --ds-tile-hover: #2d2d2d;
   --ds-tile-deep: #1a1a1a;
 
-  /* Status Semantics (PI-Desktop Dark) */
+  /* Status Semantics (PI-Desktop Dark, WCAG 2.1 AA >= 4.5:1) */
   --status-running: #ff8549;
   --status-approval: #c27aff;
   --status-success: #40c977;
   --status-warning: #f59e0b;
   --status-error: #ff6764;
+  --status-contrast: #141414;
 }
 
 html {

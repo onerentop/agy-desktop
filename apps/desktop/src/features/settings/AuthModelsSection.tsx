@@ -144,8 +144,19 @@ export function AuthModelsSection({
         setOrchPopoverRole(null);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOrchPopoverRole(null);
+      }
+    };
     window.addEventListener("mousedown", handlePointerDown);
-    return () => window.removeEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
   }, [orchPopoverRole]);
 
   const selectableModels = useMemo(
@@ -332,7 +343,7 @@ export function AuthModelsSection({
   };
 
   const handleSubmitOAuthCode = async () => {
-    if (!oauthCode.trim()) return;
+    if (!oauthCode.trim() || authBusy) return;
     setAuthBusy(true);
     try {
       const res = await window.agyDesktop.auth.submitOAuthCode(oauthCode.trim());
@@ -344,6 +355,8 @@ export function AuthModelsSection({
       } else {
         showToast(res.error ?? t("authLoginFailed"), "error");
       }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t("authLoginFailed"), "error");
     } finally {
       setAuthBusy(false);
     }
@@ -599,6 +612,7 @@ export function AuthModelsSection({
                             void handleCommitProfileRename(prof);
                           } else if (e.key === "Escape") {
                             e.preventDefault();
+                            e.stopPropagation();
                             setRenamingProfileId(null);
                           }
                         }}
@@ -624,6 +638,7 @@ export function AuthModelsSection({
                   <button
                     type="button"
                     title={t("rename")}
+                    aria-label={t("rename")}
                     disabled={authBusy}
                     onClick={() => {
                       setRenameProfileDraft(prof.name);
@@ -646,11 +661,14 @@ export function AuthModelsSection({
                   {canDelete && (
                     <button
                       type="button"
+                      aria-label={
+                        confirmDeleteProfileId === prof.id ? t("confirmDelete") : t("delete")
+                      }
                       disabled={authBusy}
                       onClick={() => void handleDeleteProfile(prof.id)}
                       className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] ${
                         confirmDeleteProfileId === prof.id
-                          ? "bg-[var(--status-error)] text-white"
+                          ? "bg-[var(--status-error)] text-[var(--status-contrast)]"
                           : "text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
                       }`}
                     >
@@ -668,11 +686,11 @@ export function AuthModelsSection({
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--status-running)]/35 bg-[var(--status-running)]/10 px-3 py-2 text-xs">
             <div className="min-w-0">
               <div className="font-medium text-[var(--text-primary)]">
-                探测到本机系统钥匙串中的 AGY 登录凭证
-                {keychainProbe.email ? `（${keychainProbe.email}）` : ""}
+                {t("keychainDetectedTitle")}
+                {keychainProbe.email ? ` (${keychainProbe.email})` : ""}
               </div>
               <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                只读快照导入到隔离配置文件，绝不改写系统钥匙串，无需重复浏览器登录。
+                {t("keychainDetectedDesc")}
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -680,30 +698,43 @@ export function AuthModelsSection({
                 type="button"
                 disabled={importingKeychain || authBusy}
                 onClick={async () => {
+                  if (importingKeychain) return;
                   setImportingKeychain(true);
                   try {
                     const res = await window.agyDesktop.auth.importSystemKeychain();
                     if (res.ok) {
-                      await Promise.all([refreshAuthProfiles(), refreshAuthAndBinary(), refreshQuotaStatus()]);
+                      await Promise.all([
+                        refreshAuthProfiles(),
+                        refreshAuthAndBinary(),
+                        refreshQuotaStatus(),
+                      ]);
                       showToast(
-                        res.email ? `已从系统钥匙串导入 ${res.email}` : "已从系统钥匙串导入凭证",
+                        res.email
+                          ? t("keychainImportSuccess", { email: res.email })
+                          : t("keychainImportSuccessGeneric"),
                         "success",
                       );
                     } else {
-                      showToast(res.error ?? "导入系统钥匙串凭证失败", "error");
+                      showToast(res.error ?? t("keychainImportFailed"), "error");
                     }
+                  } catch (err) {
+                    showToast(
+                      err instanceof Error ? err.message : t("keychainImportFailed"),
+                      "error",
+                    );
                   } finally {
                     setImportingKeychain(false);
                   }
                 }}
                 className="rounded-md bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-50"
               >
-                {importingKeychain ? "导入中…" : "导入到当前账号"}
+                {importingKeychain ? t("keychainImporting") : t("keychainImportCurrentBtn")}
               </button>
               <button
                 type="button"
                 disabled={importingKeychain || authBusy}
                 onClick={async () => {
+                  if (importingKeychain) return;
                   setImportingKeychain(true);
                   try {
                     const profileName = keychainProbe.email
@@ -713,18 +744,27 @@ export function AuthModelsSection({
                       createProfileName: profileName,
                     });
                     if (res.ok) {
-                      await Promise.all([refreshAuthProfiles(), refreshAuthAndBinary(), refreshQuotaStatus()]);
-                      showToast(`已新建账号「${profileName}」并导入凭证`, "success");
+                      await Promise.all([
+                        refreshAuthProfiles(),
+                        refreshAuthAndBinary(),
+                        refreshQuotaStatus(),
+                      ]);
+                      showToast(t("keychainImportNewSuccess", { name: profileName }), "success");
                     } else {
-                      showToast(res.error ?? "新建账号导入失败", "error");
+                      showToast(res.error ?? t("keychainImportNewFailed"), "error");
                     }
+                  } catch (err) {
+                    showToast(
+                      err instanceof Error ? err.message : t("keychainImportNewFailed"),
+                      "error",
+                    );
                   } finally {
                     setImportingKeychain(false);
                   }
                 }}
                 className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
               >
-                新建独立账号导入
+                {t("keychainImportNewBtn")}
               </button>
             </div>
           </div>
@@ -950,7 +990,7 @@ export function AuthModelsSection({
               )}
             </div>
 
-            <div className="mt-2.5 divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)]">
+            <div className="mt-2.5 divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
               {(
                 [
                   {
@@ -1302,13 +1342,20 @@ export function AuthModelsSection({
                 <button
                   type="button"
                   onClick={async () => {
-                    const res = await window.agyDesktop.auth.openCliUsage();
-                    showToast(
-                      res.ok
-                        ? t("quotaOpenCliUsageLaunched")
-                        : (res.error ?? t("quotaOpenCliUsageFailed")),
-                      res.ok ? "success" : "error",
-                    );
+                    try {
+                      const res = await window.agyDesktop.auth.openCliUsage();
+                      showToast(
+                        res.ok
+                          ? t("quotaOpenCliUsageLaunched")
+                          : (res.error ?? t("quotaOpenCliUsageFailed")),
+                        res.ok ? "success" : "error",
+                      );
+                    } catch (err) {
+                      showToast(
+                        err instanceof Error ? err.message : t("quotaOpenCliUsageFailed"),
+                        "error",
+                      );
+                    }
                   }}
                   className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
                 >
@@ -1346,6 +1393,7 @@ export function AuthModelsSection({
                   snapshot={quotaStatus.officialQuota}
                   loading={fetchingOfficialQuota}
                   onFetch={async () => {
+                    if (fetchingOfficialQuota) return;
                     setFetchingOfficialQuota(true);
                     try {
                       const res = await window.agyDesktop.auth.fetchOfficialQuota({ force: true });
@@ -1358,6 +1406,11 @@ export function AuthModelsSection({
                       } else {
                         showToast(res.error ?? t("quotaOfficialFailedToast"), "error");
                       }
+                    } catch (err) {
+                      showToast(
+                        err instanceof Error ? err.message : t("quotaOfficialFailedToast"),
+                        "error",
+                      );
                     } finally {
                       setFetchingOfficialQuota(false);
                     }

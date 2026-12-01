@@ -22,7 +22,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatCompactTokens, formatDurationCompact } from "../../lib/contextUsageMetrics.ts";
 import { useAppStore } from "../../stores/appStore.ts";
@@ -65,6 +65,7 @@ export function ActivityBoardPage() {
   const [usageError, setUsageError] = useState<string | null>(null);
   const [autoFixState, setAutoFixState] = useState<PrAutoFixState>({ watches: [], recentRuns: [] });
   const [autoFixLoading, setAutoFixLoading] = useState(false);
+  const [autoFixBusyKey, setAutoFixBusyKey] = useState<string | null>(null);
   const [newWatchProjectId, setNewWatchProjectId] = useState<string>("");
   const [newWatchPrNumber, setNewWatchPrNumber] = useState<string>("");
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -84,16 +85,23 @@ export function ActivityBoardPage() {
     return () => window.clearInterval(id);
   }, [boardTab, activeRunningIds.length]);
 
+  const usageReqSeqRef = useRef(0);
+
   const loadUnifiedUsage = useCallback(async (days: number) => {
+    const reqSeq = ++usageReqSeqRef.current;
     setUsageLoading(true);
     setUsageError(null);
     try {
       const report = await window.agyDesktop.stats.unifiedUsage(days);
+      if (reqSeq !== usageReqSeqRef.current) return;
       setUsageReport(report);
     } catch (err) {
+      if (reqSeq !== usageReqSeqRef.current) return;
       setUsageError(err instanceof Error ? err.message : String(err));
     } finally {
-      setUsageLoading(false);
+      if (reqSeq === usageReqSeqRef.current) {
+        setUsageLoading(false);
+      }
     }
   }, []);
 
@@ -381,7 +389,7 @@ export function ActivityBoardPage() {
                                 allowOpt?.optionId,
                               )
                             }
-                            className="inline-flex h-7 items-center gap-1 rounded-md bg-[var(--status-success)] px-2.5 text-[11px] font-medium text-white hover:opacity-90"
+                            className="inline-flex h-7 items-center gap-1 rounded-md bg-[var(--status-success)] px-2.5 text-[11px] font-medium text-[var(--status-contrast)] hover:opacity-90"
                           >
                             <Check className="h-3 w-3" />
                             <span>{isZh ? "允许一次" : "Allow"}</span>
@@ -782,17 +790,17 @@ export function ActivityBoardPage() {
                           <div
                             key={h.hour}
                             title={`${String(h.hour).padStart(2, "0")}:00 · ${formatCompactTokens(h.totalTokens)} (${h.turns} turns)`}
-                            className="flex flex-1 flex-col items-center justify-end gap-1"
+                            className="flex h-full flex-1 flex-col items-center justify-end gap-1"
                           >
-                            <div
-                              className="w-full rounded-t bg-[var(--accent-neutral)]/75"
-                              style={{ height: `${heightPct}%` }}
-                            />
-                            {h.hour % 6 === 0 && (
-                              <span className="text-[9px] text-[var(--text-muted)]">
-                                {h.hour}
-                              </span>
-                            )}
+                            <div className="flex w-full flex-1 items-end">
+                              <div
+                                className="w-full rounded-t bg-[var(--accent-neutral)]/75"
+                                style={{ height: `${heightPct}%` }}
+                              />
+                            </div>
+                            <span className="h-3 text-[9px] leading-3 text-[var(--text-muted)]">
+                              {h.hour % 6 === 0 ? h.hour : ""}
+                            </span>
                           </div>
                         );
                       })}
@@ -904,19 +912,26 @@ export function ActivityBoardPage() {
                 />
                 <button
                   type="button"
-                  disabled={!newWatchProjectId}
+                  disabled={!newWatchProjectId || autoFixBusyKey === "add"}
                   onClick={async () => {
                     const proj = projectMap.get(newWatchProjectId);
-                    if (!proj) return;
-                    const prNum = newWatchPrNumber.trim() ? Number(newWatchPrNumber.trim()) : null;
-                    await window.agyDesktop.autofix.upsertWatch({
-                      projectId: proj.id,
-                      repoPath: proj.rootPath,
-                      prNumber: prNum && Number.isFinite(prNum) ? prNum : null,
-                    });
-                    setNewWatchPrNumber("");
-                    await loadAutoFixState();
-                    showToast(isZh ? "已添加 PR AutoFix 监控" : "PR AutoFix watch added", "success");
+                    if (!proj || autoFixBusyKey) return;
+                    setAutoFixBusyKey("add");
+                    try {
+                      const prNum = newWatchPrNumber.trim() ? Number(newWatchPrNumber.trim()) : null;
+                      await window.agyDesktop.autofix.upsertWatch({
+                        projectId: proj.id,
+                        repoPath: proj.rootPath,
+                        prNumber: prNum && Number.isFinite(prNum) ? prNum : null,
+                      });
+                      setNewWatchPrNumber("");
+                      await loadAutoFixState();
+                      showToast(isZh ? "已添加 PR AutoFix 监控" : "PR AutoFix watch added", "success");
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : String(err), "error");
+                    } finally {
+                      setAutoFixBusyKey(null);
+                    }
                   }}
                   className="rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
                 >
@@ -968,48 +983,84 @@ export function ActivityBoardPage() {
                         <div className="flex shrink-0 items-center gap-1.5">
                           <button
                             type="button"
+                            disabled={autoFixBusyKey !== null}
                             onClick={async () => {
-                              await window.agyDesktop.autofix.checkNow(w.id);
-                              await loadAutoFixState();
+                              if (autoFixBusyKey) return;
+                              setAutoFixBusyKey(`check:${w.id}`);
+                              try {
+                                await window.agyDesktop.autofix.checkNow(w.id);
+                                await loadAutoFixState();
+                              } catch (err) {
+                                showToast(err instanceof Error ? err.message : String(err), "error");
+                              } finally {
+                                setAutoFixBusyKey(null);
+                              }
                             }}
-                            className="rounded-md border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                            className="rounded-md border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-40"
                           >
                             {isZh ? "立即检测" : "Check Now"}
                           </button>
                           {w.circuitOpen && (
                             <button
                               type="button"
+                              disabled={autoFixBusyKey !== null}
                               onClick={async () => {
-                                await window.agyDesktop.autofix.resetCircuit(w.id);
-                                await loadAutoFixState();
+                                if (autoFixBusyKey) return;
+                                setAutoFixBusyKey(`reset:${w.id}`);
+                                try {
+                                  await window.agyDesktop.autofix.resetCircuit(w.id);
+                                  await loadAutoFixState();
+                                } catch (err) {
+                                  showToast(err instanceof Error ? err.message : String(err), "error");
+                                } finally {
+                                  setAutoFixBusyKey(null);
+                                }
                               }}
-                              className="rounded-md bg-[var(--status-warning)] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90"
+                              className="rounded-md bg-[var(--status-warning)] px-2.5 py-1 text-[11px] font-medium text-[var(--status-contrast)] hover:opacity-90 disabled:opacity-40"
                             >
                               {isZh ? "重置熔断" : "Reset Circuit"}
                             </button>
                           )}
                           <button
                             type="button"
+                            disabled={autoFixBusyKey !== null}
                             onClick={async () => {
-                              await window.agyDesktop.autofix.upsertWatch({
-                                id: w.id,
-                                projectId: w.projectId,
-                                repoPath: w.repoPath,
-                                enabled: !w.enabled,
-                              });
-                              await loadAutoFixState();
+                              if (autoFixBusyKey) return;
+                              setAutoFixBusyKey(`toggle:${w.id}`);
+                              try {
+                                await window.agyDesktop.autofix.upsertWatch({
+                                  id: w.id,
+                                  projectId: w.projectId,
+                                  repoPath: w.repoPath,
+                                  enabled: !w.enabled,
+                                });
+                                await loadAutoFixState();
+                              } catch (err) {
+                                showToast(err instanceof Error ? err.message : String(err), "error");
+                              } finally {
+                                setAutoFixBusyKey(null);
+                              }
                             }}
-                            className="rounded-md border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+                            className="rounded-md border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-40"
                           >
                             {w.enabled ? (isZh ? "暂停" : "Pause") : isZh ? "启用" : "Enable"}
                           </button>
                           <button
                             type="button"
+                            disabled={autoFixBusyKey !== null}
                             onClick={async () => {
-                              await window.agyDesktop.autofix.removeWatch(w.id);
-                              await loadAutoFixState();
+                              if (autoFixBusyKey) return;
+                              setAutoFixBusyKey(`remove:${w.id}`);
+                              try {
+                                await window.agyDesktop.autofix.removeWatch(w.id);
+                                await loadAutoFixState();
+                              } catch (err) {
+                                showToast(err instanceof Error ? err.message : String(err), "error");
+                              } finally {
+                                setAutoFixBusyKey(null);
+                              }
                             }}
-                            className="rounded-md border border-[var(--status-error)]/40 px-2 py-1 text-[11px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                            className="rounded-md border border-[var(--status-error)]/40 px-2 py-1 text-[11px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10 disabled:opacity-40"
                           >
                             {isZh ? "删除" : "Remove"}
                           </button>

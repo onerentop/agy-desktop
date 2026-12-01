@@ -39,8 +39,9 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useFocusTrap } from "../../hooks/useFocusTrap.ts";
 import { type SettingsSectionId, useAppStore } from "../../stores/appStore.ts";
 import { InstructionsEditorPane } from "../projects/ProjectModals.tsx";
 import { AuditBudgetsSection } from "./AuditBudgetsSection.tsx";
@@ -257,6 +258,7 @@ function ToggleRow({
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-label={label}
         disabled={disabled}
         onClick={() => onChange(!checked)}
         className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
@@ -354,6 +356,9 @@ export function SettingsDialog() {
     }
   }, [open, filteredNavItems, activeSection, setSettingsSection]);
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(dialogRef, { active: open, onEscape: closeSettings });
+
   if (!open) return null;
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
@@ -429,14 +434,17 @@ export function SettingsDialog() {
       aria-label={t("settingsTitle")}
       className="fixed inset-0 z-50 flex items-center justify-center p-6"
     >
-      <button
-        type="button"
-        aria-label={t("close")}
+      <div
+        aria-hidden="true"
         onClick={closeSettings}
         className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
       />
 
-      <div className="relative z-10 flex h-[min(760px,calc(100vh-48px))] w-full max-w-[1040px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--ds-shadow-popover)]">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="relative z-10 flex h-[min(760px,calc(100vh-48px))] w-full max-w-[1040px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--ds-shadow-popover)] outline-none"
+      >
         {/* Left Navigation Column */}
         <aside className="flex w-[248px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3">
           <div className="mb-3 flex items-center justify-between px-1">
@@ -548,7 +556,7 @@ export function SettingsDialog() {
                 {/* Obsidian Prism Optical UI Suite */}
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
                   <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
-                    <Sparkles className="h-3.5 w-3.5 text-[var(--prism-1,#818cf8)]" />
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--prism-1)]" />
                     <span>{t("prismSuiteTitle")}</span>
                   </div>
                   <p className="mb-3 text-[11px] text-[var(--text-muted)]">{t("prismSuiteDesc")}</p>
@@ -559,35 +567,35 @@ export function SettingsDialog() {
                           id: "default",
                           labelKey: "prismPaletteDefault",
                           toneKey: "prismToneNeutral",
-                          swatch: "linear-gradient(135deg, #212121 50%, #ececec 50%)",
+                          swatch: "var(--prism-swatch-default)",
                           mode: null,
                         },
                         {
                           id: "deep-obsidian",
                           labelKey: "prismPaletteDeepObsidian",
                           toneKey: "prismToneDark",
-                          swatch: "linear-gradient(135deg, #0d0f16, #818cf8, #38bdf8)",
+                          swatch: "var(--prism-swatch-deep-obsidian)",
                           mode: "dark",
                         },
                         {
                           id: "warm-charcoal",
                           labelKey: "prismPaletteWarmCharcoal",
                           toneKey: "prismToneDark",
-                          swatch: "linear-gradient(135deg, #141210, #f59e0b, #fb7185)",
+                          swatch: "var(--prism-swatch-warm-charcoal)",
                           mode: "dark",
                         },
                         {
                           id: "light-crystal",
                           labelKey: "prismPaletteLightCrystal",
                           toneKey: "prismToneLight",
-                          swatch: "linear-gradient(135deg, #eef3fa, #38bdf8, #2563eb)",
+                          swatch: "var(--prism-swatch-light-crystal)",
                           mode: "light",
                         },
                         {
                           id: "warm-alabaster",
                           labelKey: "prismPaletteWarmAlabaster",
                           toneKey: "prismToneLight",
-                          swatch: "linear-gradient(135deg, #f7f3ec, #f59e0b, #e11d48)",
+                          swatch: "var(--prism-swatch-warm-alabaster)",
                           mode: "light",
                         },
                       ] as Array<{
@@ -914,6 +922,8 @@ export function SettingsDialog() {
                   </div>
                   <button
                     type="button"
+                    role="switch"
+                    aria-checked={Boolean(config.showScheduledNav)}
                     aria-label={t("showScheduledNavLabel")}
                     onClick={() =>
                       void updateConfig({ showScheduledNav: !config.showScheduledNav })

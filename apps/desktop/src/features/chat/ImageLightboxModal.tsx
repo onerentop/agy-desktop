@@ -39,7 +39,7 @@ export interface LightboxImageItem {
   resolvedPath?: string | null;
 }
 
-const ANNOTATION_COLORS = ["#ff4d4f", "#ff8549", "#3b82f6", "#40c977"] as const;
+const ANNOTATION_COLORS = ["#ff4d4f", "#ff8549", "#3b82f6", "#40c977"] as const; // design-lint-ignore: canvas ink palette
 const ANNOTATION_SIZES = [
   { label: "S", value: 4 },
   { label: "M", value: 8 },
