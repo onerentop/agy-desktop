@@ -98,15 +98,15 @@ function TimelineNodeDot({
   }
   const colorClass =
     tone === "thinking"
-      ? "border-violet-400 bg-[var(--bg-canvas)]"
+      ? "border-[var(--accent-brand)] bg-[var(--bg-canvas)]"
       : tone === "read"
-        ? "border-sky-400 bg-[var(--bg-canvas)]"
+        ? "border-[var(--text-secondary)]/70 bg-[var(--bg-canvas)]"
         : tone === "edit"
-          ? "border-amber-400 bg-[var(--bg-canvas)]"
+          ? "border-[var(--status-warning)] bg-[var(--bg-canvas)]"
           : tone === "command"
-            ? "border-emerald-500 bg-[var(--bg-canvas)]"
+            ? "border-[var(--status-success)] bg-[var(--bg-canvas)]"
             : tone === "search"
-              ? "border-indigo-400 bg-[var(--bg-canvas)]"
+              ? "border-[var(--accent-brand)]/75 bg-[var(--bg-canvas)]"
               : tone === "failed"
                 ? "border-[var(--status-error)] bg-[var(--status-error)]"
                 : "border-[var(--text-muted)]/60 bg-[var(--bg-canvas)]";
@@ -530,25 +530,46 @@ export function MobileProcessDisclosure({
               return <ToolTimelineStep key={entry.id} entry={entry} />;
             }
             if (entry.kind === "permission") {
+              const dec = String(entry.decision ?? "").toLowerCase();
+              const decBadgeClass =
+                dec.includes("deny") || dec.includes("reject")
+                  ? "border-[var(--status-error-border)] bg-[var(--status-error-soft)] text-[var(--status-error-fg)]"
+                  : dec.includes("allow") || dec.includes("approve")
+                    ? "border-[var(--status-success-border)] bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+                    : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]";
               return (
-                <div key={entry.id} className="relative flex items-center gap-1.5 py-1 text-[11.5px] text-[var(--text-secondary)]">
+                <div
+                  key={entry.id}
+                  className="relative flex items-center gap-1.5 py-1 text-[11.5px] text-[var(--text-secondary)]"
+                >
                   <TimelineNodeDot tone="neutral" />
                   <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
-                  <span className="truncate">
-                    权限确认：{entry.title}
-                    {entry.decision ? `（${entry.decision}）` : ""}
-                  </span>
+                  <span className="shrink-0 text-[var(--text-muted)]">权限确认</span>
+                  {entry.decision ? (
+                    <span
+                      className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-medium ${decBadgeClass}`}
+                    >
+                      {entry.decision}
+                    </span>
+                  ) : null}
+                  <span className="min-w-0 truncate">{entry.title}</span>
                 </div>
               );
             }
             return (
-              <div key={entry.id} className="relative flex items-center gap-1.5 py-1 text-[11.5px] text-[var(--text-secondary)]">
+              <div
+                key={entry.id}
+                className="relative flex items-center gap-1.5 py-1 text-[11.5px] text-[var(--text-secondary)]"
+              >
                 <TimelineNodeDot tone="neutral" />
                 <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
-                <span className="truncate">
-                  交互确认：{entry.title}
-                  {entry.answer ? `（${entry.answer}）` : ""}
-                </span>
+                <span className="shrink-0 text-[var(--text-muted)]">交互确认:</span>
+                <span className="min-w-0 truncate">{entry.title}</span>
+                {entry.answer ? (
+                  <span className="max-w-[160px] shrink-0 truncate rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-primary)]">
+                    {entry.answer}
+                  </span>
+                ) : null}
               </div>
             );
           })}

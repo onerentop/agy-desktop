@@ -26,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { useEscapeToClose } from "../hooks/useEscapeToClose.ts";
 
 const MODE_OPTIONS: Array<{ value: SessionMode; label: string; desc: string }> = [
   { value: "agent", label: "Agent", desc: "自主分析、编辑文件并执行命令" },
@@ -53,18 +54,25 @@ export function AttachmentPickerSheet({
   onPickCamera: () => void;
   onPickDocument: () => void;
 }) {
+  useEscapeToClose(open, onClose);
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end">
+    <div
+      className="fixed inset-0 z-50 flex flex-col justify-end"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <button
         type="button"
         aria-label="关闭附件菜单"
         onClick={onClose}
-        className="animate-fade-in fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
+        className="animate-fade-in absolute inset-0 z-0 cursor-default bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
       <div
         role="dialog"
+        aria-modal="true"
         aria-label="添加附件"
         className="safe-pb relative z-10 w-full rounded-t-[24px] border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 pb-4 pt-2.5 shadow-[var(--shadow-float)]"
       >
@@ -150,18 +158,25 @@ export function ModePermissionSheet({
   onChangeMode: (next: SessionMode) => void;
   onChangePermission: (next: PermissionMode) => void;
 }) {
+  useEscapeToClose(open, onClose);
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end">
+    <div
+      className="fixed inset-0 z-50 flex flex-col justify-end"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <button
         type="button"
         aria-label="关闭模式与权限面板"
         onClick={onClose}
-        className="animate-fade-in fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
+        className="animate-fade-in absolute inset-0 z-0 cursor-default bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
       <div
         role="dialog"
+        aria-modal="true"
         aria-label="会话模式与权限"
         className="safe-pb relative z-10 max-h-[82vh] w-full overflow-hidden rounded-t-[24px] border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
       >
@@ -382,18 +397,25 @@ export function ModelPickerSheet({
     );
   }, [selectableModels, search]);
 
+  useEscapeToClose(open, onClose);
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end">
+    <div
+      className="fixed inset-0 z-50 flex flex-col justify-end"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <button
         type="button"
         aria-label="关闭模型选择面板"
         onClick={onClose}
-        className="animate-fade-in fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
+        className="animate-fade-in absolute inset-0 z-0 cursor-default bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
       <div
         role="dialog"
+        aria-modal="true"
         aria-label="选择模型与思考深度"
         className="safe-pb relative z-10 max-h-[82vh] w-full overflow-hidden rounded-t-[24px] border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
       >

@@ -123,14 +123,43 @@ export function MobileToolImageGallery({
     return { renderItems: items, lightboxItems: lbItems };
   }, [supportsToolImages, sessionId, images, loadedMap]);
 
+  useEffect(() => {
+    if (lightboxIndex === null || lightboxItems.length === 0) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setLightboxIndex(null);
+      } else if (event.key === "ArrowLeft" && lightboxItems.length > 1) {
+        event.preventDefault();
+        setLightboxIndex((prev) =>
+          prev === null ? null : (prev - 1 + lightboxItems.length) % lightboxItems.length,
+        );
+      } else if (event.key === "ArrowRight" && lightboxItems.length > 1) {
+        event.preventDefault();
+        setLightboxIndex((prev) => (prev === null ? null : (prev + 1) % lightboxItems.length));
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [lightboxIndex, lightboxItems.length]);
+
   if (renderItems.length === 0) return null;
 
   const activeLightboxItem =
     lightboxIndex !== null && lightboxItems[lightboxIndex] ? lightboxItems[lightboxIndex] : null;
+  const isMultiGrid = renderItems.length > 1;
 
   return (
     <>
-      <div className="mt-2 ml-1 flex flex-wrap items-start gap-2">
+      <div
+        className={
+          isMultiGrid
+            ? "mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-3"
+            : "mt-2 ml-1 flex flex-wrap items-start gap-2"
+        }
+      >
         {renderItems.map((item) =>
           item.kind === "pending" ? (
             <div
@@ -138,8 +167,33 @@ export function MobileToolImageGallery({
               role="status"
               title={item.label}
               aria-label={item.label}
-              className="h-[132px] w-[88px] shrink-0 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+              className={
+                isMultiGrid
+                  ? "h-[158px] w-full animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+                  : "h-[156px] w-[116px] shrink-0 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+              }
             />
+          ) : isMultiGrid ? (
+            <button
+              key={item.key}
+              type="button"
+              title={item.label}
+              onClick={() => setLightboxIndex(item.lightboxIdx)}
+              className="flex flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-left shadow-[var(--shadow-card)] transition active:scale-[0.98]"
+            >
+              <div className="flex h-[132px] w-full items-center justify-center bg-[var(--bg-subtle)] p-1">
+                <img
+                  src={item.dataUrl}
+                  alt={item.label}
+                  loading="lazy"
+                  decoding="async"
+                  className="max-h-full max-w-full object-contain"
+                />
+              </div>
+              <span className="w-full truncate border-t border-[var(--border-hairline)] px-2 py-1 text-[10.5px] text-[var(--text-secondary)]">
+                {item.label}
+              </span>
+            </button>
           ) : (
             <button
               key={item.key}
@@ -153,7 +207,7 @@ export function MobileToolImageGallery({
                 alt={item.label}
                 loading="lazy"
                 decoding="async"
-                className="block max-h-[152px] max-w-[220px] w-auto object-contain"
+                className="block max-h-[200px] max-w-[min(280px,100%)] w-auto object-contain"
               />
             </button>
           ),

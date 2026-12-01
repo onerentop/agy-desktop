@@ -6,6 +6,7 @@ import {
 } from "@agy-desktop/shared";
 import { ChevronDown, Cpu, FolderGit2, GitBranch, Loader2, Lock, Plus, X } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { useEscapeToClose } from "../hooks/useEscapeToClose.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import { showToast } from "./ToastHost.tsx";
 
@@ -115,6 +116,7 @@ export function NewSessionModal({
     };
   }, [open, effectiveProjectId, canWorktree, probeProjectWorktree]);
 
+  useEscapeToClose(open, onClose);
   if (!open) return null;
 
   const effectivePermissionMode: PermissionMode =
@@ -166,7 +168,7 @@ export function NewSessionModal({
         type="button"
         aria-label="关闭弹窗"
         onClick={onClose}
-        className="fixed inset-0 cursor-default"
+        className="absolute inset-0 z-0 cursor-default"
       />
 
       <form

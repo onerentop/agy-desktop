@@ -11,6 +11,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useState } from "react";
+import { useEscapeToClose } from "../hooks/useEscapeToClose.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 
 interface TodoProgressStripProps {
@@ -86,6 +87,7 @@ export function TodoListSheet({ open, todos, onClose }: TodoListSheetProps) {
   const canTodos = useMobileStore((s) => Boolean(s.capabilities.todos));
   const [refreshing, setRefreshing] = useState(false);
 
+  useEscapeToClose(open, onClose);
   if (!open) return null;
 
   const total = todos.length;

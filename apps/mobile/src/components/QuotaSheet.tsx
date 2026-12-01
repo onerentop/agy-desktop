@@ -1,6 +1,7 @@
 import type { OfficialQuotaBucket, QuotaStatus } from "@agy-desktop/shared";
 import { AlertTriangle, Gauge, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
 import { useEffect } from "react";
+import { useEscapeToClose } from "../hooks/useEscapeToClose.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 
 export function getMinQuotaPercent(quota: QuotaStatus | null): number | null {
@@ -149,7 +150,7 @@ export function QuotaSummaryPanel({ compact = false }: { compact?: boolean }) {
           </div>
           <div className="mt-1 space-y-0.5 text-[11px]">
             {rateLimits.map((rl) => (
-              <div key={rl.modelId} className="truncate">
+              <div key={rl.modelId} className="break-words leading-snug">
                 · {rl.modelId}
                 {rl.message ? `：${rl.message}` : ""}
               </div>
@@ -163,14 +164,23 @@ export function QuotaSummaryPanel({ compact = false }: { compact?: boolean }) {
         <div className="flex flex-col gap-3">
           {groups.map((group) => (
             <div key={group.name} className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] font-semibold text-[var(--text-secondary)]">
-                <span className="shrink-0">{group.name}</span>
+              <div className="flex flex-col gap-1 px-0.5">
+                <span className="text-[11.5px] font-semibold text-[var(--text-secondary)]">
+                  {group.name}
+                </span>
                 {group.models && group.models.length > 0 ? (
-                  <span className="truncate font-normal text-[var(--text-muted)]">
-                    {group.models.join(", ")}
-                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {group.models.map((modelName) => (
+                      <span
+                        key={modelName}
+                        className="rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10.5px] font-normal leading-tight text-[var(--text-secondary)]"
+                      >
+                        {modelName}
+                      </span>
+                    ))}
+                  </div>
                 ) : group.description ? (
-                  <span className="truncate font-normal text-[var(--text-muted)]">
+                  <span className="text-[11px] font-normal leading-snug text-[var(--text-muted)]">
                     {group.description}
                   </span>
                 ) : null}
@@ -231,18 +241,25 @@ export function QuotaSheet({ open, onClose }: { open: boolean; onClose: () => vo
     }
   }, [open, canQuota, fetchedAt, loadQuota]);
 
+  useEscapeToClose(open, onClose);
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end">
+    <div
+      className="fixed inset-0 z-50 flex flex-col justify-end"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <button
         type="button"
         aria-label="关闭额度面板"
         onClick={onClose}
-        className="animate-fade-in fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
+        className="animate-fade-in absolute inset-0 z-0 cursor-default bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
       <div
         role="dialog"
+        aria-modal="true"
         aria-label="模型额度"
         className="safe-pb relative z-10 max-h-[82vh] w-full overflow-hidden rounded-t-[24px] border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
       >

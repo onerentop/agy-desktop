@@ -17,6 +17,8 @@ import {
   Copy,
   FileText,
   FolderCode,
+  FolderGit2,
+  GitBranch,
   Loader2,
   Network,
   Paperclip,
@@ -272,6 +274,7 @@ export function ChatScreen({
 }: ChatScreenProps) {
   const activeSessionId = useMobileStore((s) => s.activeSessionId);
   const sessions = useMobileStore((s) => s.sessions);
+  const projects = useMobileStore((s) => s.projects);
   const models = useMobileStore((s) => s.models);
   const defaultModelId = useMobileStore((s) => s.defaultModelId);
   const orchestratorSettings = useMobileStore((s) => s.orchestratorSettings);
@@ -305,6 +308,11 @@ export function ChatScreen({
 
   const activeSession =
     transcript.session ?? sessions.find((s) => s.id === activeSessionId) ?? null;
+  const activeProjectName = useMemo(() => {
+    if (!activeSession) return null;
+    if (!activeSession.projectId) return "临时会话";
+    return projects.find((p) => p.id === activeSession.projectId)?.name ?? "项目会话";
+  }, [activeSession, projects]);
 
   const [attachmentSheetOpen, setAttachmentSheetOpen] = useState(false);
   const [modeSheetOpen, setModeSheetOpen] = useState(false);
@@ -999,8 +1007,23 @@ export function ChatScreen({
             <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             <input
               type="search"
+              autoFocus
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setSearchOpen(false);
+                  setSearchQuery("");
+                } else if (e.key === "Enter" && matchedBlockIds.length > 0) {
+                  e.preventDefault();
+                  setSearchMatchIdx((i) =>
+                    e.shiftKey
+                      ? (i - 1 + matchedBlockIds.length) % matchedBlockIds.length
+                      : (i + 1) % matchedBlockIds.length,
+                  );
+                }
+              }}
               placeholder="搜索当前对话消息…"
               aria-label="搜索当前对话"
               className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
@@ -1053,35 +1076,52 @@ export function ChatScreen({
             </button>
           </div>
         ) : (
-          <div className="hairline-b flex min-h-[32px] shrink-0 items-center justify-end gap-1.5 bg-[var(--bg-canvas)]/90 px-3 py-1">
-            {transcript.blocks.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => setSearchOpen(true)}
-                aria-label="搜索当前对话"
-                className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] transition active:scale-95"
-              >
-                <Search className="h-3 w-3 text-[var(--text-muted)]" />
-                <span>搜索对话</span>
-              </button>
-            ) : null}
-            {onOpenWorkspaceTools || hasWorkspaceToolsCap ? (
-              <button
-                type="button"
-                onClick={() => {
-                  if (onOpenWorkspaceTools) {
-                    onOpenWorkspaceTools("files");
-                  } else {
-                    showToast("工作区工具面板即将开放", "default");
-                  }
-                }}
-                aria-label="打开工作区工具"
-                className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] transition active:scale-95"
-              >
-                <FolderCode className="h-3 w-3 text-[var(--accent-brand)]" />
-                <span>工作区工具</span>
-              </button>
-            ) : null}
+          <div className="hairline-b flex min-h-[30px] shrink-0 items-center justify-between gap-2 bg-[var(--bg-surface)]/75 px-3 py-1">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+              {activeProjectName ? (
+                <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-[var(--text-secondary)]">
+                  <FolderGit2 className="h-3 w-3 shrink-0 opacity-75" />
+                  <span className="truncate">{activeProjectName}</span>
+                </span>
+              ) : null}
+              {activeSession?.worktreeBranch ? (
+                <span className="inline-flex max-w-[110px] shrink-0 items-center gap-0.5 rounded bg-[var(--accent-brand-soft)] px-1.5 py-px font-mono text-[10px] font-medium text-[var(--accent-brand)]">
+                  <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                  <span className="truncate">{activeSession.worktreeBranch}</span>
+                </span>
+              ) : null}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {transcript.blocks.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen(true)}
+                  aria-label="搜索当前对话"
+                  className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] transition active:scale-95"
+                >
+                  <Search className="h-3 w-3 text-[var(--text-muted)]" />
+                  <span>搜索对话</span>
+                </button>
+              ) : null}
+              {onOpenWorkspaceTools || hasWorkspaceToolsCap ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenWorkspaceTools) {
+                      onOpenWorkspaceTools("files");
+                    } else {
+                      showToast("工作区工具面板即将开放", "default");
+                    }
+                  }}
+                  aria-label="打开工作区工具"
+                  className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] transition active:scale-95"
+                >
+                  <FolderCode className="h-3 w-3 text-[var(--accent-brand)]" />
+                  <span>工作区工具</span>
+                </button>
+              ) : null}
+            </div>
           </div>
         )
       ) : null}
@@ -1114,7 +1154,7 @@ export function ChatScreen({
           onTouchEnd={() => {
             touchStartYRef.current = null;
           }}
-          className="flex-1 overflow-y-auto px-4 py-4"
+          className="flex-1 overflow-y-auto px-4 pb-4 pt-3"
         >
           <div ref={msgContentRef} className="mx-auto flex w-full max-w-2xl flex-col gap-3.5 pb-4">
             {!activeSessionId ? (

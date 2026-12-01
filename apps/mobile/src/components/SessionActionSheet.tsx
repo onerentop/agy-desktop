@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useEscapeToClose } from "../hooks/useEscapeToClose.ts";
 import { getMobileBridge } from "../services/nativeBridge.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import { showToast } from "./ToastHost.tsx";
@@ -56,6 +57,8 @@ export function SessionActionSheet({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEscapeToClose(Boolean(session), onClose, !renaming);
 
   useEffect(() => {
     setRenaming(false);
@@ -344,7 +347,7 @@ export function SessionActionSheet({
               setTitleDraft(session.title || "");
               setRenaming(true);
             }}
-            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-40"
+            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-55"
           >
             <Pencil className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
             <span className="flex-1">重命名</span>
@@ -354,7 +357,7 @@ export function SessionActionSheet({
             type="button"
             disabled={disabled || !canUpdate}
             onClick={() => void handleTogglePin()}
-            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-40"
+            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-55"
           >
             {busyAction === "pin" ? (
               <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent-brand)]" />
@@ -370,16 +373,24 @@ export function SessionActionSheet({
             type="button"
             disabled={disabled || !canFork || isRunning}
             onClick={() => void handleFork()}
-            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-40"
+            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)]"
           >
-            {busyAction === "fork" ? (
-              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent-brand)]" />
-            ) : (
-              <GitFork className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-            )}
-            <span className="flex-1">创建分支</span>
+            <span
+              className={`flex min-w-0 flex-1 items-center gap-3 ${
+                disabled || !canFork || isRunning ? "opacity-55" : ""
+              }`}
+            >
+              {busyAction === "fork" ? (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent-brand)]" />
+              ) : (
+                <GitFork className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+              )}
+              <span className="flex-1">创建分支</span>
+            </span>
             {isRunning ? (
-              <span className="text-[11px] text-[var(--text-muted)]">运行中不可用</span>
+              <span className="shrink-0 rounded-full border border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--status-warning-fg)]">
+                运行中不可用
+              </span>
             ) : null}
           </button>
 
@@ -389,7 +400,7 @@ export function SessionActionSheet({
             type="button"
             disabled={disabled}
             onClick={() => void handleCopyRef()}
-            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-40"
+            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-55"
           >
             <Link2 className="h-4 w-4 shrink-0 text-[var(--accent-brand)]" />
             <span className="flex-1">复制会话引用</span>
@@ -400,7 +411,7 @@ export function SessionActionSheet({
             type="button"
             disabled={disabled}
             onClick={() => void handleCopyContext()}
-            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-40"
+            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-55"
           >
             {busyAction === "copy" ? (
               <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--status-success)]" />
@@ -414,7 +425,7 @@ export function SessionActionSheet({
             type="button"
             disabled={disabled}
             onClick={() => void handleExportMarkdown()}
-            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-40"
+            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-55"
           >
             {busyAction === "export" ? (
               <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--text-secondary)]" />
@@ -430,7 +441,7 @@ export function SessionActionSheet({
             type="button"
             disabled={disabled || !canUpdate}
             onClick={() => void handleToggleArchive()}
-            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-40"
+            className="flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-medium text-[var(--text-primary)] transition active:bg-[var(--bg-active)] disabled:opacity-55"
           >
             {busyAction === "archive" ? (
               <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--text-secondary)]" />
@@ -446,7 +457,7 @@ export function SessionActionSheet({
             type="button"
             disabled={disabled || !canDelete}
             onClick={() => void handleDelete()}
-            className={`flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-semibold transition active:scale-[0.99] disabled:opacity-40 ${
+            className={`flex min-h-[44px] w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left text-[14px] font-semibold transition active:scale-[0.99] disabled:opacity-55 ${
               confirmDelete
                 ? "bg-[var(--status-error-soft)] text-[var(--status-error-fg)] ring-1 ring-[var(--status-error-border)]"
                 : "text-[var(--status-error)] active:bg-[var(--status-error-soft)]"

@@ -1365,6 +1365,10 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     expect(html).toContain("function openTopologyModal");
     expect(html).toContain("lan-delegation-topology-graph");
     expect(html).toContain("lan-session-forest-modal");
+    expect(html).toContain("quota-model-chip");
+    expect(html).toContain(".tool-img-gallery.multi");
+    expect(html).toContain('aria-modal="true"');
+    expect(html).toContain("globalEscapeBound");
   });
 
   it("supports remote attachment upload scoped per device, prompt forwarding with attachments, and GET /api/quota", async () => {
@@ -2569,5 +2573,15 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     } finally {
       await new Promise<void>((resolve) => mockLocal.close(() => resolve()));
     }
+  });
+
+  it("renders three-section approval cards and Ask option parsing in LAN WebUI REMOTE_SPA_HTML", () => {
+    expect(REMOTE_SPA_HTML).toContain(".approval-card-header");
+    expect(REMOTE_SPA_HTML).toContain(".approval-card-body");
+    expect(REMOTE_SPA_HTML).toContain(".approval-card-footer");
+    expect(REMOTE_SPA_HTML).toContain(".ask-option-btn");
+    expect(REMOTE_SPA_HTML).toContain("function parseAskOptionLabel");
+    expect(REMOTE_SPA_HTML).toContain("data-ask-decline");
+    expect(REMOTE_SPA_HTML).toContain("data-ask-custom-toggle");
   });
 });

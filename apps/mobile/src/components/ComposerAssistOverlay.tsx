@@ -12,6 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useEscapeToClose } from "../hooks/useEscapeToClose.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import type { MobileSnippetItem, RemoteSkillSummary } from "../types/mobile.ts";
 import { showToast } from "./ToastHost.tsx";
@@ -342,6 +343,7 @@ export function SnippetsSheet({ open, onClose, onApplySnippet }: SnippetsSheetPr
   const [draftTitle, setDraftTitle] = useState("");
   const [draftContent, setDraftContent] = useState("");
 
+  useEscapeToClose(open, onClose);
   if (!open) return null;
 
   const openNewForm = () => {

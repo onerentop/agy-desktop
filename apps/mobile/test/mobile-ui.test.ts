@@ -20,6 +20,7 @@ import {
   SnippetsSheet,
 } from "../src/components/ComposerAssistOverlay.tsx";
 import { MarkdownView } from "../src/components/MarkdownView.tsx";
+import { MobileToolImageGallery } from "../src/components/MobileToolImageGallery.tsx";
 import { SessionTopologySheet } from "../src/components/MobileTopologyGraph.tsx";
 import { NewSessionModal } from "../src/components/NewSessionModal.tsx";
 import { PromptQueueBar } from "../src/components/PromptQueueBar.tsx";
@@ -377,6 +378,30 @@ describe("Mobile UI Screens & Components", () => {
     expect(askHtml).toContain("可多选");
     expect(askHtml).toContain("Debug APK");
     expect(askHtml).toContain("提交已选选项");
+    expect(askHtml).toContain("跳过 / 拒绝");
+
+    const singleAskHtml = renderToStaticMarkup(
+      createElement(AskApprovalCard, {
+        request: {
+          requestId: "ask-2",
+          sessionId: "sess-1",
+          toolCallId: "tc-3",
+          title: "选择发布方式",
+          prompt: "选择发布方式",
+          multiSelect: false,
+          options: [
+            { optionId: "a", label: "(Recommended) 仅推送代码提交" },
+            { optionId: "b", label: "暂不推送" },
+          ],
+          createdAt: Date.now(),
+        },
+        onRespond: async () => {},
+      }),
+    );
+    expect(singleAskHtml).toContain("仅推送代码提交");
+    expect(singleAskHtml).not.toContain("(Recommended)");
+    expect(singleAskHtml).toContain(">推荐<");
+    expect(singleAskHtml).toContain(">1<");
   });
 
   it("renders ChatScreen streaming state, settling anti-flicker, and red stop button", () => {
@@ -2085,5 +2110,156 @@ describe("Mobile UI Screens & Components", () => {
     // 4. HostsScreen advertises 内联图表 capability badge
     const hostsHtml = renderToStaticMarkup(createElement(HostsScreen, { onOpenPairNew: () => {} }));
     expect(hostsHtml).toContain("内联图表");
+  });
+
+  it("renders P1/P2 polish updates across QuotaSheet, SessionActionSheet, SessionDrawer, ChatScreen, and MobileToolImageGallery", () => {
+    const sess = makeSession({
+      id: "sess-polish-1",
+      projectId: "proj-polish",
+      title: "交互体验打磨",
+    });
+
+    const now = Date.now();
+    useMobileStore.setState({
+      projects: [
+        {
+          id: "proj-polish",
+          name: "核心工作区",
+          rootPath: "/repo/core",
+          sortOrder: 0,
+          instructionsEnabled: true,
+          remoteHostId: null,
+          remotePath: null,
+          roots: [
+            {
+              id: "root-polish-1",
+              projectId: "proj-polish",
+              path: "/repo/core",
+              isPrimary: true,
+              sortOrder: 0,
+              createdAt: now,
+            },
+          ],
+          pinned: false,
+          archived: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      sessions: [sess],
+      activeSessionId: sess.id,
+      capabilities: {
+        projects: true,
+        models: true,
+        createSession: true,
+        updateSession: true,
+        forkSession: true,
+        diff: true,
+        plans: true,
+        approvals: true,
+        quota: true,
+        toolImages: true,
+        files: true,
+      },
+      quota: {
+        loading: false,
+        error: null,
+        fetchedAt: now,
+        data: {
+          state: "available",
+          authMethod: "oauth-personal",
+          profileName: "pro-user",
+          credentialSource: "cli",
+          summary: "额度正常",
+          details: "ok",
+          checkedAt: now,
+          tierName: "Antigravity Pro",
+          officialQuota: {
+            groups: [
+              {
+                name: "Gemini Models",
+                models: ["Gemini 4 Neon", "Gemini 4 Hydrogen", "Gemini 4 Xenon"],
+                buckets: [
+                  {
+                    id: "g1",
+                    name: "主配额",
+                    window: "5h",
+                    remainingFraction: 0.72,
+                    resetTime: null,
+                  },
+                ],
+              },
+            ],
+            fetchedAt: now,
+            profileSlug: "pro-user",
+          },
+        },
+      },
+    });
+
+    // P2-5: QuotaSheet renders wrapping model chips instead of comma-joined single-line truncate
+    const quotaHtml = renderToStaticMarkup(
+      createElement(QuotaSheet, { open: true, onClose: () => {} }),
+    );
+    expect(quotaHtml).toContain("Gemini 4 Neon");
+    expect(quotaHtml).toContain("Gemini 4 Hydrogen");
+    expect(quotaHtml).toContain("Gemini 4 Xenon");
+    expect(quotaHtml).not.toContain("Gemini 4 Neon, Gemini 4 Hydrogen");
+    expect(quotaHtml).toContain('aria-modal="true"');
+
+    // P2-4: SessionActionSheet renders high-contrast 运行中不可用 badge when running
+    const actionHtml = renderToStaticMarkup(
+      createElement(SessionActionSheet, {
+        session: sess,
+        isRunning: true,
+        onClose: () => {},
+      }),
+    );
+    expect(actionHtml).toContain("运行中不可用");
+    expect(actionHtml).toContain("--status-warning-fg");
+
+    // P1-3: SessionDrawer renders empty state for 临时会话 and accessible + button
+    const drawerHtml = renderToStaticMarkup(
+      createElement(SessionDrawer, {
+        open: true,
+        onClose: () => {},
+        onSelectSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(drawerHtml).toContain("暂无临时会话");
+    expect(drawerHtml).toContain("新建临时会话");
+
+    // P1-2: ChatScreen renders balanced top bar with active project name + workspace tools button
+    const chatHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(chatHtml).toContain("核心工作区");
+    expect(chatHtml).toContain("工作区工具");
+
+    // P2-6: MobileToolImageGallery renders flex layout for single pending image and grid-cols-2 for multiple images
+    const singleGalleryHtml = renderToStaticMarkup(
+      createElement(MobileToolImageGallery, {
+        sessionId: sess.id,
+        images: [{ path: "/tmp/one.png", label: "one.png", pending: true }],
+      }),
+    );
+    expect(singleGalleryHtml).not.toContain("grid-cols-2");
+
+    const multiGalleryHtml = renderToStaticMarkup(
+      createElement(MobileToolImageGallery, {
+        sessionId: sess.id,
+        images: [
+          { path: "/tmp/a.png", label: "a.png", pending: true },
+          { path: "/tmp/b.png", label: "b.png", pending: true },
+        ],
+      }),
+    );
+    expect(multiGalleryHtml).toContain("grid-cols-2");
   });
 });

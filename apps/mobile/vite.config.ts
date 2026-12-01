@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 const desktopRemoteTarget = process.env.AGY_REMOTE_TARGET || "http://127.0.0.1:39393";
+const desktopRemoteOrigin = new URL(desktopRemoteTarget).origin;
 
 export default defineConfig({
   base: "./",
@@ -14,6 +15,16 @@ export default defineConfig({
       "/api": {
         target: desktopRemoteTarget,
         changeOrigin: true,
+        configure(proxy) {
+          proxy.on("proxyReq", (proxyReq) => {
+            if (proxyReq.getHeader("origin")) {
+              proxyReq.setHeader("origin", desktopRemoteOrigin);
+            }
+            if (proxyReq.getHeader("referer")) {
+              proxyReq.setHeader("referer", `${desktopRemoteOrigin}/`);
+            }
+          });
+        },
       },
     },
   },

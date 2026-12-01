@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEscapeToClose } from "../hooks/useEscapeToClose.ts";
 import { getMobileBridge } from "../services/nativeBridge.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import type { RemotePreviewTarget, SessionFileReadResponse } from "../types/mobile.ts";
@@ -511,6 +512,7 @@ export function WorkspaceToolsSheet({
     [previewTargets, selectedPreviewId],
   );
 
+  useEscapeToClose(open, onClose);
   if (!open) return null;
 
   const renderTreeNodes = (nodes: FileTreeNode[], depth = 0) =>

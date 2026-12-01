@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
+import { useEscapeToClose } from "../hooks/useEscapeToClose.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import { formatRelativeTime } from "../utils/format.ts";
 import { SessionActionSheet } from "./SessionActionSheet.tsx";
@@ -146,6 +147,8 @@ export function SessionDrawer({
   const [showArchived, setShowArchived] = useState(initialShowArchived);
   const [archivedExpanded, setArchivedExpanded] = useState(true);
   const [actionSessionId, setActionSessionId] = useState<string | null>(null);
+
+  useEscapeToClose(open, onClose, !actionSessionId);
 
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? null;
   const normalizedQuery = query.trim().toLowerCase();
@@ -438,7 +441,7 @@ export function SessionDrawer({
                 e.stopPropagation();
                 toggleTreeExpanded(sess.id);
               }}
-              className="-ml-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+              className="-ml-1 flex h-5 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             >
               {expanded ? (
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -454,7 +457,7 @@ export function SessionDrawer({
               onSelectSession(sess.id);
               onClose();
             }}
-            className="flex min-w-0 flex-1 items-start gap-2 pl-0.5 text-left"
+            className="flex min-w-0 flex-1 items-start gap-1.5 pl-0 text-left"
           >
             {/* Desktop-matching Status Breathing Dot */}
             <span className="mt-[6px] flex h-2 w-2 shrink-0 items-center justify-center">
@@ -552,7 +555,7 @@ export function SessionDrawer({
         </div>
 
         {expanded ? (
-          <div className="mt-0.5 ml-3.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-1.5">
+          <div className="mt-0.5 ml-2.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-1.5">
             {directChildren.map((child) =>
               renderSessionRow(child, {
                 showProjectSub: false,
@@ -693,7 +696,7 @@ export function SessionDrawer({
         </div>
 
         {/* Scrollable Desktop-identical Sections: Pinned -> Projects -> Temporary */}
-        <div className="no-scrollbar flex-1 overflow-y-auto px-2 pb-4 pt-1">
+        <div className="no-scrollbar flex-1 overflow-y-auto px-2 pb-6 pt-1">
           {normalizedQuery ? (
             <div className="mb-2 px-2 text-[11px] text-[var(--text-muted)]">
               匹配 {matchedSearchCount} / {totalSearchCount} 个会话
@@ -828,7 +831,7 @@ export function SessionDrawer({
                           </div>
 
                           {!isCollapsed ? (
-                            <div className="ml-3 mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-2">
+                            <div className="ml-2.5 mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-1.5">
                               {visibleSessions.length === 0 ? (
                                 <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]/75">
                                   暂无会话
@@ -861,7 +864,7 @@ export function SessionDrawer({
                             <span className="truncate">{group.title}</span>
                           </span>
                         </div>
-                        <div className="ml-3 mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-2">
+                        <div className="ml-2.5 mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-1.5">
                           {group.items.map((sess) => renderSessionRow(sess))}
                         </div>
                       </div>
@@ -883,16 +886,22 @@ export function SessionDrawer({
                         onClose();
                         onOpenNewSession(null);
                       }}
-                      className="rounded-md p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--accent-brand)]"
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
                   </div>
                   <div className="flex flex-col gap-0.5">
-                    {(expandedLimits.__temp__ || normalizedQuery
-                      ? tempSessions
-                      : tempSessions.slice(0, PAGE_LIMIT)
-                    ).map((sess) => renderSessionRow(sess))}
+                    {tempSessions.length === 0 ? (
+                      <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]/75">
+                        暂无临时会话
+                      </div>
+                    ) : (
+                      (expandedLimits.__temp__ || normalizedQuery
+                        ? tempSessions
+                        : tempSessions.slice(0, PAGE_LIMIT)
+                      ).map((sess) => renderSessionRow(sess))
+                    )}
                     {!expandedLimits.__temp__ &&
                     !normalizedQuery &&
                     tempSessions.length > PAGE_LIMIT ? (
@@ -958,7 +967,7 @@ export function SessionDrawer({
         </div>
 
         {/* Compact Host Footer + Archived Toggle */}
-        <div className="hairline-t flex items-center justify-between gap-2 px-3 py-2 text-[11px] text-[var(--text-muted)]">
+        <div className="hairline-t flex shrink-0 items-center justify-between gap-2 px-3 py-2 text-[11px] text-[var(--text-muted)]">
           <div className="flex min-w-0 items-center gap-2">
             <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] bg-[var(--accent-brand)] text-[10px] font-bold text-white">
               A

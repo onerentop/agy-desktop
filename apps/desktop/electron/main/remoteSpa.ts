@@ -178,7 +178,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     transition: background 0.15s ease, opacity 0.15s ease, transform 0.12s ease;
   }
   button:active { opacity: 0.84; transform: scale(0.985); }
-  button:disabled { opacity: 0.42; cursor: not-allowed; box-shadow: none; transform: none; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none; transform: none; }
   button.primary {
     background: var(--accent);
     color: var(--accent-fg);
@@ -409,12 +409,13 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   .drawer-body {
     flex: 1;
     overflow-y: auto;
-    padding: 10px;
+    padding: 10px 10px 24px;
     display: flex;
     flex-direction: column;
     gap: 14px;
   }
   .drawer-foot {
+    flex-shrink: 0;
     border-top: 1px solid var(--border);
     padding: 10px 12px;
     display: flex;
@@ -796,11 +797,11 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     background: var(--bg);
     box-sizing: border-box;
   }
-  .process-dot.thinking { border-color: #a78bfa; }
-  .process-dot.read { border-color: #38bdf8; }
-  .process-dot.edit { border-color: #fbbf24; }
-  .process-dot.command { border-color: #10b981; }
-  .process-dot.search { border-color: #818cf8; }
+  .process-dot.thinking { border-color: var(--accent); }
+  .process-dot.read { border-color: var(--fg-sec); }
+  .process-dot.edit { border-color: var(--warn); }
+  .process-dot.command { border-color: var(--ok); }
+  .process-dot.search { border-color: var(--accent); }
   .process-dot.failed { border-color: var(--danger); background: var(--danger); }
   .process-dot.running {
     border-color: var(--accent);
@@ -822,6 +823,17 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     margin: 8px 0 0 6px;
     max-width: 100%;
   }
+  .tool-img-gallery.multi {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin: 8px 0 0 0;
+  }
+  @media (min-width: 640px) {
+    .tool-img-gallery.multi {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
   .tool-img-thumb {
     position: relative;
     padding: 0;
@@ -836,20 +848,58 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   .tool-img-thumb:hover {
     border-color: var(--border-accent);
   }
+  .tool-img-thumb.multi {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    text-align: left;
+  }
   .tool-img-thumb img {
     display: block;
-    max-height: 156px;
-    max-width: 240px;
+    max-height: 200px;
+    max-width: min(280px, 100%);
     width: auto;
     object-fit: contain;
   }
+  .tool-img-thumb.multi .tool-img-stage {
+    width: 100%;
+    height: 132px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--subtle);
+    padding: 4px;
+    box-sizing: border-box;
+  }
+  .tool-img-thumb.multi .tool-img-stage img {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+  }
+  .tool-img-caption {
+    width: 100%;
+    padding: 4px 8px;
+    border-top: 1px solid var(--border);
+    font-size: 10.5px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    box-sizing: border-box;
+  }
   .tool-img-pending {
-    width: 92px;
-    height: 136px;
+    width: 116px;
+    height: 156px;
     border-radius: 12px;
     border: 1px solid var(--border);
     background: var(--surface);
     animation: agyPulse 1.4s ease-in-out infinite;
+  }
+  .tool-img-pending.multi {
+    width: 100%;
+    height: 158px;
   }
   @keyframes agyPulse {
     0%, 100% { opacity: 0.45; }
@@ -1139,36 +1189,192 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     flex-shrink: 0;
   }
   .approval-card {
-    border: 1px solid var(--border);
-    border-left: 3.5px solid var(--warn);
+    border: 1px solid var(--border-strong);
     background: var(--surface);
     border-radius: 16px;
-    padding: 13px 14px;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
-    gap: 9px;
     box-shadow: var(--shadow-card);
     max-width: 760px;
     width: 100%;
     margin: 0 auto;
   }
-  .approval-card.plan-card { border-left-color: var(--ok); }
-  .approval-card.ask-card { border-left-color: var(--accent); }
-  .approval-title {
-    font-size: 13.5px;
-    font-weight: 700;
-    color: var(--fg);
+  .approval-card-header {
+    padding: 12px 14px 10px;
+    border-bottom: 1px solid var(--border);
+    background: var(--subtle);
     display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .approval-card-header-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .approval-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .approval-eyebrow.warn { color: var(--warn-fg); background: var(--warn-soft); }
+  .approval-eyebrow.ok { color: var(--ok-fg); background: var(--ok-soft); }
+  .approval-chip {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--fg-sec);
+    padding: 2px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+  .approval-chip.mono {
+    border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-weight: 500;
+  }
+  .approval-chip.ok { border-color: var(--ok-border); background: var(--ok-soft); color: var(--ok-fg); }
+  .approval-chip.danger { border-color: var(--danger-border); background: var(--danger-soft); color: var(--danger-fg); }
+  .approval-chip.warn { border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn-fg); }
+  .approval-card-body {
+    padding: 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .approval-card-footer {
+    padding: 9px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--subtle);
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+  .approval-title {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.35;
+    color: var(--fg);
   }
   .approval-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+    align-items: center;
   }
   .approval-actions > button { flex: 1 1 auto; }
+  .ask-option-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .ask-option-btn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 40px;
+    text-align: left;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--fg);
+    padding: 9px 12px;
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .ask-option-btn:hover { background: var(--subtle); border-color: var(--border-strong); }
+  .ask-option-btn.recommended { border-color: var(--border-accent); }
+  .ask-option-btn.selected { border-color: var(--accent); background: var(--accent-soft); }
+  .ask-keycap {
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .ask-option-btn.recommended .ask-keycap {
+    border-color: var(--border-accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .ask-check {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    border-radius: 5px;
+    border: 1.5px solid var(--border-strong);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 700;
+  }
+  .ask-option-btn.selected .ask-check {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-fg);
+  }
+  .ask-rec-badge {
+    border-radius: 999px;
+    border: 1px solid var(--ok-border);
+    background: var(--ok-soft);
+    color: var(--ok-fg);
+    padding: 1px 6px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.2;
+    flex-shrink: 0;
+  }
+  .ask-custom-box {
+    border-radius: 12px;
+    border: 1px dashed var(--border-strong);
+    padding: 8px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .ask-custom-box.open {
+    border-style: solid;
+    border-color: var(--accent);
+    background: var(--subtle);
+  }
+  .ask-custom-trigger {
+    border: none;
+    background: transparent;
+    padding: 0;
+    width: 100%;
+    text-align: left;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--fg-sec);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .ask-custom-box.open .ask-custom-trigger { color: var(--fg); }
 
   /* Diff View */
   .diff-view {
@@ -1395,6 +1601,19 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+  .quota-model-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .quota-model-chip {
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--subtle);
+    color: var(--fg-secondary, var(--muted));
+    font-size: 10.5px;
+    line-height: 1.3;
   }
   .quota-bar-track {
     width: 100%;
@@ -2760,6 +2979,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     autoScroll: true,
     expandedDiffFiles: new Set(),
     askMultiSelected: new Map(),
+    askCustomOpen: new Set(),
     planPermSelection: new Map(),
     computerPolicy: null,
     computerGrantPrompt: null,
@@ -2825,6 +3045,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   }
 
   let eventSource = null;
+  let globalEscapeBound = false;
   let connectSeq = 0;
   let reconnectAttempt = 0;
   let reconnectTimer = null;
@@ -4405,6 +4626,36 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     document.getElementById("chatSearchPrevBtn").onclick = () => stepChatSearch(-1);
     document.getElementById("chatSearchNextBtn").onclick = () => stepChatSearch(1);
     document.getElementById("chatSearchCloseBtn").onclick = () => toggleChatSearch(false);
+
+    if (!globalEscapeBound) {
+      globalEscapeBound = true;
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Escape") return;
+        if (document.getElementById("toolImageLightboxOverlay") || document.querySelector(".visual-fullscreen-overlay")) {
+          return;
+        }
+        const host = document.getElementById("modalHost");
+        if (host && host.children.length > 0) {
+          ev.preventDefault();
+          closeAllModals();
+          return;
+        }
+        if (state.chatSearchOpen) {
+          ev.preventDefault();
+          toggleChatSearch(false);
+          return;
+        }
+        if (state.drawerOpen) {
+          ev.preventDefault();
+          toggleDrawer(false);
+          return;
+        }
+        if (state.controlsOpen) {
+          state.controlsOpen = false;
+          renderControlsStrip();
+        }
+      });
+    }
   }
 
   function toggleDrawer(open) {
@@ -4889,7 +5140,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
     host.innerHTML =
       '<div class="modal-backdrop" id="snippetsBackdrop">' +
-        '<div class="modal-card" style="max-width:480px;max-height:84vh;overflow-y:auto">' +
+        '<div class="modal-card" role="dialog" aria-modal="true" style="max-width:480px;max-height:84vh;overflow-y:auto">' +
           '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
             '<h2 style="margin:0">⚡ 快捷指令（Snippets）</h2>' +
             '<button type="button" id="snippetsCloseBtn" class="icon-pill" aria-label="关闭">✕</button>' +
@@ -5048,7 +5299,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
     host.innerHTML =
       '<div class="modal-backdrop" id="todoBackdrop">' +
-        '<div class="modal-card" style="max-width:480px;max-height:82vh;overflow-y:auto">' +
+        '<div class="modal-card" role="dialog" aria-modal="true" style="max-width:480px;max-height:82vh;overflow-y:auto">' +
           '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
             '<h2 style="margin:0">任务清单（' + doneCount + '/' + total + '）</h2>' +
             '<div style="display:flex;align-items:center;gap:6px">' +
@@ -5098,7 +5349,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
     host.innerHTML =
       '<div class="modal-backdrop" id="notifyBackdrop">' +
-        '<div class="modal-card">' +
+        '<div class="modal-card" role="dialog" aria-modal="true">' +
           '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
             '<h2 style="margin:0">🔔 推送通知设置</h2>' +
             '<button type="button" id="notifyCloseBtn" class="icon-pill" aria-label="关闭">✕</button>' +
@@ -5850,7 +6101,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
     host.innerHTML =
       '<div class="modal-backdrop" id="wsToolsBackdrop">' +
-        '<div class="ws-modal-card">' +
+        '<div class="ws-modal-card" role="dialog" aria-modal="true">' +
           '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
             '<h2 style="margin:0;font-size:15.5px">🧰 工作区工具箱</h2>' +
             '<div style="display:flex;align-items:center;gap:6px">' +
@@ -7804,7 +8055,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
     host.innerHTML =
       '<div class="modal-backdrop" id="topoModalBackdrop">' +
-        '<div class="topo-modal-card" data-testid="lan-session-forest-modal">' +
+        '<div class="topo-modal-card" role="dialog" aria-modal="true" data-testid="lan-session-forest-modal">' +
           '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
             '<div style="min-width:0">' +
               '<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">' +
@@ -7942,10 +8193,10 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     if (viewedImages.length > 0 && state.activeSessionId) {
       const sid = state.activeSessionId;
       const lbItems = [];
-      const stripParts = [];
+      const stripEntries = [];
       for (const img of viewedImages) {
         if (img.pending) {
-          stripParts.push('<div class="tool-img-pending" title="' + escapeHtml(img.label) + '"></div>');
+          stripEntries.push({ kind: "pending", label: img.label });
           continue;
         }
         const cacheKey = sid + "|" + img.path;
@@ -7953,11 +8204,12 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         if (cached) {
           const lbIdx = lbItems.length;
           lbItems.push({ dataUrl: cached.dataUrl, label: cached.fileName || img.label });
-          stripParts.push(
-            '<button type="button" class="tool-img-thumb" title="' + escapeHtml(img.label) + '" data-tool-img-group="' + escapeHtml(key) + '" data-tool-img-idx="' + lbIdx + '">' +
-              '<img src="' + escapeHtml(cached.dataUrl) + '" alt="' + escapeHtml(img.label) + '" loading="lazy" />' +
-            '</button>'
-          );
+          stripEntries.push({
+            kind: "loaded",
+            label: img.label,
+            dataUrl: cached.dataUrl,
+            lbIdx,
+          });
         } else if (!toolImageFailed.has(cacheKey)) {
           requestToolImage(sid, img.path, () => {
             if (isLiveSlot) renderLiveStream();
@@ -7970,8 +8222,27 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       } else {
         toolImageLightboxGroups.delete(key);
       }
-      if (stripParts.length > 0) {
-        galleryHtml = '<div class="tool-img-gallery">' + stripParts.join("") + '</div>';
+      if (stripEntries.length > 0) {
+        const isMulti = stripEntries.length > 1;
+        const stripParts = stripEntries.map((entry) => {
+          if (entry.kind === "pending") {
+            return '<div class="tool-img-pending' + (isMulti ? " multi" : "") + '" title="' + escapeHtml(entry.label) + '"></div>';
+          }
+          if (isMulti) {
+            return (
+              '<button type="button" class="tool-img-thumb multi" title="' + escapeHtml(entry.label) + '" data-tool-img-group="' + escapeHtml(key) + '" data-tool-img-idx="' + entry.lbIdx + '">' +
+                '<div class="tool-img-stage"><img src="' + escapeHtml(entry.dataUrl) + '" alt="' + escapeHtml(entry.label) + '" loading="lazy" /></div>' +
+                '<span class="tool-img-caption">' + escapeHtml(entry.label) + '</span>' +
+              '</button>'
+            );
+          }
+          return (
+            '<button type="button" class="tool-img-thumb" title="' + escapeHtml(entry.label) + '" data-tool-img-group="' + escapeHtml(key) + '" data-tool-img-idx="' + entry.lbIdx + '">' +
+              '<img src="' + escapeHtml(entry.dataUrl) + '" alt="' + escapeHtml(entry.label) + '" loading="lazy" />' +
+            '</button>'
+          );
+        });
+        galleryHtml = '<div class="tool-img-gallery' + (isMulti ? " multi" : "") + '">' + stripParts.join("") + '</div>';
       }
     }
     const collapsedSubagentHtml = !isOpen && subagentGroups.length > 0
@@ -8057,10 +8328,27 @@ export const REMOTE_SPA_HTML = `<!doctype html>
             '</div>'
           );
         }
+        if (e.kind === "permission") {
+          const dec = String(e.decision || "").toLowerCase();
+          const decCls = (dec.includes("deny") || dec.includes("reject"))
+            ? "danger"
+            : (dec.includes("allow") || dec.includes("approve"))
+              ? "ok"
+              : "";
+          const decBadge = e.decision
+            ? '<span class="approval-chip ' + decCls + '" style="padding:1px 7px;font-size:10px">' + escapeHtml(e.decision) + '</span>'
+            : "";
+          return (
+            '<div class="process-step">' +
+              '<span class="process-dot"></span>' +
+              '<div class="process-step-row"><span style="color:var(--muted)">权限确认</span>' + decBadge + '<span class="process-tool-label">' + escapeHtml(e.title) + '</span></div>' +
+            '</div>'
+          );
+        }
         return (
           '<div class="process-step">' +
             '<span class="process-dot"></span>' +
-            '<div class="process-step-row"><span style="color:var(--muted)">' + escapeHtml((e.kind === "permission" ? "权限确认：" : "交互确认：") + e.title) + '</span></div>' +
+            '<div class="process-step-row"><span style="color:var(--muted)">交互确认:</span><span class="process-tool-label">' + escapeHtml(e.title) + '</span>' + (e.answer ? '<span class="approval-chip mono" style="padding:1px 7px;font-size:10px">' + escapeHtml(e.answer) + '</span>' : "") + '</div>' +
           '</div>'
         );
       }).join("");
@@ -8482,6 +8770,24 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     }
   }
 
+  function parseAskOptionLabel(rawLabel) {
+    const trimmed = String(rawLabel || "").trim();
+    if (!trimmed) return { text: "", recommended: false };
+    const prefixRe = /^(?:\\(recommended\\)|\\[recommended\\]|（推荐）|\\(推荐\\))\\s*/i;
+    const suffixRe = /\\s*(?:\\(recommended\\)|\\[recommended\\]|（推荐）|\\(推荐\\))$/i;
+    let text = trimmed;
+    let recommended = false;
+    if (prefixRe.test(text)) {
+      recommended = true;
+      text = text.replace(prefixRe, "").trim();
+    }
+    if (suffixRe.test(text)) {
+      recommended = true;
+      text = text.replace(suffixRe, "").trim();
+    }
+    return { text: text || trimmed, recommended };
+  }
+
   function renderApprovalDock() {
     const dock = document.getElementById("approvalDock");
     if (!dock) return;
@@ -8500,6 +8806,9 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     const liveAskIds = new Set(asks.map((a) => a.requestId));
     for (const k of Array.from(state.askMultiSelected.keys())) {
       if (!liveAskIds.has(k)) state.askMultiSelected.delete(k);
+    }
+    for (const k of Array.from(state.askCustomOpen.values())) {
+      if (!liveAskIds.has(k)) state.askCustomOpen.delete(k);
     }
     const livePlanIds = new Set(plans.map((p) => p.id));
     for (const k of Array.from(state.planPermSelection.keys())) {
@@ -8521,21 +8830,36 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       const allowOnceOpt = optFor(["allow_once"]);
       const allowAlwaysOpt = optFor(["allow_always"]);
       const denyOpt = optFor(["reject_once", "reject_always"]);
+      const kindLower = String(p.toolKind || "").toLowerCase();
+      const riskCls = (kindLower === "execute" || kindLower === "command" || kindLower === "delete")
+        ? "danger"
+        : (kindLower === "edit" || kindLower === "write" || kindLower === "move")
+          ? "warn"
+          : "";
+      const riskLabel = riskCls === "danger" ? "高风险" : riskCls === "warn" ? "中风险" : "低风险";
       const rawPreview = p.rawInput && Object.keys(p.rawInput).length > 0
         ? '<details class="fold-card"><summary><span>查看工具参数</span></summary><div class="fold-body">' + escapeHtml(JSON.stringify(p.rawInput, null, 2).slice(0, 1500)) + '</div></details>'
         : "";
       return \`
         <div class="approval-card">
-          <div class="approval-title">
-            <span>🔐 权限审批：\${escapeHtml(p.toolTitle)}</span>
-            <span class="badge muted">\${escapeHtml(p.toolKind)}</span>
+          <div class="approval-card-header">
+            <div class="approval-card-header-top">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+                <span class="approval-eyebrow warn">🔐 需要权限确认</span>
+                <span class="approval-chip \${riskCls}">\${riskLabel}</span>
+                <span class="approval-chip mono">\${escapeHtml(p.toolKind)}</span>
+              </div>
+            </div>
+            <div class="approval-title">\${escapeHtml(p.toolTitle)}</div>
+            \${p.reason ? '<div style="font-size:12px;color:var(--fg-sec)">' + escapeHtml(p.reason) + '</div>' : ""}
           </div>
-          \${p.reason ? '<div style="font-size:12.5px;color:var(--muted)">' + escapeHtml(p.reason) + '</div>' : ""}
-          \${rawPreview}
-          <div class="approval-actions">
-            <button type="button" class="primary" data-perm="\${escapeHtml(p.requestId)}" data-dec="allow_once" data-optid="\${escapeHtml(allowOnceOpt)}">允许一次</button>
-            <button type="button" data-perm="\${escapeHtml(p.requestId)}" data-dec="allow_session" data-optid="\${escapeHtml(allowAlwaysOpt)}">本会话允许</button>
-            <button type="button" class="danger" data-perm="\${escapeHtml(p.requestId)}" data-dec="deny" data-optid="\${escapeHtml(denyOpt)}">拒绝</button>
+          \${rawPreview ? '<div class="approval-card-body">' + rawPreview + '</div>' : ""}
+          <div class="approval-card-footer">
+            <div class="approval-actions" style="width:100%">
+              <button type="button" class="danger" data-perm="\${escapeHtml(p.requestId)}" data-dec="deny" data-optid="\${escapeHtml(denyOpt)}">拒绝</button>
+              <button type="button" data-perm="\${escapeHtml(p.requestId)}" data-dec="allow_session" data-optid="\${escapeHtml(allowAlwaysOpt)}">本会话允许</button>
+              <button type="button" class="primary" data-perm="\${escapeHtml(p.requestId)}" data-dec="allow_once" data-optid="\${escapeHtml(allowOnceOpt)}">允许一次</button>
+            </div>
           </div>
         </div>
       \`;
@@ -8545,26 +8869,35 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       const selectedMode = state.planPermSelection.get(pl.id) || "accept-edits";
       return \`
         <div class="approval-card plan-card">
-          <div class="approval-title">
-            <span>📋 计划审批：\${escapeHtml(pl.title)}</span>
-            <span class="badge">v\${escapeHtml(pl.version)}</span>
+          <div class="approval-card-header">
+            <div class="approval-card-header-top">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+                <span class="approval-eyebrow ok">📋 执行计划待批准</span>
+                <span class="approval-chip mono">v\${escapeHtml(pl.version)}</span>
+              </div>
+            </div>
+            <div class="approval-title">\${escapeHtml(pl.title)}</div>
           </div>
-          <details class="fold-card" open>
-            <summary><span>展开 / 收起执行计划</span></summary>
-            <div class="fold-body" style="font-family:inherit;white-space:normal"><div class="msg-body">\${renderSafeMarkdown(pl.planMarkdown)}</div></div>
-          </details>
-          <div class="field-label">
-            <span>批准后执行权限</span>
-            <select data-plan-perm="\${escapeHtml(pl.id)}">
-              <option value="ask" \${selectedMode === "ask" ? "selected" : ""}>Ask (逐次确认)</option>
-              <option value="accept-edits" \${selectedMode === "accept-edits" ? "selected" : ""}>Accept Edits (推荐)</option>
-              <option value="auto" \${selectedMode === "auto" ? "selected" : ""}>Auto</option>
-              <option value="full-access" \${selectedMode === "full-access" ? "selected" : ""} \${!state.allowRemoteFullAccess ? "disabled" : ""}>Full Access\${!state.allowRemoteFullAccess ? " (受保护)" : ""}</option>
-            </select>
+          <div class="approval-card-body">
+            <details class="fold-card" open>
+              <summary><span>展开 / 收起执行计划</span></summary>
+              <div class="fold-body" style="font-family:inherit;white-space:normal"><div class="msg-body">\${renderSafeMarkdown(pl.planMarkdown)}</div></div>
+            </details>
           </div>
-          <div class="approval-actions">
-            <button type="button" class="primary" data-plan-resolve="\${escapeHtml(pl.id)}" data-plan-dec="approved">批准并执行</button>
-            <button type="button" class="danger" data-plan-resolve="\${escapeHtml(pl.id)}" data-plan-dec="rejected">拒绝计划</button>
+          <div class="approval-card-footer">
+            <div class="field-label" style="flex:1;min-width:180px">
+              <span>批准后执行权限</span>
+              <select data-plan-perm="\${escapeHtml(pl.id)}">
+                <option value="ask" \${selectedMode === "ask" ? "selected" : ""}>Ask (逐次确认)</option>
+                <option value="accept-edits" \${selectedMode === "accept-edits" ? "selected" : ""}>Accept Edits (推荐)</option>
+                <option value="auto" \${selectedMode === "auto" ? "selected" : ""}>Auto</option>
+                <option value="full-access" \${selectedMode === "full-access" ? "selected" : ""} \${!state.allowRemoteFullAccess ? "disabled" : ""}>Full Access\${!state.allowRemoteFullAccess ? " (受保护)" : ""}</option>
+              </select>
+            </div>
+            <div class="approval-actions">
+              <button type="button" class="danger" data-plan-resolve="\${escapeHtml(pl.id)}" data-plan-dec="rejected">拒绝计划</button>
+              <button type="button" class="primary" data-plan-resolve="\${escapeHtml(pl.id)}" data-plan-dec="approved">批准并执行</button>
+            </div>
           </div>
         </div>
       \`;
@@ -8573,28 +8906,54 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     const asksHtml = asks.map((a) => {
       const multi = Boolean(a.multiSelect);
       const selectedSet = state.askMultiSelected.get(a.requestId) || new Set();
+      const opts = a.options || [];
+      const isCustomOpen = opts.length === 0 || state.askCustomOpen.has(a.requestId) || Boolean(prevAskDrafts[a.requestId]);
       return \`
         <div class="approval-card ask-card">
-          <div class="approval-title">
-            <span>💬 \${escapeHtml(a.title || "智能体提问")}</span>
-            \${multi ? '<span class="badge muted">多选</span>' : ""}
-          </div>
-          \${a.prompt ? '<div style="font-size:13px;color:var(--fg);white-space:pre-wrap">' + escapeHtml(a.prompt) + '</div>' : ""}
-          \${(a.options || []).length > 0 ? \`
-            <div class="approval-actions">
-              \${a.options.map((opt) => {
-                const oid = opt.optionId || opt.id || "";
-                const isSel = selectedSet.has(oid);
-                return \`<button type="button" class="\${isSel ? "primary" : ""}" data-ask="\${escapeHtml(a.requestId)}" data-ask-multi="\${multi ? "1" : "0"}" data-opt="\${escapeHtml(oid)}">\${escapeHtml(opt.label)}</button>\`;
-              }).join("")}
+          <div class="approval-card-header">
+            <div class="approval-card-header-top">
+              <span class="approval-eyebrow">💬 \${multi ? "需要你的选择（可多选）" : "需要你的选择"}</span>
+              \${multi ? '<span class="approval-chip">可多选</span>' : ""}
             </div>
-          \` : ""}
-          \${multi && (a.options || []).length > 0 ? \`
-            <button type="button" class="primary" data-ask-multi-submit="\${escapeHtml(a.requestId)}">提交已选选项</button>
-          \` : ""}
-          <div class="approval-actions">
-            <input data-ask-input="\${escapeHtml(a.requestId)}" placeholder="输入自定义回复…" style="flex:1;min-width:140px" />
-            <button type="button" class="primary" data-ask-custom="\${escapeHtml(a.requestId)}" style="flex:0 0 auto">提交</button>
+            <div class="approval-title">\${escapeHtml(a.title || "智能体提问")}</div>
+            \${a.prompt && a.prompt !== a.title ? '<div style="font-size:12.5px;color:var(--fg-sec);white-space:pre-wrap">' + escapeHtml(a.prompt) + '</div>' : ""}
+          </div>
+          <div class="approval-card-body">
+            \${opts.length > 0 ? \`
+              <div class="ask-option-list">
+                \${opts.map((opt, idx) => {
+                  const oid = opt.optionId || opt.id || "";
+                  const isSel = selectedSet.has(oid);
+                  const parsed = parseAskOptionLabel(opt.label);
+                  return \`
+                    <button type="button" class="ask-option-btn \${parsed.recommended ? "recommended" : ""} \${isSel ? "selected" : ""}" data-ask="\${escapeHtml(a.requestId)}" data-ask-multi="\${multi ? "1" : "0"}" data-opt="\${escapeHtml(oid)}">
+                      \${multi
+                        ? '<span class="ask-check">' + (isSel ? "✓" : "") + '</span>'
+                        : '<span class="ask-keycap">' + (idx < 9 ? (idx + 1) : "•") + '</span>'}
+                      <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
+                        <span style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+                          <span style="font-size:13px;font-weight:500">\${escapeHtml(parsed.text)}</span>
+                          \${parsed.recommended ? '<span class="ask-rec-badge">推荐</span>' : ""}
+                        </span>
+                        \${opt.description ? '<span style="font-size:11.5px;color:var(--muted)">' + escapeHtml(opt.description) + '</span>' : ""}
+                      </span>
+                      \${!multi ? '<span style="color:var(--muted);font-size:13px">›</span>' : ""}
+                    </button>
+                  \`;
+                }).join("")}
+              </div>
+            \` : ""}
+            <div class="ask-custom-box \${isCustomOpen ? "open" : ""}">
+              <button type="button" class="ask-custom-trigger" data-ask-custom-toggle="\${escapeHtml(a.requestId)}">✎ 自定义回答…</button>
+              \${isCustomOpen ? '<input data-ask-input="' + escapeHtml(a.requestId) + '" placeholder="输入自定义回复…" style="width:100%" />' : ""}
+            </div>
+          </div>
+          <div class="approval-card-footer">
+            <button type="button" data-ask-decline="\${escapeHtml(a.requestId)}">跳过 / 拒绝</button>
+            <div style="display:flex;gap:8px">
+              \${multi && opts.length > 0 ? '<button type="button" class="primary" data-ask-multi-submit="' + escapeHtml(a.requestId) + '">提交已选选项</button>' : ""}
+              \${isCustomOpen ? '<button type="button" class="primary" data-ask-custom="' + escapeHtml(a.requestId) + '">提交</button>' : ""}
+            </div>
           </div>
         </div>
       \`;
@@ -8709,6 +9068,38 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       };
     });
 
+    dock.querySelectorAll("[data-ask-custom-toggle]").forEach((el) => {
+      el.onclick = () => {
+        const reqId = el.getAttribute("data-ask-custom-toggle");
+        if (!reqId) return;
+        if (state.askCustomOpen.has(reqId)) state.askCustomOpen.delete(reqId);
+        else state.askCustomOpen.add(reqId);
+        renderApprovalDock();
+        const inputEl = dock.querySelector('[data-ask-input="' + reqId + '"]');
+        if (inputEl && typeof inputEl.focus === "function") inputEl.focus();
+      };
+    });
+
+    dock.querySelectorAll("[data-ask-decline]").forEach((el) => {
+      el.onclick = async () => {
+        const reqId = el.getAttribute("data-ask-decline");
+        if (!reqId) return;
+        setCardControlsDisabled(el, true);
+        try {
+          await api("/api/asks/" + encodeURIComponent(reqId), {
+            method: "POST",
+            body: JSON.stringify({ optionIds: [] }),
+          });
+          state.askMultiSelected.delete(reqId);
+          state.askCustomOpen.delete(reqId);
+          await Promise.all([loadTranscript(state.activeSessionId), loadApprovals()]);
+        } catch (err) {
+          showToast(err && err.message ? err.message : String(err));
+          setCardControlsDisabled(el, false);
+        }
+      };
+    });
+
     dock.querySelectorAll("[data-ask-custom]").forEach((el) => {
       el.onclick = async () => {
         const reqId = el.getAttribute("data-ask-custom");
@@ -8807,7 +9198,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     const targetRef = lineNum ? ("@" + relPath + ":" + lineNum) : ("@" + relPath);
     host.innerHTML =
       '<div class="modal-backdrop" id="diffAnnotBackdrop">' +
-        '<div class="modal-card">' +
+        '<div class="modal-card" role="dialog" aria-modal="true">' +
           '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
             '<h2 style="margin:0">💬 批注并回传 Agent</h2>' +
             '<button type="button" id="diffAnnotCloseBtn" class="icon-pill" aria-label="关闭">✕</button>' +
@@ -8926,7 +9317,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
       host.innerHTML =
         '<div class="modal-backdrop" id="snapBackdrop">' +
-          '<div class="modal-card" style="max-width:520px;max-height:82vh;overflow-y:auto">' +
+          '<div class="modal-card" role="dialog" aria-modal="true" style="max-width:520px;max-height:82vh;overflow-y:auto">' +
             '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
               '<h2 style="margin:0">⏪ 按轮次快照回滚</h2>' +
               '<button type="button" id="snapCloseBtn" class="icon-pill" aria-label="关闭">✕</button>' +
@@ -9026,7 +9417,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     const dirtyCount = state.diff.status ? state.diff.status.dirtyCount : (state.diff.entries || []).length;
     host.innerHTML =
       '<div class="modal-backdrop" id="gitCommitBackdrop">' +
-        '<div class="modal-card">' +
+        '<div class="modal-card" role="dialog" aria-modal="true">' +
           '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
             '<h2 style="margin:0">✓ Git 提交变更</h2>' +
             '<button type="button" id="gitCommitCloseBtn" class="icon-pill" aria-label="关闭">✕</button>' +
@@ -9208,7 +9599,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     const selectableModels = getSelectableModels(null);
     host.innerHTML = \`
       <div class="modal-backdrop" id="newSessBackdrop">
-        <div class="modal-card" style="max-height:86vh;overflow-y:auto">
+        <div class="modal-card" role="dialog" aria-modal="true" style="max-height:86vh;overflow-y:auto">
           <h2>新建远程会话</h2>
           <label class="field-label">
             <span>所属项目</span>
@@ -9690,7 +10081,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
       if (data.lastRateLimit && data.lastRateLimit.message) {
         summaryParts.push(
-          '<div style="padding:9px 11px;border-radius:12px;border:1px solid var(--warn-border);background:var(--warn-soft);color:var(--warn-fg);font-size:12px">⚠ 限流预警：' +
+          '<div style="padding:9px 11px;border-radius:12px;border:1px solid var(--warn-border);background:var(--warn-soft);color:var(--warn-fg);font-size:12px;word-break:break-word;line-height:1.45">⚠ 限流预警：' +
             escapeHtml(data.lastRateLimit.message) +
           '</div>'
         );
@@ -9718,12 +10109,14 @@ export const REMOTE_SPA_HTML = `<!doctype html>
             );
           }).join("");
           const modelsLine = Array.isArray(g.models) && g.models.length > 0
-            ? '<div style="font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(g.models.join(", ")) + '</div>'
-            : "";
+            ? '<div class="quota-model-chips">' + g.models.map((m) => '<span class="quota-model-chip">' + escapeHtml(m) + '</span>').join("") + '</div>'
+            : (g.description
+              ? '<div style="font-size:11px;color:var(--muted);line-height:1.4">' + escapeHtml(g.description) + '</div>'
+              : "");
           summaryParts.push(
             '<div class="quota-group-card">' +
-              '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
-                '<div style="font-size:11px;font-weight:700;color:var(--muted);letter-spacing:0.02em;flex-shrink:0">' + escapeHtml(g.name || "官方配额组") + '</div>' +
+              '<div style="display:flex;flex-direction:column;gap:4px">' +
+                '<div style="font-size:11.5px;font-weight:700;color:var(--muted);letter-spacing:0.02em">' + escapeHtml(g.name || "官方配额组") + '</div>' +
                 modelsLine +
               '</div>' +
               bucketsHtml +
@@ -9760,7 +10153,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 
     host.innerHTML =
       '<div class="modal-backdrop" id="quotaModalBackdrop">' +
-        '<div class="modal-card" style="max-height:80vh;overflow-y:auto">' +
+        '<div class="modal-card" role="dialog" aria-modal="true" style="max-height:80vh;overflow-y:auto">' +
           '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
             '<h2 style="margin:0">模型剩余额度</h2>' +
             '<div style="display:flex;align-items:center;gap:6px">' +

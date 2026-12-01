@@ -21,6 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useEscapeToClose } from "../hooks/useEscapeToClose.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import {
   assignChildSessionsToDelegations,
@@ -1012,6 +1013,7 @@ export function SessionTopologySheet({
   onSelectSession: (sessionId: string) => void;
   onStopSession: (sessionId: string) => void;
 }) {
+  useEscapeToClose(Boolean(open && family), onClose);
   if (!open || !family) return null;
 
   return (
