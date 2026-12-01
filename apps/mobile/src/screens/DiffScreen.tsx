@@ -16,7 +16,7 @@ import {
   Send,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { showToast } from "../components/ToastHost.tsx";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import {
@@ -310,9 +310,24 @@ function DiffFileCard({
                           })
                       : undefined
                   }
+                  onKeyDown={
+                    canAnnotateLine
+                      ? (e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onAnnotate({
+                              relPath: entry.relPath,
+                              lineNumber: gutterLabel || String(line.lineNumber),
+                              codeLine: line.text,
+                            });
+                          }
+                        }
+                      : undefined
+                  }
                   role={canAnnotateLine ? "button" : undefined}
+                  tabIndex={canAnnotateLine ? 0 : undefined}
                   title={canAnnotateLine ? "点击针对此行批注并回传 Agent" : undefined}
-                  className={`flex min-w-max ${rowClass} ${canAnnotateLine ? "cursor-pointer hover:brightness-95" : ""}`}
+                  className={`flex min-w-max ${rowClass} ${canAnnotateLine ? "cursor-pointer hover:brightness-95 focus-visible:outline-2 focus-visible:outline-[var(--accent-brand)]" : ""}`}
                 >
                   <span
                     aria-hidden="true"
@@ -348,6 +363,11 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
   const [annotateComment, setAnnotateComment] = useState("");
   const [sendingAnnotation, setSendingAnnotation] = useState(false);
 
+  const annotateSheetRef = useRef<HTMLDivElement | null>(null);
+  const snapshotsSheetRef = useRef<HTMLDivElement | null>(null);
+  const commitSheetRef = useRef<HTMLDivElement | null>(null);
+  const prevFocusedRef = useRef<HTMLElement | null>(null);
+
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [snapshotsLoading, setSnapshotsLoading] = useState(false);
   const [snapshots, setSnapshots] = useState<ReviewSnapshot[]>([]);
@@ -380,6 +400,55 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
       void loadSnapshots();
     }
   }, [snapshotsOpen, loadSnapshots]);
+
+  const activeSheet: "annotate" | "snapshots" | "commit" | null = annotateTarget
+    ? "annotate"
+    : snapshotsOpen
+      ? "snapshots"
+      : commitOpen
+        ? "commit"
+        : null;
+
+  useEffect(() => {
+    if (!activeSheet) return;
+    prevFocusedRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const dialogEl =
+      activeSheet === "annotate"
+        ? annotateSheetRef.current
+        : activeSheet === "snapshots"
+          ? snapshotsSheetRef.current
+          : commitSheetRef.current;
+
+    const rafId = window.requestAnimationFrame(() => {
+      if (!dialogEl) return;
+      const firstFocusable = dialogEl.querySelector<HTMLElement>(
+        'textarea:not([disabled]), input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      (firstFocusable ?? dialogEl).focus();
+    });
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        if (activeSheet === "annotate") setAnnotateTarget(null);
+        else if (activeSheet === "snapshots") setSnapshotsOpen(false);
+        else if (activeSheet === "commit") setCommitOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("keydown", onKeyDown);
+      const prev = prevFocusedRef.current;
+      prevFocusedRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    };
+  }, [activeSheet]);
 
   const groupedTurnSnapshots = useMemo(() => {
     const map = new Map<
@@ -681,12 +750,14 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
           onClick={() => setAnnotateTarget(null)}
         >
           <div
+            ref={annotateSheetRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label="批注并回传 Agent"
             data-testid="diff-comment-sheet"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)]"
+            className="w-full max-w-xl rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] outline-none"
           >
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
             <div className="mb-2.5 flex items-center justify-between gap-2">
@@ -748,12 +819,14 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
           onClick={() => setSnapshotsOpen(false)}
         >
           <div
+            ref={snapshotsSheetRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label="按轮次快照回滚"
             data-testid="snapshots-sheet"
             onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[78vh] w-full max-w-xl flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)]"
+            className="flex max-h-[78vh] w-full max-w-xl flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] outline-none"
           >
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
             <div className="mb-3 flex items-center justify-between gap-2">
@@ -873,12 +946,14 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
           onClick={() => setCommitOpen(false)}
         >
           <div
+            ref={commitSheetRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label="提交工作区变更"
             data-testid="git-commit-sheet"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)]"
+            className="w-full max-w-xl rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] outline-none"
           >
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
             <div className="mb-3 flex items-center justify-between gap-2">

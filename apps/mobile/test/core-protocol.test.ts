@@ -1530,4 +1530,92 @@ describe("Stage 2 Mobile Data Layer (Persisted Drafts/Snippets, Lifecycle Notifi
     expect(resA3.html).toBe("<div>Host A Visual</div>");
     expect(hostAFetches).toBe(1);
   });
+
+  it("P1-5: SseManager triggers liveness watchdog reconnect on silence and avoids duplicate onReconnectSync on resume", async () => {
+    vi.useFakeTimers();
+    try {
+      let openCount = 0;
+      let closeCount = 0;
+      let reconnectSyncCalls = 0;
+      const pauseListeners = new Set<() => void>();
+      const sseHandlers: Array<{ onOpen: () => void; onEvent: (e: string, d: string) => void }> = [];
+
+      const mock = createMockBridge((req) => {
+        if (req.url.includes("/api/events/ticket")) {
+          return jsonRes({ ticket: `tkt-${++openCount}`, expiresInMs: 30_000 });
+        }
+        return jsonRes({ ok: true });
+      });
+
+      mock.bridge.onAppPause = (cb) => {
+        pauseListeners.add(cb);
+        return () => {
+          pauseListeners.delete(cb);
+        };
+      };
+
+      const origOpenSse = mock.bridge.openSse.bind(mock.bridge);
+      mock.bridge.openSse = async (opts) => {
+        sseHandlers.push({ onOpen: opts.onOpen, onEvent: opts.onEvent });
+        const handle = await origOpenSse(opts);
+        return {
+          close: async () => {
+            closeCount += 1;
+            await handle.close();
+          },
+        };
+      };
+
+      const apiClient = createApiClient({
+        baseUrl: "http://127.0.0.1:39393",
+        token: "tok-sse-watchdog",
+        bridge: mock.bridge,
+      });
+
+      const manager = new SseManager({
+        apiClient,
+        bridge: mock.bridge,
+        livenessTimeoutMs: 45_000,
+        callbacks: {
+          onStatusChange: () => {},
+          onEvent: () => {},
+          onReconnectSync: () => {
+            reconnectSyncCalls += 1;
+          },
+          onUnauthorized: () => {},
+        },
+      });
+
+      manager.start();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sseHandlers).toHaveLength(1);
+      sseHandlers[0]!.onOpen();
+      expect(manager.getStatus()).toBe("live");
+      expect(reconnectSyncCalls).toBe(0);
+
+      // Pause & resume: reconnectNow triggers exactly ONE onReconnectSync when new stream opens
+      for (const cb of pauseListeners) cb();
+      mock.triggerResume();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sseHandlers).toHaveLength(2);
+      expect(reconnectSyncCalls).toBe(0); // not duplicated before onOpen
+      sseHandlers[1]!.onOpen();
+      expect(reconnectSyncCalls).toBe(1);
+
+      // Receiving an event before 45s resets the watchdog
+      await vi.advanceTimersByTimeAsync(30_000);
+      sseHandlers[1]!.onEvent("heartbeat", "");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(sseHandlers).toHaveLength(2); // still alive
+
+      // 45s of total silence triggers watchdog reconnect
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(sseHandlers).toHaveLength(3);
+      expect(closeCount).toBeGreaterThanOrEqual(2);
+
+      manager.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

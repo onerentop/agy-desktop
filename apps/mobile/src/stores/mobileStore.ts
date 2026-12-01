@@ -1606,6 +1606,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     },
 
     async syncAll() {
+      const reqSeq = hostConnectSeq;
+      const targetHostId = get().activeHostId;
+      const isFreshHost = () => reqSeq === hostConnectSeq && get().activeHostId === targetHostId;
       set({ syncing: true });
       try {
         const client = activeApiClient;
@@ -1613,6 +1616,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           ? client
               .getStatus()
               .then((statusRes) => {
+                if (!isFreshHost()) return;
                 set({
                   capabilities: {
                     ...DEFAULT_REMOTE_CAPABILITIES,
@@ -1626,6 +1630,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
               .catch(() => {})
           : Promise.resolve();
         await Promise.all([statusTask, get().loadSessions(), get().loadApprovals()]);
+        if (!isFreshHost()) return;
         if (get().capabilities.quota) {
           void get().loadQuota({ silent: true });
         }
@@ -1635,21 +1640,29 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         const sid = get().activeSessionId;
         if (sid) {
           await get().loadTranscript(sid);
+          if (!isFreshHost()) return;
           if (get().capabilities.diff) {
             void get().loadDiff({ sessionId: sid, silent: true });
           }
         }
       } finally {
-        set({ syncing: false });
+        if (isFreshHost()) {
+          set({ syncing: false });
+        }
       }
     },
 
     async loadSessions(): Promise<Session[]> {
       const host = getActiveHost();
       if (!host?.token) return [];
+      const reqSeq = hostConnectSeq;
+      const targetHostId = host.id;
       const client = ensureClientForActiveHost();
       try {
         const list = await client.listSessions(true);
+        if (reqSeq !== hostConnectSeq || get().activeHostId !== targetHostId) {
+          return get().sessions;
+        }
         const prevActiveId = get().activeSessionId;
         const firstActive = list.find((s) => !s.archived && !s.isScheduled) ?? list[0] ?? null;
         let nextActiveId = prevActiveId;
@@ -1661,6 +1674,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         set({ sessions: list, activeSessionId: nextActiveId });
         return list;
       } catch (err) {
+        if (reqSeq !== hostConnectSeq || get().activeHostId !== targetHostId) {
+          return get().sessions;
+        }
         if (err instanceof MobileApiError && err.code === "unauthorized") {
           handleUnauthorizedError(err.message);
         } else {
@@ -1862,6 +1878,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       const force = Boolean(options?.force);
       const silent = Boolean(options?.silent);
       if (!activeApiClient && !getActiveHost()?.token) return;
+      const reqSeq = hostConnectSeq;
+      const targetHostId = get().activeHostId;
       if (!silent) {
         set((state) => ({
           quota: { ...state.quota, loading: true, error: null },
@@ -1870,6 +1888,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       try {
         const client = ensureClientForActiveHost();
         const data = await client.getQuota(force);
+        if (reqSeq !== hostConnectSeq || get().activeHostId !== targetHostId) {
+          return;
+        }
         set({
           quota: {
             data,
@@ -1879,6 +1900,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           },
         });
       } catch (err) {
+        if (reqSeq !== hostConnectSeq || get().activeHostId !== targetHostId) {
+          return;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         if (!silent) {
           set((state) => ({
@@ -1941,15 +1965,23 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       if (!host?.token || !get().capabilities.approvals) {
         return get().approvals;
       }
+      const reqSeq = hostConnectSeq;
+      const targetHostId = host.id;
       const client = ensureClientForActiveHost();
       try {
         const snapshot = await client.listApprovals();
+        if (reqSeq !== hostConnectSeq || get().activeHostId !== targetHostId) {
+          return get().approvals;
+        }
         set({
           approvals: snapshot,
           pendingApprovalCount: countApprovals(snapshot),
         });
         return snapshot;
       } catch (err) {
+        if (reqSeq !== hostConnectSeq || get().activeHostId !== targetHostId) {
+          return get().approvals;
+        }
         if (err instanceof MobileApiError && err.code === "unauthorized") {
           handleUnauthorizedError(err.message);
         }

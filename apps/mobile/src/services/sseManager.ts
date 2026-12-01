@@ -5,6 +5,7 @@ import { getMobileBridge, type MobileBridge, type SseSubscriptionHandle } from "
 const MAX_BACKOFF_MS = 15_000;
 const BASE_BACKOFF_MS = 1_000;
 const MAX_JITTER_MS = 400;
+const DEFAULT_SSE_LIVENESS_TIMEOUT_MS = 45_000;
 
 /**
  * Computes exponential backoff delay: 1s -> 2s -> 4s -> 8s -> 15s (capped) + random jitter.
@@ -32,6 +33,7 @@ export interface SseManagerOptions {
   bridge?: MobileBridge;
   randomFn?: () => number;
   isOnlineFn?: () => boolean;
+  livenessTimeoutMs?: number;
 }
 
 export class SseManager {
@@ -40,14 +42,17 @@ export class SseManager {
   private readonly bridge: MobileBridge;
   private readonly randomFn: () => number;
   private readonly isOnlineFn: () => boolean;
+  private readonly livenessTimeoutMs: number;
 
   private connectSeq = 0;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private livenessTimer: ReturnType<typeof setTimeout> | null = null;
   private activeHandle: SseSubscriptionHandle | null = null;
   private resumeUnsubscribe: (() => void) | null = null;
   private pauseUnsubscribe: (() => void) | null = null;
   private pausedInBackground = false;
+  private pendingResumeSync = false;
   private everConnected = false;
   private running = false;
   private status: ConnectionStatus = "disconnected";
@@ -60,6 +65,7 @@ export class SseManager {
     this.isOnlineFn =
       options.isOnlineFn ??
       (() => (typeof navigator !== "undefined" ? navigator.onLine !== false : true));
+    this.livenessTimeoutMs = options.livenessTimeoutMs ?? DEFAULT_SSE_LIVENESS_TIMEOUT_MS;
   }
 
   getStatus(): ConnectionStatus {
@@ -82,6 +88,7 @@ export class SseManager {
         this.pausedInBackground = true;
         this.connectSeq += 1;
         this.clearReconnectTimer();
+        this.clearLivenessTimer();
         const handle = this.activeHandle;
         this.activeHandle = null;
         if (handle) {
@@ -96,8 +103,8 @@ export class SseManager {
       const wasPaused = this.pausedInBackground;
       this.pausedInBackground = false;
       if (wasPaused || this.status !== "live") {
+        this.pendingResumeSync = true;
         this.reconnectNow();
-        this.callbacks.onReconnectSync();
       } else {
         this.callbacks.onReconnectSync();
       }
@@ -110,6 +117,7 @@ export class SseManager {
     if (!this.running) return;
     this.pausedInBackground = false;
     this.clearReconnectTimer();
+    this.clearLivenessTimer();
     this.reconnectAttempt = 0;
     void this.connect();
   }
@@ -121,8 +129,10 @@ export class SseManager {
   private stopInternal(emitDisconnected: boolean): void {
     this.running = false;
     this.pausedInBackground = false;
+    this.pendingResumeSync = false;
     this.connectSeq += 1;
     this.clearReconnectTimer();
+    this.clearLivenessTimer();
     if (this.pauseUnsubscribe) {
       this.pauseUnsubscribe();
       this.pauseUnsubscribe = null;
@@ -148,6 +158,23 @@ export class SseManager {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+  }
+
+  private clearLivenessTimer(): void {
+    if (this.livenessTimer !== null) {
+      clearTimeout(this.livenessTimer);
+      this.livenessTimer = null;
+    }
+  }
+
+  private resetLivenessWatchdog(expectedSeq: number): void {
+    this.clearLivenessTimer();
+    if (!this.running || this.livenessTimeoutMs <= 0) return;
+    this.livenessTimer = setTimeout(() => {
+      this.livenessTimer = null;
+      if (!this.running || expectedSeq !== this.connectSeq) return;
+      this.reconnectNow();
+    }, this.livenessTimeoutMs);
   }
 
   private setStatus(next: ConnectionStatus, detail?: string): void {
@@ -196,6 +223,20 @@ export class SseManager {
 
     const sseUrl = `${this.apiClient.baseUrl}/api/events?ticket=${encodeURIComponent(ticket)}`;
     const sseId = `agy-sse-${seq}`;
+    let erroredBeforeResolve = false;
+
+    const markLiveAndSync = () => {
+      const wasReconnect =
+        this.everConnected || this.reconnectAttempt > 0 || this.pendingResumeSync;
+      this.pendingResumeSync = false;
+      this.everConnected = true;
+      this.reconnectAttempt = 0;
+      this.setStatus("live");
+      this.resetLivenessWatchdog(seq);
+      if (wasReconnect) {
+        this.callbacks.onReconnectSync();
+      }
+    };
 
     try {
       const handle = await this.bridge.openSse({
@@ -207,25 +248,14 @@ export class SseManager {
         },
         onOpen: () => {
           if (!this.running || seq !== this.connectSeq) return;
-          const wasReconnect = this.everConnected || this.reconnectAttempt > 0;
-          this.everConnected = true;
-          this.reconnectAttempt = 0;
-          this.setStatus("live");
-          if (wasReconnect) {
-            this.callbacks.onReconnectSync();
-          }
+          markLiveAndSync();
         },
         onEvent: (eventName, data) => {
           if (!this.running || seq !== this.connectSeq) return;
+          this.resetLivenessWatchdog(seq);
           if (eventName === "connected") {
             if (this.status !== "live") {
-              const wasReconnect = this.everConnected || this.reconnectAttempt > 0;
-              this.everConnected = true;
-              this.reconnectAttempt = 0;
-              this.setStatus("live");
-              if (wasReconnect) {
-                this.callbacks.onReconnectSync();
-              }
+              markLiveAndSync();
             }
             return;
           }
@@ -241,6 +271,8 @@ export class SseManager {
         },
         onError: (message, status) => {
           if (!this.running || seq !== this.connectSeq) return;
+          erroredBeforeResolve = true;
+          this.clearLivenessTimer();
           const current = this.activeHandle;
           this.activeHandle = null;
           if (current) {
@@ -258,7 +290,14 @@ export class SseManager {
         },
       });
 
-      if (!this.running || seq !== this.connectSeq) {
+      if (
+        !this.running ||
+        seq !== this.connectSeq ||
+        erroredBeforeResolve ||
+        this.status === "disconnected" ||
+        this.status === "unauthorized" ||
+        this.status === "offline"
+      ) {
         await handle.close().catch(() => {
           // ignore
         });

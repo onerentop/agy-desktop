@@ -363,12 +363,30 @@ function createWebBridge(): MobileBridge {
         const data = (ev as MessageEvent<string>).data;
         options.onEvent("connected", typeof data === "string" ? data : String(data ?? ""));
       };
+      const handleHeartbeat = (ev: Event) => {
+        if (closed) return;
+        const data = (ev as MessageEvent<string>).data;
+        options.onEvent("heartbeat", typeof data === "string" ? data : String(data ?? ""));
+      };
       const handleMessage = (ev: MessageEvent) => {
         if (closed) return;
         options.onEvent("message", typeof ev.data === "string" ? ev.data : String(ev.data ?? ""));
       };
+      const closeSource = () => {
+        if (closed) return;
+        closed = true;
+        es.removeEventListener("agy", handleAgy);
+        es.removeEventListener("connected", handleConnected);
+        es.removeEventListener("heartbeat", handleHeartbeat);
+        es.removeEventListener("ping", handleHeartbeat);
+        es.onopen = null;
+        es.onmessage = null;
+        es.onerror = null;
+        es.close();
+      };
       const handleError = () => {
         if (closed) return;
+        closeSource();
         options.onError("SSE connection lost");
       };
 
@@ -377,17 +395,12 @@ function createWebBridge(): MobileBridge {
       es.onerror = handleError;
       es.addEventListener("agy", handleAgy);
       es.addEventListener("connected", handleConnected);
+      es.addEventListener("heartbeat", handleHeartbeat);
+      es.addEventListener("ping", handleHeartbeat);
 
       return {
         close: async () => {
-          if (closed) return;
-          closed = true;
-          es.removeEventListener("agy", handleAgy);
-          es.removeEventListener("connected", handleConnected);
-          es.onopen = null;
-          es.onmessage = null;
-          es.onerror = null;
-          es.close();
+          closeSource();
         },
       };
     },
