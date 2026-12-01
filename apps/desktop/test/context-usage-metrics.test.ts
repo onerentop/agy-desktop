@@ -10,6 +10,7 @@ import {
   estimateToolCallArgsTokens,
   formatCompactTokens,
   formatDurationCompact,
+  inferContextWindowForModel,
   isThinkingIncludedInOutput,
   mergeTimeIntervalsMs,
   openTelemetryWaitWindow,
@@ -1114,5 +1115,47 @@ describe("Context usage inspector & live token throughput metrics", () => {
     });
     expect(settledToolOnly.lastTurnOutputTokensMeasured).toBeGreaterThan(1_200);
     expect(settledToolOnly.lastTurnOutputEstimated).toBe(true);
+  });
+
+  it("infers 1M context window for custom orchestrator with Gemini 4 Neon/Hydrogen and takes min when paired with Claude", () => {
+    expect(
+      inferContextWindowForModel("agy-custom-orchestrator", {
+        plannerModelId: "gemini-4-neon",
+        executorModelId: "gemini-4-hydrogen",
+      }),
+    ).toEqual({ tokens: 1_000_000, estimated: true });
+
+    expect(
+      inferContextWindowForModel("agy-custom-orchestrator", {
+        plannerModelId: "gemini-4-neon",
+        executorModelId: "claude-sonnet-4-5",
+      }),
+    ).toEqual({ tokens: 200_000, estimated: true });
+
+    expect(inferContextWindowForModel("gemini-4-hydrogen").tokens).toBe(1_000_000);
+    expect(inferContextWindowForModel("gemini-4-carbon").tokens).toBe(1_000_000);
+
+    const view = computeContextInspectorView({
+      blocks: [],
+      turns: [],
+      liveText: "",
+      liveThinking: "",
+      liveTools: [],
+      isRunning: false,
+      telemetry: {
+        ...createEmptySessionTelemetry(),
+        contextWindow: null,
+        contextUsed: 375_400,
+      },
+      modelId: "agy-custom-orchestrator",
+      orchestratorModels: {
+        plannerModelId: "gemini-4-neon",
+        executorModelId: "gemini-4-hydrogen",
+      },
+      nowMs: 100_000,
+    });
+    expect(view.contextWindow).toBe(1_000_000);
+    expect(view.remainingTokens).toBe(624_600);
+    expect(view.remainPct).toBe(62);
   });
 });

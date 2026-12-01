@@ -1,4 +1,9 @@
-import type { TranscriptBlock, Turn, WorkerMetricsSummary } from "@agy-desktop/shared";
+import {
+  isCustomOrchestratorModel,
+  type TranscriptBlock,
+  type Turn,
+  type WorkerMetricsSummary,
+} from "@agy-desktop/shared";
 import type { LiveToolCall } from "../stores/appStore.ts";
 
 export interface SessionTelemetry {
@@ -96,12 +101,38 @@ export function estimateTextTokens(text: string): number {
   return Math.max(1, Math.ceil(cjk / 1.5 + nonCjk / 3.8));
 }
 
-export function inferContextWindowForModel(modelId: string | null | undefined): {
+export function inferContextWindowForModel(
+  modelId: string | null | undefined,
+  orchestratorModels?: {
+    plannerModelId?: string | null;
+    executorModelId?: string | null;
+  },
+): {
   tokens: number;
   estimated: boolean;
 } {
+  if (isCustomOrchestratorModel(modelId)) {
+    const candidates = [
+      orchestratorModels?.plannerModelId,
+      orchestratorModels?.executorModelId,
+    ].filter((id): id is string => Boolean(id && id.trim()));
+    if (candidates.length > 0) {
+      const minTokens = Math.min(...candidates.map((id) => inferContextWindowForModel(id).tokens));
+      return { tokens: minTokens, estimated: true };
+    }
+    return { tokens: 1_000_000, estimated: true };
+  }
   const id = (modelId ?? "").toLowerCase();
-  if (!id || id.includes("gemini") || id.includes("neon") || id.includes("antigravity")) {
+  if (
+    !id ||
+    id.includes("gemini") ||
+    id.includes("neon") ||
+    id.includes("hydrogen") ||
+    id.includes("carbon") ||
+    id.includes("argon") ||
+    id.includes("orchestrator") ||
+    id.includes("antigravity")
+  ) {
     return { tokens: 1_000_000, estimated: true };
   }
   if (id.includes("claude")) {
@@ -595,6 +626,10 @@ export function computeContextInspectorView(input: {
   isRunning: boolean;
   telemetry: SessionTelemetry | undefined;
   modelId: string | null | undefined;
+  orchestratorModels?: {
+    plannerModelId?: string | null;
+    executorModelId?: string | null;
+  };
   nowMs: number;
   workerMetrics?: WorkerMetricsSummary[];
   activeWorkerLiveMeta?: Array<{
@@ -614,12 +649,13 @@ export function computeContextInspectorView(input: {
     isRunning,
     telemetry,
     modelId,
+    orchestratorModels,
     nowMs,
     workerMetrics = [],
     activeWorkerLiveMeta = [],
   } = input;
 
-  const inferredWin = inferContextWindowForModel(modelId);
+  const inferredWin = inferContextWindowForModel(modelId, orchestratorModels);
   const contextWindow =
     telemetry?.contextWindow && telemetry.contextWindow > 0
       ? telemetry.contextWindow

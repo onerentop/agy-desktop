@@ -1685,6 +1685,14 @@ export function Composer({
               <ContextUsagePopover
                 sessionId={session.id}
                 modelId={activeModel?.id ?? session.modelId}
+                orchestratorModels={
+                  isCustomOrch && effectiveOrchPair
+                    ? {
+                        plannerModelId: effectiveOrchPair.planner.modelId,
+                        executorModelId: effectiveOrchPair.executor.modelId,
+                      }
+                    : undefined
+                }
                 open={openPopover === "context"}
                 onToggle={() => setOpenPopover(openPopover === "context" ? null : "context")}
                 onClose={() => setOpenPopover(null)}

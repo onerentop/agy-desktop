@@ -17,12 +17,14 @@ const EMPTY_WORKER_METRICS: WorkerMetricsSummary[] = [];
 export function ContextUsagePopover({
   sessionId,
   modelId,
+  orchestratorModels,
   open,
   onToggle,
   onClose,
 }: {
   sessionId: string;
   modelId: string | null | undefined;
+  orchestratorModels?: { plannerModelId?: string | null; executorModelId?: string | null };
   open: boolean;
   onToggle: () => void;
   onClose: () => void;
@@ -93,6 +95,7 @@ export function ContextUsagePopover({
         isRunning,
         telemetry,
         modelId,
+        orchestratorModels,
         nowMs,
         workerMetrics,
         activeWorkerLiveMeta,
@@ -106,6 +109,7 @@ export function ContextUsagePopover({
       isRunning,
       telemetry,
       modelId,
+      orchestratorModels,
       nowMs,
       workerMetrics,
       activeWorkerLiveMeta,
