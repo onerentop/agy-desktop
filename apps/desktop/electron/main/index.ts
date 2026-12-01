@@ -20,7 +20,7 @@ import { readEffectiveDataDir } from "./dataRelocation.ts";
 import { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import { ExtensionsService } from "./extensionsService.ts";
 import { RustHostClient } from "./hostClient.ts";
-import { registerIpcHandlers } from "./ipc.ts";
+import { registerIpcHandlers, resolveLocalImageToDataUrl } from "./ipc.ts";
 import { LanWebUiServer, type RemotePreviewTarget } from "./lanWebUiServer.ts";
 import { LauncherService } from "./launcherService.ts";
 import { LocalAppsService } from "./localApps.ts";
@@ -617,12 +617,14 @@ app
       listSessions: (opts) =>
         activeHost.call("session.list", { includeArchived: Boolean(opts?.includeArchived) }),
       getSessionTranscript: async (sessionId) => {
-        const [session, blocks, allPlans, todos] = await Promise.all([
+        const [session, blocks, allPlans, todos, projectPath] = await Promise.all([
           activeHost.call("session.get", { id: sessionId }),
           activeHost.call("transcript.list", { sessionId }),
           activeHost.call("plan.list", { sessionId }).catch(() => []),
           activeHost.call("todo.list", { sessionId }).catch(() => []),
+          resolveSessionProjectPath(sessionId),
         ]);
+        activeAgent.approveToolImagesFromBlocks(blocks, projectPath);
         const activeIds = new Set(activeAgent.listActiveSessionIds());
         return {
           session,
@@ -863,6 +865,38 @@ app
           throw new Error("Session is not bound to a workspace");
         }
         return activeHost.call("files.readText", { projectPath, relPath });
+      },
+      readSessionImage: async (sessionId, rawPath) => {
+        const sess = await activeHost.call("session.get", { id: sessionId }).catch(() => null);
+        if (!sess) {
+          throw Object.assign(new Error(`Session not found: ${sessionId}`), { statusCode: 404 });
+        }
+        const [projectPath, projects] = await Promise.all([
+          resolveSessionProjectPath(sessionId),
+          activeHost.call("project.list", { includeArchived: true }).catch(() => []),
+        ]);
+        const projectRoots = projects.flatMap((p) => [p.rootPath, ...p.roots.map((r) => r.path)]);
+        const resolved = resolveLocalImageToDataUrl(rawPath, {
+          workspacePath: projectPath ?? null,
+          allowedRoots: [
+            path.join(userDataDir, "browser-screenshots"),
+            path.join(userDataDir, "pasted-images"),
+            path.join(userDataDir, "profiles"),
+            ...projectRoots,
+          ],
+          approvedFiles: activeAgent.getApprovedToolImagePaths(),
+          maxBytes: 10 * 1024 * 1024,
+        });
+        if (!resolved.ok || !resolved.dataUrl) {
+          return { ok: false, error: resolved.error || "Image not found or outside allowed scope" };
+        }
+        const mimeMatch = /^data:([^;]+);base64,/i.exec(resolved.dataUrl);
+        return {
+          ok: true,
+          dataUrl: resolved.dataUrl,
+          mimeType: mimeMatch?.[1] ?? "image/png",
+          fileName: path.basename(resolved.resolvedPath || rawPath),
+        };
       },
       listBgProcesses: async (sessionId, options) => {
         if (options?.all) {

@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   type AcpAccountTier,
   type AcpMcpServerInput,
@@ -64,7 +65,10 @@ import {
   type SessionTodo,
   type SlashCommand,
   type TodoInput,
+  type ToolImageSource,
   type TranscriptBlock,
+  extractToolCallImagePaths,
+  isPreviewableImagePath,
 } from "@agy-desktop/shared";
 import { clipboard, shell } from "electron";
 import { evaluateSubagentToolPolicy } from "./builtinSubagents.ts";
@@ -178,7 +182,7 @@ export function settleTodosOnTurnEnd(
 
 const HOT_CACHE_TTL_MS = 5_000;
 
-export const ORCHESTRATOR_REVIEW_CADENCE_CALLS = 30;
+export const ORCHESTRATOR_REVIEW_CADENCE_CALLS = 60;
 export const MAX_ORCHESTRATOR_HANDOFFS = 7;
 
 const ORCHESTRATOR_HANDOFF_TOOL_NAME_RE =
@@ -270,10 +274,60 @@ interface OrchestratorTurnState {
   execToolCallsSinceReview: number;
   reviewDueTriggered: boolean;
   userSteeredDuringExec: boolean;
+  planReadOnlyBlocked: boolean;
+  planReadOnlyRecoveryCount: number;
   pendingHandoff:
     | { type: "exit_plan"; plan: string }
     | { type: "enter_plan"; reason: string }
     | null;
+}
+
+/**
+ * Resolves whether the Orchestrator loop should automatically hand back control from Executor to
+ * Planner when a stage finishes without an explicit `orchestrator_enter_plan` call.
+ */
+export function resolveAutomaticOrchestratorHandoff(input: {
+  phase: "planning" | "executing";
+  handoffCount: number;
+  maxHandoffs: number;
+  userSteeredDuringExec: boolean;
+  reviewDueTriggered: boolean;
+  lastStageHadText: boolean;
+  hasTurnFailure: boolean;
+  locale?: "zh-CN" | "en-US" | null;
+}): { type: "enter_plan"; reason: string } | null {
+  if (input.phase !== "executing" || input.handoffCount >= input.maxHandoffs - 1) {
+    return null;
+  }
+  const isZh = (input.locale ?? "zh-CN") === "zh-CN";
+  if (input.userSteeredDuringExec) {
+    return {
+      type: "enter_plan",
+      reason: isZh
+        ? "用户在执行阶段插话发出了新的引导要求，已交回 Planner 复核。"
+        : "The user injected mid-execution steered guidance; returning to Planner for review.",
+    };
+  }
+  if (input.hasTurnFailure) {
+    return null;
+  }
+  if (input.reviewDueTriggered && !input.lastStageHadText) {
+    return {
+      type: "enter_plan",
+      reason: isZh
+        ? "执行阶段已触发周期复核且尚未向用户输出最终总结，已自动交回 Planner 核对进度并续派剩余步骤。"
+        : "Periodic review cadence triggered without a final user summary; returning to Planner to verify progress and continue remaining steps.",
+    };
+  }
+  if (!input.lastStageHadText) {
+    return {
+      type: "enter_plan",
+      reason: isZh
+        ? "执行阶段未输出面向用户的最终回复即提前结束，已自动交回 Planner 核对现状并决定继续执行或总结。"
+        : "The Executor ended without producing a user-facing summary; returning to Planner to inspect state and resume or summarize.",
+    };
+  }
+  return null;
 }
 
 interface TurnAccumulator {
@@ -433,6 +487,80 @@ export class AgentBridge {
   private readonly appliedTurnDirectivesBySession = new Map<string, string>();
   private readonly cleanedManagedProfiles = new Set<string>();
   private readonly notifiedUntrustedHooks = new Set<string>();
+  private readonly approvedToolImagePaths = new Set<string>();
+
+  getApprovedToolImagePaths(): ReadonlySet<string> {
+    return this.approvedToolImagePaths;
+  }
+
+  private recordApprovedToolImagePath(rawPath: string, workspacePath?: string | null): void {
+    const trimmed = rawPath.trim();
+    if (!trimmed || !isPreviewableImagePath(trimmed)) return;
+    let decoded = trimmed.replace(/[?#].*$/, "");
+    if (/^file:\/\//i.test(decoded)) {
+      try {
+        decoded = fileURLToPath(decoded);
+      } catch {
+        decoded = decoded.replace(/^file:\/\/\/?/i, "");
+      }
+    }
+    if (/^\/[a-zA-Z]:[\\/]/.test(decoded)) {
+      decoded = decoded.slice(1);
+    }
+    let resolved: string;
+    if (path.isAbsolute(decoded) || /^[a-zA-Z]:[\\/]/.test(decoded)) {
+      resolved = path.resolve(decoded);
+    } else if (workspacePath?.trim()) {
+      resolved = path.resolve(workspacePath.trim(), decoded);
+    } else {
+      return;
+    }
+    const MAX_APPROVED_TOOL_IMAGES = 500;
+    if (this.approvedToolImagePaths.has(resolved)) {
+      this.approvedToolImagePaths.delete(resolved);
+    } else if (this.approvedToolImagePaths.size >= MAX_APPROVED_TOOL_IMAGES) {
+      const oldest = this.approvedToolImagePaths.values().next().value;
+      if (oldest !== undefined) {
+        this.approvedToolImagePaths.delete(oldest);
+      }
+    }
+    this.approvedToolImagePaths.add(resolved);
+  }
+
+  approveToolImagesFromToolCall(tool: ToolImageSource, workspacePath?: string | null): void {
+    const paths = extractToolCallImagePaths(tool);
+    for (const p of paths) {
+      this.recordApprovedToolImagePath(p, workspacePath);
+    }
+  }
+
+  approveToolImagesFromBlocks(
+    blocks: ReadonlyArray<TranscriptBlock>,
+    workspacePath?: string | null,
+  ): void {
+    for (const block of blocks) {
+      if (block.kind !== "tool_call" || !block.payload || typeof block.payload !== "object") {
+        continue;
+      }
+      const p = block.payload as Record<string, unknown>;
+      this.approveToolImagesFromToolCall(
+        {
+          title: typeof p.title === "string" ? p.title : undefined,
+          kind: typeof p.kind === "string" ? p.kind : undefined,
+          status: typeof p.status === "string" ? p.status : undefined,
+          rawInput:
+            p.rawInput && typeof p.rawInput === "object" && !Array.isArray(p.rawInput)
+              ? (p.rawInput as Record<string, unknown>)
+              : undefined,
+          output: typeof p.output === "string" ? p.output : undefined,
+          changedPaths: Array.isArray(p.changedPaths)
+            ? p.changedPaths.filter((x): x is string => typeof x === "string")
+            : undefined,
+        },
+        workspacePath,
+      );
+    }
+  }
   private readonly accountTierByProfile = new Map<string, AcpAccountTier>();
   private readonly officialQuotaByProfile = new Map<string, OfficialQuotaSnapshot>();
   private readonly officialQuotaInFlight = new Map<
@@ -3006,6 +3134,8 @@ export class AgentBridge {
               execToolCallsSinceReview: 0,
               reviewDueTriggered: false,
               userSteeredDuringExec: false,
+              planReadOnlyBlocked: false,
+              planReadOnlyRecoveryCount: 0,
               pendingHandoff: null,
             };
           }
@@ -3320,18 +3450,48 @@ export class AgentBridge {
               let pending = st.pendingHandoff;
               st.pendingHandoff = null;
 
+              if (!pending) {
+                pending = resolveAutomaticOrchestratorHandoff({
+                  phase: st.phase,
+                  handoffCount: st.handoffCount,
+                  maxHandoffs: MAX_ORCHESTRATOR_HANDOFFS,
+                  userSteeredDuringExec: st.userSteeredDuringExec,
+                  reviewDueTriggered: st.reviewDueTriggered,
+                  lastStageHadText,
+                  hasTurnFailure: Boolean(res.turnFailure),
+                  locale: cfg.locale,
+                });
+              }
+
               if (
                 !pending &&
-                st.phase === "executing" &&
-                st.userSteeredDuringExec &&
-                st.handoffCount < MAX_ORCHESTRATOR_HANDOFFS - 1
+                st.phase === "planning" &&
+                st.planReadOnlyBlocked &&
+                !lastStageHadText &&
+                !res.turnFailure &&
+                st.planReadOnlyRecoveryCount < 1
               ) {
-                pending = {
-                  type: "enter_plan",
-                  reason: isZhLocale
-                    ? "用户在执行阶段插话发出了新的引导要求，已交回 Planner 复核。"
-                    : "The user injected mid-execution steered guidance; returning to Planner for review.",
-                };
+                st.planReadOnlyBlocked = false;
+                st.planReadOnlyRecoveryCount += 1;
+                const recoveryPrompt = isZhLocale
+                  ? "[规划阶段只读锁恢复]\n你刚才调用的写入/编辑/桌面操作工具因规划阶段只读锁被系统拦截。请勿在规划阶段直接修改文件，请立即调用 `orchestrator_exit_plan({ plan })` 将具体修改方案移交 Executor 执行（若纯属无需改动的问答，请直接回复用户）。"
+                  : "[PLANNER READ-ONLY RECOVERY]\nYour previous mutating tool call was blocked by the Planner read-only lock. Do not edit files in the Planner phase; call `orchestrator_exit_plan({ plan })` now to hand off edits to the Executor (or answer the user directly if no edits are needed).";
+                textLenBeforeStage = acc.totalTextContent.length;
+                res = await this.dispatchPromptAndWaitWithSteers(
+                  acc,
+                  runtime,
+                  turn.id,
+                  recoveryPrompt,
+                  [],
+                );
+                if (acc.finalized) {
+                  return;
+                }
+                await acc.persistChain.catch(() => {});
+                lastStageHadText =
+                  acc.totalTextContent.length > textLenBeforeStage ||
+                  acc.textContent.trim().length > 0;
+                continue;
               }
 
               if (pending && st.handoffCount < MAX_ORCHESTRATOR_HANDOFFS) {
@@ -3360,6 +3520,7 @@ export class AgentBridge {
                   st.execToolCallsSinceReview = 0;
                   st.reviewDueTriggered = false;
                   st.userSteeredDuringExec = false;
+                  st.planReadOnlyBlocked = false;
                   acc.modelId = runtime.currentModel ?? st.pair.executor.modelId;
 
                   this.emitEvent({
@@ -3397,6 +3558,7 @@ export class AgentBridge {
                   st.execToolCallsSinceReview = 0;
                   st.reviewDueTriggered = false;
                   st.userSteeredDuringExec = false;
+                  st.planReadOnlyBlocked = false;
                   acc.modelId = runtime.currentModel ?? st.pair.planner.modelId;
 
                   this.emitEvent({
@@ -4125,6 +4287,7 @@ export class AgentBridge {
           activeTurn?.orchestratorState?.phase === "planning" &&
           isOrchestratorPlanBlockedTool(input.toolKind, input.toolTitle, input.rawInput)
         ) {
+          activeTurn.orchestratorState.planReadOnlyBlocked = true;
           return {
             ...res,
             decision: "deny" as const,
@@ -4137,14 +4300,19 @@ export class AgentBridge {
           st.execToolCallsSinceReview += 1;
           if (
             st.execToolCallsSinceReview > ORCHESTRATOR_REVIEW_CADENCE_CALLS &&
+            !st.reviewDueTriggered &&
             st.handoffCount < MAX_ORCHESTRATOR_HANDOFFS - 1
           ) {
             st.reviewDueTriggered = true;
-            return {
-              ...res,
-              decision: "deny" as const,
-              reason: `[plan review due] ${ORCHESTRATOR_REVIEW_CADENCE_CALLS} tool calls have run since the last handoff. Stop and call orchestrator_enter_plan(reason) now with your progress report so the Planner model can review.`,
-            };
+            const runtime = this.pool.get(input.sessionId);
+            if (runtime?.isRunning && runtime.canSteer) {
+              const reviewSteerPrompt = `[plan review due] 已累计执行超过 ${ORCHESTRATOR_REVIEW_CADENCE_CALLS} 次工具调用。请在本批工具完成后检查进度：若计划步骤与校验均已全部完成，请直接向用户汇报最终结果；若仍有未完成步骤或阻塞，请立即调用 orchestrator_enter_plan({ reason }) 交回 Planner 复核。`;
+              const steerPromise = runtime
+                .sendPrompt(activeTurn.turnId, reviewSteerPrompt, [], { isSteer: true })
+                .then((r) => ({ stopReason: r.stopReason, failed: false }))
+                .catch(() => ({ stopReason: "error", failed: true }));
+              activeTurn.pendingSteerPromises.push(steerPromise);
+            }
           }
         }
         if (subagentPolicy && res.decision !== "deny") {
@@ -4403,6 +4571,9 @@ export class AgentBridge {
         output: resolvedOutput,
         changedPaths: mergedPaths.size > 0 ? [...mergedPaths] : undefined,
       };
+      if (payload.status !== "failed") {
+        this.approveToolImagesFromToolCall(payload, acc.projectPath);
+      }
       if (backfilledFromPending && resolvedOutput) {
         this.emitEvent({
           type: "tool_call",

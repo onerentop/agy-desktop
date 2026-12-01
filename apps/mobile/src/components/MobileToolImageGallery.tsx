@@ -1,0 +1,228 @@
+import type { ToolViewedImage } from "@agy-desktop/shared";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useMobileStore } from "../stores/mobileStore.ts";
+
+const MAX_MOBILE_TOOL_IMAGE_CACHE = 48;
+const mobileToolImageCache = new Map<string, { dataUrl: string; fileName: string }>();
+
+function getCachedMobileToolImage(key: string) {
+  const hit = mobileToolImageCache.get(key);
+  if (!hit) return null;
+  mobileToolImageCache.delete(key);
+  mobileToolImageCache.set(key, hit);
+  return hit;
+}
+
+function setCachedMobileToolImage(key: string, value: { dataUrl: string; fileName: string }) {
+  if (mobileToolImageCache.has(key)) {
+    mobileToolImageCache.delete(key);
+  } else if (mobileToolImageCache.size >= MAX_MOBILE_TOOL_IMAGE_CACHE) {
+    const oldest = mobileToolImageCache.keys().next().value;
+    if (oldest !== undefined) mobileToolImageCache.delete(oldest);
+  }
+  mobileToolImageCache.set(key, value);
+}
+
+export function MobileToolImageGallery({
+  images,
+  sessionId,
+}: {
+  images: ReadonlyArray<ToolViewedImage>;
+  sessionId: string | null;
+}) {
+  const supportsToolImages = useMobileStore((s) => Boolean(s.capabilities.toolImages));
+  const readSessionImage = useMobileStore((s) => s.readSessionImage);
+
+  const [loadedMap, setLoadedMap] = useState<Record<string, { dataUrl: string; fileName: string }>>(
+    {},
+  );
+  const inFlightKeysRef = useRef(new Set<string>());
+  const failedKeysRef = useRef(new Set<string>());
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!supportsToolImages || !sessionId || images.length === 0) return;
+    let active = true;
+
+    for (const img of images) {
+      if (img.pending) continue;
+      const cacheKey = `${sessionId}|${img.path}`;
+      const hit = getCachedMobileToolImage(cacheKey);
+      if (hit) {
+        setLoadedMap((prev) => (prev[cacheKey] ? prev : { ...prev, [cacheKey]: hit }));
+        continue;
+      }
+      if (failedKeysRef.current.has(cacheKey) || inFlightKeysRef.current.has(cacheKey)) continue;
+      inFlightKeysRef.current.add(cacheKey);
+
+      void readSessionImage(img.path, sessionId)
+        .then((res) => {
+          inFlightKeysRef.current.delete(cacheKey);
+          if (!active) return;
+          if (res.ok && res.dataUrl) {
+            const entry = {
+              dataUrl: res.dataUrl,
+              fileName: res.fileName || img.label,
+            };
+            setCachedMobileToolImage(cacheKey, entry);
+            setLoadedMap((prev) => ({ ...prev, [cacheKey]: entry }));
+          } else {
+            failedKeysRef.current.add(cacheKey);
+          }
+        })
+        .catch(() => {
+          inFlightKeysRef.current.delete(cacheKey);
+          failedKeysRef.current.add(cacheKey);
+        });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [supportsToolImages, sessionId, images, readSessionImage]);
+
+  const { renderItems, lightboxItems } = useMemo(() => {
+    if (!supportsToolImages || !sessionId) {
+      return { renderItems: [], lightboxItems: [] };
+    }
+    const items: Array<
+      | { kind: "pending"; key: string; label: string }
+      | {
+          kind: "loaded";
+          key: string;
+          label: string;
+          dataUrl: string;
+          lightboxIdx: number;
+        }
+    > = [];
+    const lbItems: Array<{ dataUrl: string; label: string }> = [];
+
+    for (const img of images) {
+      const cacheKey = `${sessionId}|${img.path}`;
+      if (img.pending) {
+        items.push({ kind: "pending", key: `pending:${img.path}`, label: img.label });
+        continue;
+      }
+      const loaded = loadedMap[cacheKey] ?? getCachedMobileToolImage(cacheKey);
+      if (loaded) {
+        const idx = lbItems.length;
+        lbItems.push({
+          dataUrl: loaded.dataUrl,
+          label: loaded.fileName || img.label,
+        });
+        items.push({
+          kind: "loaded",
+          key: cacheKey,
+          label: img.label,
+          dataUrl: loaded.dataUrl,
+          lightboxIdx: idx,
+        });
+      }
+    }
+    return { renderItems: items, lightboxItems: lbItems };
+  }, [supportsToolImages, sessionId, images, loadedMap]);
+
+  if (renderItems.length === 0) return null;
+
+  const activeLightboxItem =
+    lightboxIndex !== null && lightboxItems[lightboxIndex] ? lightboxItems[lightboxIndex] : null;
+
+  return (
+    <>
+      <div className="mt-2 ml-1 flex flex-wrap items-start gap-2">
+        {renderItems.map((item) =>
+          item.kind === "pending" ? (
+            <div
+              key={item.key}
+              role="status"
+              title={item.label}
+              aria-label={item.label}
+              className="h-[132px] w-[88px] shrink-0 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+            />
+          ) : (
+            <button
+              key={item.key}
+              type="button"
+              title={item.label}
+              onClick={() => setLightboxIndex(item.lightboxIdx)}
+              className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] transition active:scale-[0.98]"
+            >
+              <img
+                src={item.dataUrl}
+                alt={item.label}
+                loading="lazy"
+                decoding="async"
+                className="block max-h-[152px] max-w-[220px] w-auto object-contain"
+              />
+            </button>
+          ),
+        )}
+      </div>
+
+      {activeLightboxItem ? (
+        <div
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/90 p-4 backdrop-blur-sm"
+          onClick={() => setLightboxIndex(null)}
+        >
+          <div
+            className="absolute inset-x-4 top-4 flex items-center justify-between gap-3 text-slate-100"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="min-w-0 truncate font-mono text-[12px]">
+              {activeLightboxItem.label}
+              {lightboxItems.length > 1 && lightboxIndex !== null
+                ? ` (${lightboxIndex + 1}/${lightboxItems.length})`
+                : ""}
+            </span>
+            <button
+              type="button"
+              aria-label="关闭预览"
+              onClick={() => setLightboxIndex(null)}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/20 bg-slate-900/80 text-slate-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div
+            className="relative flex max-h-[82vh] max-w-[94vw] items-center justify-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {lightboxItems.length > 1 && lightboxIndex !== null ? (
+              <button
+                type="button"
+                aria-label="上一张"
+                onClick={() =>
+                  setLightboxIndex(
+                    (lightboxIndex - 1 + lightboxItems.length) % lightboxItems.length,
+                  )
+                }
+                className="absolute left-2 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-slate-900/75 text-white"
+              >
+                <ChevronLeft className="h-5 w-5" />
+              </button>
+            ) : null}
+
+            <img
+              src={activeLightboxItem.dataUrl}
+              alt={activeLightboxItem.label}
+              className="block max-h-[80vh] max-w-[92vw] rounded-lg object-contain shadow-2xl"
+            />
+
+            {lightboxItems.length > 1 && lightboxIndex !== null ? (
+              <button
+                type="button"
+                aria-label="下一张"
+                onClick={() => setLightboxIndex((lightboxIndex + 1) % lightboxItems.length)}
+                className="absolute right-2 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-slate-900/75 text-white"
+              >
+                <ChevronRight className="h-5 w-5" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}

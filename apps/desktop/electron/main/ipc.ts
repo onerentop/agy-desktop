@@ -126,6 +126,7 @@ const ALLOWED_IMAGE_MIMES: Record<string, string> = {
   ".gif": "image/gif",
   ".bmp": "image/bmp",
   ".ico": "image/x-icon",
+  ".avif": "image/avif",
   ".svg": "image/svg+xml",
 };
 
@@ -162,6 +163,7 @@ export function resolveLocalImageToDataUrl(
     workspacePath?: string | null;
     allowedRoots: string[];
     approvedFiles?: ReadonlySet<string>;
+    maxBytes?: number;
   },
 ): { ok: boolean; dataUrl?: string; resolvedPath?: string; error?: string } {
   const cleaned = rawSrc.trim().replace(/[?#].*$/, "");
@@ -229,8 +231,12 @@ export function resolveLocalImageToDataUrl(
     if (!isApprovedFile && !isPathInsideAnyRoot(candidate, allAllowedRoots)) {
       return { ok: false, error: "Image path is outside allowed workspace/data directories." };
     }
-    if (stat.size > MAX_INLINE_IMAGE_BYTES) {
-      return { ok: false, error: "Image exceeds 15 MB inline display limit." };
+    const maxAllowedBytes = options.maxBytes ?? MAX_INLINE_IMAGE_BYTES;
+    if (stat.size > maxAllowedBytes) {
+      return {
+        ok: false,
+        error: `Image exceeds ${Math.round(maxAllowedBytes / (1024 * 1024))} MB inline display limit.`,
+      };
     }
     try {
       const buf = fs.readFileSync(candidate);
@@ -1832,11 +1838,22 @@ export function registerIpcHandlers(deps: {
     launcher.hide();
   });
   ipcMain.handle("native:refreshTray", () => onRefreshTray());
+  const resolveSessionWorkspaceForImages = async (sessionId: string): Promise<string | null> => {
+    const sess = await host.call("session.get", { id: sessionId }).catch(() => null);
+    if (!sess) return null;
+    if (sess.worktreePath?.trim()) return sess.worktreePath.trim();
+    if (sess.projectId) {
+      const projects = await host.call("project.list", { includeArchived: true }).catch(() => []);
+      const proj = projects.find((p) => p.id === sess.projectId);
+      if (proj?.rootPath?.trim()) return proj.rootPath.trim();
+    }
+    return null;
+  };
   ipcMain.handle(
     "sessions:getTranscript",
     async (_ev, sessionId: string, options?: { limit?: number; beforeSeq?: number | null }) => {
       const usePage = typeof options?.limit === "number" && options.limit > 0;
-      const [turns, blockData, planApprovals] = await Promise.all([
+      const [turns, blockData, planApprovals, workspacePath] = await Promise.all([
         host.call("turn.list", { sessionId }),
         usePage
           ? host.call("transcript.listPage", {
@@ -1846,8 +1863,10 @@ export function registerIpcHandlers(deps: {
             })
           : host.call("transcript.list", { sessionId }),
         host.call("plan.list", { sessionId }),
+        resolveSessionWorkspaceForImages(sessionId),
       ]);
       const blocks = Array.isArray(blockData) ? blockData : blockData.blocks;
+      agent.approveToolImagesFromBlocks(blocks, workspacePath);
       const hasMoreBlocks = Array.isArray(blockData) ? false : blockData.hasMore;
       const totalBlockCount = Array.isArray(blockData) ? blocks.length : blockData.totalCount;
       const oldestBlockSeq = Array.isArray(blockData)
@@ -1869,11 +1888,16 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(
     "sessions:loadOlderBlocks",
     async (_ev, sessionId: string, beforeSeq: number, limit?: number) => {
-      return host.call("transcript.listPage", {
-        sessionId,
-        beforeSeq,
-        limit: limit ?? 120,
-      });
+      const [page, workspacePath] = await Promise.all([
+        host.call("transcript.listPage", {
+          sessionId,
+          beforeSeq,
+          limit: limit ?? 120,
+        }),
+        resolveSessionWorkspaceForImages(sessionId),
+      ]);
+      agent.approveToolImagesFromBlocks(page.blocks, workspacePath);
+      return page;
     },
   );
 
@@ -2062,6 +2086,10 @@ export function registerIpcHandlers(deps: {
       assertTrustedIpcSender(ev);
       const projects = await host.call("project.list", { includeArchived: true }).catch(() => []);
       const projectRoots = projects.flatMap((p) => [p.rootPath, ...p.roots.map((r) => r.path)]);
+      const combinedApproved = new Set([
+        ...approvedImageAttachmentPaths,
+        ...agent.getApprovedToolImagePaths(),
+      ]);
       return resolveLocalImageToDataUrl(src, {
         workspacePath: workspacePath ?? null,
         allowedRoots: [
@@ -2070,7 +2098,7 @@ export function registerIpcHandlers(deps: {
           path.join(activeDataDir, "profiles"),
           ...projectRoots,
         ],
-        approvedFiles: approvedImageAttachmentPaths,
+        approvedFiles: combinedApproved,
       });
     },
   );
@@ -2101,11 +2129,15 @@ export function registerIpcHandlers(deps: {
           path.join(activeDataDir, "profiles"),
           ...projectRoots,
         ];
+        const combinedApproved = new Set([
+          ...approvedImageAttachmentPaths,
+          ...agent.getApprovedToolImagePaths(),
+        ]);
         for (const src of rawPaths) {
           const resolved = resolveLocalImageToDataUrl(src, {
             workspacePath: input.workspacePath ?? null,
             allowedRoots,
-            approvedFiles: approvedImageAttachmentPaths,
+            approvedFiles: combinedApproved,
           });
           if (resolved.ok && resolved.dataUrl) {
             dataUrls.push(resolved.dataUrl);

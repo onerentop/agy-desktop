@@ -814,6 +814,114 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     gap: 8px;
     min-height: 24px;
   }
+  .tool-img-gallery {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 8px 0 0 6px;
+    max-width: 100%;
+  }
+  .tool-img-thumb {
+    position: relative;
+    padding: 0;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    overflow: hidden;
+    cursor: zoom-in;
+    box-shadow: var(--shadow-card);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .tool-img-thumb:hover {
+    border-color: var(--border-accent);
+  }
+  .tool-img-thumb img {
+    display: block;
+    max-height: 156px;
+    max-width: 240px;
+    width: auto;
+    object-fit: contain;
+  }
+  .tool-img-pending {
+    width: 92px;
+    height: 136px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    animation: agyPulse 1.4s ease-in-out infinite;
+  }
+  @keyframes agyPulse {
+    0%, 100% { opacity: 0.45; }
+    50% { opacity: 0.9; }
+  }
+  .tool-img-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    background: rgba(2, 6, 23, 0.88);
+    backdrop-filter: blur(4px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    box-sizing: border-box;
+  }
+  .tool-img-lightbox-top {
+    position: absolute;
+    top: 12px;
+    left: 16px;
+    right: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    color: #e2e8f0;
+    font-size: 12.5px;
+    z-index: 2;
+  }
+  .tool-img-lightbox-name {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .tool-img-lightbox-stage {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    max-width: 94vw;
+    max-height: 82vh;
+  }
+  .tool-img-lightbox-stage img {
+    display: block;
+    max-width: 92vw;
+    max-height: 80vh;
+    object-fit: contain;
+    border-radius: 10px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  }
+  .tool-img-lightbox-nav {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 36px;
+    height: 36px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(15, 23, 42, 0.72);
+    color: #f8fafc;
+    font-size: 18px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .tool-img-lightbox-nav.prev { left: 10px; }
+  .tool-img-lightbox-nav.next { right: 10px; }
   .process-think-preview {
     color: var(--muted);
     font-style: italic;
@@ -2474,6 +2582,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     visualRenders: false,
     computerUse: false,
     orchestratorSettings: false,
+    toolImages: false,
   };
 
   const BUILTIN_SNIPPETS = [
@@ -2709,6 +2818,8 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     if (typeof closeWorkspaceToolsState === "function") {
       closeWorkspaceToolsState();
     }
+    const imgLb = document.getElementById("toolImageLightboxOverlay");
+    if (imgLb) imgLb.remove();
     const host = document.getElementById("modalHost");
     if (host) host.innerHTML = "";
   }
@@ -2724,6 +2835,223 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   const thoughtTransCache = new Map();
   const thoughtTransInFlight = new Set();
   const thoughtShowOriginal = new Set();
+
+  const TOOL_IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".avif", ".svg"];
+  const TOOL_IMAGE_INPUT_KEYS = ["path", "Path", "filePath", "file_path", "TargetFile", "relPath", "outputPath", "imagePath", "AbsolutePath"];
+  const MAX_TOOL_IMAGE_CACHE = 48;
+  const toolImageCache = new Map();
+  const toolImageInFlight = new Set();
+  const toolImageFailed = new Set();
+  const toolImageLightboxGroups = new Map();
+
+  function cleanToolImgPath(rawPath) {
+    let cleaned = String(rawPath || "").trim();
+    if (
+      (cleaned.startsWith("<") && cleaned.endsWith(">")) ||
+      (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'"))
+    ) {
+      cleaned = cleaned.slice(1, -1).trim();
+    }
+    return cleaned;
+  }
+
+  function isPreviewableImagePath(rawPath) {
+    if (typeof rawPath !== "string") return false;
+    const cleaned = cleanToolImgPath(rawPath);
+    if (!cleaned || /[\\r\\n\\0\\x00-\\x1f\\x7f]/.test(cleaned)) return false;
+    if (/^(?:https?:|data:|blob:|javascript:|vbscript:|about:)/i.test(cleaned)) return false;
+    let normalized = cleaned.replace(/[?#].*$/, "");
+    if (/^file:\\/\\//i.test(normalized)) {
+      normalized = normalized.replace(/^file:\\/\\//i, "");
+      try { normalized = decodeURIComponent(normalized); } catch {}
+    }
+    const lower = normalized.replace(/\\\\/g, "/").toLowerCase();
+    const baseName = lower.split("/").pop() || "";
+    return TOOL_IMAGE_EXTS.some((ext) => baseName.length > ext.length && baseName.endsWith(ext));
+  }
+
+  function normalizeToolImgKey(rawPath) {
+    let cleaned = cleanToolImgPath(rawPath).replace(/[?#].*$/, "");
+    if (/^file:\\/\\//i.test(cleaned)) {
+      cleaned = cleaned.replace(/^file:\\/\\//i, "");
+      try { cleaned = decodeURIComponent(cleaned); } catch {}
+    }
+    cleaned = cleaned.replace(/\\\\/g, "/");
+    cleaned = cleaned.replace(/^\\/([a-zA-Z]:\\/)/, "$1");
+    cleaned = cleaned.replace(/^\\.\\//, "");
+    return cleaned.toLowerCase();
+  }
+
+  function extractToolImgBasename(rawPath) {
+    const cleaned = cleanToolImgPath(rawPath).replace(/[?#].*$/, "");
+    const segs = cleaned.replace(/\\\\/g, "/").split("/").filter(Boolean);
+    return segs[segs.length - 1] || (cleaned || "image");
+  }
+
+  function extractToolCallImagePaths(tool) {
+    if (!tool || typeof tool !== "object") return [];
+    const seen = new Set();
+    const out = [];
+    const pushIfImage = (raw) => {
+      if (out.length >= 8 || typeof raw !== "string") return;
+      const candidate = cleanToolImgPath(raw);
+      if (!isPreviewableImagePath(candidate)) return;
+      const key = normalizeToolImgKey(candidate);
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      out.push(candidate);
+    };
+    if (Array.isArray(tool.changedPaths)) {
+      for (const p of tool.changedPaths) pushIfImage(p);
+    }
+    if (tool.rawInput && typeof tool.rawInput === "object") {
+      for (const k of TOOL_IMAGE_INPUT_KEYS) pushIfImage(tool.rawInput[k]);
+    }
+    if (typeof tool.output === "string" && tool.output.trim()) {
+      const output = tool.output;
+      const savedLineRe = /Saved(?:\\s+image)?(?:\\s+file)?\\s*(?:to)?:\\s*([^\\r\\n]+)/gi;
+      for (const m of output.matchAll(savedLineRe)) {
+        if (m[1]) pushIfImage(m[1]);
+      }
+      const mdImgRe = /!\\[[^\\]]*\\]\\(([^)\\r\\n]+)\\)/g;
+      for (const m of output.matchAll(mdImgRe)) {
+        if (m[1]) {
+          const rawDest = m[1].trim().replace(/\\s+(?:"[^"]*"|'[^']*')\\s*$/, "");
+          pushIfImage(rawDest);
+        }
+      }
+      const jsonPathRe = /"(?:savedPath|filePath|imagePath|outputPath|path)"\\s*:\\s*"((?:[^"\\\\]|\\\\.)+)"/gi;
+      for (const m of output.matchAll(jsonPathRe)) {
+        if (m[1]) {
+          const unescaped = m[1].replace(/\\\\\\\\/g, "\\\\").replace(/\\\\\\//g, "/").replace(/\\\\"/g, '"');
+          pushIfImage(unescaped);
+        }
+      }
+    }
+    return out;
+  }
+
+  function collectToolViewedImages(tools, maxImages = 12) {
+    if (!Array.isArray(tools) || tools.length === 0 || maxImages <= 0) return [];
+    const entries = new Map();
+    for (const tool of tools) {
+      if (!tool || tool.status === "failed") continue;
+      const isInFlight = tool.status === "pending" || tool.status === "in_progress";
+      const paths = extractToolCallImagePaths(tool);
+      for (const p of paths) {
+        const key = normalizeToolImgKey(p);
+        if (!key) continue;
+        const existing = entries.get(key);
+        if (existing) {
+          if (!isInFlight) existing.pending = false;
+        } else if (entries.size < maxImages) {
+          entries.set(key, { path: p, pending: isInFlight });
+        }
+      }
+    }
+    return Array.from(entries.values()).map((it) => ({
+      path: it.path,
+      label: extractToolImgBasename(it.path),
+      pending: it.pending,
+    }));
+  }
+
+  function getCachedToolImage(cacheKey) {
+    const hit = toolImageCache.get(cacheKey);
+    if (!hit) return null;
+    toolImageCache.delete(cacheKey);
+    toolImageCache.set(cacheKey, hit);
+    return hit;
+  }
+
+  function setCachedToolImage(cacheKey, value) {
+    if (toolImageCache.has(cacheKey)) {
+      toolImageCache.delete(cacheKey);
+    } else if (toolImageCache.size >= MAX_TOOL_IMAGE_CACHE) {
+      const oldest = toolImageCache.keys().next().value;
+      if (oldest !== undefined) toolImageCache.delete(oldest);
+    }
+    toolImageCache.set(cacheKey, value);
+  }
+
+  function requestToolImage(sessionId, rawPath, onReady) {
+    if (!sessionId || !rawPath) return;
+    const cacheKey = sessionId + "|" + rawPath;
+    if (toolImageCache.has(cacheKey) || toolImageInFlight.has(cacheKey) || toolImageFailed.has(cacheKey)) return;
+    toolImageInFlight.add(cacheKey);
+    api("/api/sessions/" + encodeURIComponent(sessionId) + "/images/read?path=" + encodeURIComponent(rawPath))
+      .then((res) => {
+        if (res && res.ok && res.dataUrl) {
+          setCachedToolImage(cacheKey, {
+            dataUrl: res.dataUrl,
+            fileName: res.fileName || extractToolImgBasename(rawPath),
+          });
+          if (typeof onReady === "function") onReady();
+        } else {
+          toolImageFailed.add(cacheKey);
+        }
+      })
+      .catch(() => {
+        toolImageFailed.add(cacheKey);
+      })
+      .finally(() => {
+        toolImageInFlight.delete(cacheKey);
+      });
+  }
+
+  function openToolImageLightbox(items, initialIndex) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    const prev = document.getElementById("toolImageLightboxOverlay");
+    if (prev) prev.remove();
+    let idx = Math.max(0, Math.min(items.length - 1, Number(initialIndex) || 0));
+    const overlay = document.createElement("div");
+    overlay.id = "toolImageLightboxOverlay";
+    overlay.className = "tool-img-lightbox";
+
+    const close = () => {
+      document.removeEventListener("keydown", onKey);
+      overlay.remove();
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") close();
+      else if (ev.key === "ArrowLeft" && items.length > 1) {
+        idx = (idx - 1 + items.length) % items.length;
+        renderStage();
+      } else if (ev.key === "ArrowRight" && items.length > 1) {
+        idx = (idx + 1) % items.length;
+        renderStage();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+
+    const renderStage = () => {
+      const cur = items[idx];
+      const countText = items.length > 1 ? " (" + (idx + 1) + "/" + items.length + ")" : "";
+      overlay.innerHTML =
+        '<div class="tool-img-lightbox-top">' +
+          '<span class="tool-img-lightbox-name">' + escapeHtml((cur.label || "image") + countText) + '</span>' +
+          '<button type="button" class="compact" id="toolImgLbClose" style="background:rgba(15,23,42,0.85);color:#f8fafc;border-color:rgba(255,255,255,0.22)">关闭</button>' +
+        '</div>' +
+        '<div class="tool-img-lightbox-stage">' +
+          (items.length > 1 ? '<button type="button" class="tool-img-lightbox-nav prev" id="toolImgLbPrev">‹</button>' : "") +
+          '<img src="' + escapeHtml(cur.dataUrl) + '" alt="' + escapeHtml(cur.label || "image") + '" />' +
+          (items.length > 1 ? '<button type="button" class="tool-img-lightbox-nav next" id="toolImgLbNext">›</button>' : "") +
+        '</div>';
+      const closeBtn = overlay.querySelector("#toolImgLbClose");
+      if (closeBtn) closeBtn.onclick = close;
+      const prevBtn = overlay.querySelector("#toolImgLbPrev");
+      if (prevBtn) prevBtn.onclick = (e) => { e.stopPropagation(); idx = (idx - 1 + items.length) % items.length; renderStage(); };
+      const nextBtn = overlay.querySelector("#toolImgLbNext");
+      if (nextBtn) nextBtn.onclick = (e) => { e.stopPropagation(); idx = (idx + 1) % items.length; renderStage(); };
+    };
+
+    overlay.onclick = (ev) => {
+      if (ev.target === overlay) close();
+    };
+    renderStage();
+    document.body.appendChild(overlay);
+  }
   let liveThinkTransTimer = null;
   let liveThinkLastLen = 0;
   let liveThinkTranslated = "";
@@ -7606,6 +7934,46 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     const durLabel = formatProcDuration(durationMs);
 
     const subagentGroups = displayEntries.filter((e) => e.kind === "subagent_group");
+    const viewedTools = entries.filter((e) => e.kind === "tool" && e.tool).map((e) => e.tool);
+    const viewedImages = (state.capabilities.toolImages && state.activeSessionId)
+      ? collectToolViewedImages(viewedTools)
+      : [];
+    let galleryHtml = "";
+    if (viewedImages.length > 0 && state.activeSessionId) {
+      const sid = state.activeSessionId;
+      const lbItems = [];
+      const stripParts = [];
+      for (const img of viewedImages) {
+        if (img.pending) {
+          stripParts.push('<div class="tool-img-pending" title="' + escapeHtml(img.label) + '"></div>');
+          continue;
+        }
+        const cacheKey = sid + "|" + img.path;
+        const cached = getCachedToolImage(cacheKey);
+        if (cached) {
+          const lbIdx = lbItems.length;
+          lbItems.push({ dataUrl: cached.dataUrl, label: cached.fileName || img.label });
+          stripParts.push(
+            '<button type="button" class="tool-img-thumb" title="' + escapeHtml(img.label) + '" data-tool-img-group="' + escapeHtml(key) + '" data-tool-img-idx="' + lbIdx + '">' +
+              '<img src="' + escapeHtml(cached.dataUrl) + '" alt="' + escapeHtml(img.label) + '" loading="lazy" />' +
+            '</button>'
+          );
+        } else if (!toolImageFailed.has(cacheKey)) {
+          requestToolImage(sid, img.path, () => {
+            if (isLiveSlot) renderLiveStream();
+            else renderBlocks();
+          });
+        }
+      }
+      if (lbItems.length > 0) {
+        toolImageLightboxGroups.set(key, lbItems);
+      } else {
+        toolImageLightboxGroups.delete(key);
+      }
+      if (stripParts.length > 0) {
+        galleryHtml = '<div class="tool-img-gallery">' + stripParts.join("") + '</div>';
+      }
+    }
     const collapsedSubagentHtml = !isOpen && subagentGroups.length > 0
       ? '<div style="width:100%;margin-top:8px;display:flex;flex-direction:column;gap:8px">' +
           subagentGroups.map((g) => renderSubagentGroupCardHtml(g.id, g.tools)).join("") +
@@ -7709,6 +8077,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
           (durLabel ? '<span class="process-pill-time">' + escapeHtml(durLabel) + '</span>' : "") +
           '<span class="process-pill-chev">›</span>' +
         '</button>' +
+        galleryHtml +
         collapsedSubagentHtml +
         railHtml +
       '</div>'
@@ -7716,6 +8085,17 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   }
 
   function bindProcessInteractions(container, rerender) {
+    container.querySelectorAll("[data-tool-img-group]").forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const gid = btn.getAttribute("data-tool-img-group") || "";
+        const idx = Number.parseInt(btn.getAttribute("data-tool-img-idx") || "0", 10) || 0;
+        const items = toolImageLightboxGroups.get(gid);
+        if (items && items.length > 0) {
+          openToolImageLightbox(items, idx);
+        }
+      };
+    });
     container.querySelectorAll("[data-proc-toggle]").forEach((btn) => {
       btn.onclick = () => {
         const key = btn.getAttribute("data-proc-toggle");

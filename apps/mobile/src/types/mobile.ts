@@ -100,6 +100,7 @@ export interface RemoteServerCapabilities {
   visualRenders?: boolean;
   computerUse?: boolean;
   orchestratorSettings?: boolean;
+  toolImages?: boolean;
 }
 
 export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
@@ -125,6 +126,7 @@ export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
   bgProcesses: false,
   worktree: false,
   orchestratorSettings: false,
+  toolImages: false,
   gitCommit: false,
   preview: false,
   visualRenders: false,
@@ -319,6 +321,13 @@ export interface SessionFileReadResponse {
   content: string;
   truncated: boolean;
   language?: string;
+}
+
+export interface SessionImageReadResponse {
+  ok: boolean;
+  dataUrl: string;
+  mimeType: string;
+  fileName: string;
 }
 
 export interface BgOutputResponse {

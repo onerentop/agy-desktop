@@ -1,4 +1,4 @@
-import type { TurnStatus } from "@agy-desktop/shared";
+import { collectToolViewedImages, type ToolImageSource, type TurnStatus } from "@agy-desktop/shared";
 import {
   ChevronRight,
   FileCode2,
@@ -10,6 +10,7 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { isSubagentDelegationTool, SubagentGroupCard } from "./SubagentChatCard.tsx";
+import { ToolImageGalleryStrip } from "./ToolImageGalleryStrip.tsx";
 import {
   extractToolDiffSummary,
   isSubagentPlumbingTool,
@@ -824,6 +825,20 @@ export function TurnProcessDisclosure({
     return out;
   }, [entries]);
 
+  const viewedImages = useMemo(() => {
+    const tools: ToolImageSource[] = [];
+    for (const entry of entries) {
+      if (entry.kind === "tool") {
+        tools.push(entry.item.tool);
+      } else if (entry.kind === "tool_batch") {
+        for (const item of entry.items) {
+          tools.push(item.tool);
+        }
+      }
+    }
+    return collectToolViewedImages(tools);
+  }, [entries]);
+
   if (displayEntries.length === 0) return null;
 
   const turnErrored = turnStatus === "error";
@@ -892,6 +907,8 @@ export function TurnProcessDisclosure({
           }`}
         />
       </button>
+
+      <ToolImageGalleryStrip images={viewedImages} workspacePath={projectPath} />
 
       {open && (
         <div

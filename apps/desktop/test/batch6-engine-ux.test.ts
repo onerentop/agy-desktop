@@ -19,6 +19,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isOrchestratorHandoffToolCall,
   isOrchestratorPlanBlockedTool,
+  ORCHESTRATOR_REVIEW_CADENCE_CALLS,
+  resolveAutomaticOrchestratorHandoff,
 } from "../electron/main/agentBridge.ts";
 import {
   BuiltInBrowserMcpServer,
@@ -813,6 +815,97 @@ describe("Batch 6 engine & UX utilities", () => {
     expect(execPrompt).toContain("1. Update schema");
     expect(execPrompt).toContain(ORCHESTRATOR_ENTER_PLAN_TOOL_NAME);
     expect(execPrompt).toContain("30");
+
+    expect(ORCHESTRATOR_REVIEW_CADENCE_CALLS).toBeGreaterThanOrEqual(60);
+
+    // Automatic handoff recovery tests (prevent silent stalls without denying legitimate tools)
+    expect(
+      resolveAutomaticOrchestratorHandoff({
+        phase: "executing",
+        handoffCount: 1,
+        maxHandoffs: 7,
+        userSteeredDuringExec: true,
+        reviewDueTriggered: false,
+        lastStageHadText: true,
+        hasTurnFailure: false,
+        locale: "zh-CN",
+      }),
+    ).toMatchObject({ type: "enter_plan" });
+
+    expect(
+      resolveAutomaticOrchestratorHandoff({
+        phase: "executing",
+        handoffCount: 1,
+        maxHandoffs: 7,
+        userSteeredDuringExec: false,
+        reviewDueTriggered: true,
+        lastStageHadText: false,
+        hasTurnFailure: false,
+        locale: "zh-CN",
+      }),
+    ).toMatchObject({ type: "enter_plan" });
+
+    expect(
+      resolveAutomaticOrchestratorHandoff({
+        phase: "executing",
+        handoffCount: 1,
+        maxHandoffs: 7,
+        userSteeredDuringExec: false,
+        reviewDueTriggered: true,
+        lastStageHadText: true,
+        hasTurnFailure: false,
+        locale: "zh-CN",
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveAutomaticOrchestratorHandoff({
+        phase: "executing",
+        handoffCount: 1,
+        maxHandoffs: 7,
+        userSteeredDuringExec: false,
+        reviewDueTriggered: false,
+        lastStageHadText: false,
+        hasTurnFailure: false,
+        locale: "en-US",
+      }),
+    ).toMatchObject({ type: "enter_plan" });
+
+    expect(
+      resolveAutomaticOrchestratorHandoff({
+        phase: "executing",
+        handoffCount: 6,
+        maxHandoffs: 7,
+        userSteeredDuringExec: false,
+        reviewDueTriggered: true,
+        lastStageHadText: false,
+        hasTurnFailure: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveAutomaticOrchestratorHandoff({
+        phase: "executing",
+        handoffCount: 1,
+        maxHandoffs: 7,
+        userSteeredDuringExec: false,
+        reviewDueTriggered: false,
+        lastStageHadText: false,
+        hasTurnFailure: true,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveAutomaticOrchestratorHandoff({
+        phase: "planning",
+        handoffCount: 0,
+        maxHandoffs: 7,
+        userSteeredDuringExec: true,
+        reviewDueTriggered: true,
+        lastStageHadText: false,
+        hasTurnFailure: false,
+      }),
+    ).toBeNull();
   });
 
   it("exposes and authorizes orchestrator handoff tools in BuiltInBrowserMcpServer only when enabled", async () => {

@@ -62,6 +62,7 @@ import {
   type SessionFileReadResponse,
   type SessionFileSearchResponse,
   type SessionFileTreeResponse,
+  type SessionImageReadResponse,
   type SteerPromptResponse,
   type TranscriptViewState,
   type TranslateThoughtResponse,
@@ -891,6 +892,7 @@ export interface MobileStoreState {
     sessionId?: string,
   ) => Promise<SessionFileTreeResponse>;
   readSessionFile: (path: string, sessionId?: string) => Promise<SessionFileReadResponse>;
+  readSessionImage: (path: string, sessionId?: string) => Promise<SessionImageReadResponse>;
   listBgProcesses: (all?: boolean, sessionId?: string) => Promise<BackgroundTaskSummary[]>;
   getBgOutput: (id: string) => Promise<BgOutputResponse>;
   stopBgProcess: (id: string) => Promise<{ ok: true; id: string }>;
@@ -2775,6 +2777,15 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       }
       const client = ensureClientForActiveHost();
       return client.readSessionFile(targetSid, path);
+    },
+
+    async readSessionImage(path, sessionId) {
+      const targetSid = sessionId ?? get().activeSessionId;
+      if (!targetSid) {
+        throw new Error("请先选择或创建一个会话");
+      }
+      const client = ensureClientForActiveHost();
+      return client.readSessionImage(targetSid, path);
     },
 
     async listBgProcesses(all = false, sessionId) {

@@ -1,3 +1,4 @@
+import { collectToolViewedImages, type ToolImageSource } from "@agy-desktop/shared";
 import {
   Bot,
   ChevronRight,
@@ -24,6 +25,7 @@ import type {
   MobileProcessSummary,
   MobileProcessToolCategory,
 } from "../utils/turnProcessModel.ts";
+import { MobileToolImageGallery } from "./MobileToolImageGallery.tsx";
 import { MobileSubagentGroupCard } from "./MobileTopologyGraph.tsx";
 
 export function isLikelyEnglishThought(text: string): boolean {
@@ -318,6 +320,7 @@ export function MobileProcessDisclosure({
   durationMs = null,
   startedAt = null,
   defaultExpanded,
+  sessionId = null,
   onSelectSession,
 }: {
   entries: MobileProcessEntry[];
@@ -327,8 +330,11 @@ export function MobileProcessDisclosure({
   durationMs?: number | null;
   startedAt?: number | null;
   defaultExpanded?: boolean;
+  sessionId?: string | null;
   onSelectSession?: (sessionId: string) => void;
 }) {
+  const activeSessionId = useMobileStore((s) => s.activeSessionId);
+  const effectiveSessionId = sessionId ?? activeSessionId;
   // Desktop-identical auto-disclosure: expand while running before answer text arrives,
   // auto-collapse into a clean pill once answer text streams or turn finishes.
   const autoOpen = defaultExpanded ?? (isRunning && !hasAnswerText);
@@ -398,6 +404,22 @@ export function MobileProcessDisclosure({
     [displayEntries],
   );
 
+  const viewedImages = useMemo(() => {
+    const tools: ToolImageSource[] = [];
+    for (const entry of entries) {
+      if (entry.kind === "tool") {
+        tools.push({
+          title: entry.rawTitle || entry.title,
+          status: entry.status,
+          rawInput: entry.rawInput,
+          output: entry.output,
+          changedPaths: entry.changedPaths,
+        });
+      }
+    }
+    return collectToolViewedImages(tools);
+  }, [entries]);
+
   if (displayEntries.length === 0) return null;
 
   const elapsedLabel = formatElapsed(liveElapsedMs);
@@ -451,6 +473,9 @@ export function MobileProcessDisclosure({
           }`}
         />
       </button>
+
+      {/* Tool viewed/saved images gallery strip */}
+      <MobileToolImageGallery images={viewedImages} sessionId={effectiveSessionId} />
 
       {/* Keep delegation topology graphs visible directly in chat even when process pill is collapsed */}
       {!open && subagentGroups.length > 0 ? (

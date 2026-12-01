@@ -32,6 +32,7 @@ import type {
   SessionFileReadResponse,
   SessionFileSearchResponse,
   SessionFileTreeResponse,
+  SessionImageReadResponse,
   SessionTranscriptResponse,
   SseTicketResponse,
   SteerPromptResponse,
@@ -633,6 +634,21 @@ export class MobileApiClient {
       content: typeof res?.content === "string" ? res.content : "",
       truncated: Boolean(res?.truncated),
       ...(typeof res?.language === "string" ? { language: res.language } : {}),
+    };
+  }
+
+  async readSessionImage(sessionId: string, path: string): Promise<SessionImageReadResponse> {
+    const qs = new URLSearchParams({ path });
+    const res = await this.request<SessionImageReadResponse>(
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/images/read?${qs.toString()}`,
+      { timeoutMs: 20_000 },
+    );
+    return {
+      ok: Boolean(res?.ok),
+      dataUrl: typeof res?.dataUrl === "string" ? res.dataUrl : "",
+      mimeType: typeof res?.mimeType === "string" ? res.mimeType : "image/png",
+      fileName: typeof res?.fileName === "string" ? res.fileName : path,
     };
   }
 

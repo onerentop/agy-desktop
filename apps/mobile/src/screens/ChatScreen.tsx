@@ -1169,6 +1169,7 @@ export function ChatScreen({
                       isRunning={segment.isRunning}
                       hasAnswerText={!segment.isRunning}
                       durationMs={segment.durationMs}
+                      sessionId={activeSessionId}
                       onSelectSession={onJumpToSession}
                     />
                   ) : segment.type === "visual_render" ? (
@@ -1199,6 +1200,7 @@ export function ChatScreen({
                         hasAnswerText={Boolean(liveStream.text) && !liveStream.settling}
                         startedAt={liveStream.startedAt ?? null}
                         defaultExpanded={liveStream.settling ? true : undefined}
+                        sessionId={activeSessionId}
                         onSelectSession={onJumpToSession}
                       />
                     ) : null}

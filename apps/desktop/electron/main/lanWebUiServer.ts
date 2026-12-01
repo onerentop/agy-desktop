@@ -263,6 +263,16 @@ export interface LanWebUiDelegate {
     sessionId: string,
     relPath: string,
   ) => Promise<{ content: string; truncated: boolean; byteLength?: number }>;
+  readSessionImage?: (
+    sessionId: string,
+    rawPath: string,
+  ) => Promise<{
+    ok: boolean;
+    dataUrl?: string;
+    mimeType?: string;
+    fileName?: string;
+    error?: string;
+  }>;
   listBgProcesses?: (
     sessionId: string,
     options?: { all?: boolean },
@@ -1966,6 +1976,7 @@ export class LanWebUiServer {
               ),
               todos: Boolean(this.delegate.listSessionTodos),
               files: Boolean(this.delegate.listSessionFileTree && this.delegate.readSessionFile),
+              toolImages: Boolean(this.delegate.readSessionImage),
               bgProcesses: Boolean(
                 this.delegate.listBgProcesses &&
                   this.delegate.getBgProcessOutput &&
@@ -3008,6 +3019,43 @@ export class LanWebUiServer {
             content,
             truncated,
             ...(language ? { language } : {}),
+          });
+          return;
+        }
+
+        const imagesReadMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/images\/read$/);
+        if (method === "GET" && imagesReadMatch?.[1]) {
+          if (!this.delegate.readSessionImage) {
+            sendJson(res, 501, { error: "Session image read endpoint is not configured" });
+            return;
+          }
+          const sessionId = safeDecodePathParam(imagesReadMatch[1]);
+          const rawPath = url.searchParams.get("path") ?? "";
+          const trimmed = rawPath.trim();
+          if (!trimmed || trimmed.length > 2048 || /[\r\n\0]/.test(trimmed)) {
+            sendJson(res, 400, { error: "Invalid image path" });
+            return;
+          }
+          if (containsGitMetadataSegment(trimmed.replace(/\\/g, "/"))) {
+            sendJson(res, 403, { error: "Access to .git directory is forbidden" });
+            return;
+          }
+          const result = await this.delegate.readSessionImage(sessionId, trimmed);
+          if (!result.ok || !result.dataUrl) {
+            const msg = result.error || "Image not found";
+            const status = /outside allowed|forbidden/i.test(msg)
+              ? 403
+              : /exceeds/i.test(msg)
+                ? 413
+                : 404;
+            sendJson(res, status, { error: msg });
+            return;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            dataUrl: result.dataUrl,
+            mimeType: result.mimeType ?? "image/png",
+            fileName: result.fileName ?? path.basename(trimmed),
           });
           return;
         }
