@@ -49,7 +49,7 @@ function TimelineNodeDot({ tone }: { tone: TimelineNodeTone }) {
         : tone === "execute"
           ? "border-[var(--status-success)]/80"
           : tone === "read"
-            ? "border-sky-400/75"
+            ? "border-[var(--text-secondary)]/70"
             : "border-[var(--border-strong)]";
   return (
     <span
@@ -265,7 +265,7 @@ function CompactThinkingRow({
               e.stopPropagation();
               setShowOriginal((v) => !v);
             }}
-            className={`shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.2 text-[10px] font-medium text-[var(--text-muted)] transition-opacity hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] ${
+            className={`shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] transition-opacity hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:opacity-100 ${
               open || showOriginal ? "opacity-90" : "opacity-0 group-hover/step:opacity-100"
             }`}
           >
@@ -377,10 +377,11 @@ function CompactToolRow({
           <button
             type="button"
             title={relativePaths[0]}
+            aria-label={relativePaths[0]}
             onClick={() => {
               if (relativePaths[0]) onOpenFile(relativePaths[0]);
             }}
-            className="hidden max-w-[160px] shrink-0 items-center gap-1 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] opacity-0 transition-opacity group-hover/step:opacity-100 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:inline-flex"
+            className="hidden max-w-[160px] shrink-0 items-center gap-1 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] opacity-0 transition-opacity group-hover/step:opacity-100 focus-visible:opacity-100 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] sm:inline-flex"
           >
             <FileCode2 className="h-2.5 w-2.5 shrink-0" />
             <span className="truncate">{relativePaths[0]}</span>
@@ -391,10 +392,11 @@ function CompactToolRow({
           <button
             type="button"
             title={relativePaths[0]}
+            aria-label={relativePaths[0]}
             onClick={() => {
               if (relativePaths[0]) onOpenFile(relativePaths[0]);
             }}
-            className="shrink-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 transition-opacity group-hover/step:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+            className="shrink-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 transition-opacity group-hover/step:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
           >
             <FileCode2 className="h-3 w-3" />
           </button>
@@ -403,8 +405,10 @@ function CompactToolRow({
         {hasDetails && (
           <button
             type="button"
+            aria-label={open ? t("hideDetails") : t("showDetails")}
+            aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
-            className={`shrink-0 text-[var(--text-muted)] transition-all hover:text-[var(--text-primary)] ${
+            className={`shrink-0 text-[var(--text-muted)] transition-all hover:text-[var(--text-primary)] focus-visible:opacity-100 ${
               open ? "opacity-100" : "opacity-0 group-hover/step:opacity-100"
             }`}
           >
@@ -870,7 +874,7 @@ export function TurnProcessDisclosure({
           userChoiceRef.current = next;
           setOpen(next);
         }}
-        className="group inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1 pr-2.5 pl-2.5 text-left text-xs text-[var(--text-secondary)] shadow-[0_1px_2px_rgba(0,0,0,0.05)] transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+        className="group inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1 pr-2.5 pl-2.5 text-left text-xs text-[var(--text-secondary)] shadow-xs transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
       >
         {processStillWorking ? (
           <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--status-running)]" />
@@ -1011,6 +1015,13 @@ export function TurnProcessDisclosure({
                 );
               }
               if (entry.kind === "permission") {
+                const dec = entry.decision.toLowerCase();
+                const decisionBadgeClass =
+                  dec.includes("deny") || dec.includes("reject")
+                    ? "border-[var(--status-error)]/30 bg-[var(--status-error)]/10 text-[var(--status-error)]"
+                    : dec.includes("allow") || dec.includes("approve")
+                      ? "border-[var(--status-success)]/30 bg-[var(--status-success)]/10 text-[var(--status-success)]"
+                      : "border-[var(--border-subtle)] bg-[var(--ds-tile)] text-[var(--text-secondary)]";
                 return (
                   <div
                     key={entry.id}
@@ -1020,7 +1031,9 @@ export function TurnProcessDisclosure({
                     <TimelineNodeDot tone="neutral" />
                     <ShieldCheck className="h-3 w-3 shrink-0 opacity-75" />
                     <span className="shrink-0">{t("permissionLogged")}</span>
-                    <span className="shrink-0 rounded bg-[var(--ds-tile)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--text-secondary)]">
+                    <span
+                      className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-medium ${decisionBadgeClass}`}
+                    >
                       {entry.decision}
                     </span>
                     <span className="min-w-0 truncate font-mono text-[10.5px] opacity-85">
@@ -1036,14 +1049,22 @@ export function TurnProcessDisclosure({
                 >
                   <TimelineNodeDot tone="neutral" />
                   <MessageSquare className="h-3 w-3 shrink-0 opacity-75" />
-                  <span className="shrink-0">
-                    {entry.declined ? t("askDeclinedLogged") : t("askLogged")}:
+                  <span
+                    className={`shrink-0 ${
+                      entry.declined
+                        ? "rounded-full border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]"
+                        : ""
+                    }`}
+                  >
+                    {entry.declined ? t("askDeclinedLogged") : `${t("askLogged")}:`}
                   </span>
                   <span className="min-w-0 truncate text-[var(--text-secondary)]">
                     {entry.title}
                   </span>
                   {entry.customAnswer && (
-                    <span className="truncate opacity-80">({entry.customAnswer})</span>
+                    <span className="max-w-[220px] shrink-0 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-primary)]">
+                      {entry.customAnswer}
+                    </span>
                   )}
                 </div>
               );

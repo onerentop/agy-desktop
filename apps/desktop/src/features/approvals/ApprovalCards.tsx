@@ -12,8 +12,10 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  FileText,
   FolderGit2,
   HelpCircle,
+  PenLine,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -22,6 +24,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
+import { parseAskOptionLabel } from "./askOptionUtils.ts";
 import { deriveSuggestedPermissionRule } from "./permissionRuleDraft.ts";
 
 function deriveRiskLevel(toolKind: string): "high" | "medium" | "low" {
@@ -138,118 +141,158 @@ export function PermissionCard({
 
   const riskBadgeClass =
     risk === "high"
-      ? "bg-[var(--status-error)]/15 text-[var(--status-error)]"
+      ? "border-[var(--status-error)]/30 bg-[var(--status-error)]/10 text-[var(--status-error)]"
       : risk === "medium"
-        ? "bg-[var(--status-warning)]/15 text-[var(--status-warning)]"
-        : "bg-[var(--ds-tile)] text-[var(--text-secondary)]";
+        ? "border-[var(--status-warning)]/30 bg-[var(--status-warning)]/10 text-[var(--status-warning)]"
+        : "border-[var(--border-subtle)] bg-[var(--ds-tile)] text-[var(--text-secondary)]";
+
+  const securityWarning = current.options.find((opt) => opt.warning)?.warning;
+  const hasBody = Boolean(rawPreview || securityWarning || ruleDraftMode);
 
   return (
-    <div className="mx-auto mb-2 w-full max-w-[760px] rounded-2xl border border-[var(--status-approval)]/45 bg-[var(--ds-bg-composer)] p-4 shadow-[var(--ds-shadow-composer)]">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
-          <ShieldAlert className="h-4 w-4 text-[var(--status-approval)]" />
-          <span>{t("approvalRequired")}</span>
-          <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${riskBadgeClass}`}>
-            {risk === "high" ? t("riskHigh") : risk === "medium" ? t("riskMedium") : t("riskLow")}
-          </span>
-          <span className="rounded bg-[var(--ds-tile)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-            {current.toolKind}
-          </span>
-        </div>
-        {queue.length > 1 && (
-          <span className="rounded-full bg-[var(--status-approval)]/15 px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-approval)]">
-            {t("queueRemaining", { count: queue.length - 1 })}
-          </span>
-        )}
-      </div>
-
-      <p className="mt-2 text-[13px] font-medium text-[var(--text-primary)]">{current.toolTitle}</p>
-
-      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--text-secondary)]">
-        {workspaceName && (
-          <span className="inline-flex items-center gap-1">
-            <FolderGit2 className="h-3 w-3 opacity-70" />
-            <span>
-              {t("workspaceLabel")}:{" "}
-              <strong className="text-[var(--text-primary)]">{workspaceName}</strong>
+    <div className="mx-auto mb-2 w-full max-w-[760px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-composer)] shadow-[var(--ds-shadow-popover)]">
+      {/* Header */}
+      <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 px-4 pt-3.5 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--status-approval)]/10 px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-approval)]">
+              <ShieldAlert className="h-3.5 w-3.5" />
+              <span>{t("approvalRequired")}</span>
             </span>
-          </span>
-        )}
-        {current.reason && (
-          <span>
-            {t("reasonLabel")}: <span className="text-[var(--text-primary)]">{current.reason}</span>
-          </span>
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${riskBadgeClass}`}
+            >
+              {risk === "high" ? t("riskHigh") : risk === "medium" ? t("riskMedium") : t("riskLow")}
+            </span>
+            <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+              {current.toolKind}
+            </span>
+          </div>
+          {queue.length > 1 && (
+            <span className="rounded-full bg-[var(--status-approval)]/15 px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-approval)]">
+              {t("queueRemaining", { count: queue.length - 1 })}
+            </span>
+          )}
+        </div>
+
+        <div className="selectable-content mt-2 text-[14px] font-semibold leading-snug text-[var(--text-primary)]">
+          {current.toolTitle}
+        </div>
+
+        {(workspaceName || current.reason) && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--text-secondary)]">
+            {workspaceName && (
+              <span className="inline-flex items-center gap-1">
+                <FolderGit2 className="h-3.5 w-3.5 opacity-70" />
+                <span>
+                  {t("workspaceLabel")}:{" "}
+                  <strong className="font-medium text-[var(--text-primary)]">{workspaceName}</strong>
+                </span>
+              </span>
+            )}
+            {current.reason && (
+              <span>
+                {t("reasonLabel")}:{" "}
+                <span className="text-[var(--text-primary)]">{current.reason}</span>
+              </span>
+            )}
+          </div>
         )}
       </div>
 
-      {rawPreview && (
-        <div className="mt-2">
-          {isLongPreview && (
-            <button
-              type="button"
-              onClick={() => setParamsExpanded((e) => !e)}
-              className="mb-1 inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            >
-              {paramsExpanded ? (
-                <ChevronDown className="h-3 w-3" />
-              ) : (
-                <ChevronRight className="h-3 w-3" />
+      {/* Body */}
+      {hasBody && (
+        <div className="flex flex-col gap-2.5 px-4 py-3">
+          {rawPreview && (
+            <div>
+              {isLongPreview && (
+                <button
+                  type="button"
+                  onClick={() => setParamsExpanded((e) => !e)}
+                  className="mb-1.5 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  {paramsExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                  <span>{paramsExpanded ? t("hideDetails") : t("showDetails")}</span>
+                </button>
               )}
-              <span>{paramsExpanded ? t("hideDetails") : t("showDetails")}</span>
-            </button>
+              {(!isLongPreview || paramsExpanded) && (
+                <pre className="selectable-content max-h-40 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                  {rawPreview}
+                </pre>
+              )}
+            </div>
           )}
-          {(!isLongPreview || paramsExpanded) && (
-            <pre className="selectable-content max-h-40 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2.5 font-mono text-[11.5px] text-[var(--text-secondary)]">
-              {rawPreview}
-            </pre>
+
+          {securityWarning && (
+            <div className="rounded-xl border border-[var(--status-warning)]/35 bg-[var(--status-warning)]/10 px-3 py-2 text-[12px] text-[var(--status-warning)]">
+              {securityWarning}
+            </div>
+          )}
+
+          {ruleDraftMode && (
+            <div className="flex flex-col gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-tile)]/70 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-[var(--text-primary)]">
+                  {ruleDraftMode === "allow"
+                    ? t("permRuleInlineAllowTitle")
+                    : t("permRuleInlineDenyTitle")}
+                </span>
+                <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                  {suggestedRule.toolKind}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={rulePattern}
+                  onChange={(e) => setRulePattern(e.target.value)}
+                  placeholder={t("secRulesPatternPlaceholder")}
+                  className="min-w-[180px] flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-neutral)]"
+                />
+                <select
+                  value={ruleScope}
+                  onChange={(e) => setRuleScope(e.target.value as PermissionRuleScope)}
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] outline-none"
+                >
+                  {projectId && <option value="project">{t("secRulesScopeProject")}</option>}
+                  <option value="global">{t("secRulesScopeGlobal")}</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={savingRule || !rulePattern.trim()}
+                  onClick={() => void handleSaveRuleAndRespond()}
+                  className={`rounded-lg px-3 py-1.5 text-[11.5px] font-medium transition-opacity disabled:opacity-50 ${
+                    ruleDraftMode === "deny"
+                      ? "bg-[var(--status-error)] text-[var(--status-contrast)] hover:opacity-90"
+                      : "bg-[var(--accent-neutral)] text-[var(--accent-contrast)] hover:opacity-90"
+                  }`}
+                >
+                  {savingRule
+                    ? t("loading")
+                    : ruleDraftMode === "allow"
+                      ? t("permRuleConfirmAllow")
+                      : t("permRuleConfirmDeny")}
+                </button>
+              </div>
+            </div>
           )}
         </div>
       )}
 
-      {(() => {
-        const securityWarning = current.options.find((opt) => opt.warning)?.warning;
-        if (!securityWarning) return null;
-        return (
-          <div className="mt-2 rounded-lg border border-[var(--status-warning)]/35 bg-[var(--status-warning)]/10 px-2.5 py-1.5 text-[11.5px] text-[var(--status-warning)]">
-            {securityWarning}
-          </div>
-        );
-      })()}
-
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => onRespond(current.requestId, "allow_once")}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
-        >
-          <Check className="h-3.5 w-3.5" />
-          <span>{t("allowOnce")}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onRespond(current.requestId, "allow_session")}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--ds-tile)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--ds-tile-hover)]"
-        >
-          <ShieldCheck className="h-3.5 w-3.5" />
-          <span>{t("allowSession")}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onRespond(current.requestId, "deny")}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--status-error)]/30 px-3 py-1.5 text-xs font-medium text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
-        >
-          <X className="h-3.5 w-3.5" />
-          <span>{t("deny")}</span>
-        </button>
-
-        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+      {/* Footer */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--ds-tile)]/45 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => openRuleDraft("allow")}
             className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
               ruleDraftMode === "allow"
                 ? "border-[var(--status-success)]/60 bg-[var(--status-success)]/15 text-[var(--status-success)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             }`}
           >
             <BookmarkPlus className="h-3.5 w-3.5" />
@@ -261,62 +304,41 @@ export function PermissionCard({
             className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
               ruleDraftMode === "deny"
                 ? "border-[var(--status-error)]/60 bg-[var(--status-error)]/15 text-[var(--status-error)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[var(--text-secondary)] hover:border-[var(--status-error)]/40 hover:text-[var(--status-error)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--status-error)]/40 hover:text-[var(--status-error)]"
             }`}
           >
             <Ban className="h-3.5 w-3.5" />
             <span>{t("permRememberDenyBtn")}</span>
           </button>
         </div>
-      </div>
 
-      {ruleDraftMode && (
-        <div className="mt-2.5 flex flex-col gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-sidebar)] p-2.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium text-[var(--text-primary)]">
-              {ruleDraftMode === "allow"
-                ? t("permRuleInlineAllowTitle")
-                : t("permRuleInlineDenyTitle")}
-            </span>
-            <span className="rounded bg-[var(--ds-tile)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
-              {suggestedRule.toolKind}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={rulePattern}
-              onChange={(e) => setRulePattern(e.target.value)}
-              placeholder={t("secRulesPatternPlaceholder")}
-              className="min-w-[180px] flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-neutral)]"
-            />
-            <select
-              value={ruleScope}
-              onChange={(e) => setRuleScope(e.target.value as PermissionRuleScope)}
-              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11.5px] text-[var(--text-primary)] outline-none"
-            >
-              {projectId && <option value="project">{t("secRulesScopeProject")}</option>}
-              <option value="global">{t("secRulesScopeGlobal")}</option>
-            </select>
-            <button
-              type="button"
-              disabled={savingRule || !rulePattern.trim()}
-              onClick={() => void handleSaveRuleAndRespond()}
-              className={`rounded-lg px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50 ${
-                ruleDraftMode === "deny"
-                  ? "bg-[var(--status-error)] text-white hover:opacity-90"
-                  : "bg-[var(--accent-neutral)] text-[var(--accent-contrast)] hover:opacity-90"
-              }`}
-            >
-              {savingRule
-                ? t("loading")
-                : ruleDraftMode === "allow"
-                  ? t("permRuleConfirmAllow")
-                  : t("permRuleConfirmDeny")}
-            </button>
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onRespond(current.requestId, "deny")}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--status-error)]/30 bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/10"
+          >
+            <X className="h-3.5 w-3.5" />
+            <span>{t("deny")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onRespond(current.requestId, "allow_session")}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--ds-tile)]"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>{t("allowSession")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onRespond(current.requestId, "allow_once")}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90"
+          >
+            <Check className="h-3.5 w-3.5" />
+            <span>{t("allowOnce")}</span>
+          </button>
         </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -342,6 +364,47 @@ export function AskToolCard({
       customInputRef.current?.focus();
     }
   }, [useCustom]);
+
+  useEffect(() => {
+    if (!current) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onRespond(current.requestId, []);
+        return;
+      }
+
+      if (!useCustom && e.key >= "1" && e.key <= "9") {
+        const idx = Number.parseInt(e.key, 10) - 1;
+        const opt = current.options[idx];
+        if (!opt) return;
+        e.preventDefault();
+        if (current.multiSelect) {
+          const prev = draft?.selected ?? [];
+          const next = prev.includes(opt.optionId)
+            ? prev.filter((id) => id !== opt.optionId)
+            : [...prev, opt.optionId];
+          setAskDraft(current.requestId, { selected: next });
+        } else {
+          onRespond(current.requestId, [opt.optionId]);
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [current, draft?.selected, onRespond, setAskDraft, useCustom]);
 
   if (!current) return null;
 
@@ -381,72 +444,120 @@ export function AskToolCard({
     }
   };
 
+  const shortcutMax = Math.min(current.options.length, 9);
+  const selectedTotal = selected.length + (useCustom && trimmedCustom.length > 0 ? 1 : 0);
+
   return (
-    <div className="mx-auto mb-2 w-full max-w-[760px] rounded-2xl border border-[var(--status-approval)]/40 bg-[var(--ds-bg-composer)] p-4 shadow-[var(--ds-shadow-composer)]">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
-          <HelpCircle className="h-4 w-4 text-[var(--status-approval)]" />
-          <span>{current.title}</span>
-        </div>
-        {queue.length > 1 && (
-          <span className="rounded-full bg-[var(--status-approval)]/15 px-2 py-0.5 text-[11px] font-medium text-[var(--status-approval)]">
-            {t("queueRemaining", { count: queue.length - 1 })}
+    <div className="mx-auto mb-2 w-full max-w-[760px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-composer)] shadow-[var(--ds-shadow-popover)]">
+      {/* Header */}
+      <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 px-4 pt-3.5 pb-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--status-approval)]/10 px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-approval)]">
+            <HelpCircle className="h-3.5 w-3.5" />
+            <span>
+              {current.multiSelect ? t("askCardEyebrowMulti") : t("askCardEyebrowSingle")}
+            </span>
           </span>
+          {queue.length > 1 && (
+            <span className="rounded-full bg-[var(--status-approval)]/15 px-2 py-0.5 text-[11px] font-medium text-[var(--status-approval)]">
+              {t("queueRemaining", { count: queue.length - 1 })}
+            </span>
+          )}
+        </div>
+
+        <div className="selectable-content mt-2 text-[14px] font-semibold leading-snug text-[var(--text-primary)]">
+          {current.title}
+        </div>
+        {current.prompt !== current.title && (
+          <p className="selectable-content mt-1 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+            {current.prompt}
+          </p>
         )}
       </div>
 
-      {current.prompt !== current.title && (
-        <p className="selectable-content mt-2 text-[13px] text-[var(--text-secondary)]">
-          {current.prompt}
-        </p>
-      )}
-
-      <div className="mt-3 flex max-h-[min(320px,36dvh)] flex-col gap-1.5 overflow-y-auto pr-0.5">
-        {current.options.map((opt) => {
+      {/* Options */}
+      <div className="flex max-h-[min(340px,38dvh)] flex-col gap-2 overflow-y-auto px-4 py-3">
+        {current.options.map((opt, idx) => {
           const isPicked = current.multiSelect
             ? selected.includes(opt.optionId)
             : !useCustom && selected.includes(opt.optionId);
+          const parsed = parseAskOptionLabel(opt.label);
           return (
             <button
               key={opt.optionId}
               type="button"
               onClick={() => toggleOption(opt.optionId)}
-              className={`flex items-start gap-2.5 rounded-xl border px-3 py-2 text-left text-[13px] transition-colors ${
+              className={`group flex items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all ${
                 isPicked
                   ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
-                  : "border-[var(--border-subtle)] bg-[var(--ds-tile)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--ds-tile-hover)]"
+                  : parsed.recommended
+                    ? "border-[var(--status-approval)]/30 bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--ds-tile)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--ds-tile)]"
               }`}
             >
-              {current.multiSelect && (
+              {current.multiSelect ? (
                 <span
                   aria-hidden="true"
-                  className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border transition-colors ${
                     isPicked
                       ? "border-[var(--accent-neutral)] bg-[var(--accent-neutral)] text-[var(--accent-contrast)]"
-                      : "border-[var(--border-strong)] bg-transparent"
+                      : "border-[var(--border-strong)] bg-transparent group-hover:border-[var(--text-secondary)]"
                   }`}
                 >
                   {isPicked && <Check className="h-3 w-3 stroke-[2.5]" />}
                 </span>
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-medium transition-colors ${
+                    isPicked
+                      ? "border-[var(--accent-neutral)] bg-[var(--accent-neutral)] text-[var(--accent-contrast)]"
+                      : parsed.recommended
+                        ? "border-[var(--status-approval)]/40 bg-[var(--status-approval)]/10 text-[var(--status-approval)]"
+                        : "border-[var(--border-subtle)] bg-[var(--ds-tile)] text-[var(--text-muted)] group-hover:border-[var(--border-strong)] group-hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {idx < 9 ? idx + 1 : "•"}
+                </span>
               )}
+
               <span className="flex min-w-0 flex-1 flex-col items-start">
-                <span className="font-medium">{opt.label}</span>
+                <span className="flex w-full items-center gap-2">
+                  <span className="text-[13px] font-medium leading-snug text-[var(--text-primary)]">
+                    {parsed.text}
+                  </span>
+                  {parsed.recommended && (
+                    <span className="shrink-0 rounded-full border border-[var(--status-success)]/30 bg-[var(--status-success)]/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--status-success)]">
+                      {t("askRecommendedBadge")}
+                    </span>
+                  )}
+                </span>
                 {opt.description && (
-                  <span className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                  <span className="mt-0.5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
                     {opt.description}
                   </span>
                 )}
               </span>
+
+              {!current.multiSelect && (
+                <span aria-hidden="true" className="shrink-0 text-[var(--text-muted)]">
+                  {isPicked ? (
+                    <Check className="h-4 w-4 text-[var(--text-primary)]" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100" />
+                  )}
+                </span>
+              )}
             </button>
           );
         })}
 
         {/* Custom answer option */}
         <div
-          className={`rounded-xl border px-3 py-2 transition-colors ${
+          className={`rounded-xl border px-3.5 py-2.5 transition-all ${
             useCustom
-              ? "border-[var(--accent-neutral)] bg-[var(--bg-active)]"
-              : "border-[var(--border-subtle)] bg-[var(--ds-tile)] hover:border-[var(--border-strong)]"
+              ? "border-solid border-[var(--accent-neutral)]/50 bg-[var(--ds-tile)]/70"
+              : "border-dashed border-[var(--border-subtle)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--ds-tile)]/60"
           }`}
         >
           <button
@@ -461,10 +572,10 @@ export function AskToolCard({
             }
             className="flex w-full items-center gap-2.5 text-left text-[13px] font-medium text-[var(--text-primary)]"
           >
-            {current.multiSelect && (
+            {current.multiSelect ? (
               <span
                 aria-hidden="true"
-                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border transition-colors ${
                   useCustom
                     ? "border-[var(--accent-neutral)] bg-[var(--accent-neutral)] text-[var(--accent-contrast)]"
                     : "border-[var(--border-strong)] bg-transparent"
@@ -472,8 +583,12 @@ export function AskToolCard({
               >
                 {useCustom && <Check className="h-3 w-3 stroke-[2.5]" />}
               </span>
+            ) : (
+              <PenLine className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
             )}
-            <span>{t("askCustomOption")}</span>
+            <span className={useCustom ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}>
+              {t("askCustomOption")}
+            </span>
           </button>
           {useCustom && (
             <input
@@ -489,31 +604,42 @@ export function AskToolCard({
                 }
               }}
               placeholder={t("askCustomPlaceholder")}
-              className="mt-2 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+              className="mt-2.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-neutral)]"
             />
           )}
         </div>
       </div>
 
-      <div className="mt-3 flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => onRespond(current.requestId, [])}
-          className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-        >
-          {t("askDecline")}
-        </button>
+      {/* Footer */}
+      <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--ds-tile)]/45 px-4 py-2.5">
+        <span className="text-[11px] text-[var(--text-muted)]">
+          {current.multiSelect
+            ? t("askShortcutHintMulti", { count: selectedTotal })
+            : shortcutMax > 0
+              ? t("askShortcutHintSingle", { max: shortcutMax })
+              : ""}
+        </span>
 
-        {(current.multiSelect || useCustom) && (
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            disabled={!canSubmit}
-            onClick={submitAnswer}
-            className="rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+            onClick={() => onRespond(current.requestId, [])}
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
-            {t("askSubmit")}
+            {t("askDecline")}
           </button>
-        )}
+
+          {(current.multiSelect || useCustom) && (
+            <button
+              type="button"
+              disabled={!canSubmit}
+              onClick={submitAnswer}
+              className="rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-40"
+            >
+              {t("askSubmit")}
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -607,35 +733,63 @@ export function PlanApprovalBar({
   }
 
   return (
-    <div className="mx-auto mb-2 w-full max-w-[760px] rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-composer)] p-4 shadow-[var(--ds-shadow-composer)]">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="h-2 w-2 rounded-full bg-[var(--status-approval)]" />
-          <span className="text-sm font-medium text-[var(--text-primary)]">{t("planReady")}</span>
-          <span className="rounded bg-[var(--ds-tile)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
-            {t("planVersionBadge", { version: approval.version ?? 1 })}
-          </span>
-          {approval.artifactSha256 && (
-            <span className="font-mono text-[10px] text-[var(--text-muted)]">
-              {t("planArtifactHash", { hash: approval.artifactSha256.slice(0, 8) })}
+    <div className="mx-auto mb-2 w-full max-w-[760px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-composer)] shadow-[var(--ds-shadow-popover)]">
+      {/* Header */}
+      <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 px-4 pt-3.5 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--status-approval)]/10 px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-approval)]">
+              <FileText className="h-3.5 w-3.5" />
+              <span>{t("planReady")}</span>
             </span>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowPlan((s) => !s)}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            {showPlan ? (
-              <ChevronDown className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
+            <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
+              {t("planVersionBadge", { version: approval.version ?? 1 })}
+            </span>
+            {approval.artifactSha256 && (
+              <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                {t("planArtifactHash", { hash: approval.artifactSha256.slice(0, 8) })}
+              </span>
             )}
-            <span>{showPlan ? t("planHideContent") : t("planViewContent")}</span>
-          </button>
+          </div>
+          {approval.planMarkdown && (
+            <button
+              type="button"
+              onClick={() => setShowPlan((s) => !s)}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              {showPlan ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+              <span>{showPlan ? t("planHideContent") : t("planViewContent")}</span>
+            </button>
+          )}
         </div>
 
+        {approval.title && (
+          <div className="selectable-content mt-2 text-[14px] font-semibold leading-snug text-[var(--text-primary)]">
+            {approval.title}
+          </div>
+        )}
+      </div>
+
+      {/* Body */}
+      {showPlan && approval.planMarkdown && (
+        <div className="px-4 py-3">
+          <div className="max-h-[min(360px,42dvh)] overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3.5">
+            <MarkdownRenderer content={approval.planMarkdown} />
+          </div>
+        </div>
+      )}
+
+      {/* Footer */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--border-subtle)] bg-[var(--ds-tile)]/45 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-0.5 text-[11px]">
+          <span className="text-[11px] font-medium text-[var(--text-muted)]">
+            {t("planExecMode")}
+          </span>
+          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
             {(
               [
                 ["ask", "permAsk"],
@@ -650,7 +804,7 @@ export function PlanApprovalBar({
                 onClick={() => setExecPerm(perm)}
                 className={`rounded-md px-2 py-1 transition-colors ${
                   execPerm === perm
-                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-xs"
+                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -658,29 +812,26 @@ export function PlanApprovalBar({
               </button>
             ))}
           </div>
+        </div>
 
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => onResolve(approval.id, "rejected")}
-            className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
             {t("rejectPlan")}
           </button>
           <button
             type="button"
             onClick={() => onResolve(approval.id, "approved", execPerm)}
-            className="rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90"
           >
-            {t("approvePlan")}
+            <Check className="h-3.5 w-3.5" />
+            <span>{t("approvePlan")}</span>
           </button>
         </div>
       </div>
-
-      {showPlan && approval.planMarkdown && (
-        <div className="mt-3 max-h-[min(340px,40dvh)] overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3.5">
-          <MarkdownRenderer content={approval.planMarkdown} />
-        </div>
-      )}
     </div>
   );
 }
