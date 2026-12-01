@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import http from "node:http";
-import type os from "node:os";
+import os from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import type {
   ModelOption,
@@ -11,6 +13,7 @@ import type {
   Session,
 } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveLocalImageToDataUrl } from "../electron/main/ipc.ts";
 import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
 import {
   buildMobileOpenDeepLink,
@@ -2755,6 +2758,96 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
       expect(calls.some((c) => c.body.title === "需要权限审批")).toBe(true);
     } finally {
       await server.stop();
+    }
+  });
+
+  it("reads remote-attachments JPEG images via resolveLocalImageToDataUrl and /api/sessions/:id/images/read", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-remote-att-"));
+    const remoteAttDir = path.join(tmpRoot, "remote-attachments");
+    fs.mkdirSync(remoteAttDir, { recursive: true });
+    const imgPath = path.join(remoteAttDir, "1796143234486-IMG_3991.jpg");
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+    fs.writeFileSync(imgPath, jpegBytes);
+
+    try {
+      const blocked = resolveLocalImageToDataUrl(imgPath, {
+        allowedRoots: [path.join(tmpRoot, "pasted-images")],
+      });
+      expect(blocked.ok).toBe(false);
+
+      const allowed = resolveLocalImageToDataUrl(imgPath, {
+        allowedRoots: [remoteAttDir],
+      });
+      expect(allowed.ok).toBe(true);
+      expect(allowed.dataUrl).toBe(`data:image/jpeg;base64,${jpegBytes.toString("base64")}`);
+
+      const session = makeSession({ id: "sess-img-read" });
+      const server = new LanWebUiServer({
+        getHostName: () => "Test Host",
+        getPairingCode: () => "654321",
+        listSessions: async () => [session],
+        getSessionTranscript: async () => ({
+          session,
+          blocks: [],
+          pendingPermissions: [],
+          pendingAsks: [],
+          pendingPlans: [],
+          isRunning: false,
+        }),
+        sendPrompt: async () => ({ turnId: "t1" }),
+        cancelTurn: async () => {},
+        respondPermission: async () => {},
+        respondAsk: async () => {},
+        readSessionImage: async (_sid, rawPath) => {
+          const res = resolveLocalImageToDataUrl(rawPath, {
+            allowedRoots: [remoteAttDir],
+          });
+          if (!res.ok || !res.dataUrl) {
+            return { ok: false, error: res.error };
+          }
+          return {
+            ok: true,
+            dataUrl: res.dataUrl,
+            mimeType: "image/jpeg",
+            fileName: path.basename(res.resolvedPath || rawPath),
+          };
+        },
+      });
+      const status = await server.start(0);
+      try {
+        const base = `http://127.0.0.1:${status.port}`;
+        const pairRes = await fetch(`${base}/api/pair`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: status.pairingCode, label: "iPhone Image Test" }),
+        });
+        const pairJson = (await pairRes.json()) as { token: string };
+        const imgRes = await fetch(
+          `${base}/api/sessions/${encodeURIComponent(session.id)}/images/read?path=${encodeURIComponent(imgPath)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${pairJson.token}`,
+              "X-AGY-Remote": "1",
+            },
+          },
+        );
+        expect(imgRes.status).toBe(200);
+        const imgJson = (await imgRes.json()) as {
+          ok: boolean;
+          dataUrl: string;
+          mimeType: string;
+          fileName: string;
+        };
+        expect(imgJson.ok).toBe(true);
+        expect(imgJson.mimeType).toBe("image/jpeg");
+        expect(imgJson.fileName).toBe("1796143234486-IMG_3991.jpg");
+        expect(imgJson.dataUrl).toBe(`data:image/jpeg;base64,${jpegBytes.toString("base64")}`);
+        expect(REMOTE_SPA_HTML).toContain("data-retry-tool-img-path");
+      } finally {
+        await server.stop();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

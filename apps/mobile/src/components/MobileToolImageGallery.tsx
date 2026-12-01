@@ -1,6 +1,6 @@
 import type { ToolViewedImage } from "@agy-desktop/shared";
-import { ChevronLeft, ChevronRight, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, ImageOff, RefreshCw, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMobileStore } from "../stores/mobileStore.ts";
 
 const MAX_MOBILE_TOOL_IMAGE_CACHE = 48;
@@ -28,10 +28,12 @@ export function MobileToolImageGallery({
   images,
   sessionId,
   align = "start",
+  showFailedFallback = false,
 }: {
   images: ReadonlyArray<ToolViewedImage>;
   sessionId: string | null;
   align?: "start" | "end";
+  showFailedFallback?: boolean;
 }) {
   const supportsToolImages = useMobileStore((s) => Boolean(s.capabilities.toolImages));
   const readSessionImage = useMobileStore((s) => s.readSessionImage);
@@ -40,9 +42,21 @@ export function MobileToolImageGallery({
     {},
   );
   const [failedMap, setFailedMap] = useState<Record<string, boolean>>({});
+  const [retryTick, setRetryTick] = useState(0);
   const inFlightKeysRef = useRef(new Set<string>());
   const failedKeysRef = useRef(new Set<string>());
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  const handleRetry = useCallback((cacheKey: string) => {
+    failedKeysRef.current.delete(cacheKey);
+    setFailedMap((prev) => {
+      if (!prev[cacheKey]) return prev;
+      const next = { ...prev };
+      delete next[cacheKey];
+      return next;
+    });
+    setRetryTick((t) => t + 1);
+  }, []);
 
   useEffect(() => {
     if (!supportsToolImages || !sessionId || images.length === 0) return;
@@ -85,14 +99,27 @@ export function MobileToolImageGallery({
     return () => {
       active = false;
     };
-  }, [supportsToolImages, sessionId, images, readSessionImage]);
+  }, [supportsToolImages, sessionId, images, readSessionImage, retryTick]);
 
   const { renderItems, lightboxItems } = useMemo(() => {
     if (!supportsToolImages || !sessionId) {
-      return { renderItems: [], lightboxItems: [] };
+      if (!showFailedFallback || images.length === 0) {
+        return { renderItems: [], lightboxItems: [] };
+      }
+      return {
+        renderItems: images.map((img) => ({
+          kind: "failed" as const,
+          key: `fallback:${img.path}`,
+          cacheKey: `${sessionId ?? ""}|${img.path}`,
+          label: img.label,
+          canRetry: false,
+        })),
+        lightboxItems: [],
+      };
     }
     const items: Array<
       | { kind: "pending"; key: string; label: string }
+      | { kind: "failed"; key: string; cacheKey: string; label: string; canRetry: boolean }
       | {
           kind: "loaded";
           key: string;
@@ -123,12 +150,22 @@ export function MobileToolImageGallery({
           dataUrl: loaded.dataUrl,
           lightboxIdx: idx,
         });
-      } else if (!failedMap[cacheKey] && !failedKeysRef.current.has(cacheKey)) {
+      } else if (failedMap[cacheKey] || failedKeysRef.current.has(cacheKey)) {
+        if (showFailedFallback) {
+          items.push({
+            kind: "failed",
+            key: `failed:${cacheKey}`,
+            cacheKey,
+            label: img.label,
+            canRetry: true,
+          });
+        }
+      } else {
         items.push({ kind: "pending", key: `loading:${cacheKey}`, label: img.label });
       }
     }
     return { renderItems: items, lightboxItems: lbItems };
-  }, [supportsToolImages, sessionId, images, loadedMap, failedMap]);
+  }, [supportsToolImages, sessionId, images, loadedMap, failedMap, showFailedFallback]);
 
   useEffect(() => {
     if (lightboxIndex === null || lightboxItems.length === 0) return;
@@ -184,6 +221,32 @@ export function MobileToolImageGallery({
                   : "h-[156px] w-[116px] shrink-0 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
               }
             />
+          ) : item.kind === "failed" ? (
+            item.canRetry ? (
+              <button
+                key={item.key}
+                type="button"
+                title={`${item.label}（点击重试加载）`}
+                onClick={() => handleRetry(item.cacheKey)}
+                className="inline-flex max-w-[240px] items-center gap-1.5 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)] shadow-[var(--shadow-card)] transition active:scale-[0.98]"
+              >
+                <ImageOff className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                <span className="min-w-0 truncate">{item.label}</span>
+                <RefreshCw className="ml-0.5 h-3 w-3 shrink-0 text-[var(--accent-brand)]" />
+                <span className="shrink-0 text-[10.5px] font-medium text-[var(--accent-brand)]">
+                  重试
+                </span>
+              </button>
+            ) : (
+              <span
+                key={item.key}
+                title={item.label}
+                className="inline-flex max-w-[240px] items-center gap-1.5 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)] shadow-[var(--shadow-card)]"
+              >
+                <ImageOff className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                <span className="min-w-0 truncate">{item.label}</span>
+              </span>
+            )
           ) : isMultiGrid ? (
             <button
               key={item.key}

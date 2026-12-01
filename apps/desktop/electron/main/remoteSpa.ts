@@ -3248,10 +3248,12 @@ export const REMOTE_SPA_HTML = `<!doctype html>
           if (typeof onReady === "function") onReady();
         } else {
           toolImageFailed.add(cacheKey);
+          if (typeof onReady === "function") onReady();
         }
       })
       .catch(() => {
         toolImageFailed.add(cacheKey);
+        if (typeof onReady === "function") onReady();
       })
       .finally(() => {
         toolImageInFlight.delete(cacheKey);
@@ -8421,6 +8423,17 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         }
       };
     });
+    container.querySelectorAll("[data-retry-tool-img-path]").forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const sid = btn.getAttribute("data-retry-tool-img-sid") || "";
+        const rawPath = btn.getAttribute("data-retry-tool-img-path") || "";
+        if (!sid || !rawPath) return;
+        toolImageFailed.delete(sid + "|" + rawPath);
+        requestToolImage(sid, rawPath, rerender);
+        rerender();
+      };
+    });
     container.querySelectorAll("[data-proc-toggle]").forEach((btn) => {
       btn.onclick = () => {
         const key = btn.getAttribute("data-proc-toggle");
@@ -8662,7 +8675,14 @@ export const REMOTE_SPA_HTML = `<!doctype html>
                   dataUrl: cached.dataUrl,
                   lbIdx,
                 });
-              } else if (!toolImageFailed.has(cacheKey)) {
+              } else if (toolImageFailed.has(cacheKey)) {
+                stripEntries.push({
+                  kind: "failed",
+                  label: img.label,
+                  path: img.path,
+                  sid,
+                });
+              } else {
                 stripEntries.push({ kind: "pending", label: img.label });
                 requestToolImage(sid, img.path, () => {
                   renderBlocks();
@@ -8680,6 +8700,13 @@ export const REMOTE_SPA_HTML = `<!doctype html>
                 if (entry.kind === "pending") {
                   return '<div class="tool-img-pending' + (isMulti ? " multi" : "") + '" title="' + escapeHtml(entry.label) + '"></div>';
                 }
+                if (entry.kind === "failed") {
+                  return (
+                    '<button type="button" class="user-att-chip" style="cursor:pointer" title="' + escapeHtml(entry.label) + '（点击重试）" data-retry-tool-img-sid="' + escapeHtml(entry.sid) + '" data-retry-tool-img-path="' + escapeHtml(entry.path) + '">' +
+                      '🖼️ ' + escapeHtml(entry.label) + ' · 重试' +
+                    '</button>'
+                  );
+                }
                 if (isMulti) {
                   return (
                     '<button type="button" class="tool-img-thumb multi" title="' + escapeHtml(entry.label) + '" data-tool-img-group="' + escapeHtml(lbKey) + '" data-tool-img-idx="' + entry.lbIdx + '">' +
@@ -8696,6 +8723,8 @@ export const REMOTE_SPA_HTML = `<!doctype html>
               });
               imgGalleryHtml = '<div class="tool-img-gallery' + (isMulti ? " multi" : "") + '">' + stripParts.join("") + '</div>';
             }
+          } else if (imgAtts.length > 0) {
+            imgGalleryHtml = '<div class="user-att-row">' + imgAtts.map((img) => '<span class="user-att-chip">🖼️ ' + escapeHtml(img.label) + '</span>').join("") + '</div>';
           }
           const fileRowHtml = fileAtts.length > 0
             ? '<div class="user-att-row">' + fileAtts.map((fn) => '<span class="user-att-chip">📎 ' + escapeHtml(fn) + '</span>').join("") + '</div>'

@@ -2317,5 +2317,32 @@ describe("Mobile UI Screens & Components", () => {
     expect(userAttachChatHtml).toContain('aria-label="photo.jpg"');
     expect(userAttachChatHtml).toContain("error.log");
     expect(userAttachChatHtml).toContain("请看这张截图和日志");
+
+    // When toolImages capability is unavailable, user image attachments still render a visible fallback chip instead of vanishing
+    useMobileStore.setState({
+      capabilities: {
+        ...useMobileStore.getState().capabilities,
+        toolImages: false,
+      },
+    });
+    const fallbackGalleryHtml = renderToStaticMarkup(
+      createElement(MobileToolImageGallery, {
+        sessionId: sess.id,
+        showFailedFallback: true,
+        images: [{ path: "/tmp/IMG_3991.jpg", label: "IMG_3991.jpg", pending: false }],
+      }),
+    );
+    expect(fallbackGalleryHtml).toContain("IMG_3991.jpg");
+
+    const fallbackChatHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(fallbackChatHtml).toContain("photo.jpg");
+    expect(fallbackChatHtml).toContain("screen.png");
   });
 });

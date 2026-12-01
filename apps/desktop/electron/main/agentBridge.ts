@@ -681,6 +681,18 @@ export class AgentBridge {
     }
   }
 
+  private approveImageAttachments(
+    attachments?: ReadonlyArray<AttachmentInput>,
+    workspacePath?: string | null,
+  ): void {
+    if (!attachments || attachments.length === 0) return;
+    for (const att of attachments) {
+      if (att.type === "image" && typeof att.path === "string" && att.path.trim()) {
+        this.recordApprovedToolImagePath(att.path, workspacePath);
+      }
+    }
+  }
+
   approveToolImagesFromBlocks(
     blocks: ReadonlyArray<TranscriptBlock>,
     workspacePath?: string | null,
@@ -2948,6 +2960,7 @@ export class AgentBridge {
             kind: "text",
             payload: { text: input.text, attachments: input.attachments ?? [], steered: true },
           });
+          this.approveImageAttachments(input.attachments, session.worktreePath ?? null);
         };
         if (activeAcc) {
           if (activeAcc.orchestratorState?.phase === "executing") {
@@ -3159,6 +3172,7 @@ export class AgentBridge {
           attachments: input.attachments ?? [],
         },
       });
+      this.approveImageAttachments(input.attachments, effectiveWorkspacePath);
 
       // Auto-title first turn (instant placeholder + asynchronous semantic LLM refinement on completion)
       let autoTitleSeed: TurnAccumulator["autoTitleSeed"];

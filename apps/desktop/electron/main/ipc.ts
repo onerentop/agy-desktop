@@ -2372,6 +2372,7 @@ export function registerIpcHandlers(deps: {
           path.join(activeDataDir, "browser-screenshots"),
           path.join(activeDataDir, "pasted-images"),
           path.join(activeDataDir, "profiles"),
+          path.join(activeDataDir, "remote-attachments"),
           ...projectRoots,
         ],
         approvedFiles: combinedApproved,
@@ -2403,6 +2404,7 @@ export function registerIpcHandlers(deps: {
           path.join(activeDataDir, "browser-screenshots"),
           path.join(activeDataDir, "pasted-images"),
           path.join(activeDataDir, "profiles"),
+          path.join(activeDataDir, "remote-attachments"),
           ...projectRoots,
         ];
         const combinedApproved = new Set([

@@ -173,6 +173,7 @@ function TranscriptBlockView({
               images={imageAttachments}
               sessionId={block.sessionId}
               align="end"
+              showFailedFallback
             />
           ) : null}
           {fileAttachments.length > 0 ? (
