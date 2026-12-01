@@ -1,13 +1,48 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { safeStorage } from "electron";
+
+const ENCRYPTED_MAGIC = Buffer.from("AGYSEC1:ENC:", "ascii");
+const PLAINTEXT_MAGIC = Buffer.from("AGYSEC1:RAW:", "ascii");
+
+function hasPrefix(buf: Buffer, prefix: Buffer): boolean {
+  return buf.length >= prefix.length && buf.subarray(0, prefix.length).equals(prefix);
+}
+
+function writeRestrictedFileAtomic(filePath: string, data: Buffer): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  fs.writeFileSync(tmpPath, data, { mode: 0o600 });
+  try {
+    fs.chmodSync(tmpPath, 0o600);
+  } catch {
+    // ignore on platforms without POSIX chmod semantics
+  }
+  try {
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    fs.writeFileSync(filePath, data, { mode: 0o600 });
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {
+    // ignore
+  }
+}
 
 export class SecretStore {
   private readonly secretsDir: string;
 
   constructor(userDataDir: string) {
     this.secretsDir = path.join(userDataDir, "secrets");
-    fs.mkdirSync(this.secretsDir, { recursive: true });
+    fs.mkdirSync(this.secretsDir, { recursive: true, mode: 0o700 });
   }
 
   private sanitizeKeyName(name: string): string {
@@ -42,10 +77,20 @@ export class SecretStore {
     }
   }
 
+  private isFileEncrypted(file: string): boolean {
+    try {
+      if (!fs.existsSync(file)) return false;
+      const buf = fs.readFileSync(file);
+      return hasPrefix(buf, ENCRYPTED_MAGIC);
+    } catch {
+      return false;
+    }
+  }
+
   set(
     name: string,
     plaintext: string,
-    options?: { preserveWhitespace?: boolean },
+    options?: { preserveWhitespace?: boolean; allowPlaintextFallback?: boolean },
   ): { encrypted: boolean } {
     const file = this.keyFile(name);
     const value = options?.preserveWhitespace ? plaintext : plaintext.trim();
@@ -56,10 +101,21 @@ export class SecretStore {
     let encrypted = false;
     if (this.isEncryptionAvailable()) {
       const ciphertext = safeStorage.encryptString(value);
-      fs.writeFileSync(file, ciphertext);
+      writeRestrictedFileAtomic(file, Buffer.concat([ENCRYPTED_MAGIC, ciphertext]));
       encrypted = true;
     } else {
-      fs.writeFileSync(file, Buffer.from(value, "utf8"));
+      if (this.isFileEncrypted(file)) {
+        throw new Error(
+          "Refused to overwrite encrypted secret with plaintext while OS keychain encryption is unavailable.",
+        );
+      }
+      if (options?.allowPlaintextFallback === false) {
+        throw new Error("OS keychain encryption is unavailable and plaintext fallback is disabled.");
+      }
+      writeRestrictedFileAtomic(
+        file,
+        Buffer.concat([PLAINTEXT_MAGIC, Buffer.from(value, "utf8")]),
+      );
     }
     // Remove legacy unsanitized filename if present after migrating
     const legacy = this.legacyKeyFile(name);
@@ -73,15 +129,39 @@ export class SecretStore {
     return { encrypted };
   }
 
-  private readSecretFile(file: string): string | null {
+  private readSecretFile(file: string): { value: string; needsUpgrade: boolean } | null {
     if (!fs.existsSync(file)) return null;
     try {
       const buf = fs.readFileSync(file);
       if (buf.length === 0) return null;
-      if (safeStorage.isEncryptionAvailable()) {
-        return safeStorage.decryptString(buf);
+      if (hasPrefix(buf, ENCRYPTED_MAGIC)) {
+        if (!this.isEncryptionAvailable()) return null;
+        return {
+          value: safeStorage.decryptString(buf.subarray(ENCRYPTED_MAGIC.length)),
+          needsUpgrade: false,
+        };
       }
-      return buf.toString("utf8");
+      if (hasPrefix(buf, PLAINTEXT_MAGIC)) {
+        return {
+          value: buf.subarray(PLAINTEXT_MAGIC.length).toString("utf8"),
+          needsUpgrade: this.isEncryptionAvailable(),
+        };
+      }
+      // Legacy unprefixed format compatibility
+      if (this.isEncryptionAvailable()) {
+        try {
+          return {
+            value: safeStorage.decryptString(buf),
+            needsUpgrade: true,
+          };
+        } catch {
+          return null;
+        }
+      }
+      return {
+        value: buf.toString("utf8"),
+        needsUpgrade: false,
+      };
     } catch {
       return null;
     }
@@ -89,18 +169,28 @@ export class SecretStore {
 
   get(name: string): string | null {
     const primary = this.readSecretFile(this.keyFile(name));
-    if (primary !== null) return primary;
+    if (primary !== null) {
+      if (primary.needsUpgrade) {
+        try {
+          this.set(name, primary.value, { preserveWhitespace: true });
+        } catch {
+          // Best-effort format upgrade
+        }
+      }
+      return primary.value;
+    }
     const legacy = this.legacyKeyFile(name);
     if (!legacy) return null;
     const migrated = this.readSecretFile(legacy);
     if (migrated !== null) {
       try {
-        this.set(name, migrated, { preserveWhitespace: true });
+        this.set(name, migrated.value, { preserveWhitespace: true });
       } catch {
         // Best-effort migration
       }
+      return migrated.value;
     }
-    return migrated;
+    return null;
   }
 
   has(name: string): boolean {

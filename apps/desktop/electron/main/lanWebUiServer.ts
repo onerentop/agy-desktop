@@ -672,6 +672,8 @@ export class LanWebUiServer {
   private pairingExpiresAt: number | null = null;
   private devices = new Map<string, StoredDevice>();
   private relayDevices = new Map<string, StoredDevice>();
+  private revokedRelayDeviceIds = new Set<string>();
+  private revokedAllRelayBefore = 0;
   private remoteAttachments = new Map<
     string,
     { deviceId: string; attachment: AttachmentInput; createdAt: number }
@@ -1041,7 +1043,7 @@ export class LanWebUiServer {
 
     this.heartbeatTimer = setInterval(() => {
       for (const res of Array.from(this.sseClients.keys())) {
-        this.writeSseChunk(res, ": ping\n\n");
+        this.writeSseChunk(res, "event: ping\ndata: {}\n\n");
       }
     }, 20_000);
     this.heartbeatTimer.unref?.();
@@ -1097,6 +1099,11 @@ export class LanWebUiServer {
   revokeDevice(deviceId: string): LanWebUiStatus {
     const existedLan = this.devices.delete(deviceId);
     const existedRelay = this.relayDevices.delete(deviceId);
+    const isRelayId =
+      existedRelay || deviceId.startsWith("relay:") || deviceId === this.relayBridgeDevice.id;
+    if (isRelayId) {
+      this.revokedRelayDeviceIds.add(deviceId);
+    }
     this.writeRateByDevice.delete(deviceId);
     for (const [ticket, entry] of this.sseTickets.entries()) {
       if (entry.deviceId === deviceId) {
@@ -1121,12 +1128,12 @@ export class LanWebUiServer {
         { deviceId },
         "warn",
       );
-    } else if (existedRelay) {
+    } else if (isRelayId) {
       this.delegate.onAudit?.(
         "lan.disconnect_relay_device",
-        `Disconnected cloud relay client ${deviceId}`,
+        `Revoked cloud relay client ${deviceId}`,
         { deviceId },
-        "info",
+        "warn",
       );
     }
     return this.getStatus();
@@ -1136,6 +1143,10 @@ export class LanWebUiServer {
     const lanCount = this.devices.size;
     const relayCount = this.relayDevices.size;
     const count = lanCount + relayCount;
+    for (const relayId of this.relayDevices.keys()) {
+      this.revokedRelayDeviceIds.add(relayId);
+    }
+    this.revokedAllRelayBefore = Date.now();
     this.devices.clear();
     this.relayDevices.clear();
     this.writeRateByDevice.clear();
@@ -1159,6 +1170,27 @@ export class LanWebUiServer {
         "warn",
       );
     }
+    return this.getStatus();
+  }
+
+  restoreRelayDevice(deviceId?: string): LanWebUiStatus {
+    if (deviceId) {
+      this.revokedRelayDeviceIds.delete(deviceId);
+      if (this.revokedAllRelayBefore > 0 && this.revokedRelayDeviceIds.size === 0) {
+        this.revokedAllRelayBefore = 0;
+      }
+    } else {
+      this.revokedRelayDeviceIds.clear();
+      this.revokedAllRelayBefore = 0;
+    }
+    this.delegate.onAudit?.(
+      "lan.restore_relay_device",
+      deviceId
+        ? `Restored cloud relay access for ${deviceId}`
+        : "Restored cloud relay access for all devices",
+      { deviceId: deviceId ?? "*" },
+      "info",
+    );
     return this.getStatus();
   }
 
@@ -1263,9 +1295,15 @@ export class LanWebUiServer {
     let device: StoredDevice | undefined;
     let isRelay = false;
     if (isLoopbackIp(remoteIp) && entry.deviceId === this.relayBridgeDevice.id) {
+      if (this.revokedAllRelayBefore > 0 || this.revokedRelayDeviceIds.has(entry.deviceId)) {
+        return null;
+      }
       device = this.relayBridgeDevice;
       isRelay = true;
     } else if (isLoopbackIp(remoteIp) && this.relayDevices.has(entry.deviceId)) {
+      if (this.revokedAllRelayBefore > 0 || this.revokedRelayDeviceIds.has(entry.deviceId)) {
+        return null;
+      }
       device = this.relayDevices.get(entry.deviceId);
       isRelay = true;
     } else {
@@ -1425,8 +1463,14 @@ export class LanWebUiServer {
     }
   }
 
-  private resolveRelayClientDevice(req: IncomingMessage): StoredDevice {
-    const now = Date.now();
+  private computeRelayClientIdentity(req: IncomingMessage): {
+    id: string;
+    label: string;
+    explicitName: string;
+    derivedLabel: string;
+    userAgent: string;
+    clientIp: string;
+  } {
     const userAgent = readSingleHeader(req, "user-agent").slice(0, 180);
     const clientIp = extractRelayClientIp(req);
     const explicitId = sanitizeRelayDeviceId(readSingleHeader(req, "x-agy-device-id"));
@@ -1441,6 +1485,17 @@ export class LanWebUiServer {
           .digest("hex")
           .slice(0, 12)}`;
     const label = explicitName || derivedLabel;
+    return { id, label, explicitName, derivedLabel, userAgent, clientIp };
+  }
+
+  private resolveRelayClientDevice(req: IncomingMessage): StoredDevice | null {
+    const now = Date.now();
+    const { id, label, explicitName, derivedLabel, userAgent, clientIp } =
+      this.computeRelayClientIdentity(req);
+
+    if (this.revokedAllRelayBefore > 0 || this.revokedRelayDeviceIds.has(id)) {
+      return null;
+    }
 
     const existing = this.relayDevices.get(id);
     if (existing) {
@@ -1480,9 +1535,22 @@ export class LanWebUiServer {
       isLoopbackIp(remoteIp) &&
       constantTimeEquals(this.relayBridgeDevice.tokenHash, candidateHash)
     ) {
+      if (
+        this.revokedAllRelayBefore > 0 ||
+        this.revokedRelayDeviceIds.has(this.relayBridgeDevice.id)
+      ) {
+        return null;
+      }
+      if (req) {
+        const relayDev = this.resolveRelayClientDevice(req);
+        if (!relayDev) return null;
+        this.relayBridgeDevice.lastSeenAt = Date.now();
+        this.relayBridgeDevice.lastIp = remoteIp;
+        return relayDev;
+      }
       this.relayBridgeDevice.lastSeenAt = Date.now();
       this.relayBridgeDevice.lastIp = remoteIp;
-      return req ? this.resolveRelayClientDevice(req) : this.relayBridgeDevice;
+      return this.relayBridgeDevice;
     }
     for (const device of this.devices.values()) {
       if (constantTimeEquals(device.tokenHash, candidateHash)) {
@@ -1514,20 +1582,22 @@ export class LanWebUiServer {
       return dev ? { device: dev, authMethod: "bearer" } : null;
     }
 
-    const cookies = parseCookies(req.headers.cookie);
-    const cookieToken = cookies[SESSION_COOKIE_NAME]?.trim() ?? "";
-    if (cookieToken) {
-      const dev = this.matchDeviceByToken(cookieToken, remoteIp, req);
-      return dev ? { device: dev, authMethod: "cookie" } : null;
-    }
-
-    // Controlled local preview proxy allows single-use ticket auth for mobile iframe loading
+    // Controlled local preview proxy MUST NOT accept session cookie auth;
+    // only single-use ticket (or Bearer above) is allowed so sandboxed previews cannot abuse ambient cookies.
     if (url.pathname.startsWith("/api/preview/proxy/")) {
       const ticket = url.searchParams.get("ticket")?.trim() ?? "";
       if (ticket) {
         const dev = this.consumeSseTicket(ticket, remoteIp);
         return dev ? { device: dev, authMethod: "ticket" } : null;
       }
+      return null;
+    }
+
+    const cookies = parseCookies(req.headers.cookie);
+    const cookieToken = cookies[SESSION_COOKIE_NAME]?.trim() ?? "";
+    if (cookieToken) {
+      const dev = this.matchDeviceByToken(cookieToken, remoteIp, req);
+      return dev ? { device: dev, authMethod: "cookie" } : null;
     }
 
     return null;
@@ -1714,6 +1784,8 @@ export class LanWebUiServer {
         res.writeHead(outcome.status, {
           "Content-Type": outcome.contentType,
           "Cache-Control": "no-store",
+          "Content-Security-Policy":
+            "sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:;",
           "X-Content-Type-Options": "nosniff",
           "Referrer-Policy": "no-referrer",
         });
@@ -1798,7 +1870,7 @@ export class LanWebUiServer {
         }
 
         // Server-to-server Feishu bot webhook callback (does not carry browser Origin/Cookie;
-        // authenticated inside botGatewayService via verificationToken & allowedChatIds).
+        // fail-closed authenticated inside botGatewayService via verificationToken & allowedChatIds).
         if (method === "POST" && pathname === "/api/bots/feishu/webhook") {
           if (!this.botInboundHandler) {
             sendJson(res, 503, { error: "Bot gateway unavailable" });
@@ -1806,7 +1878,7 @@ export class LanWebUiServer {
           }
           const body = await readJsonBody(req);
           const result = await this.botInboundHandler("feishu", body);
-          if (result.challenge) {
+          if (result.ok && result.challenge) {
             sendJson(res, 200, { challenge: result.challenge });
             return;
           }
@@ -1912,6 +1984,8 @@ export class LanWebUiServer {
           };
           this.devices.set(device.id, device);
           this.persistDevices();
+          const relayIdentity = this.computeRelayClientIdentity(req);
+          this.revokedRelayDeviceIds.delete(relayIdentity.id);
           // Consume one-time code and rotate immediately
           this.generatePairingCode();
           this.delegate.onAudit?.(

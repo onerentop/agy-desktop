@@ -88,11 +88,13 @@ import type { PowerService } from "./powerService.ts";
 import {
   isPathWithinAllowedRoot,
   normalizeLocalPreviewFilePath,
+  UNC_PATH_RE,
 } from "./previewArtifactProtocol.ts";
 import type { PreviewViewManager } from "./previewView.ts";
 import type { RelayTunnelClient } from "./relayClient.ts";
 import type { RemoteSshService } from "./remoteSshService.ts";
 import type { SchedulerService } from "./schedulerService.ts";
+import type { SecretStore } from "./secrets.ts";
 import { isAppRendererOrigin } from "./security.ts";
 import {
   buildMultiSessionRepliesDigest,
@@ -172,17 +174,20 @@ export function resolveLocalImageToDataUrl(
 ): { ok: boolean; dataUrl?: string; resolvedPath?: string; error?: string } {
   const cleaned = rawSrc.trim().replace(/[?#].*$/, "");
   if (!cleaned) return { ok: false, error: "Empty image path." };
+  if (UNC_PATH_RE.test(cleaned)) {
+    return { ok: false, error: "UNC network paths are not allowed." };
+  }
 
   let decoded = cleaned;
   if (/^file:\/\//i.test(cleaned)) {
     try {
-      decoded = fileURLToPath(cleaned);
-    } catch {
-      try {
-        decoded = decodeURIComponent(cleaned.replace(/^file:\/\/\/?/i, ""));
-      } catch {
-        return { ok: false, error: "Invalid file URI." };
+      const parsed = new URL(cleaned);
+      if (parsed.hostname && parsed.hostname.toLowerCase() !== "localhost") {
+        return { ok: false, error: "UNC network paths are not allowed." };
       }
+      decoded = fileURLToPath(parsed);
+    } catch {
+      return { ok: false, error: "Invalid file URI." };
     }
   } else {
     try {
@@ -192,6 +197,10 @@ export function resolveLocalImageToDataUrl(
     }
   }
 
+  if (UNC_PATH_RE.test(decoded)) {
+    return { ok: false, error: "UNC network paths are not allowed." };
+  }
+
   // Strip leading slash before Windows drive letter (e.g. "/C:/foo/bar.png")
   if (/^\/[a-zA-Z]:[\\/]/.test(decoded)) {
     decoded = decoded.slice(1);
@@ -199,7 +208,11 @@ export function resolveLocalImageToDataUrl(
 
   const candidates: string[] = [];
   if (path.isAbsolute(decoded) || /^[a-zA-Z]:[\\/]/.test(decoded)) {
-    candidates.push(path.resolve(decoded));
+    const resolvedCandidate = path.resolve(decoded);
+    if (UNC_PATH_RE.test(resolvedCandidate)) {
+      return { ok: false, error: "UNC network paths are not allowed." };
+    }
+    candidates.push(resolvedCandidate);
   } else {
     if (options.workspacePath?.trim()) {
       candidates.push(path.resolve(options.workspacePath, decoded));
@@ -217,6 +230,9 @@ export function resolveLocalImageToDataUrl(
   ];
 
   for (const candidate of candidates) {
+    if (UNC_PATH_RE.test(candidate)) {
+      return { ok: false, error: "UNC network paths are not allowed." };
+    }
     if (!fs.existsSync(candidate)) continue;
     let stat: fs.Stats;
     try {
@@ -422,9 +438,121 @@ function runGitApplyWithStdin(
   });
 }
 
+function extractPatchHeaderTargetPath(rawTarget: string, expectedPrefix: "a/" | "b/"): string | null {
+  // Strip optional unified diff timestamp suffix separated by tab
+  const withoutTab = rawTarget.split("\t")[0]?.trim() ?? "";
+  if (!withoutTab) return null;
+  if (withoutTab === "/dev/null") return "/dev/null";
+  let cleaned = withoutTab;
+  if (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length >= 2) {
+    cleaned = cleaned.slice(1, -1);
+  }
+  cleaned = cleaned.replace(/\\/g, "/");
+  if (cleaned.startsWith(expectedPrefix)) {
+    cleaned = cleaned.slice(expectedPrefix.length);
+  }
+  return cleaned || null;
+}
+
+function validateSingleFilePatchHeaders(
+  normalizedPatch: string,
+  expectedRelPath: string,
+): { ok: true } | { ok: false; error: string } {
+  const lines = normalizedPatch.split(/\r?\n/);
+  let inHunk = false;
+  let oldRemaining = 0;
+  let newRemaining = 0;
+  let sawMinusHeader = false;
+  let sawPlusHeader = false;
+  let matchedRelPathCount = 0;
+
+  for (const line of lines) {
+    if (inHunk) {
+      if (line.startsWith("\\ No newline")) {
+        continue;
+      }
+      if (line.startsWith("-")) {
+        oldRemaining = Math.max(0, oldRemaining - 1);
+      } else if (line.startsWith("+")) {
+        newRemaining = Math.max(0, newRemaining - 1);
+      } else if (line.startsWith(" ") || line === "") {
+        oldRemaining = Math.max(0, oldRemaining - 1);
+        newRemaining = Math.max(0, newRemaining - 1);
+      }
+      if (oldRemaining === 0 && newRemaining === 0) {
+        inHunk = false;
+      }
+      continue;
+    }
+
+    const hunkMatch = /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/.exec(line);
+    if (hunkMatch) {
+      oldRemaining = hunkMatch[2] !== undefined ? Number.parseInt(hunkMatch[2], 10) : 1;
+      newRemaining = hunkMatch[4] !== undefined ? Number.parseInt(hunkMatch[4], 10) : 1;
+      inHunk = oldRemaining > 0 || newRemaining > 0;
+      continue;
+    }
+
+    if (
+      line.startsWith("rename from ") ||
+      line.startsWith("rename to ") ||
+      line.startsWith("copy from ") ||
+      line.startsWith("copy to ")
+    ) {
+      return { ok: false, error: "Single-hunk revert does not allow rename/copy patches." };
+    }
+
+    if (line.startsWith("diff --git ")) {
+      const rest = line.slice("diff --git ".length).trim();
+      const expectedGitHeader = `a/${expectedRelPath} b/${expectedRelPath}`;
+      if (rest !== expectedGitHeader) {
+        return {
+          ok: false,
+          error: `Patch diff header does not match target file: ${expectedRelPath}`,
+        };
+      }
+      continue;
+    }
+
+    if (line.startsWith("--- ")) {
+      sawMinusHeader = true;
+      const target = extractPatchHeaderTargetPath(line.slice(4), "a/");
+      if (!target || (target !== "/dev/null" && target !== expectedRelPath)) {
+        return {
+          ok: false,
+          error: `Patch source header '${line}' does not match target relPath '${expectedRelPath}'.`,
+        };
+      }
+      if (target === expectedRelPath) matchedRelPathCount += 1;
+      continue;
+    }
+
+    if (line.startsWith("+++ ")) {
+      sawPlusHeader = true;
+      const target = extractPatchHeaderTargetPath(line.slice(4), "b/");
+      if (!target || (target !== "/dev/null" && target !== expectedRelPath)) {
+        return {
+          ok: false,
+          error: `Patch destination header '${line}' does not match target relPath '${expectedRelPath}'.`,
+        };
+      }
+      if (target === expectedRelPath) matchedRelPathCount += 1;
+      continue;
+    }
+  }
+
+  if (!sawMinusHeader || !sawPlusHeader || matchedRelPathCount === 0) {
+    return {
+      ok: false,
+      error: `Patch must contain valid --- a/${expectedRelPath} and +++ b/${expectedRelPath} headers.`,
+    };
+  }
+  return { ok: true };
+}
+
 /**
  * Atomically reverts a single unified diff hunk inside `projectPath` via `git apply --reverse`.
- * Validates path containment and dry-runs `--check` before modifying the working tree.
+ * Validates path containment, patch headers, and dry-runs `--check` before modifying the working tree.
  */
 export async function revertSingleGitHunk(input: {
   projectPath: string;
@@ -448,8 +576,21 @@ export async function revertSingleGitHunk(input: {
   if (!normalizedPatch.includes("@@")) {
     return { ok: false, error: "Patch is missing unified diff hunk header (@@)." };
   }
+  const headerValidation = validateSingleFilePatchHeaders(normalizedPatch, relPath);
+  if (!headerValidation.ok) {
+    return { ok: false, error: headerValidation.error };
+  }
 
-  const checkArgs = ["apply", "--reverse", "--check", "--unidiff-zero", "--whitespace=nowarn", "-"];
+  const includeArg = `--include=${relPath}`;
+  const checkArgs = [
+    "apply",
+    "--reverse",
+    "--check",
+    "--unidiff-zero",
+    "--whitespace=nowarn",
+    includeArg,
+    "-",
+  ];
   const checkRes = await runGitApplyWithStdin(projectPath, checkArgs, normalizedPatch);
   if (!checkRes.ok) {
     return {
@@ -460,7 +601,7 @@ export async function revertSingleGitHunk(input: {
     };
   }
 
-  const applyArgs = ["apply", "--reverse", "--unidiff-zero", "--whitespace=nowarn", "-"];
+  const applyArgs = ["apply", "--reverse", "--unidiff-zero", "--whitespace=nowarn", includeArg, "-"];
   const applyRes = await runGitApplyWithStdin(projectPath, applyArgs, normalizedPatch);
   if (!applyRes.ok) {
     return {
@@ -475,6 +616,9 @@ export function validateWorktreeFolderPath(worktreePath: string): string {
   const trimmed = (worktreePath ?? "").trim();
   if (!trimmed) {
     throw new Error("Worktree folder path is required.");
+  }
+  if (UNC_PATH_RE.test(trimmed)) {
+    throw new Error("Refused to open UNC network path as worktree folder.");
   }
   const resolved = path.resolve(trimmed);
   let stat: fs.Stats;
@@ -501,6 +645,7 @@ export function registerIpcHandlers(deps: {
   localApps: LocalAppsService;
   power: PowerService;
   vaultSync: VaultSyncService;
+  secrets?: SecretStore;
   lanWebUi: LanWebUiServer;
   relayClient?: RelayTunnelClient;
   voiceService: VoiceService;
@@ -532,6 +677,7 @@ export function registerIpcHandlers(deps: {
     localApps,
     power,
     vaultSync,
+    secrets,
     lanWebUi,
     relayClient,
     voiceService,
@@ -556,9 +702,33 @@ export function registerIpcHandlers(deps: {
     getActiveRunningPaths: () => agent.getActiveWorkspacePaths(),
   });
   prAutoFix.start();
-  const botGateway = new BotGatewayService({ activeDataDir, host, agent });
+  const botGateway = new BotGatewayService({ activeDataDir, host, agent, secrets });
   botGateway.start();
   lanWebUi.setBotInboundHandler((kind, payload) => botGateway.handleInbound(kind, payload));
+
+  const collectAllowedHookProjectRoots = async (): Promise<string[]> => {
+    const roots = new Set<string>();
+    // Fail-closed: never swallow host RPC errors into an empty allowlist
+    const [projects, sessions] = await Promise.all([
+      host.call("project.list", { includeArchived: true }),
+      host.call("session.list", { includeArchived: true }),
+    ]);
+    for (const p of projects) {
+      if (p.rootPath) roots.add(p.rootPath);
+      for (const r of p.roots ?? []) {
+        if (r.path) roots.add(r.path);
+      }
+    }
+    for (const s of sessions) {
+      if (s.worktreePath) roots.add(s.worktreePath);
+    }
+    return [...roots];
+  };
+
+  const resolveVerifiedDeliveryWorkspace = async (projectPath: string): Promise<string> => {
+    const allowedRoots = await collectAllowedHookProjectRoots();
+    return assertAllowedWorkspaceRoot(projectPath, allowedRoots);
+  };
 
   const recordAudit = (
     category: string,
@@ -589,12 +759,19 @@ export function registerIpcHandlers(deps: {
     return res.filePaths[0] ?? null;
   };
 
+  const handleTrusted: typeof ipcMain.handle = (channel, listener) => {
+    ipcMain.handle(channel, (ev, ...args) => {
+      assertTrustedIpcSender(ev);
+      return listener(ev, ...args);
+    });
+  };
+
   // Host
-  ipcMain.handle("host:ping", () => host.call("host.ping", {}));
+  handleTrusted("host:ping", () => host.call("host.ping", {}));
 
   // Config & Theme
-  ipcMain.handle("config:get", () => agent.getConfig());
-  ipcMain.handle("config:update", async (_ev, patch: Partial<AppConfig>) => {
+  handleTrusted("config:get", () => agent.getConfig());
+  handleTrusted("config:update", async (_ev, patch: Partial<AppConfig>) => {
     const updated = await agent.updateConfig(patch);
     if (patch.theme || patch.prismPalette !== undefined) {
       applyWindowTheme(getWindow(), updated.theme, updated.prismPalette);
@@ -634,34 +811,39 @@ export function registerIpcHandlers(deps: {
     }
     return updated;
   });
-  ipcMain.handle("config:setTheme", async (_ev, theme: ThemeMode) => {
+  handleTrusted("config:setTheme", async (_ev, theme: ThemeMode) => {
     const updated = await agent.updateConfig({ theme });
     applyWindowTheme(getWindow(), updated.theme, updated.prismPalette);
   });
 
   // Auth & Binary
-  ipcMain.handle("auth:getBinaryStatus", () => agent.getBinaryStatus());
-  ipcMain.handle("auth:getStatus", () => agent.getAuthStatus());
-  ipcMain.handle("auth:getQuotaStatus", () => agent.getQuotaStatus());
-  ipcMain.handle("auth:fetchOfficialQuota", (_ev, options?: { force?: boolean }) =>
+  handleTrusted("auth:getBinaryStatus", () => agent.getBinaryStatus());
+  handleTrusted("auth:getStatus", () => agent.getAuthStatus());
+  handleTrusted("auth:getQuotaStatus", () => agent.getQuotaStatus());
+  handleTrusted("auth:fetchOfficialQuota", (_ev, options?: { force?: boolean }) =>
     agent.fetchOfficialQuota(options),
   );
-  ipcMain.handle("auth:openCliUsage", () => agent.openOfficialCliUsage());
-  ipcMain.handle("auth:probeSystemKeychain", () => agent.probeSystemKeychainAccount());
-  ipcMain.handle(
+  handleTrusted("auth:openCliUsage", () => agent.openOfficialCliUsage());
+  handleTrusted("auth:probeSystemKeychain", (ev) => {
+    assertTrustedIpcSender(ev);
+    return agent.probeSystemKeychainAccount();
+  });
+  handleTrusted(
     "auth:importSystemKeychain",
-    (_ev, options?: { createProfileName?: string | null }) =>
-      agent.importSystemKeychainAccount(options),
+    (ev, options?: { createProfileName?: string | null }) => {
+      assertTrustedIpcSender(ev);
+      return agent.importSystemKeychainAccount(options);
+    },
   );
-  ipcMain.handle("auth:startOAuthLogin", (_ev, mode?: "oauth-personal" | "oauth-business") =>
+  handleTrusted("auth:startOAuthLogin", (_ev, mode?: "oauth-personal" | "oauth-business") =>
     agent.startOAuthLogin(mode),
   );
-  ipcMain.handle("auth:submitOAuthCode", (_ev, codeOrUrl: string) =>
+  handleTrusted("auth:submitOAuthCode", (_ev, codeOrUrl: string) =>
     agent.submitOAuthCode(codeOrUrl),
   );
-  ipcMain.handle("auth:cancelOAuthLogin", () => agent.cancelOAuthLogin());
-  ipcMain.handle("auth:saveApiKey", (_ev, apiKey: string) => agent.saveApiKey(apiKey));
-  ipcMain.handle(
+  handleTrusted("auth:cancelOAuthLogin", () => agent.cancelOAuthLogin());
+  handleTrusted("auth:saveApiKey", (_ev, apiKey: string) => agent.saveApiKey(apiKey));
+  handleTrusted(
     "auth:saveVertexConfig",
     (
       _ev,
@@ -672,7 +854,7 @@ export function registerIpcHandlers(deps: {
       },
     ) => agent.saveVertexConfig(input),
   );
-  ipcMain.handle("auth:pickCredentialsFile", async () => {
+  handleTrusted("auth:pickCredentialsFile", async () => {
     const win = getWindow();
     const res = win
       ? await dialog.showOpenDialog(win, {
@@ -688,12 +870,12 @@ export function registerIpcHandlers(deps: {
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0] ?? null;
   });
-  ipcMain.handle("auth:logout", () => agent.logout());
-  ipcMain.handle("auth:refreshModels", () => agent.refreshModels());
+  handleTrusted("auth:logout", () => agent.logout());
+  handleTrusted("auth:refreshModels", () => agent.refreshModels());
 
   // Multi-Profile Auth Instances
-  ipcMain.handle("profiles:list", () => host.call("profile.list", {}));
-  ipcMain.handle(
+  handleTrusted("profiles:list", () => host.call("profile.list", {}));
+  handleTrusted(
     "profiles:create",
     (
       _ev,
@@ -706,7 +888,7 @@ export function registerIpcHandlers(deps: {
       },
     ) => host.call("profile.create", input),
   );
-  ipcMain.handle(
+  handleTrusted(
     "profiles:update",
     async (
       _ev,
@@ -726,7 +908,7 @@ export function registerIpcHandlers(deps: {
       return updated;
     },
   );
-  ipcMain.handle("profiles:activate", async (_ev, id: string) => {
+  handleTrusted("profiles:activate", async (_ev, id: string) => {
     const activated = await host.call("profile.activate", { id });
     await agent.invalidateRuntimes();
     recordAudit("auth", "profile.activate", `Activated auth profile: ${activated.name}`, {
@@ -735,15 +917,16 @@ export function registerIpcHandlers(deps: {
     });
     return activated;
   });
-  ipcMain.handle("profiles:delete", async (_ev, id: string) => {
+  handleTrusted("profiles:delete", async (_ev, id: string) => {
     await agent.deleteProfile(id);
   });
 
   // Token Usage Stats
-  ipcMain.handle("stats:tokenUsage", (_ev, days?: number) =>
+  handleTrusted("stats:tokenUsage", (_ev, days?: number) =>
     host.call("stats.tokenUsage", { days }),
   );
-  ipcMain.handle("stats:unifiedUsage", async (_ev, days?: number) => {
+  handleTrusted("stats:unifiedUsage", async (ev, days?: number) => {
+    assertTrustedIpcSender(ev);
     const desktopDbStats = await host.call("stats.tokenUsage", { days }).catch(() => null);
     return scanLocalAntigravityUsage({
       days,
@@ -753,18 +936,18 @@ export function registerIpcHandlers(deps: {
   });
 
   // Context Checkpoints & /compact
-  ipcMain.handle("context:listCheckpoints", (_ev, sessionId: string) =>
+  handleTrusted("context:listCheckpoints", (_ev, sessionId: string) =>
     host.call("context.listCheckpoints", { sessionId }),
   );
-  ipcMain.handle("context:compact", (_ev, sessionId: string, options?: { focus?: string }) =>
+  handleTrusted("context:compact", (_ev, sessionId: string, options?: { focus?: string }) =>
     agent.compactSession(sessionId, options),
   );
 
   // Session Orchestrator & Parallel Workers
-  ipcMain.handle("orchestrator:listWorkers", (_ev, parentSessionId: string) =>
+  handleTrusted("orchestrator:listWorkers", (_ev, parentSessionId: string) =>
     orchestrator.listWorkers(parentSessionId),
   );
-  ipcMain.handle("orchestrator:getWorkerMetrics", async (_ev, parentSessionId: string) => {
+  handleTrusted("orchestrator:getWorkerMetrics", async (_ev, parentSessionId: string) => {
     const workers = await orchestrator.listWorkers(parentSessionId).catch(() => []);
     if (workers.length === 0) return [];
     const results = await Promise.all(
@@ -852,7 +1035,7 @@ export function registerIpcHandlers(deps: {
     );
     return results;
   });
-  ipcMain.handle(
+  handleTrusted(
     "orchestrator:spawnWorkers",
     (
       _ev,
@@ -868,13 +1051,13 @@ export function registerIpcHandlers(deps: {
       },
     ) => orchestrator.spawnWorkers(input),
   );
-  ipcMain.handle("orchestrator:stopWorker", (_ev, workerSessionId: string) =>
+  handleTrusted("orchestrator:stopWorker", (_ev, workerSessionId: string) =>
     orchestrator.stopWorker(workerSessionId),
   );
-  ipcMain.handle("orchestrator:rerunWorker", (_ev, workerSessionId: string) =>
+  handleTrusted("orchestrator:rerunWorker", (_ev, workerSessionId: string) =>
     orchestrator.rerunWorker(workerSessionId),
   );
-  ipcMain.handle(
+  handleTrusted(
     "orchestrator:summarizeToParent",
     (
       _ev,
@@ -887,10 +1070,10 @@ export function registerIpcHandlers(deps: {
   );
 
   // Projects
-  ipcMain.handle("projects:list", (_ev, includeArchived = false) =>
+  handleTrusted("projects:list", (_ev, includeArchived = false) =>
     host.call("project.list", { includeArchived }),
   );
-  ipcMain.handle("projects:pickAndOpen", async () => {
+  handleTrusted("projects:pickAndOpen", async () => {
     const win = getWindow();
     const res = win
       ? await dialog.showOpenDialog(win, {
@@ -906,14 +1089,15 @@ export function registerIpcHandlers(deps: {
     if (!chosen) return null;
     return await host.call("project.openOrCreate", { rootPath: chosen });
   });
-  ipcMain.handle("projects:pickDirectory", () => pickFolderDialog("Select Folder"));
-  ipcMain.handle("projects:openPath", (_ev, rootPath: string, name?: string) =>
+  handleTrusted("projects:pickDirectory", () => pickFolderDialog("Select Folder"));
+  handleTrusted("projects:openPath", (_ev, rootPath: string, name?: string) =>
     host.call("project.openOrCreate", { rootPath, name }),
   );
-  ipcMain.handle("projects:revealInFolder", async (ev, rootPath: string) => {
+  handleTrusted("projects:revealInFolder", async (ev, rootPath: string) => {
     assertTrustedIpcSender(ev);
     if (!rootPath) return;
     let resolved = rootPath.trim();
+    if (UNC_PATH_RE.test(resolved)) return;
     if (/^file:\/\//i.test(resolved)) {
       try {
         resolved = fileURLToPath(resolved);
@@ -921,7 +1105,7 @@ export function registerIpcHandlers(deps: {
         return;
       }
     }
-    if (!resolved || !fs.existsSync(resolved)) return;
+    if (!resolved || UNC_PATH_RE.test(resolved) || !fs.existsSync(resolved)) return;
     try {
       const stat = fs.statSync(resolved);
       if (stat.isDirectory()) {
@@ -934,7 +1118,7 @@ export function registerIpcHandlers(deps: {
       // ignore unreadable target
     }
   });
-  ipcMain.handle(
+  handleTrusted(
     "projects:update",
     (
       _ev,
@@ -947,22 +1131,22 @@ export function registerIpcHandlers(deps: {
       },
     ) => host.call("project.update", input),
   );
-  ipcMain.handle("projects:addRoot", async (_ev, projectId: string, rootPath: string) => {
+  handleTrusted("projects:addRoot", async (_ev, projectId: string, rootPath: string) => {
     const updated = await host.call("project.addRoot", { projectId, path: rootPath });
     await agent.invalidateRuntimes();
     return updated;
   });
-  ipcMain.handle("projects:removeRoot", async (_ev, projectId: string, rootId: string) => {
+  handleTrusted("projects:removeRoot", async (_ev, projectId: string, rootId: string) => {
     const updated = await host.call("project.removeRoot", { projectId, rootId });
     await agent.invalidateRuntimes();
     return updated;
   });
-  ipcMain.handle("projects:setPrimaryRoot", async (_ev, projectId: string, rootId: string) => {
+  handleTrusted("projects:setPrimaryRoot", async (_ev, projectId: string, rootId: string) => {
     const updated = await host.call("project.setPrimaryRoot", { projectId, rootId });
     await agent.invalidateRuntimes();
     return updated;
   });
-  ipcMain.handle("projects:delete", async (_ev, id: string) => {
+  handleTrusted("projects:delete", async (_ev, id: string) => {
     const activeIds = new Set(agent.listActiveSessionIds());
     if (activeIds.size > 0) {
       const projSessions = await host.call("session.list", {
@@ -978,10 +1162,10 @@ export function registerIpcHandlers(deps: {
     await host.call("project.delete", { id });
     void onRefreshTray();
   });
-  ipcMain.handle("projects:pickCloneParentDir", () =>
+  handleTrusted("projects:pickCloneParentDir", () =>
     pickFolderDialog("Select Parent Directory for Cloned Repository"),
   );
-  ipcMain.handle(
+  handleTrusted(
     "projects:cloneFromUrl",
     async (_ev, input: { url: string; parentDir: string; folderName?: string }) => {
       const { targetDir, folderName } = await cloneGitRepository({
@@ -995,12 +1179,12 @@ export function registerIpcHandlers(deps: {
       });
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "projects:getInstructions",
     (_ev, projectId: string | null, preferredFile?: "AGENTS.md" | ".agy/instructions.md") =>
       extensions.getInstructions(projectId, preferredFile),
   );
-  ipcMain.handle(
+  handleTrusted(
     "projects:saveInstructions",
     async (
       _ev,
@@ -1022,31 +1206,32 @@ export function registerIpcHandlers(deps: {
   );
 
   // Project Memories
-  ipcMain.handle("memories:list", (_ev, projectId: string) =>
+  handleTrusted("memories:list", (_ev, projectId: string) =>
     host.call("memory.list", { projectId }),
   );
-  ipcMain.handle(
+  handleTrusted(
     "memories:create",
     (_ev, input: { projectId: string; title: string; content: string; enabled?: boolean }) =>
       host.call("memory.create", input),
   );
-  ipcMain.handle(
+  handleTrusted(
     "memories:update",
     (_ev, input: { id: string; title?: string; content?: string; enabled?: boolean }) =>
       host.call("memory.update", input),
   );
-  ipcMain.handle("memories:delete", async (_ev, id: string) => {
+  handleTrusted("memories:delete", async (_ev, id: string) => {
     await host.call("memory.delete", { id });
   });
 
   // MCP Servers
-  ipcMain.handle("mcp:list", (_ev, projectId?: string) =>
-    host.call("mcp.list", projectId ? { projectId } : {}),
-  );
-  ipcMain.handle(
+  handleTrusted("mcp:list", (ev, projectId?: string) => {
+    assertTrustedIpcSender(ev);
+    return host.call("mcp.list", projectId ? { projectId } : {});
+  });
+  handleTrusted(
     "mcp:create",
     async (
-      _ev,
+      ev,
       input: {
         name: string;
         scope: McpScope;
@@ -1060,15 +1245,16 @@ export function registerIpcHandlers(deps: {
         enabled?: boolean;
       },
     ) => {
+      assertTrustedIpcSender(ev);
       const created = await host.call("mcp.create", input);
       await agent.invalidateRuntimes();
       return created;
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "mcp:update",
     async (
-      _ev,
+      ev,
       input: {
         id: string;
         name?: string;
@@ -1083,22 +1269,27 @@ export function registerIpcHandlers(deps: {
         enabled?: boolean;
       },
     ) => {
+      assertTrustedIpcSender(ev);
       const updated = await host.call("mcp.update", input);
+      mcpRugPullGuard.clearServer(input.id);
       await agent.invalidateRuntimes();
       return updated;
     },
   );
-  ipcMain.handle("mcp:toggle", async (_ev, id: string, enabled: boolean) => {
+  handleTrusted("mcp:toggle", async (ev, id: string, enabled: boolean) => {
+    assertTrustedIpcSender(ev);
     const updated = await host.call("mcp.toggle", { id, enabled });
     await agent.invalidateRuntimes();
     return updated;
   });
-  ipcMain.handle("mcp:delete", async (_ev, id: string) => {
+  handleTrusted("mcp:delete", async (ev, id: string) => {
+    assertTrustedIpcSender(ev);
     await host.call("mcp.delete", { id });
     mcpRugPullGuard.clearServer(id);
     await agent.invalidateRuntimes();
   });
-  ipcMain.handle("mcp:test", async (_ev, id: string) => {
+  handleTrusted("mcp:test", async (ev, id: string) => {
+    assertTrustedIpcSender(ev);
     const all = await host.call("mcp.list", {});
     const target = all.find((s) => s.id === id);
     if (!target) {
@@ -1120,8 +1311,12 @@ export function registerIpcHandlers(deps: {
     }
     return { ok: res.ok, latencyMs: res.latencyMs, message: res.message };
   });
-  ipcMain.handle("mcp:getSecurityStatus", () => mcpRugPullGuard.getAllStatus());
-  ipcMain.handle("mcp:trustBaseline", async (_ev, serverId: string) => {
+  handleTrusted("mcp:getSecurityStatus", (ev) => {
+    assertTrustedIpcSender(ev);
+    return mcpRugPullGuard.getAllStatus();
+  });
+  handleTrusted("mcp:trustBaseline", async (ev, serverId: string) => {
+    assertTrustedIpcSender(ev);
     const updated = mcpRugPullGuard.trustLatest(serverId);
     if (updated) {
       await agent.invalidateRuntimes();
@@ -1130,13 +1325,13 @@ export function registerIpcHandlers(deps: {
   });
 
   // Skills
-  ipcMain.handle("skills:list", (_ev, projectPath?: string | null) =>
+  handleTrusted("skills:list", (_ev, projectPath?: string | null) =>
     extensions.listSkills(projectPath),
   );
-  ipcMain.handle("skills:toggle", (_ev, skillKey: string, enabled: boolean) =>
+  handleTrusted("skills:toggle", (_ev, skillKey: string, enabled: boolean) =>
     extensions.toggleSkill(skillKey, enabled),
   );
-  ipcMain.handle(
+  handleTrusted(
     "skills:save",
     (
       _ev,
@@ -1149,7 +1344,7 @@ export function registerIpcHandlers(deps: {
       },
     ) => extensions.saveSkill(input),
   );
-  ipcMain.handle(
+  handleTrusted(
     "skills:create",
     (
       _ev,
@@ -1162,7 +1357,7 @@ export function registerIpcHandlers(deps: {
       },
     ) => extensions.createSkill(input),
   );
-  ipcMain.handle(
+  handleTrusted(
     "skills:importFolder",
     async (_ev, scope: "global" | "project", projectPath?: string | null) => {
       const folder = await pickFolderDialog("Select Skill Folder (containing SKILL.md)");
@@ -1172,10 +1367,10 @@ export function registerIpcHandlers(deps: {
   );
 
   // Subagents (built-in + SQLite custom + ~/.agents/subagents & project markdown)
-  ipcMain.handle("subagents:list", (_ev, projectPath?: string | null) =>
+  handleTrusted("subagents:list", (_ev, projectPath?: string | null) =>
     extensions.listSubagents(projectPath),
   );
-  ipcMain.handle(
+  handleTrusted(
     "subagents:create",
     async (
       _ev,
@@ -1195,7 +1390,7 @@ export function registerIpcHandlers(deps: {
       return res;
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "subagents:update",
     async (
       _ev,
@@ -1216,7 +1411,7 @@ export function registerIpcHandlers(deps: {
       return res;
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "subagents:toggle",
     async (_ev, id: string, enabled: boolean, projectPath?: string | null) => {
       const res = await extensions.toggleSubagent(id, enabled, projectPath);
@@ -1224,7 +1419,7 @@ export function registerIpcHandlers(deps: {
       return res;
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "subagents:setModel",
     async (_ev, id: string, model: string | null, projectPath?: string | null) => {
       const res = await extensions.setSubagentModel(id, model, projectPath);
@@ -1232,7 +1427,7 @@ export function registerIpcHandlers(deps: {
       return res;
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "subagents:setThoughtLevel",
     async (_ev, id: string, thoughtLevel: string | null, projectPath?: string | null) => {
       const res = await extensions.setSubagentThoughtLevel(id, thoughtLevel, projectPath);
@@ -1240,19 +1435,19 @@ export function registerIpcHandlers(deps: {
       return res;
     },
   );
-  ipcMain.handle("subagents:delete", async (_ev, id: string) => {
+  handleTrusted("subagents:delete", async (_ev, id: string) => {
     await extensions.deleteSubagent(id);
     agent.invalidateCaches();
   });
 
   // Local Plugins
-  ipcMain.handle("plugins:list", () => extensions.listPlugins());
-  ipcMain.handle("plugins:toggle", async (_ev, pluginId: string, enabled: boolean) => {
+  handleTrusted("plugins:list", () => extensions.listPlugins());
+  handleTrusted("plugins:toggle", async (_ev, pluginId: string, enabled: boolean) => {
     const next = await extensions.togglePlugin(pluginId, enabled);
     await agent.invalidateRuntimes();
     return next;
   });
-  ipcMain.handle("plugins:importFolder", async () => {
+  handleTrusted("plugins:importFolder", async () => {
     const folder = await pickFolderDialog(
       "Select Plugin Folder (containing manifest.json or plugin.json)",
     );
@@ -1264,7 +1459,7 @@ export function registerIpcHandlers(deps: {
     });
     return loaded;
   });
-  ipcMain.handle("plugins:importArchive", async () => {
+  handleTrusted("plugins:importArchive", async () => {
     const win = getWindow();
     const opts = {
       title: "Import Plugin Archive (.zip / .piplug)",
@@ -1287,13 +1482,13 @@ export function registerIpcHandlers(deps: {
     );
     return loaded;
   });
-  ipcMain.handle("plugins:createSample", async () => {
+  handleTrusted("plugins:createSample", async () => {
     const loaded = await extensions.createSamplePlugin();
     await agent.invalidateRuntimes();
     return loaded;
   });
-  ipcMain.handle("plugins:listCatalog", () => extensions.listCatalog());
-  ipcMain.handle("plugins:installCatalog", async (_ev, templateId: string) => {
+  handleTrusted("plugins:listCatalog", () => extensions.listCatalog());
+  handleTrusted("plugins:installCatalog", async (_ev, templateId: string) => {
     const loaded = await extensions.installCatalogPlugin(templateId);
     await agent.invalidateRuntimes();
     recordAudit(
@@ -1307,13 +1502,13 @@ export function registerIpcHandlers(deps: {
     );
     return loaded;
   });
-  ipcMain.handle("plugins:listReviews", () => extensions.listPluginReviews());
-  ipcMain.handle(
+  handleTrusted("plugins:listReviews", () => extensions.listPluginReviews());
+  handleTrusted(
     "plugins:upsertReview",
     (_ev, input: { pluginId: string; rating: number; notes: string }) =>
       extensions.upsertPluginReview(input.pluginId, input.rating, input.notes),
   );
-  ipcMain.handle("plugins:uninstall", async (_ev, pluginId: string) => {
+  handleTrusted("plugins:uninstall", async (_ev, pluginId: string) => {
     const next = await extensions.uninstallPlugin(pluginId);
     await agent.invalidateRuntimes();
     recordAudit(
@@ -1327,23 +1522,23 @@ export function registerIpcHandlers(deps: {
   });
 
   // Local Installed Applications (Whitelist appId only)
-  ipcMain.handle("localApps:list", (_ev, forceRefresh?: boolean) =>
+  handleTrusted("localApps:list", (_ev, forceRefresh?: boolean) =>
     localApps.listApps(Boolean(forceRefresh)),
   );
-  ipcMain.handle("localApps:openWorkspace", (ev, appId: string, workspacePath: string) => {
+  handleTrusted("localApps:openWorkspace", (ev, appId: string, workspacePath: string) => {
     assertTrustedIpcSender(ev);
     return localApps.openWorkspace(appId, workspacePath);
   });
-  ipcMain.handle("localApps:launch", (_ev, appId: string) => localApps.launchApp(appId));
+  handleTrusted("localApps:launch", (_ev, appId: string) => localApps.launchApp(appId));
 
   // Sessions
-  ipcMain.handle("sessions:list", (_ev, projectId?: string | null, includeArchived = false) =>
+  handleTrusted("sessions:list", (_ev, projectId?: string | null, includeArchived = false) =>
     host.call(
       "session.list",
       projectId === undefined ? { includeArchived } : { projectId, includeArchived },
     ),
   );
-  ipcMain.handle(
+  handleTrusted(
     "sessions:create",
     async (
       _ev,
@@ -1361,7 +1556,7 @@ export function registerIpcHandlers(deps: {
       return created;
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "sessions:update",
     async (
       _ev,
@@ -1388,15 +1583,15 @@ export function registerIpcHandlers(deps: {
       return updated;
     },
   );
-  ipcMain.handle("sessions:delete", async (_ev, id: string) => {
+  handleTrusted("sessions:delete", async (_ev, id: string) => {
     await agent.closeSession(id);
     await host.call("session.delete", { id });
     void onRefreshTray();
   });
-  ipcMain.handle("sessions:fork", (_ev, id: string, title?: string) =>
+  handleTrusted("sessions:fork", (_ev, id: string, title?: string) =>
     host.call("session.fork", title ? { id, title } : { id }),
   );
-  ipcMain.handle(
+  handleTrusted(
     "sessions:branchAndTruncate",
     (
       _ev,
@@ -1408,7 +1603,7 @@ export function registerIpcHandlers(deps: {
       },
     ) => agent.branchAndTruncate(input),
   );
-  ipcMain.handle(
+  handleTrusted(
     "sessions:exportSession",
     async (_ev, sessionId: string, format: "markdown" | "json" | "pdf" | "png") => {
       const session = await host.call("session.get", { id: sessionId });
@@ -1472,7 +1667,7 @@ export function registerIpcHandlers(deps: {
       return { ok: true, filePath: dialogRes.filePath };
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "sessions:buildContextPayload",
     async (ev, input: { sessionId: string; blockId?: string | null; maxChars?: number }) => {
       assertTrustedIpcSender(ev);
@@ -1506,7 +1701,7 @@ export function registerIpcHandlers(deps: {
       };
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "sessions:dispatchToSession",
     async (
       ev,
@@ -1582,7 +1777,7 @@ export function registerIpcHandlers(deps: {
       return { ok: true, turnId: res.turnId, queued: res.queued };
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "sessions:broadcastToSessions",
     async (
       ev,
@@ -1665,7 +1860,7 @@ export function registerIpcHandlers(deps: {
       return summary;
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "sessions:collectRepliesSummary",
     async (
       ev,
@@ -1793,7 +1988,7 @@ export function registerIpcHandlers(deps: {
       return { ok: true, ...digest };
     },
   );
-  ipcMain.handle("sessions:scanImportSources", async () => {
+  handleTrusted("sessions:scanImportSources", async () => {
     const existing = await host.call("session.list", { includeArchived: true });
     const importedKeys = new Set<string>();
     for (const s of existing) {
@@ -1803,7 +1998,7 @@ export function registerIpcHandlers(deps: {
     }
     return scanLocalExternalSessions({ alreadyImportedKeys: importedKeys });
   });
-  ipcMain.handle(
+  handleTrusted(
     "sessions:importSessions",
     async (
       _ev,
@@ -1832,7 +2027,7 @@ export function registerIpcHandlers(deps: {
       return res;
     },
   );
-  ipcMain.handle("sessions:importFile", async (_ev, source: ImportSourceKind | "auto" = "auto") => {
+  handleTrusted("sessions:importFile", async (_ev, source: ImportSourceKind | "auto" = "auto") => {
     const win = getWindow();
     const openOpts = {
       title: "Select External Session File (JSON / JSONL)",
@@ -1854,44 +2049,44 @@ export function registerIpcHandlers(deps: {
     void onRefreshTray();
     return res;
   });
-  ipcMain.handle(
+  handleTrusted(
     "search:transcripts",
     (_ev, query: string, projectId?: string | null, limit?: number) =>
       host.call("search.transcripts", { query, projectId: projectId ?? null, limit }),
   );
-  ipcMain.handle("notifications:list", (_ev, unreadOnly?: boolean, limit?: number) =>
+  handleTrusted("notifications:list", (_ev, unreadOnly?: boolean, limit?: number) =>
     host.call("notification.list", { unreadOnly, limit }),
   );
-  ipcMain.handle("notifications:markRead", async (_ev, id: string) => {
+  handleTrusted("notifications:markRead", async (_ev, id: string) => {
     const res = await host.call("notification.markRead", { id });
     void onSyncTaskbarBadge();
     return res;
   });
-  ipcMain.handle("notifications:markAllRead", async () => {
+  handleTrusted("notifications:markAllRead", async () => {
     const res = await host.call("notification.markAllRead", {});
     void onSyncTaskbarBadge();
     return res;
   });
-  ipcMain.handle("notifications:clear", async () => {
+  handleTrusted("notifications:clear", async () => {
     const res = await host.call("notification.clear", {});
     void onSyncTaskbarBadge();
     return res;
   });
-  ipcMain.handle(
+  handleTrusted(
     "native:respondCloseRequest",
     (
       _ev,
       input: { action: "tray" | "quit" | "cancel"; remember?: boolean; behavior?: CloseBehavior },
     ) => onRespondCloseRequest(input),
   );
-  ipcMain.handle("native:getLauncherStatus", () => launcher.getStatus());
-  ipcMain.handle("native:launcherExecute", (_ev, action: LauncherAction) => {
+  handleTrusted("native:getLauncherStatus", () => launcher.getStatus());
+  handleTrusted("native:launcherExecute", (_ev, action: LauncherAction) => {
     launcher.execute(action);
   });
-  ipcMain.handle("native:launcherHide", () => {
+  handleTrusted("native:launcherHide", () => {
     launcher.hide();
   });
-  ipcMain.handle("native:refreshTray", () => onRefreshTray());
+  handleTrusted("native:refreshTray", () => onRefreshTray());
   const resolveSessionWorkspaceForImages = async (sessionId: string): Promise<string | null> => {
     const sess = await host.call("session.get", { id: sessionId }).catch(() => null);
     if (!sess) return null;
@@ -1903,7 +2098,7 @@ export function registerIpcHandlers(deps: {
     }
     return null;
   };
-  ipcMain.handle(
+  handleTrusted(
     "sessions:getTranscript",
     async (_ev, sessionId: string, options?: { limit?: number; beforeSeq?: number | null }) => {
       const usePage = typeof options?.limit === "number" && options.limit > 0;
@@ -1939,7 +2134,7 @@ export function registerIpcHandlers(deps: {
       };
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "sessions:loadOlderBlocks",
     async (_ev, sessionId: string, beforeSeq: number, limit?: number) => {
       const [page, workspacePath] = await Promise.all([
@@ -1954,10 +2149,10 @@ export function registerIpcHandlers(deps: {
       return page;
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "sessions:askSideChat",
     (
-      _ev,
+      ev,
       input: {
         sessionId: string;
         question: string;
@@ -1965,22 +2160,25 @@ export function registerIpcHandlers(deps: {
         history?: Array<{ role: "user" | "assistant"; text: string }>;
         modelId?: string | null;
       },
-    ) => agent.askSideChat(input),
+    ) => {
+      assertTrustedIpcSender(ev);
+      return agent.askSideChat(input);
+    },
   );
 
   // Agent
-  ipcMain.handle("agent:sendPrompt", (_ev, input: SendPromptInput) => agent.sendPrompt(input));
-  ipcMain.handle("agent:preattachSession", (_ev, sessionId: string) => {
+  handleTrusted("agent:sendPrompt", (_ev, input: SendPromptInput) => agent.sendPrompt(input));
+  handleTrusted("agent:preattachSession", (_ev, sessionId: string) => {
     agent.schedulePreattachSession(sessionId);
   });
-  ipcMain.handle("agent:removeQueuedPrompt", (_ev, sessionId: string, queueItemId: string) => {
+  handleTrusted("agent:removeQueuedPrompt", (_ev, sessionId: string, queueItemId: string) => {
     agent.removeQueuedPrompt(sessionId, queueItemId);
   });
-  ipcMain.handle("agent:steerQueuedPrompt", (_ev, sessionId: string, queueItemId: string) =>
+  handleTrusted("agent:steerQueuedPrompt", (_ev, sessionId: string, queueItemId: string) =>
     agent.steerQueuedPrompt(sessionId, queueItemId),
   );
-  ipcMain.handle("agent:cancelTurn", (_ev, sessionId: string) => agent.cancelTurn(sessionId));
-  ipcMain.handle(
+  handleTrusted("agent:cancelTurn", (_ev, sessionId: string) => agent.cancelTurn(sessionId));
+  handleTrusted(
     "agent:respondPermission",
     async (
       _ev,
@@ -2002,12 +2200,12 @@ export function registerIpcHandlers(deps: {
       return await agent.respondPermission(input);
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "agent:respondAsk",
     (_ev, input: { requestId: string; optionIds: string[]; customAnswer?: string }) =>
       agent.respondAsk(input),
   );
-  ipcMain.handle(
+  handleTrusted(
     "agent:resolvePlan",
     (
       _ev,
@@ -2021,7 +2219,7 @@ export function registerIpcHandlers(deps: {
   const approvedImageAttachmentPaths = new Set<string>();
   const approvedFileAttachmentPaths = new Set<string>();
 
-  ipcMain.handle("agent:pickAttachments", async (): Promise<AttachmentInput[]> => {
+  handleTrusted("agent:pickAttachments", async (): Promise<AttachmentInput[]> => {
     const win = getWindow();
     const res = win
       ? await dialog.showOpenDialog(win, {
@@ -2049,7 +2247,7 @@ export function registerIpcHandlers(deps: {
       };
     });
   });
-  ipcMain.handle(
+  handleTrusted(
     "agent:savePastedImage",
     async (
       _ev,
@@ -2081,7 +2279,7 @@ export function registerIpcHandlers(deps: {
       };
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "agent:inspectDroppedFiles",
     async (ev, filePaths: string[]): Promise<AttachmentInput[]> => {
       assertTrustedIpcSender(ev);
@@ -2113,25 +2311,35 @@ export function registerIpcHandlers(deps: {
   );
 
   // Workspace Files
-  ipcMain.handle("files:listTree", (_ev, projectPath: string, relDir?: string, maxDepth?: number) =>
-    host.call("files.listTree", { projectPath, relDir, maxDepth }),
+  handleTrusted(
+    "files:listTree",
+    async (_ev, projectPath: string, relDir?: string, maxDepth?: number) => {
+      const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
+      return host.call("files.listTree", { projectPath: verifiedPath, relDir, maxDepth });
+    },
   );
-  ipcMain.handle("files:readText", (_ev, projectPath: string, relPath: string) =>
-    host.call("files.readText", { projectPath, relPath }),
-  );
-  ipcMain.handle(
+  handleTrusted("files:readText", async (_ev, projectPath: string, relPath: string) => {
+    const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
+    return host.call("files.readText", { projectPath: verifiedPath, relPath });
+  });
+  handleTrusted(
     "files:writeText",
     async (ev, projectPath: string, relPath: string, content: string) => {
       assertTrustedIpcSender(ev);
       try {
-        const res = await host.call("files.writeText", { projectPath, relPath, content });
+        const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
+        const res = await host.call("files.writeText", {
+          projectPath: verifiedPath,
+          relPath,
+          content,
+        });
         return { ok: true, byteLength: res.byteLength };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "files:searchContent",
     async (
       ev,
@@ -2144,10 +2352,11 @@ export function registerIpcHandlers(deps: {
       },
     ) => {
       assertTrustedIpcSender(ev);
-      return searchWorkspaceContent(input);
+      const verifiedPath = await resolveVerifiedDeliveryWorkspace(input.projectPath);
+      return searchWorkspaceContent({ ...input, projectPath: verifiedPath });
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "files:readImageDataUrl",
     async (ev, src: string, workspacePath?: string | null) => {
       assertTrustedIpcSender(ev);
@@ -2169,7 +2378,7 @@ export function registerIpcHandlers(deps: {
       });
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "files:copyRichMessage",
     async (
       ev,
@@ -2232,7 +2441,7 @@ export function registerIpcHandlers(deps: {
       return { ok: true, copiedImages: dataUrls.length };
     },
   );
-  ipcMain.handle("files:copyImageDataUrl", async (ev, dataUrl: string) => {
+  handleTrusted("files:copyImageDataUrl", async (ev, dataUrl: string) => {
     assertTrustedIpcSender(ev);
     const cleaned = typeof dataUrl === "string" ? dataUrl.trim() : "";
     if (!/^data:image\/(png|jpeg|jpg|webp|gif|bmp|avif);base64,/i.test(cleaned)) {
@@ -2249,7 +2458,7 @@ export function registerIpcHandlers(deps: {
     ]);
     return { ok: true };
   });
-  ipcMain.handle(
+  handleTrusted(
     "files:saveImageAs",
     async (ev, input: { dataUrl: string; defaultName?: string }) => {
       assertTrustedIpcSender(ev);
@@ -2316,15 +2525,24 @@ export function registerIpcHandlers(deps: {
   ): Promise<{ ok: true; filePath: string; ext: string } | { ok: false; error: string }> => {
     const trimmed = typeof rawFilePath === "string" ? rawFilePath.trim() : "";
     if (!trimmed) return { ok: false, error: "File path is required." };
+    if (UNC_PATH_RE.test(trimmed)) {
+      return { ok: false, error: "UNC network paths are not allowed." };
+    }
 
     let candidate: string;
     if (/^file:\/\//i.test(trimmed) || path.isAbsolute(trimmed)) {
       candidate = normalizeLocalPreviewFilePath(trimmed);
+      if (!candidate || UNC_PATH_RE.test(candidate)) {
+        return { ok: false, error: "UNC network paths are not allowed." };
+      }
     } else if (workspacePath) {
       if (trimmed.split(/[/\\]/).includes("..")) {
         return { ok: false, error: "Invalid relative document path." };
       }
       candidate = path.resolve(workspacePath, trimmed);
+      if (UNC_PATH_RE.test(candidate)) {
+        return { ok: false, error: "UNC network paths are not allowed." };
+      }
     } else {
       return { ok: false, error: "Relative path requires an active workspace." };
     }
@@ -2338,15 +2556,21 @@ export function registerIpcHandlers(deps: {
     }
 
     const resolved = path.resolve(candidate);
-    const projects = await host.call("project.list", { includeArchived: true }).catch(() => []);
+    const [projects, sessions] = await Promise.all([
+      host.call("project.list", { includeArchived: true }).catch(() => []),
+      host.call("session.list", { includeArchived: true }).catch(() => []),
+    ]);
     const projectRoots = projects.flatMap((p) => [p.rootPath, ...p.roots.map((r) => r.path)]);
+    const worktreeRoots = sessions
+      .map((s) => s.worktreePath)
+      .filter((p): p is string => typeof p === "string" && p.trim().length > 0);
     const allowedRoots = [
-      ...(workspacePath ? [workspacePath] : []),
       ...projectRoots,
+      ...worktreeRoots,
       path.join(activeDataDir, "profiles"),
       path.join(activeDataDir, "pasted-images"),
       path.join(activeDataDir, "preview-artifacts"),
-      os.homedir(),
+      path.join(activeDataDir, "attachments"),
     ].filter((r) => typeof r === "string" && r.trim().length > 0);
 
     const isApproved =
@@ -2359,7 +2583,7 @@ export function registerIpcHandlers(deps: {
     return { ok: true, filePath: fs.realpathSync(resolved), ext };
   };
 
-  ipcMain.handle(
+  handleTrusted(
     "files:previewDocument",
     async (
       ev,
@@ -2447,7 +2671,7 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "files:openWithSystemApp",
     async (ev, filePath: string, workspacePath?: string | null) => {
       assertTrustedIpcSender(ev);
@@ -2463,7 +2687,7 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "files:saveDocumentAs",
     async (
       ev,
@@ -2499,16 +2723,16 @@ export function registerIpcHandlers(deps: {
       return { ok: true, savedPath: result.filePath };
     },
   );
-  ipcMain.handle("files:searchNames", (_ev, projectPath: string, query: string, limit?: number) =>
+  handleTrusted("files:searchNames", (_ev, projectPath: string, query: string, limit?: number) =>
     host.call("files.searchNames", { projectPath, query, limit }),
   );
-  ipcMain.handle("files:searchDirs", (_ev, projectPath: string, query: string, limit?: number) =>
+  handleTrusted("files:searchDirs", (_ev, projectPath: string, query: string, limit?: number) =>
     host.call("files.searchDirs", { projectPath, query, limit }),
   );
 
   // Batch 6: Custom Modes, Mode Runs, Persistent Todos, Background Tasks, Artifacts, Gen-UI
-  ipcMain.handle("modes:list", () => host.call("modes.list", {}));
-  ipcMain.handle(
+  handleTrusted("modes:list", () => host.call("modes.list", {}));
+  handleTrusted(
     "modes:create",
     (
       _ev,
@@ -2523,7 +2747,7 @@ export function registerIpcHandlers(deps: {
       },
     ) => host.call("modes.create", input),
   );
-  ipcMain.handle(
+  handleTrusted(
     "modes:update",
     (
       _ev,
@@ -2539,14 +2763,14 @@ export function registerIpcHandlers(deps: {
       },
     ) => host.call("modes.update", input),
   );
-  ipcMain.handle("modes:delete", async (_ev, id: string) => {
+  handleTrusted("modes:delete", async (_ev, id: string) => {
     await host.call("modes.delete", { id });
   });
 
-  ipcMain.handle("modeRun:get", (_ev, sessionId: string) =>
+  handleTrusted("modeRun:get", (_ev, sessionId: string) =>
     host.call("modeRun.get", { sessionId }),
   );
-  ipcMain.handle(
+  handleTrusted(
     "modeRun:start",
     (
       _ev,
@@ -2559,27 +2783,27 @@ export function registerIpcHandlers(deps: {
       },
     ) => host.call("modeRun.start", input),
   );
-  ipcMain.handle("modeRun:pause", async (_ev, id: string, waitReason?: string | null) => {
+  handleTrusted("modeRun:pause", async (_ev, id: string, waitReason?: string | null) => {
     const updated = await host.call("modeRun.pause", { id, waitReason: waitReason ?? null });
     if (agent.isSessionRunning(updated.sessionId)) {
       await agent.cancelTurn(updated.sessionId).catch(() => {});
     }
     return updated;
   });
-  ipcMain.handle("modeRun:resume", (_ev, id: string) => host.call("modeRun.resume", { id }));
-  ipcMain.handle("modeRun:stop", async (_ev, id: string) => {
+  handleTrusted("modeRun:resume", (_ev, id: string) => host.call("modeRun.resume", { id }));
+  handleTrusted("modeRun:stop", async (_ev, id: string) => {
     const updated = await host.call("modeRun.stop", { id });
     if (agent.isSessionRunning(updated.sessionId)) {
       await agent.cancelTurn(updated.sessionId).catch(() => {});
     }
     return updated;
   });
-  ipcMain.handle(
+  handleTrusted(
     "modeRun:updateBudget",
     (_ev, input: { id: string; maxTurns?: number | null; maxTokens?: number | null }) =>
       host.call("modeRun.updateBudget", input),
   );
-  ipcMain.handle(
+  handleTrusted(
     "modeRun:finish",
     async (_ev, id: string, completionReport: Record<string, unknown>) => {
       const updated = await host.call("modeRun.finish", { id, completionReport });
@@ -2590,8 +2814,8 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle("todos:list", (_ev, sessionId: string) => host.call("todo.list", { sessionId }));
-  ipcMain.handle(
+  handleTrusted("todos:list", (_ev, sessionId: string) => host.call("todo.list", { sessionId }));
+  handleTrusted(
     "todos:replace",
     (
       _ev,
@@ -2611,14 +2835,14 @@ export function registerIpcHandlers(deps: {
       }>,
     ) => host.call("todo.replace", { sessionId, todos }),
   );
-  ipcMain.handle("todos:toggle", (_ev, sessionId: string, todoId: string) =>
+  handleTrusted("todos:toggle", (_ev, sessionId: string, todoId: string) =>
     host.call("todo.toggle", { sessionId, todoId }),
   );
-  ipcMain.handle("todos:clear", async (_ev, sessionId: string) => {
+  handleTrusted("todos:clear", async (_ev, sessionId: string) => {
     await host.call("todo.clear", { sessionId });
   });
 
-  ipcMain.handle(
+  handleTrusted(
     "bg:start",
     async (ev, input: { sessionId: string; cwd: string; command: string }) => {
       assertTrustedIpcSender(ev);
@@ -2645,19 +2869,19 @@ export function registerIpcHandlers(deps: {
       return started;
     },
   );
-  ipcMain.handle("bg:list", (_ev, sessionId?: string) =>
+  handleTrusted("bg:list", (_ev, sessionId?: string) =>
     host.call("bg.list", sessionId ? { sessionId } : {}),
   );
-  ipcMain.handle("bg:getOutput", (_ev, id: string) => host.call("bg.getOutput", { id }));
-  ipcMain.handle("bg:stop", (_ev, id: string) => host.call("bg.stop", { id }));
-  ipcMain.handle("bg:remove", async (_ev, id: string) => {
+  handleTrusted("bg:getOutput", (_ev, id: string) => host.call("bg.getOutput", { id }));
+  handleTrusted("bg:stop", (_ev, id: string) => host.call("bg.stop", { id }));
+  handleTrusted("bg:remove", async (_ev, id: string) => {
     await host.call("bg.remove", { id });
   });
 
-  ipcMain.handle("artifacts:list", (_ev, sessionId?: string, limit?: number) =>
+  handleTrusted("artifacts:list", (_ev, sessionId?: string, limit?: number) =>
     host.call("artifacts.list", { ...(sessionId ? { sessionId } : {}), limit }),
   );
-  ipcMain.handle(
+  handleTrusted(
     "artifacts:upsert",
     (_ev, input: { sessionId: string; path: string; op?: string; turnId?: string | null }) =>
       host.call("artifacts.upsert", input),
@@ -2666,7 +2890,7 @@ export function registerIpcHandlers(deps: {
   const MAX_GENUI_HTML_BYTES = 2 * 1024 * 1024;
   const MAX_GENUI_TEMP_FILES = 20;
 
-  ipcMain.handle("genUi:openExternal", async (ev, html: string, title?: string) => {
+  handleTrusted("genUi:openExternal", async (ev, html: string, title?: string) => {
     assertTrustedIpcSender(ev);
     if (typeof html !== "string" || html.length === 0) {
       throw new Error("GenUI HTML payload is empty");
@@ -2702,46 +2926,50 @@ export function registerIpcHandlers(deps: {
   });
 
   // Review & Git
-  ipcMain.handle("review:status", (_ev, projectPath: string) =>
+  handleTrusted("review:status", (_ev, projectPath: string) =>
     host.call("review.status", { projectPath }),
   );
-  ipcMain.handle("review:listTurnSnapshots", (_ev, sessionId: string) =>
+  handleTrusted("review:listTurnSnapshots", (_ev, sessionId: string) =>
     host.call("review.listTurnSnapshots", { sessionId }),
   );
-  ipcMain.handle("review:workingTreeDiff", (_ev, projectPath: string) =>
+  handleTrusted("review:workingTreeDiff", (_ev, projectPath: string) =>
     host.call("review.workingTreeDiff", { projectPath }),
   );
-  ipcMain.handle("review:rollbackSnapshot", (_ev, projectPath: string, snapshotId: string) =>
-    host.call("review.rollbackSnapshot", { projectPath, snapshotId }),
-  );
-  ipcMain.handle("review:rollbackTurn", (_ev, projectPath: string, turnId: string) =>
-    host.call("review.rollbackTurn", { projectPath, turnId }),
-  );
-  ipcMain.handle(
+  handleTrusted("review:rollbackSnapshot", async (_ev, projectPath: string, snapshotId: string) => {
+    const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
+    return host.call("review.rollbackSnapshot", { projectPath: verifiedPath, snapshotId });
+  });
+  handleTrusted("review:rollbackTurn", async (_ev, projectPath: string, turnId: string) => {
+    const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
+    return host.call("review.rollbackTurn", { projectPath: verifiedPath, turnId });
+  });
+  handleTrusted(
     "review:commit",
-    (_ev, projectPath: string, message: string, relPaths?: string[]) =>
-      host.call("review.commit", { projectPath, message, relPaths }),
+    async (_ev, projectPath: string, message: string, relPaths?: string[]) => {
+      const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
+      return host.call("review.commit", { projectPath: verifiedPath, message, relPaths });
+    },
   );
 
   // Preview Multi-Tab WebContentsView & Workspace Local HTML Hot Reload
-  ipcMain.handle("preview:getState", () => preview.getState());
-  ipcMain.handle("preview:mount", (_ev, bounds: PreviewBounds, initialUrl?: string) =>
+  handleTrusted("preview:getState", () => preview.getState());
+  handleTrusted("preview:mount", (_ev, bounds: PreviewBounds, initialUrl?: string) =>
     preview.mount(bounds, initialUrl),
   );
-  ipcMain.handle("preview:unmount", () => preview.unmount());
-  ipcMain.handle("preview:setBounds", (_ev, bounds: PreviewBounds) => preview.setBounds(bounds));
-  ipcMain.handle("preview:createTab", (_ev, initialUrl?: string) => preview.createTab(initialUrl));
-  ipcMain.handle("preview:activateTab", (_ev, tabId: string) => preview.activateTab(tabId));
-  ipcMain.handle("preview:closeTab", (_ev, tabId: string) => preview.closeTab(tabId));
-  ipcMain.handle("preview:navigate", (_ev, url: string, tabId?: string) =>
+  handleTrusted("preview:unmount", () => preview.unmount());
+  handleTrusted("preview:setBounds", (_ev, bounds: PreviewBounds) => preview.setBounds(bounds));
+  handleTrusted("preview:createTab", (_ev, initialUrl?: string) => preview.createTab(initialUrl));
+  handleTrusted("preview:activateTab", (_ev, tabId: string) => preview.activateTab(tabId));
+  handleTrusted("preview:closeTab", (_ev, tabId: string) => preview.closeTab(tabId));
+  handleTrusted("preview:navigate", (_ev, url: string, tabId?: string) =>
     preview.navigate(url, tabId),
   );
-  ipcMain.handle(
+  handleTrusted(
     "preview:openLocalHtml",
     (_ev, workspacePath: string, relPath: string, tabId?: string) =>
       preview.openLocalHtml(workspacePath, relPath, tabId),
   );
-  ipcMain.handle(
+  handleTrusted(
     "preview:openPreviewHtml",
     (
       _ev,
@@ -2755,28 +2983,28 @@ export function registerIpcHandlers(deps: {
       },
     ) => preview.openPreviewHtml(input),
   );
-  ipcMain.handle("preview:goBack", (_ev, tabId?: string) => preview.goBack(tabId));
-  ipcMain.handle("preview:goForward", (_ev, tabId?: string) => preview.goForward(tabId));
-  ipcMain.handle("preview:reload", (_ev, tabId?: string) => preview.reload(tabId));
-  ipcMain.handle("preview:openExternal", (_ev, url: string) => {
+  handleTrusted("preview:goBack", (_ev, tabId?: string) => preview.goBack(tabId));
+  handleTrusted("preview:goForward", (_ev, tabId?: string) => preview.goForward(tabId));
+  handleTrusted("preview:reload", (_ev, tabId?: string) => preview.reload(tabId));
+  handleTrusted("preview:openExternal", (_ev, url: string) => {
     if (/^(https?:\/\/|mailto:)/i.test(url)) {
       return shell.openExternal(url);
     }
     return undefined;
   });
-  ipcMain.handle("preview:setElementPicker", (_ev, enabled: boolean, tabId?: string) =>
+  handleTrusted("preview:setElementPicker", (_ev, enabled: boolean, tabId?: string) =>
     preview.setElementPicker(Boolean(enabled), tabId),
   );
-  ipcMain.handle("preview:getConsoleEntries", (_ev, tabId?: string) =>
+  handleTrusted("preview:getConsoleEntries", (_ev, tabId?: string) =>
     preview.getConsoleEntries(tabId),
   );
-  ipcMain.handle("preview:clearConsoleEntries", (_ev, tabId?: string) => {
+  handleTrusted("preview:clearConsoleEntries", (_ev, tabId?: string) => {
     preview.clearConsoleEntries(tabId);
   });
 
   // Scheduled Automations
-  ipcMain.handle("scheduled:list", () => scheduler.listTasks());
-  ipcMain.handle(
+  handleTrusted("scheduled:list", () => scheduler.listTasks());
+  handleTrusted(
     "scheduled:create",
     (
       _ev,
@@ -2798,7 +3026,7 @@ export function registerIpcHandlers(deps: {
       },
     ) => scheduler.createTask(input),
   );
-  ipcMain.handle(
+  handleTrusted(
     "scheduled:update",
     (
       _ev,
@@ -2821,14 +3049,14 @@ export function registerIpcHandlers(deps: {
       },
     ) => scheduler.updateTask(input),
   );
-  ipcMain.handle("scheduled:delete", (_ev, id: string) => scheduler.deleteTask(id));
-  ipcMain.handle("scheduled:listRuns", (_ev, taskId: string, limit?: number) =>
+  handleTrusted("scheduled:delete", (_ev, id: string) => scheduler.deleteTask(id));
+  handleTrusted("scheduled:listRuns", (_ev, taskId: string, limit?: number) =>
     scheduler.listRuns(taskId, limit),
   );
-  ipcMain.handle("scheduled:runNow", (_ev, taskId: string) =>
+  handleTrusted("scheduled:runNow", (_ev, taskId: string) =>
     scheduler.triggerTask(taskId, "manual"),
   );
-  ipcMain.handle(
+  handleTrusted(
     "scheduled:previewNextRun",
     (
       _ev,
@@ -2844,10 +3072,10 @@ export function registerIpcHandlers(deps: {
   );
 
   // Git Worktrees
-  ipcMain.handle("worktree:probe", (_ev, projectPath: string) =>
+  handleTrusted("worktree:probe", (_ev, projectPath: string) =>
     host.call("worktree.probe", { projectPath }),
   );
-  ipcMain.handle(
+  handleTrusted(
     "worktree:create",
     async (
       _ev,
@@ -2888,20 +3116,20 @@ export function registerIpcHandlers(deps: {
       return res;
     },
   );
-  ipcMain.handle("worktree:list", (_ev, projectPath: string) =>
+  handleTrusted("worktree:list", (_ev, projectPath: string) =>
     host.call("worktree.list", { projectPath }),
   );
-  ipcMain.handle(
+  handleTrusted(
     "worktree:status",
     (_ev, projectPath: string, worktreePath: string, baseBranch: string) =>
       host.call("worktree.status", { projectPath, worktreePath, baseBranch }),
   );
-  ipcMain.handle(
+  handleTrusted(
     "worktree:sync",
     (_ev, projectPath: string, worktreePath: string, baseBranch: string) =>
       host.call("worktree.sync", { projectPath, worktreePath, baseBranch }),
   );
-  ipcMain.handle(
+  handleTrusted(
     "worktree:merge",
     async (
       _ev,
@@ -2928,7 +3156,7 @@ export function registerIpcHandlers(deps: {
       return res;
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "worktree:cleanup",
     async (
       _ev,
@@ -2955,21 +3183,22 @@ export function registerIpcHandlers(deps: {
       return res;
     },
   );
-  ipcMain.handle("worktree:openFolder", async (ev, worktreePath: string) => {
+  handleTrusted("worktree:openFolder", async (ev, worktreePath: string) => {
     assertTrustedIpcSender(ev);
     const safeDir = validateWorktreeFolderPath(worktreePath);
-    await shell.openPath(safeDir);
+    const verifiedDir = await resolveVerifiedDeliveryWorkspace(safeDir);
+    await shell.openPath(verifiedDir);
   });
 
   // --- Batch 8: Network Proxy (B8-NET-1) ---
-  ipcMain.handle("network:validateProxy", (_ev, proxy: NetworkProxyConfig) =>
+  handleTrusted("network:validateProxy", (_ev, proxy: NetworkProxyConfig) =>
     host.call("network.validateProxy", {
       mode: proxy.mode,
       url: proxy.url,
       bypass: proxy.bypass,
     }),
   );
-  ipcMain.handle("network:testProxy", async (_ev, proxy: NetworkProxyConfig) => {
+  handleTrusted("network:testProxy", async (_ev, proxy: NetworkProxyConfig) => {
     const validated = await host.call("network.validateProxy", {
       mode: proxy.mode,
       url: proxy.url,
@@ -2988,7 +3217,7 @@ export function registerIpcHandlers(deps: {
       bypass: validated.bypass,
     });
   });
-  ipcMain.handle(
+  handleTrusted(
     "network:applyProxy",
     async (_ev, proxy: NetworkProxyConfig, allowInsecureEndpoints?: boolean) => {
       const validated = await host.call("network.validateProxy", {
@@ -3030,7 +3259,7 @@ export function registerIpcHandlers(deps: {
   );
 
   // --- Batch 8: Encrypted Config Vault & S3 Sync (B8-SYNC-1) ---
-  ipcMain.handle("vaultSync:exportLocal", async (_ev, passphrase: string) => {
+  handleTrusted("vaultSync:exportLocal", async (_ev, passphrase: string) => {
     const win = getWindow();
     const saveOpts = {
       title: "Export Encrypted Configuration Vault (.agyvault)",
@@ -3058,7 +3287,7 @@ export function registerIpcHandlers(deps: {
     return { ok: true, filePath: res.filePath };
   });
 
-  ipcMain.handle("vaultSync:inspectLocal", async (_ev, passphrase: string) => {
+  handleTrusted("vaultSync:inspectLocal", async (_ev, passphrase: string) => {
     const win = getWindow();
     const openOpts = {
       title: "Select Encrypted Configuration Vault (.agyvault)",
@@ -3077,7 +3306,7 @@ export function registerIpcHandlers(deps: {
     return { ok: true, filePath, preview };
   });
 
-  ipcMain.handle("vaultSync:restoreLocal", async (_ev, filePath: string, passphrase: string) => {
+  handleTrusted("vaultSync:restoreLocal", async (_ev, filePath: string, passphrase: string) => {
     const envelope = vaultSync.parseEnvelopeFile(filePath);
     const preview = await vaultSync.restoreFromEnvelope(envelope, passphrase);
     recordAudit(
@@ -3094,8 +3323,8 @@ export function registerIpcHandlers(deps: {
     return { ok: true, preview };
   });
 
-  ipcMain.handle("vaultSync:getS3State", () => vaultSync.getS3State());
-  ipcMain.handle(
+  handleTrusted("vaultSync:getS3State", () => vaultSync.getS3State());
+  handleTrusted(
     "vaultSync:saveS3Config",
     async (
       _ev,
@@ -3115,15 +3344,15 @@ export function registerIpcHandlers(deps: {
       return state;
     },
   );
-  ipcMain.handle("vaultSync:testS3", () => vaultSync.testS3());
-  ipcMain.handle("vaultSync:pushS3", async (_ev, passphrase: string) => {
+  handleTrusted("vaultSync:testS3", () => vaultSync.testS3());
+  handleTrusted("vaultSync:pushS3", async (_ev, passphrase: string) => {
     const res = await vaultSync.pushToS3(passphrase);
     recordAudit("sync", "s3.push", `Pushed encrypted vault to S3 (${res.objectKey})`, {
       objectKey: res.objectKey,
     });
     return res;
   });
-  ipcMain.handle("vaultSync:pullS3", async (_ev, passphrase: string) => {
+  handleTrusted("vaultSync:pullS3", async (_ev, passphrase: string) => {
     const preview = await vaultSync.pullFromS3(passphrase);
     recordAudit("sync", "s3.pull", "Pulled and restored encrypted vault from S3", {
       mcpCount: preview.mcpCount,
@@ -3134,11 +3363,11 @@ export function registerIpcHandlers(deps: {
   });
 
   // --- Batch 8: Storage & Data Directory Relocation (B8-DATA-1) ---
-  ipcMain.handle("storage:getInfo", () => computeStorageInfo(defaultDataDir, activeDataDir));
-  ipcMain.handle("storage:pickTargetDir", () =>
+  handleTrusted("storage:getInfo", () => computeStorageInfo(defaultDataDir, activeDataDir));
+  handleTrusted("storage:pickTargetDir", () =>
     pickFolderDialog("Select New Application Data Folder"),
   );
-  ipcMain.handle("storage:relocate", async (_ev, targetDir: string) => {
+  handleTrusted("storage:relocate", async (_ev, targetDir: string) => {
     if (agent.listActiveSessionIds().length > 0) {
       throw new Error(
         "Cannot relocate application data while one or more agent sessions are running.",
@@ -3162,7 +3391,7 @@ export function registerIpcHandlers(deps: {
     diagnosticsLogger.log("main", "info", `Data directory relocated to ${res.newDataDir}`);
     return res;
   });
-  ipcMain.handle("storage:resetToDefault", async () => {
+  handleTrusted("storage:resetToDefault", async () => {
     if (agent.listActiveSessionIds().length > 0) {
       throw new Error("Cannot reset data location while one or more agent sessions are running.");
     }
@@ -3172,16 +3401,16 @@ export function registerIpcHandlers(deps: {
     });
     return res;
   });
-  ipcMain.handle("storage:openDataDir", async () => {
+  handleTrusted("storage:openDataDir", async () => {
     await shell.openPath(activeDataDir);
   });
-  ipcMain.handle("storage:relaunch", () => {
+  handleTrusted("storage:relaunch", () => {
     app.relaunch();
     app.quit();
   });
 
   // --- Batch 8: Security Audit Log (B8-AUDIT-1) ---
-  ipcMain.handle(
+  handleTrusted(
     "audit:list",
     (_ev, input?: { category?: string; query?: string; limit?: number }) =>
       host.call("audit.list", {
@@ -3190,8 +3419,8 @@ export function registerIpcHandlers(deps: {
         limit: input?.limit ?? 200,
       }),
   );
-  ipcMain.handle("audit:clear", () => host.call("audit.clear", {}));
-  ipcMain.handle("audit:exportJson", async () => {
+  handleTrusted("audit:clear", () => host.call("audit.clear", {}));
+  handleTrusted("audit:exportJson", async () => {
     const entries = await host.call("audit.list", { limit: 500 });
     const win = getWindow();
     const saveOpts = {
@@ -3223,7 +3452,7 @@ export function registerIpcHandlers(deps: {
     return dirs;
   };
 
-  ipcMain.handle("diagnostics:getSnapshot", () => ({
+  handleTrusted("diagnostics:getSnapshot", () => ({
     appVersion: app.getVersion(),
     platform: process.platform,
     arch: process.arch,
@@ -3233,15 +3462,15 @@ export function registerIpcHandlers(deps: {
     crashDumps: scanCrashDumps(getCrashDirs()),
   }));
 
-  ipcMain.handle("diagnostics:readLogChannel", (_ev, channel: LogChannel, maxLines?: number) =>
+  handleTrusted("diagnostics:readLogChannel", (_ev, channel: LogChannel, maxLines?: number) =>
     diagnosticsLogger.readChannel(channel, maxLines ?? 400),
   );
 
-  ipcMain.handle("diagnostics:openLogsDir", async () => {
+  handleTrusted("diagnostics:openLogsDir", async () => {
     await shell.openPath(diagnosticsLogger.logsDir);
   });
 
-  ipcMain.handle("diagnostics:exportBundle", async () => {
+  handleTrusted("diagnostics:exportBundle", async () => {
     const [ping, cfg] = await Promise.all([
       host.call("host.ping", {}).catch(() => null),
       agent.getConfig().catch(() => null),
@@ -3280,11 +3509,11 @@ export function registerIpcHandlers(deps: {
   });
 
   // --- Batch 9: LAN WebUI Control Plane (B9-LAN-1) ---
-  ipcMain.handle("lanWebUi:getStatus", (ev) => {
+  handleTrusted("lanWebUi:getStatus", (ev) => {
     assertTrustedIpcSender(ev);
     return lanWebUi.getStatusAsync(false);
   });
-  ipcMain.handle("lanWebUi:start", async (ev, port?: number) => {
+  handleTrusted("lanWebUi:start", async (ev, port?: number) => {
     assertTrustedIpcSender(ev);
     const cfg = await agent.getConfig();
     const targetPort = port ?? cfg.lanWebUi?.port ?? 39393;
@@ -3298,7 +3527,7 @@ export function registerIpcHandlers(deps: {
     });
     return lanWebUi.getStatusAsync(false);
   });
-  ipcMain.handle("lanWebUi:stop", async (ev) => {
+  handleTrusted("lanWebUi:stop", async (ev) => {
     assertTrustedIpcSender(ev);
     const status = await lanWebUi.stop();
     const cfg = await agent.getConfig();
@@ -3311,31 +3540,31 @@ export function registerIpcHandlers(deps: {
     });
     return status;
   });
-  ipcMain.handle("lanWebUi:refreshPairingCode", (ev) => {
+  handleTrusted("lanWebUi:refreshPairingCode", (ev) => {
     assertTrustedIpcSender(ev);
     return lanWebUi.refreshPairingCode();
   });
-  ipcMain.handle("lanWebUi:revokeDevice", (ev, deviceId: string) => {
+  handleTrusted("lanWebUi:revokeDevice", (ev, deviceId: string) => {
     assertTrustedIpcSender(ev);
     return lanWebUi.revokeDevice(deviceId);
   });
-  ipcMain.handle("lanWebUi:revokeAll", (ev) => {
+  handleTrusted("lanWebUi:revokeAll", (ev) => {
     assertTrustedIpcSender(ev);
     return lanWebUi.revokeAll();
   });
-  ipcMain.handle("lanWebUi:setQrTarget", (ev, url: string | null) => {
+  handleTrusted("lanWebUi:setQrTarget", (ev, url: string | null) => {
     assertTrustedIpcSender(ev);
     return lanWebUi.setQrTarget(url);
   });
-  ipcMain.handle("lanWebUi:startTunnel", (ev) => {
+  handleTrusted("lanWebUi:startTunnel", (ev) => {
     assertTrustedIpcSender(ev);
     return lanWebUi.startTunnel();
   });
-  ipcMain.handle("lanWebUi:stopTunnel", (ev) => {
+  handleTrusted("lanWebUi:stopTunnel", (ev) => {
     assertTrustedIpcSender(ev);
     return lanWebUi.stopTunnel();
   });
-  ipcMain.handle(
+  handleTrusted(
     "lanWebUi:updateSettings",
     async (ev, patch: { allowRemoteFullAccess?: boolean }) => {
       assertTrustedIpcSender(ev);
@@ -3357,14 +3586,14 @@ export function registerIpcHandlers(deps: {
   );
 
   // --- Cloud Relay Login & Reverse Tunnel ---
-  ipcMain.handle("relay:getStatus", (ev) => {
+  handleTrusted("relay:getStatus", (ev) => {
     assertTrustedIpcSender(ev);
     if (!relayClient) {
       throw new Error("Relay client not initialized");
     }
     return relayClient.getStatus();
   });
-  ipcMain.handle(
+  handleTrusted(
     "relay:loginAndConnect",
     (
       ev,
@@ -3382,46 +3611,46 @@ export function registerIpcHandlers(deps: {
       return relayClient.loginAndConnect(input);
     },
   );
-  ipcMain.handle("relay:connect", (ev) => {
+  handleTrusted("relay:connect", (ev) => {
     assertTrustedIpcSender(ev);
     if (!relayClient) throw new Error("Relay client not initialized");
     return relayClient.connect();
   });
-  ipcMain.handle("relay:disconnect", (ev) => {
+  handleTrusted("relay:disconnect", (ev) => {
     assertTrustedIpcSender(ev);
     if (!relayClient) throw new Error("Relay client not initialized");
     return relayClient.disconnect();
   });
-  ipcMain.handle("relay:logout", (ev) => {
+  handleTrusted("relay:logout", (ev) => {
     assertTrustedIpcSender(ev);
     if (!relayClient) throw new Error("Relay client not initialized");
     return relayClient.logout();
   });
 
   // --- Batch 9: Voice Dictation & Local/Custom STT (B9-VOICE-1) ---
-  ipcMain.handle("voice:getSecretState", () => voiceService.getSecretState());
-  ipcMain.handle("voice:saveApiKey", (_ev, apiKey: string) => voiceService.saveApiKey(apiKey));
-  ipcMain.handle("voice:clearApiKey", () => voiceService.clearApiKey());
-  ipcMain.handle("voice:listModels", () => voiceService.listModels());
-  ipcMain.handle("voice:downloadModel", (_ev, modelId: string) =>
+  handleTrusted("voice:getSecretState", () => voiceService.getSecretState());
+  handleTrusted("voice:saveApiKey", (_ev, apiKey: string) => voiceService.saveApiKey(apiKey));
+  handleTrusted("voice:clearApiKey", () => voiceService.clearApiKey());
+  handleTrusted("voice:listModels", () => voiceService.listModels());
+  handleTrusted("voice:downloadModel", (_ev, modelId: string) =>
     voiceService.downloadModel(modelId),
   );
-  ipcMain.handle("voice:cancelDownload", (_ev, modelId: string) => {
+  handleTrusted("voice:cancelDownload", (_ev, modelId: string) => {
     voiceService.cancelDownload(modelId);
   });
-  ipcMain.handle("voice:deleteModel", (_ev, modelId: string) => voiceService.deleteModel(modelId));
-  ipcMain.handle(
+  handleTrusted("voice:deleteModel", (_ev, modelId: string) => voiceService.deleteModel(modelId));
+  handleTrusted(
     "voice:transcribe",
     (_ev, input: { audioBase64: string; mimeType: string; language?: string }) =>
       voiceService.transcribe(input),
   );
 
   // --- Batch 9: SSH Remote Hosts & Remote Workspace (B9-SSH-1) ---
-  ipcMain.handle("remoteHosts:list", (ev) => {
+  handleTrusted("remoteHosts:list", (ev) => {
     assertTrustedIpcSender(ev);
     return remoteSsh.listHosts();
   });
-  ipcMain.handle(
+  handleTrusted(
     "remoteHosts:create",
     async (
       ev,
@@ -3446,7 +3675,7 @@ export function registerIpcHandlers(deps: {
       return created;
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "remoteHosts:update",
     async (
       ev,
@@ -3470,7 +3699,7 @@ export function registerIpcHandlers(deps: {
       return updated;
     },
   );
-  ipcMain.handle("remoteHosts:delete", async (ev, id: string) => {
+  handleTrusted("remoteHosts:delete", async (ev, id: string) => {
     assertTrustedIpcSender(ev);
     await remoteSsh.deleteHost(id);
     recordAudit(
@@ -3481,7 +3710,7 @@ export function registerIpcHandlers(deps: {
       "warn",
     );
   });
-  ipcMain.handle("remoteHosts:probe", async (ev, id: string) => {
+  handleTrusted("remoteHosts:probe", async (ev, id: string) => {
     assertTrustedIpcSender(ev);
     const res = await remoteSsh.probeHost(id);
     recordAudit(
@@ -3493,11 +3722,11 @@ export function registerIpcHandlers(deps: {
     );
     return res;
   });
-  ipcMain.handle("remoteHosts:listRemoteDirs", (ev, id: string, remotePath?: string) => {
+  handleTrusted("remoteHosts:listRemoteDirs", (ev, id: string, remotePath?: string) => {
     assertTrustedIpcSender(ev);
     return remoteSsh.listRemoteDirs(id, remotePath);
   });
-  ipcMain.handle(
+  handleTrusted(
     "remoteHosts:bindRemoteProject",
     async (ev, input: { remoteHostId: string; remotePath: string; name?: string }) => {
       assertTrustedIpcSender(ev);
@@ -3513,15 +3742,15 @@ export function registerIpcHandlers(deps: {
   );
 
   // --- Batch 9: Windows-Compatible Computer Use Safety Engine (B9-COMP-1) ---
-  ipcMain.handle("computer:getPolicyState", (ev) => {
+  handleTrusted("computer:getPolicyState", (ev) => {
     assertTrustedIpcSender(ev);
     return computerUse.getPolicyState();
   });
-  ipcMain.handle("computer:getDisplayMetrics", (ev) => {
+  handleTrusted("computer:getDisplayMetrics", (ev) => {
     assertTrustedIpcSender(ev);
     return computerUse.getDisplayMetrics();
   });
-  ipcMain.handle(
+  handleTrusted(
     "computer:updateSettings",
     (
       ev,
@@ -3536,22 +3765,22 @@ export function registerIpcHandlers(deps: {
       return computerUse.updateSettings(input);
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "computer:requestGrant",
     (ev, input?: { sessionId?: string | null; maxSteps?: number; ttlSeconds?: number }) => {
       assertTrustedIpcSender(ev);
       return computerUse.requestGrant(input);
     },
   );
-  ipcMain.handle("computer:emergencyStop", (ev) => {
+  handleTrusted("computer:emergencyStop", (ev) => {
     assertTrustedIpcSender(ev);
     return computerUse.emergencyStop();
   });
-  ipcMain.handle("computer:listCaptureSources", (ev) => {
+  handleTrusted("computer:listCaptureSources", (ev) => {
     assertTrustedIpcSender(ev);
     return computerUse.listCaptureSources();
   });
-  ipcMain.handle("computer:executeAction", (ev, input: ComputerActionInput) => {
+  handleTrusted("computer:executeAction", (ev, input: ComputerActionInput) => {
     assertTrustedIpcSender(ev);
     return computerUse.executeAction(input);
   });
@@ -3563,23 +3792,24 @@ export function registerIpcHandlers(deps: {
       fetcher: (url, init) => net.fetch(url, init),
       cacheFilePath: path.join(activeDataDir, "thought-translations-cache.json"),
     });
-  ipcMain.handle("translate:thought", (_ev, text: string, targetLang?: string) =>
+  handleTrusted("translate:thought", (_ev, text: string, targetLang?: string) =>
     thoughtTranslator.translateThought(text, targetLang),
   );
 
   // --- Atomic Git Hunk Revert (B2) ---
-  ipcMain.handle(
+  handleTrusted(
     "review:revertHunk",
     async (ev, input: { projectPath: string; relPath: string; patch: string }) => {
       assertTrustedIpcSender(ev);
-      const res = await revertSingleGitHunk(input);
+      const verifiedPath = await resolveVerifiedDeliveryWorkspace(input.projectPath);
+      const res = await revertSingleGitHunk({ ...input, projectPath: verifiedPath });
       recordAudit(
         "review",
         "review.revert_hunk",
         res.ok
           ? `Reverted diff hunk in ${input.relPath}`
           : `Failed to revert diff hunk in ${input.relPath}: ${res.error ?? "unknown"}`,
-        { projectPath: input.projectPath, relPath: input.relPath, ok: res.ok },
+        { projectPath: verifiedPath, relPath: input.relPath, ok: res.ok },
         res.ok ? "info" : "warn",
       );
       return res;
@@ -3587,15 +3817,15 @@ export function registerIpcHandlers(deps: {
   );
 
   // --- Workspace Script Trust Registry (A3: .agy/hooks.json & worktree setup scripts) ---
-  ipcMain.handle("workspaceTrust:list", (ev) => {
+  handleTrusted("workspaceTrust:list", (ev) => {
     assertTrustedIpcSender(ev);
     return listTrustedWorkspaceScripts();
   });
-  ipcMain.handle(
+  handleTrusted(
     "workspaceTrust:trust",
-    (ev, input: { projectPath: string; fileRelPath: string }) => {
+    async (ev, input: { projectPath: string; fileRelPath: string }) => {
       assertTrustedIpcSender(ev);
-      const resolvedProj = path.resolve(input.projectPath);
+      const resolvedProj = await resolveVerifiedDeliveryWorkspace(input.projectPath);
       const rel = input.fileRelPath.trim().replace(/\\/g, "/");
       const allowedRels = new Set([
         ".agy/hooks.json",
@@ -3617,7 +3847,7 @@ export function registerIpcHandlers(deps: {
       return entry;
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "workspaceTrust:revoke",
     (ev, input: { projectPath: string; fileRelPath?: string }) => {
       assertTrustedIpcSender(ev);
@@ -3650,11 +3880,14 @@ export function registerIpcHandlers(deps: {
   });
 
   // PR CI AutoFix Service
-  ipcMain.handle("autofix:getState", () => prAutoFix.getState());
-  ipcMain.handle(
+  handleTrusted("autofix:getState", (ev) => {
+    assertTrustedIpcSender(ev);
+    return prAutoFix.getState();
+  });
+  handleTrusted(
     "autofix:upsertWatch",
-    (
-      _ev,
+    async (
+      ev,
       input: {
         id?: string;
         projectId: string;
@@ -3664,63 +3897,94 @@ export function registerIpcHandlers(deps: {
         intervalSec?: number;
         maxConsecutiveFailures?: number;
       },
-    ) => prAutoFix.upsertWatch(input),
+    ) => {
+      assertTrustedIpcSender(ev);
+      if (
+        input.prNumber !== null &&
+        input.prNumber !== undefined &&
+        (!Number.isInteger(input.prNumber) || input.prNumber <= 0)
+      ) {
+        throw new Error("Invalid prNumber: must be a positive integer");
+      }
+      const verifiedRepoPath = await resolveVerifiedDeliveryWorkspace(input.repoPath);
+      return prAutoFix.upsertWatch({
+        ...input,
+        repoPath: verifiedRepoPath,
+      });
+    },
   );
-  ipcMain.handle("autofix:removeWatch", (_ev, id: string) => {
+  handleTrusted("autofix:removeWatch", (ev, id: string) => {
+    assertTrustedIpcSender(ev);
     prAutoFix.removeWatch(id);
     return { ok: true as const };
   });
-  ipcMain.handle("autofix:resetCircuit", (_ev, id: string) => prAutoFix.resetCircuit(id));
-  ipcMain.handle("autofix:checkNow", (_ev, id: string) => prAutoFix.checkNow(id));
+  handleTrusted("autofix:resetCircuit", (ev, id: string) => {
+    assertTrustedIpcSender(ev);
+    return prAutoFix.resetCircuit(id);
+  });
+  handleTrusted("autofix:checkNow", (ev, id: string) => {
+    assertTrustedIpcSender(ev);
+    return prAutoFix.checkNow(id);
+  });
 
   // Unified Two-Way IM Bot Gateway
-  ipcMain.handle("bots:getConfig", () => botGateway.getConfig());
-  ipcMain.handle(
+  handleTrusted("bots:getConfig", (ev) => {
+    assertTrustedIpcSender(ev);
+    return botGateway.getConfig();
+  });
+  handleTrusted(
     "bots:updateConfig",
     (
-      _ev,
+      ev,
       patch: {
         telegram?: Partial<ReturnType<typeof botGateway.getConfig>["telegram"]>;
         feishu?: Partial<ReturnType<typeof botGateway.getConfig>["feishu"]>;
       },
-    ) => botGateway.updateConfig(patch),
+    ) => {
+      assertTrustedIpcSender(ev);
+      return botGateway.updateConfig(patch);
+    },
   );
-  ipcMain.handle("bots:getStatus", () => botGateway.getStatus());
-  ipcMain.handle("bots:testChannel", (_ev, kind: "feishu" | "telegram") =>
-    botGateway.testChannel(kind),
-  );
+  handleTrusted("bots:getStatus", (ev) => {
+    assertTrustedIpcSender(ev);
+    return botGateway.getStatus();
+  });
+  handleTrusted("bots:testChannel", (ev, kind: "feishu" | "telegram") => {
+    assertTrustedIpcSender(ev);
+    return botGateway.testChannel(kind);
+  });
 
-  ipcMain.handle("terminal:create", (ev, cwd?: string | null) => {
+  handleTrusted("terminal:create", (ev, cwd?: string | null) => {
     assertTrustedIpcSender(ev);
     return terminalService.create(cwd);
   });
-  ipcMain.handle("terminal:write", (ev, id: string, input: string) => {
+  handleTrusted("terminal:write", (ev, id: string, input: string) => {
     assertTrustedIpcSender(ev);
     return terminalService.write(id, input);
   });
-  ipcMain.handle("terminal:interrupt", (ev, id: string) => {
+  handleTrusted("terminal:interrupt", (ev, id: string) => {
     assertTrustedIpcSender(ev);
     return terminalService.interrupt(id);
   });
-  ipcMain.handle("terminal:getBuffer", (ev, id: string) => {
+  handleTrusted("terminal:getBuffer", (ev, id: string) => {
     assertTrustedIpcSender(ev);
     return terminalService.getBuffer(id);
   });
-  ipcMain.handle("terminal:clearBuffer", (ev, id: string) => {
+  handleTrusted("terminal:clearBuffer", (ev, id: string) => {
     assertTrustedIpcSender(ev);
     terminalService.clearBuffer(id);
   });
-  ipcMain.handle("terminal:close", (ev, id: string) => {
+  handleTrusted("terminal:close", (ev, id: string) => {
     assertTrustedIpcSender(ev);
     terminalService.close(id);
   });
 
   // --- Claude-Code-Agent-Teams-inspired Shared Task Board, File Claims & notify_when_idle ---
-  ipcMain.handle("team:getSnapshot", (ev, projectId?: string | null) => {
+  handleTrusted("team:getSnapshot", (ev, projectId?: string | null) => {
     assertTrustedIpcSender(ev);
     return teamCoordination.getSnapshot(projectId);
   });
-  ipcMain.handle(
+  handleTrusted(
     "team:createTask",
     async (
       ev,
@@ -3762,7 +4026,7 @@ export function registerIpcHandlers(deps: {
       return task;
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "team:claimTask",
     async (
       ev,
@@ -3779,7 +4043,7 @@ export function registerIpcHandlers(deps: {
       });
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "team:updateTask",
     async (
       ev,
@@ -3813,11 +4077,11 @@ export function registerIpcHandlers(deps: {
       });
     },
   );
-  ipcMain.handle("team:deleteTask", (ev, taskId: string) => {
+  handleTrusted("team:deleteTask", (ev, taskId: string) => {
     assertTrustedIpcSender(ev);
     return { ok: teamCoordination.deleteTask(taskId) };
   });
-  ipcMain.handle(
+  handleTrusted(
     "team:claimFiles",
     async (
       ev,
@@ -3841,7 +4105,7 @@ export function registerIpcHandlers(deps: {
       });
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "team:releaseFiles",
     (
       ev,
@@ -3856,7 +4120,7 @@ export function registerIpcHandlers(deps: {
       return teamCoordination.releaseFiles(input);
     },
   );
-  ipcMain.handle(
+  handleTrusted(
     "team:subscribeIdle",
     async (ev, input: { subscriberSessionId: string; targetSessionId: string; note?: string }) => {
       assertTrustedIpcSender(ev);
@@ -3873,12 +4137,12 @@ export function registerIpcHandlers(deps: {
       });
     },
   );
-  ipcMain.handle("team:unsubscribeIdle", (ev, subscriptionId: string) => {
+  handleTrusted("team:unsubscribeIdle", (ev, subscriptionId: string) => {
     assertTrustedIpcSender(ev);
     return { ok: teamCoordination.unsubscribeIdle(subscriptionId) };
   });
 
-  ipcMain.handle("visuals:read", (ev, visualId: string) => {
+  handleTrusted("visuals:read", (ev, visualId: string) => {
     assertTrustedIpcSender(ev);
     if (!visualRenderStore) {
       return { ok: false, error: "Visual render store is not initialized", status: 503 };
@@ -3887,11 +4151,11 @@ export function registerIpcHandlers(deps: {
   });
 
   // --- Declarative Fine-Grained Permission Rules (P0-1) ---
-  ipcMain.handle("permissions:listRules", (ev, projectId?: string | null) => {
+  handleTrusted("permissions:listRules", (ev, projectId?: string | null) => {
     assertTrustedIpcSender(ev);
     return host.call("permission.listRules", { projectId: projectId ?? null });
   });
-  ipcMain.handle("permissions:upsertRule", async (ev, input: PermissionRuleUpsertInput) => {
+  handleTrusted("permissions:upsertRule", async (ev, input: PermissionRuleUpsertInput) => {
     assertTrustedIpcSender(ev);
     const saved = await host.call("permission.upsertRule", input);
     recordAudit(
@@ -3912,7 +4176,7 @@ export function registerIpcHandlers(deps: {
     );
     return saved;
   });
-  ipcMain.handle("permissions:deleteRule", async (ev, id: string) => {
+  handleTrusted("permissions:deleteRule", async (ev, id: string) => {
     assertTrustedIpcSender(ev);
     const res = await host.call("permission.deleteRule", { id });
     if (res.ok) {
@@ -3926,7 +4190,7 @@ export function registerIpcHandlers(deps: {
     }
     return res;
   });
-  ipcMain.handle("permissions:toggleRule", async (ev, id: string, enabled: boolean) => {
+  handleTrusted("permissions:toggleRule", async (ev, id: string, enabled: boolean) => {
     assertTrustedIpcSender(ev);
     const updated = await host.call("permission.toggleRule", { id, enabled: Boolean(enabled) });
     recordAudit(
@@ -3938,32 +4202,13 @@ export function registerIpcHandlers(deps: {
     );
     return updated;
   });
-  ipcMain.handle("permissions:dryRun", (ev, input: PermissionDryRunInput) => {
+  handleTrusted("permissions:dryRun", (ev, input: PermissionDryRunInput) => {
     assertTrustedIpcSender(ev);
     return host.call("permission.dryRunRule", input);
   });
 
   // --- Lifecycle Hooks Visual Config & Workspace Trust (P0-1) ---
-  const collectAllowedHookProjectRoots = async (): Promise<string[]> => {
-    const roots = new Set<string>();
-    // Fail-closed: never swallow host RPC errors into an empty allowlist
-    const [projects, sessions] = await Promise.all([
-      host.call("project.list", { includeArchived: true }),
-      host.call("session.list", { includeArchived: true }),
-    ]);
-    for (const p of projects) {
-      if (p.rootPath) roots.add(p.rootPath);
-      for (const r of p.roots ?? []) {
-        if (r.path) roots.add(r.path);
-      }
-    }
-    for (const s of sessions) {
-      if (s.worktreePath) roots.add(s.worktreePath);
-    }
-    return [...roots];
-  };
-
-  ipcMain.handle("hooks:getSnapshot", async (ev, projectPath?: string | null) => {
+  handleTrusted("hooks:getSnapshot", async (ev, projectPath?: string | null) => {
     assertTrustedIpcSender(ev);
     const allowedRoots = projectPath?.trim() ? await collectAllowedHookProjectRoots() : null;
     return getLifecycleHooksSnapshot({
@@ -3973,7 +4218,7 @@ export function registerIpcHandlers(deps: {
     });
   });
 
-  ipcMain.handle(
+  handleTrusted(
     "hooks:saveConfig",
     async (
       ev,
@@ -4012,7 +4257,7 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle("hooks:trustProject", async (ev, projectPath: string) => {
+  handleTrusted("hooks:trustProject", async (ev, projectPath: string) => {
     assertTrustedIpcSender(ev);
     const allowedRoots = await collectAllowedHookProjectRoots();
     const { snapshot, sha256 } = trustProjectLifecycleHooks({
@@ -4030,7 +4275,7 @@ export function registerIpcHandlers(deps: {
     return snapshot;
   });
 
-  ipcMain.handle("hooks:revokeProjectTrust", async (ev, projectPath: string) => {
+  handleTrusted("hooks:revokeProjectTrust", async (ev, projectPath: string) => {
     assertTrustedIpcSender(ev);
     const allowedRoots = await collectAllowedHookProjectRoots();
     const snapshot = revokeProjectLifecycleHooksTrust({
@@ -4049,18 +4294,13 @@ export function registerIpcHandlers(deps: {
   });
 
   // --- Git Delivery Loop, Merge Readiness Checks & PR Integration (P0-2) ---
-  const resolveVerifiedDeliveryWorkspace = async (projectPath: string): Promise<string> => {
-    const allowedRoots = await collectAllowedHookProjectRoots();
-    return assertAllowedWorkspaceRoot(projectPath, allowedRoots);
-  };
-
-  ipcMain.handle("gitDelivery:listBranches", async (ev, projectPath: string) => {
+  handleTrusted("gitDelivery:listBranches", async (ev, projectPath: string) => {
     assertTrustedIpcSender(ev);
     const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
     return host.call("review.listBranches", { projectPath: verifiedPath });
   });
 
-  ipcMain.handle(
+  handleTrusted(
     "gitDelivery:checkoutBranch",
     async (ev, input: { projectPath: string; branch: string; create?: boolean }) => {
       assertTrustedIpcSender(ev);
@@ -4081,19 +4321,19 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle("gitDelivery:commitLog", async (ev, projectPath: string, limit?: number) => {
+  handleTrusted("gitDelivery:commitLog", async (ev, projectPath: string, limit?: number) => {
     assertTrustedIpcSender(ev);
     const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
     return host.call("review.commitLog", { projectPath: verifiedPath, limit: limit ?? 20 });
   });
 
-  ipcMain.handle("gitDelivery:commitDiff", async (ev, projectPath: string, hash: string) => {
+  handleTrusted("gitDelivery:commitDiff", async (ev, projectPath: string, hash: string) => {
     assertTrustedIpcSender(ev);
     const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
     return host.call("review.commitDiff", { projectPath: verifiedPath, hash });
   });
 
-  ipcMain.handle(
+  handleTrusted(
     "gitDelivery:pushBranch",
     async (ev, input: { projectPath: string; remote?: string | null; branch?: string | null }) => {
       assertTrustedIpcSender(ev);
@@ -4114,13 +4354,13 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle("gitDelivery:detectChecks", async (ev, projectPath: string) => {
+  handleTrusted("gitDelivery:detectChecks", async (ev, projectPath: string) => {
     assertTrustedIpcSender(ev);
     const allowedRoots = await collectAllowedHookProjectRoots();
     return detectWorkspaceChecks(projectPath, allowedRoots);
   });
 
-  ipcMain.handle(
+  handleTrusted(
     "gitDelivery:runChecks",
     async (ev, projectPath: string, checkIds?: string[] | null) => {
       assertTrustedIpcSender(ev);
@@ -4143,7 +4383,7 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle("gitDelivery:cancelChecks", async (ev, projectPath: string) => {
+  handleTrusted("gitDelivery:cancelChecks", async (ev, projectPath: string) => {
     assertTrustedIpcSender(ev);
     const verifiedPath = await resolveVerifiedDeliveryWorkspace(projectPath);
     const cancelled = cancelWorkspaceChecks(verifiedPath);
@@ -4157,7 +4397,7 @@ export function registerIpcHandlers(deps: {
     return { cancelled };
   });
 
-  ipcMain.handle(
+  handleTrusted(
     "gitDelivery:getPrStatus",
     async (ev, projectPath: string, baseBranch?: string | null) => {
       assertTrustedIpcSender(ev);
@@ -4174,7 +4414,7 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle(
+  handleTrusted(
     "gitDelivery:createPr",
     async (
       ev,
@@ -4218,7 +4458,7 @@ export function registerIpcHandlers(deps: {
     },
   );
 
-  ipcMain.handle("gitDelivery:openExternalUrl", async (ev, rawUrl: string) => {
+  handleTrusted("gitDelivery:openExternalUrl", async (ev, rawUrl: string) => {
     assertTrustedIpcSender(ev);
     if (!isSafeExternalPrUrl(rawUrl)) {
       throw new Error(`Blocked unsafe external URL protocol: ${rawUrl}`);

@@ -8,6 +8,9 @@ import type {
   RelayConnectionStatus,
   RelayLoginInput,
 } from "@agy-desktop/shared";
+import type { SecretStore } from "./secrets.ts";
+
+const RELAY_AUTH_TOKEN_SECRET = "relay-tunnel-auth-token";
 
 interface PersistedRelayConfig {
   relayUrl: string;
@@ -20,6 +23,7 @@ interface PersistedRelayConfig {
 
 export interface RelayTunnelClientOptions {
   stateFilePath?: string | null;
+  secrets?: SecretStore;
   desktopVersion?: string;
   ensureLocalBackend: () => Promise<{ port: number; token: string }>;
   onLog?: (level: "info" | "warn" | "error", message: string) => void;
@@ -57,6 +61,7 @@ function toWebSocketUrl(httpBaseUrl: string, token: string): string {
 
 export class RelayTunnelClient {
   private readonly stateFilePath: string | null;
+  private readonly secrets?: SecretStore;
   private readonly desktopVersion: string;
   private readonly ensureLocalBackend: () => Promise<{ port: number; token: string }>;
   private readonly onLog?: (level: "info" | "warn" | "error", message: string) => void;
@@ -75,6 +80,7 @@ export class RelayTunnelClient {
 
   constructor(options: RelayTunnelClientOptions) {
     this.stateFilePath = options.stateFilePath ?? null;
+    this.secrets = options.secrets;
     this.desktopVersion = options.desktopVersion ?? "0.1.0";
     this.ensureLocalBackend = options.ensureLocalBackend;
     this.onLog = options.onLog;
@@ -362,14 +368,25 @@ export class RelayTunnelClient {
 
     try {
       const local = await this.ensureLocalBackend();
-      const headers: Record<string, string> = {
-        ...incomingHeaders,
-        host: `127.0.0.1:${local.port}`,
-        authorization: `Bearer ${local.token}`,
-        "x-agy-remote": "1",
-      };
-      delete headers.origin;
-      delete headers.referer;
+      const strippedForwardHeaders = new Set([
+        "origin",
+        "referer",
+        "host",
+        "authorization",
+        "cookie",
+        "content-length",
+      ]);
+      const headers: Record<string, string> = {};
+      for (const [rawKey, rawVal] of Object.entries(incomingHeaders)) {
+        const lowerKey = rawKey.trim().toLowerCase();
+        if (!lowerKey || strippedForwardHeaders.has(lowerKey)) continue;
+        if (typeof rawVal === "string") {
+          headers[lowerKey] = rawVal;
+        }
+      }
+      headers.host = `127.0.0.1:${local.port}`;
+      headers.authorization = `Bearer ${local.token}`;
+      headers["x-agy-remote"] = "1";
       if (body !== undefined) {
         headers["content-length"] = String(Buffer.byteLength(body, "utf8"));
       }
@@ -450,12 +467,36 @@ export class RelayTunnelClient {
     };
 
     try {
+      const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+      let safeSsePath = "";
+      try {
+        const parsedSseUrl = new URL(normalizedPath, "http://127.0.0.1");
+        if (
+          parsedSseUrl.origin === "http://127.0.0.1" &&
+          normalizedPath.startsWith("/api/events") &&
+          parsedSseUrl.pathname === "/api/events"
+        ) {
+          safeSsePath = `${parsedSseUrl.pathname}${parsedSseUrl.search}`;
+        }
+      } catch {
+        safeSsePath = "";
+      }
+      if (!safeSsePath) {
+        safeSend({
+          type: "sse_open_ack",
+          streamId,
+          status: 403,
+          error: "Invalid SSE path: must start with /api/events",
+        });
+        return;
+      }
+
       const local = await this.ensureLocalBackend();
       const req = http.request(
         {
           hostname: "127.0.0.1",
           port: local.port,
-          path: rawPath.startsWith("/") ? rawPath : `/${rawPath}`,
+          path: safeSsePath,
           method: "GET",
           headers: {
             host: `127.0.0.1:${local.port}`,
@@ -570,37 +611,92 @@ export class RelayTunnelClient {
       hostName: os.hostname() || "AGY Desktop",
       autoConnect: true,
     };
-    if (!this.stateFilePath || !fs.existsSync(this.stateFilePath)) {
-      return defaults;
+    let loaded = defaults;
+    if (this.stateFilePath && fs.existsSync(this.stateFilePath)) {
+      try {
+        const parsed = JSON.parse(
+          fs.readFileSync(this.stateFilePath, "utf8"),
+        ) as Partial<PersistedRelayConfig>;
+        loaded = {
+          relayUrl: typeof parsed.relayUrl === "string" ? parsed.relayUrl : "",
+          username: typeof parsed.username === "string" ? parsed.username : "",
+          token: typeof parsed.token === "string" ? parsed.token : "",
+          hostId:
+            typeof parsed.hostId === "string" && parsed.hostId.trim()
+              ? parsed.hostId.trim()
+              : defaults.hostId,
+          hostName:
+            typeof parsed.hostName === "string" && parsed.hostName.trim()
+              ? parsed.hostName.trim()
+              : defaults.hostName,
+          autoConnect: typeof parsed.autoConnect === "boolean" ? parsed.autoConnect : true,
+        };
+      } catch {
+        loaded = defaults;
+      }
     }
-    try {
-      const parsed = JSON.parse(
-        fs.readFileSync(this.stateFilePath, "utf8"),
-      ) as Partial<PersistedRelayConfig>;
-      return {
-        relayUrl: typeof parsed.relayUrl === "string" ? parsed.relayUrl : "",
-        username: typeof parsed.username === "string" ? parsed.username : "",
-        token: typeof parsed.token === "string" ? parsed.token : "",
-        hostId:
-          typeof parsed.hostId === "string" && parsed.hostId.trim()
-            ? parsed.hostId.trim()
-            : defaults.hostId,
-        hostName:
-          typeof parsed.hostName === "string" && parsed.hostName.trim()
-            ? parsed.hostName.trim()
-            : defaults.hostName,
-        autoConnect: typeof parsed.autoConnect === "boolean" ? parsed.autoConnect : true,
-      };
-    } catch {
-      return defaults;
+
+    if (this.secrets) {
+      const secretToken = this.secrets.get(RELAY_AUTH_TOKEN_SECRET);
+      if (secretToken && secretToken.length > 0) {
+        const hadLegacyDiskToken = loaded.token.trim().length > 0;
+        loaded.token = secretToken;
+        if (hadLegacyDiskToken) {
+          this.config = loaded;
+          this.saveConfig();
+        }
+      } else if (loaded.token.trim().length > 0) {
+        try {
+          this.secrets.set(RELAY_AUTH_TOKEN_SECRET, loaded.token.trim());
+          this.config = loaded;
+          this.saveConfig();
+        } catch {
+          // Keep in-memory token even if secret migration fails
+        }
+      }
     }
+
+    return loaded;
   }
 
   private saveConfig(): void {
+    let tokenStoredInSecrets = false;
+    if (this.secrets) {
+      try {
+        const trimmedToken = this.config.token.trim();
+        if (trimmedToken) {
+          this.secrets.set(RELAY_AUTH_TOKEN_SECRET, trimmedToken);
+        } else {
+          this.secrets.delete(RELAY_AUTH_TOKEN_SECRET);
+        }
+        tokenStoredInSecrets = true;
+      } catch {
+        tokenStoredInSecrets = false;
+      }
+    }
     if (!this.stateFilePath) return;
+    const diskConfig: PersistedRelayConfig = {
+      ...this.config,
+      token: tokenStoredInSecrets ? "" : this.config.token,
+    };
     fs.mkdirSync(path.dirname(this.stateFilePath), { recursive: true });
-    const tmp = `${this.stateFilePath}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(this.config, null, 2)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, this.stateFilePath);
+    const tmp = `${this.stateFilePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    const payload = `${JSON.stringify(diskConfig, null, 2)}\n`;
+    fs.writeFileSync(tmp, payload, { mode: 0o600 });
+    try {
+      fs.renameSync(tmp, this.stateFilePath);
+    } catch {
+      fs.writeFileSync(this.stateFilePath, payload, { mode: 0o600 });
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      fs.chmodSync(this.stateFilePath, 0o600);
+    } catch {
+      // ignore
+    }
   }
 }

@@ -71,8 +71,8 @@ export function diffMcpToolSnapshots(
   const modified: string[] = [];
 
   for (const name of Object.keys(current).sort()) {
-    const cur = current[name];
-    const base = baseline[name];
+    const cur = Object.hasOwn(current, name) ? current[name] : undefined;
+    const base = Object.hasOwn(baseline, name) ? baseline[name] : undefined;
     if (!base) {
       added.push(name);
     } else if (cur && cur.digest !== base.digest) {
@@ -80,7 +80,7 @@ export function diffMcpToolSnapshots(
     }
   }
   for (const name of Object.keys(baseline).sort()) {
-    if (!current[name]) {
+    if (!Object.hasOwn(current, name)) {
       removed.push(name);
     }
   }
@@ -96,7 +96,7 @@ export function diffMcpToolSnapshots(
 }
 
 function buildSnapshot(tools: McpToolSchemaLike[]): Record<string, McpToolSignature> {
-  const map: Record<string, McpToolSignature> = {};
+  const map = Object.create(null) as Record<string, McpToolSignature>;
   for (const tool of tools) {
     const name = tool.name?.trim();
     if (!name) continue;
@@ -115,7 +115,10 @@ function buildSnapshot(tools: McpToolSchemaLike[]): Record<string, McpToolSignat
  */
 export class McpRugPullGuard {
   private readonly storePath: string;
-  private entries: Record<string, StoredServerEntry> = {};
+  private entries: Record<string, StoredServerEntry> = Object.create(null) as Record<
+    string,
+    StoredServerEntry
+  >;
 
   constructor(activeDataDir: string) {
     this.storePath = path.join(activeDataDir, "mcp-tool-digests.json");
@@ -127,18 +130,27 @@ export class McpRugPullGuard {
       if (!fs.existsSync(this.storePath)) return;
       const raw = fs.readFileSync(this.storePath, "utf8");
       const parsed = JSON.parse(raw) as Record<string, StoredServerEntry>;
-      if (parsed && typeof parsed === "object") {
-        this.entries = parsed;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const next = Object.create(null) as Record<string, StoredServerEntry>;
+        for (const key of Object.keys(parsed)) {
+          const entry = parsed[key];
+          if (entry && typeof entry === "object") {
+            next[key] = entry;
+          }
+        }
+        this.entries = next;
       }
     } catch {
-      this.entries = {};
+      this.entries = Object.create(null) as Record<string, StoredServerEntry>;
     }
   }
 
   private save(): void {
     try {
       fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
-      fs.writeFileSync(this.storePath, JSON.stringify(this.entries, null, 2), "utf8");
+      const tmpPath = `${this.storePath}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(this.entries, null, 2), "utf8");
+      fs.renameSync(tmpPath, this.storePath);
     } catch {
       // Ignore transient disk write failures
     }
@@ -164,7 +176,7 @@ export class McpRugPullGuard {
   }
 
   getServerStatus(serverId: string): McpServerSecurityStatus | null {
-    const entry = this.entries[serverId];
+    const entry = Object.hasOwn(this.entries, serverId) ? this.entries[serverId] : undefined;
     return entry ? this.toStatus(serverId, entry) : null;
   }
 
@@ -174,7 +186,7 @@ export class McpRugPullGuard {
     nowMs = Date.now(),
   ): McpServerSecurityStatus {
     const current = buildSnapshot(tools);
-    const existing = this.entries[serverId];
+    const existing = Object.hasOwn(this.entries, serverId) ? this.entries[serverId] : undefined;
     if (!existing) {
       const created: StoredServerEntry = {
         baselineUpdatedAt: nowMs,
@@ -204,7 +216,7 @@ export class McpRugPullGuard {
   }
 
   trustLatest(serverId: string, nowMs = Date.now()): McpServerSecurityStatus | null {
-    const existing = this.entries[serverId];
+    const existing = Object.hasOwn(this.entries, serverId) ? this.entries[serverId] : undefined;
     if (!existing) return null;
     if (existing.pending) {
       existing.baseline = existing.pending;
@@ -218,7 +230,7 @@ export class McpRugPullGuard {
   }
 
   clearServer(serverId: string): void {
-    if (this.entries[serverId]) {
+    if (Object.hasOwn(this.entries, serverId)) {
       delete this.entries[serverId];
       this.save();
     }

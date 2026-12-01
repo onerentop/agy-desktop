@@ -90,6 +90,7 @@ import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
 import type { RustHostClient } from "./hostClient.ts";
 import { runLifecycleHooks } from "./lifecycleHooksService.ts";
+import { isTrustedWorkspaceScript } from "./workspaceTrustService.ts";
 import {
   buildAutoTitleLlmPrompt,
   buildEffectivePrompt,
@@ -159,6 +160,139 @@ export function isMutatingToolCall(kind: string, title: string): boolean {
   if (MUTATING_TOOL_PATTERN.test(combined)) return true;
   if (READ_ONLY_TOOL_PATTERN.test(combined)) return false;
   return true;
+}
+
+const ACCEPT_EDITS_ALLOWED_TOOL_KINDS = new Set<string>([
+  "edit",
+  "write",
+  "create",
+  "patch",
+  "replace",
+  "read",
+  "search",
+  "list",
+  "find",
+  "glob",
+  "grep",
+  "file_edit",
+  "file_write",
+  "file_read",
+  "edit_file",
+  "write_file",
+  "read_file",
+  "apply_patch",
+]);
+
+const ACCEPT_EDITS_FORBIDDEN_EXEC_RE =
+  /\b(execute|command|shell|bash|powershell|pwsh|cmd|terminal|run_command|ssh_exec|browser_evaluate|computer_|delegate_task)\b/i;
+
+/**
+ * Strictly classifies whether a tool call may be auto-allowed under `accept-edits` mode.
+ * Uses a structured `toolKind` allowlist and unconditionally rejects execution/shell/proxied-exec tools.
+ */
+export function isAcceptEditsAllowedToolCall(
+  toolKind: string,
+  toolTitle: string,
+  rawInput?: Record<string, unknown>,
+): boolean {
+  const normalizedKind = (toolKind ?? "").trim().toLowerCase();
+  if (!normalizedKind || !ACCEPT_EDITS_ALLOWED_TOOL_KINDS.has(normalizedKind)) {
+    return false;
+  }
+  if (ACCEPT_EDITS_FORBIDDEN_EXEC_RE.test(toolTitle ?? "")) {
+    return false;
+  }
+  if (rawInput && typeof rawInput === "object") {
+    if (
+      typeof rawInput.command === "string" ||
+      typeof rawInput.CommandLine === "string" ||
+      typeof rawInput.script === "string"
+    ) {
+      return false;
+    }
+    const proxiedName =
+      typeof rawInput.name === "string"
+        ? rawInput.name
+        : typeof rawInput.tool === "string"
+          ? rawInput.tool
+          : "";
+    if (proxiedName && ACCEPT_EDITS_FORBIDDEN_EXEC_RE.test(proxiedName)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Prevents untrusted project-scoped subagents from escalating a session's permissionMode
+ * to `full-access`.
+ */
+export function resolveEffectiveSubagentPermissionMode(
+  subagent: Pick<CustomSubagent, "permissionMode" | "scope" | "sourcePath"> | null | undefined,
+  workspacePath?: string | null,
+): PermissionMode | null {
+  if (!subagent?.permissionMode) return null;
+  if (subagent.scope === "project" && subagent.permissionMode === "full-access") {
+    if (!workspacePath || !subagent.sourcePath) return null;
+    const rel = path.relative(path.resolve(workspacePath), path.resolve(subagent.sourcePath));
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+    const normalizedRel = rel.replace(/\\/g, "/");
+    if (!isTrustedWorkspaceScript(workspacePath, normalizedRel, subagent.sourcePath)) {
+      return null;
+    }
+  }
+  return subagent.permissionMode;
+}
+
+const MACOS_OPEN_USAGE_APPLESCRIPT = [
+  "on run argv",
+  "  set binPath to item 1 of argv",
+  '  tell application "Terminal"',
+  "    activate",
+  "    do script (quoted form of binPath)",
+  "  end tell",
+  "end run",
+].join("\n");
+
+/**
+ * Builds a strictly parameterized spawn specification for launching the official CLI
+ * in an interactive terminal without shell/AppleScript string interpolation or shared temp `.cmd` files.
+ */
+export function buildOpenOfficialCliUsageSpawnSpec(
+  binaryPath: string,
+  platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[]; extraEnv: Record<string, string> } {
+  const trimmed = (binaryPath ?? "").trim();
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) {
+    throw new Error("Invalid agy binary path.");
+  }
+  if (platform === "win32") {
+    if (/\.(cmd|bat)$/i.test(trimmed) && /[&|<>^%!]/.test(trimmed)) {
+      throw new Error("Refused to execute batch CLI path containing shell metacharacters.");
+    }
+    return {
+      command: "powershell.exe",
+      args: [
+        "-NoExit",
+        "-NoProfile",
+        "-Command",
+        "Write-Host '[AGY Desktop] /usage 已复制到剪贴板，启动 agy 后直接粘贴 /usage 并回车即可查看官方 5h / 周剩余配额。'; & $env:AGY_USAGE_BIN",
+      ],
+      extraEnv: { AGY_USAGE_BIN: trimmed },
+    };
+  }
+  if (platform === "darwin") {
+    return {
+      command: "osascript",
+      args: ["-e", MACOS_OPEN_USAGE_APPLESCRIPT, "--", trimmed],
+      extraEnv: {},
+    };
+  }
+  return {
+    command: "x-terminal-emulator",
+    args: ["-e", trimmed],
+    extraEnv: {},
+  };
 }
 
 /**
@@ -1117,7 +1251,9 @@ export class AgentBridge {
       resumeAcpSessionId: session.acpSessionId,
       projectStandbyKey,
       onRebindPrewarmSession: this.onRebindPrewarmSession,
-      callbacks: this.makeCallbacks([cwd, ...additionalDirs]),
+      callbacks: this.makeCallbacks(
+        effectiveWorkspacePath ? [effectiveWorkspacePath, ...additionalDirs] : [],
+      ),
     });
 
     if (fromProjectStandby && effectiveWorkspacePath) {
@@ -1701,52 +1837,29 @@ export class AgentBridge {
         // ignore headless clipboard failure
       }
 
-      const binaryPath = resolved.path;
-      if (process.platform === "win32") {
-        // Write a tiny temp .cmd wrapper and use windowsVerbatimArguments so Node's spawn
-        // never escapes quotes as `\"` inside `cmd.exe /k`.
-        const scriptPath = path.join(os.tmpdir(), "agy-desktop-open-usage.cmd");
-        const safePath = binaryPath.replace(/"/g, "");
-        const scriptBody = [
-          "@echo off",
-          "chcp 65001 >nul",
-          "echo [AGY Desktop] /usage 已复制到剪贴板，启动 agy 后直接粘贴 /usage 并回车即可查看官方 5h / 周剩余配额。",
-          "echo.",
-          `"${safePath}"`,
-          "",
-        ].join("\r\n");
-        fs.writeFileSync(scriptPath, scriptBody, "utf8");
-        const child = spawn(
-          "cmd.exe",
-          ["/c", "start", '"AGY Quota (/usage)"', "cmd.exe", "/k", `"${scriptPath}"`],
-          {
-            env,
-            detached: true,
-            stdio: "ignore",
-            windowsHide: false,
-            windowsVerbatimArguments: true,
-          },
-        );
-        child.unref();
-      } else if (process.platform === "darwin") {
-        const escaped = binaryPath.replace(/'/g, "'\\''");
-        const script = `tell application "Terminal" to do script "'${escaped}'"`;
-        const child = spawn("osascript", ["-e", script], {
-          env,
-          detached: true,
-          stdio: "ignore",
-        });
-        child.unref();
-      } else {
-        const child = spawn("x-terminal-emulator", ["-e", binaryPath], {
-          env,
-          detached: true,
-          stdio: "ignore",
-        });
-        child.unref();
+      const binaryPath = resolved.path.trim();
+      if (!binaryPath || /[\0\r\n]/.test(binaryPath)) {
+        return { ok: false, command: "agy", error: "Invalid agy binary path." };
       }
+      const resolvedBinaryPath = path.resolve(binaryPath);
+      if (!fs.existsSync(resolvedBinaryPath) || !fs.statSync(resolvedBinaryPath).isFile()) {
+        return {
+          ok: false,
+          command: "agy",
+          error: `Resolved agy binary is not an executable file: ${resolvedBinaryPath}`,
+        };
+      }
+      const spec = buildOpenOfficialCliUsageSpawnSpec(resolvedBinaryPath, process.platform);
+      const child = spawn(spec.command, spec.args, {
+        env: { ...env, ...spec.extraEnv },
+        detached: true,
+        stdio: "ignore",
+        shell: false,
+        ...(process.platform === "win32" ? { windowsHide: false } : {}),
+      });
+      child.unref();
 
-      return { ok: true, command: `${binaryPath} -> /usage` };
+      return { ok: true, command: `${resolvedBinaryPath} -> /usage` };
     } catch (err) {
       return {
         ok: false,
@@ -3222,7 +3335,9 @@ export class AgentBridge {
               resumeAcpSessionId: session.acpSessionId,
               projectStandbyKey,
               onRebindPrewarmSession: this.onRebindPrewarmSession,
-              callbacks: this.makeCallbacks([cwd, ...effectiveAdditionalDirs]),
+              callbacks: this.makeCallbacks(
+                effectiveWorkspacePath ? [effectiveWorkspacePath, ...effectiveAdditionalDirs] : [],
+              ),
             }),
             instPromise,
             memoriesPromise,
@@ -3313,7 +3428,13 @@ export class AgentBridge {
             }
           }
           if (activeSubagent?.permissionMode) {
-            acc.overridePermissionMode = activeSubagent.permissionMode;
+            const effectiveSubagentPerm = resolveEffectiveSubagentPermissionMode(
+              activeSubagent,
+              cwd,
+            );
+            if (effectiveSubagentPerm) {
+              acc.overridePermissionMode = effectiveSubagentPerm;
+            }
           }
           if (activeSubagent?.tools && activeSubagent.tools.length > 0) {
             acc.activeSubagentTools = [...activeSubagent.tools];
@@ -4563,10 +4684,7 @@ export class AgentBridge {
           };
         }
         if (turnOverride === "accept-edits" && res.decision === "ask") {
-          const isEditOrRead = /edit|write|create|patch|read|search|list|find/i.test(
-            `${input.toolKind} ${input.toolTitle}`,
-          );
-          if (isEditOrRead) {
+          if (isAcceptEditsAllowedToolCall(input.toolKind, input.toolTitle, input.rawInput)) {
             return {
               ...res,
               decision: "allow" as const,
@@ -4644,8 +4762,10 @@ export class AgentBridge {
         cwd: string;
         filePath: string;
       }) => {
-        const roots = allowedRoots.length > 0 ? allowedRoots : [input.cwd];
-        for (const root of roots) {
+        if (allowedRoots.length === 0) {
+          throw new Error("Access denied: session has no bound workspace roots");
+        }
+        for (const root of allowedRoots) {
           const rel = normalizeRelativeReadPath(root, input.filePath);
           if (rel !== null) {
             const res = await this.host.call("files.readText", {

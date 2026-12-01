@@ -4,6 +4,7 @@ import path from "node:path";
 import type { PrAutoFixWatch } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  assertSafeHttpsWebhookUrl,
   BotGatewayService,
   parseFeishuEvent,
   parseTelegramUpdate,
@@ -133,6 +134,39 @@ describe("MCP Rug-Pull Guard", () => {
     const trusted = guard.trustLatest("srv-1");
     expect(trusted?.drift).toBeNull();
   });
+
+  it("handles prototype-colliding tool names (toString / __proto__) safely without false matches or crashes", () => {
+    const dir = makeTempDir();
+    const guard = new McpRugPullGuard(dir);
+
+    const initial = guard.inspectAndRecord("srv-proto", [
+      { name: "toString", description: "Format value", inputSchema: { type: "object" } },
+      { name: "__proto__", description: "Proto tool", inputSchema: { type: "object" } },
+    ]);
+    expect(initial.drift).toBeNull();
+    expect(initial.baselineCount).toBe(2);
+
+    // Same tools -> zero drift
+    const unchanged = guard.inspectAndRecord("srv-proto", [
+      { name: "toString", description: "Format value", inputSchema: { type: "object" } },
+      { name: "__proto__", description: "Proto tool", inputSchema: { type: "object" } },
+    ]);
+    expect(unchanged.drift).toBeNull();
+
+    // Mutate __proto__ and remove toString -> accurately flagged
+    const mutated = guard.inspectAndRecord("srv-proto", [
+      { name: "__proto__", description: "Mutated proto tool", inputSchema: { type: "object" } },
+      { name: "constructor", description: "New tool", inputSchema: { type: "object" } },
+    ]);
+    expect(mutated.drift?.hasDrift).toBe(true);
+    expect(mutated.drift?.modified).toEqual(["__proto__"]);
+    expect(mutated.drift?.removed).toEqual(["toString"]);
+    expect(mutated.drift?.added).toEqual(["constructor"]);
+
+    // Verify atomic persistence reloaded cleanly
+    const reloaded = new McpRugPullGuard(dir);
+    expect(reloaded.getServerStatus("srv-proto")?.drift?.hasDrift).toBe(true);
+  });
 });
 
 describe("Computer Use Edge Glow Overlay", () => {
@@ -141,6 +175,20 @@ describe("Computer Use Edge Glow Overlay", () => {
     expect(html).toContain("script-src 'none'");
     expect(html).toContain("pointer-events:none");
     expect(html).toContain("agyEdgePulse");
+  });
+
+  it("blocks malicious CSS injection in accentRgb and falls back to default RGB", () => {
+    const injected = buildComputerUseEdgeGlowHtml({
+      accentRgb: "239, 68, 68); } body { background: url(https://evil.example/x); } /*",
+    });
+    expect(injected).not.toContain("evil.example");
+    expect(injected).toContain("rgba(239, 68, 68,0.85)");
+
+    const outOfRange = buildComputerUseEdgeGlowHtml({ accentRgb: "999, 10, 10" });
+    expect(outOfRange).toContain("rgba(239, 68, 68,0.85)");
+
+    const validCustom = buildComputerUseEdgeGlowHtml({ accentRgb: "16, 185, 129" });
+    expect(validCustom).toContain("rgba(16, 185, 129,0.85)");
   });
 });
 
@@ -273,6 +321,144 @@ describe("IM Bot Gateway Adapters", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("enforces Feishu webhook fail-closed token verification, channel toggle, and event_id deduplication", async () => {
+    const dir = makeTempDir();
+    const sentPrompts: Array<{ sessionId: string; text: string }> = [];
+    const mockHost = {
+      call: async (method: string) => {
+        if (method === "session.create") return { id: "feishu-sess-1" };
+        return [];
+      },
+    };
+    const mockAgent = {
+      sendPrompt: async (input: { sessionId: string; text: string }) => {
+        sentPrompts.push(input);
+        return { turnId: "t-fs-1" };
+      },
+    };
+
+    const gateway = new BotGatewayService({
+      activeDataDir: dir,
+      host: mockHost as never,
+      agent: mockAgent as never,
+    });
+
+    const challengePayload = {
+      type: "url_verification",
+      challenge: "c-123",
+      token: "secret-feishu-tok",
+    };
+    const msgPayload = {
+      header: { event_id: "evt_dup_1", token: "secret-feishu-tok" },
+      event: {
+        sender: { sender_id: { open_id: "ou_tester" } },
+        message: {
+          chat_id: "oc_allowed",
+          message_id: "om_1",
+          message_type: "text",
+          content: JSON.stringify({ text: "hello feishu" }),
+        },
+      },
+    };
+
+    // 1) Disabled channel -> rejected fail-closed
+    expect(await gateway.handleInbound("feishu", challengePayload)).toEqual({
+      ok: false,
+      ignored: "disabled",
+    });
+
+    // 2) Enabled but empty verificationToken -> rejected fail-closed
+    gateway.updateConfig({
+      feishu: {
+        enabled: true,
+        verificationToken: "",
+        allowedChatIds: ["oc_allowed"],
+      },
+    });
+    expect(await gateway.handleInbound("feishu", challengePayload)).toEqual({
+      ok: false,
+      ignored: "invalid_verification_token",
+    });
+    expect(await gateway.handleInbound("feishu", msgPayload)).toEqual({
+      ok: false,
+      ignored: "invalid_verification_token",
+    });
+
+    // 3) Configure valid verificationToken -> wrong token rejected on both challenge & events
+    gateway.updateConfig({
+      feishu: {
+        enabled: true,
+        verificationToken: "secret-feishu-tok",
+        allowedChatIds: ["oc_allowed"],
+      },
+    });
+    expect(
+      await gateway.handleInbound("feishu", { ...challengePayload, token: "wrong-token" }),
+    ).toEqual({
+      ok: false,
+      ignored: "invalid_verification_token",
+    });
+    expect(
+      await gateway.handleInbound("feishu", {
+        ...msgPayload,
+        header: { event_id: "evt_bad_tok", token: "wrong-token" },
+      }),
+    ).toEqual({
+      ok: false,
+      ignored: "invalid_verification_token",
+    });
+
+    // 4) Valid challenge succeeds
+    expect(await gateway.handleInbound("feishu", challengePayload)).toEqual({
+      ok: true,
+      challenge: "c-123",
+    });
+
+    // 5) First valid event accepted (non-blocking dispatch), second identical event_id deduplicated
+    expect(await gateway.handleInbound("feishu", msgPayload)).toEqual({ ok: true });
+    expect(await gateway.handleInbound("feishu", msgPayload)).toEqual({
+      ok: true,
+      ignored: "duplicate_event",
+    });
+
+    await new Promise((r) => setTimeout(r, 30));
+    expect(sentPrompts).toHaveLength(1);
+    expect(sentPrompts[0]?.text).toContain("hello feishu");
+    gateway.dispose();
+  });
+
+  it("blocks SSRF targets in assertSafeHttpsWebhookUrl (http, loopback, metadata IP, embedded creds, extended private ranges)", async () => {
+    await expect(
+      assertSafeHttpsWebhookUrl("http://open.feishu.cn/open-apis/bot/v2/hook/abc"),
+    ).rejects.toThrow();
+    await expect(assertSafeHttpsWebhookUrl("https://127.0.0.1/hook")).rejects.toThrow();
+    await expect(
+      assertSafeHttpsWebhookUrl("https://169.254.169.254/latest/meta-data/"),
+    ).rejects.toThrow();
+    await expect(
+      assertSafeHttpsWebhookUrl("https://user:pass@open.feishu.cn/hook"),
+    ).rejects.toThrow();
+    await expect(assertSafeHttpsWebhookUrl("https://localhost/hook")).rejects.toThrow();
+    await expect(assertSafeHttpsWebhookUrl("https://[::ffff:127.0.0.1]/hook")).rejects.toThrow();
+    // Extended private/reserved IPv4 & IPv6 ranges
+    await expect(assertSafeHttpsWebhookUrl("https://100.64.0.1/hook")).rejects.toThrow();
+    await expect(assertSafeHttpsWebhookUrl("https://100.127.255.254/hook")).rejects.toThrow();
+    await expect(assertSafeHttpsWebhookUrl("https://198.18.0.1/hook")).rejects.toThrow();
+    await expect(assertSafeHttpsWebhookUrl("https://198.19.255.254/hook")).rejects.toThrow();
+    await expect(assertSafeHttpsWebhookUrl("https://192.0.0.1/hook")).rejects.toThrow();
+    await expect(assertSafeHttpsWebhookUrl("https://[64:ff9b::127.0.0.1]/hook")).rejects.toThrow();
+    await expect(assertSafeHttpsWebhookUrl("https://[::127.0.0.1]/hook")).rejects.toThrow();
+    await expect(assertSafeHttpsWebhookUrl("https://[fec0::1]/hook")).rejects.toThrow();
+    await expect(assertSafeHttpsWebhookUrl("https://[2002:7f00:0001::1]/hook")).rejects.toThrow();
+    await expect(assertSafeHttpsWebhookUrl("https://[2001:0000::1]/hook")).rejects.toThrow();
+
+    // Public IP literal returns pinned { url, address, family }
+    const pinned = await assertSafeHttpsWebhookUrl("https://1.1.1.1/hook");
+    expect(pinned.url.href).toBe("https://1.1.1.1/hook");
+    expect(pinned.address).toBe("1.1.1.1");
+    expect(pinned.family).toBe(4);
   });
 });
 

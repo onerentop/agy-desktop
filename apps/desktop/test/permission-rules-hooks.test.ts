@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RustHostClient } from "../electron/main/hostClient.ts";
 import { assertTrustedIpcSender } from "../electron/main/ipc.ts";
+import { getDefaultAppRendererIndexFileUrl } from "../electron/main/security.ts";
 import {
   doesHookMatch,
   getLifecycleHooksSnapshot,
@@ -77,6 +78,7 @@ describe("P0-1 Declarative Permission Rules & Lifecycle Hooks Security", () => {
 
     // Fail-closed runtime verification on assertTrustedIpcSender
     const prevDevUrl = process.env.ELECTRON_RENDERER_URL;
+    const defaultRendererUrl = getDefaultAppRendererIndexFileUrl();
     delete process.env.ELECTRON_RENDERER_URL;
     try {
       expect(() => assertTrustedIpcSender(undefined)).toThrow(/rejected/i);
@@ -86,6 +88,9 @@ describe("P0-1 Declarative Permission Rules & Lifecycle Hooks Security", () => {
       ).toThrow(/rejected/i);
       expect(() =>
         assertTrustedIpcSender({ senderFrame: { url: "file:///app/renderer/index.html" } }),
+      ).toThrow(/rejected/i);
+      expect(() =>
+        assertTrustedIpcSender({ senderFrame: { url: defaultRendererUrl } }),
       ).not.toThrow();
     } finally {
       if (prevDevUrl !== undefined) {
@@ -465,9 +470,18 @@ describe("P0-1 Declarative Permission Rules & Lifecycle Hooks Security", () => {
       }
     }
 
-    // 3. ReDoS guard: reject overlong matchers, nested quantifiers, and backreferences
-    expect(isSafeHookMatcherRegex("a".repeat(257)).ok).toBe(false);
-    for (const redosPattern of ["(a+)+", "(?:foo|bar*)+", "([a-z]+){2,}", "(foo)\\1"]) {
+    // 3. ReDoS guard: reject overlong matchers, nested quantifiers, quantified alternations, lookarounds, and backreferences
+    expect(isSafeHookMatcherRegex("a".repeat(201)).ok).toBe(false);
+    for (const redosPattern of [
+      "(a+)+",
+      "(?:foo|bar*)+",
+      "([a-z]+){2,}",
+      "(foo)\\1",
+      "(a|aa)+",
+      "(?=foo)bar",
+      ".*.*a",
+      "a{1,50}",
+    ]) {
       expect(isSafeHookMatcherRegex(redosPattern).ok, `expected unsafe: ${redosPattern}`).toBe(
         false,
       );

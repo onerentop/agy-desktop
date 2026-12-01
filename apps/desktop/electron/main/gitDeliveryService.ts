@@ -287,6 +287,8 @@ export function detectWorkspaceChecks(
 }
 
 const WHITELISTED_SCRIPT_NAMES = new Set(WHITELISTED_PACKAGE_SCRIPTS.map((s) => s.scriptName));
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject unsafe cmd.exe shell metacharacters
+const CMD_BATCH_METACHAR_RE = /[\0\r\n&|<>^%!"();,=]/;
 
 function isExistingRegularFile(filePath: string): boolean {
   try {
@@ -388,6 +390,14 @@ export function resolveRunnerInvocation(
     }
 
     if (cmdFallbackPath && isWhitelistedPackageRunArgs(runner, args)) {
+      if (
+        CMD_BATCH_METACHAR_RE.test(cmdFallbackPath) ||
+        args.some((arg) => CMD_BATCH_METACHAR_RE.test(arg))
+      ) {
+        throw new Error(
+          `Refused to execute .cmd runner with unsafe shell metacharacters: ${cmdFallbackPath}`,
+        );
+      }
       return {
         command: comSpec,
         args: ["/d", "/s", "/c", cmdFallbackPath, ...args],

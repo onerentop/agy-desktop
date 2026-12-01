@@ -46,11 +46,36 @@ export function buildComputerUseHudHtml(params: {
   ].join("");
 }
 
+const DEFAULT_EDGE_GLOW_RGB = "239, 68, 68";
+
+function sanitizeAccentRgb(raw?: string): string {
+  if (typeof raw !== "string") return DEFAULT_EDGE_GLOW_RGB;
+  const match = /^\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*$/.exec(raw);
+  if (!match) return DEFAULT_EDGE_GLOW_RGB;
+  const r = Number(match[1]);
+  const g = Number(match[2]);
+  const b = Number(match[3]);
+  if (
+    !Number.isInteger(r) ||
+    !Number.isInteger(g) ||
+    !Number.isInteger(b) ||
+    r < 0 ||
+    r > 255 ||
+    g < 0 ||
+    g > 255 ||
+    b < 0 ||
+    b > 255
+  ) {
+    return DEFAULT_EDGE_GLOW_RGB;
+  }
+  return `${r}, ${g}, ${b}`;
+}
+
 /**
  * Zero-JS fullscreen transparent edge-glow overlay HTML shown while AI Computer Use is active.
  */
 export function buildComputerUseEdgeGlowHtml(params?: { accentRgb?: string }): string {
-  const rgb = params?.accentRgb?.trim() || "239, 68, 68";
+  const rgb = sanitizeAccentRgb(params?.accentRgb);
   return [
     "<!doctype html><html><head><meta charset='utf-8'>",
     "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; img-src 'none'; form-action 'none';\">",

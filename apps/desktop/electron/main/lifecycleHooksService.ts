@@ -101,12 +101,12 @@ export function configureGlobalHooksDir(userDataDir: string | null): void {
   configuredGlobalHooksDir = userDataDir?.trim() ? path.resolve(userDataDir) : null;
 }
 
-export function resolveGlobalHooksPath(userDataDir?: string | null): string {
+export function resolveGlobalHooksPath(userDataDir?: string | null): string | null {
   const dir = userDataDir?.trim() ? path.resolve(userDataDir) : configuredGlobalHooksDir;
   if (dir) {
     return path.join(dir, "hooks.json");
   }
-  return path.join(os.homedir(), ".agents", "hooks.json");
+  return null;
 }
 
 function isRealPathInsideRoot(rootReal: string, targetReal: string): boolean {
@@ -216,12 +216,15 @@ function assertProjectRootAllowed(
   return projReal;
 }
 
-const MAX_HOOK_MATCHER_LENGTH = 256;
+const MAX_HOOK_MATCHER_LENGTH = 200;
 const MAX_HOOK_MATCH_TARGET_LENGTH = 1024;
+const MAX_HOOK_QUANTIFIERS = 8;
+const MAX_HOOK_REPEAT_BOUND = 32;
 
 /**
- * Rejects overly long regexes and nested quantifiers (e.g. `(a+)+`, `(?:a*)*`, `(a{1,5})+`)
- * as well as backreferences to guard against catastrophic backtracking (ReDoS) in the main process.
+ * Rejects overly long regexes, lookarounds, nested quantifiers, quantified alternations,
+ * excessive quantifier counts, large bounded repeats, and backreferences to guard against
+ * catastrophic backtracking (ReDoS) in the main process.
  */
 export function isSafeHookMatcherRegex(matcher: string): { ok: boolean; reason?: string } {
   if (matcher.length > MAX_HOOK_MATCHER_LENGTH) {
@@ -231,10 +234,20 @@ export function isSafeHookMatcherRegex(matcher: string): { ok: boolean; reason?:
   if (/(^|[^\\])(?:\\\\)*\\[1-9]/.test(matcher)) {
     return { ok: false, reason: "backreferences are forbidden in hook matcher regex" };
   }
+  // Reject lookahead / lookbehind assertions
+  if (/(^|[^\\])(?:\\\\)*\(\?(?:=|!|<=|<!)/.test(matcher)) {
+    return { ok: false, reason: "lookaround assertions are forbidden in hook matcher regex" };
+  }
+  // Reject adjacent unbounded wildcards (e.g. `.*.*`, `.+.+`)
+  if (/\.[*+]\??\.[*+]/.test(matcher)) {
+    return { ok: false, reason: "adjacent unbounded wildcards are forbidden (ReDoS guard)" };
+  }
 
-  // Scan parenthesized groups to detect nested quantifiers such as `(a+)+`, `([a-z]*)+`, `(?:foo|bar+){2,}`
-  const groupHasQuantifier: boolean[] = [];
+  // Scan parenthesized groups to detect nested quantifiers, quantified alternations, and quantifier budget
+  const groupState: Array<{ hasQuantifier: boolean; hasAlternation: boolean }> = [];
   let inCharClass = false;
+  let totalQuantifiers = 0;
+
   for (let i = 0; i < matcher.length; i += 1) {
     const ch = matcher[i]!;
     if (ch === "\\") {
@@ -250,27 +263,77 @@ export function isSafeHookMatcherRegex(matcher: string): { ok: boolean; reason?:
       continue;
     }
     if (ch === "(") {
-      groupHasQuantifier.push(false);
+      groupState.push({ hasQuantifier: false, hasAlternation: false });
+      continue;
+    }
+    if (ch === "|") {
+      if (groupState.length > 0) {
+        groupState[groupState.length - 1]!.hasAlternation = true;
+      }
       continue;
     }
     if (ch === ")") {
-      const innerHadQuant = groupHasQuantifier.pop() ?? false;
+      const inner = groupState.pop() ?? { hasQuantifier: false, hasAlternation: false };
       const next = matcher[i + 1];
       const groupQuantified = next === "+" || next === "*" || next === "?" || next === "{";
-      if (innerHadQuant && groupQuantified) {
+      const groupMultiQuantified = next === "+" || next === "*" || next === "{";
+      if (inner.hasQuantifier && groupQuantified) {
         return {
           ok: false,
           reason: "nested quantifiers are forbidden in hook matcher regex (ReDoS guard)",
         };
       }
-      if ((innerHadQuant || groupQuantified) && groupHasQuantifier.length > 0) {
-        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      if (inner.hasAlternation && groupMultiQuantified) {
+        return {
+          ok: false,
+          reason: "quantified alternation groups are forbidden in hook matcher regex (ReDoS guard)",
+        };
+      }
+      if ((inner.hasQuantifier || groupQuantified) && groupState.length > 0) {
+        groupState[groupState.length - 1]!.hasQuantifier = true;
       }
       continue;
     }
-    if (ch === "+" || ch === "*" || ch === "{") {
-      if (groupHasQuantifier.length > 0) {
-        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+    if (ch === "{") {
+      const closeIdx = matcher.indexOf("}", i + 1);
+      if (closeIdx !== -1) {
+        const spec = matcher.slice(i + 1, closeIdx);
+        const repeatMatch = /^(\d+)(?:,(\d*))?$/.exec(spec);
+        if (repeatMatch) {
+          const minN = Number.parseInt(repeatMatch[1]!, 10);
+          const maxRaw = repeatMatch[2];
+          const maxN = maxRaw ? Number.parseInt(maxRaw, 10) : minN;
+          if (minN > MAX_HOOK_REPEAT_BOUND || maxN > MAX_HOOK_REPEAT_BOUND) {
+            return {
+              ok: false,
+              reason: `repeat quantifier exceeds maximum bound of ${MAX_HOOK_REPEAT_BOUND}`,
+            };
+          }
+          totalQuantifiers += 1;
+          if (totalQuantifiers > MAX_HOOK_QUANTIFIERS) {
+            return {
+              ok: false,
+              reason: `matcher exceeds maximum of ${MAX_HOOK_QUANTIFIERS} quantifiers`,
+            };
+          }
+          if (groupState.length > 0) {
+            groupState[groupState.length - 1]!.hasQuantifier = true;
+          }
+          i = closeIdx;
+          continue;
+        }
+      }
+    }
+    if (ch === "+" || ch === "*") {
+      totalQuantifiers += 1;
+      if (totalQuantifiers > MAX_HOOK_QUANTIFIERS) {
+        return {
+          ok: false,
+          reason: `matcher exceeds maximum of ${MAX_HOOK_QUANTIFIERS} quantifiers`,
+        };
+      }
+      if (groupState.length > 0) {
+        groupState[groupState.length - 1]!.hasQuantifier = true;
       }
     }
   }
@@ -484,13 +547,14 @@ export function revokeProjectLifecycleHooksTrust(options: {
 
 /**
  * Loads deterministic lifecycle hook rules from:
- * 1. Global `<userDataDir>/hooks.json` (and legacy `~/.agents/hooks.json` when distinct)
- * 2. Project `<projectPath>/.agy/hooks.json` (ONLY when explicitly trusted by workspace path + SHA-256)
+ * 1. Global `<userDataDir>/hooks.json` (never silently executes `~/.agents/hooks.json` unless explicitly authorized)
+ * 2. Project `<projectPath>/.agy/hooks.json` (ONLY when explicitly trusted by canonical realpath + SHA-256)
  */
 export function loadLifecycleHooks(
   projectPath: string | null | undefined,
   options?: {
     globalHooksPath?: string;
+    allowLegacyHomeHooks?: boolean;
     allowUntrustedProjectHooks?: boolean;
     isProjectHooksTrusted?: (projectPath: string, filePath: string) => boolean;
     onUntrustedSkipped?: (info: { projectPath: string; filePath: string; sha256: string }) => void;
@@ -501,41 +565,49 @@ export function loadLifecycleHooks(
     rules.push(...readHooksFromJsonFile(options.globalHooksPath));
   } else {
     const primaryGlobal = resolveGlobalHooksPath();
-    rules.push(...readHooksFromJsonFile(primaryGlobal));
-    const legacyGlobal = path.join(os.homedir(), ".agents", "hooks.json");
-    if (path.resolve(primaryGlobal) !== path.resolve(legacyGlobal)) {
-      const seen = new Set(
-        rules.map((r) => `${r.event}::${r.matcher ?? ""}::${r.command}`),
-      );
-      for (const r of readHooksFromJsonFile(legacyGlobal)) {
-        const key = `${r.event}::${r.matcher ?? ""}::${r.command}`;
-        if (!seen.has(key)) {
-          rules.push(r);
-          seen.add(key);
+    if (primaryGlobal) {
+      rules.push(...readHooksFromJsonFile(primaryGlobal));
+    }
+    if (options?.allowLegacyHomeHooks === true) {
+      const legacyGlobal = path.join(os.homedir(), ".agents", "hooks.json");
+      if (!primaryGlobal || path.resolve(primaryGlobal) !== path.resolve(legacyGlobal)) {
+        const seen = new Set(
+          rules.map((r) => `${r.event}::${r.matcher ?? ""}::${r.command}`),
+        );
+        for (const r of readHooksFromJsonFile(legacyGlobal)) {
+          const key = `${r.event}::${r.matcher ?? ""}::${r.command}`;
+          if (!seen.has(key)) {
+            rules.push(r);
+            seen.add(key);
+          }
         }
       }
     }
   }
   if (projectPath?.trim()) {
     const resolvedProject = path.resolve(projectPath);
+    let projReal: string | null = null;
     let projPath: string | null = null;
     try {
-      projPath = resolveSafeHooksPathWithinRoot(resolvedProject, [".agy", "hooks.json"]).targetPath;
+      const resolvedHooks = resolveSafeHooksPathWithinRoot(resolvedProject, [".agy", "hooks.json"]);
+      projReal = resolvedHooks.rootReal;
+      projPath = resolvedHooks.targetPath;
     } catch {
+      projReal = null;
       projPath = null;
     }
-    if (projPath && fs.existsSync(projPath) && fs.lstatSync(projPath).isFile()) {
+    if (projReal && projPath && fs.existsSync(projPath) && fs.lstatSync(projPath).isFile()) {
       const trusted =
         options?.allowUntrustedProjectHooks === true ||
         (options?.isProjectHooksTrusted
-          ? options.isProjectHooksTrusted(resolvedProject, projPath)
-          : isTrustedWorkspaceScript(resolvedProject, ".agy/hooks.json", projPath));
+          ? options.isProjectHooksTrusted(projReal, projPath)
+          : isTrustedWorkspaceScript(projReal, ".agy/hooks.json", projPath));
       if (trusted) {
         rules.push(...readHooksFromJsonFile(projPath));
       } else {
         const sha256 = computeFileSha256(projPath) ?? "";
         options?.onUntrustedSkipped?.({
-          projectPath: resolvedProject,
+          projectPath: projReal,
           filePath: projPath,
           sha256,
         });

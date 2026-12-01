@@ -1132,9 +1132,11 @@ app
       localApps,
       power: powerService,
       vaultSync,
+      secrets,
       lanWebUi: lanWebUiServer,
       relayClient: (relayClientInstance = new RelayTunnelClient({
         stateFilePath: path.join(userDataDir, "data", "relay-client.json"),
+        secrets,
         desktopVersion: app.getVersion(),
         ensureLocalBackend: async () => {
           if (!lanWebUiServer) {

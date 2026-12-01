@@ -8,6 +8,7 @@ import type { Session } from "electron";
 export const PREVIEW_ARTIFACT_SCHEME = "agy-preview";
 export const PREVIEW_ARTIFACT_HOST = "artifact";
 export const CHOICE_CONSOLE_PREFIX = "__AGY_CHOICE__:";
+export const UNC_PATH_RE = /^(\\\\|\/\/)/;
 const MAX_REGISTERED_ARTIFACTS = 64;
 
 const ALLOWED_SUBRESOURCE_MIME: Record<string, string> = {
@@ -60,17 +61,31 @@ export function isPathWithinAllowedRoot(rootPath: string, candidatePath: string)
 export function normalizeLocalPreviewFilePath(rawPath: string): string {
   let cleaned = rawPath.trim().replace(/#.*$/, "");
   if (!cleaned) return "";
+  if (UNC_PATH_RE.test(cleaned)) {
+    return "";
+  }
   if (/^file:\/\//i.test(cleaned)) {
     try {
-      cleaned = fileURLToPath(cleaned);
+      const parsed = new URL(cleaned);
+      if (parsed.hostname && parsed.hostname.toLowerCase() !== "localhost") {
+        return "";
+      }
+      cleaned = fileURLToPath(parsed);
     } catch {
-      cleaned = decodeURIComponent(cleaned.replace(/^file:\/\//i, ""));
+      return "";
     }
+  }
+  if (UNC_PATH_RE.test(cleaned)) {
+    return "";
   }
   if (/^\/[A-Za-z]:\//.test(cleaned)) {
     cleaned = cleaned.slice(1);
   }
-  return path.resolve(cleaned);
+  const resolved = path.resolve(cleaned);
+  if (UNC_PATH_RE.test(resolved)) {
+    return "";
+  }
+  return resolved;
 }
 
 export function isPreviewArtifactUrl(rawUrl: string): boolean {

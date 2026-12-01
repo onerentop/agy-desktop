@@ -1,4 +1,5 @@
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { LauncherAction, LauncherStatus } from "@agy-desktop/shared";
 import { BrowserWindow, globalShortcut, screen, shell } from "electron";
 import { APP_DISPLAY_NAME, loadAppIconImage } from "./appBranding.ts";
@@ -103,6 +104,9 @@ export class LauncherService {
     });
 
     const devUrl = process.env.ELECTRON_RENDERER_URL;
+    const rendererIndexFileUrl = pathToFileURL(
+      path.join(__dirname, "../renderer/index.html"),
+    ).href;
     win.webContents.setWindowOpenHandler(({ url }) => {
       if (/^(https?:|mailto:)/i.test(url)) {
         void shell.openExternal(url);
@@ -110,7 +114,7 @@ export class LauncherService {
       return { action: "deny" };
     });
     win.webContents.on("will-navigate", (event, url) => {
-      if (isAppRendererOrigin(url, devUrl)) return;
+      if (isAppRendererOrigin(url, devUrl, rendererIndexFileUrl)) return;
       event.preventDefault();
       if (/^(https?:|mailto:)/i.test(url)) {
         void shell.openExternal(url);

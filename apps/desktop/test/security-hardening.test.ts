@@ -1,15 +1,21 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BuiltInBrowserMcpServer,
   validateMcpHttpSecurityHeaders,
 } from "../electron/main/builtInBrowserMcp.ts";
 import { ComputerUseService } from "../electron/main/computerUseService.ts";
-import { assertTrustedIpcSender } from "../electron/main/ipc.ts";
+import { assertTrustedIpcSender, resolveLocalImageToDataUrl } from "../electron/main/ipc.ts";
 import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
+import { PrAutoFixService } from "../electron/main/prAutoFixService.ts";
+import { normalizeLocalPreviewFilePath } from "../electron/main/previewArtifactProtocol.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import { sanitizePreviewUrl } from "../electron/main/previewView.ts";
 import {
   buildAppCspHeader,
+  getDefaultAppRendererIndexFileUrl,
   isAllowedPermissionRequest,
   isAppRendererOrigin,
   PREVIEW_SESSION_PARTITION,
@@ -107,13 +113,21 @@ describe("Security Hardening: Electron Permissions, CSP, MCP Headers, GenUI & LA
     ).toBe(true);
 
     // Main app allows microphone only for trusted app origin and still denies display-capture/geolocation
+    const defaultRendererUrl = getDefaultAppRendererIndexFileUrl();
+    expect(
+      isAllowedPermissionRequest({
+        isPreviewPartition: false,
+        permission: "media",
+        requestingUrl: defaultRendererUrl,
+      }),
+    ).toBe(true);
     expect(
       isAllowedPermissionRequest({
         isPreviewPartition: false,
         permission: "media",
         requestingUrl: "file:///app/renderer/index.html",
       }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isAllowedPermissionRequest({
         isPreviewPartition: false,
@@ -125,7 +139,7 @@ describe("Security Hardening: Electron Permissions, CSP, MCP Headers, GenUI & LA
       isAllowedPermissionRequest({
         isPreviewPartition: false,
         permission: "display-capture",
-        requestingUrl: "file:///app/renderer/index.html",
+        requestingUrl: defaultRendererUrl,
       }),
     ).toBe(false);
     expect(
@@ -562,9 +576,21 @@ describe("Security Hardening: Electron Permissions, CSP, MCP Headers, GenUI & LA
   });
 
   it("enforces P2 hardening for isAppRendererOrigin, assertTrustedIpcSender, Preview cloud metadata SSRF, and LAN WebUI pairing", async () => {
-    // 1. Production isAppRendererOrigin requires file:// ending with /index.html
-    expect(isAppRendererOrigin("file:///app/renderer/index.html")).toBe(true);
-    expect(isAppRendererOrigin("file:///C:/app/renderer/index.html#route")).toBe(true);
+    // 1. Production isAppRendererOrigin strictly exact-matches the app's own renderer/index.html
+    const defaultRendererUrl = getDefaultAppRendererIndexFileUrl();
+    expect(isAppRendererOrigin(defaultRendererUrl)).toBe(true);
+    expect(isAppRendererOrigin(`${defaultRendererUrl}#route`)).toBe(true);
+    expect(isAppRendererOrigin(`${defaultRendererUrl}?view=launcher`)).toBe(true);
+    expect(isAppRendererOrigin("file:///app/renderer/index.html")).toBe(false);
+    expect(isAppRendererOrigin("file:///C:/app/renderer/index.html#route")).toBe(false);
+    expect(
+      isAppRendererOrigin(
+        "file:///C:/app/renderer/index.html#route",
+        undefined,
+        "file:///C:/app/renderer/index.html",
+      ),
+    ).toBe(true);
+    expect(isAppRendererOrigin("file:///tmp/evil/index.html")).toBe(false);
     expect(isAppRendererOrigin("file:///tmp/evil.html")).toBe(false);
     expect(isAppRendererOrigin("file:///etc/passwd")).toBe(false);
     expect(isAppRendererOrigin("file:///app/notindex.html")).toBe(false);
@@ -576,8 +602,11 @@ describe("Security Hardening: Electron Permissions, CSP, MCP Headers, GenUI & LA
       expect(() => assertTrustedIpcSender(undefined)).toThrow(/rejected/i);
       expect(() => assertTrustedIpcSender({})).toThrow(/rejected/i);
       expect(() =>
-        assertTrustedIpcSender({ senderFrame: { url: "file:///app/renderer/index.html" } }),
+        assertTrustedIpcSender({ senderFrame: { url: defaultRendererUrl } }),
       ).not.toThrow();
+      expect(() =>
+        assertTrustedIpcSender({ senderFrame: { url: "file:///app/renderer/index.html" } }),
+      ).toThrow(/rejected/i);
       expect(() =>
         assertTrustedIpcSender({ senderFrame: { url: "https://evil.example/" } }),
       ).toThrow(/rejected/i);
@@ -652,5 +681,124 @@ describe("Security Hardening: Electron Permissions, CSP, MCP Headers, GenUI & LA
       lastStatus = res.status;
     }
     expect(lastStatus).toBe(429);
+  });
+
+  it("Round 5: blocks UNC paths before any fs.existsSync/statSync call in image and document preview helpers", () => {
+    const existsSpy = vi.spyOn(fs, "existsSync");
+    const statSpy = vi.spyOn(fs, "statSync");
+
+    try {
+      const uncInputs = [
+        "\\\\evil-smb.example\\share\\secret.png",
+        "//evil-smb.example/share/secret.png",
+        "file://evil-smb.example/share/secret.png",
+      ];
+      for (const unc of uncInputs) {
+        const imgRes = resolveLocalImageToDataUrl(unc, { allowedRoots: [os.tmpdir()] });
+        expect(imgRes.ok).toBe(false);
+        expect(imgRes.error).toContain("UNC");
+        expect(normalizeLocalPreviewFilePath(unc)).toBe("");
+      }
+      expect(existsSpy).not.toHaveBeenCalled();
+      expect(statSpy).not.toHaveBeenCalled();
+    } finally {
+      existsSpy.mockRestore();
+      statSpy.mockRestore();
+    }
+  });
+
+  it("Round 5: PrAutoFixService.checkNow fails closed when project.list rejects or returns no matching root", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-autofix-r5-"));
+    const dataDir = path.join(tmpDir, "data");
+    const repoDir = path.join(tmpDir, "repo");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(repoDir, { recursive: true });
+
+    try {
+      let projectListImpl: () => Promise<unknown[]> = async () => {
+        throw new Error("host RPC unavailable");
+      };
+      const fakeHost = {
+        call: vi.fn(async (method: string) => {
+          if (method === "project.list") return projectListImpl();
+          return [];
+        }),
+      };
+      const fakeAgent = {
+        sendPrompt: vi.fn(),
+        isSessionRunning: vi.fn(() => false),
+      };
+
+      const svc = new PrAutoFixService({
+        activeDataDir: dataDir,
+        host: fakeHost as never,
+        agent: fakeAgent as never,
+        getActiveRunningPaths: () => [],
+      });
+      const watch = svc.upsertWatch({
+        projectId: "proj-1",
+        repoPath: repoDir,
+        prNumber: 42,
+      });
+
+      // 1. project.list throws -> MUST fail closed
+      const watchErr = await svc.checkNow(watch.id);
+      expect(watchErr?.lastStatus).toBe("error");
+      expect(watchErr?.lastSummary).toContain("host RPC unavailable");
+      expect(svc.getState().recentRuns[0]?.outcome).toBe("error");
+      expect(fakeAgent.sendPrompt).not.toHaveBeenCalled();
+
+      // 2. project.list returns empty array -> MUST fail closed (no bypass)
+      projectListImpl = async () => [];
+      const watchEmpty = await svc.checkNow(watch.id);
+      expect(watchEmpty?.lastStatus).toBe("error");
+      expect(watchEmpty?.lastSummary).toContain("outside registered workspace roots");
+      expect(svc.getState().recentRuns[0]?.outcome).toBe("error");
+      expect(fakeAgent.sendPrompt).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Round 5: LanWebUiServer emits named 'event: ping' SSE heartbeats for mobile EventSource liveness watchdog", async () => {
+    vi.useFakeTimers();
+    try {
+      lanServer = new LanWebUiServer({
+        listSessions: async () => [],
+        getSessionTranscript: async () => ({
+          session: null,
+          blocks: [],
+          pendingPermissions: [],
+          pendingAsks: [],
+          isRunning: false,
+        }),
+        sendPrompt: async () => ({ turnId: "t1" }),
+        cancelTurn: async () => {},
+        respondPermission: async () => {},
+        respondAsk: async () => {},
+      });
+
+      await lanServer.start(0);
+      const written: string[] = [];
+      const fakeRes = {
+        writableEnded: false,
+        destroyed: false,
+        write: vi.fn((chunk: string) => {
+          written.push(chunk);
+          return true;
+        }),
+        end: vi.fn(),
+      };
+      (
+        lanServer as unknown as {
+          sseClients: Map<unknown, unknown>;
+        }
+      ).sseClients.set(fakeRes, { deviceId: "dev-1" });
+
+      vi.advanceTimersByTime(20_000);
+      expect(written).toContain("event: ping\ndata: {}\n\n");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

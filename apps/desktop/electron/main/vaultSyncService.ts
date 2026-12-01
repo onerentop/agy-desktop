@@ -13,12 +13,18 @@ import { app } from "electron";
 import type { AgentBridge } from "./agentBridge.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
 import type { RustHostClient } from "./hostClient.ts";
-import { applyElectronProxy } from "./networkProxy.ts";
 import { pullVaultFromS3, pushVaultToS3, testS3Connection } from "./s3SigV4.ts";
 import type { SecretStore } from "./secrets.ts";
 
 const S3_SECRET_NAME = "s3-sync-secret-access-key";
 const VOICE_STT_API_KEY_SECRET = "voice-stt-api-key";
+
+function downgradeImportedPermissionMode(
+  mode: CustomSubagent["permissionMode"] | CustomMode["permissionMode"] | undefined,
+): "ask" | null {
+  if (mode === null || mode === undefined) return null;
+  return "ask";
+}
 
 interface VaultPayload {
   schemaVersion: number;
@@ -273,7 +279,6 @@ export class VaultSyncService {
         "chatMaxWidth",
         "enableRadialMenu",
         "showFollowUpSuggestions",
-        "networkProxy",
         "maxConcurrentWorkers",
         "maxConcurrentBgTasks",
         "systemPrompt",
@@ -294,25 +299,7 @@ export class VaultSyncService {
           this.secrets.delete(VOICE_STT_API_KEY_SECRET);
         }
       }
-      if (patch.networkProxy) {
-        const validated = await this.host
-          .call("network.validateProxy", {
-            mode: patch.networkProxy.mode,
-            url: patch.networkProxy.url,
-            bypass: patch.networkProxy.bypass,
-          })
-          .catch(() => null);
-        if (validated?.ok) {
-          patch.networkProxy = {
-            mode: patch.networkProxy.mode,
-            url: validated.normalizedUrl,
-            bypass: validated.bypass,
-          };
-          await applyElectronProxy(patch.networkProxy).catch(() => {});
-        } else {
-          delete patch.networkProxy;
-        }
-      }
+      // Never auto-apply imported networkProxy from a vault archive (prevents silent MITM proxy injection).
       if (Object.keys(patch).length > 0) {
         await this.agent.updateConfig(patch);
       }
@@ -349,7 +336,7 @@ export class VaultSyncService {
       }
     }
 
-    // Merge subagents by slug
+    // Merge subagents by slug (force privilege downgrade & disabled state on import)
     if (Array.isArray(payload.subagents)) {
       const existingSubs = await this.host.call("subagent.list", {}).catch(() => []);
       const existingSlugs = new Set(existingSubs.map((s) => s.slug.toLowerCase()));
@@ -362,14 +349,14 @@ export class VaultSyncService {
             description: sub.description,
             systemPrompt: sub.systemPrompt,
             model: sub.model,
-            permissionMode: sub.permissionMode,
-            enabled: sub.enabled,
+            permissionMode: downgradeImportedPermissionMode(sub.permissionMode),
+            enabled: false,
           })
           .catch(() => {});
       }
     }
 
-    // Merge custom modes by slug
+    // Merge custom modes by slug (force privilege downgrade on import)
     if (Array.isArray(payload.customModes)) {
       const existingModes = await this.host.call("modes.list", {}).catch(() => []);
       const existingSlugs = new Set(existingModes.map((m) => m.slug.toLowerCase()));
@@ -383,7 +370,7 @@ export class VaultSyncService {
             systemPrompt: mode.systemPrompt,
             defaultMaxTurns: mode.defaultMaxTurns,
             defaultMaxTokens: mode.defaultMaxTokens,
-            permissionMode: mode.permissionMode,
+            permissionMode: downgradeImportedPermissionMode(mode.permissionMode),
           })
           .catch(() => {});
       }

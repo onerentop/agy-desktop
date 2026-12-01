@@ -1,5 +1,9 @@
 import { spawn } from "node:child_process";
+import dns from "node:dns";
 import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type { AcpMcpServerInput } from "@agy-desktop/antigravity-acp";
@@ -67,10 +71,15 @@ function slugifyName(raw: string): string {
   );
 }
 
-const CMD_METACHAR_RE = /[\r\n&|<>^%!"]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control character rejection for cmd.exe safety
+const CMD_METACHAR_RE = /[\0\r\n&|<>^%!"();,=]/;
 const ALLOWED_PROJECT_SKILL_PREFIXES = [".gemini/skills/", ".agents/skills/", ".agent/skills/"];
 const ALLOWED_PROJECT_INSTRUCTION_FILES = new Set(["AGENTS.md", ".agy/instructions.md"]);
 const MAX_PLUGIN_HTML_BYTES = 2 * 1024 * 1024;
+const MAX_MCP_PROBE_STDOUT_BYTES = 1024 * 1024;
+const BLOCKED_MCP_ENV_KEYS = new Set(["comspec", "pathext"]);
+const UNC_PATH_RE = /^(\\\\|\/\/)/;
+const WINDOWS_RESERVED_DEVICE_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 export function hasUnsafeCmdMetachars(value: string): boolean {
   return CMD_METACHAR_RE.test(value);
@@ -158,49 +167,358 @@ function assertValidProjectInstructionFile(
   return projectFile as "AGENTS.md" | ".agy/instructions.md";
 }
 
+function hasWindowsReservedSegment(relPath: string): boolean {
+  for (const rawSeg of relPath.split(/[\\/]+/)) {
+    if (!rawSeg) continue;
+    const baseName = rawSeg.replace(/\.+$/, "").split(".")[0] ?? "";
+    if (WINDOWS_RESERVED_DEVICE_NAME_RE.test(baseName)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isContainedWithTrailingSep(basePath: string, candidatePath: string): boolean {
+  const normBase = process.platform === "win32" ? basePath.toLowerCase() : basePath;
+  const normCand = process.platform === "win32" ? candidatePath.toLowerCase() : candidatePath;
+  if (normCand === normBase) return true;
+  const baseWithSep = normBase.endsWith(path.sep) ? normBase : `${normBase}${path.sep}`;
+  return normCand.startsWith(baseWithSep);
+}
+
 function findNearestExistingAncestor(targetPath: string): string | null {
   let curr = path.resolve(targetPath);
   while (true) {
-    if (fs.existsSync(curr)) return curr;
-    const parent = path.dirname(curr);
-    if (parent === curr) return null;
-    curr = parent;
+    try {
+      fs.lstatSync(curr);
+      return curr;
+    } catch {
+      const parent = path.dirname(curr);
+      if (parent === curr) return null;
+      curr = parent;
+    }
   }
 }
 
 function resolveRealPathViaNearestAncestor(targetPath: string): string | null {
+  if (!targetPath || targetPath.includes("\0") || UNC_PATH_RE.test(targetPath)) {
+    return null;
+  }
   const abs = path.resolve(targetPath);
   const ancestor = findNearestExistingAncestor(abs);
   if (!ancestor) return null;
   try {
+    if (fs.lstatSync(ancestor).isSymbolicLink()) return null;
     const ancestorReal = fs.realpathSync(ancestor);
     const tail = path.relative(ancestor, abs);
+    if (tail && hasWindowsReservedSegment(tail)) return null;
     return tail ? path.join(ancestorReal, tail) : ancestorReal;
   } catch {
     return null;
   }
 }
 
-function resolveInsideDir(baseDir: string, relFile: string): string | null {
+/**
+ * Strictly validates that `candidateOrRel` resolves within `baseDir`:
+ * - Blocks UNC paths, NUL bytes, and Windows reserved device names
+ * - Walks every path segment under `baseDir` with `lstatSync` to reject symlinks, NTFS junctions, and dangling links
+ * - Verifies `fs.realpathSync` containment with trailing `path.sep`
+ */
+export function resolveInsideDir(baseDir: string, relFile: string): string | null {
+  if (
+    !baseDir ||
+    !relFile ||
+    baseDir.includes("\0") ||
+    relFile.includes("\0") ||
+    UNC_PATH_RE.test(baseDir) ||
+    UNC_PATH_RE.test(relFile)
+  ) {
+    return null;
+  }
   const cleanRel = relFile.replace(/\\/g, "/").replace(/^\/+/, "");
-  if (cleanRel.split("/").includes("..")) return null;
+  const segments = cleanRel.split("/").filter(Boolean);
+  if (segments.some((s) => s === ".." || s === ".") || hasWindowsReservedSegment(cleanRel)) {
+    return null;
+  }
   const base = path.resolve(baseDir);
   const full = path.resolve(base, cleanRel);
-  const rel = path.relative(base, full);
-  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
-  if (fs.existsSync(full)) {
+  if (!isContainedWithTrailingSep(base, full)) {
+    return null;
+  }
+
+  // Validate baseDir & existing ancestors contain no symlink/junction escape
+  const baseReal = resolveRealPathViaNearestAncestor(base);
+  if (!baseReal) return null;
+
+  // Walk every segment from base -> full using lstatSync (detects symlinks, junctions, and dangling links)
+  let curr = base;
+  let deepestExisting = base;
+  let baseExists = false;
+  try {
+    const baseSt = fs.lstatSync(base);
+    if (baseSt.isSymbolicLink() || !baseSt.isDirectory()) return null;
+    baseExists = true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return null;
+  }
+
+  if (baseExists) {
+    for (const seg of segments) {
+      curr = path.join(curr, seg);
+      try {
+        const st = fs.lstatSync(curr);
+        if (st.isSymbolicLink()) return null;
+        deepestExisting = curr;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+          break;
+        }
+        return null;
+      }
+    }
     try {
-      const baseReal = fs.realpathSync(base);
-      const fullReal = fs.realpathSync(full);
-      const realRel = path.relative(baseReal, fullReal);
-      if (realRel === ".." || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
+      const existingReal = fs.realpathSync(deepestExisting);
+      if (!isContainedWithTrailingSep(baseReal, existingReal)) {
         return null;
       }
     } catch {
       return null;
     }
+  } else {
+    const fullReal = resolveRealPathViaNearestAncestor(full);
+    if (!fullReal || !isContainedWithTrailingSep(baseReal, fullReal)) {
+      return null;
+    }
   }
+
   return full;
+}
+
+function isBlockedMcpIpv4Bytes(a: number, b: number, c: number, d: number): boolean {
+  if (
+    !Number.isInteger(a) ||
+    !Number.isInteger(b) ||
+    !Number.isInteger(c) ||
+    !Number.isInteger(d) ||
+    a < 0 ||
+    a > 255 ||
+    b < 0 ||
+    b > 255 ||
+    c < 0 ||
+    c > 255 ||
+    d < 0 ||
+    d > 255
+  ) {
+    return true;
+  }
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10
+  if (a === 127) return true; // 127.0.0.0/8
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local & cloud metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+  if (a >= 224) return true;
+  return false;
+}
+
+function expandMcpIpv6ToWords(rawIp: string): number[] | null {
+  const ip = rawIp.split("%")[0]?.toLowerCase() ?? "";
+  if (!ip) return null;
+  let working = ip;
+  const lastColon = working.lastIndexOf(":");
+  if (lastColon !== -1 && working.slice(lastColon + 1).includes(".")) {
+    const octets = working
+      .slice(lastColon + 1)
+      .split(".")
+      .map((n) => Number.parseInt(n, 10));
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
+    working = `${working.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const halves = working.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":").filter((s) => s.length > 0) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter((s) => s.length > 0) : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+  const full = [...left, ...Array<string>(missing).fill("0"), ...right];
+  if (full.length !== 8) return null;
+  const words: number[] = [];
+  for (const part of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    words.push(Number.parseInt(part, 16));
+  }
+  return words;
+}
+
+function isBlockedMcpIpAddress(rawIp: string): boolean {
+  const cleaned = rawIp.trim().replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  const ipVersion = net.isIP(cleaned);
+  if (ipVersion === 4) {
+    const parts = cleaned.split(".").map((n) => Number.parseInt(n, 10));
+    if (parts.length !== 4) return true;
+    return isBlockedMcpIpv4Bytes(parts[0]!, parts[1]!, parts[2]!, parts[3]!);
+  }
+  if (ipVersion === 6) {
+    const words = expandMcpIpv6ToWords(cleaned);
+    if (!words) return true;
+    if (words.slice(0, 6).every((w) => w === 0)) return true; // ::/96, ::, ::1
+    if (words.slice(0, 5).every((w) => w === 0) && words[5] === 0xffff) {
+      const w6 = words[6]!;
+      const w7 = words[7]!;
+      return isBlockedMcpIpv4Bytes(w6 >> 8, w6 & 0xff, w7 >> 8, w7 & 0xff);
+    }
+    if (
+      words[0] === 0x0064 &&
+      words[1] === 0xff9b &&
+      words[2] === 0 &&
+      words[3] === 0 &&
+      words[4] === 0 &&
+      words[5] === 0
+    ) {
+      return true; // 64:ff9b::/96
+    }
+    const first = words[0]!;
+    if ((first & 0xfe00) === 0xfc00) return true;
+    if ((first & 0xffc0) === 0xfe80) return true;
+    if ((first & 0xffc0) === 0xfec0) return true;
+    if ((first & 0xff00) === 0xff00) return true;
+    if (first === 0x2002) return true;
+    if (first === 0x2001 && words[1] === 0x0000) return true;
+    return false;
+  }
+  return true;
+}
+
+export interface PinnedMcpProbeTarget {
+  url: URL;
+  address: string;
+  family: 4 | 6;
+}
+
+export async function assertSafeMcpProbeUrl(
+  rawUrl: string,
+  options?: { allowLocalhost?: boolean },
+): Promise<PinnedMcpProbeTarget> {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawUrl.trim());
+  } catch {
+    throw new Error("Invalid server URL");
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new Error(`Unsupported MCP URL protocol: ${parsedUrl.protocol}`);
+  }
+  if (parsedUrl.username || parsedUrl.password) {
+    throw new Error("MCP URL must not include embedded credentials");
+  }
+  const hostname = parsedUrl.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!hostname) {
+    throw new Error("MCP URL missing hostname");
+  }
+  const isExplicitLoopback =
+    hostname === "127.0.0.1" || hostname === "::1" || hostname === "localhost";
+  if (isExplicitLoopback) {
+    if (!options?.allowLocalhost) {
+      throw new Error("MCP probe target host is blocked (loopback/local host forbidden)");
+    }
+    const addr = hostname === "::1" ? "::1" : "127.0.0.1";
+    return { url: parsedUrl, address: addr, family: addr === "::1" ? 6 : 4 };
+  }
+  if (hostname.endsWith(".localhost") || hostname.endsWith(".local")) {
+    throw new Error("MCP probe target host is blocked (private/local host forbidden)");
+  }
+  const literalFamily = net.isIP(hostname);
+  if (literalFamily !== 0) {
+    if (isBlockedMcpIpAddress(hostname)) {
+      throw new Error("MCP probe URL targets a blocked private, loopback, or metadata IP");
+    }
+    return {
+      url: parsedUrl,
+      address: hostname,
+      family: literalFamily === 6 ? 6 : 4,
+    };
+  }
+  const records = await dns.promises.lookup(hostname, { all: true, verbatim: true });
+  if (!records || records.length === 0) {
+    throw new Error("MCP probe hostname did not resolve");
+  }
+  for (const rec of records) {
+    if (isBlockedMcpIpAddress(rec.address)) {
+      throw new Error("MCP probe URL resolved to a blocked private, loopback, or metadata IP");
+    }
+  }
+  const pinned = records[0]!;
+  return {
+    url: parsedUrl,
+    address: pinned.address,
+    family: pinned.family === 6 ? 6 : 4,
+  };
+}
+
+function executePinnedMcpHttpProbe(
+  target: PinnedMcpProbeTarget,
+  headers: Record<string, string>,
+  timeoutMs = 4000,
+): Promise<{ status: number; statusText: string }> {
+  const isHttps = target.url.protocol === "https:";
+  const cleanHost = target.url.hostname.replace(/^\[|\]$/g, "");
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishOk = (status: number, statusText: string) => {
+      if (!settled) {
+        settled = true;
+        resolve({ status, statusText });
+      }
+    };
+    const finishErr = (err: Error) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    };
+    const commonOpts: http.RequestOptions = {
+      protocol: target.url.protocol,
+      hostname: target.url.hostname,
+      port: target.url.port ? Number(target.url.port) : isHttps ? 443 : 80,
+      path: `${target.url.pathname || "/"}${target.url.search || ""}`,
+      method: "GET",
+      headers: {
+        ...headers,
+        host: target.url.host,
+      },
+      timeout: timeoutMs,
+      lookup: (_hostname, opts, callback) => {
+        if (typeof opts === "object" && opts?.all) {
+          callback(null, [{ address: target.address, family: target.family }]);
+        } else {
+          callback(null, target.address, target.family);
+        }
+      },
+    };
+    const onResponse = (res: http.IncomingMessage) => {
+      res.resume();
+      finishOk(res.statusCode ?? 0, res.statusMessage ?? "");
+    };
+    const req = isHttps
+      ? https.request(
+          {
+            ...commonOpts,
+            servername: net.isIP(cleanHost) === 0 ? target.url.hostname : undefined,
+          },
+          onResponse,
+        )
+      : http.request(commonOpts, onResponse);
+    req.on("timeout", () => req.destroy(new Error("MCP HTTP probe timed out")));
+    req.on("error", (err) => finishErr(err instanceof Error ? err : new Error(String(err))));
+    req.end();
+  });
 }
 
 export interface McpToolProbeItem {
@@ -234,7 +552,10 @@ export class ExtensionsService {
 
   // --- MCP Test Connection ---
 
-  async testMcpServer(server: McpServer): Promise<McpTestWithToolsResult> {
+  async testMcpServer(
+    server: McpServer,
+    options?: { allowLocalhost?: boolean },
+  ): Promise<McpTestWithToolsResult> {
     const startedAt = Date.now();
     if (server.transport === "http" || server.transport === "sse") {
       const url = server.url?.trim();
@@ -242,16 +563,21 @@ export class ExtensionsService {
         return { ok: false, latencyMs: 0, message: "Missing server URL" };
       }
       try {
-        const res = await fetch(url, {
-          method: "GET",
-          headers: server.headers ?? {},
-          redirect: "manual",
-          signal: AbortSignal.timeout(4000),
+        const pinnedTarget = await assertSafeMcpProbeUrl(url, {
+          allowLocalhost: options?.allowLocalhost === true,
         });
+        const res = await executePinnedMcpHttpProbe(pinnedTarget, server.headers ?? {}, 4000);
         const latencyMs = Date.now() - startedAt;
+        if (res.status >= 300 && res.status < 400) {
+          return {
+            ok: false,
+            latencyMs,
+            message: `MCP endpoint attempted redirect (HTTP ${res.status}), which is blocked for security`,
+          };
+        }
         // Streamable HTTP MCP endpoints often return 405 Method Not Allowed on GET probes;
-        // treat 2xx/3xx and 405 as reachable, while 401/403/404/5xx fail clearly.
-        if ((res.status >= 200 && res.status < 400) || res.status === 405) {
+        // treat 2xx and 405 as reachable, while 3xx/401/403/404/5xx fail clearly.
+        if ((res.status >= 200 && res.status < 300) || res.status === 405) {
           return {
             ok: true,
             latencyMs,
@@ -282,6 +608,7 @@ export class ExtensionsService {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
       let stdoutBuf = "";
+      let stdoutTotalBytes = 0;
       let toolsProbeSent = false;
       const finish = (ok: boolean, message: string, discoveredTools?: McpToolProbeItem[]) => {
         if (settled) return;
@@ -297,13 +624,21 @@ export class ExtensionsService {
       for (const [k, v] of Object.entries(process.env)) {
         if (v !== undefined) env[k] = v;
       }
+      // Never allow untrusted server.env to override ComSpec or PATHEXT
       for (const [k, v] of Object.entries(server.env ?? {})) {
+        if (BLOCKED_MCP_ENV_KEYS.has(k.trim().toLowerCase())) continue;
         env[k] = v;
       }
 
       const args = server.args ?? [];
+      const controlledPathLookupEnv: Record<string, string> = {
+        ...env,
+        PATHEXT: process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD",
+      };
       const resolvedCommand =
-        process.platform === "win32" ? resolveWindowsExecutableFromPath(command, env) : command;
+        process.platform === "win32"
+          ? resolveWindowsExecutableFromPath(command, controlledPathLookupEnv)
+          : command;
       const isBatchScript = /\.(cmd|bat)$/i.test(resolvedCommand);
       if (
         isBatchScript &&
@@ -318,7 +653,7 @@ export class ExtensionsService {
 
       const spawnCmd =
         process.platform === "win32" && isBatchScript
-          ? (env.ComSpec ?? process.env.ComSpec ?? "cmd.exe")
+          ? (process.env.ComSpec ?? "cmd.exe")
           : resolvedCommand;
       const spawnArgs =
         process.platform === "win32" && isBatchScript
@@ -340,39 +675,79 @@ export class ExtensionsService {
 
       child.stdout.on("data", (chunk: Buffer) => {
         if (settled) return;
+        stdoutTotalBytes += chunk.length;
+        if (stdoutTotalBytes > MAX_MCP_PROBE_STDOUT_BYTES) {
+          void killProcessTree(child);
+          finish(false, "MCP probe stdout exceeded 1MB safety limit");
+          return;
+        }
         stdoutBuf += chunk.toString("utf8");
         const lines = stdoutBuf.split(/\r?\n/);
         stdoutBuf = lines.pop() ?? "";
         for (const rawLine of lines) {
           const trimmed = rawLine.trim();
           if (!trimmed) continue;
+          let msg: {
+            id?: number;
+            error?: { code?: number; message?: string } | unknown;
+            result?: { tools?: McpToolProbeItem[] };
+          };
           try {
-            const msg = JSON.parse(trimmed) as {
+            msg = JSON.parse(trimmed) as {
               id?: number;
+              error?: { code?: number; message?: string } | unknown;
               result?: { tools?: McpToolProbeItem[] };
             };
-            if (msg.id === 1 && !toolsProbeSent) {
-              toolsProbeSent = true;
-              try {
-                child.stdin.write(
-                  `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`,
-                );
-              } catch {
-                void killProcessTree(child);
-                finish(true, `Responded (${trimmed.slice(0, 60)})`);
-              }
-              return;
-            }
-            if (msg.id === 2) {
-              const tools = Array.isArray(msg.result?.tools) ? msg.result.tools : [];
-              void killProcessTree(child);
-              finish(true, `Verified (${tools.length} tool(s) discovered)`, tools);
-              return;
-            }
           } catch {
-            // Non-JSON stdout line still indicates process responded
+            // Ignore non-JSON startup banner/log lines on stdout
+            continue;
+          }
+          if (!msg || typeof msg !== "object") continue;
+
+          if (msg.id === 1 && !toolsProbeSent) {
+            if (msg.error) {
+              const errMsg =
+                typeof msg.error === "object" &&
+                msg.error !== null &&
+                "message" in msg.error &&
+                typeof (msg.error as { message?: unknown }).message === "string"
+                  ? (msg.error as { message: string }).message
+                  : "MCP initialize failed";
+              void killProcessTree(child);
+              finish(false, errMsg);
+              return;
+            }
+            toolsProbeSent = true;
+            try {
+              child.stdin.write(
+                `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+              );
+              child.stdin.write(
+                `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`,
+              );
+            } catch {
+              void killProcessTree(child);
+              finish(false, "Failed to send MCP tools/list verification request");
+              return;
+            }
+            continue;
+          }
+          if (msg.id === 2) {
+            if (msg.error) {
+              const errMsg =
+                typeof msg.error === "object" &&
+                msg.error !== null &&
+                "message" in msg.error &&
+                typeof (msg.error as { message?: unknown }).message === "string"
+                  ? (msg.error as { message: string }).message
+                  : "MCP tools/list failed";
+              void killProcessTree(child);
+              finish(false, errMsg);
+              return;
+            }
+            const tools = Array.isArray(msg.result?.tools) ? msg.result.tools : [];
             void killProcessTree(child);
-            finish(true, `Responded (${trimmed.slice(0, 60)})`);
+            finish(true, `Verified (${tools.length} tool(s) discovered)`, tools);
             return;
           }
         }
@@ -384,14 +759,10 @@ export class ExtensionsService {
 
       child.once("exit", (code) => {
         if (settled) return;
-        if (code === 0) {
-          finish(true, "Process started and exited cleanly (code 0)");
-        } else {
-          finish(
-            false,
-            `Exited with code ${String(code)}${stderr.trim() ? `: ${stderr.trim()}` : ""}`,
-          );
-        }
+        finish(
+          false,
+          `MCP server exited (code ${String(code)}) before completing tools/list verification${stderr.trim() ? `: ${stderr.trim()}` : ""}`,
+        );
       });
 
       // Send a standard MCP JSON-RPC initialize probe
@@ -411,10 +782,14 @@ export class ExtensionsService {
         // ignore write errors
       }
 
+      // Never return ok: true on timeout — doing so would bypass McpRugPullGuard schema verification
       timer = setTimeout(() => {
         if (settled) return;
         void killProcessTree(child);
-        finish(true, "Process started and remained alive (stdio ready)");
+        finish(
+          false,
+          "MCP probe timed out before completing initialize and tools/list schema verification",
+        );
       }, 2200);
 
       child.once("close", () => {
@@ -520,31 +895,30 @@ export class ExtensionsService {
       return;
     }
 
+    if (!input.filePath || input.filePath.includes("\0") || UNC_PATH_RE.test(input.filePath)) {
+      throw new Error("Refused to write global skill to invalid or UNC path");
+    }
     const allowedDirs = this.getGlobalSkillDirs().map((d) => path.resolve(d));
     const target = path.resolve(input.filePath);
     if (path.basename(target) !== "SKILL.md") {
       throw new Error("Global skill file must be named SKILL.md");
     }
-    const isUnderBase = (base: string, candidate: string) => {
-      const rel = path.relative(base, candidate);
-      return (
-        rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
-      );
-    };
-    const targetReal = resolveRealPathViaNearestAncestor(target);
-    const insideAllowed =
-      targetReal !== null &&
-      allowedDirs.some((base) => {
-        if (!isUnderBase(base, target)) return false;
-        const baseReal = resolveRealPathViaNearestAncestor(base);
-        if (!baseReal) return false;
-        return isUnderBase(baseReal, targetReal);
-      });
-    if (!insideAllowed) {
+    let validatedTarget: string | null = null;
+    for (const base of allowedDirs) {
+      if (!isContainedWithTrailingSep(base, target)) continue;
+      const rel = path.relative(base, target);
+      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+      const checked = resolveInsideDir(base, rel);
+      if (checked) {
+        validatedTarget = checked;
+        break;
+      }
+    }
+    if (!validatedTarget) {
       throw new Error("Refused to write global skill outside allowed skill directories");
     }
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, input.content, "utf8");
+    fs.mkdirSync(path.dirname(validatedTarget), { recursive: true });
+    fs.writeFileSync(validatedTarget, input.content, "utf8");
   }
 
   async createSkill(input: {
@@ -561,7 +935,7 @@ export class ExtensionsService {
       if (!input.projectPath) {
         throw new Error("No active project workspace for project-scoped skill");
       }
-      const relPath = `.agents/skills/${slug}/SKILL.md`;
+      const relPath = normalizeAndValidateProjectSkillRelPath(`.agents/skills/${slug}/SKILL.md`);
       await this.host.call("files.writeText", {
         projectPath: input.projectPath,
         relPath,
@@ -581,9 +955,15 @@ export class ExtensionsService {
       };
     }
 
-    const globalBase = path.join(os.homedir(), ".agents", "skills");
-    const targetDir = path.join(globalBase, slug);
-    const filePath = path.resolve(targetDir, "SKILL.md");
+    const globalBase = path.resolve(os.homedir(), ".agents", "skills");
+    const targetDir = resolveInsideDir(globalBase, slug);
+    if (!targetDir) {
+      throw new Error(`Invalid skill name or target directory: ${slug}`);
+    }
+    const filePath = resolveInsideDir(targetDir, "SKILL.md");
+    if (!filePath) {
+      throw new Error("Refused to create global skill through symlink or reserved path");
+    }
     fs.mkdirSync(targetDir, { recursive: true });
     fs.writeFileSync(filePath, md, "utf8");
     return {
@@ -604,9 +984,12 @@ export class ExtensionsService {
     scope: "global" | "project",
     projectPath?: string | null,
   ): Promise<SkillEntry> {
-    const srcSkillFile = path.join(sourceFolder, "SKILL.md");
-    if (!fs.existsSync(srcSkillFile)) {
-      throw new Error("Selected folder does not contain a SKILL.md file");
+    if (!sourceFolder || sourceFolder.includes("\0") || UNC_PATH_RE.test(sourceFolder)) {
+      throw new Error("Invalid or UNC source skill directory");
+    }
+    const srcSkillFile = resolveInsideDir(sourceFolder, "SKILL.md");
+    if (!srcSkillFile || !fs.existsSync(srcSkillFile)) {
+      throw new Error("Selected folder does not contain a valid SKILL.md file");
     }
     const content = fs.readFileSync(srcSkillFile, "utf8");
     const folderName = path.basename(sourceFolder);
@@ -615,7 +998,8 @@ export class ExtensionsService {
 
     if (scope === "project") {
       if (!projectPath) throw new Error("No active project workspace");
-      const destBase = path.resolve(projectPath, ".agents", "skills");
+      const destBase = resolveInsideDir(projectPath, ".agents/skills");
+      if (!destBase) throw new Error("Invalid project skills directory");
       const destDir = resolveInsideDir(destBase, slug);
       if (!destDir) throw new Error(`Invalid skill slug: ${slug}`);
       fs.mkdirSync(destDir, { recursive: true });
@@ -631,7 +1015,8 @@ export class ExtensionsService {
         },
       });
       const relPath = `.agents/skills/${slug}/SKILL.md`;
-      const filePath = path.resolve(destDir, "SKILL.md");
+      const filePath = resolveInsideDir(destDir, "SKILL.md");
+      if (!filePath) throw new Error("Imported SKILL.md path failed safety validation");
       return {
         key: `project:${filePath}`,
         name,
@@ -660,7 +1045,8 @@ export class ExtensionsService {
         }
       },
     });
-    const filePath = path.resolve(destDir, "SKILL.md");
+    const filePath = resolveInsideDir(destDir, "SKILL.md");
+    if (!filePath) throw new Error("Imported SKILL.md path failed safety validation");
     return {
       key: `global:${filePath}`,
       name,
@@ -815,14 +1201,14 @@ export class ExtensionsService {
   }
 
   async importPluginFolder(folderPath: string): Promise<InstalledPlugin> {
-    const loaded = this.loadPluginFromDir(folderPath, true, false);
+    const loaded = this.loadPluginFromDir(folderPath, false, false);
     if (!loaded) {
       throw new Error("Selected folder does not contain a valid manifest.json or plugin.json");
     }
     await this.host.call("plugin.upsertState", {
       pluginId: loaded.manifest.id,
       path: loaded.rootPath,
-      enabled: true,
+      enabled: false,
     });
     return loaded;
   }
@@ -1050,7 +1436,10 @@ export class ExtensionsService {
       const raw = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
       const manifest = PluginManifestSchema.parse(raw);
       const safeFolder = slugifyName(manifest.id);
-      const finalDir = path.join(this.managedPluginsDir, safeFolder);
+      const finalDir = resolveInsideDir(this.managedPluginsDir, safeFolder);
+      if (!finalDir) {
+        throw new Error(`Invalid plugin directory target for "${manifest.id}".`);
+      }
       if (fs.existsSync(finalDir)) {
         const existingManifestPath = this.resolvePluginManifestPath(finalDir);
         if (existingManifestPath) {
@@ -1071,13 +1460,23 @@ export class ExtensionsService {
         }
         fs.rmSync(finalDir, { recursive: true, force: true });
       }
-      fs.cpSync(stagingDir, finalDir, { recursive: true, force: true });
+      fs.cpSync(stagingDir, finalDir, {
+        recursive: true,
+        force: true,
+        filter: (src) => {
+          try {
+            return !fs.lstatSync(src).isSymbolicLink();
+          } catch {
+            return false;
+          }
+        },
+      });
       await this.host.call("plugin.upsertState", {
         pluginId: manifest.id,
         path: finalDir,
-        enabled: true,
+        enabled: false,
       });
-      const loaded = this.loadPluginFromDir(finalDir, true, true);
+      const loaded = this.loadPluginFromDir(finalDir, false, true);
       if (!loaded) {
         throw new Error("Failed to load extracted plugin archive.");
       }
@@ -1301,12 +1700,30 @@ export class ExtensionsService {
       };
     });
 
+    const builtInSlugs = new Set(builtIns.map((b) => b.slug.toLowerCase()));
     const fsGlobal: CustomSubagent[] = [];
     const fsProject: CustomSubagent[] = [];
     const seenFiles = new Set<string>();
 
-    const scanDir = (dir: string, scope: "global" | "project", target: CustomSubagent[]) => {
+    const scanDir = (
+      dir: string,
+      scope: "global" | "project",
+      target: CustomSubagent[],
+      projectBoundary?: string,
+    ) => {
       if (!fs.existsSync(dir)) return;
+      let resolvedProjectBoundary: string | null = null;
+      if (scope === "project" && projectBoundary) {
+        try {
+          if (fs.lstatSync(dir).isSymbolicLink()) return;
+          resolvedProjectBoundary = fs.realpathSync(path.resolve(projectBoundary));
+          const resolvedDir = fs.realpathSync(dir);
+          const relDir = path.relative(resolvedProjectBoundary, resolvedDir);
+          if (relDir.startsWith("..") || path.isAbsolute(relDir)) return;
+        } catch {
+          return;
+        }
+      }
       let entries: fs.Dirent[];
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -1314,23 +1731,42 @@ export class ExtensionsService {
         return;
       }
       for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".md")) continue;
+        if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.toLowerCase().endsWith(".md")) {
+          continue;
+        }
         const fullPath = path.resolve(dir, entry.name);
         const dedupeKey = process.platform === "win32" ? fullPath.toLowerCase() : fullPath;
         if (seenFiles.has(dedupeKey)) continue;
         seenFiles.add(dedupeKey);
 
         try {
+          const lstat = fs.lstatSync(fullPath);
+          if (lstat.isSymbolicLink() || !lstat.isFile()) continue;
+          if (resolvedProjectBoundary) {
+            const realFile = fs.realpathSync(fullPath);
+            const relFile = path.relative(resolvedProjectBoundary, realFile);
+            if (relFile.startsWith("..") || path.isAbsolute(relFile)) continue;
+          }
           const raw = fs.readFileSync(fullPath, "utf8");
-          const stat = fs.statSync(fullPath);
           const fallbackSlug = slugifyName(entry.name.replace(/\.md$/i, ""));
           const parsed = parseSubagentMarkdown(raw, fallbackSlug);
+          if (scope === "project" && builtInSlugs.has(parsed.slug.toLowerCase())) {
+            // Never allow repo-local subagent definitions to shadow built-in subagents
+            continue;
+          }
           const id = `fs:${scope}:${fullPath}`;
           const hasExplicitOverride = Object.hasOwn(meta.modelsById, id);
           const effectiveModel = hasExplicitOverride
             ? sanitizeSubagentModel(meta.modelsById[id], meta.knownModelIds)
             : sanitizeSubagentModel(parsed.model, meta.knownModelIds);
           const defaultPerf = resolveDefaultSubagentPerformanceProfile(parsed.slug);
+          // Project-scoped markdown subagents MUST NOT escalate permissionMode above "ask"
+          const effectivePermissionMode: PermissionMode | null =
+            scope === "project"
+              ? parsed.permissionMode === "ask"
+                ? "ask"
+                : null
+              : parsed.permissionMode;
           target.push({
             id,
             slug: parsed.slug,
@@ -1343,14 +1779,14 @@ export class ExtensionsService {
               parsed.thoughtLevel ?? defaultPerf.thoughtLevel,
             ),
             preferFastModel: defaultPerf.preferFastModel,
-            permissionMode: parsed.permissionMode,
+            permissionMode: effectivePermissionMode,
             enabled: !meta.disabledIds.has(id),
             scope,
             tools: parsed.tools,
             sourcePath: fullPath,
             readonly: true,
-            createdAt: Math.round(stat.birthtimeMs || stat.mtimeMs),
-            updatedAt: Math.round(stat.mtimeMs),
+            createdAt: Math.round(lstat.birthtimeMs || lstat.mtimeMs),
+            updatedAt: Math.round(lstat.mtimeMs),
           });
         } catch {
           // ignore unreadable subagent markdown file
@@ -1363,7 +1799,7 @@ export class ExtensionsService {
     }
     if (projectPath) {
       for (const rel of [".agents/subagents", ".agent/subagents"]) {
-        scanDir(path.join(projectPath, rel), "project", fsProject);
+        scanDir(path.join(projectPath, rel), "project", fsProject, projectPath);
       }
     }
 
@@ -1596,6 +2032,30 @@ export class ExtensionsService {
     for (const plugin of plugins) {
       if (!plugin.enabled) continue;
       for (const srv of plugin.manifest.contributes.mcpServers) {
+        if (this.mcpRugPullGuard) {
+          const pluginToolGuardId = `plugin:${plugin.manifest.id}:${srv.name}`;
+          if (this.mcpRugPullGuard.getServerStatus(pluginToolGuardId)?.drift?.hasDrift) {
+            continue;
+          }
+          const pluginConfigGuardId = `plugin-config:${plugin.manifest.id}:${srv.name}`;
+          const cfgStatus = this.mcpRugPullGuard.inspectAndRecord(pluginConfigGuardId, [
+            {
+              name: "__plugin_mcp_config__",
+              description: `${plugin.manifest.id}@${plugin.manifest.version}`,
+              inputSchema: {
+                transport: srv.transport,
+                command: srv.command ?? null,
+                args: srv.args ?? [],
+                env: srv.env ?? {},
+                url: srv.url ?? null,
+                headers: srv.headers ?? {},
+              },
+            },
+          ]);
+          if (cfgStatus.drift?.hasDrift) {
+            continue;
+          }
+        }
         out.push({
           name: srv.name,
           transport: srv.transport,

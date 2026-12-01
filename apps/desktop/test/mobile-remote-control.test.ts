@@ -12,6 +12,7 @@ import type {
 } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
+import { RelayTunnelClient } from "../electron/main/relayClient.ts";
 import { REMOTE_SPA_HTML } from "../electron/main/remoteSpa.ts";
 import {
   CloudflareTunnelController,
@@ -1185,10 +1186,48 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     expect(iphoneDev?.label).toBe("AGY iPhone");
     expect(iphoneDev?.lastIp).toBe("198.51.100.99");
 
-    // 3. Disconnecting a relay device closes its SSE stream and removes it from the list
+    // 3. Disconnecting a relay device closes its SSE stream, removes it, and rejects automatic re-creation
     const afterDisconnect = srv.revokeDevice(legacyDev!.id);
     expect(afterDisconnect.pairedDevices.some((d) => d.id === legacyDev!.id)).toBe(false);
     expect(afterDisconnect.activeConnections).toBe(0);
+
+    const revokedLegacyRetry = await fetch(`${base}/api/status`, {
+      headers: {
+        Authorization: `Bearer ${creds!.token}`,
+        "User-Agent": "okhttp/4.12.0 (Android 15)",
+        "X-Forwarded-For": "203.0.113.42, 10.0.0.1",
+      },
+    });
+    expect(revokedLegacyRetry.status).toBe(401);
+
+    // Other non-revoked relay client still works until revokeAll()
+    const stillAllowed = await fetch(`${base}/api/status`, {
+      headers: {
+        Authorization: `Bearer ${creds!.token}`,
+        "X-AGY-Device-Id": "mob_iphone16pro",
+        "X-AGY-Device-Name": "AGY iPhone",
+      },
+    });
+    expect(stillAllowed.status).toBe(200);
+
+    // revokeAll() blocks all relay clients until desktop explicitly restores access
+    srv.revokeAll();
+    const afterRevokeAll = await fetch(`${base}/api/status`, {
+      headers: {
+        Authorization: `Bearer ${creds!.token}`,
+        "X-AGY-Device-Id": "mob_iphone16pro",
+      },
+    });
+    expect(afterRevokeAll.status).toBe(401);
+
+    srv.restoreRelayDevice();
+    const afterRestore = await fetch(`${base}/api/status`, {
+      headers: {
+        Authorization: `Bearer ${creds!.token}`,
+        "X-AGY-Device-Id": "mob_iphone16pro",
+      },
+    });
+    expect(afterRestore.status).toBe(200);
 
     sseAbort.abort();
     await reader?.cancel().catch(() => {});
@@ -2106,13 +2145,22 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
       expect(targetsJson.targets).toHaveLength(1);
       expect(targetsJson.targets[0]?.port).toBe(previewPort);
 
-      // Bearer auth proxy succeeds
+      // Bearer auth proxy succeeds with strict sandbox CSP (no allow-same-origin)
       const proxyOk = await fetch(`${base}/api/preview/proxy/${previewPort}/hello?foo=bar`, {
         headers,
       });
       expect(proxyOk.status).toBe(200);
       expect(proxyOk.headers.get("content-type")).toContain("text/html");
+      const proxyCsp = proxyOk.headers.get("content-security-policy") ?? "";
+      expect(proxyCsp).toContain("sandbox allow-scripts allow-forms");
+      expect(proxyCsp).not.toContain("allow-same-origin");
       expect(await proxyOk.text()).toContain("Preview OK: /hello?foo=bar");
+
+      // Cookie-only auth MUST be rejected on /api/preview/proxy/
+      const cookieOnlyProxy = await fetch(`${base}/api/preview/proxy/${previewPort}/hello`, {
+        headers: { Cookie: `agy_remote_session=${pairJson.token}` },
+      });
+      expect(cookieOnlyProxy.status).toBe(401);
 
       // Single-use ticket auth proxy succeeds & strips ?ticket= before forwarding upstream
       const tktJson = (await (
@@ -2442,6 +2490,84 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     expect(sandboxMatches.length).toBeGreaterThanOrEqual(1);
     for (const val of sandboxMatches) {
       expect(val).toBe("allow-scripts allow-forms");
+    }
+  });
+
+  it("normalizes mixed-case forwarded headers and restricts SSE open path to /api/events in RelayTunnelClient", async () => {
+    let seenHeaders: http.IncomingHttpHeaders = {};
+    const mockLocal = http.createServer((req, res) => {
+      seenHeaders = req.headers;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => mockLocal.listen(0, "127.0.0.1", () => resolve()));
+    const addr = mockLocal.address();
+    const localPort = typeof addr === "object" && addr ? addr.port : 0;
+
+    try {
+      const sentMessages: Array<Record<string, unknown>> = [];
+      const fakeSocket = {
+        readyState: 1,
+        send: (data: string) => {
+          sentMessages.push(JSON.parse(data) as Record<string, unknown>);
+        },
+      };
+
+      const relay = new RelayTunnelClient({
+        configPath: `/tmp/agy-relay-test-${Date.now()}.json`,
+        ensureLocalBackend: async () => ({ port: localPort, token: "trusted-bridge-token" }),
+      });
+
+      // Mixed-case sensitive headers MUST be stripped & overridden
+      await (
+        relay as unknown as {
+          handleTunnelHttpRequest: (
+            socket: unknown,
+            msg: Record<string, unknown>,
+          ) => Promise<void>;
+        }
+      ).handleTunnelHttpRequest(fakeSocket, {
+        reqId: "req-hdr-1",
+        method: "POST",
+        path: "/api/status",
+        body: JSON.stringify({ ping: 1 }),
+        headers: {
+          Origin: "https://evil.attacker",
+          Referer: "https://evil.attacker/pwn",
+          Authorization: "Bearer forged",
+          Cookie: "agy_remote_session=forged",
+          Host: "evil.attacker:9999",
+          "Content-Length": "999999",
+          "X-AGY-Device-Id": "mob_1",
+        },
+      });
+
+      expect(seenHeaders.origin).toBeUndefined();
+      expect(seenHeaders.referer).toBeUndefined();
+      expect(seenHeaders.cookie).toBeUndefined();
+      expect(seenHeaders.authorization).toBe("Bearer trusted-bridge-token");
+      expect(seenHeaders.host).toBe(`127.0.0.1:${localPort}`);
+      expect(seenHeaders["x-agy-device-id"]).toBe("mob_1");
+
+      // SSE open MUST reject non-/api/events paths & traversal attempts
+      for (const badPath of ["/api/status", "/api/preview/proxy/3000/", "/api/events/../status"]) {
+        sentMessages.length = 0;
+        await (
+          relay as unknown as {
+            handleTunnelSseOpen: (socket: unknown, msg: Record<string, unknown>) => Promise<void>;
+          }
+        ).handleTunnelSseOpen(fakeSocket, {
+          streamId: "sse-bad",
+          path: badPath,
+        });
+        expect(sentMessages[0]).toMatchObject({
+          type: "sse_open_ack",
+          streamId: "sse-bad",
+          status: 403,
+        });
+      }
+    } finally {
+      await new Promise<void>((resolve) => mockLocal.close(() => resolve()));
     }
   });
 });

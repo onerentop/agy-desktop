@@ -37,10 +37,58 @@ const GRANT_NEEDED_CODES = new Set([
 ]);
 
 function normalizeProcessToken(raw: string): string {
-  return raw
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const base = trimmed.includes("/") || trimmed.includes("\\") ? path.basename(trimmed) : trimmed;
+  return base
     .trim()
     .toLowerCase()
-    .replace(/\.exe$/i, "");
+    .replace(/\.(exe|app)$/i, "");
+}
+
+function escapeRegExpLiteral(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Matches a process name or window title against blocked process tokens,
+ * preserving short process names (< 4 chars such as `cmd`, `ssh`, `gpg`) via token-boundary matching.
+ */
+export function matchesBlockedProcessOrWindow(
+  candidate: string,
+  blockedProcesses: readonly string[],
+): boolean {
+  const raw = (candidate ?? "").trim();
+  if (!raw) return false;
+  const lower = raw.toLowerCase();
+  const normalizedCandidate = normalizeProcessToken(raw);
+  for (const entry of blockedProcesses) {
+    const tok = normalizeProcessToken(entry);
+    if (!tok) continue;
+    if (normalizedCandidate === tok) return true;
+    if (tok.length >= 4) {
+      if (lower.includes(tok)) return true;
+    } else {
+      const boundaryRe = new RegExp(`(?:^|[^a-z0-9])${escapeRegExpLiteral(tok)}(?:$|[^a-z0-9])`, "i");
+      if (boundaryRe.test(raw)) return true;
+    }
+  }
+  return false;
+}
+
+export function isBlockedDarwinFocusTarget(
+  input: { windowTitle?: string; targetProcess?: string },
+  blockedProcesses: readonly string[],
+): string | null {
+  const candidates = [input.targetProcess?.trim() ?? "", input.windowTitle?.trim() ?? ""].filter(
+    Boolean,
+  );
+  for (const candidate of candidates) {
+    if (matchesBlockedProcessOrWindow(candidate, blockedProcesses)) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 /**
@@ -143,9 +191,7 @@ function focusWindowDarwinFallback(input: {
   targetProcess?: string;
   blockedProcesses?: string[];
 }): Promise<{ ok: boolean; message: string }> {
-  const blockedSet = new Set(
-    (input.blockedProcesses ?? []).map((p) => normalizeProcessToken(p)).filter(Boolean),
-  );
+  const blockedList = input.blockedProcesses ?? [];
   if (process.platform === "darwin") {
     const appName = (input.targetProcess || input.windowTitle || "").trim();
     if (!appName) {
@@ -154,10 +200,18 @@ function focusWindowDarwinFallback(input: {
         message: "Provide windowTitle or targetProcess to focus a window.",
       });
     }
-    if (blockedSet.has(normalizeProcessToken(appName))) {
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: reject control chars in app names
+    if (/[\x00-\x1f\x7f]/.test(appName)) {
       return Promise.resolve({
         ok: false,
-        message: `Application "${appName}" is blocked by Computer Use policy`,
+        message: "Invalid control characters in focus target name.",
+      });
+    }
+    const blockedMatch = isBlockedDarwinFocusTarget(input, blockedList);
+    if (blockedMatch) {
+      return Promise.resolve({
+        ok: false,
+        message: `Application "${blockedMatch}" is blocked by Computer Use policy`,
       });
     }
     return new Promise((resolve) => {
@@ -532,18 +586,39 @@ export class ComputerUseService {
     return state;
   }
 
-  async listCaptureSources(): Promise<ComputerCaptureSource[]> {
+  async listCaptureSources(blockedProcesses?: string[]): Promise<ComputerCaptureSource[]> {
+    let blockedList = blockedProcesses;
+    if (!blockedList) {
+      const policy = await this.getPolicyState().catch(() => null);
+      blockedList = [
+        ...(policy?.hardBlockedProcesses ?? []),
+        ...(policy?.customBlockedProcesses ?? []),
+      ];
+    }
     const sources = await desktopCapturer.getSources({
       types: ["screen", "window"],
       thumbnailSize: { width: 320, height: 180 },
       fetchWindowIcons: false,
     });
-    return sources.map((src) => ({
-      id: src.id,
-      name: src.name,
-      kind: src.id.startsWith("screen:") ? "screen" : "window",
-      thumbnailDataUrl: src.thumbnail.toDataURL(),
-    }));
+    const hasBlockedWindowVisible = sources.some(
+      (src) => !src.id.startsWith("screen:") && matchesBlockedProcessOrWindow(src.name, blockedList),
+    );
+    const filtered: ComputerCaptureSource[] = [];
+    for (const src of sources) {
+      const isScreen = src.id.startsWith("screen:");
+      if (!isScreen && matchesBlockedProcessOrWindow(src.name, blockedList)) {
+        // Omit sensitive/blocked windows entirely so titles & thumbnails are never leaked
+        continue;
+      }
+      filtered.push({
+        id: src.id,
+        name: src.name,
+        kind: isScreen ? "screen" : "window",
+        // Blank screen thumbnails whenever a blocked sensitive window is open on screen
+        thumbnailDataUrl: isScreen && hasBlockedWindowVisible ? "" : src.thumbnail.toDataURL(),
+      });
+    }
+    return filtered;
   }
 
   private getSessionScreenshotMeta(sessionId?: string | null): ComputerScreenshotMeta | null {
@@ -791,7 +866,7 @@ export class ComputerUseService {
     }
 
     if (input.kind === "list_sources") {
-      const sources = await this.listCaptureSources();
+      const sources = await this.listCaptureSources(allBlocked);
       await this.recordAllowedAudit(
         input,
         check.remainingSteps,
@@ -1122,12 +1197,21 @@ export class ComputerUseService {
       fetchWindowIcons: false,
     });
     const wantedTitle = (input.windowTitle ?? "").trim().toLowerCase();
-    const matched =
-      (wantedTitle
-        ? sources.find((s) => s.name.toLowerCase().includes(wantedTitle))
-        : undefined) ??
-      sources.find((s) => s.id.startsWith("screen:")) ??
-      sources[0];
+    let matched: (typeof sources)[number] | undefined;
+    if (wantedTitle) {
+      matched = sources.find(
+        (s) => !s.id.startsWith("screen:") && s.name.toLowerCase().includes(wantedTitle),
+      );
+      if (!matched) {
+        return {
+          ok: false,
+          check,
+          message: `Requested window "${input.windowTitle?.trim()}" was not found; refusing to fall back to full-screen capture.`,
+        };
+      }
+    } else {
+      matched = sources.find((s) => s.id.startsWith("screen:")) ?? sources[0];
+    }
 
     if (!matched) {
       return {
@@ -1137,11 +1221,7 @@ export class ComputerUseService {
       };
     }
 
-    const blockedTokens = allBlocked
-      .map((b) => normalizeProcessToken(b))
-      .filter((tok) => tok.length >= 4);
-    const lowerName = matched.name.toLowerCase();
-    if (blockedTokens.some((tok) => lowerName.includes(tok))) {
+    if (matchesBlockedProcessOrWindow(matched.name, allBlocked)) {
       return {
         ok: false,
         check,
@@ -1151,8 +1231,7 @@ export class ComputerUseService {
     if (matched.id.startsWith("screen:")) {
       const sensitiveWindow = sources.find((s) => {
         if (s.id.startsWith("screen:")) return false;
-        const winLower = s.name.toLowerCase();
-        return blockedTokens.some((tok) => winLower.includes(tok));
+        return matchesBlockedProcessOrWindow(s.name, allBlocked);
       });
       if (sensitiveWindow) {
         return {
