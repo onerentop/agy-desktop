@@ -2,8 +2,10 @@ import type {
   LanWebUiStatus,
   RelayClientState,
   RemoteAccessEndpointKind,
+  RemotePushConfig,
 } from "@agy-desktop/shared";
 import {
+  Bell,
   Clock,
   Cloud,
   Copy,
@@ -13,6 +15,7 @@ import {
   LogOut,
   Power,
   RefreshCw,
+  Send,
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
@@ -52,6 +55,17 @@ export function LanWebUiSection() {
   const [portDraft, setPortDraft] = useState(String(config.lanWebUi?.port ?? 39393));
   const [busy, setBusy] = useState(false);
   const [tunnelBusy, setTunnelBusy] = useState(false);
+  const [pushDraft, setPushDraft] = useState<RemotePushConfig>(() => ({
+    barkEnabled: Boolean(config.lanWebUi?.push?.barkEnabled),
+    barkUrl: config.lanWebUi?.push?.barkUrl ?? "",
+    onApproval: config.lanWebUi?.push?.onApproval ?? true,
+    onComplete: config.lanWebUi?.push?.onComplete ?? true,
+    onError: config.lanWebUi?.push?.onError ?? true,
+    onlyWhenOffline: Boolean(config.lanWebUi?.push?.onlyWhenOffline),
+  }));
+  const [pushSaving, setPushSaving] = useState(false);
+  const [pushTesting, setPushTesting] = useState(false);
+  const pushInitializedRef = useRef(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const portInitializedRef = useRef(false);
   const relayInitializedRef = useRef(false);
@@ -71,6 +85,10 @@ export function LanWebUiSection() {
         if (syncPort || !portInitializedRef.current || next.running) {
           portInitializedRef.current = true;
           setPortDraft(String(next.port));
+        }
+        if (next.pushConfig && !pushInitializedRef.current) {
+          pushInitializedRef.current = true;
+          setPushDraft(next.pushConfig);
         }
       }
       if (nextRelay) {
@@ -300,6 +318,42 @@ export function LanWebUiSection() {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSavePush = async () => {
+    setPushSaving(true);
+    try {
+      const next = await window.agyDesktop.lanWebUi.updateSettings({
+        push: pushDraft,
+      });
+      setStatus(next);
+      if (next.pushConfig) {
+        setPushDraft(next.pushConfig);
+      }
+      showToast(t("lanPushSavedToast"), "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setPushSaving(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    setPushTesting(true);
+    try {
+      const res = await window.agyDesktop.lanWebUi.testPush({
+        barkUrl: pushDraft.barkUrl.trim() || undefined,
+      });
+      if (res.ok) {
+        showToast(t("lanPushTestSuccessToast"), "success");
+      } else {
+        showToast(res.error || t("lanPushTestFailedToast"), "error");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setPushTesting(false);
     }
   };
 
@@ -877,6 +931,89 @@ export function LanWebUiSection() {
             className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent-neutral)]"
           />
         </label>
+      </div>
+
+      {/* Background Push Notification (Bark) */}
+      <div className="flex flex-col gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+              <Bell className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              <span>{t("lanPushTitle")}</span>
+            </div>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+              {t("lanPushDesc")}
+            </p>
+          </div>
+          <input
+            type="checkbox"
+            aria-label={t("lanPushTitle")}
+            checked={pushDraft.barkEnabled}
+            onChange={(e) =>
+              setPushDraft((prev) => ({ ...prev, barkEnabled: e.target.checked }))
+            }
+            className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent-neutral)]"
+          />
+        </div>
+
+        <label className="block space-y-1">
+          <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
+            {t("lanPushBarkUrlLabel")}
+          </span>
+          <input
+            type="url"
+            value={pushDraft.barkUrl}
+            onChange={(e) => setPushDraft((prev) => ({ ...prev, barkUrl: e.target.value }))}
+            placeholder="https://api.day.app/你的Key"
+            className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--border-accent)]"
+          />
+        </label>
+
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {(
+            [
+              { key: "onApproval", label: t("lanPushOnApproval") },
+              { key: "onComplete", label: t("lanPushOnComplete") },
+              { key: "onError", label: t("lanPushOnError") },
+              { key: "onlyWhenOffline", label: t("lanPushOnlyOffline") },
+            ] as const
+          ).map((item) => (
+            <label
+              key={item.key}
+              className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)]"
+            >
+              <input
+                type="checkbox"
+                checked={pushDraft[item.key]}
+                onChange={(e) =>
+                  setPushDraft((prev) => ({ ...prev, [item.key]: e.target.checked }))
+                }
+                className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-neutral)]"
+              />
+              <span className="truncate">{item.label}</span>
+            </label>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={pushTesting || !pushDraft.barkUrl.trim()}
+            onClick={() => void handleTestPush()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+          >
+            <Send className="h-3 w-3" />
+            <span>{pushTesting ? t("lanPushTestingBtn") : t("lanPushTestBtn")}</span>
+          </button>
+          <button
+            type="button"
+            disabled={pushSaving}
+            onClick={() => void handleSavePush()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 text-xs font-semibold text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-50"
+          >
+            <span>{pushSaving ? t("lanPushSavingBtn") : t("lanPushSaveBtn")}</span>
+          </button>
+        </div>
       </div>
 
       {/* Paired Devices Registry */}

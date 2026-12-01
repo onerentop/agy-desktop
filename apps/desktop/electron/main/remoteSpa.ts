@@ -901,6 +901,43 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     width: 100%;
     height: 158px;
   }
+  .user-msg-group {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+  }
+  .user-msg-group .tool-img-gallery {
+    margin: 0;
+    justify-content: flex-end;
+    max-width: 86%;
+  }
+  .user-msg-group .tool-img-gallery.multi {
+    width: min(86%, 440px);
+    margin: 0;
+  }
+  .user-att-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+    max-width: 86%;
+  }
+  .user-att-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--fg);
+    font-size: 11.5px;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   @keyframes agyPulse {
     0%, 100% { opacity: 0.45; }
     50% { opacity: 0.9; }
@@ -8588,12 +8625,89 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       const payload = b.payload || {};
       if (b.kind === "text") {
         const text = String(payload.text || "");
-        if (!text) continue;
-        const idxStr = String(msgIdx++);
         if (b.role === "user") {
+          const rawAtts = Array.isArray(payload.attachments) ? payload.attachments : [];
+          const imgAtts = [];
+          const fileAtts = [];
+          for (const rawAtt of rawAtts) {
+            if (!rawAtt || typeof rawAtt !== "object") continue;
+            const attPath = typeof rawAtt.path === "string" ? rawAtt.path.trim() : "";
+            const attName =
+              typeof rawAtt.name === "string" && rawAtt.name.trim()
+                ? rawAtt.name.trim()
+                : (attPath ? attPath.split(/[\\/]/).pop() || attPath : "");
+            if (rawAtt.type === "image" && attPath) {
+              imgAtts.push({ path: attPath, label: attName || "图片" });
+            } else if (attName || attPath) {
+              fileAtts.push(attName || attPath);
+            }
+          }
+          if (!text && imgAtts.length === 0 && fileAtts.length === 0) continue;
+          const idxStr = String(msgIdx++);
+          let imgGalleryHtml = "";
+          if (imgAtts.length > 0 && state.capabilities.toolImages && state.activeSessionId) {
+            const sid = state.activeSessionId;
+            const lbKey = "user-att:" + (b.id || idxStr);
+            const lbItems = [];
+            const stripEntries = [];
+            for (const img of imgAtts) {
+              const cacheKey = sid + "|" + img.path;
+              const cached = getCachedToolImage(cacheKey);
+              if (cached) {
+                const lbIdx = lbItems.length;
+                lbItems.push({ dataUrl: cached.dataUrl, label: cached.fileName || img.label });
+                stripEntries.push({
+                  kind: "loaded",
+                  label: img.label,
+                  dataUrl: cached.dataUrl,
+                  lbIdx,
+                });
+              } else if (!toolImageFailed.has(cacheKey)) {
+                stripEntries.push({ kind: "pending", label: img.label });
+                requestToolImage(sid, img.path, () => {
+                  renderBlocks();
+                });
+              }
+            }
+            if (lbItems.length > 0) {
+              toolImageLightboxGroups.set(lbKey, lbItems);
+            } else {
+              toolImageLightboxGroups.delete(lbKey);
+            }
+            if (stripEntries.length > 0) {
+              const isMulti = stripEntries.length > 1;
+              const stripParts = stripEntries.map((entry) => {
+                if (entry.kind === "pending") {
+                  return '<div class="tool-img-pending' + (isMulti ? " multi" : "") + '" title="' + escapeHtml(entry.label) + '"></div>';
+                }
+                if (isMulti) {
+                  return (
+                    '<button type="button" class="tool-img-thumb multi" title="' + escapeHtml(entry.label) + '" data-tool-img-group="' + escapeHtml(lbKey) + '" data-tool-img-idx="' + entry.lbIdx + '">' +
+                      '<div class="tool-img-stage"><img src="' + escapeHtml(entry.dataUrl) + '" alt="' + escapeHtml(entry.label) + '" loading="lazy" /></div>' +
+                      '<span class="tool-img-caption">' + escapeHtml(entry.label) + '</span>' +
+                    '</button>'
+                  );
+                }
+                return (
+                  '<button type="button" class="tool-img-thumb" title="' + escapeHtml(entry.label) + '" data-tool-img-group="' + escapeHtml(lbKey) + '" data-tool-img-idx="' + entry.lbIdx + '">' +
+                    '<img src="' + escapeHtml(entry.dataUrl) + '" alt="' + escapeHtml(entry.label) + '" loading="lazy" />' +
+                  '</button>'
+                );
+              });
+              imgGalleryHtml = '<div class="tool-img-gallery' + (isMulti ? " multi" : "") + '">' + stripParts.join("") + '</div>';
+            }
+          }
+          const fileRowHtml = fileAtts.length > 0
+            ? '<div class="user-att-row">' + fileAtts.map((fn) => '<span class="user-att-chip">📎 ' + escapeHtml(fn) + '</span>').join("") + '</div>'
+            : "";
           const steerTag = payload.steered ? '<span class="steered-badge">引导</span>' : "";
-          parts.push('<div class="msg user" data-msg-idx="' + idxStr + '">' + steerTag + escapeHtml(text) + '</div>');
+          const textBubbleHtml = text
+            ? '<div class="msg user" data-msg-idx="' + idxStr + '">' + steerTag + escapeHtml(text) + '</div>'
+            : "";
+          parts.push('<div class="user-msg-group">' + imgGalleryHtml + fileRowHtml + textBubbleHtml + '</div>');
         } else {
+          if (!text) continue;
+          const idxStr = String(msgIdx++);
           const isAssistant = b.role === "assistant";
           if (isAssistant) {
             renderedAssistantTexts.set(idxStr, text);

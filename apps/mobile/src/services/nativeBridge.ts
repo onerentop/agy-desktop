@@ -983,6 +983,7 @@ function createNativeBridge(): MobileBridge {
       let capHandle: PluginListenerHandle | null = null;
       void CapacitorApp.addListener("appUrlOpen", ({ url }) => {
         if (!disposed && url) {
+          handledLaunchUrl = url;
           listener(url);
         }
       })
@@ -991,6 +992,18 @@ function createNativeBridge(): MobileBridge {
             void handle.remove();
           } else {
             capHandle = handle;
+          }
+        })
+        .catch(() => {
+          // ignore if Capacitor App plugin unavailable
+        });
+
+      void CapacitorApp.getLaunchUrl()
+        .then((res) => {
+          const url = res?.url?.trim();
+          if (!disposed && url && url !== handledLaunchUrl) {
+            handledLaunchUrl = url;
+            listener(url);
           }
         })
         .catch(() => {
@@ -1008,6 +1021,7 @@ function createNativeBridge(): MobileBridge {
   };
 }
 
+let handledLaunchUrl: string | null = null;
 let cachedBridge: MobileBridge | null = null;
 let testBridgeOverride: MobileBridge | null = null;
 

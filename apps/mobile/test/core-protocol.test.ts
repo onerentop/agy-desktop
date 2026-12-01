@@ -14,6 +14,7 @@ import {
 import {
   inferConnectionKind,
   normalizeBaseUrl,
+  parseAppOpenLink,
   parsePairInput,
 } from "../src/services/pairLinkParser.ts";
 import { computeReconnectDelayMs, SseManager } from "../src/services/sseManager.ts";
@@ -1612,6 +1613,116 @@ describe("Stage 2 Mobile Data Layer (Persisted Drafts/Snippets, Lifecycle Notifi
       await vi.advanceTimersByTimeAsync(16_000);
       expect(sseHandlers).toHaveLength(3);
       expect(closeCount).toBeGreaterThanOrEqual(2);
+
+      manager.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("parses agy://open & agy://session deep links and honors backgroundGraceMs / silentReconnectMs", async () => {
+    expect(parseAppOpenLink("agy://open?tab=approvals&sessionId=sess-99")).toEqual({
+      kind: "open",
+      tab: "approvals",
+      sessionId: "sess-99",
+    });
+    expect(parseAppOpenLink("agy://session/sess-abc")).toEqual({
+      kind: "open",
+      tab: "chat",
+      sessionId: "sess-abc",
+    });
+    expect(parseAppOpenLink("agy://open?tab=invalid")).toEqual({
+      kind: "open",
+      tab: "chat",
+      sessionId: null,
+    });
+    expect(parseAppOpenLink("agy://pair?url=http://1.2.3.4&code=123456")).toBeNull();
+
+    vi.useFakeTimers();
+    try {
+      let openCount = 0;
+      let closeCount = 0;
+      let reconnectSyncCalls = 0;
+      const statuses: string[] = [];
+      const pauseListeners = new Set<() => void>();
+      const sseHandlers: Array<{ onOpen: () => void }> = [];
+
+      const mock = createMockBridge((req) => {
+        if (req.url.includes("/api/events/ticket")) {
+          return jsonRes({ ticket: `tkt-${++openCount}`, expiresInMs: 30_000 });
+        }
+        return jsonRes({ ok: true });
+      });
+
+      mock.bridge.onAppPause = (cb) => {
+        pauseListeners.add(cb);
+        return () => {
+          pauseListeners.delete(cb);
+        };
+      };
+
+      const origOpenSse = mock.bridge.openSse.bind(mock.bridge);
+      mock.bridge.openSse = async (opts) => {
+        sseHandlers.push({ onOpen: opts.onOpen });
+        const handle = await origOpenSse(opts);
+        return {
+          close: async () => {
+            closeCount += 1;
+            await handle.close();
+          },
+        };
+      };
+
+      const apiClient = createApiClient({
+        baseUrl: "http://127.0.0.1:39393",
+        token: "tok-grace",
+        bridge: mock.bridge,
+      });
+
+      const manager = new SseManager({
+        apiClient,
+        bridge: mock.bridge,
+        backgroundGraceMs: 15_000,
+        silentReconnectMs: 2_500,
+        callbacks: {
+          onStatusChange: (status) => {
+            statuses.push(status);
+          },
+          onEvent: () => {},
+          onReconnectSync: () => {
+            reconnectSyncCalls += 1;
+          },
+          onUnauthorized: () => {},
+        },
+      });
+
+      manager.start();
+      await vi.advanceTimersByTimeAsync(10);
+      sseHandlers[0]!.onOpen();
+      expect(manager.getStatus()).toBe("live");
+
+      // Short 5s background switch: SSE stays open and does NOT reconnect
+      for (const cb of pauseListeners) cb();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(closeCount).toBe(0);
+      mock.triggerResume();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sseHandlers).toHaveLength(1);
+      expect(reconnectSyncCalls).toBe(1);
+
+      // Long 16s background switch: SSE closes gracefully, and fast resume avoids flashing "reconnecting"
+      statuses.length = 0;
+      for (const cb of pauseListeners) cb();
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(closeCount).toBe(1);
+
+      mock.triggerResume();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sseHandlers).toHaveLength(2);
+      expect(statuses).not.toContain("reconnecting");
+      sseHandlers[1]!.onOpen();
+      expect(manager.getStatus()).toBe("live");
+      expect(statuses).not.toContain("reconnecting");
 
       manager.stop();
     } finally {

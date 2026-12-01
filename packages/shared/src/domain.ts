@@ -2036,10 +2036,21 @@ export const VoiceConfigSchema = z.object({
 });
 export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
 
+export const RemotePushConfigSchema = z.object({
+  barkEnabled: z.boolean().default(false),
+  barkUrl: z.string().max(512).default(""),
+  onApproval: z.boolean().default(true),
+  onComplete: z.boolean().default(true),
+  onError: z.boolean().default(true),
+  onlyWhenOffline: z.boolean().default(false),
+});
+export type RemotePushConfig = z.infer<typeof RemotePushConfigSchema>;
+
 export const LanWebUiConfigSchema = z.object({
   enabled: z.boolean().default(false),
   port: z.number().int().min(1024).max(65535).default(39393),
   allowRemoteFullAccess: z.boolean().default(false),
+  push: RemotePushConfigSchema.optional(),
 });
 export type LanWebUiConfig = z.infer<typeof LanWebUiConfigSchema>;
 
@@ -2095,6 +2106,7 @@ export interface LanWebUiStatus {
   tunnel?: RemoteTunnelState;
   selectedQrUrl?: string | null;
   allowRemoteFullAccess?: boolean;
+  pushConfig?: RemotePushConfig;
 }
 
 export type RelayConnectionStatus =

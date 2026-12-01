@@ -1448,9 +1448,12 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       await get().syncAll();
       if (seq !== hostConnectSeq) return false;
 
+      const bridge = getMobileBridge();
       const sse = new SseManager({
         apiClient: client,
-        bridge: getMobileBridge(),
+        bridge,
+        backgroundGraceMs: bridge.mode === "native" ? 15_000 : 0,
+        silentReconnectMs: bridge.mode === "native" ? 2_500 : 2_000,
         callbacks: {
           onStatusChange: (status, detail) => {
             if (seq !== hostConnectSeq) return;

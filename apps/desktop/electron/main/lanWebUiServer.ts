@@ -25,6 +25,7 @@ import {
   type Project,
   type QueuedPromptItem,
   type QuotaStatus,
+  type RemotePushConfig,
   type ReviewSnapshot,
   type ReviewStatusResult,
   type RollbackResult,
@@ -45,6 +46,11 @@ import {
   detectTailscaleInfo,
   listLanIpv4Addresses,
 } from "./remoteNetwork.ts";
+import {
+  DEFAULT_REMOTE_PUSH_CONFIG,
+  normalizeBarkEndpoint,
+  RemotePushService,
+} from "./remotePushService.ts";
 import { REMOTE_APP_ICON_SVG, REMOTE_PWA_MANIFEST, REMOTE_SPA_HTML } from "./remoteSpa.ts";
 
 export { listLanIpv4Addresses };
@@ -311,12 +317,15 @@ export interface LanWebUiDelegate {
   }) => Promise<ComputerUsePolicyState>;
   emergencyStopComputer?: () => Promise<ComputerUsePolicyState>;
   getComputerEmergencyShortcut?: () => string;
+  onPushConfigChanged?: (push: RemotePushConfig) => void | Promise<void>;
 }
 
 export type LanWebUiServerOptions = LanWebUiDelegate & {
   devicesFilePath?: string;
   allowRemoteFullAccess?: boolean;
   tunnelController?: CloudflareTunnelController;
+  pushConfig?: Partial<RemotePushConfig>;
+  pushFetchImpl?: typeof fetch;
 };
 
 function sha256Buf(value: string): Buffer {
@@ -706,6 +715,8 @@ export class LanWebUiServer {
   private lastError: string | null = null;
   private selectedQrUrl: string | null = null;
   private allowRemoteFullAccessFlag = false;
+  private pushConfig: RemotePushConfig = { ...DEFAULT_REMOTE_PUSH_CONFIG };
+  private readonly pushService: RemotePushService;
   private tailscaleStatus: TailscaleStatus = {
     installed: false,
     connected: false,
@@ -717,6 +728,13 @@ export class LanWebUiServer {
     this.delegate = options;
     this.devicesFilePath = options.devicesFilePath;
     this.allowRemoteFullAccessFlag = Boolean(options.allowRemoteFullAccess);
+    if (options.pushConfig) {
+      this.pushConfig = {
+        ...DEFAULT_REMOTE_PUSH_CONFIG,
+        ...options.pushConfig,
+      };
+    }
+    this.pushService = new RemotePushService({ fetchImpl: options.pushFetchImpl });
     this.tunnelController = options.tunnelController ?? new CloudflareTunnelController();
     this.loadPersistedDevices();
     this.refreshTailscaleFromInterfacesSync();
@@ -836,6 +854,67 @@ export class LanWebUiServer {
       );
     }
     return this.getStatus();
+  }
+
+  getPushConfig(): RemotePushConfig {
+    return { ...this.pushConfig };
+  }
+
+  setPushConfig(
+    patch: Partial<RemotePushConfig>,
+    options?: { audit?: boolean },
+  ): RemotePushConfig {
+    const nextUrlRaw =
+      typeof patch.barkUrl === "string" ? patch.barkUrl.trim() : this.pushConfig.barkUrl;
+    let normalizedUrl = nextUrlRaw;
+    if (nextUrlRaw) {
+      normalizedUrl = normalizeBarkEndpoint(nextUrlRaw);
+    }
+    this.pushConfig = {
+      barkEnabled:
+        patch.barkEnabled !== undefined
+          ? Boolean(patch.barkEnabled)
+          : this.pushConfig.barkEnabled,
+      barkUrl: normalizedUrl,
+      onApproval:
+        patch.onApproval !== undefined ? Boolean(patch.onApproval) : this.pushConfig.onApproval,
+      onComplete:
+        patch.onComplete !== undefined ? Boolean(patch.onComplete) : this.pushConfig.onComplete,
+      onError: patch.onError !== undefined ? Boolean(patch.onError) : this.pushConfig.onError,
+      onlyWhenOffline:
+        patch.onlyWhenOffline !== undefined
+          ? Boolean(patch.onlyWhenOffline)
+          : this.pushConfig.onlyWhenOffline,
+    };
+    if (options?.audit !== false) {
+      this.delegate.onAudit?.(
+        "lan.update_push_settings",
+        `Updated Bark remote push enabled=${this.pushConfig.barkEnabled}`,
+        {
+          barkEnabled: this.pushConfig.barkEnabled,
+          onlyWhenOffline: this.pushConfig.onlyWhenOffline,
+        },
+        "info",
+      );
+    }
+    return this.getPushConfig();
+  }
+
+  async testPush(overrideBarkUrl?: string): Promise<{ ok: boolean; error?: string }> {
+    const targetUrl =
+      typeof overrideBarkUrl === "string" && overrideBarkUrl.trim()
+        ? overrideBarkUrl.trim()
+        : this.pushConfig.barkUrl;
+    const res = await this.pushService.sendTest(targetUrl);
+    if (!res.ok) {
+      this.delegate.onAudit?.(
+        "lan.push_test_failed",
+        `Bark test push failed: ${res.error ?? "unknown"}`,
+        { error: res.error },
+        "warn",
+      );
+    }
+    return res;
   }
 
   setQrTarget(url: string | null): LanWebUiStatus {
@@ -987,6 +1066,7 @@ export class LanWebUiServer {
       tunnel: tunnelState,
       selectedQrUrl: validSelected,
       allowRemoteFullAccess: this.isRemoteFullAccessAllowed(),
+      pushConfig: this.getPushConfig(),
     };
   }
 
@@ -1219,7 +1299,134 @@ export class LanWebUiServer {
   private pendingComputerGrantPrompt: ComputerGrantNeededEvent | null = null;
   private lastComputerActionLabel: string | null = null;
 
+  private async dispatchPushForEvent(event: AcpNormalizedEvent): Promise<void> {
+    const cfg = this.pushConfig;
+    if (!cfg.barkEnabled || !cfg.barkUrl.trim()) return;
+    const hasOnlineClients = this.sseClients.size > 0;
+    const sid = "sessionId" in event && typeof event.sessionId === "string" ? event.sessionId : null;
+
+    let res: { ok: boolean; skipped?: boolean; error?: string } | null = null;
+    if (event.type === "permission_request") {
+      if (!cfg.onApproval) return;
+      const req = event.request;
+      res = await this.pushService.sendNotification(cfg, {
+        dedupKey: `perm:${req.requestId}`,
+        title: "需要权限审批",
+        body: `${req.toolTitle}${req.reason ? ` · ${req.reason}` : ""}`,
+        sessionId: req.sessionId,
+        tab: "approvals",
+        level: "timeSensitive",
+        hasOnlineClients,
+      });
+    } else if (event.type === "ask_question") {
+      if (!cfg.onApproval) return;
+      const req = event.request;
+      res = await this.pushService.sendNotification(cfg, {
+        dedupKey: `ask:${req.requestId}`,
+        title: req.title || "Agent 等待你的回复",
+        body: req.prompt,
+        sessionId: req.sessionId,
+        tab: "approvals",
+        level: "timeSensitive",
+        hasOnlineClients,
+      });
+    } else if (event.type === "plan_updated") {
+      if (!cfg.onApproval || !this.delegate.getAllPendingApprovals) return;
+      const snap = await this.delegate.getAllPendingApprovals().catch(() => null);
+      const pendingPlans = (snap?.plans ?? []).filter(
+        (pl) => pl.status === "pending" && (!sid || pl.sessionId === sid),
+      );
+      for (const pl of pendingPlans) {
+        const planRes = await this.pushService.sendNotification(cfg, {
+          dedupKey: `plan:${pl.id}`,
+          title: "新的执行计划待审批",
+          body: pl.title || "请查看并确认执行计划",
+          sessionId: pl.sessionId,
+          tab: "approvals",
+          level: "timeSensitive",
+          hasOnlineClients,
+        });
+        if (!planRes.ok && !planRes.skipped && planRes.error) {
+          this.delegate.onAudit?.(
+            "lan.push_failed",
+            `Bark push failed: ${planRes.error}`,
+            { eventType: event.type, error: planRes.error },
+            "warn",
+          );
+        }
+      }
+      return;
+    } else if (event.type === "turn_completed") {
+      if (event.status === "error") {
+        if (!cfg.onError) return;
+        res = await this.pushService.sendNotification(cfg, {
+          dedupKey: `turn_err:${event.turnId || sid || Date.now()}`,
+          title: "任务执行出错",
+          body: event.error || "请查看会话异常详情",
+          sessionId: sid,
+          tab: "chat",
+          level: "timeSensitive",
+          hasOnlineClients,
+        });
+      } else if (event.status === "completed") {
+        if (!cfg.onComplete) return;
+        res = await this.pushService.sendNotification(cfg, {
+          dedupKey: `turn_done:${event.turnId || sid || Date.now()}`,
+          title: "任务已完成",
+          body: "桌面端已完成本轮回复",
+          sessionId: sid,
+          tab: "chat",
+          level: "active",
+          hasOnlineClients,
+        });
+      }
+    } else if (event.type === "error") {
+      if (!cfg.onError) return;
+      res = await this.pushService.sendNotification(cfg, {
+        dedupKey: `err:${sid ?? "global"}:${event.message.slice(0, 64)}`,
+        title: "任务执行异常",
+        body: event.message || "运行过程中遇到异常",
+        sessionId: sid,
+        tab: "chat",
+        level: "timeSensitive",
+        hasOnlineClients,
+      });
+    }
+
+    if (res && !res.ok && !res.skipped && res.error) {
+      this.delegate.onAudit?.(
+        "lan.push_failed",
+        `Bark push failed: ${res.error}`,
+        { eventType: event.type, error: res.error },
+        "warn",
+      );
+    }
+  }
+
+  private async dispatchPushForComputerGrant(ev: ComputerGrantNeededEvent): Promise<void> {
+    const cfg = this.pushConfig;
+    if (!cfg.barkEnabled || !cfg.barkUrl.trim() || !cfg.onApproval) return;
+    const res = await this.pushService.sendNotification(cfg, {
+      dedupKey: `computer_grant:${ev.sessionId ?? "global"}:${ev.timestamp}`,
+      title: "需要桌面操控授权",
+      body: ev.reason || "Agent 请求授权电脑操控",
+      sessionId: ev.sessionId ?? null,
+      tab: "chat",
+      level: "timeSensitive",
+      hasOnlineClients: this.sseClients.size > 0,
+    });
+    if (!res.ok && !res.skipped && res.error) {
+      this.delegate.onAudit?.(
+        "lan.push_failed",
+        `Bark push failed: ${res.error}`,
+        { eventType: "computer_grant_needed", error: res.error },
+        "warn",
+      );
+    }
+  }
+
   broadcastEvent(event: AcpNormalizedEvent): void {
+    void this.dispatchPushForEvent(event).catch(() => {});
     if (this.sseClients.size === 0) return;
     const payload = `event: agy\ndata: ${JSON.stringify(event)}\n\n`;
     for (const res of Array.from(this.sseClients.keys())) {
@@ -1257,6 +1464,7 @@ export class LanWebUiServer {
 
   broadcastComputerGrantNeeded(ev: ComputerGrantNeededEvent): void {
     this.pendingComputerGrantPrompt = ev;
+    void this.dispatchPushForComputerGrant(ev).catch(() => {});
     if (this.sseClients.size === 0) return;
     const payload = `event: agy\ndata: ${JSON.stringify({
       type: "computer_grant_needed",
@@ -2100,8 +2308,39 @@ export class LanWebUiServer {
                   this.delegate.grantComputerLease &&
                   this.delegate.emergencyStopComputer,
               ),
+              remotePush: true,
             },
           });
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/push-settings") {
+          sendJson(res, 200, { ok: true, push: this.getPushConfig() });
+          return;
+        }
+
+        if (method === "PUT" && pathname === "/api/push-settings") {
+          const body = await readJsonBody(req);
+          let nextPush: RemotePushConfig;
+          try {
+            nextPush = this.setPushConfig(body as Partial<RemotePushConfig>);
+          } catch (err) {
+            sendJson(res, 400, {
+              error: err instanceof Error ? err.message : "Invalid push settings",
+            });
+            return;
+          }
+          void Promise.resolve(this.delegate.onPushConfigChanged?.(nextPush)).catch(() => {});
+          sendJson(res, 200, { ok: true, push: nextPush });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/push-settings/test") {
+          const body = await readJsonBody(req);
+          const result = await this.testPush(
+            typeof body.barkUrl === "string" ? body.barkUrl : undefined,
+          );
+          sendJson(res, result.ok ? 200 : 400, result);
           return;
         }
 

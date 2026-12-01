@@ -686,10 +686,23 @@ export class AgentBridge {
     workspacePath?: string | null,
   ): void {
     for (const block of blocks) {
-      if (block.kind !== "tool_call" || !block.payload || typeof block.payload !== "object") {
+      if (!block.payload || typeof block.payload !== "object") {
         continue;
       }
       const p = block.payload as Record<string, unknown>;
+      if (block.role === "user" && block.kind === "text" && Array.isArray(p.attachments)) {
+        for (const rawAtt of p.attachments) {
+          if (!rawAtt || typeof rawAtt !== "object") continue;
+          const att = rawAtt as Record<string, unknown>;
+          if (att.type === "image" && typeof att.path === "string" && att.path.trim()) {
+            this.recordApprovedToolImagePath(att.path, workspacePath);
+          }
+        }
+        continue;
+      }
+      if (block.kind !== "tool_call") {
+        continue;
+      }
       this.approveToolImagesFromToolCall(
         {
           title: typeof p.title === "string" ? p.title : undefined,

@@ -101,6 +101,7 @@ export interface RemoteServerCapabilities {
   computerUse?: boolean;
   orchestratorSettings?: boolean;
   toolImages?: boolean;
+  remotePush?: boolean;
 }
 
 export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {

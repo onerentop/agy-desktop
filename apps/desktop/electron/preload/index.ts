@@ -397,6 +397,7 @@ const agyDesktop: AgyDesktopApi = {
     startTunnel: () => ipcRenderer.invoke("lanWebUi:startTunnel"),
     stopTunnel: () => ipcRenderer.invoke("lanWebUi:stopTunnel"),
     updateSettings: (patch) => ipcRenderer.invoke("lanWebUi:updateSettings", patch),
+    testPush: (override) => ipcRenderer.invoke("lanWebUi:testPush", override),
   },
   relay: {
     getStatus: () => ipcRenderer.invoke("relay:getStatus"),

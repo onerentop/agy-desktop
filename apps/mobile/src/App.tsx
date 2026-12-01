@@ -16,7 +16,7 @@ import { DiffScreen } from "./screens/DiffScreen.tsx";
 import { HostsScreen } from "./screens/HostsScreen.tsx";
 import { PairingScreen } from "./screens/PairingScreen.tsx";
 import { getMobileBridge } from "./services/nativeBridge.ts";
-import { parsePairInput } from "./services/pairLinkParser.ts";
+import { parseAppOpenLink, parsePairInput } from "./services/pairLinkParser.ts";
 import { useMobileStore } from "./stores/mobileStore.ts";
 
 interface PairPresetState {
@@ -43,6 +43,8 @@ export function App() {
   const selectSession = useMobileStore((s) => s.selectSession);
   const loadDiff = useMobileStore((s) => s.loadDiff);
   const setSessionDraft = useMobileStore((s) => s.setSessionDraft);
+  const syncAll = useMobileStore((s) => s.syncAll);
+  const reconnectSse = useMobileStore((s) => s.reconnectSse);
 
   const [activeTab, setActiveTab] = useState<MobileTabId>("chat");
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -78,6 +80,25 @@ export function App() {
     const bridge = getMobileBridge();
     if (!bridge.onAppUrlOpen) return;
     return bridge.onAppUrlOpen((openedUrl) => {
+      const openLink = parseAppOpenLink(openedUrl);
+      if (openLink) {
+        setDrawerOpen(false);
+        setActiveSessionActionsOpen(false);
+        setQuotaSheetOpen(false);
+        setWorkspaceToolsOpen(false);
+        setNewSessionOpen(false);
+        setControlsOpen(false);
+        setActiveTab(openLink.tab);
+        if (openLink.sessionId) {
+          void selectSession(openLink.sessionId);
+        }
+        if (openLink.tab === "approvals") {
+          void syncAll();
+        }
+        reconnectSse();
+        return;
+      }
+
       const parsed = parsePairInput(openedUrl);
       if (!parsed.baseUrl && !parsed.code) return;
       setDrawerOpen(false);
@@ -89,7 +110,7 @@ export function App() {
         deepLinkSeq: Date.now(),
       });
     });
-  }, []);
+  }, [selectSession, syncAll, reconnectSse]);
 
   const handleSelectTab = (tab: MobileTabId) => {
     setActiveTab(tab);

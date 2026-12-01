@@ -61,6 +61,7 @@ import {
   isLikelyEnglishThought,
   MobileProcessDisclosure,
 } from "../components/MobileProcessDisclosure.tsx";
+import { MobileToolImageGallery } from "../components/MobileToolImageGallery.tsx";
 import { SessionTopologySheet } from "../components/MobileTopologyGraph.tsx";
 import { PromptQueueBar } from "../components/PromptQueueBar.tsx";
 import { showToast } from "../components/ToastHost.tsx";
@@ -137,25 +138,70 @@ function TranscriptBlockView({
 
   if (block.kind === "text") {
     const text = String(payload.text ?? "");
-    if (!text) return null;
     if (block.role === "user") {
+      const rawAttachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+      const imageAttachments: Array<{ path: string; label: string; pending: boolean }> = [];
+      const fileAttachments: Array<{ key: string; name: string }> = [];
+      for (const rawAtt of rawAttachments) {
+        if (!rawAtt || typeof rawAtt !== "object") continue;
+        const att = rawAtt as Record<string, unknown>;
+        const attPath = typeof att.path === "string" ? att.path.trim() : "";
+        const attName =
+          typeof att.name === "string" && att.name.trim()
+            ? att.name.trim()
+            : attPath
+              ? attPath.split(/[\\/]/).pop() || attPath
+              : "";
+        if (att.type === "image" && attPath) {
+          imageAttachments.push({ path: attPath, label: attName || "图片", pending: false });
+        } else if (attName || attPath) {
+          fileAttachments.push({
+            key: `${String(att.type ?? "file")}:${attPath || attName}`,
+            name: attName || attPath,
+          });
+        }
+      }
+      if (!text && imageAttachments.length === 0 && fileAttachments.length === 0) return null;
       const isSteered = payload.steered === true;
       return (
         <div
           data-block-id={block.id}
-          className={`flex justify-end pt-1 transition-all ${highlightRing}`}
+          className={`flex flex-col items-end gap-1.5 pt-1 transition-all ${highlightRing}`}
         >
-          <div className="selectable-content max-w-[85%] rounded-[20px] rounded-br-[6px] bg-[var(--user-bubble-bg)] px-4 py-2.5 text-[14.5px] leading-[1.56] tracking-[-0.005em] whitespace-pre-wrap break-words text-[var(--user-bubble-fg)] shadow-[var(--shadow-user)]">
-            {isSteered ? (
-              <span className="mr-1.5 inline-flex items-center rounded-full bg-amber-500/20 px-2 py-0.5 align-middle text-[10px] font-semibold text-amber-200">
-                引导
-              </span>
-            ) : null}
-            <span>{text}</span>
-          </div>
+          {imageAttachments.length > 0 ? (
+            <MobileToolImageGallery
+              images={imageAttachments}
+              sessionId={block.sessionId}
+              align="end"
+            />
+          ) : null}
+          {fileAttachments.length > 0 ? (
+            <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+              {fileAttachments.map((file) => (
+                <span
+                  key={file.key}
+                  className="inline-flex max-w-[220px] items-center gap-1.5 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] text-[var(--text-secondary)] shadow-[var(--shadow-card)]"
+                >
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
+                  <span className="truncate">{file.name}</span>
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {text ? (
+            <div className="selectable-content max-w-[85%] rounded-[20px] rounded-br-[6px] bg-[var(--user-bubble-bg)] px-4 py-2.5 text-[14.5px] leading-[1.56] tracking-[-0.005em] whitespace-pre-wrap break-words text-[var(--user-bubble-fg)] shadow-[var(--shadow-user)]">
+              {isSteered ? (
+                <span className="mr-1.5 inline-flex items-center rounded-full bg-amber-500/20 px-2 py-0.5 align-middle text-[10px] font-semibold text-amber-200">
+                  引导
+                </span>
+              ) : null}
+              <span>{text}</span>
+            </div>
+          ) : null}
         </div>
       );
     }
+    if (!text) return null;
     if (block.role === "system") {
       return (
         <div

@@ -33,6 +33,9 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
 
     private let sseLock = NSLock()
     private var sseSessions: [String: AgySseStream] = [:]
+    private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundGraceTimer: DispatchSourceTimer?
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     private var audioRecorder: AVAudioRecorder?
     private var audioCaptureFileUrl: URL?
@@ -52,7 +55,32 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
         return synth
     }()
 
+    override public func load() {
+        super.load()
+        let center = NotificationCenter.default
+        let bgObs = center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleDidEnterBackground()
+        }
+        let fgObs = center.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleWillEnterForeground()
+        }
+        lifecycleObservers = [bgObs, fgObs]
+    }
+
     deinit {
+        for obs in lifecycleObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        lifecycleObservers.removeAll()
+        finishBackgroundGrace(closeSse: false)
         audioLevelTimer?.invalidate()
         audioLevelTimer = nil
         if let recorder = audioRecorder {
@@ -246,6 +274,54 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
             sseSessions.removeValue(forKey: id)
         }
         sseLock.unlock()
+    }
+
+    private func handleDidEnterBackground() {
+        sseLock.lock()
+        let hasActiveSse = !sseSessions.isEmpty
+        sseLock.unlock()
+        guard hasActiveSse else { return }
+
+        finishBackgroundGrace(closeSse: false)
+        backgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "AgySseGrace") { [weak self] in
+            DispatchQueue.main.async {
+                self?.finishBackgroundGrace(closeSse: true)
+            }
+        }
+        guard backgroundTaskId != .invalid else { return }
+
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .seconds(20))
+        timer.setEventHandler { [weak self] in
+            self?.finishBackgroundGrace(closeSse: true)
+        }
+        backgroundGraceTimer = timer
+        timer.resume()
+    }
+
+    private func handleWillEnterForeground() {
+        finishBackgroundGrace(closeSse: false)
+    }
+
+    private func finishBackgroundGrace(closeSse: Bool) {
+        backgroundGraceTimer?.cancel()
+        backgroundGraceTimer = nil
+
+        if closeSse {
+            sseLock.lock()
+            let active = Array(sseSessions.values)
+            sseSessions.removeAll()
+            sseLock.unlock()
+            for stream in active {
+                stream.close()
+            }
+        }
+
+        if backgroundTaskId != .invalid {
+            let taskId = backgroundTaskId
+            backgroundTaskId = .invalid
+            UIApplication.shared.endBackgroundTask(taskId)
+        }
     }
 
     // MARK: - Local Approval Notifications

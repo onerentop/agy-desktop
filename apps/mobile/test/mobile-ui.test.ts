@@ -2261,5 +2261,61 @@ describe("Mobile UI Screens & Components", () => {
       }),
     );
     expect(multiGalleryHtml).toContain("grid-cols-2");
+
+    // User image-only & mixed-attachment blocks render without dropping empty text
+    useMobileStore.setState({
+      transcript: {
+        session: sess,
+        blocks: [
+          {
+            id: "u-img-only",
+            sessionId: sess.id,
+            turnId: "t-img-1",
+            role: "user",
+            kind: "text",
+            payload: {
+              text: "",
+              attachments: [{ type: "image", name: "photo.jpg", path: "/tmp/photo.jpg" }],
+            },
+            seq: 1,
+            createdAt: now,
+          },
+          {
+            id: "u-img-file-text",
+            sessionId: sess.id,
+            turnId: "t-img-2",
+            role: "user",
+            kind: "text",
+            payload: {
+              text: "请看这张截图和日志",
+              attachments: [
+                { type: "image", name: "screen.png", path: "/tmp/screen.png" },
+                { type: "file", name: "error.log", path: "/tmp/error.log" },
+              ],
+            },
+            seq: 2,
+            createdAt: now + 1,
+          },
+        ],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        isRunning: false,
+        loading: false,
+        error: null,
+      },
+    });
+    const userAttachChatHtml = renderToStaticMarkup(
+      createElement(ChatScreen, {
+        controlsOpen: false,
+        onOpenApprovalsTab: () => {},
+        onJumpToSession: () => {},
+        onOpenNewSession: () => {},
+      }),
+    );
+    expect(userAttachChatHtml).toContain('data-block-id="u-img-only"');
+    expect(userAttachChatHtml).toContain('aria-label="photo.jpg"');
+    expect(userAttachChatHtml).toContain("error.log");
+    expect(userAttachChatHtml).toContain("请看这张截图和日志");
   });
 });

@@ -3566,22 +3566,39 @@ export function registerIpcHandlers(deps: {
   });
   handleTrusted(
     "lanWebUi:updateSettings",
-    async (ev, patch: { allowRemoteFullAccess?: boolean }) => {
+    async (
+      ev,
+      patch: {
+        allowRemoteFullAccess?: boolean;
+        push?: Partial<import("@agy-desktop/shared").RemotePushConfig>;
+      },
+    ) => {
       assertTrustedIpcSender(ev);
       const cfg = await agent.getConfig();
       const nextAllow =
         patch?.allowRemoteFullAccess !== undefined
           ? Boolean(patch.allowRemoteFullAccess)
           : (cfg.lanWebUi?.allowRemoteFullAccess ?? false);
+      if (patch?.push) {
+        lanWebUi.setPushConfig(patch.push);
+      }
       const status = lanWebUi.setAllowRemoteFullAccess(nextAllow);
       await agent.updateConfig({
         lanWebUi: {
           enabled: cfg.lanWebUi?.enabled ?? status.running,
           port: cfg.lanWebUi?.port ?? status.port,
           allowRemoteFullAccess: nextAllow,
+          push: lanWebUi.getPushConfig(),
         },
       });
       return status;
+    },
+  );
+  handleTrusted(
+    "lanWebUi:testPush",
+    async (ev, override?: { barkUrl?: string }) => {
+      assertTrustedIpcSender(ev);
+      return lanWebUi.testPush(override?.barkUrl);
     },
   );
 

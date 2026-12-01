@@ -219,3 +219,55 @@ export function parsePairInput(rawInput: string): ParsedPairInput {
 
   return { baseUrl: null, code: null, connectionKind: null, raw };
 }
+
+export type AppOpenTab = "chat" | "approvals" | "diff" | "hosts";
+
+export interface ParsedAppOpenLink {
+  kind: "open";
+  sessionId: string | null;
+  tab: AppOpenTab;
+}
+
+const VALID_OPEN_TABS = new Set<AppOpenTab>(["chat", "approvals", "diff", "hosts"]);
+
+/**
+ * Parses deep links launched from Bark or system notifications:
+ * - "agy://open?tab=approvals&sessionId=sess-1"
+ * - "agy://session/sess-1"
+ */
+export function parseAppOpenLink(rawInput: string): ParsedAppOpenLink | null {
+  const raw = rawInput.trim();
+  if (!raw) return null;
+  const match = raw.match(/agy:\/\/(?:open|session)\S*/i);
+  if (!match?.[0]) return null;
+  try {
+    const parsed = new URL(match[0]);
+    const hostLower = parsed.hostname.toLowerCase();
+    const pathSegments = parsed.pathname.split("/").filter(Boolean);
+
+    if (hostLower === "session") {
+      const sid = pathSegments[0] ? decodeURIComponent(pathSegments[0]).trim() : "";
+      const rawTab = parsed.searchParams.get("tab")?.trim().toLowerCase() as AppOpenTab | undefined;
+      const tab = rawTab && VALID_OPEN_TABS.has(rawTab) ? rawTab : "chat";
+      return {
+        kind: "open",
+        sessionId: sid || null,
+        tab,
+      };
+    }
+
+    if (hostLower === "open") {
+      const rawTab = parsed.searchParams.get("tab")?.trim().toLowerCase() as AppOpenTab | undefined;
+      const tab = rawTab && VALID_OPEN_TABS.has(rawTab) ? rawTab : "chat";
+      const sid = parsed.searchParams.get("sessionId")?.trim() || null;
+      return {
+        kind: "open",
+        sessionId: sid,
+        tab,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}

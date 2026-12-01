@@ -27,9 +27,11 @@ function setCachedMobileToolImage(key: string, value: { dataUrl: string; fileNam
 export function MobileToolImageGallery({
   images,
   sessionId,
+  align = "start",
 }: {
   images: ReadonlyArray<ToolViewedImage>;
   sessionId: string | null;
+  align?: "start" | "end";
 }) {
   const supportsToolImages = useMobileStore((s) => Boolean(s.capabilities.toolImages));
   const readSessionImage = useMobileStore((s) => s.readSessionImage);
@@ -37,6 +39,7 @@ export function MobileToolImageGallery({
   const [loadedMap, setLoadedMap] = useState<Record<string, { dataUrl: string; fileName: string }>>(
     {},
   );
+  const [failedMap, setFailedMap] = useState<Record<string, boolean>>({});
   const inFlightKeysRef = useRef(new Set<string>());
   const failedKeysRef = useRef(new Set<string>());
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -69,11 +72,13 @@ export function MobileToolImageGallery({
             setLoadedMap((prev) => ({ ...prev, [cacheKey]: entry }));
           } else {
             failedKeysRef.current.add(cacheKey);
+            setFailedMap((prev) => (prev[cacheKey] ? prev : { ...prev, [cacheKey]: true }));
           }
         })
         .catch(() => {
           inFlightKeysRef.current.delete(cacheKey);
           failedKeysRef.current.add(cacheKey);
+          setFailedMap((prev) => (prev[cacheKey] ? prev : { ...prev, [cacheKey]: true }));
         });
     }
 
@@ -118,10 +123,12 @@ export function MobileToolImageGallery({
           dataUrl: loaded.dataUrl,
           lightboxIdx: idx,
         });
+      } else if (!failedMap[cacheKey] && !failedKeysRef.current.has(cacheKey)) {
+        items.push({ kind: "pending", key: `loading:${cacheKey}`, label: img.label });
       }
     }
     return { renderItems: items, lightboxItems: lbItems };
-  }, [supportsToolImages, sessionId, images, loadedMap]);
+  }, [supportsToolImages, sessionId, images, loadedMap, failedMap]);
 
   useEffect(() => {
     if (lightboxIndex === null || lightboxItems.length === 0) return;
@@ -156,8 +163,12 @@ export function MobileToolImageGallery({
       <div
         className={
           isMultiGrid
-            ? "mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-3"
-            : "mt-2 ml-1 flex flex-wrap items-start gap-2"
+            ? align === "end"
+              ? "mt-1 ml-auto grid w-full max-w-[85%] grid-cols-2 gap-2.5 sm:grid-cols-3"
+              : "mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-3"
+            : align === "end"
+              ? "mt-1 flex flex-wrap items-start justify-end gap-2"
+              : "mt-2 ml-1 flex flex-wrap items-start gap-2"
         }
       >
         {renderItems.map((item) =>

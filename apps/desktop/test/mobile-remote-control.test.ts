@@ -12,6 +12,11 @@ import type {
 } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
+import {
+  buildMobileOpenDeepLink,
+  normalizeBarkEndpoint,
+  RemotePushService,
+} from "../electron/main/remotePushService.ts";
 import { RelayTunnelClient } from "../electron/main/relayClient.ts";
 import { REMOTE_SPA_HTML } from "../electron/main/remoteSpa.ts";
 import {
@@ -2583,5 +2588,173 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     expect(REMOTE_SPA_HTML).toContain("function parseAskOptionLabel");
     expect(REMOTE_SPA_HTML).toContain("data-ask-decline");
     expect(REMOTE_SPA_HTML).toContain("data-ask-custom-toggle");
+    expect(REMOTE_SPA_HTML).toContain(".user-msg-group");
+    expect(REMOTE_SPA_HTML).toContain("payload.attachments");
+  });
+
+  it("normalizes Bark endpoints, builds agy://open links, and dispatches push notifications even when sseClients is empty", async () => {
+    expect(normalizeBarkEndpoint("https://api.day.app/abcKey123/这里改成你自己的推送内容")).toBe(
+      "https://api.day.app/abcKey123",
+    );
+    expect(normalizeBarkEndpoint("https://bark.example.com/push/myKey456/")).toBe(
+      "https://bark.example.com/push/myKey456",
+    );
+    expect(() => normalizeBarkEndpoint("ftp://api.day.app/abcKey123")).toThrow(/http/);
+    expect(buildMobileOpenDeepLink({ sessionId: "sess 1", tab: "approvals" })).toBe(
+      "agy://open?tab=approvals&sessionId=sess+1",
+    );
+
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      });
+      return new Response(JSON.stringify({ code: 200, message: "success" }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const pushService = new RemotePushService({ fetchImpl: mockFetch });
+    // Skips when onlyWhenOffline=true and clients are online
+    const skippedRes = await pushService.sendNotification(
+      {
+        barkEnabled: true,
+        barkUrl: "https://api.day.app/myKey1",
+        onApproval: true,
+        onComplete: true,
+        onError: true,
+        onlyWhenOffline: true,
+      },
+      {
+        dedupKey: "k1",
+        title: "需要审批",
+        body: "测试内容",
+        hasOnlineClients: true,
+      },
+    );
+    expect(skippedRes).toEqual({ ok: true, skipped: true });
+    expect(calls).toHaveLength(0);
+
+    // Sends and deduplicates
+    const okRes = await pushService.sendNotification(
+      {
+        barkEnabled: true,
+        barkUrl: "https://api.day.app/myKey1",
+        onApproval: true,
+        onComplete: true,
+        onError: true,
+        onlyWhenOffline: true,
+      },
+      {
+        dedupKey: "k2",
+        title: "需要审批",
+        body: "允许执行命令",
+        sessionId: "sess-push-1",
+        tab: "approvals",
+        hasOnlineClients: false,
+      },
+    );
+    expect(okRes.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://api.day.app/myKey1");
+    expect(calls[0]?.body).toMatchObject({
+      title: "需要审批",
+      level: "timeSensitive",
+      url: "agy://open?tab=approvals&sessionId=sess-push-1",
+    });
+    const dupRes = await pushService.sendNotification(
+      {
+        barkEnabled: true,
+        barkUrl: "https://api.day.app/myKey1",
+        onApproval: true,
+        onComplete: true,
+        onError: true,
+        onlyWhenOffline: false,
+      },
+      { dedupKey: "k2", title: "需要审批", body: "重复" },
+    );
+    expect(dupRes).toEqual({ ok: true, skipped: true });
+    expect(calls).toHaveLength(1);
+
+    // LanWebUiServer integration: /api/push-settings + broadcastEvent offline push
+    const onPushChanged = vi.fn();
+    const server = new LanWebUiServer({
+      listSessions: async () => [],
+      getSessionTranscript: async () => ({
+        session: makeSession(),
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        isRunning: false,
+      }),
+      sendPrompt: async () => ({ turnId: "t1" }),
+      cancelTurn: async () => {},
+      respondPermission: async () => {},
+      respondAsk: async () => {},
+      onPushConfigChanged: onPushChanged,
+      pushFetchImpl: mockFetch,
+    });
+    const status = await server.start(0);
+    try {
+      const base = `http://127.0.0.1:${status.port}`;
+      const pairRes = await fetch(`${base}/api/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: status.pairingCode, label: "iPhone Test" }),
+      });
+      expect(pairRes.status).toBe(200);
+      const pairJson = (await pairRes.json()) as { token: string };
+      const headers = {
+        Authorization: `Bearer ${pairJson.token}`,
+        "Content-Type": "application/json",
+        "X-AGY-Remote": "1",
+      };
+
+      const putRes = await fetch(`${base}/api/push-settings`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          barkEnabled: true,
+          barkUrl: "https://api.day.app/devKey999/这里改成你自己的推送内容",
+          onlyWhenOffline: true,
+        }),
+      });
+      expect(putRes.status).toBe(200);
+      const putJson = (await putRes.json()) as { ok: boolean; push: { barkUrl: string } };
+      expect(putJson.push.barkUrl).toBe("https://api.day.app/devKey999");
+      expect(onPushChanged).toHaveBeenCalledTimes(1);
+
+      const getRes = await fetch(`${base}/api/push-settings`, { headers });
+      expect(getRes.status).toBe(200);
+
+      const testRes = await fetch(`${base}/api/push-settings/test`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      });
+      expect(testRes.status).toBe(200);
+
+      // Broadcast permission_request with 0 SSE clients -> triggers Bark push
+      server.broadcastEvent({
+        type: "permission_request",
+        sessionId: "sess-offline-1",
+        request: {
+          requestId: "perm-push-1",
+          sessionId: "sess-offline-1",
+          toolCallId: "tc-1",
+          toolKind: "command",
+          toolTitle: "运行构建脚本",
+          toolKey: "run_command",
+          reason: "需要授权运行",
+          rawInput: {},
+          options: [{ optionId: "o1", name: "Allow once", kind: "allow_once" }],
+          createdAt: Date.now(),
+        },
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(calls.some((c) => c.body.title === "需要权限审批")).toBe(true);
+    } finally {
+      await server.stop();
+    }
   });
 });

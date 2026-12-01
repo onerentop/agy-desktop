@@ -34,6 +34,8 @@ export interface SseManagerOptions {
   randomFn?: () => number;
   isOnlineFn?: () => boolean;
   livenessTimeoutMs?: number;
+  backgroundGraceMs?: number;
+  silentReconnectMs?: number;
 }
 
 export class SseManager {
@@ -43,11 +45,15 @@ export class SseManager {
   private readonly randomFn: () => number;
   private readonly isOnlineFn: () => boolean;
   private readonly livenessTimeoutMs: number;
+  private readonly backgroundGraceMs: number;
+  private readonly silentReconnectMs: number;
 
   private connectSeq = 0;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private livenessTimer: ReturnType<typeof setTimeout> | null = null;
+  private pauseGraceTimer: ReturnType<typeof setTimeout> | null = null;
+  private silentStatusTimer: ReturnType<typeof setTimeout> | null = null;
   private activeHandle: SseSubscriptionHandle | null = null;
   private resumeUnsubscribe: (() => void) | null = null;
   private pauseUnsubscribe: (() => void) | null = null;
@@ -66,6 +72,8 @@ export class SseManager {
       options.isOnlineFn ??
       (() => (typeof navigator !== "undefined" ? navigator.onLine !== false : true));
     this.livenessTimeoutMs = options.livenessTimeoutMs ?? DEFAULT_SSE_LIVENESS_TIMEOUT_MS;
+    this.backgroundGraceMs = Math.max(0, options.backgroundGraceMs ?? 0);
+    this.silentReconnectMs = Math.max(0, options.silentReconnectMs ?? 0);
   }
 
   getStatus(): ConnectionStatus {
@@ -82,24 +90,39 @@ export class SseManager {
     this.reconnectAttempt = 0;
     this.everConnected = false;
 
+    const enterBackgroundPause = () => {
+      if (!this.running || this.pausedInBackground) return;
+      this.pausedInBackground = true;
+      this.connectSeq += 1;
+      this.clearReconnectTimer();
+      this.clearLivenessTimer();
+      this.clearSilentStatusTimer();
+      const handle = this.activeHandle;
+      this.activeHandle = null;
+      if (handle) {
+        void handle.close().catch(() => {
+          // ignore
+        });
+      }
+    };
+
     this.pauseUnsubscribe =
       this.bridge.onAppPause?.(() => {
         if (!this.running || this.pausedInBackground) return;
-        this.pausedInBackground = true;
-        this.connectSeq += 1;
-        this.clearReconnectTimer();
-        this.clearLivenessTimer();
-        const handle = this.activeHandle;
-        this.activeHandle = null;
-        if (handle) {
-          void handle.close().catch(() => {
-            // ignore
-          });
+        if (this.backgroundGraceMs <= 0) {
+          enterBackgroundPause();
+          return;
         }
+        this.clearPauseGraceTimer();
+        this.pauseGraceTimer = setTimeout(() => {
+          this.pauseGraceTimer = null;
+          enterBackgroundPause();
+        }, this.backgroundGraceMs);
       }) ?? null;
 
     this.resumeUnsubscribe = this.bridge.onAppResume(() => {
       if (!this.running) return;
+      this.clearPauseGraceTimer();
       const wasPaused = this.pausedInBackground;
       this.pausedInBackground = false;
       if (wasPaused || this.status !== "live") {
@@ -115,6 +138,7 @@ export class SseManager {
 
   reconnectNow(): void {
     if (!this.running) return;
+    this.clearPauseGraceTimer();
     this.pausedInBackground = false;
     this.clearReconnectTimer();
     this.clearLivenessTimer();
@@ -131,6 +155,8 @@ export class SseManager {
     this.pausedInBackground = false;
     this.pendingResumeSync = false;
     this.connectSeq += 1;
+    this.clearPauseGraceTimer();
+    this.clearSilentStatusTimer();
     this.clearReconnectTimer();
     this.clearLivenessTimer();
     if (this.pauseUnsubscribe) {
@@ -150,6 +176,20 @@ export class SseManager {
     }
     if (emitDisconnected) {
       this.setStatus("disconnected");
+    }
+  }
+
+  private clearPauseGraceTimer(): void {
+    if (this.pauseGraceTimer !== null) {
+      clearTimeout(this.pauseGraceTimer);
+      this.pauseGraceTimer = null;
+    }
+  }
+
+  private clearSilentStatusTimer(): void {
+    if (this.silentStatusTimer !== null) {
+      clearTimeout(this.silentStatusTimer);
+      this.silentStatusTimer = null;
     }
   }
 
@@ -197,7 +237,16 @@ export class SseManager {
     }
     if (!this.running || seq !== this.connectSeq) return;
 
-    this.setStatus(this.everConnected ? "reconnecting" : "connecting");
+    this.clearSilentStatusTimer();
+    if (this.silentReconnectMs > 0 && this.pendingResumeSync && this.everConnected) {
+      this.silentStatusTimer = setTimeout(() => {
+        this.silentStatusTimer = null;
+        if (!this.running || seq !== this.connectSeq || this.status === "live") return;
+        this.setStatus("reconnecting");
+      }, this.silentReconnectMs);
+    } else {
+      this.setStatus(this.everConnected ? "reconnecting" : "connecting");
+    }
 
     let ticket: string;
     try {
@@ -226,6 +275,7 @@ export class SseManager {
     let erroredBeforeResolve = false;
 
     const markLiveAndSync = () => {
+      this.clearSilentStatusTimer();
       const wasReconnect =
         this.everConnected || this.reconnectAttempt > 0 || this.pendingResumeSync;
       this.pendingResumeSync = false;
@@ -312,6 +362,7 @@ export class SseManager {
 
   private scheduleReconnect(reason?: string): void {
     if (!this.running) return;
+    this.clearSilentStatusTimer();
     const online = this.isOnlineFn();
     this.setStatus(online ? "reconnecting" : "offline", reason);
 

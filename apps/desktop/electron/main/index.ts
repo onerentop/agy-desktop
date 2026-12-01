@@ -605,6 +605,17 @@ app
 
     lanWebUiServer = new LanWebUiServer({
       devicesFilePath: path.join(userDataDir, "data", "lan-paired-devices.json"),
+      onPushConfigChanged: async (push) => {
+        const curCfg = await activeAgent.getConfig();
+        await activeAgent.updateConfig({
+          lanWebUi: {
+            enabled: curCfg.lanWebUi?.enabled ?? Boolean(lanWebUiServer?.getStatus().running),
+            port: curCfg.lanWebUi?.port ?? (lanWebUiServer?.getStatus().port ?? 39393),
+            allowRemoteFullAccess: curCfg.lanWebUi?.allowRemoteFullAccess ?? false,
+            push,
+          },
+        });
+      },
       translateThought: (text, targetLang) =>
         activeThoughtTranslator.translateThought(text, targetLang),
       transcribeVoice: (input) =>
@@ -882,6 +893,7 @@ app
             path.join(userDataDir, "browser-screenshots"),
             path.join(userDataDir, "pasted-images"),
             path.join(userDataDir, "profiles"),
+            remoteAttachmentsDir,
             ...projectRoots,
           ],
           approvedFiles: activeAgent.getApprovedToolImagePaths(),
@@ -1228,6 +1240,17 @@ app
         lanWebUiServer?.setAllowRemoteFullAccess(Boolean(cfg.lanWebUi.allowRemoteFullAccess), {
           audit: false,
         });
+      }
+      if (cfg?.lanWebUi?.push) {
+        try {
+          lanWebUiServer?.setPushConfig(cfg.lanWebUi.push, { audit: false });
+        } catch (err) {
+          diagnosticsLogger.log(
+            "main",
+            "warn",
+            `Failed to apply saved Bark push config: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
       if (cfg?.lanWebUi?.enabled) {
         void lanWebUiServer?.start(cfg.lanWebUi.port).catch((err) => {

@@ -1,3 +1,4 @@
+import type { RemotePushConfig } from "@agy-desktop/shared";
 import {
   ArrowRightLeft,
   Bell,
@@ -13,6 +14,7 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  Send,
   ShieldAlert,
   Smartphone,
   Sun,
@@ -20,9 +22,10 @@ import {
   Volume2,
   Wifi,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { QuotaSummaryPanel } from "../components/QuotaSheet.tsx";
 import { showToast } from "../components/ToastHost.tsx";
+import { createApiClient } from "../services/apiClient.ts";
 import { getMobileBridge } from "../services/nativeBridge.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import type {
@@ -127,8 +130,46 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const [probingId, setProbingId] = useState<string | null>(null);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [barkPush, setBarkPush] = useState<RemotePushConfig>({
+    barkEnabled: false,
+    barkUrl: "",
+    onApproval: true,
+    onComplete: true,
+    onError: true,
+    onlyWhenOffline: false,
+  });
+  const [barkLoading, setBarkLoading] = useState(false);
+  const [barkSaving, setBarkSaving] = useState(false);
+  const [barkTesting, setBarkTesting] = useState(false);
 
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? null;
+  const canRemotePush = Boolean(capabilities.remotePush && activeHost?.token);
+
+  useEffect(() => {
+    if (!canRemotePush || !activeHost?.baseUrl || !activeHost.token) return;
+    let cancelled = false;
+    setBarkLoading(true);
+    const client = createApiClient({
+      baseUrl: activeHost.baseUrl,
+      token: activeHost.token,
+    });
+    void client
+      .getPushSettings()
+      .then((res) => {
+        if (!cancelled && res?.push) {
+          setBarkPush(res.push);
+        }
+      })
+      .catch(() => {
+        // ignore older host or transient fetch error
+      })
+      .finally(() => {
+        if (!cancelled) setBarkLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canRemotePush, activeHost?.id, activeHost?.baseUrl, activeHost?.token]);
   const connMeta = getConnectionStatusMeta(connectionStatus);
   const bridge = getMobileBridge();
   const bridgeLabel =
@@ -456,6 +497,124 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               );
             })}
           </div>
+
+          {canRemotePush ? (
+            <div className="mt-1 space-y-2.5 border-t border-[var(--border-hairline)] pt-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    后台锁屏推送（Bark）
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    切后台或锁屏时由桌面端推送，点击通知可直达自签 App
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  disabled={barkLoading}
+                  aria-checked={barkPush.barkEnabled}
+                  aria-label="启用 Bark 后台推送"
+                  onClick={() =>
+                    setBarkPush((prev) => ({ ...prev, barkEnabled: !prev.barkEnabled }))
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                    barkPush.barkEnabled ? "bg-[var(--accent-brand)]" : "bg-[var(--bg-active)]"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
+                      barkPush.barkEnabled ? "translate-x-[22px]" : "translate-x-[3px]"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <input
+                type="url"
+                value={barkPush.barkUrl}
+                onChange={(e) => setBarkPush((prev) => ({ ...prev, barkUrl: e.target.value }))}
+                placeholder="https://api.day.app/你的Key（或自建 Bark 地址）"
+                aria-label="Bark 推送 URL"
+                className="h-9 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 font-mono text-[12px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
+              />
+
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={barkPush.onlyWhenOffline}
+                    onChange={(e) =>
+                      setBarkPush((prev) => ({ ...prev, onlyWhenOffline: e.target.checked }))
+                    }
+                    className="h-3.5 w-3.5 accent-[var(--accent-brand)]"
+                  />
+                  <span>仅手机离线时推送</span>
+                </label>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={barkTesting || !barkPush.barkUrl.trim() || !activeHost?.token}
+                    onClick={() => {
+                      if (!activeHost?.baseUrl || !activeHost.token) return;
+                      setBarkTesting(true);
+                      const client = createApiClient({
+                        baseUrl: activeHost.baseUrl,
+                        token: activeHost.token,
+                      });
+                      void client
+                        .testPushSettings(barkPush.barkUrl)
+                        .then((res) => {
+                          showToast(
+                            res.ok ? "测试推送已发送，请留意手机通知" : res.error || "测试推送失败",
+                            res.ok ? "success" : "error",
+                          );
+                        })
+                        .catch((err) => {
+                          showToast(err instanceof Error ? err.message : "测试推送失败", "error");
+                        })
+                        .finally(() => setBarkTesting(false));
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] active:scale-95 disabled:opacity-45"
+                  >
+                    <Send className="h-3 w-3" />
+                    <span>{barkTesting ? "发送中…" : "测试"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={barkSaving || !activeHost?.token}
+                    onClick={() => {
+                      if (!activeHost?.baseUrl || !activeHost.token) return;
+                      setBarkSaving(true);
+                      const client = createApiClient({
+                        baseUrl: activeHost.baseUrl,
+                        token: activeHost.token,
+                      });
+                      void client
+                        .updatePushSettings({
+                          ...barkPush,
+                          onApproval: notificationPrefs.onApproval,
+                          onComplete: notificationPrefs.onComplete,
+                          onError: notificationPrefs.onError,
+                        })
+                        .then((res) => {
+                          if (res?.push) setBarkPush(res.push);
+                          showToast("Bark 后台推送已保存", "success");
+                        })
+                        .catch((err) => {
+                          showToast(err instanceof Error ? err.message : "保存失败", "error");
+                        })
+                        .finally(() => setBarkSaving(false));
+                    }}
+                    className="btn-cobalt inline-flex h-8 items-center rounded-[10px] px-3 text-[11.5px] font-semibold active:scale-95 disabled:opacity-45"
+                  >
+                    <span>{barkSaving ? "保存中…" : "保存"}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </section>
 
         {/* Account & Model Quota Card */}

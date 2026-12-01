@@ -4,6 +4,7 @@ import type {
   Project,
   QueuedPromptItem,
   QuotaStatus,
+  RemotePushConfig,
   ReviewSnapshot,
   RollbackResult,
   Session,
@@ -193,7 +194,7 @@ export class MobileApiClient {
   }
 
   private async request<T>(
-    method: "GET" | "POST" | "PATCH" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
     options?: {
       body?: unknown;
@@ -296,6 +297,24 @@ export class MobileApiClient {
 
   async getStatus(): Promise<RemoteStatusResponse> {
     return this.request<RemoteStatusResponse>("GET", "/api/status");
+  }
+
+  async getPushSettings(): Promise<{ ok: boolean; push: RemotePushConfig }> {
+    return this.request<{ ok: boolean; push: RemotePushConfig }>("GET", "/api/push-settings");
+  }
+
+  async updatePushSettings(
+    patch: Partial<RemotePushConfig>,
+  ): Promise<{ ok: boolean; push: RemotePushConfig }> {
+    return this.request<{ ok: boolean; push: RemotePushConfig }>("PUT", "/api/push-settings", {
+      body: patch,
+    });
+  }
+
+  async testPushSettings(barkUrl?: string): Promise<{ ok: boolean; error?: string }> {
+    return this.request<{ ok: boolean; error?: string }>("POST", "/api/push-settings/test", {
+      body: barkUrl?.trim() ? { barkUrl: barkUrl.trim() } : {},
+    });
   }
 
   async issueSseTicket(): Promise<SseTicketResponse> {

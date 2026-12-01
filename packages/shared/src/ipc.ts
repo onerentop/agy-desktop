@@ -1013,7 +1013,11 @@ export interface AgyDesktopApi {
     setQrTarget: (url: string | null) => Promise<LanWebUiStatus>;
     startTunnel: () => Promise<LanWebUiStatus>;
     stopTunnel: () => Promise<LanWebUiStatus>;
-    updateSettings: (patch: { allowRemoteFullAccess?: boolean }) => Promise<LanWebUiStatus>;
+    updateSettings: (patch: {
+      allowRemoteFullAccess?: boolean;
+      push?: Partial<import("./domain.ts").RemotePushConfig>;
+    }) => Promise<LanWebUiStatus>;
+    testPush: (override?: { barkUrl?: string }) => Promise<{ ok: boolean; error?: string }>;
   };
   relay: {
     getStatus: () => Promise<RelayClientState>;
