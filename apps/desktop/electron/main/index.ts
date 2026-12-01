@@ -508,6 +508,12 @@ app
     builtInBrowserMcp.setOnVisualRendered(({ sessionId, visualRender }) => {
       agentBridge?.recordRenderedVisual(sessionId, visualRender);
     });
+    builtInBrowserMcp.setOnOrchestratorHandoff((input) => {
+      if (!agentBridge) {
+        return { ok: false, message: "Agent bridge is not initialized." };
+      }
+      return agentBridge.handleOrchestratorHandoff(input);
+    });
     builtInBrowserMcp.setSessionAllowedRootsResolver(async (sessionId) => {
       const roots: string[] = [];
       if (sessionId) {
@@ -695,6 +701,53 @@ app
           models: latestCfg.cachedModels ?? [],
           defaultModelId: latestCfg.defaultModelId ?? null,
           defaultThoughtLevel: latestCfg.defaultThoughtLevel ?? null,
+          orchestratorSettings: latestCfg.orchestratorSettings,
+          sessionOrchestratorOverrides: latestCfg.sessionOrchestratorOverrides ?? {},
+          cliModelLabels: latestCfg.cachedCliModelLabels ?? [],
+        };
+      },
+      updateOrchestratorSettings: async (input) => {
+        const latestCfg = await activeAgent.getConfig();
+        const nextOrchestrator = input.orchestratorSettings
+          ? {
+              ...latestCfg.orchestratorSettings,
+              ...input.orchestratorSettings,
+            }
+          : latestCfg.orchestratorSettings;
+        let nextOverrides = latestCfg.sessionOrchestratorOverrides ?? {};
+        if (input.sessionId && input.sessionOverride !== undefined) {
+          if (
+            input.sessionOverride === null ||
+            (!input.sessionOverride.plannerModelId && !input.sessionOverride.plannerThoughtLevel)
+          ) {
+            const copy = { ...nextOverrides };
+            delete copy[input.sessionId];
+            nextOverrides = copy;
+          } else {
+            const existingSession = await activeHost
+              .call("session.get", { id: input.sessionId })
+              .catch(() => null);
+            if (!existingSession) {
+              throw Object.assign(new Error(`Session not found: ${input.sessionId}`), {
+                statusCode: 404,
+              });
+            }
+            nextOverrides = {
+              ...nextOverrides,
+              [input.sessionId]: {
+                plannerModelId: input.sessionOverride.plannerModelId ?? null,
+                plannerThoughtLevel: input.sessionOverride.plannerThoughtLevel ?? null,
+              },
+            };
+          }
+        }
+        const updated = await activeAgent.updateConfig({
+          orchestratorSettings: nextOrchestrator,
+          sessionOrchestratorOverrides: nextOverrides,
+        });
+        return {
+          orchestratorSettings: updated.orchestratorSettings,
+          sessionOrchestratorOverrides: updated.sessionOrchestratorOverrides ?? {},
         };
       },
       createSession: async (input) => {

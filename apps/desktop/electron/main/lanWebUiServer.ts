@@ -7,14 +7,17 @@ import {
   type AttachmentInput,
   type BackgroundTaskOutput,
   type BackgroundTaskSummary,
+  type CliModelLabel,
   type ComputerGrantNeededEvent,
   type ComputerPolicyChangedEvent,
   type ComputerUsePolicyState,
   type FileTreeNode,
+  isAnyOrchestratorModel,
   isValidVisualRenderId,
   type LanPairedDevice,
   type LanWebUiStatus,
   type ModelOption,
+  type OrchestratorSettings,
   type PendingAskRequest,
   type PendingPermissionRequest,
   type PermissionMode,
@@ -27,6 +30,7 @@ import {
   type RollbackResult,
   type Session,
   type SessionMode,
+  type SessionOrchestratorOverride,
   type SessionTodo,
   type TailscaleStatus,
   type TranscriptBlock,
@@ -166,6 +170,17 @@ export interface LanWebUiDelegate {
     models: ModelOption[];
     defaultModelId: string | null;
     defaultThoughtLevel: string | null;
+    orchestratorSettings: OrchestratorSettings;
+    sessionOrchestratorOverrides: Record<string, SessionOrchestratorOverride>;
+    cliModelLabels: CliModelLabel[];
+  }>;
+  updateOrchestratorSettings?: (input: {
+    orchestratorSettings?: Partial<OrchestratorSettings>;
+    sessionId?: string | null;
+    sessionOverride?: SessionOrchestratorOverride | null;
+  }) => Promise<{
+    orchestratorSettings: OrchestratorSettings;
+    sessionOrchestratorOverrides: Record<string, SessionOrchestratorOverride>;
   }>;
   createSession?: (input: {
     projectId: string | null;
@@ -1925,6 +1940,7 @@ export class LanWebUiServer {
             capabilities: {
               projects: Boolean(this.delegate.listProjects),
               models: Boolean(this.delegate.listModels),
+              orchestratorSettings: Boolean(this.delegate.updateOrchestratorSettings),
               createSession: Boolean(this.delegate.createSession),
               updateSession: Boolean(this.delegate.updateSession),
               deleteSession: Boolean(this.delegate.deleteSession),
@@ -2048,6 +2064,153 @@ export class LanWebUiServer {
           }
           const models = await this.delegate.listModels();
           sendJson(res, 200, models);
+          return;
+        }
+
+        if (
+          (method === "PATCH" || method === "POST") &&
+          pathname === "/api/models/orchestrator"
+        ) {
+          if (!this.delegate.updateOrchestratorSettings) {
+            sendJson(res, 501, { error: "Orchestrator settings endpoint is not configured" });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const isStrOrNullOrUndef = (v: unknown) =>
+            v === undefined || v === null || typeof v === "string";
+          const VALID_ORCH_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+          const normalizeModelIdField = (rawVal: unknown, fieldName: string): string | null | undefined => {
+            if (rawVal === undefined) return undefined;
+            if (rawVal === null) return null;
+            if (typeof rawVal !== "string") {
+              throw new HttpRequestError(400, `Invalid ${fieldName}: must be string or null`);
+            }
+            const trimmed = rawVal.trim();
+            if (!trimmed) return null;
+            if (trimmed.length > 128) {
+              throw new HttpRequestError(400, `Invalid ${fieldName}: exceeds maximum length`);
+            }
+            if (isAnyOrchestratorModel(trimmed)) {
+              throw new HttpRequestError(
+                400,
+                `Invalid ${fieldName}: virtual or cloud orchestrator model cannot be used as Planner/Executor`,
+              );
+            }
+            return trimmed;
+          };
+          const normalizeEffortField = (rawVal: unknown, fieldName: string): string | null | undefined => {
+            if (rawVal === undefined) return undefined;
+            if (rawVal === null) return null;
+            if (typeof rawVal !== "string") {
+              throw new HttpRequestError(400, `Invalid ${fieldName}: must be string or null`);
+            }
+            const trimmed = rawVal.trim().toLowerCase();
+            if (!trimmed) return null;
+            if (!VALID_ORCH_EFFORTS.has(trimmed)) {
+              throw new HttpRequestError(400, `Invalid ${fieldName}: unsupported reasoning level`);
+            }
+            return trimmed;
+          };
+
+          let orchestratorSettings: Partial<OrchestratorSettings> | undefined;
+          if (body.orchestratorSettings !== undefined) {
+            if (
+              !body.orchestratorSettings ||
+              typeof body.orchestratorSettings !== "object" ||
+              Array.isArray(body.orchestratorSettings)
+            ) {
+              sendJson(res, 400, { error: "Invalid orchestratorSettings payload" });
+              return;
+            }
+            const raw = body.orchestratorSettings as Record<string, unknown>;
+            if (
+              !isStrOrNullOrUndef(raw.plannerModelId) ||
+              !isStrOrNullOrUndef(raw.plannerThoughtLevel) ||
+              !isStrOrNullOrUndef(raw.executorModelId) ||
+              !isStrOrNullOrUndef(raw.executorThoughtLevel)
+            ) {
+              sendJson(res, 400, { error: "Invalid orchestratorSettings field types" });
+              return;
+            }
+            const plannerModelId = normalizeModelIdField(raw.plannerModelId, "plannerModelId");
+            const plannerThoughtLevel = normalizeEffortField(
+              raw.plannerThoughtLevel,
+              "plannerThoughtLevel",
+            );
+            const executorModelId = normalizeModelIdField(raw.executorModelId, "executorModelId");
+            const executorThoughtLevel = normalizeEffortField(
+              raw.executorThoughtLevel,
+              "executorThoughtLevel",
+            );
+            orchestratorSettings = {
+              ...(plannerModelId !== undefined ? { plannerModelId } : {}),
+              ...(plannerThoughtLevel !== undefined ? { plannerThoughtLevel } : {}),
+              ...(executorModelId !== undefined ? { executorModelId } : {}),
+              ...(executorThoughtLevel !== undefined ? { executorThoughtLevel } : {}),
+            };
+          }
+
+          let sessionId: string | null | undefined;
+          let sessionOverride: SessionOrchestratorOverride | null | undefined;
+          if (body.sessionId !== undefined) {
+            if (body.sessionId === null) {
+              sessionId = null;
+            } else if (typeof body.sessionId === "string") {
+              const trimmedSid = body.sessionId.trim();
+              if (trimmedSid.length > 128) {
+                sendJson(res, 400, { error: "Invalid sessionId: exceeds maximum length" });
+                return;
+              }
+              sessionId = trimmedSid || null;
+            } else {
+              sendJson(res, 400, { error: "Invalid sessionId" });
+              return;
+            }
+          }
+          if (body.sessionOverride !== undefined) {
+            if (body.sessionOverride === null) {
+              sessionOverride = null;
+            } else if (
+              typeof body.sessionOverride === "object" &&
+              !Array.isArray(body.sessionOverride)
+            ) {
+              const rawOv = body.sessionOverride as Record<string, unknown>;
+              if (
+                !isStrOrNullOrUndef(rawOv.plannerModelId) ||
+                !isStrOrNullOrUndef(rawOv.plannerThoughtLevel)
+              ) {
+                sendJson(res, 400, { error: "Invalid sessionOverride field types" });
+                return;
+              }
+              const ovPlannerModelId = normalizeModelIdField(
+                rawOv.plannerModelId,
+                "sessionOverride.plannerModelId",
+              );
+              const ovPlannerThoughtLevel = normalizeEffortField(
+                rawOv.plannerThoughtLevel,
+                "sessionOverride.plannerThoughtLevel",
+              );
+              sessionOverride = {
+                plannerModelId: ovPlannerModelId ?? null,
+                plannerThoughtLevel: ovPlannerThoughtLevel ?? null,
+              };
+            } else {
+              sendJson(res, 400, { error: "Invalid sessionOverride payload" });
+              return;
+            }
+          }
+
+          if (sessionOverride !== undefined && sessionOverride !== null && !sessionId) {
+            sendJson(res, 400, { error: "sessionId is required when setting sessionOverride" });
+            return;
+          }
+
+          const updated = await this.delegate.updateOrchestratorSettings({
+            orchestratorSettings,
+            sessionId,
+            sessionOverride,
+          });
+          sendJson(res, 200, updated);
           return;
         }
 
@@ -3261,7 +3424,13 @@ export class LanWebUiServer {
         sendJson(res, err.statusCode, { error: err.message });
         return;
       }
-      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      const statusCode =
+        err &&
+        typeof err === "object" &&
+        typeof (err as { statusCode?: unknown }).statusCode === "number"
+          ? (err as { statusCode: number }).statusCode
+          : 500;
+      sendJson(res, statusCode, { error: err instanceof Error ? err.message : String(err) });
     }
   }
 }

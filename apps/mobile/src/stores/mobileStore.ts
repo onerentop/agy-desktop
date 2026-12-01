@@ -1,13 +1,17 @@
 import {
   type BackgroundTaskSummary,
-  isCloudOrchestratorModel,
+  type CliModelLabel,
+  CUSTOM_ORCHESTRATOR_MODEL_ID,
+  isAnyOrchestratorModel,
   mergeNormalizedModelCatalog,
   type ModelOption,
+  type OrchestratorSettings,
   type PlanApproval,
   type Project,
   type ReviewSnapshot,
   type RollbackResult,
   type Session,
+  type SessionOrchestratorOverride,
   type SessionTodo,
   type WorktreeProbeResult,
 } from "@agy-desktop/shared";
@@ -61,6 +65,8 @@ import {
   type SteerPromptResponse,
   type TranscriptViewState,
   type TranslateThoughtResponse,
+  type UpdateOrchestratorSettingsPayload,
+  type UpdateOrchestratorSettingsResponse,
   type UpdateSessionPayload,
   type UploadedAttachmentResult,
   type VisualRenderContentResponse,
@@ -721,6 +727,9 @@ export interface MobileStoreState {
   models: ModelOption[];
   defaultModelId: string | null;
   defaultThoughtLevel: string | null;
+  orchestratorSettings: OrchestratorSettings | null;
+  sessionOrchestratorOverrides: Record<string, SessionOrchestratorOverride>;
+  cliModelLabels: CliModelLabel[];
   sessions: Session[];
   activeSessionId: string | null;
 
@@ -801,6 +810,9 @@ export interface MobileStoreState {
   selectSession: (sessionId: string | null) => Promise<void>;
   createSession: (input: CreateSessionPayload) => Promise<Session>;
   updateSession: (sessionId: string, patch: UpdateSessionPayload) => Promise<Session>;
+  updateOrchestratorSettings: (
+    payload: UpdateOrchestratorSettingsPayload,
+  ) => Promise<UpdateOrchestratorSettingsResponse>;
   deleteSession: (sessionId: string) => Promise<void>;
   forkSession: (sessionId: string, title?: string) => Promise<Session>;
   fetchSessionMarkdown: (sessionId: string) => Promise<{ title: string; markdown: string }>;
@@ -1007,6 +1019,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     models: [],
     defaultModelId: null,
     defaultThoughtLevel: null,
+    orchestratorSettings: null,
+    sessionOrchestratorOverrides: {},
+    cliModelLabels: [],
     sessions: [],
     activeSessionId: null,
 
@@ -1196,6 +1211,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
               models: [],
               defaultModelId: null,
               defaultThoughtLevel: null,
+              orchestratorSettings: null,
+              sessionOrchestratorOverrides: {},
+              cliModelLabels: [],
               sessions: [],
               activeSessionId: null,
               transcript: { ...EMPTY_TRANSCRIPT },
@@ -1244,6 +1262,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         models: [],
         defaultModelId: null,
         defaultThoughtLevel: null,
+        orchestratorSettings: null,
+        sessionOrchestratorOverrides: {},
+        cliModelLabels: [],
         sessions: [],
         activeSessionId: null,
         transcript: { ...EMPTY_TRANSCRIPT },
@@ -1410,6 +1431,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
                   models: res.models,
                   defaultModelId: res.defaultModelId,
                   defaultThoughtLevel: res.defaultThoughtLevel,
+                  orchestratorSettings: res.orchestratorSettings ?? null,
+                  sessionOrchestratorOverrides: res.sessionOrchestratorOverrides ?? {},
+                  cliModelLabels: res.cliModelLabels ?? [],
                 });
               }
             })
@@ -1495,9 +1519,17 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       set({
         connectionStatus: "disconnected",
         connectionError: null,
+        capabilities: { ...DEFAULT_REMOTE_CAPABILITIES },
+        allowRemoteFullAccess: false,
         deviceId: null,
+        deviceLabel: null,
         projects: [],
         models: [],
+        defaultModelId: null,
+        defaultThoughtLevel: null,
+        orchestratorSettings: null,
+        sessionOrchestratorOverrides: {},
+        cliModelLabels: [],
         sessions: [],
         activeSessionId: null,
         transcript: { ...EMPTY_TRANSCRIPT },
@@ -1675,6 +1707,18 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
             ? { ...state.transcript, session: updated }
             : state.transcript,
       }));
+      return updated;
+    },
+
+    async updateOrchestratorSettings(
+      payload: UpdateOrchestratorSettingsPayload,
+    ): Promise<UpdateOrchestratorSettingsResponse> {
+      const client = ensureClientForActiveHost();
+      const updated = await client.updateOrchestratorSettings(payload);
+      set({
+        orchestratorSettings: updated.orchestratorSettings,
+        sessionOrchestratorOverrides: updated.sessionOrchestratorOverrides,
+      });
       return updated;
     },
 
@@ -2316,13 +2360,17 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       if (event.type === "config_options_updated") {
         if (Array.isArray(event.models) && event.models.length > 0) {
           const mergedModels = mergeNormalizedModelCatalog(event.models, get().models);
-          const nextDefaultModelId = event.currentModelId ?? get().defaultModelId;
+          const currentDefaultModelId = get().defaultModelId;
+          const nextDefaultModelId =
+            currentDefaultModelId === CUSTOM_ORCHESTRATOR_MODEL_ID
+              ? CUSTOM_ORCHESTRATOR_MODEL_ID
+              : (event.currentModelId ?? currentDefaultModelId);
           const nextDefaultObj =
             mergedModels.find((m) => m.id === nextDefaultModelId) ?? nextDefaultModelId;
           set({
             models: mergedModels,
             defaultModelId: nextDefaultModelId,
-            defaultThoughtLevel: isCloudOrchestratorModel(nextDefaultObj)
+            defaultThoughtLevel: isAnyOrchestratorModel(nextDefaultObj)
               ? null
               : (event.currentThoughtLevel ?? get().defaultThoughtLevel),
           });
@@ -2835,6 +2883,9 @@ export function resetMobileStoreForTest(): void {
     models: [],
     defaultModelId: null,
     defaultThoughtLevel: null,
+    orchestratorSettings: null,
+    sessionOrchestratorOverrides: {},
+    cliModelLabels: [],
     sessions: [],
     activeSessionId: null,
     transcript: { ...EMPTY_TRANSCRIPT },

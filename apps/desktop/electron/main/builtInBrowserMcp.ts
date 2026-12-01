@@ -839,10 +839,52 @@ const VISUAL_RENDER_MCP_TOOLS: McpToolDefinition[] = [
   },
 ];
 
+export const ORCHESTRATOR_EXIT_PLAN_TOOL_NAME = "orchestrator_exit_plan";
+export const ORCHESTRATOR_ENTER_PLAN_TOOL_NAME = "orchestrator_enter_plan";
+
+const ORCHESTRATOR_HANDOFF_MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+    description:
+      "Hand off from the read-only Planner phase to the Executor model inside [PLAN-EXECUTE PROTOCOL]. Call this ONLY when you are ready with a concrete implementation plan (files, symbols, exact steps, verification commands, and Re-plan if conditions). Do not call other tools afterwards in this phase.",
+    inputSchema: {
+      type: "object",
+      required: ["plan"],
+      properties: {
+        plan: {
+          type: "string",
+          description:
+            "Complete step-by-step execution plan for the Executor model (target files, symbols, concrete edits, verification commands, edge cases, and a short 'Re-plan if:' section).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: ORCHESTRATOR_ENTER_PLAN_TOOL_NAME,
+    description:
+      "Hand control back to the Planner model inside [PLAN-EXECUTE PROTOCOL] when an execution step or check fails twice, codebase assumptions differ from the plan, an unmade design choice arises, or [plan review due] triggers.",
+    inputSchema: {
+      type: "object",
+      required: ["reason"],
+      properties: {
+        reason: {
+          type: "string",
+          description:
+            "Concise handback report: completed steps, verification outputs, repeated errors or mismatched assumptions, and remaining steps.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
 const CORE_MCP_TOOL_NAMES = new Set<string>([
   "delegate_task",
   "browser_open",
   VISUAL_RENDER_TOOL_NAME,
+  ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+  ORCHESTRATOR_ENTER_PLAN_TOOL_NAME,
 ]);
 
 const DEFERRED_PROXY_MCP_TOOLS: McpToolDefinition[] = [
@@ -930,6 +972,7 @@ export function selectMcpToolsForSession(input: {
   hasComputerUse: boolean;
   hasRemoteSsh: boolean;
   hasVisualRender?: boolean;
+  hasOrchestratorHandoff?: boolean;
   policy: SessionMcpToolPolicy | null;
   deferSecondaryTools?: boolean;
 }): {
@@ -938,6 +981,7 @@ export function selectMcpToolsForSession(input: {
   includeComputerUse: boolean;
   includeRemoteSsh: boolean;
   includeVisualRender: boolean;
+  includeOrchestratorHandoff: boolean;
   tools: McpToolDefinition[];
   deferredTools: McpToolDefinition[];
   allTools: McpToolDefinition[];
@@ -947,6 +991,7 @@ export function selectMcpToolsForSession(input: {
     hasComputerUse,
     hasRemoteSsh,
     hasVisualRender,
+    hasOrchestratorHandoff,
     policy,
     deferSecondaryTools,
   } = input;
@@ -967,6 +1012,7 @@ export function selectMcpToolsForSession(input: {
       allowSet.has(VISUAL_RENDER_TOOL_NAME));
 
   const includeOrchestration = hasSessionOrchestration && !policy?.isWorker;
+  const includeOrchestratorHandoff = Boolean(hasOrchestratorHandoff) && !policy?.isWorker;
 
   const includeComputerUse =
     hasComputerUse && (policy ? policy.computerUseEnabled && !policy.isWorker : true);
@@ -982,6 +1028,7 @@ export function selectMcpToolsForSession(input: {
     ...(includeBrowser ? BROWSER_MCP_TOOLS : []),
     ...(includeVisualRender ? VISUAL_RENDER_MCP_TOOLS : []),
     ...(includeOrchestration ? SESSION_ORCHESTRATION_MCP_TOOLS : []),
+    ...(includeOrchestratorHandoff ? ORCHESTRATOR_HANDOFF_MCP_TOOLS : []),
     ...(includeComputerUse ? COMPUTER_USE_MCP_TOOLS : []),
     ...(includeRemoteSsh ? REMOTE_SSH_MCP_TOOLS : []),
   ];
@@ -994,6 +1041,7 @@ export function selectMcpToolsForSession(input: {
       includeComputerUse,
       includeRemoteSsh,
       includeVisualRender,
+      includeOrchestratorHandoff,
       tools: canonicalAll,
       deferredTools: [],
       allTools: canonicalAll,
@@ -1022,6 +1070,7 @@ export function selectMcpToolsForSession(input: {
     includeComputerUse,
     includeRemoteSsh,
     includeVisualRender,
+    includeOrchestratorHandoff,
     tools,
     deferredTools: canonicalDeferred,
     allTools: canonicalAll,
@@ -1131,6 +1180,13 @@ export class BuiltInBrowserMcpServer {
   private prewarmFallbackSessionResolver:
     | ((prewarmSessionId: string) => Promise<string | null> | string | null)
     | null = null;
+  private orchestratorHandoffHandler:
+    | ((input: {
+        sessionId: string;
+        type: "exit_plan" | "enter_plan";
+        payload: string;
+      }) => { ok: boolean; message: string })
+    | null = null;
   private server: http.Server | null = null;
   private port: number | null = null;
 
@@ -1199,6 +1255,18 @@ export class BuiltInBrowserMcpServer {
     resolver: ((prewarmSessionId: string) => Promise<string | null> | string | null) | null,
   ): void {
     this.prewarmFallbackSessionResolver = resolver;
+  }
+
+  setOnOrchestratorHandoff(
+    handler:
+      | ((input: {
+          sessionId: string;
+          type: "exit_plan" | "enter_plan";
+          payload: string;
+        }) => { ok: boolean; message: string })
+      | null,
+  ): void {
+    this.orchestratorHandoffHandler = handler;
   }
 
   setSessionOrchestration(service: SessionOrchestrationMcpService | null): void {
@@ -1560,6 +1628,7 @@ export class BuiltInBrowserMcpServer {
           hasComputerUse: Boolean(this.computerUse),
           hasRemoteSsh: Boolean(this.remoteSsh),
           hasVisualRender: Boolean(this.visualRenderStore),
+          hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
           policy,
           deferSecondaryTools: this.deferSecondaryTools,
         });
@@ -1577,6 +1646,11 @@ export class BuiltInBrowserMcpServer {
         if (selected.includeOrchestration) {
           parts.push(
             "Cross-session orchestration is enabled: use delegate_task/task_status/task_cancel to run child subagent sessions (for 2+ parallel subtasks, ALWAYS pass them together in ONE delegate_task({ tasks: [...] }) call so all child subagents start concurrently in true parallel and block together until all settle) and session_list/session_read/session_send (plus session_wait/session_launch/session_interrupt via tool_call) to inspect and coordinate other desktop sessions.",
+          );
+        }
+        if (selected.includeOrchestratorHandoff) {
+          parts.push(
+            "Two-phase Plan-and-Execute handoff tools (`orchestrator_exit_plan`, `orchestrator_enter_plan`) are available ONLY when a turn includes a `[PLAN-EXECUTE PROTOCOL]` or `[PLAN REVIEW]` directive.",
           );
         }
         if (selected.includeComputerUse) {
@@ -1617,6 +1691,7 @@ export class BuiltInBrowserMcpServer {
           hasComputerUse: Boolean(this.computerUse),
           hasRemoteSsh: Boolean(this.remoteSsh),
           hasVisualRender: Boolean(this.visualRenderStore),
+          hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
           policy,
           deferSecondaryTools: this.deferSecondaryTools,
         });
@@ -1686,6 +1761,7 @@ export class BuiltInBrowserMcpServer {
         hasComputerUse: Boolean(this.computerUse),
         hasRemoteSsh: Boolean(this.remoteSsh),
         hasVisualRender: Boolean(this.visualRenderStore),
+        hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
         policy,
         deferSecondaryTools: this.deferSecondaryTools,
       });
@@ -1713,6 +1789,11 @@ export class BuiltInBrowserMcpServer {
     let result: unknown;
     if (this.visualRenderStore && name === VISUAL_RENDER_TOOL_NAME) {
       result = await this.handleVisualRenderToolCall(args, callerSessionId);
+    } else if (
+      this.orchestratorHandoffHandler &&
+      (name === ORCHESTRATOR_EXIT_PLAN_TOOL_NAME || name === ORCHESTRATOR_ENTER_PLAN_TOOL_NAME)
+    ) {
+      result = this.handleOrchestratorHandoffToolCall(name, args, callerSessionId);
     } else if (this.sessionOrchestration?.isOrchestrationTool(name)) {
       result = await this.sessionOrchestration.handleToolCall(name, args, callerSessionId, signal);
     } else if (this.computerUse && name.startsWith("computer_")) {
@@ -1723,6 +1804,47 @@ export class BuiltInBrowserMcpServer {
       result = await this.handleToolCall(name, args);
     }
     return compactMcpToolResult(result);
+  }
+
+  private handleOrchestratorHandoffToolCall(
+    name: string,
+    args: Record<string, unknown>,
+    callerSessionId: string | null,
+  ): { content: Array<{ type: "text"; text: string }>; isError?: boolean } {
+    if (!this.orchestratorHandoffHandler) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "Orchestrator handoff handler is unavailable." }],
+      };
+    }
+    if (!callerSessionId) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "Missing active session context for orchestrator handoff." }],
+      };
+    }
+    const isExitPlan = name === ORCHESTRATOR_EXIT_PLAN_TOOL_NAME;
+    const payload = (isExitPlan ? asString(args.plan) : asString(args.reason))?.trim() ?? "";
+    if (!payload) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `Error: '${isExitPlan ? "plan" : "reason"}' must be a non-empty string.`,
+          },
+        ],
+      };
+    }
+    const res = this.orchestratorHandoffHandler({
+      sessionId: callerSessionId,
+      type: isExitPlan ? "exit_plan" : "enter_plan",
+      payload,
+    });
+    return {
+      ...(res.ok ? {} : { isError: true }),
+      content: [{ type: "text", text: res.message }],
+    };
   }
 
   private async handleVisualRenderToolCall(
@@ -1809,6 +1931,7 @@ export class BuiltInBrowserMcpServer {
       hasComputerUse: Boolean(this.computerUse),
       hasRemoteSsh: Boolean(this.remoteSsh),
       hasVisualRender: Boolean(this.visualRenderStore),
+      hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
       policy,
       deferSecondaryTools: true,
     });
@@ -1885,6 +2008,7 @@ export class BuiltInBrowserMcpServer {
       hasComputerUse: Boolean(this.computerUse),
       hasRemoteSsh: Boolean(this.remoteSsh),
       hasVisualRender: Boolean(this.visualRenderStore),
+      hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
       policy,
       deferSecondaryTools: this.deferSecondaryTools,
     });

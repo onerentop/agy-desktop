@@ -36,6 +36,8 @@ import type {
   SseTicketResponse,
   SteerPromptResponse,
   TranslateThoughtResponse,
+  UpdateOrchestratorSettingsPayload,
+  UpdateOrchestratorSettingsResponse,
   UpdateSessionPayload,
   UploadedAttachmentResult,
   VisualRenderContentResponse,
@@ -312,7 +314,21 @@ export class MobileApiClient {
       models: Array.isArray(res?.models) ? res.models : [],
       defaultModelId: res?.defaultModelId ?? null,
       defaultThoughtLevel: res?.defaultThoughtLevel ?? null,
+      ...(res?.orchestratorSettings ? { orchestratorSettings: res.orchestratorSettings } : {}),
+      ...(res?.sessionOrchestratorOverrides &&
+      typeof res.sessionOrchestratorOverrides === "object"
+        ? { sessionOrchestratorOverrides: res.sessionOrchestratorOverrides }
+        : {}),
+      ...(Array.isArray(res?.cliModelLabels) ? { cliModelLabels: res.cliModelLabels } : {}),
     };
+  }
+
+  async updateOrchestratorSettings(
+    payload: UpdateOrchestratorSettingsPayload,
+  ): Promise<UpdateOrchestratorSettingsResponse> {
+    return this.request<UpdateOrchestratorSettingsResponse>("PATCH", "/api/models/orchestrator", {
+      body: payload,
+    });
   }
 
   async listSessions(includeArchived = false): Promise<Session[]> {

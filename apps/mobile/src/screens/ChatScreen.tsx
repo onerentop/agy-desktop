@@ -1,4 +1,9 @@
-import type { PermissionMode, SessionMode, TranscriptBlock } from "@agy-desktop/shared";
+import {
+  buildSelectableModelCatalog,
+  type PermissionMode,
+  type SessionMode,
+  type TranscriptBlock,
+} from "@agy-desktop/shared";
 import {
   AlertTriangle,
   ArrowDown,
@@ -269,6 +274,12 @@ export function ChatScreen({
   const sessions = useMobileStore((s) => s.sessions);
   const models = useMobileStore((s) => s.models);
   const defaultModelId = useMobileStore((s) => s.defaultModelId);
+  const orchestratorSettings = useMobileStore((s) => s.orchestratorSettings);
+  const sessionOrchestratorOverrides = useMobileStore((s) => s.sessionOrchestratorOverrides);
+  const cliModelLabels = useMobileStore((s) => s.cliModelLabels);
+  const supportsCustomOrchestrator = useMobileStore((s) =>
+    Boolean(s.capabilities.orchestratorSettings || s.orchestratorSettings !== null),
+  );
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
   const canUploadAttachments = useMobileStore((s) => Boolean(s.capabilities.attachments));
   const canPromptQueue = useMobileStore((s) => Boolean(s.capabilities.promptQueue));
@@ -282,6 +293,7 @@ export function ChatScreen({
   const attachmentsBySession = useMobileStore((s) => s.attachmentsBySession);
 
   const updateSession = useMobileStore((s) => s.updateSession);
+  const updateOrchestratorSettings = useMobileStore((s) => s.updateOrchestratorSettings);
   const sendPrompt = useMobileStore((s) => s.sendPrompt);
   const uploadAttachment = useMobileStore((s) => s.uploadAttachment);
   const cancelTurn = useMobileStore((s) => s.cancelTurn);
@@ -854,8 +866,25 @@ export function ChatScreen({
     transcript.isRunning && hasComposerPayload && canPromptQueue,
   );
 
+  const activeSessionOverride = activeSession
+    ? (sessionOrchestratorOverrides[activeSession.id] ?? null)
+    : null;
+  const selectableModels = useMemo(
+    () =>
+      supportsCustomOrchestrator
+        ? buildSelectableModelCatalog(
+            models,
+            orchestratorSettings,
+            activeSessionOverride,
+            cliModelLabels,
+          )
+        : models,
+    [supportsCustomOrchestrator, models, orchestratorSettings, activeSessionOverride, cliModelLabels],
+  );
   const selectedModel =
-    models.find((m) => m.id === (activeSession?.modelId ?? defaultModelId)) ?? models[0] ?? null;
+    selectableModels.find((m) => m.id === (activeSession?.modelId ?? defaultModelId)) ??
+    selectableModels[0] ??
+    null;
 
   const shortModelName = selectedModel?.name
     ? selectedModel.name.length > 15
@@ -1550,6 +1579,10 @@ export function ChatScreen({
             models={models}
             selectedModelId={activeSession.modelId ?? defaultModelId ?? ""}
             selectedThoughtLevel={activeSession.thoughtLevel ?? ""}
+            supportsCustomOrchestrator={supportsCustomOrchestrator}
+            orchestratorSettings={orchestratorSettings}
+            sessionOrchestratorOverride={activeSessionOverride}
+            cliModelLabels={cliModelLabels}
             onClose={() => setModelSheetOpen(false)}
             onSelectModel={(modelId, defaultThoughtLevel) =>
               void handlePatchSession({
@@ -1558,6 +1591,22 @@ export function ChatScreen({
               })
             }
             onSelectThoughtLevel={(level) => void handlePatchSession({ thoughtLevel: level })}
+            onUpdateOrchestratorSettings={async (patch) => {
+              try {
+                await updateOrchestratorSettings({
+                  orchestratorSettings: patch.orchestratorSettings,
+                  ...(patch.resetSessionOverride
+                    ? { sessionId: activeSession.id, sessionOverride: null }
+                    : {}),
+                });
+                showToast("Orchestrator 编排配置已更新", "success");
+              } catch (err) {
+                showToast(
+                  err instanceof Error ? err.message : "Orchestrator 编排更新失败",
+                  "error",
+                );
+              }
+            }}
           />
         </>
       ) : null}

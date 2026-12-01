@@ -1,8 +1,18 @@
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { AuthMethod, NetworkProxyConfig } from "@agy-desktop/shared";
+import { promisify } from "node:util";
+import {
+  type AuthMethod,
+  type CliModelLabel,
+  type NetworkProxyConfig,
+  parseAgyModelsOutput,
+} from "@agy-desktop/shared";
+import { resolveAgySpawnSpec } from "./binary.ts";
+
+const execFileAsync = promisify(execFile);
 
 const REMOVED_ENV_KEYS = new Set([
   "GEMINI_API_KEY",
@@ -459,4 +469,31 @@ export function buildAgyEnv(options: {
   }
 
   return env;
+}
+
+/**
+ * Probes `agy models` inside the isolated profile CLI home (reusing the profile's OAuth token)
+ * to discover exact `(id, label)` capabilities such as `XHigh` availability per base model.
+ * Never throws; returns `[]` on error or timeout so callers fall back safely.
+ */
+export async function probeCliModelLabels(options: {
+  binaryPath: string;
+  profile: AgyProfile;
+  env: Record<string, string>;
+  timeoutMs?: number;
+}): Promise<CliModelLabel[]> {
+  try {
+    const { env } = prepareCliQuotaEnv(options.profile, options.env);
+    const spec = resolveAgySpawnSpec(options.binaryPath, ["models"]);
+    const { stdout } = await execFileAsync(spec.command, spec.args, {
+      cwd: os.tmpdir(),
+      env,
+      timeout: options.timeoutMs ?? 12_000,
+      windowsHide: true,
+      maxBuffer: 512 * 1024,
+    });
+    return parseAgyModelsOutput(stdout);
+  } catch {
+    return [];
+  }
 }

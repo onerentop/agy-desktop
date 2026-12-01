@@ -19,6 +19,7 @@ import {
   prepareCliQuotaEnv,
   prepareProfile,
   probeAgyBinaryStatus,
+  probeCliModelLabels,
   removeNativeSessionFiles,
   resolveAgyBinary,
   sweepStaleTempDirsAsync,
@@ -28,14 +29,20 @@ import {
   type AgyBinaryStatus,
   type AppConfig,
   AppConfigSchema,
+  type AttachmentInput,
   type AuthProfile,
   type AuthStatus,
+  type CliModelLabel,
   type ContextCheckpoint,
+  CUSTOM_ORCHESTRATOR_MODEL_ID,
   type CustomMode,
   type CustomSubagent,
   classifyModelGroup,
+  type EffectiveOrchestratorPair,
   type InstructionsSnapshot,
+  isAnyOrchestratorModel,
   isCloudOrchestratorModel,
+  isCustomOrchestratorModel,
   isVisualRenderToolCall,
   mergeNormalizedModelCatalog,
   type ModelOption,
@@ -51,6 +58,7 @@ import {
   type QueuedPromptItem,
   type QuotaStatus,
   type RateLimitNotice,
+  resolveEffectiveOrchestratorPair,
   type SendPromptInput,
   type Session,
   type SessionTodo,
@@ -76,6 +84,8 @@ import { runLifecycleHooks } from "./lifecycleHooksService.ts";
 import {
   buildAutoTitleLlmPrompt,
   buildEffectivePrompt,
+  buildOrchestratorExecutionPrompt,
+  buildOrchestratorPlanningDirective,
   deriveCleanAutoTitle,
   evaluateModeRunGate,
   inferModeRunStage,
@@ -168,6 +178,104 @@ export function settleTodosOnTurnEnd(
 
 const HOT_CACHE_TTL_MS = 5_000;
 
+export const ORCHESTRATOR_REVIEW_CADENCE_CALLS = 30;
+export const MAX_ORCHESTRATOR_HANDOFFS = 7;
+
+const ORCHESTRATOR_HANDOFF_TOOL_NAME_RE =
+  /^(?:(?:mcp__[\w-]+__|call\s+|use\s+|tool[:\s]+)?(?:[\w-]+[/:.])*)?(?:orchestrator_exit_plan|orchestrator_enter_plan)(?:\s*\(.*\))?$/i;
+const ORCHESTRATOR_PROXY_TOOL_TITLE_RE = /^(?:(?:mcp__[\w-]+__|[\w-]+[/:.])*)?tool_call$/i;
+const ORCHESTRATOR_NON_HANDOFF_KINDS = /^(?:edit|write|delete|create|patch|save|read|search)$/i;
+const ORCHESTRATOR_BLOCKED_KINDS = /^(?:edit|write|delete|create|patch|save)$/i;
+const ORCHESTRATOR_BLOCKED_TOOL_RE =
+  /(?:^|[\s/:._-])(write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|patch|create_file|delete_file|remove_file|apply_diff|computer_click|computer_move|computer_drag|computer_scroll|computer_type|computer_press_key|computer_open_url|computer_focus_window|computer_ui_invoke|computer_ui_set_value)(?:$|[\s/:._-])/i;
+
+/**
+ * Identifies legitimate invocations of `orchestrator_exit_plan` / `orchestrator_enter_plan`
+ * based strictly on direct tool title, or declared target tool inside explicit `tool_call` proxy
+ * invocations — never spoofed via `rawInput` on unrelated execution tools or content strings.
+ */
+export function isOrchestratorHandoffToolCall(
+  toolKind: string,
+  toolTitle: string,
+  rawInput?: Record<string, unknown>,
+): boolean {
+  const trimmedKind = toolKind.trim();
+  if (trimmedKind && ORCHESTRATOR_NON_HANDOFF_KINDS.test(trimmedKind)) {
+    return false;
+  }
+  const trimmedTitle = toolTitle.trim();
+  if (!trimmedTitle || ORCHESTRATOR_BLOCKED_TOOL_RE.test(trimmedTitle)) {
+    return false;
+  }
+  if (ORCHESTRATOR_HANDOFF_TOOL_NAME_RE.test(trimmedTitle)) {
+    return true;
+  }
+  if (!ORCHESTRATOR_PROXY_TOOL_TITLE_RE.test(trimmedTitle) || !rawInput) {
+    return false;
+  }
+  // BuiltInBrowserMcpServer proxy `tool_call` dispatches strictly by `args.name`.
+  const targetName = rawInput.name;
+  if (typeof targetName !== "string" || !ORCHESTRATOR_HANDOFF_TOOL_NAME_RE.test(targetName.trim())) {
+    return false;
+  }
+  for (const aliasKey of ["tool", "toolName"] as const) {
+    const aliasVal = rawInput[aliasKey];
+    if (typeof aliasVal === "string" && aliasVal.trim()) {
+      const trimmedAlias = aliasVal.trim();
+      if (
+        ORCHESTRATOR_BLOCKED_TOOL_RE.test(trimmedAlias) ||
+        !ORCHESTRATOR_HANDOFF_TOOL_NAME_RE.test(trimmedAlias)
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Enforces read-only safety during the Planner phase of a Plan-and-Execute turn.
+ * Always permits legitimate phase handoff MCP tools and read/search/verification commands while blocking
+ * file-mutating or UI-actuating tools until `orchestrator_exit_plan` hands off to Executor.
+ */
+export function isOrchestratorPlanBlockedTool(
+  toolKind: string,
+  toolTitle: string,
+  rawInput?: Record<string, unknown>,
+): boolean {
+  if (isOrchestratorHandoffToolCall(toolKind, toolTitle, rawInput)) {
+    return false;
+  }
+  const trimmedKind = toolKind.trim();
+  if (ORCHESTRATOR_BLOCKED_KINDS.test(trimmedKind)) {
+    return true;
+  }
+  const header = `${toolKind} ${toolTitle}`.trim();
+  if (ORCHESTRATOR_BLOCKED_TOOL_RE.test(header)) {
+    return true;
+  }
+  for (const key of ["name", "tool", "toolName"] as const) {
+    const val = rawInput?.[key];
+    if (typeof val === "string" && ORCHESTRATOR_BLOCKED_TOOL_RE.test(val)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface OrchestratorTurnState {
+  pair: EffectiveOrchestratorPair;
+  phase: "planning" | "executing";
+  handoffCount: number;
+  execToolCallsSinceReview: number;
+  reviewDueTriggered: boolean;
+  userSteeredDuringExec: boolean;
+  pendingHandoff:
+    | { type: "exit_plan"; plan: string }
+    | { type: "enter_plan"; reason: string }
+    | null;
+}
+
 interface TurnAccumulator {
   turnId: string;
   sessionId: string;
@@ -181,6 +289,7 @@ interface TurnAccumulator {
   modeRunId: string | null;
   overridePermissionMode: PermissionMode | null;
   activeSubagentTools: string[] | null;
+  orchestratorState?: OrchestratorTurnState;
   textBlockId: string | null;
   textContent: string;
   totalTextContent: string;
@@ -194,6 +303,9 @@ interface TurnAccumulator {
   inputTokens: number;
   outputTokens: number;
   thinkingTokens: number;
+  accumulatedInputTokens: number;
+  accumulatedOutputTokens: number;
+  accumulatedThinkingTokens: number;
   autoTitleSeed?: {
     placeholderTitle: string;
     userPrompt: string;
@@ -633,6 +745,13 @@ export class AgentBridge {
       ...builtInMcpServers.filter((s) => !existingMcpNames.has(s.name.trim().toLowerCase())),
     ];
 
+    const prewarmTarget = this.resolveRealModelTarget(
+      params.cfg.defaultModelId,
+      params.cfg.defaultThoughtLevel,
+      params.cfg,
+      null,
+      "planner",
+    );
     await this.pool.prewarmProjectSession({
       prewarmSessionId,
       projectKey,
@@ -640,13 +759,13 @@ export class AgentBridge {
       additionalDirs: params.additionalDirs,
       mcpServers,
       systemPromptAppend,
-      defaultModelId: params.cfg.defaultModelId,
+      defaultModelId: prewarmTarget.modelId,
       defaultThoughtLevel: isCloudOrchestratorModel(
-        params.cfg.cachedModels.find((m) => m.id === params.cfg.defaultModelId) ??
-          params.cfg.defaultModelId,
+        params.cfg.cachedModels.find((m) => m.id === prewarmTarget.modelId) ??
+          prewarmTarget.modelId,
       )
         ? null
-        : (params.cfg.defaultThoughtLevel ?? "medium"),
+        : (prewarmTarget.thoughtLevel ?? "medium"),
       binaryPath: params.binaryPath,
       profile: profileDir,
       authMethod: params.activeProfile.authMethod,
@@ -892,6 +1011,175 @@ export class AgentBridge {
     ]);
     // Re-warm standby lazily with updated settings so the next new session stays instant
     void this.prewarm().catch(() => {});
+  }
+
+  private async emitOrchestratorPhaseNotice(
+    acc: TurnAccumulator,
+    plainLine: string,
+  ): Promise<void> {
+    await this.host
+      .call("transcript.appendBlock", {
+        sessionId: acc.sessionId,
+        turnId: acc.turnId,
+        role: "system",
+        kind: "text",
+        payload: { text: plainLine },
+      })
+      .catch(() => {});
+  }
+
+  private async snapshotAndResetStageTokens(acc: TurnAccumulator): Promise<void> {
+    await acc.persistChain.catch(() => {});
+    acc.accumulatedInputTokens += acc.inputTokens;
+    acc.accumulatedOutputTokens += acc.outputTokens;
+    acc.accumulatedThinkingTokens += acc.thinkingTokens;
+    acc.inputTokens = 0;
+    acc.outputTokens = 0;
+    acc.thinkingTokens = 0;
+  }
+
+  private async dispatchPromptAndWaitWithSteers<
+    TFailure = unknown,
+    TResult extends { stopReason: string; turnFailure?: TFailure | null } = {
+      stopReason: string;
+      turnFailure?: TFailure | null;
+    },
+  >(
+    acc: TurnAccumulator,
+    runtime: {
+      sendPrompt(
+        turnId: string,
+        text: string,
+        attachments?: AttachmentInput[],
+      ): Promise<TResult>;
+    },
+    turnId: string,
+    promptText: string,
+    attachments: AttachmentInput[] = [],
+  ): Promise<TResult> {
+    let res = await runtime.sendPrompt(turnId, promptText, attachments);
+    while (acc.pendingSteerPromises.length > 0 && !acc.cancelled && !acc.finalized) {
+      const batch = acc.pendingSteerPromises.splice(0, acc.pendingSteerPromises.length);
+      const steerResults = await Promise.all(batch);
+      const lastSteer = steerResults[steerResults.length - 1];
+      if (lastSteer && !lastSteer.failed && lastSteer.stopReason) {
+        res = {
+          ...res,
+          stopReason: lastSteer.stopReason,
+        };
+      }
+    }
+    return res;
+  }
+
+  private resolveRealModelTarget(
+    desiredModelId: string | null | undefined,
+    desiredThoughtLevel: string | null | undefined,
+    cfg: AppConfig,
+    sessionId?: string | null,
+    roleForBackground: "planner" | "executor" = "planner",
+  ): {
+    modelId: string | null;
+    thoughtLevel: string | null;
+    isCustomOrch: boolean;
+    orchestratorPair: EffectiveOrchestratorPair | null;
+  } {
+    if (!isCustomOrchestratorModel(desiredModelId)) {
+      return {
+        modelId: desiredModelId ?? null,
+        thoughtLevel: desiredThoughtLevel ?? null,
+        isCustomOrch: false,
+        orchestratorPair: null,
+      };
+    }
+    const sessionOverride = sessionId
+      ? (cfg.sessionOrchestratorOverrides?.[sessionId] ?? null)
+      : null;
+    const pair = resolveEffectiveOrchestratorPair({
+      settings: cfg.orchestratorSettings,
+      sessionOverride,
+      models: cfg.cachedModels,
+      cliLabels: cfg.cachedCliModelLabels,
+    });
+    if (!pair) {
+      const fallbackStd = cfg.cachedModels.find((m) => !isAnyOrchestratorModel(m)) ?? null;
+      return {
+        modelId: fallbackStd?.id ?? null,
+        thoughtLevel: roleForBackground === "executor" ? "low" : (desiredThoughtLevel ?? "high"),
+        isCustomOrch: true,
+        orchestratorPair: null,
+      };
+    }
+    if (roleForBackground === "executor") {
+      return {
+        modelId: pair.executor.modelId,
+        thoughtLevel: "low",
+        isCustomOrch: true,
+        orchestratorPair: pair,
+      };
+    }
+    return {
+      modelId: pair.planner.modelId,
+      thoughtLevel: pair.planner.thoughtLevel,
+      isCustomOrch: true,
+      orchestratorPair: pair,
+    };
+  }
+
+  handleOrchestratorHandoff(input: {
+    sessionId: string;
+    type: "exit_plan" | "enter_plan";
+    payload: string;
+  }): { ok: boolean; message: string } {
+    const acc = this.activeTurns.get(input.sessionId);
+    if (!acc?.orchestratorState) {
+      return {
+        ok: false,
+        message:
+          "Orchestrator handoff rejected: this session is not currently in an active Plan-and-Execute turn.",
+      };
+    }
+    const st = acc.orchestratorState;
+    if (input.type === "exit_plan") {
+      if (st.phase !== "planning") {
+        return {
+          ok: false,
+          message: "orchestrator_exit_plan can only be called during the Planner phase.",
+        };
+      }
+      if (st.handoffCount >= MAX_ORCHESTRATOR_HANDOFFS) {
+        return {
+          ok: false,
+          message:
+            "Maximum Plan-and-Execute handoffs reached for this turn. Present your final response directly to the user.",
+        };
+      }
+      st.pendingHandoff = { type: "exit_plan", plan: input.payload };
+      return {
+        ok: true,
+        message:
+          "Plan accepted. Stop immediately (call no more tools) so control hands off to the Executor model now.",
+      };
+    }
+    if (st.phase !== "executing") {
+      return {
+        ok: false,
+        message: "orchestrator_enter_plan can only be called during the Executor phase.",
+      };
+    }
+    if (st.handoffCount >= MAX_ORCHESTRATOR_HANDOFFS - 1) {
+      return {
+        ok: false,
+        message:
+          "Maximum Plan-and-Execute handoffs reached for this turn. Summarize what is complete and any remaining blockers directly to the user.",
+      };
+    }
+    st.pendingHandoff = { type: "enter_plan", reason: input.payload };
+    return {
+      ok: true,
+      message:
+        "Handback requested. Stop immediately (call no more tools) so control returns to the Planner model now.",
+    };
   }
 
   async getConfig(forceRefresh = false): Promise<AppConfig> {
@@ -1631,7 +1919,14 @@ export class AgentBridge {
       });
       compactAcpSessionId = started?.acpSessionId ?? runtime.nativeSessionId ?? null;
 
-      const targetModel = input.desiredModelId ?? cfg.defaultModelId ?? null;
+      const resolvedCompactionTarget = this.resolveRealModelTarget(
+        input.desiredModelId ?? cfg.defaultModelId ?? null,
+        "low",
+        cfg,
+        input.sessionId,
+        "executor",
+      );
+      const targetModel = resolvedCompactionTarget.modelId;
       if (targetModel && targetModel !== runtime.currentModel) {
         await runtime.setModel(targetModel).catch(() => {});
       }
@@ -1884,20 +2179,38 @@ export class AgentBridge {
     const tempCwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-probe-"));
     let probedAcpSessionId: string | null = null;
     try {
-      const { started } = await this.pool.ensureStarted({
-        sessionId: probeSessionId,
-        cwd: tempCwd,
-        binaryPath: resolved.path,
+      const apiKey = this.secrets.get(this.apiKeySecretName(active.slug));
+      const baseEnv = buildAgyEnv({
         profile: profileDir,
+        tempDir: os.tmpdir(),
         authMethod: active.authMethod,
-        apiKey: this.secrets.get(this.apiKeySecretName(active.slug)),
+        apiKey,
         vertexProject: active.vertexProject,
         vertexLocation: active.vertexLocation,
         vertexCredentialsPath: active.vertexCredentialsPath,
         networkProxy: cfg.networkProxy,
-        includeDefaultCustomizations: true,
-        callbacks: this.makeCallbacks(),
       });
+      const [{ started }, cliLabels] = await Promise.all([
+        this.pool.ensureStarted({
+          sessionId: probeSessionId,
+          cwd: tempCwd,
+          binaryPath: resolved.path,
+          profile: profileDir,
+          authMethod: active.authMethod,
+          apiKey,
+          vertexProject: active.vertexProject,
+          vertexLocation: active.vertexLocation,
+          vertexCredentialsPath: active.vertexCredentialsPath,
+          networkProxy: cfg.networkProxy,
+          includeDefaultCustomizations: true,
+          callbacks: this.makeCallbacks(),
+        }),
+        probeCliModelLabels({
+          binaryPath: resolved.path,
+          profile: profileDir,
+          env: baseEnv,
+        }).catch(() => []),
+      ]);
       probedAcpSessionId = started?.acpSessionId ?? null;
       const models = mergeNormalizedModelCatalog(started?.models ?? [], cfg.cachedModels);
       const commands = started?.commands ?? [];
@@ -1907,15 +2220,18 @@ export class AgentBridge {
       this.logger?.log(
         "acp",
         "info",
-        `Refreshed ACP models (${models.length} models, ${commands.length} commands)`,
+        `Refreshed ACP models (${models.length} models, ${cliLabels.length} CLI labels, ${commands.length} commands)`,
       );
       if (models.length > 0) {
         const nextDefaultModelId = cfg.defaultModelId ?? started?.currentModelId ?? models[0]?.id ?? null;
         const nextDefaultModelObj =
           models.find((m) => m.id === nextDefaultModelId) ?? nextDefaultModelId;
-        const isDefaultOrch = isCloudOrchestratorModel(nextDefaultModelObj);
+        const isDefaultOrch =
+          isCloudOrchestratorModel(nextDefaultModelObj) ||
+          isCustomOrchestratorModel(nextDefaultModelId);
         await this.updateConfig({
           cachedModels: models,
+          ...(cliLabels.length > 0 ? { cachedCliModelLabels: cliLabels } : {}),
           ...(cfg.defaultModelId ? {} : { defaultModelId: nextDefaultModelId }),
           ...(isDefaultOrch
             ? cfg.defaultThoughtLevel !== null
@@ -1925,6 +2241,8 @@ export class AgentBridge {
               ? {}
               : { defaultThoughtLevel: started?.currentThoughtLevel ?? null }),
         });
+      } else if (cliLabels.length > 0) {
+        await this.updateConfig({ cachedCliModelLabels: cliLabels });
       }
       return { models, commands };
     } finally {
@@ -2163,6 +2481,9 @@ export class AgentBridge {
           });
         };
         if (activeAcc) {
+          if (activeAcc.orchestratorState?.phase === "executing") {
+            activeAcc.orchestratorState.userSteeredDuringExec = true;
+          }
           // Serialize pre-steer flush + steer user block behind in-flight stream writes so
           // chronological order stays: [pre-steer output] -> [steered guidance] -> [post-steer output].
           const writeOp = activeAcc.persistChain.then(appendSteerBlock, appendSteerBlock);
@@ -2429,6 +2750,9 @@ export class AgentBridge {
         inputTokens: 0,
         outputTokens: 0,
         thinkingTokens: 0,
+        accumulatedInputTokens: 0,
+        accumulatedOutputTokens: 0,
+        accumulatedThinkingTokens: 0,
         autoTitleSeed,
       };
       if (onComplete) {
@@ -2654,7 +2978,38 @@ export class AgentBridge {
 
           // Apply model / thought level ONLY when different from the runtime's active selection
           // Honors inline `@agent:<slug>` subagent model override when specified.
-          const desiredModel = activeSubagent?.model ?? session.modelId ?? cfg.defaultModelId;
+          const desiredRawModel = activeSubagent?.model ?? session.modelId ?? cfg.defaultModelId;
+          const isCustomOrchSessionTurn =
+            !activeSubagent &&
+            !session.parentSessionId &&
+            session.mode !== "plan" &&
+            isCustomOrchestratorModel(desiredRawModel);
+          const realModelTarget = this.resolveRealModelTarget(
+            desiredRawModel,
+            session.thoughtLevel ?? cfg.defaultThoughtLevel,
+            cfg,
+            session.id,
+            "planner",
+          );
+          const orchPair = isCustomOrchSessionTurn ? realModelTarget.orchestratorPair : null;
+          const orchestratorModeEnabled = Boolean(orchPair && !orchPair.isSingleModelDegenerate);
+          const desiredModel =
+            orchestratorModeEnabled && orchPair
+              ? orchPair.planner.modelId
+              : realModelTarget.modelId;
+
+          if (orchestratorModeEnabled && orchPair) {
+            acc.orchestratorState = {
+              pair: orchPair,
+              phase: "planning",
+              handoffCount: 0,
+              execToolCallsSinceReview: 0,
+              reviewDueTriggered: false,
+              userSteeredDuringExec: false,
+              pendingHandoff: null,
+            };
+          }
+
           if (desiredModel && desiredModel !== runtime.currentModel) {
             await runtime.setModel(desiredModel).catch(() => {});
           }
@@ -2688,18 +3043,24 @@ export class AgentBridge {
             return activeModelObj.thoughtLevels[0]?.value ?? norm;
           };
           const balancedDefaultThought = resolveModelThought("medium");
-          const desiredThought = isActiveOrch
-            ? null
-            : (resolveModelThought(activeSubagent?.thoughtLevel) ??
-              resolveModelThought(session.thoughtLevel) ??
-              resolveModelThought(cfg.defaultThoughtLevel) ??
-              balancedDefaultThought);
+          const desiredThought =
+            orchestratorModeEnabled && orchPair
+              ? orchPair.planner.thoughtLevel
+              : realModelTarget.isCustomOrch
+                ? realModelTarget.thoughtLevel
+                : isActiveOrch
+                  ? null
+                  : (resolveModelThought(activeSubagent?.thoughtLevel) ??
+                    resolveModelThought(session.thoughtLevel) ??
+                    resolveModelThought(cfg.defaultThoughtLevel) ??
+                    balancedDefaultThought);
           if (!isActiveOrch && desiredThought && desiredThought !== runtime.currentThought) {
             await runtime.setThoughtLevel(desiredThought).catch(() => {});
             // Persist settled default thought level back to SQLite when not temporarily overridden
             // so resumed/subsequent turns don't repeat redundant `setThoughtLevel` RPC round-trips.
             if (
               !activeSubagent &&
+              !isCustomOrchestratorModel(desiredRawModel) &&
               runtime.currentThought === desiredThought &&
               session.thoughtLevel !== desiredThought
             ) {
@@ -2903,104 +3264,230 @@ export class AgentBridge {
             return;
           }
 
+          const isZhLocale = (cfg.locale ?? "zh-CN") === "zh-CN";
+          const initialPromptToSend = acc.orchestratorState
+            ? `${buildOrchestratorPlanningDirective({
+                plannerLabel: acc.orchestratorState.pair.planner.label,
+                executorLabel: acc.orchestratorState.pair.executor.label,
+                locale: cfg.locale,
+                isReview: false,
+              })}\n\n---\n\n${effectivePrompt}`
+            : effectivePrompt;
+
           this.emitEvent({
             type: "runtime_status",
             sessionId: input.sessionId,
             status: "waiting_model",
+            ...(acc.orchestratorState
+              ? {
+                  message: isZhLocale
+                    ? `规划阶段 · ${acc.orchestratorState.pair.planner.label}`
+                    : `Planning · ${acc.orchestratorState.pair.planner.label}`,
+                }
+              : {}),
           });
 
-          const promptPromise = runtime.sendPrompt(turn.id, effectivePrompt, input.attachments);
-
-          let res: Awaited<typeof promptPromise> | null = null;
-          let primaryErr: unknown = null;
-          try {
-            res = await promptPromise;
-          } catch (err) {
-            primaryErr = err;
-          }
-          // Wait for all mid-turn steer `session/prompt` calls to complete before finalizing
-          // the turn: ACP may resolve (or abort) the initial prompt early while continuing to
-          // stream the guided response under the steer prompt.
-          let hadSucceededSteer = false;
-          while (acc.pendingSteerPromises.length > 0) {
-            const batch = acc.pendingSteerPromises.splice(0, acc.pendingSteerPromises.length);
-            const steerResults = await Promise.all(batch);
-            const lastNonError = [...steerResults].reverse().find((r) => !r.failed);
-            if (lastNonError) {
-              hadSucceededSteer = true;
-              res = { ...(res ?? {}), stopReason: lastNonError.stopReason };
-            }
-          }
+          let textLenBeforeStage = acc.totalTextContent.length;
+          let res = await this.dispatchPromptAndWaitWithSteers(
+            acc,
+            runtime,
+            turn.id,
+            initialPromptToSend,
+            input.attachments,
+          );
           if (acc.finalized) {
             return;
           }
-          if (primaryErr && !hadSucceededSteer) {
-            throw primaryErr;
-          }
-          if (!res) {
-            res = { stopReason: "end_turn" };
-          }
+          await acc.persistChain.catch(() => {});
+          let lastStageHadText =
+            acc.totalTextContent.length > textLenBeforeStage || acc.textContent.trim().length > 0;
 
-          // Engine-level Fan-In Barrier Gate: if the parent model attempted to conclude its turn
-          // while synchronous (`mode="wait"`) delegated children are still running or undelivered,
-          // hold the turn open until ALL children settle and synthesize the final answer in the
-          // exact same turn (never prematurely concluding and never waking up post-hoc).
+          // Unified Plan-and-Execute + Fan-In Barrier loop inside the same turn & context
           const MAX_SYNC_BARRIER_PASSES = 3;
-          for (
-            let barrierPass = 0;
-            barrierPass < MAX_SYNC_BARRIER_PASSES &&
-            this.awaitPendingSyncChildren &&
-            !acc.cancelled &&
-            !acc.finalized &&
-            res.stopReason === "end_turn";
-            barrierPass += 1
-          ) {
-            if (this.hasPendingSyncChildren?.(acc.sessionId)) {
+          let barrierPass = 0;
+          while (!acc.cancelled && !acc.finalized) {
+            if (
+              res.turnFailure &&
+              !acc.cancelled &&
+              (!lastStageHadText || res.turnFailure.kind === "quota_exhausted")
+            ) {
+              break;
+            }
+
+            // Branch A: Orchestrator Planner <-> Executor handoffs
+            if (acc.orchestratorState) {
+              const st = acc.orchestratorState;
+              let pending = st.pendingHandoff;
+              st.pendingHandoff = null;
+
+              if (
+                !pending &&
+                st.phase === "executing" &&
+                st.userSteeredDuringExec &&
+                st.handoffCount < MAX_ORCHESTRATOR_HANDOFFS - 1
+              ) {
+                pending = {
+                  type: "enter_plan",
+                  reason: isZhLocale
+                    ? "用户在执行阶段插话发出了新的引导要求，已交回 Planner 复核。"
+                    : "The user injected mid-execution steered guidance; returning to Planner for review.",
+                };
+              }
+
+              if (pending && st.handoffCount < MAX_ORCHESTRATOR_HANDOFFS) {
+                st.handoffCount += 1;
+                await this.snapshotAndResetStageTokens(acc);
+                await this.sealActiveThinkingSegment(acc);
+                await this.sealActiveTextSegment(acc);
+
+                let nextPromptText = "";
+                if (pending.type === "exit_plan") {
+                  const noticeText = isZhLocale
+                    ? `⚡ 规划完成，交棒执行：${st.pair.planner.label} → ${st.pair.executor.label}`
+                    : `⚡ Plan ready — handing off to Executor: ${st.pair.planner.label} → ${st.pair.executor.label}`;
+                  await this.emitOrchestratorPhaseNotice(acc, noticeText);
+
+                  if (st.pair.executor.modelId !== runtime.currentModel) {
+                    await runtime.setModel(st.pair.executor.modelId).catch(() => {});
+                  }
+                  if (
+                    st.pair.executor.thoughtLevel &&
+                    st.pair.executor.thoughtLevel !== runtime.currentThought
+                  ) {
+                    await runtime.setThoughtLevel(st.pair.executor.thoughtLevel).catch(() => {});
+                  }
+                  st.phase = "executing";
+                  st.execToolCallsSinceReview = 0;
+                  st.reviewDueTriggered = false;
+                  st.userSteeredDuringExec = false;
+                  acc.modelId = runtime.currentModel ?? st.pair.executor.modelId;
+
+                  this.emitEvent({
+                    type: "runtime_status",
+                    sessionId: input.sessionId,
+                    status: "waiting_model",
+                    message: isZhLocale
+                      ? `执行阶段 · ${st.pair.executor.label}`
+                      : `Executing · ${st.pair.executor.label}`,
+                  });
+                  nextPromptText = buildOrchestratorExecutionPrompt({
+                    plan: pending.plan,
+                    plannerLabel: st.pair.planner.label,
+                    executorLabel: st.pair.executor.label,
+                    locale: cfg.locale,
+                    reviewCadenceCalls: ORCHESTRATOR_REVIEW_CADENCE_CALLS,
+                  });
+                } else {
+                  const noticeText = isZhLocale
+                    ? `🔄 交回规划复核：${st.pair.executor.label} → ${st.pair.planner.label}`
+                    : `🔄 Returning to Planner for review: ${st.pair.executor.label} → ${st.pair.planner.label}`;
+                  await this.emitOrchestratorPhaseNotice(acc, noticeText);
+
+                  if (st.pair.planner.modelId !== runtime.currentModel) {
+                    await runtime.setModel(st.pair.planner.modelId).catch(() => {});
+                  }
+                  if (
+                    st.pair.planner.thoughtLevel &&
+                    st.pair.planner.thoughtLevel !== runtime.currentThought
+                  ) {
+                    await runtime.setThoughtLevel(st.pair.planner.thoughtLevel).catch(() => {});
+                  }
+                  const hadUserSteer = st.userSteeredDuringExec;
+                  st.phase = "planning";
+                  st.execToolCallsSinceReview = 0;
+                  st.reviewDueTriggered = false;
+                  st.userSteeredDuringExec = false;
+                  acc.modelId = runtime.currentModel ?? st.pair.planner.modelId;
+
+                  this.emitEvent({
+                    type: "runtime_status",
+                    sessionId: input.sessionId,
+                    status: "waiting_model",
+                    message: isZhLocale
+                      ? `复核规划 · ${st.pair.planner.label}`
+                      : `Plan Review · ${st.pair.planner.label}`,
+                  });
+                  nextPromptText = buildOrchestratorPlanningDirective({
+                    plannerLabel: st.pair.planner.label,
+                    executorLabel: st.pair.executor.label,
+                    locale: cfg.locale,
+                    isReview: true,
+                    reviewReason: pending.reason,
+                    userSteered: hadUserSteer,
+                  });
+                }
+
+                if (acc.cancelled || acc.finalized) break;
+                textLenBeforeStage = acc.totalTextContent.length;
+                res = await this.dispatchPromptAndWaitWithSteers(
+                  acc,
+                  runtime,
+                  turn.id,
+                  nextPromptText,
+                  [],
+                );
+                if (acc.finalized) {
+                  return;
+                }
+                await acc.persistChain.catch(() => {});
+                lastStageHadText =
+                  acc.totalTextContent.length > textLenBeforeStage ||
+                  acc.textContent.trim().length > 0;
+                continue;
+              }
+            }
+
+            // Branch B: Engine-level Fan-In Barrier Gate for synchronous delegated children
+            if (
+              barrierPass < MAX_SYNC_BARRIER_PASSES &&
+              this.awaitPendingSyncChildren &&
+              res.stopReason === "end_turn"
+            ) {
+              if (this.hasPendingSyncChildren?.(acc.sessionId)) {
+                this.emitEvent({
+                  type: "runtime_status",
+                  sessionId: input.sessionId,
+                  status: "waiting_model",
+                  message: "正在等待全部子智能体执行完成并统一汇总...",
+                });
+              }
+              const barrier = await this.awaitPendingSyncChildren(acc.sessionId, {
+                isCancelled: () => Boolean(acc.cancelled || acc.finalized),
+              });
+              if (!barrier || acc.cancelled || acc.finalized) {
+                break;
+              }
+              barrierPass += 1;
+              await this.snapshotAndResetStageTokens(acc);
+              await this.sealActiveThinkingSegment(acc);
+              await this.sealActiveTextSegment(acc);
               this.emitEvent({
                 type: "runtime_status",
                 sessionId: input.sessionId,
                 status: "waiting_model",
-                message: "正在等待全部子智能体执行完成并统一汇总...",
+                message: `全部 ${barrier.count} 个子智能体已返回，正在综合生成最终结论...`,
               });
-            }
-            const barrier = await this.awaitPendingSyncChildren(acc.sessionId, {
-              isCancelled: () => Boolean(acc.cancelled || acc.finalized),
-            });
-            if (!barrier || acc.cancelled || acc.finalized) {
-              break;
-            }
-            await acc.persistChain.catch(() => {});
-            await this.sealActiveThinkingSegment(acc);
-            await this.sealActiveTextSegment(acc);
-            this.emitEvent({
-              type: "runtime_status",
-              sessionId: input.sessionId,
-              status: "waiting_model",
-              message: `全部 ${barrier.count} 个子智能体已返回，正在综合生成最终结论...`,
-            });
-            let barrierErr: unknown = null;
-            try {
-              res = await runtime.sendPrompt(turn.id, barrier.summaryPrompt, []);
-            } catch (err) {
-              barrierErr = err;
-            }
-            let hadSucceededBarrierSteer = false;
-            while (acc.pendingSteerPromises.length > 0) {
-              const batch = acc.pendingSteerPromises.splice(0, acc.pendingSteerPromises.length);
-              const steerResults = await Promise.all(batch);
-              const lastNonError = [...steerResults].reverse().find((r) => !r.failed);
-              if (lastNonError) {
-                hadSucceededBarrierSteer = true;
-                res = { ...(res ?? {}), stopReason: lastNonError.stopReason };
+              textLenBeforeStage = acc.totalTextContent.length;
+              res = await this.dispatchPromptAndWaitWithSteers(
+                acc,
+                runtime,
+                turn.id,
+                barrier.summaryPrompt,
+                [],
+              );
+              if (acc.finalized) {
+                return;
               }
+              await acc.persistChain.catch(() => {});
+              lastStageHadText =
+                acc.totalTextContent.length > textLenBeforeStage ||
+                acc.textContent.trim().length > 0;
+              continue;
             }
-            if (acc.finalized) {
-              return;
-            }
-            if (barrierErr && !hadSucceededBarrierSteer) {
-              throw barrierErr;
-            }
+
+            break;
           }
+          acc.orchestratorState = undefined;
 
           this.logger?.log(
             "acp",
@@ -3010,7 +3497,7 @@ export class AgentBridge {
           if (
             res.turnFailure &&
             !acc.cancelled &&
-            !(acc.totalTextContent || acc.textContent).trim()
+            (!lastStageHadText || res.turnFailure.kind === "quota_exhausted")
           ) {
             const failure = res.turnFailure;
             if (failure.kind === "quota_exhausted" && acc.modelId) {
@@ -3142,13 +3629,17 @@ export class AgentBridge {
       return Math.max(1, Math.ceil(cjk / 1.5 + (text.length - cjk) / 3.8));
     };
 
+    const totalInputTokens = acc.accumulatedInputTokens + acc.inputTokens;
+    const totalRawOutputTokens = acc.accumulatedOutputTokens + acc.outputTokens;
+    const totalRawThinkingTokens = acc.accumulatedThinkingTokens + acc.thinkingTokens;
+
     const finalOutputTokens =
-      acc.outputTokens > 0
-        ? acc.outputTokens
+      totalRawOutputTokens > 0
+        ? totalRawOutputTokens
         : estimateFallbackTokens(acc.totalTextContent || acc.textContent);
     const finalThinkingTokens =
-      acc.thinkingTokens > 0
-        ? acc.thinkingTokens
+      totalRawThinkingTokens > 0
+        ? totalRawThinkingTokens
         : estimateFallbackTokens(acc.totalThinkingContent || acc.thinkingContent);
 
     await this.host
@@ -3156,7 +3647,7 @@ export class AgentBridge {
         turnId: acc.turnId,
         status,
         postTreeOid,
-        inputTokens: acc.inputTokens,
+        inputTokens: totalInputTokens,
         outputTokens: finalOutputTokens,
         thinkingTokens: finalThinkingTokens,
       })
@@ -3253,7 +3744,7 @@ export class AgentBridge {
         (status === "cancelled" && existingModeRun?.state === "paused");
 
       if (!isAlreadyTerminalOrUserPaused) {
-        const deltaTokens = acc.inputTokens + finalOutputTokens + finalThinkingTokens;
+        const deltaTokens = totalInputTokens + finalOutputTokens + finalThinkingTokens;
         const toolEntries = [...acc.toolStates.values()];
         const nextStageId = inferModeRunStage({
           toolTitles: toolEntries.map((t) => t.payload.title),
@@ -3619,6 +4110,42 @@ export class AgentBridge {
             decision: "deny" as const,
             reason: preHookRes.reason || "Blocked by PreToolUse lifecycle hook",
           };
+        }
+        const isHandoffTool =
+          Boolean(activeTurn?.orchestratorState) &&
+          isOrchestratorHandoffToolCall(input.toolKind, input.toolTitle, input.rawInput);
+        if (isHandoffTool && res.decision !== "deny") {
+          return {
+            ...res,
+            decision: "allow" as const,
+            reason: "Orchestrator Plan-and-Execute phase handoff tool",
+          };
+        }
+        if (
+          activeTurn?.orchestratorState?.phase === "planning" &&
+          isOrchestratorPlanBlockedTool(input.toolKind, input.toolTitle, input.rawInput)
+        ) {
+          return {
+            ...res,
+            decision: "deny" as const,
+            reason:
+              "Plan phase is read-only inside [PLAN-EXECUTE PROTOCOL]. Complete read-only inspection first, then call orchestrator_exit_plan(plan) to hand off edits to the Executor model.",
+          };
+        }
+        if (activeTurn?.orchestratorState?.phase === "executing" && !isHandoffTool) {
+          const st = activeTurn.orchestratorState;
+          st.execToolCallsSinceReview += 1;
+          if (
+            st.execToolCallsSinceReview > ORCHESTRATOR_REVIEW_CADENCE_CALLS &&
+            st.handoffCount < MAX_ORCHESTRATOR_HANDOFFS - 1
+          ) {
+            st.reviewDueTriggered = true;
+            return {
+              ...res,
+              decision: "deny" as const,
+              reason: `[plan review due] ${ORCHESTRATOR_REVIEW_CADENCE_CALLS} tool calls have run since the last handoff. Stop and call orchestrator_enter_plan(reason) now with your progress report so the Planner model can review.`,
+            };
+          }
         }
         if (subagentPolicy && res.decision !== "deny") {
           // Subagent read-only auto-allow must never override an explicit host-level deny or PreToolUse block.

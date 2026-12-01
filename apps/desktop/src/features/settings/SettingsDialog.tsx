@@ -149,7 +149,7 @@ const NAV_ITEMS: NavItemDef[] = [
     group: "agent",
     labelKey: "tabModelsAuth",
     keywords:
-      "antigravity cli agy binary oauth google login api key gemini model reasoning thought 认证 登录 密钥 模型 思考",
+      "antigravity cli agy binary oauth google login api key gemini model reasoning thought orchestrator planner executor 认证 登录 密钥 模型 思考 编排 规划 执行",
     icon: Bot,
   },
   {

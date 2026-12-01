@@ -1,7 +1,14 @@
 import {
   type AuthMethod,
   type AuthProfile,
+  buildSelectableModelCatalog,
+  CUSTOM_ORCHESTRATOR_MODEL_ID,
+  formatAgyEffortLabel,
+  getSupportedEffortsForModel,
+  isAnyOrchestratorModel,
   isCloudOrchestratorModel,
+  isCustomOrchestratorModel,
+  resolveEffectiveOrchestratorPair,
   type TokenUsageStats,
 } from "@agy-desktop/shared";
 import {
@@ -9,6 +16,7 @@ import {
   BarChart3,
   Check,
   CheckCircle2,
+  ChevronDown,
   Cloud,
   Copy,
   ExternalLink,
@@ -20,13 +28,15 @@ import {
   Plus,
   Puzzle,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Terminal,
   Trash2,
   UserCheck,
+  Workflow,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 import { OfficialQuotaBars } from "../quota/OfficialQuotaBars.tsx";
@@ -114,8 +124,101 @@ export function AuthModelsSection({
     setVertexCreds(authStatus?.vertexCredentialsPath ?? "");
   }, [authStatus?.vertexProject, authStatus?.vertexLocation, authStatus?.vertexCredentialsPath]);
 
+  const [orchPopoverRole, setOrchPopoverRole] = useState<"planner" | "executor" | null>(null);
+  const orchSectionRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!orchPopoverRole) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (!(e.target instanceof Element) || !e.target.closest("[data-orch-popover]")) {
+        setOrchPopoverRole(null);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    return () => window.removeEventListener("mousedown", handlePointerDown);
+  }, [orchPopoverRole]);
+
+  const selectableModels = useMemo(
+    () =>
+      buildSelectableModelCatalog(
+        models,
+        config.orchestratorSettings,
+        null,
+        config.cachedCliModelLabels,
+      ),
+    [models, config.orchestratorSettings, config.cachedCliModelLabels],
+  );
+
+  const standardModels = useMemo(
+    () => models.filter((m) => !isAnyOrchestratorModel(m)),
+    [models],
+  );
+
+  const effectivePair = useMemo(
+    () =>
+      resolveEffectiveOrchestratorPair({
+        settings: config.orchestratorSettings,
+        models,
+        cliLabels: config.cachedCliModelLabels,
+      }),
+    [config.orchestratorSettings, models, config.cachedCliModelLabels],
+  );
+
   const selectedModelObj =
-    models.find((m) => m.id === (config.defaultModelId ?? models[0]?.id)) ?? models[0] ?? null;
+    selectableModels.find((m) => m.id === (config.defaultModelId ?? selectableModels[0]?.id)) ??
+    selectableModels[0] ??
+    null;
+
+  const handleSelectOrchRole = async (
+    role: "planner" | "executor",
+    modelId: string,
+    thoughtLevel?: string | null,
+  ) => {
+    const targetModel = standardModels.find((m) => m.id === modelId);
+    const supported = targetModel
+      ? getSupportedEffortsForModel(targetModel, config.cachedCliModelLabels)
+      : [];
+    const currentThought =
+      role === "planner"
+        ? (config.orchestratorSettings.plannerThoughtLevel ?? effectivePair?.planner.thoughtLevel)
+        : (config.orchestratorSettings.executorThoughtLevel ?? effectivePair?.executor.thoughtLevel);
+    const fallbackDefault = role === "planner" ? "high" : "medium";
+    const resolvedThought = thoughtLevel
+      ? thoughtLevel
+      : currentThought && supported.some((e) => e.value === currentThought)
+        ? currentThought
+        : supported.some((e) => e.value === fallbackDefault)
+          ? fallbackDefault
+          : (supported[0]?.value ?? null);
+
+    const nextSettings =
+      role === "planner"
+        ? {
+            ...config.orchestratorSettings,
+            plannerModelId: modelId,
+            plannerThoughtLevel: resolvedThought,
+          }
+        : {
+            ...config.orchestratorSettings,
+            executorModelId: modelId,
+            executorThoughtLevel: resolvedThought,
+          };
+    await updateConfig({ orchestratorSettings: nextSettings });
+    showToast(t("orchestratorSavedToast"), "success");
+  };
+
+  const handleResetOrchDefaults = async () => {
+    setOrchPopoverRole(null);
+    await updateConfig({
+      orchestratorSettings: {
+        plannerModelId: null,
+        plannerThoughtLevel: null,
+        executorModelId: null,
+        executorThoughtLevel: null,
+      },
+    });
+    showToast(t("orchestratorSavedToast"), "success");
+  };
 
   const handleCopyCommand = async (cmd: string) => {
     await navigator.clipboard.writeText(cmd).catch(() => {});
@@ -598,15 +701,17 @@ export function AuthModelsSection({
         </p>
 
         {/* Default Model & Thought Level */}
-        {models.length > 0 && (
+        {selectableModels.length > 0 && (
           <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
               <div className="mb-1.5 text-[11px] text-[var(--text-secondary)]">
                 {t("defaultModelLabelSetting")}
               </div>
-              <div className="flex max-h-32 flex-col gap-1 overflow-y-auto">
-                {models.map((m) => {
-                  const isOrch = isCloudOrchestratorModel(m);
+              <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
+                {selectableModels.map((m) => {
+                  const isCustomOrch = isCustomOrchestratorModel(m);
+                  const isCloudOrch = isCloudOrchestratorModel(m);
+                  const isSelected = (config.defaultModelId ?? selectableModels[0]?.id) === m.id;
                   return (
                     <button
                       key={m.id}
@@ -614,20 +719,26 @@ export function AuthModelsSection({
                       onClick={() =>
                         void updateConfig({
                           defaultModelId: m.id,
-                          ...(isOrch ? { defaultThoughtLevel: null } : {}),
+                          ...(isCustomOrch || isCloudOrch ? { defaultThoughtLevel: null } : {}),
                         })
                       }
                       className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs ${
-                        (config.defaultModelId ?? models[0]?.id) === m.id
+                        isSelected
                           ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
                       <span className="truncate">{m.name}</span>
-                      {isOrch && (
-                        <span className="shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-muted)]">
-                          {t("cloudOrchestratorBadge")}
+                      {isCustomOrch ? (
+                        <span className="shrink-0 rounded bg-[var(--accent-neutral)]/15 px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--accent-neutral)]">
+                          {t("orchestratorCustomBadge")}
                         </span>
+                      ) : (
+                        isCloudOrch && (
+                          <span className="shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-muted)]">
+                            {t("cloudOrchestratorBadge")}
+                          </span>
+                        )
                       )}
                     </button>
                   );
@@ -635,7 +746,46 @@ export function AuthModelsSection({
               </div>
             </div>
 
-            {selectedModelObj && isCloudOrchestratorModel(selectedModelObj) ? (
+            {selectedModelObj && isCustomOrchestratorModel(selectedModelObj) ? (
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-primary)]">
+                  <Workflow className="h-3.5 w-3.5 text-[var(--accent-neutral)]" />
+                  <span>{t("orchestratorCustomBadge")}</span>
+                </div>
+                {effectivePair && (
+                  <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    <span className="font-medium text-[var(--text-primary)]">
+                      {effectivePair.planner.label}
+                    </span>{" "}
+                    →{" "}
+                    <span className="font-medium text-[var(--text-primary)]">
+                      {effectivePair.executor.label}
+                    </span>
+                  </p>
+                )}
+                <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  {t("orchestratorSettingsSubtitle")}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      orchSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-neutral)] hover:underline"
+                  >
+                    <span>{t("configureOrchestratorModels")} →</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openSettings("subagents")}
+                    className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline"
+                  >
+                    <span>{t("configureLocalSubagents")} →</span>
+                  </button>
+                </div>
+              </div>
+            ) : selectedModelObj && isCloudOrchestratorModel(selectedModelObj) ? (
               <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
                 <div className="mb-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
                   {t("cloudOrchestratorBadge")}
@@ -643,13 +793,29 @@ export function AuthModelsSection({
                 <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
                   {t("cloudOrchestratorHint")}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => openSettings("subagents")}
-                  className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-neutral)] hover:underline"
-                >
-                  <span>{t("configureLocalSubagents")} →</span>
-                </button>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  {standardModels.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateConfig({
+                          defaultModelId: CUSTOM_ORCHESTRATOR_MODEL_ID,
+                          defaultThoughtLevel: null,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-neutral)] hover:underline"
+                    >
+                      <span>{t("orchestratorSwitchToCustom")} →</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => openSettings("subagents")}
+                    className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline"
+                  >
+                    <span>{t("configureLocalSubagents")} →</span>
+                  </button>
+                </div>
               </div>
             ) : (
               selectedModelObj &&
@@ -676,6 +842,166 @@ export function AuthModelsSection({
                   </div>
                 </div>
               )
+            )}
+          </div>
+        )}
+
+        {/* Official-style 2-row Orchestrator Settings (Planner & Executor Models) */}
+        {effectivePair && standardModels.length > 0 && (
+          <div
+            ref={orchSectionRef}
+            className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                  <Workflow className="h-3.5 w-3.5 text-[var(--accent-neutral)]" />
+                  <span>{t("orchestratorSettingsTitle")}</span>
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  {t("orchestratorSettingsSubtitle")}
+                </p>
+              </div>
+              {(effectivePair.hasCustomPlanner || effectivePair.hasCustomExecutor) && (
+                <button
+                  type="button"
+                  onClick={() => void handleResetOrchDefaults()}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>{t("orchestratorResetDefault")}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="mt-2.5 divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-window)]">
+              {(
+                [
+                  {
+                    role: "planner" as const,
+                    titleKey: "orchestratorModelRowTitle",
+                    descKey: "orchestratorModelRowDesc",
+                    info: effectivePair.planner,
+                  },
+                  {
+                    role: "executor" as const,
+                    titleKey: "executorModelRowTitle",
+                    descKey: "executorModelRowDesc",
+                    info: effectivePair.executor,
+                  },
+                ] as const
+              ).map((row) => {
+                const activeRoleModel =
+                  standardModels.find((m) => m.id === row.info.modelId) ?? standardModels[0]!;
+                const supportedEfforts = getSupportedEffortsForModel(
+                  activeRoleModel,
+                  config.cachedCliModelLabels,
+                );
+                const isOpen = orchPopoverRole === row.role;
+                return (
+                  <div
+                    key={row.role}
+                    className="flex flex-col gap-2.5 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0 flex-1 pr-2">
+                      <div className="text-xs font-medium text-[var(--text-primary)]">
+                        {t(row.titleKey)}
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                        {t(row.descKey)}
+                      </p>
+                    </div>
+
+                    <div className="relative shrink-0 self-start sm:self-center" data-orch-popover>
+                      <button
+                        type="button"
+                        onClick={() => setOrchPopoverRole(isOpen ? null : row.role)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors ${
+                          isOpen
+                            ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                        }`}
+                      >
+                        <span className="font-medium">{row.info.modelName}</span>
+                        {row.info.thoughtLevel && (
+                          <span className="text-[var(--text-muted)]">
+                            {formatAgyEffortLabel(row.info.thoughtLevel)}
+                          </span>
+                        )}
+                        <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                      </button>
+
+                      {isOpen && (
+                        <div
+                          role="menu"
+                          className="absolute right-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-2 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                        >
+                          <div className="max-h-48 space-y-0.5 overflow-y-auto">
+                            {standardModels.map((m) => {
+                              const picked = m.id === row.info.modelId;
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => void handleSelectOrchRole(row.role, m.id)}
+                                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                    picked
+                                      ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                  }`}
+                                >
+                                  <span className="truncate">{m.name}</span>
+                                  {picked && <Check className="h-3.5 w-3.5 shrink-0" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {supportedEfforts.length > 0 && (
+                            <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">
+                              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                {t("reasoningLevel")}
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {supportedEfforts.map((eff) => {
+                                  const effSelected = row.info.thoughtLevel === eff.value;
+                                  return (
+                                    <button
+                                      key={eff.value}
+                                      type="button"
+                                      onClick={() => {
+                                        void handleSelectOrchRole(
+                                          row.role,
+                                          activeRoleModel.id,
+                                          eff.value,
+                                        );
+                                        setOrchPopoverRole(null);
+                                      }}
+                                      className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                                        effSelected
+                                          ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                          : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                      }`}
+                                    >
+                                      {eff.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {effectivePair.isSingleModelDegenerate && (
+              <p className="mt-2 rounded-lg bg-[var(--bg-hover)]/60 px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
+                {t("orchestratorSameModelHint")}
+              </p>
             )}
           </div>
         )}

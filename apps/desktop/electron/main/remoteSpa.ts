@@ -2473,6 +2473,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     preview: false,
     visualRenders: false,
     computerUse: false,
+    orchestratorSettings: false,
   };
 
   const BUILTIN_SNIPPETS = [
@@ -2601,6 +2602,9 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     models: [],
     defaultModelId: null,
     defaultThoughtLevel: null,
+    orchestratorSettings: null,
+    sessionOrchestratorOverrides: {},
+    cliModelLabels: [],
     sessions: [],
     activeSessionId: null,
     transcript: {
@@ -3714,6 +3718,18 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   function handleLoggedOut(errMsg = "") {
     state.authed = false;
     state.memToken = "";
+    state.deviceLabel = "";
+    state.allowRemoteFullAccess = false;
+    state.capabilities = Object.assign({}, DEFAULT_CAPABILITIES);
+    state.projects = [];
+    state.models = [];
+    state.defaultModelId = null;
+    state.defaultThoughtLevel = null;
+    state.orchestratorSettings = null;
+    state.sessionOrchestratorOverrides = {};
+    state.cliModelLabels = [];
+    state.sessions = [];
+    state.activeSessionId = null;
     state.notifiedKeys.clear();
     visualHtmlCache.clear();
     visualHtmlInFlight.clear();
@@ -6096,6 +6112,193 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     updateComposerButton();
   }
 
+  const CUSTOM_ORCH_ID = "agy-custom-orchestrator";
+  const ORCH_EFFORT_ORDER = ["low", "medium", "high", "xhigh"];
+  const ORCH_EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High", xhigh: "XHigh" };
+
+  function isCustomOrchId(id) {
+    return id === CUSTOM_ORCH_ID;
+  }
+
+  function isCloudOrchModel(m) {
+    if (!m || m.id === CUSTOM_ORCH_ID) return false;
+    return /orchestrator/i.test(m.id || "") || /^orchestrator\\b/i.test((m.name || "").trim());
+  }
+
+  function isAnyOrchModel(m) {
+    return Boolean(m && (m.id === CUSTOM_ORCH_ID || isCloudOrchModel(m)));
+  }
+
+  function getAllowedEffortsForModel(m) {
+    if (!m) return [];
+    const labels = Array.isArray(state.cliModelLabels) ? state.cliModelLabels : [];
+    if (labels.length > 0) {
+      const prefix = String(m.id || "").toLowerCase() + "-";
+      const matched = {};
+      for (const item of labels) {
+        const lid = String((item && item.id) || "").toLowerCase();
+        if (!lid.startsWith(prefix)) continue;
+        const suffix = lid.slice(prefix.length);
+        if (ORCH_EFFORT_ORDER.includes(suffix)) matched[suffix] = true;
+      }
+      const hits = ORCH_EFFORT_ORDER.filter((e) => matched[e]).map((e) => ({
+        value: e,
+        label: ORCH_EFFORT_LABELS[e] || e,
+      }));
+      if (hits.length > 0) return hits;
+    }
+    const allowsXHigh = /(?:^|-)neon(?:$|-)|(?:^|-)hydrogen(?:$|-)/i.test(String(m.id || ""));
+    const seen = {};
+    const raw = Array.isArray(m.thoughtLevels) ? m.thoughtLevels : [];
+    const out = [];
+    for (const lvl of raw) {
+      const v = String((lvl && lvl.value) || "").trim().toLowerCase();
+      if (!v || seen[v]) continue;
+      if (v === "xhigh" && !allowsXHigh) continue;
+      seen[v] = true;
+      out.push({ value: v, label: ORCH_EFFORT_LABELS[v] || String(lvl.label || v) });
+    }
+    return out;
+  }
+
+  function resolveEffectiveOrchPair(sessionId) {
+    const allModels = Array.isArray(state.models) ? state.models : [];
+    const standard = allModels.filter((m) => !isAnyOrchModel(m));
+    if (standard.length === 0) return null;
+    const findPref = (ids) => {
+      for (const id of ids) {
+        const hit = standard.find((m) => m.id === id);
+        if (hit) return hit;
+      }
+      return standard[0];
+    };
+    const defPlannerModel = findPref(["gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5"]);
+    const defExecutorModel = findPref(["gemini-4-hydrogen", "claude-sonnet-5-5"]);
+    const cfg = state.orchestratorSettings || {};
+    const ov = sessionId && state.sessionOrchestratorOverrides
+      ? state.sessionOrchestratorOverrides[sessionId]
+      : null;
+    const pickRole = (ovId, ovEff, cfgId, cfgEff, fallbackModel, fallbackEff) => {
+      let model = ovId ? standard.find((m) => m.id === ovId) : null;
+      let eff = ovEff || null;
+      if (!model && cfgId) {
+        model = standard.find((m) => m.id === cfgId) || null;
+        eff = cfgEff || null;
+      }
+      if (!model) {
+        model = fallbackModel;
+        eff = fallbackEff;
+      }
+      const allowed = getAllowedEffortsForModel(model);
+      let finalEff = eff;
+      if (allowed.length > 0) {
+        if (!finalEff || !allowed.some((a) => a.value === finalEff)) {
+          const pref = allowed.find((a) => a.value === fallbackEff)
+            || allowed.find((a) => a.value === "high")
+            || allowed[0];
+          finalEff = pref ? pref.value : null;
+        }
+      } else {
+        finalEff = null;
+      }
+      const effortLabel = finalEff ? (ORCH_EFFORT_LABELS[finalEff] || finalEff) : "";
+      return {
+        modelId: model.id,
+        thoughtLevel: finalEff,
+        modelName: model.name,
+        label: effortLabel ? (model.name + " " + effortLabel) : model.name,
+      };
+    };
+    const planner = pickRole(
+      ov && ov.plannerModelId,
+      ov && ov.plannerThoughtLevel,
+      cfg.plannerModelId,
+      cfg.plannerThoughtLevel,
+      defPlannerModel,
+      "high",
+    );
+    const executor = pickRole(
+      null,
+      null,
+      cfg.executorModelId,
+      cfg.executorThoughtLevel,
+      defExecutorModel,
+      "medium",
+    );
+    return {
+      planner,
+      executor,
+      isSingleModelDegenerate:
+        planner.modelId === executor.modelId
+        && (planner.thoughtLevel || null) === (executor.thoughtLevel || null),
+    };
+  }
+
+  function supportsCustomOrchestratorUi() {
+    return Boolean(
+      (state.capabilities && state.capabilities.orchestratorSettings) || state.orchestratorSettings,
+    );
+  }
+
+  function getSelectableModels(sessionId) {
+    const base = (Array.isArray(state.models) ? state.models : []).filter((m) => m.id !== CUSTOM_ORCH_ID);
+    if (base.length === 0) return [];
+    if (!supportsCustomOrchestratorUi()) return base;
+    const standard = base.filter((m) => !isCloudOrchModel(m));
+    if (standard.length === 0) return base;
+    const pair = resolveEffectiveOrchPair(sessionId);
+    const customOpt = {
+      id: CUSTOM_ORCH_ID,
+      name: "Orchestrator",
+      description: pair ? (pair.planner.label + " → " + pair.executor.label) : "Plan-and-Execute",
+      thoughtLevels: [],
+    };
+    const idx = base.findIndex((m) => isCloudOrchModel(m));
+    if (idx < 0) return [customOpt].concat(base);
+    return base.slice(0, idx).concat([customOpt], base.slice(idx));
+  }
+
+  function buildOrchComboOptions() {
+    const standard = (Array.isArray(state.models) ? state.models : []).filter((m) => !isAnyOrchModel(m));
+    const opts = [];
+    for (const m of standard) {
+      const efforts = getAllowedEffortsForModel(m);
+      if (efforts.length === 0) {
+        opts.push({ key: m.id + "::", modelId: m.id, thoughtLevel: null, label: m.name });
+      } else {
+        for (const eff of efforts) {
+          opts.push({
+            key: m.id + "::" + eff.value,
+            modelId: m.id,
+            thoughtLevel: eff.value,
+            label: m.name + " (" + eff.label + ")",
+          });
+        }
+      }
+    }
+    return opts;
+  }
+
+  async function saveOrchestratorSettings(patch) {
+    try {
+      const res = await api("/api/models/orchestrator", {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      if (res && res.orchestratorSettings) {
+        state.orchestratorSettings = res.orchestratorSettings;
+      }
+      if (res && res.sessionOrchestratorOverrides && typeof res.sessionOrchestratorOverrides === "object") {
+        state.sessionOrchestratorOverrides = res.sessionOrchestratorOverrides;
+      }
+      renderControlsStrip();
+      showToast("Orchestrator 编排配置已更新");
+    } catch (err) {
+      showToast(err && err.message ? err.message : String(err));
+      renderControlsStrip();
+    }
+  }
+
   function renderControlsStrip() {
     const strip = document.getElementById("controlsStrip");
     if (!strip) return;
@@ -6105,10 +6308,17 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       return;
     }
     strip.classList.remove("hidden");
-    const activeModel = state.models.find((m) => m.id === (sess.modelId || state.defaultModelId)) || state.models[0];
-    const isOrchModel = Boolean(activeModel && (/orchestrator/i.test(activeModel.id || "") || /^orchestrator\\b/i.test((activeModel.name || "").trim())));
+    const selectableModels = getSelectableModels(sess.id);
+    const activeModel = selectableModels.find((m) => m.id === (sess.modelId || state.defaultModelId)) || selectableModels[0];
+    const isCustomOrch = Boolean(activeModel && isCustomOrchId(activeModel.id));
+    const isCloudOrch = Boolean(activeModel && isCloudOrchModel(activeModel));
+    const isOrchModel = isCustomOrch || isCloudOrch;
     const thoughtLevels = isOrchModel ? [] : ((activeModel && activeModel.thoughtLevels) || []);
     const fullDisabled = !state.allowRemoteFullAccess && sess.permissionMode !== "full-access";
+    const orchPair = isCustomOrch ? resolveEffectiveOrchPair(sess.id) : null;
+    const orchComboOpts = isCustomOrch ? buildOrchComboOptions() : [];
+    const plannerComboKey = orchPair ? (orchPair.planner.modelId + "::" + (orchPair.planner.thoughtLevel || "")) : "";
+    const executorComboKey = orchPair ? (orchPair.executor.modelId + "::" + (orchPair.executor.thoughtLevel || "")) : "";
 
     strip.innerHTML = \`
       <div class="mode-pills">
@@ -6130,11 +6340,31 @@ export const REMOTE_SPA_HTML = `<!doctype html>
           <span>模型</span>
           <select id="ctrlModelSelect">
             <option value="">默认模型</option>
-            \${state.models.map((m) => \`<option value="\${escapeHtml(m.id)}" \${sess.modelId === m.id ? "selected" : ""}>\${escapeHtml(m.name)}</option>\`).join("")}
+            \${selectableModels.map((m) => \`<option value="\${escapeHtml(m.id)}" \${sess.modelId === m.id ? "selected" : ""}>\${escapeHtml(m.name)}</option>\`).join("")}
           </select>
         </label>
-        \${isOrchModel ? \`
-          <div style="font-size:11px;color:var(--muted);align-self:end;padding-bottom:6px">云端自动编排（自动调度思考深度）</div>
+        \${isCustomOrch && orchPair ? \`
+          <label>
+            <span>Orchestrator (Planner)</span>
+            <select id="ctrlOrchPlannerSelect">
+              \${orchComboOpts.map((opt) => \`<option value="\${escapeHtml(opt.key)}" \${opt.key === plannerComboKey ? "selected" : ""}>\${escapeHtml(opt.label)}</option>\`).join("")}
+            </select>
+          </label>
+          <label>
+            <span>Executor</span>
+            <select id="ctrlOrchExecutorSelect">
+              \${orchComboOpts.map((opt) => \`<option value="\${escapeHtml(opt.key)}" \${opt.key === executorComboKey ? "selected" : ""}>\${escapeHtml(opt.label)}</option>\`).join("")}
+            </select>
+          </label>
+          <div style="grid-column:1 / -1;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted)">
+            <span>\${orchPair.isSingleModelDegenerate ? "Planner 与 Executor 相同，将自动退化为单模型直通。" : ("双模型编排：" + escapeHtml(orchPair.planner.label) + " → " + escapeHtml(orchPair.executor.label))}</span>
+            <button type="button" class="compact" id="ctrlOrchResetBtn">恢复默认</button>
+          </div>
+        \` : isCloudOrch ? \`
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted);align-self:end;padding-bottom:6px">
+            <span>云端自动编排（自动调度思考深度）</span>
+            \${supportsCustomOrchestratorUi() ? \`<button type="button" class="compact" id="ctrlSwitchCustomOrchBtn">切换可配置 Orchestrator</button>\` : ""}
+          </div>
         \` : thoughtLevels.length > 0 ? \`
           <label>
             <span>思考深度</span>
@@ -6157,11 +6387,60 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       modelSel.onchange = () => {
         const nextId = modelSel.value || null;
         const effectiveId = nextId || state.defaultModelId;
-        const targetModel = state.models.find((m) => m.id === effectiveId);
+        const targetModel = selectableModels.find((m) => m.id === effectiveId);
         const targetIsOrch = targetModel
-          ? (/orchestrator/i.test(targetModel.id || "") || /^orchestrator\\b/i.test((targetModel.name || "").trim()))
-          : /orchestrator/i.test(effectiveId || "");
+          ? isAnyOrchModel(targetModel)
+          : (isCustomOrchId(effectiveId) || /orchestrator/i.test(effectiveId || ""));
         void patchActiveSession(targetIsOrch ? { modelId: nextId, thoughtLevel: null } : { modelId: nextId });
+      };
+    }
+    const orchPlannerSel = document.getElementById("ctrlOrchPlannerSelect");
+    if (orchPlannerSel) {
+      orchPlannerSel.onchange = () => {
+        const hit = orchComboOpts.find((opt) => opt.key === orchPlannerSel.value);
+        if (!hit) return;
+        void saveOrchestratorSettings({
+          orchestratorSettings: {
+            plannerModelId: hit.modelId,
+            plannerThoughtLevel: hit.thoughtLevel,
+          },
+          sessionId: sess.id,
+          sessionOverride: null,
+        });
+      };
+    }
+    const orchExecutorSel = document.getElementById("ctrlOrchExecutorSelect");
+    if (orchExecutorSel) {
+      orchExecutorSel.onchange = () => {
+        const hit = orchComboOpts.find((opt) => opt.key === orchExecutorSel.value);
+        if (!hit) return;
+        void saveOrchestratorSettings({
+          orchestratorSettings: {
+            executorModelId: hit.modelId,
+            executorThoughtLevel: hit.thoughtLevel,
+          },
+        });
+      };
+    }
+    const orchResetBtn = document.getElementById("ctrlOrchResetBtn");
+    if (orchResetBtn) {
+      orchResetBtn.onclick = () => {
+        void saveOrchestratorSettings({
+          orchestratorSettings: {
+            plannerModelId: null,
+            plannerThoughtLevel: null,
+            executorModelId: null,
+            executorThoughtLevel: null,
+          },
+          sessionId: sess.id,
+          sessionOverride: null,
+        });
+      };
+    }
+    const switchCustomBtn = document.getElementById("ctrlSwitchCustomOrchBtn");
+    if (switchCustomBtn) {
+      switchCustomBtn.onclick = () => {
+        void patchActiveSession({ modelId: CUSTOM_ORCH_ID, thoughtLevel: null });
       };
     }
     const thoughtSel = document.getElementById("ctrlThoughtSelect");
@@ -8546,6 +8825,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     const host = document.getElementById("modalHost");
     if (!host) return;
     const defaultModel = state.defaultModelId || "";
+    const selectableModels = getSelectableModels(null);
     host.innerHTML = \`
       <div class="modal-backdrop" id="newSessBackdrop">
         <div class="modal-card" style="max-height:86vh;overflow-y:auto">
@@ -8562,12 +8842,12 @@ export const REMOTE_SPA_HTML = `<!doctype html>
             <span>会话标题（可选）</span>
             <input id="newSessTitle" placeholder="例如：排查线上支付回调" />
           </label>
-          \${state.models.length > 0 ? \`
+          \${selectableModels.length > 0 ? \`
             <label class="field-label">
               <span>初始模型</span>
               <select id="newSessModel">
                 <option value="">默认模型</option>
-                \${state.models.map((m) => \`<option value="\${escapeHtml(m.id)}" \${defaultModel === m.id ? "selected" : ""}>\${escapeHtml(m.name)}</option>\`).join("")}
+                \${selectableModels.map((m) => \`<option value="\${escapeHtml(m.id)}" \${defaultModel === m.id ? "selected" : ""}>\${escapeHtml(m.name)}</option>\`).join("")}
               </select>
             </label>
           \` : ""}
@@ -8810,6 +9090,12 @@ export const REMOTE_SPA_HTML = `<!doctype html>
         state.models = Array.isArray(res.models) ? res.models : [];
         state.defaultModelId = res.defaultModelId || null;
         state.defaultThoughtLevel = res.defaultThoughtLevel || null;
+        state.orchestratorSettings = res.orchestratorSettings || null;
+        state.sessionOrchestratorOverrides = (res.sessionOrchestratorOverrides && typeof res.sessionOrchestratorOverrides === "object")
+          ? res.sessionOrchestratorOverrides
+          : {};
+        state.cliModelLabels = Array.isArray(res.cliModelLabels) ? res.cliModelLabels : [];
+        renderControlsStrip();
       }).catch(() => {}));
     }
     await Promise.all(tasks);

@@ -1,9 +1,11 @@
 import type {
   AcpNormalizedEvent,
   BackgroundTaskSummary,
+  CliModelLabel,
   FileTreeNode,
   LanPairedDevice,
   ModelOption,
+  OrchestratorSettings,
   PendingAskRequest,
   PendingPermissionRequest,
   PermissionMode,
@@ -15,6 +17,7 @@ import type {
   RollbackResult,
   Session,
   SessionMode,
+  SessionOrchestratorOverride,
   SessionTodo,
   TranscriptBlock,
   VisualRenderReference,
@@ -24,10 +27,13 @@ import type {
 
 export type {
   BackgroundTaskSummary,
+  CliModelLabel,
   FileTreeNode,
+  OrchestratorSettings,
   QueuedPromptItem,
   ReviewSnapshot,
   RollbackResult,
+  SessionOrchestratorOverride,
   SessionTodo,
   VisualRenderReference,
   WorktreeProbeResult,
@@ -93,6 +99,7 @@ export interface RemoteServerCapabilities {
   preview?: boolean;
   visualRenders?: boolean;
   computerUse?: boolean;
+  orchestratorSettings?: boolean;
 }
 
 export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
@@ -117,6 +124,7 @@ export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
   files: false,
   bgProcesses: false,
   worktree: false,
+  orchestratorSettings: false,
   gitCommit: false,
   preview: false,
   visualRenders: false,
@@ -232,6 +240,20 @@ export interface ModelsResponse {
   models: ModelOption[];
   defaultModelId: string | null;
   defaultThoughtLevel: string | null;
+  orchestratorSettings?: OrchestratorSettings;
+  sessionOrchestratorOverrides?: Record<string, SessionOrchestratorOverride>;
+  cliModelLabels?: CliModelLabel[];
+}
+
+export interface UpdateOrchestratorSettingsPayload {
+  orchestratorSettings?: Partial<OrchestratorSettings>;
+  sessionId?: string | null;
+  sessionOverride?: SessionOrchestratorOverride | null;
+}
+
+export interface UpdateOrchestratorSettingsResponse {
+  orchestratorSettings: OrchestratorSettings;
+  sessionOrchestratorOverrides: Record<string, SessionOrchestratorOverride>;
 }
 
 export interface SessionTranscriptResponse {

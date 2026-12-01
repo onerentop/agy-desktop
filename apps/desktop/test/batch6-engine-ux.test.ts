@@ -2,10 +2,36 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseAcpConfigOptions } from "@agy-desktop/antigravity-acp";
-import { isCloudOrchestratorModel, mergeNormalizedModelCatalog } from "@agy-desktop/shared";
-import { describe, expect, it } from "vitest";
+import {
+  buildSelectableModelCatalog,
+  createCustomOrchestratorModelOption,
+  CUSTOM_ORCHESTRATOR_MODEL_ID,
+  formatAgyEffortLabel,
+  getSupportedEffortsForModel,
+  isAnyOrchestratorModel,
+  isCloudOrchestratorModel,
+  mergeNormalizedModelCatalog,
+  type ModelOption,
+  parseAgyModelsOutput,
+  resolveEffectiveOrchestratorPair,
+} from "@agy-desktop/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  isOrchestratorHandoffToolCall,
+  isOrchestratorPlanBlockedTool,
+} from "../electron/main/agentBridge.ts";
+import {
+  BuiltInBrowserMcpServer,
+  MCP_TOOL_CALL_NAME,
+  ORCHESTRATOR_ENTER_PLAN_TOOL_NAME,
+  ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+  selectMcpToolsForSession,
+} from "../electron/main/builtInBrowserMcp.ts";
+import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import {
   buildEffectivePrompt,
+  buildOrchestratorExecutionPrompt,
+  buildOrchestratorPlanningDirective,
   deriveCleanAutoTitle,
   evaluateModeRunGate,
   resolveFileLineReferences,
@@ -31,6 +57,14 @@ import {
 import { stripProtocolMarkers } from "../src/lib/protocolMarkers.ts";
 
 describe("Batch 6 engine & UX utilities", () => {
+  const mcpServers: BuiltInBrowserMcpServer[] = [];
+
+  afterEach(async () => {
+    while (mcpServers.length > 0) {
+      await mcpServers.pop()?.stop();
+    }
+  });
+
   it("derives clean auto-titles stripping leading slash commands and markdown noise", () => {
     expect(deriveCleanAutoTitle("/goal   # Fix `auth` bug\nSecond line details")).toBe(
       "Fix auth bug",
@@ -435,5 +469,462 @@ describe("Batch 6 engine & UX utilities", () => {
     expect(merged.find((m) => m.id === "gemini-pro-orchestrator-neon")?.thoughtLevels).toEqual([]);
     // Empty incoming should stay empty so probes can distinguish failure vs cached fallback
     expect(mergeNormalizedModelCatalog([], dirtyCached)).toEqual([]);
+  });
+
+  it("parses CLI model labels and filters supported efforts accurately", () => {
+    expect(formatAgyEffortLabel("low")).toBe("Low");
+    expect(formatAgyEffortLabel("medium")).toBe("Medium");
+    expect(formatAgyEffortLabel("high")).toBe("High");
+    expect(formatAgyEffortLabel("xhigh")).toBe("XHigh");
+
+    const parsed = parseAgyModelsOutput(
+      [
+        "Fetching models...",
+        "gemini-4-neon-xhigh\tGemini 4 Neon XHigh",
+        "gemini-4-neon-high\tGemini 4 Neon High",
+        "gemini-4-neon-high\tDuplicate Should Ignore",
+        "gemini-4-carbon-high\tGemini 4 Carbon High",
+        "claude-opus-5-5-medium\tClaude Opus 5.5 Medium",
+        "claude-sonnet-5-5-high\tClaude Sonnet 5.5 High",
+        "bad line without tab",
+        "",
+      ].join("\n"),
+    );
+    expect(parsed).toEqual([
+      { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon XHigh" },
+      { id: "gemini-4-neon-high", label: "Gemini 4 Neon High" },
+      { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon High" },
+      { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 Medium" },
+      { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 High" },
+    ]);
+
+    const fullThoughtLevels = [
+      { value: "low", label: "Low" },
+      { value: "medium", label: "Medium" },
+      { value: "high", label: "High" },
+      { value: "xhigh", label: "Extra" },
+    ];
+    const makeModel = (id: string, name: string): ModelOption => ({
+      id,
+      name,
+      description: "",
+      thoughtLevels: fullThoughtLevels,
+    });
+
+    const neon = makeModel("gemini-4-neon", "Gemini 4 Neon");
+    const hydrogen = makeModel("gemini-4-hydrogen", "Gemini 4 Hydrogen");
+    const carbon = makeModel("gemini-4-carbon", "Gemini 4 Carbon");
+    const opus = makeModel("claude-opus-5-5", "Claude Opus 5.5");
+    const sonnet = makeModel("claude-sonnet-5-5", "Claude Sonnet 5.5");
+
+    expect(getSupportedEffortsForModel(neon).map((e) => e.value)).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ]);
+    expect(getSupportedEffortsForModel(hydrogen).map((e) => e.value)).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ]);
+    expect(getSupportedEffortsForModel(carbon).map((e) => e.value)).toEqual([
+      "low",
+      "medium",
+      "high",
+    ]);
+    expect(getSupportedEffortsForModel(opus).map((e) => e.value)).toEqual([
+      "low",
+      "medium",
+      "high",
+    ]);
+    expect(getSupportedEffortsForModel(sonnet).map((e) => e.value)).toEqual([
+      "low",
+      "medium",
+      "high",
+    ]);
+
+    // When CLI labels are provided, exact matched effort suffixes take precedence
+    expect(getSupportedEffortsForModel(neon, parsed).map((e) => e.value)).toEqual([
+      "high",
+      "xhigh",
+    ]);
+    expect(getSupportedEffortsForModel(opus, parsed).map((e) => e.value)).toEqual(["medium"]);
+  });
+
+  it("builds selectable model catalog with configurable Orchestrator and resolves effective pairs", () => {
+    const levels = [
+      { value: "low", label: "Low" },
+      { value: "medium", label: "Medium" },
+      { value: "high", label: "High" },
+      { value: "xhigh", label: "Extra" },
+    ];
+    const neon: ModelOption = {
+      id: "gemini-4-neon",
+      name: "Gemini 4 Neon",
+      description: "",
+      thoughtLevels: levels,
+    };
+    const hydrogen: ModelOption = {
+      id: "gemini-4-hydrogen",
+      name: "Gemini 4 Hydrogen",
+      description: "",
+      thoughtLevels: levels,
+    };
+    const carbon: ModelOption = {
+      id: "gemini-4-carbon",
+      name: "Gemini 4 Carbon",
+      description: "",
+      thoughtLevels: levels,
+    };
+    const cloudOrch: ModelOption = {
+      id: "gemini-pro-orchestrator-neon",
+      name: "Orchestrator (Neon)",
+      description: "",
+      thoughtLevels: [],
+    };
+
+    // Only cloud orchestrator without standard models should not inject custom orchestrator
+    expect(buildSelectableModelCatalog([cloudOrch]).map((m) => m.id)).toEqual([
+      "gemini-pro-orchestrator-neon",
+    ]);
+
+    const catalog = buildSelectableModelCatalog([neon, hydrogen, cloudOrch, carbon]);
+    expect(catalog.map((m) => m.id)).toEqual([
+      "gemini-4-neon",
+      "gemini-4-hydrogen",
+      CUSTOM_ORCHESTRATOR_MODEL_ID,
+      "gemini-pro-orchestrator-neon",
+      "gemini-4-carbon",
+    ]);
+    // Idempotent when called again on an already-augmented catalog
+    expect(buildSelectableModelCatalog(catalog).map((m) => m.id)).toEqual(
+      catalog.map((m) => m.id),
+    );
+
+    const standardModels = [neon, hydrogen, carbon, cloudOrch];
+    const defaultPair = resolveEffectiveOrchestratorPair({ models: standardModels });
+    expect(defaultPair?.planner.modelId).toBe("gemini-4-neon");
+    expect(defaultPair?.planner.thoughtLevel).toBe("high");
+    expect(defaultPair?.executor.modelId).toBe("gemini-4-hydrogen");
+    expect(defaultPair?.executor.thoughtLevel).toBe("medium");
+    expect(defaultPair?.isSingleModelDegenerate).toBe(false);
+
+    // Session override takes priority over global planner settings and rejects unsupported xhigh for Carbon
+    const overridden = resolveEffectiveOrchestratorPair({
+      models: standardModels,
+      settings: {
+        plannerModelId: "gemini-4-neon",
+        plannerThoughtLevel: "xhigh",
+        executorModelId: "gemini-4-hydrogen",
+        executorThoughtLevel: "low",
+      },
+      sessionOverride: {
+        plannerModelId: "gemini-4-carbon",
+        plannerThoughtLevel: "xhigh",
+      },
+    });
+    expect(overridden?.hasSessionOverride).toBe(true);
+    expect(overridden?.planner.modelId).toBe("gemini-4-carbon");
+    expect(overridden?.planner.thoughtLevel).toBe("high");
+    expect(overridden?.executor.modelId).toBe("gemini-4-hydrogen");
+    expect(overridden?.executor.thoughtLevel).toBe("low");
+
+    // Invalid model IDs gracefully fall back to defaults and degenerate same-model+effort sets flag
+    const degenerate = resolveEffectiveOrchestratorPair({
+      models: standardModels,
+      settings: {
+        plannerModelId: "non-existent-model",
+        plannerThoughtLevel: "high",
+        executorModelId: "gemini-4-neon",
+        executorThoughtLevel: "high",
+      },
+    });
+    expect(degenerate?.planner.modelId).toBe("gemini-4-neon");
+    expect(degenerate?.planner.thoughtLevel).toBe("high");
+    expect(degenerate?.executor.modelId).toBe("gemini-4-neon");
+    expect(degenerate?.executor.thoughtLevel).toBe("high");
+    expect(degenerate?.isSingleModelDegenerate).toBe(true);
+  });
+
+  it("enforces Planner read-only lock and constructs Plan-and-Execute handoff prompts", () => {
+    expect(isOrchestratorPlanBlockedTool("write", "Write app.ts")).toBe(true);
+    expect(isOrchestratorPlanBlockedTool("edit", "Edit utils.ts")).toBe(true);
+    expect(
+      isOrchestratorPlanBlockedTool("execute", "call write_file", { path: "foo.ts" }),
+    ).toBe(true);
+    expect(
+      isOrchestratorPlanBlockedTool("execute", "mcp__agy-browser__computer_click", { x: 10 }),
+    ).toBe(true);
+    expect(
+      isOrchestratorPlanBlockedTool("execute", "mcp__agy-browser__computer_ui_invoke"),
+    ).toBe(true);
+    expect(
+      isOrchestratorPlanBlockedTool("execute", "tool_call", { name: "computer_click", x: 10 }),
+    ).toBe(true);
+    expect(
+      isOrchestratorPlanBlockedTool("write", "Write file", {
+        path: "src/foo.ts",
+        content: "const x = 'orchestrator_exit_plan';",
+      }),
+    ).toBe(true);
+
+    // Strictly detect handoff invocations without being spoofed by arbitrary arguments or file names
+    expect(
+      isOrchestratorHandoffToolCall(
+        "execute",
+        `mcp__agy-browser__${ORCHESTRATOR_EXIT_PLAN_TOOL_NAME}`,
+      ),
+    ).toBe(true);
+    expect(
+      isOrchestratorHandoffToolCall("execute", "tool_call", {
+        name: ORCHESTRATOR_ENTER_PLAN_TOOL_NAME,
+      }),
+    ).toBe(true);
+    expect(
+      isOrchestratorHandoffToolCall("execute", "mcp__agy-browser__tool_call", {
+        name: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+      }),
+    ).toBe(true);
+    expect(
+      isOrchestratorHandoffToolCall("execute", `Edit ${ORCHESTRATOR_EXIT_PLAN_TOOL_NAME}.ts`),
+    ).toBe(false);
+    expect(
+      isOrchestratorHandoffToolCall("write", "write_file", {
+        content: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+      }),
+    ).toBe(false);
+    expect(
+      isOrchestratorHandoffToolCall("execute", "run_command", {
+        command: `echo ${ORCHESTRATOR_ENTER_PLAN_TOOL_NAME}`,
+      }),
+    ).toBe(false);
+    // Spoofed rawInput.name on non-proxy mutating/executing tools MUST be rejected
+    expect(
+      isOrchestratorHandoffToolCall("execute", "call write_file", {
+        name: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+      }),
+    ).toBe(false);
+    expect(
+      isOrchestratorHandoffToolCall("execute", "run_command", {
+        name: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+      }),
+    ).toBe(false);
+    expect(
+      isOrchestratorHandoffToolCall("execute", "mcp__agy-browser__computer_click", {
+        name: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+      }),
+    ).toBe(false);
+    expect(
+      isOrchestratorPlanBlockedTool("execute", "call write_file", {
+        name: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+      }),
+    ).toBe(true);
+    expect(
+      isOrchestratorPlanBlockedTool("execute", "mcp__agy-browser__computer_click", {
+        name: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+      }),
+    ).toBe(true);
+    // Conflicting fields or empty/whitespace toolTitle must NOT bypass handoff gate or read-only lock
+    expect(
+      isOrchestratorHandoffToolCall("execute", "tool_call", {
+        name: "computer_click",
+        tool: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+      }),
+    ).toBe(false);
+    expect(
+      isOrchestratorPlanBlockedTool("execute", "tool_call", {
+        name: "computer_click",
+        tool: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+      }),
+    ).toBe(true);
+    expect(
+      isOrchestratorHandoffToolCall("execute", "", {
+        name: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+      }),
+    ).toBe(false);
+    expect(
+      isOrchestratorHandoffToolCall("execute", "   ", {
+        name: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+      }),
+    ).toBe(false);
+
+    // Custom orchestrator model is distinct from cloud preset orchestrator models
+    const customOrchOption = createCustomOrchestratorModelOption("Neon → Hydrogen");
+    expect(isCloudOrchestratorModel(CUSTOM_ORCHESTRATOR_MODEL_ID)).toBe(false);
+    expect(isCloudOrchestratorModel(customOrchOption)).toBe(false);
+    expect(isCloudOrchestratorModel({ id: ` ${CUSTOM_ORCHESTRATOR_MODEL_ID} ` })).toBe(false);
+    expect(isAnyOrchestratorModel(CUSTOM_ORCHESTRATOR_MODEL_ID)).toBe(true);
+    expect(isAnyOrchestratorModel(customOrchOption)).toBe(true);
+    expect(isAnyOrchestratorModel({ id: ` ${CUSTOM_ORCHESTRATOR_MODEL_ID} ` })).toBe(true);
+    expect(isCloudOrchestratorModel("gemini-pro-orchestrator-neon")).toBe(true);
+    expect(isAnyOrchestratorModel("gemini-pro-orchestrator-neon")).toBe(true);
+
+    expect(isOrchestratorPlanBlockedTool("read", "Read agentBridge.ts")).toBe(false);
+    expect(
+      isOrchestratorPlanBlockedTool("read", "Read docs", {
+        path: "guide.md",
+        content: "write_file example",
+      }),
+    ).toBe(false);
+    expect(isOrchestratorPlanBlockedTool("search", "grep symbol")).toBe(false);
+    expect(isOrchestratorPlanBlockedTool("execute", "git status")).toBe(false);
+    expect(
+      isOrchestratorPlanBlockedTool(
+        "execute",
+        `mcp__agy-browser__${ORCHESTRATOR_EXIT_PLAN_TOOL_NAME}`,
+      ),
+    ).toBe(false);
+    expect(
+      isOrchestratorPlanBlockedTool(
+        "execute",
+        `mcp__agy-browser__${ORCHESTRATOR_ENTER_PLAN_TOOL_NAME}`,
+      ),
+    ).toBe(false);
+
+    const initialDirective = buildOrchestratorPlanningDirective({
+      plannerLabel: "Gemini 4 Neon High",
+      executorLabel: "Gemini 4 Hydrogen Medium",
+      locale: "zh-CN",
+    });
+    expect(initialDirective).toContain(ORCHESTRATOR_EXIT_PLAN_TOOL_NAME);
+    expect(initialDirective).toContain("Gemini 4 Neon High");
+    expect(initialDirective).toContain("Gemini 4 Hydrogen Medium");
+
+    const reviewDirective = buildOrchestratorPlanningDirective({
+      plannerLabel: "Gemini 4 Neon High",
+      executorLabel: "Gemini 4 Hydrogen Medium",
+      locale: "en-US",
+      isReview: true,
+      reviewReason: "Hit 30 calls cadence",
+      userSteered: true,
+    });
+    expect(reviewDirective).toContain(ORCHESTRATOR_EXIT_PLAN_TOOL_NAME);
+    expect(reviewDirective).toContain("Hit 30 calls cadence");
+
+    const execPrompt = buildOrchestratorExecutionPrompt({
+      plan: "1. Update schema\n2. Run tests",
+      plannerLabel: "Gemini 4 Neon High",
+      executorLabel: "Gemini 4 Hydrogen Medium",
+      locale: "zh-CN",
+      reviewCadenceCalls: 30,
+    });
+    expect(execPrompt).toContain("1. Update schema");
+    expect(execPrompt).toContain(ORCHESTRATOR_ENTER_PLAN_TOOL_NAME);
+    expect(execPrompt).toContain("30");
+  });
+
+  it("exposes and authorizes orchestrator handoff tools in BuiltInBrowserMcpServer only when enabled", async () => {
+    const enabledSelection = selectMcpToolsForSession({
+      hasSessionOrchestration: false,
+      hasComputerUse: false,
+      hasRemoteSsh: false,
+      hasVisualRender: false,
+      hasOrchestratorHandoff: true,
+      policy: null,
+      deferSecondaryTools: true,
+    });
+    expect(enabledSelection.tools.map((t) => t.name)).toContain(ORCHESTRATOR_EXIT_PLAN_TOOL_NAME);
+    expect(enabledSelection.tools.map((t) => t.name)).toContain(ORCHESTRATOR_ENTER_PLAN_TOOL_NAME);
+    expect(enabledSelection.allTools.map((t) => t.name)).toContain(
+      ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+    );
+
+    const disabledSelection = selectMcpToolsForSession({
+      hasSessionOrchestration: false,
+      hasComputerUse: false,
+      hasRemoteSsh: false,
+      hasVisualRender: false,
+      hasOrchestratorHandoff: false,
+      policy: null,
+      deferSecondaryTools: true,
+    });
+    expect(disabledSelection.tools.map((t) => t.name)).not.toContain(
+      ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+    );
+    expect(disabledSelection.allTools.map((t) => t.name)).not.toContain(
+      ORCHESTRATOR_ENTER_PLAN_TOOL_NAME,
+    );
+
+    const server = new BuiltInBrowserMcpServer({
+      browser: {} as PreviewBrowserController,
+      deferSecondaryTools: true,
+    });
+    mcpServers.push(server);
+
+    const handoffHandler = vi.fn().mockReturnValue({ ok: true, message: "Handed off" });
+    server.setOnOrchestratorHandoff(handoffHandler);
+    await server.start();
+
+    const mcpInput = server.getAcpMcpServerInput("sess-orch-1");
+    expect(mcpInput).not.toBeNull();
+    const url = mcpInput!.url;
+    const headers = {
+      "Content-Type": "application/json",
+      ...mcpInput!.headers,
+    };
+
+    const listRes = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    const listJson = (await listRes.json()) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    const listedNames = listJson.result.tools.map((t) => t.name);
+    expect(listedNames).toContain(ORCHESTRATOR_EXIT_PLAN_TOOL_NAME);
+    expect(listedNames).toContain(ORCHESTRATOR_ENTER_PLAN_TOOL_NAME);
+
+    const proxyCallRes = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: MCP_TOOL_CALL_NAME,
+          arguments: {
+            name: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+            arguments: { plan: "1. Edit\n2. Verify" },
+          },
+        },
+      }),
+    });
+    const proxyCallJson = (await proxyCallRes.json()) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(proxyCallJson.result.isError).not.toBe(true);
+    expect(handoffHandler).toHaveBeenCalledTimes(1);
+    expect(handoffHandler).toHaveBeenCalledWith({
+      sessionId: "sess-orch-1",
+      type: "exit_plan",
+      payload: "1. Edit\n2. Verify",
+    });
+
+    server.setOnOrchestratorHandoff(null);
+    const rejectedRes = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: MCP_TOOL_CALL_NAME,
+          arguments: {
+            name: ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+            arguments: { plan: "retry" },
+          },
+        },
+      }),
+    });
+    const rejectedJson = (await rejectedRes.json()) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(rejectedJson.result.isError).toBe(true);
+    expect(rejectedJson.result.content[0]?.text).toContain("not available or not permitted");
   });
 });

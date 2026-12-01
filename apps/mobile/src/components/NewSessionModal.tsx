@@ -1,6 +1,11 @@
-import type { PermissionMode, SessionMode, WorktreeProbeResult } from "@agy-desktop/shared";
+import {
+  buildSelectableModelCatalog,
+  type PermissionMode,
+  type SessionMode,
+  type WorktreeProbeResult,
+} from "@agy-desktop/shared";
 import { ChevronDown, Cpu, FolderGit2, GitBranch, Loader2, Lock, Plus, X } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import { showToast } from "./ToastHost.tsx";
 
@@ -35,6 +40,11 @@ export function NewSessionModal({
   const projects = useMobileStore((s) => s.projects);
   const models = useMobileStore((s) => s.models);
   const defaultModelId = useMobileStore((s) => s.defaultModelId);
+  const orchestratorSettings = useMobileStore((s) => s.orchestratorSettings);
+  const cliModelLabels = useMobileStore((s) => s.cliModelLabels);
+  const supportsCustomOrchestrator = useMobileStore((s) =>
+    Boolean(s.capabilities.orchestratorSettings || s.orchestratorSettings !== null),
+  );
   const canWorktree = useMobileStore((s) => Boolean(s.capabilities.worktree));
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
   const createSession = useMobileStore((s) => s.createSession);
@@ -65,6 +75,13 @@ export function NewSessionModal({
 
   const activeProjects = projects.filter((p) => !p.archived);
   const effectiveProjectId = activeProjects.some((p) => p.id === projectId) ? projectId : "";
+  const selectableModels = useMemo(
+    () =>
+      supportsCustomOrchestrator
+        ? buildSelectableModelCatalog(models, orchestratorSettings, null, cliModelLabels)
+        : models,
+    [supportsCustomOrchestrator, models, orchestratorSettings, cliModelLabels],
+  );
 
   useEffect(() => {
     if (!open || !effectiveProjectId || !canWorktree) {
@@ -282,7 +299,7 @@ export function NewSessionModal({
                   className="h-11 w-full appearance-none rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] pl-9 pr-9 text-[13.5px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
                 >
                   <option value="">跟随桌面默认模型</option>
-                  {models.map((m) => (
+                  {selectableModels.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.name}
                     </option>

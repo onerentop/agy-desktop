@@ -117,11 +117,29 @@ const resources = {
       searchModels: "筛选模型…",
       reasoningLevel: "思考等级",
       manageModelsInSettings: "在设置中管理模型与认证",
-      cloudOrchestratorBadge: "自动编排",
+      cloudOrchestratorBadge: "云端预设",
       cloudOrchestratorAutoShort: "云端自动",
       cloudOrchestratorHint:
-        "云端自动编排模型由 Antigravity 服务端自动调度路由与思考深度，无需单独配置思考等级。",
+        "这是 Antigravity 服务端固定的云端编排预设，无需配置思考等级。如需自由指定 Planner 与 Executor 模型，请选择可配置的「Orchestrator」或进入模型设置。",
       configureLocalSubagents: "配置本地子智能体编排",
+      orchestratorCustomBadge: "双模型编排",
+      orchestratorSettingsTitle: "Orchestrator 编排设置",
+      orchestratorSettingsSubtitle:
+        "选择 Orchestrator 使用的规划与执行模型。更强的规划模型搭配更快的执行模型，可用更少配额达到高质量结果。",
+      orchestratorModelRowTitle: "Orchestrator 模型（Planner）",
+      orchestratorModelRowDesc:
+        "负责规划方案、做架构决策与复核结果。建议选择旗舰模型；也可在对话底部模型菜单按单会话临时覆盖。",
+      executorModelRowTitle: "Executor 模型（执行器）",
+      executorModelRowDesc:
+        "按计划执行检索、编辑代码、构建与测试。建议选择高速省配额模型。",
+      orchestratorResetDefault: "恢复默认",
+      orchestratorSameModelHint:
+        "Planner 与 Executor 设为同一模型且相同思考深度时，将自动以单模型直通运行。",
+      orchestratorSessionOverrideTitle: "当前会话规划模型（Planner）",
+      orchestratorUseGlobalDefault: "使用全局默认",
+      configureOrchestratorModels: "在设置中配置 Planner / Executor",
+      orchestratorSavedToast: "Orchestrator 编排配置已更新",
+      orchestratorSwitchToCustom: "切换至自定义 Orchestrator",
       modeAgent: "Agent",
       modePlan: "Plan",
       modeGoal: "Goal",
@@ -1899,11 +1917,29 @@ const resources = {
       searchModels: "Filter models…",
       reasoningLevel: "Reasoning",
       manageModelsInSettings: "Manage models & auth in Settings",
-      cloudOrchestratorBadge: "Auto-Routed",
+      cloudOrchestratorBadge: "Cloud Preset",
       cloudOrchestratorAutoShort: "Cloud Auto",
       cloudOrchestratorHint:
-        "Cloud Orchestrator models automatically manage routing and reasoning depth server-side; no separate thinking level is needed.",
+        "Fixed server-side Orchestrator preset without manual thinking depth. Choose the configurable \"Orchestrator\" model or open Model Settings to customize Planner and Executor.",
       configureLocalSubagents: "Configure local subagent orchestration",
+      orchestratorCustomBadge: "Plan & Execute",
+      orchestratorSettingsTitle: "Orchestrator Settings",
+      orchestratorSettingsSubtitle:
+        "Choose the models Orchestrator uses. A larger, smarter orchestrator model with a faster, cheaper executor gives high quality for fewer tokens.",
+      orchestratorModelRowTitle: "Orchestrator Model",
+      orchestratorModelRowDesc:
+        "Plans the work, makes design decisions, and reviews the result. Pick a top-tier model. You can also pick one per conversation from the Orchestrator row in the model menu.",
+      executorModelRowTitle: "Executor Model",
+      executorModelRowDesc:
+        "Carries out the plan: searches, edits, builds, and tests. Pick a faster, cheaper model.",
+      orchestratorResetDefault: "Reset Defaults",
+      orchestratorSameModelHint:
+        "When Planner and Executor share the same model and effort, turns run directly on that single model.",
+      orchestratorSessionOverrideTitle: "Planner Override (This Conversation)",
+      orchestratorUseGlobalDefault: "Use Global Default",
+      configureOrchestratorModels: "Configure Planner & Executor in Settings",
+      orchestratorSavedToast: "Orchestrator settings updated",
+      orchestratorSwitchToCustom: "Switch to configurable Orchestrator",
       modeAgent: "Agent",
       modePlan: "Plan",
       modeGoal: "Goal",

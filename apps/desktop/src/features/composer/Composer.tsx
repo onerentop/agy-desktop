@@ -1,9 +1,16 @@
 import {
   type AttachmentInput,
+  buildSelectableModelCatalog,
+  CUSTOM_ORCHESTRATOR_MODEL_ID,
+  formatAgyEffortLabel,
   formatSessionContextUri,
+  getSupportedEffortsForModel,
+  isAnyOrchestratorModel,
   isCloudOrchestratorModel,
+  isCustomOrchestratorModel,
   type PermissionMode,
   parseSessionContextRefs,
+  resolveEffectiveOrchestratorPair,
   type Session,
   type SessionMode,
   stripSessionContextRefTokens,
@@ -154,14 +161,79 @@ export function Composer({
   const wasEmptyBeforeCompRef = useRef(false);
 
   const isRunning = runningSessions[session.id] === true;
+  const sessionOrchOverride = config.sessionOrchestratorOverrides?.[session.id] ?? null;
+  const selectableModels = useMemo(
+    () =>
+      buildSelectableModelCatalog(
+        models,
+        config.orchestratorSettings,
+        sessionOrchOverride,
+        config.cachedCliModelLabels,
+      ),
+    [models, config.orchestratorSettings, sessionOrchOverride, config.cachedCliModelLabels],
+  );
   const activeModel =
-    models.find((m) => m.id === (session.modelId ?? config.defaultModelId)) ?? models[0] ?? null;
-  const isOrchestratorModel = isCloudOrchestratorModel(activeModel);
+    selectableModels.find((m) => m.id === (session.modelId ?? config.defaultModelId)) ??
+    selectableModels[0] ??
+    null;
+  const isCustomOrch = isCustomOrchestratorModel(activeModel);
+  const isCloudOrch = isCloudOrchestratorModel(activeModel);
+  const isOrchestratorModel = isAnyOrchestratorModel(activeModel);
   const thoughtLevels = isOrchestratorModel ? [] : (activeModel?.thoughtLevels ?? []);
   const activeThought =
     thoughtLevels.find((l) => l.value === (session.thoughtLevel ?? config.defaultThoughtLevel)) ??
     thoughtLevels[0] ??
     null;
+  const effectiveOrchPair = useMemo(
+    () =>
+      resolveEffectiveOrchestratorPair({
+        models,
+        settings: config.orchestratorSettings,
+        sessionOverride: sessionOrchOverride,
+        cliLabels: config.cachedCliModelLabels,
+      }),
+    [models, config.orchestratorSettings, sessionOrchOverride, config.cachedCliModelLabels],
+  );
+  const compactPlannerBadge = useMemo(() => {
+    if (!effectiveOrchPair) return t("orchestratorCustomBadge");
+    const { modelName, thoughtLevel } = effectiveOrchPair.planner;
+    const shortName =
+      modelName
+        .replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, "")
+        .replace(/^Claude\s+/i, "")
+        .trim() || modelName;
+    const effort = thoughtLevel ? formatAgyEffortLabel(thoughtLevel) : "";
+    return effort ? `${shortName} · ${effort}` : shortName;
+  }, [effectiveOrchPair, t]);
+  const plannerOverrideOptions = useMemo(() => {
+    const opts: Array<{ key: string; modelId: string; thoughtLevel: string | null; label: string }> =
+      [];
+    for (const m of models) {
+      if (isAnyOrchestratorModel(m)) continue;
+      const efforts = getSupportedEffortsForModel(m, config.cachedCliModelLabels);
+      if (efforts.length === 0) {
+        opts.push({
+          key: `${m.id}::`,
+          modelId: m.id,
+          thoughtLevel: null,
+          label: m.name,
+        });
+      } else {
+        for (const eff of efforts) {
+          opts.push({
+            key: `${m.id}::${eff.value}`,
+            modelId: m.id,
+            thoughtLevel: eff.value,
+            label: `${m.name} (${eff.label})`,
+          });
+        }
+      }
+    }
+    return opts;
+  }, [models, config.cachedCliModelLabels]);
+  const selectedPlannerOverrideKey = sessionOrchOverride?.plannerModelId
+    ? `${sessionOrchOverride.plannerModelId}::${sessionOrchOverride.plannerThoughtLevel ?? ""}`
+    : "";
   const hasContent =
     text.trim().length > 0 ||
     attachments.length > 0 ||
@@ -926,7 +998,7 @@ export function Composer({
           ? t("permFullAccess")
           : t("permAsk");
 
-  const filteredModels = models.filter((m) => {
+  const filteredModels = selectableModels.filter((m) => {
     const q = modelSearch.trim().toLowerCase();
     if (!q) return true;
     return m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q);
@@ -1631,7 +1703,11 @@ export function Composer({
                 <span className="truncate font-medium">
                   {activeModel?.name ?? t("defaultModelLabel")}
                 </span>
-                {isOrchestratorModel ? (
+                {isCustomOrch ? (
+                  <span className="shrink-0 rounded-md bg-[var(--accent-neutral)]/15 px-1.5 py-px text-[10px] font-medium text-[var(--accent-neutral)]">
+                    {compactPlannerBadge}
+                  </span>
+                ) : isCloudOrch ? (
                   <span className="shrink-0 rounded-md bg-[var(--bg-hover)] px-1.5 py-px text-[10px] font-medium text-[var(--text-secondary)]">
                     {t("cloudOrchestratorBadge")}
                   </span>
@@ -1648,9 +1724,9 @@ export function Composer({
               {openPopover === "model" && (
                 <div
                   role="menu"
-                  className="absolute right-0 bottom-full z-40 mb-2 w-72 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                  className="absolute right-0 bottom-full z-40 mb-2 w-80 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
                 >
-                  {models.length > 4 && (
+                  {selectableModels.length > 4 && (
                     <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2">
                       <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                       <input
@@ -1667,11 +1743,13 @@ export function Composer({
                   <div className="max-h-52 overflow-y-auto p-1.5">
                     {filteredModels.length === 0 ? (
                       <div className="px-3 py-2 text-xs text-[var(--text-muted)]">
-                        {models.length === 0 ? t("defaultModelLabel") : t("noResults")}
+                        {selectableModels.length === 0 ? t("defaultModelLabel") : t("noResults")}
                       </div>
                     ) : (
                       filteredModels.map((m) => {
-                        const itemIsOrch = isCloudOrchestratorModel(m);
+                        const itemIsCustomOrch = isCustomOrchestratorModel(m);
+                        const itemIsCloudOrch = isCloudOrchestratorModel(m);
+                        const itemIsOrch = isAnyOrchestratorModel(m);
                         return (
                           <button
                             key={m.id}
@@ -1700,11 +1778,15 @@ export function Composer({
                           >
                             <div className="flex w-full items-center justify-between gap-2">
                               <span className="truncate">{m.name}</span>
-                              {itemIsOrch && (
+                              {itemIsCustomOrch ? (
+                                <span className="shrink-0 rounded bg-[var(--accent-neutral)]/15 px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--accent-neutral)]">
+                                  {t("orchestratorCustomBadge")}
+                                </span>
+                              ) : itemIsCloudOrch ? (
                                 <span className="shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-muted)]">
                                   {t("cloudOrchestratorBadge")}
                                 </span>
-                              )}
+                              ) : null}
                             </div>
                             {m.description && (
                               <span className="truncate text-[10.5px] text-[var(--text-muted)]">
@@ -1717,21 +1799,110 @@ export function Composer({
                     )}
                   </div>
 
-                  {isOrchestratorModel ? (
-                    <div className="border-t border-[var(--border-subtle)] px-2.5 py-2">
-                      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                        {t("cloudOrchestratorHint")}
-                      </p>
+                  {isCustomOrch ? (
+                    <div className="space-y-2 border-t border-[var(--border-subtle)] px-2.5 py-2.5">
+                      {effectiveOrchPair && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-[var(--text-muted)]">Planner</span>
+                            <span className="truncate font-medium text-[var(--text-primary)]">
+                              {effectiveOrchPair.planner.label}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-[var(--text-muted)]">Executor</span>
+                            <span className="truncate font-medium text-[var(--text-primary)]">
+                              {effectiveOrchPair.executor.label}
+                            </span>
+                          </div>
+                          {effectiveOrchPair.isSingleModelDegenerate && (
+                            <p className="text-[10.5px] leading-snug text-[var(--text-muted)]">
+                              {t("orchestratorSameModelHint")}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      {plannerOverrideOptions.length > 0 && (
+                        <label className="block">
+                          <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-muted)]">
+                            {t("orchestratorSessionOverrideTitle")}
+                          </span>
+                          <select
+                            aria-label={t("orchestratorSessionOverrideTitle")}
+                            value={selectedPlannerOverrideKey}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              const nextOverrides = {
+                                ...(config.sessionOrchestratorOverrides ?? {}),
+                              };
+                              if (!val) {
+                                delete nextOverrides[session.id];
+                              } else {
+                                const hit = plannerOverrideOptions.find((o) => o.key === val);
+                                if (!hit) return;
+                                nextOverrides[session.id] = {
+                                  plannerModelId: hit.modelId,
+                                  plannerThoughtLevel: hit.thoughtLevel,
+                                };
+                              }
+                              void updateConfig({
+                                sessionOrchestratorOverrides: nextOverrides,
+                              }).then(() => {
+                                showToast(t("orchestratorSavedToast"), "success");
+                              });
+                            }}
+                            className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                          >
+                            <option value="">{t("orchestratorUseGlobalDefault")}</option>
+                            {plannerOverrideOptions.map((opt) => (
+                              <option key={opt.key} value={opt.key}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
                           setOpenPopover(null);
-                          openSettings("subagents");
+                          openSettings("models-auth");
                         }}
-                        className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-neutral)] hover:underline"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-neutral)] hover:underline"
                       >
-                        <span>{t("configureLocalSubagents")} →</span>
+                        <span>{t("configureOrchestratorModels")} →</span>
                       </button>
+                    </div>
+                  ) : isCloudOrch ? (
+                    <div className="space-y-1.5 border-t border-[var(--border-subtle)] px-2.5 py-2">
+                      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                        {t("cloudOrchestratorHint")}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void updateSession({
+                              id: session.id,
+                              modelId: CUSTOM_ORCHESTRATOR_MODEL_ID,
+                              thoughtLevel: null,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-neutral)] hover:underline"
+                        >
+                          <span>{t("orchestratorSwitchToCustom")} →</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            openSettings("models-auth");
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] hover:underline"
+                        >
+                          <span>{t("configureOrchestratorModels")} →</span>
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     thoughtLevels.length > 0 && (

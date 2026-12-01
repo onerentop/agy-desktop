@@ -1,8 +1,17 @@
 import {
+  buildSelectableModelCatalog,
+  type CliModelLabel,
+  CUSTOM_ORCHESTRATOR_MODEL_ID,
+  getSupportedEffortsForModel,
+  isAnyOrchestratorModel,
   isCloudOrchestratorModel,
+  isCustomOrchestratorModel,
   type ModelOption,
+  type OrchestratorSettings,
   type PermissionMode,
+  resolveEffectiveOrchestratorPair,
   type SessionMode,
+  type SessionOrchestratorOverride,
 } from "@agy-desktop/shared";
 import {
   Camera,
@@ -265,34 +274,113 @@ export function ModelPickerSheet({
   models,
   selectedModelId,
   selectedThoughtLevel,
+  supportsCustomOrchestrator = false,
+  orchestratorSettings = null,
+  sessionOrchestratorOverride = null,
+  cliModelLabels = [],
   onClose,
   onSelectModel,
   onSelectThoughtLevel,
+  onUpdateOrchestratorSettings,
 }: {
   open: boolean;
   models: ModelOption[];
   selectedModelId: string;
   selectedThoughtLevel: string;
+  supportsCustomOrchestrator?: boolean;
+  orchestratorSettings?: OrchestratorSettings | null;
+  sessionOrchestratorOverride?: SessionOrchestratorOverride | null;
+  cliModelLabels?: CliModelLabel[];
   onClose: () => void;
   onSelectModel: (modelId: string, defaultThoughtLevel?: string | null) => void;
   onSelectThoughtLevel: (level: string) => void;
+  onUpdateOrchestratorSettings?: (patch: {
+    orchestratorSettings?: Partial<OrchestratorSettings>;
+    resetSessionOverride?: boolean;
+  }) => void | Promise<void>;
 }) {
   const [search, setSearch] = useState("");
 
-  const activeModel = useMemo(
-    () => models.find((m) => m.id === selectedModelId) ?? models[0] ?? null,
-    [models, selectedModelId],
+  const selectableModels = useMemo(
+    () =>
+      supportsCustomOrchestrator
+        ? buildSelectableModelCatalog(
+            models,
+            orchestratorSettings,
+            sessionOrchestratorOverride,
+            cliModelLabels,
+          )
+        : models,
+    [
+      supportsCustomOrchestrator,
+      models,
+      orchestratorSettings,
+      sessionOrchestratorOverride,
+      cliModelLabels,
+    ],
   );
-  const isOrchestratorModel = isCloudOrchestratorModel(activeModel);
+
+  const activeModel = useMemo(
+    () => selectableModels.find((m) => m.id === selectedModelId) ?? selectableModels[0] ?? null,
+    [selectableModels, selectedModelId],
+  );
+  const isCustomOrch = supportsCustomOrchestrator && isCustomOrchestratorModel(activeModel);
+  const isCloudOrch = isCloudOrchestratorModel(activeModel);
+  const isOrchestratorModel = isCustomOrch || isCloudOrch;
   const thoughtLevels = isOrchestratorModel ? [] : (activeModel?.thoughtLevels ?? []);
+
+  const effectivePair = useMemo(
+    () =>
+      resolveEffectiveOrchestratorPair({
+        models,
+        settings: orchestratorSettings,
+        sessionOverride: sessionOrchestratorOverride,
+        cliLabels: cliModelLabels,
+      }),
+    [models, orchestratorSettings, sessionOrchestratorOverride, cliModelLabels],
+  );
+
+  const orchComboOptions = useMemo(() => {
+    const opts: Array<{ key: string; modelId: string; thoughtLevel: string | null; label: string }> =
+      [];
+    for (const m of models) {
+      if (isAnyOrchestratorModel(m)) continue;
+      const efforts = getSupportedEffortsForModel(m, cliModelLabels);
+      if (efforts.length === 0) {
+        opts.push({
+          key: `${m.id}::`,
+          modelId: m.id,
+          thoughtLevel: null,
+          label: m.name,
+        });
+      } else {
+        for (const eff of efforts) {
+          opts.push({
+            key: `${m.id}::${eff.value}`,
+            modelId: m.id,
+            thoughtLevel: eff.value,
+            label: `${m.name} (${eff.label})`,
+          });
+        }
+      }
+    }
+    return opts;
+  }, [models, cliModelLabels]);
+
+  const plannerComboKey = effectivePair
+    ? `${effectivePair.planner.modelId}::${effectivePair.planner.thoughtLevel ?? ""}`
+    : "";
+  const executorComboKey = effectivePair
+    ? `${effectivePair.executor.modelId}::${effectivePair.executor.thoughtLevel ?? ""}`
+    : "";
 
   const filteredModels = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return models;
-    return models.filter(
+    if (!q) return selectableModels;
+    return selectableModels.filter(
       (m) => m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q),
     );
-  }, [models, search]);
+  }, [selectableModels, search]);
 
   if (!open) return null;
 
@@ -328,9 +416,112 @@ export function ModelPickerSheet({
         </div>
 
         <div className="max-h-[calc(82vh-68px)] space-y-3.5 overflow-y-auto px-4 py-3.5">
-          {isOrchestratorModel ? (
-            <div className="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-              云端自动编排模型由 Antigravity 服务端自动调度路由与思考深度，无需单独配置思考等级。
+          {isCustomOrch && effectivePair ? (
+            <div className="space-y-2.5 rounded-[14px] border border-[var(--border-accent)] bg-[var(--bg-subtle)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-bold text-[var(--text-primary)]">
+                  Orchestrator 双模型编排
+                </span>
+                {onUpdateOrchestratorSettings ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onUpdateOrchestratorSettings({
+                        orchestratorSettings: {
+                          plannerModelId: null,
+                          plannerThoughtLevel: null,
+                          executorModelId: null,
+                          executorThoughtLevel: null,
+                        },
+                        resetSessionOverride: true,
+                      })
+                    }
+                    className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] active:scale-95"
+                  >
+                    恢复默认
+                  </button>
+                ) : null}
+              </div>
+
+              {orchComboOptions.length > 0 ? (
+                <div className="space-y-2">
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] font-semibold text-[var(--text-muted)]">
+                      Orchestrator 模型（Planner）
+                    </span>
+                    <select
+                      aria-label="Orchestrator 模型（Planner）"
+                      value={plannerComboKey}
+                      disabled={!onUpdateOrchestratorSettings}
+                      onChange={(e) => {
+                        const hit = orchComboOptions.find((o) => o.key === e.target.value);
+                        if (!hit || !onUpdateOrchestratorSettings) return;
+                        void onUpdateOrchestratorSettings({
+                          orchestratorSettings: {
+                            plannerModelId: hit.modelId,
+                            plannerThoughtLevel: hit.thoughtLevel,
+                          },
+                          resetSessionOverride: true,
+                        });
+                      }}
+                      className="h-9 w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[12.5px] font-medium text-[var(--text-primary)] outline-none"
+                    >
+                      {orchComboOptions.map((opt) => (
+                        <option key={opt.key} value={opt.key}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] font-semibold text-[var(--text-muted)]">
+                      Executor 模型
+                    </span>
+                    <select
+                      aria-label="Executor 模型"
+                      value={executorComboKey}
+                      disabled={!onUpdateOrchestratorSettings}
+                      onChange={(e) => {
+                        const hit = orchComboOptions.find((o) => o.key === e.target.value);
+                        if (!hit || !onUpdateOrchestratorSettings) return;
+                        void onUpdateOrchestratorSettings({
+                          orchestratorSettings: {
+                            executorModelId: hit.modelId,
+                            executorThoughtLevel: hit.thoughtLevel,
+                          },
+                        });
+                      }}
+                      className="h-9 w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[12.5px] font-medium text-[var(--text-primary)] outline-none"
+                    >
+                      {orchComboOptions.map((opt) => (
+                        <option key={opt.key} value={opt.key}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              ) : null}
+
+              <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                {effectivePair.isSingleModelDegenerate
+                  ? "Planner 与 Executor 相同，将自动退化为单模型直通。"
+                  : `规划阶段仅只读分析（${effectivePair.planner.label}），就绪后切换 Executor（${effectivePair.executor.label}）执行。`}
+              </p>
+            </div>
+          ) : isCloudOrch ? (
+            <div className="space-y-2 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+              <p>云端自动编排模型由 Antigravity 服务端自动调度路由与思考深度，无需单独配置思考等级。</p>
+              {supportsCustomOrchestrator ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectModel(CUSTOM_ORCHESTRATOR_MODEL_ID, null)}
+                  className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--accent-brand)]"
+                >
+                  切换至可配置双模型 Orchestrator →
+                </button>
+              ) : null}
             </div>
           ) : thoughtLevels.length > 0 ? (
             <div>
@@ -360,7 +551,7 @@ export function ModelPickerSheet({
             </div>
           ) : null}
 
-          {models.length > 5 ? (
+          {selectableModels.length > 5 ? (
             <div className="flex h-9 items-center gap-2 rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5">
               <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
               <input
@@ -381,7 +572,9 @@ export function ModelPickerSheet({
             ) : (
               filteredModels.map((m) => {
                 const selected = (selectedModelId || activeModel?.id || "") === m.id;
-                const itemIsOrch = isCloudOrchestratorModel(m);
+                const itemIsCustomOrch = isCustomOrchestratorModel(m);
+                const itemIsCloudOrch = isCloudOrchestratorModel(m);
+                const itemIsOrch = isAnyOrchestratorModel(m);
                 return (
                   <button
                     key={m.id}
@@ -397,7 +590,9 @@ export function ModelPickerSheet({
                         nextThought = compatible ? undefined : (m.thoughtLevels[0]?.value ?? null);
                       }
                       onSelectModel(m.id, nextThought);
-                      onClose();
+                      if (!itemIsCustomOrch) {
+                        onClose();
+                      }
                     }}
                     className={`flex items-center justify-between gap-2 rounded-[13px] border px-3 py-2.5 text-left transition active:scale-[0.99] ${
                       selected
@@ -405,13 +600,24 @@ export function ModelPickerSheet({
                         : "border-[var(--border-hairline)] bg-[var(--bg-subtle)]"
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div
-                        className={`truncate text-[13px] font-semibold ${
-                          selected ? "text-[var(--accent-brand)]" : "text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {m.name}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`truncate text-[13px] font-semibold ${
+                            selected ? "text-[var(--accent-brand)]" : "text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {m.name}
+                        </span>
+                        {itemIsCustomOrch ? (
+                          <span className="shrink-0 rounded-full bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-brand)]">
+                            双模型编排
+                          </span>
+                        ) : itemIsCloudOrch ? (
+                          <span className="shrink-0 rounded-full bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                            云端预设
+                          </span>
+                        ) : null}
                       </div>
                       {m.description ? (
                         <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
