@@ -170,11 +170,42 @@ export function MarkdownView({ text, className = "" }: MarkdownViewProps) {
             return (
               <ListTag
                 key={block.id}
+                start={block.ordered && block.start !== undefined && block.start !== 1 ? block.start : undefined}
                 className={`m-0 space-y-1.5 pl-5 text-[var(--text-primary)] marker:text-[var(--accent-brand)] ${block.ordered ? "list-decimal" : "list-disc"}`}
               >
                 {block.items.map((item) => (
-                  <li key={item.id} className="break-words pl-0.5">
+                  <li
+                    key={item.id}
+                    value={block.ordered ? item.value : undefined}
+                    className="break-words pl-0.5"
+                  >
                     <InlineNodes nodes={item.children} />
+                    {item.subList && item.subList.items.length > 0 && (
+                      item.subList.ordered ? (
+                        <ol
+                          start={
+                            item.subList.start !== undefined && item.subList.start !== 1
+                              ? item.subList.start
+                              : undefined
+                          }
+                          className="mt-1.5 space-y-1 pl-4 text-[var(--text-primary)] marker:text-[var(--accent-brand)] list-decimal"
+                        >
+                          {item.subList.items.map((sub) => (
+                            <li key={sub.id} value={sub.value} className="break-words pl-0.5">
+                              <InlineNodes nodes={sub.children} />
+                            </li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <ul className="mt-1.5 space-y-1 pl-4 text-[var(--text-primary)] marker:text-[var(--accent-brand)] list-disc">
+                          {item.subList.items.map((sub) => (
+                            <li key={sub.id} className="break-words pl-0.5">
+                              <InlineNodes nodes={sub.children} />
+                            </li>
+                          ))}
+                        </ul>
+                      )
+                    )}
                   </li>
                 ))}
               </ListTag>

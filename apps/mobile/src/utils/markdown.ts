@@ -7,14 +7,17 @@ export type MarkdownInlineNode =
 
 export interface MarkdownListItem {
   id: string;
+  /** Explicit numeric index for ordered list items (preserves `2.`, `3.`, etc. across nested blocks). */
+  value?: number;
   children: MarkdownInlineNode[];
+  subList?: { ordered: boolean; start?: number; items: MarkdownListItem[] };
 }
 
 export type MarkdownBlockNode =
   | { id: string; type: "heading"; level: 1 | 2 | 3; children: MarkdownInlineNode[] }
   | { id: string; type: "paragraph"; children: MarkdownInlineNode[] }
   | { id: string; type: "code_block"; lang: string; code: string }
-  | { id: string; type: "list"; ordered: boolean; items: MarkdownListItem[] }
+  | { id: string; type: "list"; ordered: boolean; start?: number; items: MarkdownListItem[] }
   | { id: string; type: "blockquote"; children: MarkdownInlineNode[] }
   | { id: string; type: "hr" };
 
@@ -214,33 +217,187 @@ export function parseSafeMarkdown(rawText: string): MarkdownBlockNode[] {
       continue;
     }
 
-    // Unordered list
-    if (/^\s*[-*+]\s+/.test(line)) {
+    // Unordered list (supports loose blank lines and indented nested sub-lists)
+    const ulFirstMatch = /^(\s*)[-*+]\s+(.*)$/.exec(line);
+    if (ulFirstMatch) {
       const id = `blk-${blockSeq++}`;
+      const baseIndent = (ulFirstMatch[1] ?? "").length;
       const items: MarkdownListItem[] = [];
       let itemSeq = 0;
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i] ?? "")) {
-        const itemText = (lines[i] ?? "").replace(/^\s*[-*+]\s+/, "");
+
+      while (i < lines.length) {
+        const curLine = lines[i] ?? "";
+        const m = /^(\s*)[-*+]\s+(.*)$/.exec(curLine);
+        if (!m || (m[1] ?? "").length > baseIndent + 1) break;
+
+        const itemText = m[2] ?? "";
         const itemId = `${id}-li-${itemSeq++}`;
-        items.push({ id: itemId, children: parseMarkdownInline(itemText, itemId) });
+        const item: MarkdownListItem = {
+          id: itemId,
+          children: parseMarkdownInline(itemText, itemId),
+        };
         i += 1;
+
+        // Collect optional indented nested sub-list lines belonging to this list item
+        const subItems: MarkdownListItem[] = [];
+        let subOrdered: boolean | null = null;
+        let subStart: number | undefined;
+        let subSeq = 0;
+        while (i < lines.length) {
+          const nextLine = lines[i] ?? "";
+          if (!nextLine.trim()) {
+            let look = i;
+            while (look < lines.length && !(lines[look] ?? "").trim()) look += 1;
+            const afterBlank = lines[look] ?? "";
+            const nestedAfterBlank =
+              /^(\s*)(?:[-*+]|\d+\.)\s+/.exec(afterBlank) &&
+              (/^(\s*)/.exec(afterBlank)?.[1]?.length ?? 0) >= baseIndent + 2;
+            if (nestedAfterBlank) {
+              i = look;
+              continue;
+            }
+            break;
+          }
+          const subUl = /^(\s*)[-*+]\s+(.*)$/.exec(nextLine);
+          const subOl = /^(\s*)(\d+)\.\s+(.*)$/.exec(nextLine);
+          const indentLen = (subUl?.[1] ?? subOl?.[1] ?? "").length;
+          if ((subUl || subOl) && indentLen >= baseIndent + 2) {
+            if (subOl) {
+              if (subOrdered === null) {
+                subOrdered = true;
+                subStart = Number.parseInt(subOl[2] ?? "1", 10);
+              }
+              const subId = `${itemId}-sub-${subSeq++}`;
+              subItems.push({
+                id: subId,
+                value: Number.parseInt(subOl[2] ?? "1", 10),
+                children: parseMarkdownInline(subOl[3] ?? "", subId),
+              });
+            } else if (subUl) {
+              if (subOrdered === null) subOrdered = false;
+              const subId = `${itemId}-sub-${subSeq++}`;
+              subItems.push({
+                id: subId,
+                children: parseMarkdownInline(subUl[2] ?? "", subId),
+              });
+            }
+            i += 1;
+            continue;
+          }
+          break;
+        }
+        if (subItems.length > 0) {
+          item.subList = { ordered: Boolean(subOrdered), start: subStart, items: subItems };
+        }
+        items.push(item);
+
+        // Allow blank line(s) between loose list items at the same indent level
+        if (i < lines.length && !(lines[i] ?? "").trim()) {
+          let look = i;
+          while (look < lines.length && !(lines[look] ?? "").trim()) look += 1;
+          const afterBlank = lines[look] ?? "";
+          const nextUl = /^(\s*)[-*+]\s+/.exec(afterBlank);
+          if (nextUl && (nextUl[1] ?? "").length <= baseIndent + 1) {
+            i = look;
+          }
+        }
       }
+
       blocks.push({ id, type: "list", ordered: false, items });
       continue;
     }
 
-    // Ordered list
-    if (/^\s*\d+\.\s+/.test(line)) {
+    // Ordered list (preserves explicit `start` & item `value`, merges loose lists and nested sub-lists)
+    const olFirstMatch = /^(\s*)(\d+)\.\s+(.*)$/.exec(line);
+    if (olFirstMatch) {
       const id = `blk-${blockSeq++}`;
+      const baseIndent = (olFirstMatch[1] ?? "").length;
+      const startNum = Number.parseInt(olFirstMatch[2] ?? "1", 10);
       const items: MarkdownListItem[] = [];
       let itemSeq = 0;
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i] ?? "")) {
-        const itemText = (lines[i] ?? "").replace(/^\s*\d+\.\s+/, "");
+
+      while (i < lines.length) {
+        const curLine = lines[i] ?? "";
+        const m = /^(\s*)(\d+)\.\s+(.*)$/.exec(curLine);
+        if (!m || (m[1] ?? "").length > baseIndent + 1) break;
+
+        const num = Number.parseInt(m[2] ?? "1", 10);
+        const itemText = m[3] ?? "";
         const itemId = `${id}-li-${itemSeq++}`;
-        items.push({ id: itemId, children: parseMarkdownInline(itemText, itemId) });
+        const item: MarkdownListItem = {
+          id: itemId,
+          value: num,
+          children: parseMarkdownInline(itemText, itemId),
+        };
         i += 1;
+
+        // Collect optional indented nested sub-list items (e.g. `   - detail`) so they never
+        // split the outer `<ol>` into separate 1-indexed lists.
+        const subItems: MarkdownListItem[] = [];
+        let subOrdered: boolean | null = null;
+        let subStart: number | undefined;
+        let subSeq = 0;
+        while (i < lines.length) {
+          const nextLine = lines[i] ?? "";
+          if (!nextLine.trim()) {
+            let look = i;
+            while (look < lines.length && !(lines[look] ?? "").trim()) look += 1;
+            const afterBlank = lines[look] ?? "";
+            const nestedAfterBlank =
+              /^(\s*)(?:[-*+]|\d+\.)\s+/.exec(afterBlank) &&
+              (/^(\s*)/.exec(afterBlank)?.[1]?.length ?? 0) >= baseIndent + 2;
+            if (nestedAfterBlank) {
+              i = look;
+              continue;
+            }
+            break;
+          }
+          const subUl = /^(\s*)[-*+]\s+(.*)$/.exec(nextLine);
+          const subOl = /^(\s*)(\d+)\.\s+(.*)$/.exec(nextLine);
+          const indentLen = (subUl?.[1] ?? subOl?.[1] ?? "").length;
+          if ((subUl || subOl) && indentLen >= baseIndent + 2) {
+            if (subOl) {
+              if (subOrdered === null) {
+                subOrdered = true;
+                subStart = Number.parseInt(subOl[2] ?? "1", 10);
+              }
+              const subId = `${itemId}-sub-${subSeq++}`;
+              subItems.push({
+                id: subId,
+                value: Number.parseInt(subOl[2] ?? "1", 10),
+                children: parseMarkdownInline(subOl[3] ?? "", subId),
+              });
+            } else if (subUl) {
+              if (subOrdered === null) subOrdered = false;
+              const subId = `${itemId}-sub-${subSeq++}`;
+              subItems.push({
+                id: subId,
+                children: parseMarkdownInline(subUl[2] ?? "", subId),
+              });
+            }
+            i += 1;
+            continue;
+          }
+          break;
+        }
+        if (subItems.length > 0) {
+          item.subList = { ordered: Boolean(subOrdered), start: subStart, items: subItems };
+        }
+        items.push(item);
+
+        // Allow blank line(s) between loose ordered list items (`1. a\n\n2. b`)
+        if (i < lines.length && !(lines[i] ?? "").trim()) {
+          let look = i;
+          while (look < lines.length && !(lines[look] ?? "").trim()) look += 1;
+          const afterBlank = lines[look] ?? "";
+          const nextOl = /^(\s*)(\d+)\.\s+/.exec(afterBlank);
+          if (nextOl && (nextOl[1] ?? "").length <= baseIndent + 1) {
+            i = look;
+          }
+        }
       }
-      blocks.push({ id, type: "list", ordered: true, items });
+
+      blocks.push({ id, type: "list", ordered: true, start: startNum, items });
       continue;
     }
 

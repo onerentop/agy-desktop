@@ -157,6 +157,49 @@ describe("Safe Markdown parser & MarkdownView (Zero XSS)", () => {
     });
   });
 
+  it("preserves sequential ordered list numbering across blank lines, nested bullet sub-items, and code blocks", () => {
+    const md = [
+      "1. **第一项**",
+      "   - 子说明 A",
+      "   - 子说明 B",
+      "",
+      "2. **第二项**",
+      "   - 子说明 C",
+      "",
+      "```ts",
+      "const x = 1;",
+      "```",
+      "",
+      "3. **第三项**",
+      "",
+      "4. **第四项**",
+    ].join("\n");
+
+    const ast = parseSafeMarkdown(md);
+    const listBlocks = ast.filter((b) => b.type === "list");
+    expect(listBlocks).toHaveLength(2);
+
+    // First ordered list merges item 1 + item 2 with nested sub-lists intact
+    expect(listBlocks[0]).toMatchObject({ type: "list", ordered: true, start: 1 });
+    if (listBlocks[0]?.type === "list") {
+      expect(listBlocks[0].items.map((it) => it.value)).toEqual([1, 2]);
+      expect(listBlocks[0].items[0]?.subList?.items).toHaveLength(2);
+      expect(listBlocks[0].items[1]?.subList?.items).toHaveLength(1);
+    }
+
+    // Second ordered list after fenced code block starts at 3 (not reset to 1!)
+    expect(listBlocks[1]).toMatchObject({ type: "list", ordered: true, start: 3 });
+    if (listBlocks[1]?.type === "list") {
+      expect(listBlocks[1].items.map((it) => it.value)).toEqual([3, 4]);
+    }
+
+    const html = renderToStaticMarkup(createElement(MarkdownView, { text: md }));
+    expect(html).toContain('start="3"');
+    expect(html).toContain('value="2"');
+    expect(html).toContain('value="3"');
+    expect(html).toContain('value="4"');
+  });
+
   it("renders nested bold, inline code, and local file:// links cleanly inside italic text", () => {
     const sample =
       "*如果你打算用**自有公网域名 + FRP**，还需要给桌面端 [lanWebUiServer.ts](file:///D:/workspace/projects/agy-desktop/apps/desktop/electron/main/lanWebUiServer.ts#L836-L871) 加白名单，否则返回 `403 Untrusted Host`。*";
