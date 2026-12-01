@@ -33,6 +33,8 @@ const agyDesktop: AgyDesktopApi = {
     pickCredentialsFile: () => ipcRenderer.invoke("auth:pickCredentialsFile"),
     logout: () => ipcRenderer.invoke("auth:logout"),
     refreshModels: () => ipcRenderer.invoke("auth:refreshModels"),
+    probeSystemKeychain: () => ipcRenderer.invoke("auth:probeSystemKeychain"),
+    importSystemKeychain: (options) => ipcRenderer.invoke("auth:importSystemKeychain", options),
   },
   profiles: {
     list: () => ipcRenderer.invoke("profiles:list"),
@@ -43,6 +45,7 @@ const agyDesktop: AgyDesktopApi = {
   },
   stats: {
     tokenUsage: (days) => ipcRenderer.invoke("stats:tokenUsage", days),
+    unifiedUsage: (days) => ipcRenderer.invoke("stats:unifiedUsage", days),
   },
   context: {
     listCheckpoints: (sessionId) => ipcRenderer.invoke("context:listCheckpoints", sessionId),
@@ -90,6 +93,8 @@ const agyDesktop: AgyDesktopApi = {
     toggle: (id, enabled) => ipcRenderer.invoke("mcp:toggle", id, enabled),
     delete: (id) => ipcRenderer.invoke("mcp:delete", id),
     test: (id) => ipcRenderer.invoke("mcp:test", id),
+    getSecurityStatus: () => ipcRenderer.invoke("mcp:getSecurityStatus"),
+    trustBaseline: (serverId) => ipcRenderer.invoke("mcp:trustBaseline", serverId),
   },
   skills: {
     list: (projectPath) => ipcRenderer.invoke("skills:list", projectPath),
@@ -150,6 +155,7 @@ const agyDesktop: AgyDesktopApi = {
       ipcRenderer.invoke("sessions:getTranscript", sessionId, options),
     loadOlderBlocks: (sessionId, beforeSeq, limit) =>
       ipcRenderer.invoke("sessions:loadOlderBlocks", sessionId, beforeSeq, limit),
+    askSideChat: (input) => ipcRenderer.invoke("sessions:askSideChat", input),
   },
   search: {
     transcripts: (query, projectId, limit) =>
@@ -522,6 +528,19 @@ const agyDesktop: AgyDesktopApi = {
       ipcRenderer.invoke("gitDelivery:getPrStatus", projectPath, baseBranch ?? null),
     createPr: (input) => ipcRenderer.invoke("gitDelivery:createPr", input),
     openExternalUrl: (url) => ipcRenderer.invoke("gitDelivery:openExternalUrl", url),
+  },
+  autofix: {
+    getState: () => ipcRenderer.invoke("autofix:getState"),
+    upsertWatch: (input) => ipcRenderer.invoke("autofix:upsertWatch", input),
+    removeWatch: (id) => ipcRenderer.invoke("autofix:removeWatch", id),
+    resetCircuit: (id) => ipcRenderer.invoke("autofix:resetCircuit", id),
+    checkNow: (id) => ipcRenderer.invoke("autofix:checkNow", id),
+  },
+  bots: {
+    getConfig: () => ipcRenderer.invoke("bots:getConfig"),
+    updateConfig: (patch) => ipcRenderer.invoke("bots:updateConfig", patch),
+    getStatus: () => ipcRenderer.invoke("bots:getStatus"),
+    testChannel: (kind) => ipcRenderer.invoke("bots:testChannel", kind),
   },
 };
 

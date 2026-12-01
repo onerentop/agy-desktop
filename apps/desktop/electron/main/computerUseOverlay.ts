@@ -47,12 +47,29 @@ export function buildComputerUseHudHtml(params: {
 }
 
 /**
+ * Zero-JS fullscreen transparent edge-glow overlay HTML shown while AI Computer Use is active.
+ */
+export function buildComputerUseEdgeGlowHtml(params?: { accentRgb?: string }): string {
+  const rgb = params?.accentRgb?.trim() || "239, 68, 68";
+  return [
+    "<!doctype html><html><head><meta charset='utf-8'>",
+    "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; img-src 'none'; form-action 'none';\">",
+    "<style>",
+    "html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;pointer-events:none;}",
+    `@keyframes agyEdgePulse{0%,100%{box-shadow:inset 0 0 0 3px rgba(${rgb},0.85),inset 0 0 26px rgba(${rgb},0.35);}50%{box-shadow:inset 0 0 0 4px rgba(${rgb},1),inset 0 0 42px rgba(${rgb},0.55);}}`,
+    `.frame{position:fixed;inset:0;pointer-events:none;animation:agyEdgePulse 2.2s ease-in-out infinite;}`,
+    "</style></head><body><div class='frame'></div></body></html>",
+  ].join("");
+}
+
+/**
  * Always-on-top translucent capsule HUD shown while a Computer Use lease is active.
  * Uses a zero-JS static HTML page with strict CSP (`script-src 'none'`) and content protection
  * so the HUD itself does not pollute AI screenshots and cannot execute arbitrary code.
  */
 export class ComputerUseOverlayHud {
   private win: BrowserWindow | null = null;
+  private edgeWin: BrowserWindow | null = null;
   private tickTimer: NodeJS.Timeout | null = null;
   private latestPolicy: ComputerUsePolicyState | null = null;
   private lastActionLabel: string | null = null;
@@ -91,6 +108,7 @@ export class ComputerUseOverlayHud {
     }
 
     this.ensureWindow();
+    this.ensureEdgeWindow();
     this.renderHtml();
     this.ensureTickTimer();
   }
@@ -108,6 +126,14 @@ export class ComputerUseOverlayHud {
       }
     }
     this.win = null;
+    if (this.edgeWin && !this.edgeWin.isDestroyed()) {
+      try {
+        this.edgeWin.close();
+      } catch {
+        // Ignore close errors during shutdown
+      }
+    }
+    this.edgeWin = null;
   }
 
   private ensureTickTimer(): void {
@@ -180,6 +206,59 @@ export class ComputerUseOverlayHud {
     });
 
     this.win = win;
+  }
+
+  private ensureEdgeWindow(): void {
+    if (this.edgeWin && !this.edgeWin.isDestroyed()) return;
+    const display = screen.getPrimaryDisplay();
+    const { x, y, width, height } = display.bounds;
+
+    const edgeWin = new BrowserWindow({
+      width,
+      height,
+      x,
+      y,
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      focusable: false,
+      resizable: false,
+      movable: false,
+      hasShadow: false,
+      show: false,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        javascript: false,
+      },
+    });
+
+    try {
+      edgeWin.setIgnoreMouseEvents(true, { forward: true });
+      edgeWin.setAlwaysOnTop(true, "screen-saver");
+      edgeWin.setContentProtection(true);
+    } catch {
+      // Best-effort platform support
+    }
+
+    edgeWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    edgeWin.on("closed", () => {
+      if (this.edgeWin === edgeWin) {
+        this.edgeWin = null;
+      }
+    });
+
+    this.edgeWin = edgeWin;
+    void edgeWin
+      .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildComputerUseEdgeGlowHtml())}`)
+      .then(() => {
+        if (this.edgeWin && !this.edgeWin.isDestroyed() && !this.edgeWin.isVisible()) {
+          this.edgeWin.showInactive();
+        }
+      })
+      .catch(() => {});
   }
 
   private renderHtml(): void {

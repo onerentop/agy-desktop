@@ -9,6 +9,7 @@ import {
   parseDocxBuffer,
   parsePptxBuffer,
   parseXlsxBuffer,
+  scanLocalAntigravityUsage,
 } from "@agy-desktop/antigravity-acp";
 import type {
   AppConfig,
@@ -48,11 +49,14 @@ import {
 } from "electron";
 import { buildRichClipboardHtml } from "../../src/lib/richClipboard.ts";
 import type { AgentBridge } from "./agentBridge.ts";
+import { BotGatewayService } from "./botGatewayService.ts";
 import type { ComputerUseService } from "./computerUseService.ts";
 import { computeStorageInfo, relocateDataDir, resetDataDirToDefault } from "./dataRelocation.ts";
 import { type DiagnosticsLogger, scanCrashDumps } from "./diagnosticsLogger.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
 import { cloneGitRepository } from "./gitClone.ts";
+import { McpRugPullGuard } from "./mcpRugPullGuard.ts";
+import { PrAutoFixService } from "./prAutoFixService.ts";
 import {
   assertAllowedWorkspaceRoot,
   cancelAllWorkspaceChecks,
@@ -543,6 +547,19 @@ export function registerIpcHandlers(deps: {
     onSyncTaskbarBadge,
   } = deps;
 
+  const mcpRugPullGuard = new McpRugPullGuard(activeDataDir);
+  extensions.setMcpRugPullGuard(mcpRugPullGuard);
+  const prAutoFix = new PrAutoFixService({
+    activeDataDir,
+    host,
+    agent,
+    getActiveRunningPaths: () => agent.getActiveWorkspacePaths(),
+  });
+  prAutoFix.start();
+  const botGateway = new BotGatewayService({ activeDataDir, host, agent });
+  botGateway.start();
+  lanWebUi.setBotInboundHandler((kind, payload) => botGateway.handleInbound(kind, payload));
+
   const recordAudit = (
     category: string,
     action: string,
@@ -630,6 +647,12 @@ export function registerIpcHandlers(deps: {
     agent.fetchOfficialQuota(options),
   );
   ipcMain.handle("auth:openCliUsage", () => agent.openOfficialCliUsage());
+  ipcMain.handle("auth:probeSystemKeychain", () => agent.probeSystemKeychainAccount());
+  ipcMain.handle(
+    "auth:importSystemKeychain",
+    (_ev, options?: { createProfileName?: string | null }) =>
+      agent.importSystemKeychainAccount(options),
+  );
   ipcMain.handle("auth:startOAuthLogin", (_ev, mode?: "oauth-personal" | "oauth-business") =>
     agent.startOAuthLogin(mode),
   );
@@ -720,6 +743,14 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle("stats:tokenUsage", (_ev, days?: number) =>
     host.call("stats.tokenUsage", { days }),
   );
+  ipcMain.handle("stats:unifiedUsage", async (_ev, days?: number) => {
+    const desktopDbStats = await host.call("stats.tokenUsage", { days }).catch(() => null);
+    return scanLocalAntigravityUsage({
+      days,
+      desktopDataDirs: Array.from(new Set([activeDataDir, defaultDataDir].filter(Boolean))),
+      desktopDbStats,
+    });
+  });
 
   // Context Checkpoints & /compact
   ipcMain.handle("context:listCheckpoints", (_ev, sessionId: string) =>
@@ -1064,6 +1095,7 @@ export function registerIpcHandlers(deps: {
   });
   ipcMain.handle("mcp:delete", async (_ev, id: string) => {
     await host.call("mcp.delete", { id });
+    mcpRugPullGuard.clearServer(id);
     await agent.invalidateRuntimes();
   });
   ipcMain.handle("mcp:test", async (_ev, id: string) => {
@@ -1072,7 +1104,29 @@ export function registerIpcHandlers(deps: {
     if (!target) {
       return { ok: false, latencyMs: 0, message: "MCP server not found" };
     }
-    return await extensions.testMcpServer(target);
+    const res = await extensions.testMcpServer(target);
+    if (res.ok && res.discoveredTools) {
+      const sec = mcpRugPullGuard.inspectAndRecord(target.id, res.discoveredTools);
+      if (sec.drift?.hasDrift) {
+        await agent.invalidateRuntimes();
+      }
+      return {
+        ok: res.ok,
+        latencyMs: res.latencyMs,
+        message: res.message,
+        toolsCount: res.discoveredTools.length,
+        rugPullDrift: sec.drift,
+      };
+    }
+    return { ok: res.ok, latencyMs: res.latencyMs, message: res.message };
+  });
+  ipcMain.handle("mcp:getSecurityStatus", () => mcpRugPullGuard.getAllStatus());
+  ipcMain.handle("mcp:trustBaseline", async (_ev, serverId: string) => {
+    const updated = mcpRugPullGuard.trustLatest(serverId);
+    if (updated) {
+      await agent.invalidateRuntimes();
+    }
+    return updated;
   });
 
   // Skills
@@ -1899,6 +1953,19 @@ export function registerIpcHandlers(deps: {
       agent.approveToolImagesFromBlocks(page.blocks, workspacePath);
       return page;
     },
+  );
+  ipcMain.handle(
+    "sessions:askSideChat",
+    (
+      _ev,
+      input: {
+        sessionId: string;
+        question: string;
+        quote?: string | null;
+        history?: Array<{ role: "user" | "assistant"; text: string }>;
+        modelId?: string | null;
+      },
+    ) => agent.askSideChat(input),
   );
 
   // Agent
@@ -3578,7 +3645,50 @@ export function registerIpcHandlers(deps: {
     terminalService.disposeAll();
     cancelAllWorkspaceChecks();
     computerUse.dispose();
+    prAutoFix.dispose();
+    botGateway.dispose();
   });
+
+  // PR CI AutoFix Service
+  ipcMain.handle("autofix:getState", () => prAutoFix.getState());
+  ipcMain.handle(
+    "autofix:upsertWatch",
+    (
+      _ev,
+      input: {
+        id?: string;
+        projectId: string;
+        repoPath: string;
+        prNumber?: number | null;
+        enabled?: boolean;
+        intervalSec?: number;
+        maxConsecutiveFailures?: number;
+      },
+    ) => prAutoFix.upsertWatch(input),
+  );
+  ipcMain.handle("autofix:removeWatch", (_ev, id: string) => {
+    prAutoFix.removeWatch(id);
+    return { ok: true as const };
+  });
+  ipcMain.handle("autofix:resetCircuit", (_ev, id: string) => prAutoFix.resetCircuit(id));
+  ipcMain.handle("autofix:checkNow", (_ev, id: string) => prAutoFix.checkNow(id));
+
+  // Unified Two-Way IM Bot Gateway
+  ipcMain.handle("bots:getConfig", () => botGateway.getConfig());
+  ipcMain.handle(
+    "bots:updateConfig",
+    (
+      _ev,
+      patch: {
+        telegram?: Partial<ReturnType<typeof botGateway.getConfig>["telegram"]>;
+        feishu?: Partial<ReturnType<typeof botGateway.getConfig>["feishu"]>;
+      },
+    ) => botGateway.updateConfig(patch),
+  );
+  ipcMain.handle("bots:getStatus", () => botGateway.getStatus());
+  ipcMain.handle("bots:testChannel", (_ev, kind: "feishu" | "telegram") =>
+    botGateway.testChannel(kind),
+  );
 
   ipcMain.handle("terminal:create", (ev, cwd?: string | null) => {
     assertTrustedIpcSender(ev);

@@ -47,6 +47,16 @@ const ProjectModalsHost = lazy(() =>
 const ProjectsPage = lazy(() =>
   import("./features/projects/ProjectsPage.tsx").then((m) => ({ default: m.ProjectsPage })),
 );
+const ActivityBoardPage = lazy(() =>
+  import("./features/board/ActivityBoardPage.tsx").then((m) => ({
+    default: m.ActivityBoardPage,
+  })),
+);
+const SplitChatPane = lazy(() =>
+  import("./features/chat/SplitChatPane.tsx").then((m) => ({
+    default: m.SplitChatPane,
+  })),
+);
 const ScheduledPage = lazy(() =>
   import("./features/scheduled/ScheduledPage.tsx").then((m) => ({ default: m.ScheduledPage })),
 );
@@ -83,6 +93,9 @@ export function App() {
   const terminalOpen = useAppStore((s) => s.terminalOpen);
   const setTerminalOpen = useAppStore((s) => s.setTerminalOpen);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const splitSessionId = useAppStore((s) => s.splitSessionId);
+  const splitRatio = useAppStore((s) => s.splitRatio);
+  const setSplitRatio = useAppStore((s) => s.setSplitRatio);
   const sessions = useAppStore((s) => s.sessions);
   const allProjects = useAppStore((s) => s.allProjects);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
@@ -300,6 +313,10 @@ export function App() {
   }, []);
 
   const hideChatForMaximizedPanel = workPanelOpen && workPanelMaximized;
+  const showSplitPane =
+    mainView === "chat" &&
+    !hideChatForMaximizedPanel &&
+    Boolean(splitSessionId && splitSessionId !== activeSessionId);
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
   const activeProject = activeSession?.projectId
     ? (allProjects.find((p) => p.id === activeSession.projectId) ?? null)
@@ -327,12 +344,63 @@ export function App() {
                 <AppErrorBoundary variant="panel" label="Projects" resetKey={mainView}>
                   <ProjectsPage />
                 </AppErrorBoundary>
+              ) : mainView === "board" ? (
+                <AppErrorBoundary variant="panel" label="Activity Board" resetKey={mainView}>
+                  <ActivityBoardPage />
+                </AppErrorBoundary>
               ) : (
-                <>
+                <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
                   {!hideChatForMaximizedPanel && (
-                    <AppErrorBoundary variant="panel" label="Chat" resetKey={activeSessionId}>
-                      <ChatPane />
-                    </AppErrorBoundary>
+                    <div
+                      className="flex min-h-0 min-w-[340px] flex-1 flex-col overflow-hidden"
+                      style={
+                        showSplitPane
+                          ? { width: `${Math.round((1 - splitRatio) * 100)}%`, flex: "0 0 auto" }
+                          : undefined
+                      }
+                    >
+                      <AppErrorBoundary variant="panel" label="Chat" resetKey={activeSessionId}>
+                        <ChatPane />
+                      </AppErrorBoundary>
+                    </div>
+                  )}
+                  {showSplitPane && splitSessionId && (
+                    <>
+                      <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        onMouseDown={(ev) => {
+                          ev.preventDefault();
+                          const container = ev.currentTarget.parentElement;
+                          if (!container) return;
+                          const rect = container.getBoundingClientRect();
+                          const onMove = (moveEv: MouseEvent) => {
+                            if (rect.width <= 0) return;
+                            const nextRatio = (rect.right - moveEv.clientX) / rect.width;
+                            setSplitRatio(nextRatio);
+                          };
+                          const onUp = () => {
+                            window.removeEventListener("mousemove", onMove);
+                            window.removeEventListener("mouseup", onUp);
+                          };
+                          window.addEventListener("mousemove", onMove);
+                          window.addEventListener("mouseup", onUp);
+                        }}
+                        className="w-1 shrink-0 cursor-col-resize bg-[var(--border-subtle)]/60 transition-colors hover:bg-[var(--accent-neutral)]/50"
+                      />
+                      <div
+                        className="flex min-h-0 min-w-[300px] flex-1 flex-col overflow-hidden"
+                        style={{ width: `${Math.round(splitRatio * 100)}%`, flex: "0 0 auto" }}
+                      >
+                        <AppErrorBoundary
+                          variant="panel"
+                          label="Split Chat"
+                          resetKey={splitSessionId}
+                        >
+                          <SplitChatPane sessionId={splitSessionId} />
+                        </AppErrorBoundary>
+                      </div>
+                    </>
                   )}
                   {workPanelMounted && (
                     <AppErrorBoundary
@@ -343,7 +411,7 @@ export function App() {
                       <WorkPanel />
                     </AppErrorBoundary>
                   )}
-                </>
+                </div>
               )}
             </Suspense>
           </div>

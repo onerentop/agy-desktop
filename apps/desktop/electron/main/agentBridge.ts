@@ -23,8 +23,10 @@ import {
   prepareProfile,
   probeAgyBinaryStatus,
   probeCliModelLabels,
+  probeSystemKeychainAgyAccount,
   removeNativeSessionFiles,
   resolveAgyBinary,
+  snapshotKeychainTokenToProfile,
   sweepStaleTempDirsAsync,
 } from "@agy-desktop/antigravity-acp";
 import {
@@ -451,6 +453,14 @@ export class AgentBridge {
   private readonly onRebindPrewarmSession?: (fromSessionId: string, toSessionId: string) => void;
   private readonly onReleasePrewarmSession?: (prewarmSessionId: string) => void;
   private readonly onSessionClosed?: (sessionId: string) => void;
+  private readonly turnSettledListeners = new Set<
+    (info: {
+      sessionId: string;
+      status: "completed" | "cancelled" | "error";
+      finalText: string;
+      errorMessage?: string;
+    }) => void
+  >();
   private readonly onTurnCancelled?: (sessionId: string) => void;
   private readonly onTurnSettled?: (event: {
     sessionId: string;
@@ -667,6 +677,30 @@ export class AgentBridge {
 
   listActiveSessionIds(): string[] {
     return [...this.activeTurns.keys()];
+  }
+
+  getActiveWorkspacePaths(): string[] {
+    const paths = new Set<string>();
+    for (const acc of this.activeTurns.values()) {
+      if (acc.projectPath) {
+        paths.add(acc.projectPath);
+      }
+    }
+    return [...paths];
+  }
+
+  subscribeTurnSettled(
+    listener: (info: {
+      sessionId: string;
+      status: "completed" | "cancelled" | "error";
+      finalText: string;
+      errorMessage?: string;
+    }) => void,
+  ): () => void {
+    this.turnSettledListeners.add(listener);
+    return () => {
+      this.turnSettledListeners.delete(listener);
+    };
   }
 
   isSessionRunning(sessionId: string): boolean {
@@ -2022,6 +2056,144 @@ export class AgentBridge {
       } catch {
         // Best-effort cleanup of isolated directory
       }
+    }
+  }
+
+  async probeSystemKeychainAccount(): Promise<{
+    available: boolean;
+    email: string | null;
+    expired: boolean;
+  }> {
+    return await probeSystemKeychainAgyAccount();
+  }
+
+  async importSystemKeychainAccount(options?: {
+    createProfileName?: string | null;
+  }): Promise<{ ok: boolean; email: string | null; profileId?: string; error?: string }> {
+    try {
+      const requestedName = options?.createProfileName?.trim();
+      let targetProfile: AuthProfile;
+      if (requestedName) {
+        targetProfile = await this.host.call("profile.create", {
+          name: requestedName,
+          authMethod: "oauth-personal",
+        });
+        await this.host.call("profile.activate", { id: targetProfile.id });
+        this.cachedActiveProfile = null;
+      } else {
+        targetProfile = await this.getActiveProfileRecord();
+        if (targetProfile.authMethod !== "oauth-personal") {
+          targetProfile = await this.host.call("profile.update", {
+            id: targetProfile.id,
+            authMethod: "oauth-personal",
+          });
+          this.cachedActiveProfile = null;
+        }
+      }
+
+      const profileDir = this.resolveProfileDir(targetProfile.slug);
+      const res = await snapshotKeychainTokenToProfile(profileDir);
+      if (!res.ok) {
+        return { ok: false, email: res.email, error: res.error };
+      }
+
+      this.accountTierByProfile.delete(targetProfile.slug);
+      this.officialQuotaByProfile.delete(targetProfile.slug);
+      await this.invalidateRuntimes();
+      void this.updateConfig({
+        authMethod: "oauth-personal",
+        cachedAccountTier: null,
+        cachedOfficialQuota: null,
+      }).catch(() => {});
+      return { ok: true, email: res.email, profileId: targetProfile.id };
+    } catch (err) {
+      return {
+        ok: false,
+        email: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async askSideChat(input: {
+    sessionId: string;
+    question: string;
+    quote?: string | null;
+    history?: Array<{ role: "user" | "assistant"; text: string }>;
+    modelId?: string | null;
+  }): Promise<{ ok: boolean; answer: string; modelId: string | null; error?: string }> {
+    const question = input.question.trim();
+    if (!question) {
+      return { ok: false, answer: "", modelId: null, error: "追问内容不能为空。" };
+    }
+    try {
+      const [session, cfg, blocks] = await Promise.all([
+        this.host.call("session.get", { id: input.sessionId }).catch(() => null),
+        this.getConfig().catch(() => null),
+        this.host.call("transcript.list", { sessionId: input.sessionId }).catch(() => []),
+      ]);
+      const textBlocks = blocks
+        .filter((b) => b.kind === "text" && (b.role === "user" || b.role === "assistant"))
+        .slice(-12);
+      const contextLines: string[] = [];
+      let totalChars = 0;
+      for (const b of textBlocks) {
+        const raw =
+          typeof (b.payload as Record<string, unknown>)?.text === "string"
+            ? ((b.payload as Record<string, unknown>).text as string)
+            : "";
+        const cleaned = raw.trim().slice(0, 1200);
+        if (!cleaned) continue;
+        const line = `[${b.role === "user" ? "User" : "Assistant"}]: ${cleaned}`;
+        if (totalChars + line.length > 10_000) break;
+        contextLines.push(line);
+        totalChars += line.length;
+      }
+
+      const historyLines = (input.history ?? [])
+        .slice(-6)
+        .filter((h) => h.text.trim().length > 0)
+        .map((h) => `[Side-${h.role === "user" ? "User" : "Assistant"}]: ${h.text.trim().slice(0, 1000)}`);
+
+      const isZh = (cfg?.locale ?? "zh-CN") === "zh-CN";
+      const promptParts = [
+        isZh
+          ? "你正在协助用户在「侧边追问（Side-Chat）」窗口解答临时疑问。请严格基于下方主会话上下文背景简洁、直接地回答用户问题；不要修改文件或尝试调用任何工具。"
+          : "You are answering a quick side-chat question alongside the main session. Answer concisely and directly based on the main session context below without calling tools or modifying files.",
+        session?.title ? `Session: ${session.title}` : "",
+        contextLines.length > 0
+          ? `<main_session_context>\n${contextLines.join("\n\n")}\n</main_session_context>`
+          : "",
+        historyLines.length > 0
+          ? `<side_chat_history>\n${historyLines.join("\n")}\n</side_chat_history>`
+          : "",
+        input.quote?.trim()
+          ? `<quoted_excerpt>\n${input.quote.trim().slice(0, 2000)}\n</quoted_excerpt>`
+          : "",
+        `<side_question>\n${question}\n</side_question>`,
+      ].filter(Boolean);
+
+      const res = await this.summarizeContextWithLlm({
+        sessionId: input.sessionId,
+        prompt: promptParts.join("\n\n"),
+        desiredModelId: input.modelId ?? session?.modelId ?? cfg?.defaultModelId ?? null,
+        timeoutMs: 60_000,
+        sessionPrefix: "__sidechat__",
+        skipCustomHook: true,
+      });
+
+      return {
+        ok: true,
+        answer: res.summary.trim(),
+        modelId: res.modelId,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        answer: "",
+        modelId: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 
@@ -3718,7 +3890,7 @@ export class AgentBridge {
               turnId: turn.id,
               role: "system",
               kind: "text",
-              payload: { text: failure.message, isError: true },
+              payload: { text: failure.message, isError: true, failureKind: failure.kind },
             });
             await this.finalizeTurn(acc, "error", failure.message, "error");
             return;
@@ -3868,6 +4040,22 @@ export class AgentBridge {
       status,
       error: errorMessage,
     });
+
+    if (this.turnSettledListeners.size > 0) {
+      const settledInfo = {
+        sessionId: acc.sessionId,
+        status,
+        finalText: (acc.totalTextContent || acc.textContent || "").trim(),
+        errorMessage,
+      };
+      for (const listener of this.turnSettledListeners) {
+        try {
+          listener(settledInfo);
+        } catch {
+          // Isolate listener errors
+        }
+      }
+    }
 
     // Fire deterministic Stop lifecycle hooks asynchronously after turn settlement
     void runLifecycleHooks(

@@ -58,8 +58,14 @@ import {
 } from "../lib/contextUsageMetrics.ts";
 import { i18n } from "../lib/i18n.ts";
 
-export type WorkPanelTab = "review" | "files" | "preview" | "workers" | `plugin:${string}`;
-export type MainView = "chat" | "projects" | "extensions" | "scheduled";
+export type WorkPanelTab =
+  | "review"
+  | "files"
+  | "preview"
+  | "workers"
+  | "side-chat"
+  | `plugin:${string}`;
+export type MainView = "chat" | "projects" | "extensions" | "scheduled" | "board";
 export type ExtensionsTab = "mcp" | "skills" | "subagents" | "plugins";
 export type SessionSortMode = "recent" | "created" | "oldest" | "name";
 export type SettingsSectionId =
@@ -82,6 +88,7 @@ export type SettingsSectionId =
   | "backup-sync"
   | "storage"
   | "audit-budgets"
+  | "bot-channels"
   | "system-info";
 
 export interface LiveToolCall {
@@ -244,6 +251,9 @@ interface AppState {
 
   // UI shell
   mainView: MainView;
+  boardTab: "activity" | "usage" | "autofix";
+  splitSessionId: string | null;
+  splitRatio: number;
   extensionsTab: ExtensionsTab;
   openFloatingWidgets: Record<string, boolean>;
   projectEditorTarget: { mode: "create" } | { mode: "edit"; projectId: string } | null;
@@ -263,6 +273,7 @@ interface AppState {
   settingsOpen: boolean;
   settingsSection: SettingsSectionId;
   composerInsertText: string | null;
+  pendingSideChatQuote: { sessionId: string; quote: string; nonce: number } | null;
   toasts: ToastItem[];
 
   // Actions
@@ -276,6 +287,13 @@ interface AppState {
   setExtensionsTab: (tab: ExtensionsTab) => void;
   openProjectsPage: () => void;
   closeProjectsPage: () => void;
+  openBoard: (tab?: "activity" | "usage" | "autofix") => void;
+  closeBoard: () => void;
+  setBoardTab: (tab: "activity" | "usage" | "autofix") => void;
+  openSplitSession: (sessionId: string) => void;
+  closeSplitSession: () => void;
+  swapSplitSession: () => void;
+  setSplitRatio: (ratio: number) => void;
   setCloneModalOpen: (open: boolean) => void;
   setOnboardingOpen: (open: boolean) => void;
   setLiveVoiceOpen: (open: boolean) => void;
@@ -410,6 +428,8 @@ interface AppState {
   closeSettings: () => void;
   setSettingsSection: (section: SettingsSectionId) => void;
   insertComposerText: (text: string) => void;
+  openSideChatWithQuote: (sessionId: string, quote: string) => void;
+  clearPendingSideChatQuote: () => void;
   consumeComposerInsertText: () => void;
   setSessionDraft: (sessionId: string, draft: Partial<SessionDraft>) => void;
   attachImageToActiveDraft: (attachment: AttachmentInput) => void;
@@ -838,6 +858,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   releaseNotesOpen: false,
 
   mainView: "chat",
+  boardTab: "activity",
+  splitSessionId: null,
+  splitRatio: 0.45,
   extensionsTab: "mcp",
   openFloatingWidgets: {},
   projectEditorTarget: null,
@@ -861,6 +884,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   settingsOpen: false,
   settingsSection: "appearance",
   composerInsertText: null,
+  pendingSideChatQuote: null,
   toasts: [],
 
   bootstrap: async () => {
@@ -1032,6 +1056,41 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   closeProjectsPage: () => set({ mainView: "chat" }),
+
+  openBoard: (tab) =>
+    set((s) => ({
+      mainView: "board",
+      boardTab: tab ?? s.boardTab,
+    })),
+
+  closeBoard: () => set({ mainView: "chat" }),
+
+  setBoardTab: (tab) => set({ boardTab: tab }),
+
+  openSplitSession: (sessionId) =>
+    set((s) => {
+      if (!sessionId || sessionId === s.activeSessionId) {
+        return { mainView: "chat" };
+      }
+      return {
+        mainView: "chat",
+        splitSessionId: sessionId,
+      };
+    }),
+
+  closeSplitSession: () => set({ splitSessionId: null }),
+
+  swapSplitSession: () => {
+    const { activeSessionId, splitSessionId } = get();
+    if (!splitSessionId || !activeSessionId || splitSessionId === activeSessionId) return;
+    set({ splitSessionId: activeSessionId });
+    void get().selectSession(splitSessionId);
+  },
+
+  setSplitRatio: (ratio) =>
+    set({
+      splitRatio: Math.min(0.68, Math.max(0.28, ratio)),
+    }),
 
   setCloneModalOpen: (open) => set({ cloneModalOpen: open }),
 
@@ -1695,6 +1754,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
 
       return {
+        splitSessionId: s.splitSessionId === sessionId ? null : s.splitSessionId,
         navHistory: nextNavHistory,
         navIndex: nextNavIndex,
         runningSessions: omitKey(s.runningSessions, sessionId),
@@ -2040,6 +2100,27 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSettingsSection: (section) => set({ settingsSection: section }),
 
   insertComposerText: (text) => set({ composerInsertText: text }),
+
+  openSideChatWithQuote: (sessionId, quote) =>
+    set((s) => {
+      const nextNonce = (s.pendingSideChatQuote?.nonce ?? 0) + 1;
+      const nextPanels = {
+        ...s.workPanelBySession,
+        [sessionId]: {
+          ...(s.workPanelBySession[sessionId] ?? DEFAULT_WORK_PANEL_STATE),
+          open: true,
+          activeTab: "side-chat" as WorkPanelTab,
+        },
+      };
+      return {
+        workPanelOpen: true,
+        workPanelTab: "side-chat",
+        workPanelBySession: nextPanels,
+        pendingSideChatQuote: { sessionId, quote, nonce: nextNonce },
+      };
+    }),
+
+  clearPendingSideChatQuote: () => set({ pendingSideChatQuote: null }),
 
   consumeComposerInsertText: () => set({ composerInsertText: null }),
 
@@ -2778,7 +2859,10 @@ export const useAppStore = create<AppState>((set, get) => ({
                 }),
             telemetryBySession: {
               ...s.telemetryBySession,
-              [event.sessionId]: settledTel,
+              [event.sessionId]: {
+                ...settledTel,
+                lastTurnEndedAt: now,
+              },
             },
           };
         });

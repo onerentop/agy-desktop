@@ -13,6 +13,10 @@ import type {
   AuthProfile,
   BackgroundTaskOutput,
   BackgroundTaskSummary,
+  BotChannelKind,
+  BotGatewayConfig,
+  BotGatewayStatus,
+  BotTestResult,
   CloseBehavior,
   ComputerActionInput,
   ComputerActionResult,
@@ -49,6 +53,7 @@ import type {
   LogChannel,
   McpScope,
   McpServer,
+  McpServerSecurityStatus,
   McpTestResult,
   McpTransport,
   ModelOption,
@@ -63,6 +68,8 @@ import type {
   PlanApproval,
   PluginCatalogEntry,
   PluginReview,
+  PrAutoFixState,
+  PrAutoFixWatch,
   Project,
   ProjectMemory,
   ProxyTestResult,
@@ -95,6 +102,7 @@ import type {
   TranscriptBlock,
   TranscriptSearchHit,
   Turn,
+  UnifiedUsageReport,
   VaultPreviewSummary,
   VoiceLocalModelState,
   VoiceModelProgressEvent,
@@ -261,6 +269,10 @@ export interface AgyDesktopApi {
     pickCredentialsFile: () => Promise<string | null>;
     logout: () => Promise<{ ok: true }>;
     refreshModels: () => Promise<{ models: ModelOption[]; commands: SlashCommand[] }>;
+    probeSystemKeychain: () => Promise<{ available: boolean; email: string | null; expired: boolean }>;
+    importSystemKeychain: (options?: {
+      createProfileName?: string | null;
+    }) => Promise<{ ok: boolean; email: string | null; profileId?: string; error?: string }>;
   };
   profiles: {
     list: () => Promise<AuthProfile[]>;
@@ -284,6 +296,7 @@ export interface AgyDesktopApi {
   };
   stats: {
     tokenUsage: (days?: number) => Promise<TokenUsageStats>;
+    unifiedUsage: (days?: number) => Promise<UnifiedUsageReport>;
   };
   context: {
     listCheckpoints: (sessionId: string) => Promise<ContextCheckpoint[]>;
@@ -399,6 +412,8 @@ export interface AgyDesktopApi {
     toggle: (id: string, enabled: boolean) => Promise<McpServer>;
     delete: (id: string) => Promise<void>;
     test: (id: string) => Promise<McpTestResult>;
+    getSecurityStatus: () => Promise<Record<string, McpServerSecurityStatus>>;
+    trustBaseline: (serverId: string) => Promise<McpServerSecurityStatus | null>;
   };
   skills: {
     list: (projectPath?: string | null) => Promise<SkillEntry[]>;
@@ -604,6 +619,13 @@ export interface AgyDesktopApi {
       hasMore: boolean;
       oldestSeq: number | null;
     }>;
+    askSideChat: (input: {
+      sessionId: string;
+      question: string;
+      quote?: string | null;
+      history?: Array<{ role: "user" | "assistant"; text: string }>;
+      modelId?: string | null;
+    }) => Promise<{ ok: boolean; answer: string; modelId: string | null; error?: string }>;
   };
   search: {
     transcripts: (
@@ -1208,5 +1230,29 @@ export interface AgyDesktopApi {
     getPrStatus: (projectPath: string, baseBranch?: string | null) => Promise<GitPrStatusResult>;
     createPr: (input: GitCreatePrInput) => Promise<GitCreatePrResult>;
     openExternalUrl: (url: string) => Promise<{ ok: boolean }>;
+  };
+  autofix: {
+    getState: () => Promise<PrAutoFixState>;
+    upsertWatch: (input: {
+      id?: string;
+      projectId: string;
+      repoPath: string;
+      prNumber?: number | null;
+      enabled?: boolean;
+      intervalSec?: number;
+      maxConsecutiveFailures?: number;
+    }) => Promise<PrAutoFixWatch>;
+    removeWatch: (id: string) => Promise<{ ok: true }>;
+    resetCircuit: (id: string) => Promise<PrAutoFixWatch | null>;
+    checkNow: (id: string) => Promise<PrAutoFixWatch | null>;
+  };
+  bots: {
+    getConfig: () => Promise<BotGatewayConfig>;
+    updateConfig: (patch: {
+      telegram?: Partial<BotGatewayConfig["telegram"]>;
+      feishu?: Partial<BotGatewayConfig["feishu"]>;
+    }) => Promise<BotGatewayConfig>;
+    getStatus: () => Promise<BotGatewayStatus>;
+    testChannel: (kind: BotChannelKind) => Promise<BotTestResult>;
   };
 }

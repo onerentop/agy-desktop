@@ -19,7 +19,8 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "lint": "biome check .",
-    "lint:fix": "biome check --write ."
+    "lint:fix": "biome check --write .",
+    "lint:design": "node scripts/lint-design-system.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",

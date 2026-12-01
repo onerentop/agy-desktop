@@ -52,12 +52,14 @@ export function SelectionQuoteBar({
   locale,
   onQuote,
   onSendPrompt,
+  onAskSideChat,
 }: {
   containerRef: React.RefObject<HTMLElement | null>;
   disabled?: boolean;
   locale?: string | null;
   onQuote: (quoteBlock: string) => void;
   onSendPrompt: (prompt: string) => void;
+  onAskSideChat?: (selectedText: string) => void;
 }) {
   const { t } = useTranslation();
   const [selectionState, setSelectionState] = useState<FloatingSelectionState | null>(null);
@@ -158,6 +160,20 @@ export function SelectionQuoteBar({
         <MessageSquareQuote className="h-3 w-3" />
         <span>{t("selectionQuoteBtn")}</span>
       </button>
+      {onAskSideChat && (
+        <button
+          type="button"
+          onMouseDown={(ev) => ev.preventDefault()}
+          onClick={() => {
+            onAskSideChat(selectionState.text);
+            clearSelection();
+          }}
+          className={btnCls}
+        >
+          <Sparkles className="h-3 w-3" />
+          <span>{locale?.startsWith("zh") ? "侧边追问" : "Side Chat"}</span>
+        </button>
+      )}
       <button
         type="button"
         disabled={disabled}

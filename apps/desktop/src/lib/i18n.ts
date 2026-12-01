@@ -1474,6 +1474,7 @@ const resources = {
       tabBackupSync: "备份与云同步",
       tabStorage: "存储与迁移",
       tabAuditBudgets: "审计与预算",
+      tabBotChannels: "IM Bot 通道",
 
       proxyTitle: "网络代理与端点安全",
       proxySubtitle: "配置 HTTP / HTTPS / SOCKS5 代理，同时作用于渲染进程与 Antigravity CLI 子进程",
@@ -3323,6 +3324,7 @@ const resources = {
       tabBackupSync: "Backup & Sync",
       tabStorage: "Storage",
       tabAuditBudgets: "Audit & Budgets",
+      tabBotChannels: "IM Bot Channels",
 
       proxyTitle: "Network Proxy & Endpoint Security",
       proxySubtitle:

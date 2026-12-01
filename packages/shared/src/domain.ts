@@ -97,6 +97,124 @@ export interface McpTestResult {
   ok: boolean;
   latencyMs: number;
   message: string;
+  toolsCount?: number;
+  rugPullDrift?: McpToolDriftReport | null;
+}
+
+export interface McpToolSignature {
+  name: string;
+  description: string;
+  digest: string;
+}
+
+export interface McpToolDriftReport {
+  hasDrift: boolean;
+  added: string[];
+  removed: string[];
+  modified: string[];
+  baselineHash: string;
+  currentHash: string;
+}
+
+export interface McpServerSecurityStatus {
+  serverId: string;
+  baselineCount: number;
+  baselineUpdatedAt: number;
+  lastCheckedAt: number;
+  drift: McpToolDriftReport | null;
+  pendingToolsCount?: number;
+}
+
+export interface PrCheckItem {
+  name: string;
+  state: string;
+  bucket: "pass" | "fail" | "pending" | "skipping" | "cancel" | string;
+  link?: string;
+}
+
+export interface PrAutoFixWatch {
+  id: string;
+  projectId: string;
+  repoPath: string;
+  prNumber: number | null;
+  enabled: boolean;
+  intervalSec: number;
+  maxConsecutiveFailures: number;
+  consecutiveFailures: number;
+  circuitOpen: boolean;
+  lastCheckedAt: number | null;
+  lastStatus: "idle" | "passing" | "fixing" | "blocked" | "error";
+  lastSummary: string | null;
+  lastSessionId: string | null;
+}
+
+export interface PrAutoFixRunRecord {
+  id: string;
+  watchId: string;
+  startedAt: number;
+  outcome: "fixed_dispatched" | "passing" | "blocked" | "error";
+  summary: string;
+  sessionId?: string | null;
+}
+
+export interface PrAutoFixState {
+  watches: PrAutoFixWatch[];
+  recentRuns: PrAutoFixRunRecord[];
+}
+
+export type BotChannelKind = "feishu" | "telegram";
+
+export interface TelegramBotConfig {
+  enabled: boolean;
+  botToken: string;
+  allowedChatIds: string[];
+  defaultProjectId: string | null;
+  pollIntervalSec: number;
+}
+
+export interface FeishuBotConfig {
+  enabled: boolean;
+  appId: string;
+  appSecret: string;
+  verificationToken: string;
+  webhookUrl: string;
+  allowedChatIds: string[];
+  defaultProjectId: string | null;
+}
+
+export interface BotGatewayConfig {
+  telegram: TelegramBotConfig;
+  feishu: FeishuBotConfig;
+}
+
+export interface BotInboundMessage {
+  channel: BotChannelKind;
+  chatId: string;
+  senderId: string;
+  senderName?: string;
+  text: string;
+  messageId: string;
+  receivedAt: number;
+}
+
+export interface BotChannelRuntimeStatus {
+  channel: BotChannelKind;
+  enabled: boolean;
+  connected: boolean;
+  lastPollAt: number | null;
+  lastError: string | null;
+  messagesHandled: number;
+}
+
+export interface BotGatewayStatus {
+  telegram: BotChannelRuntimeStatus;
+  feishu: BotChannelRuntimeStatus;
+}
+
+export interface BotTestResult {
+  ok: boolean;
+  channel: BotChannelKind;
+  message: string;
 }
 
 export const SkillStateSchema = z.object({
@@ -602,6 +720,62 @@ export interface TokenUsageStats {
   byProject: TokenUsageProject[];
 }
 
+export type UnifiedUsageSource = "desktop-db" | "desktop-transcript" | "cli" | "ide";
+
+export interface UnifiedUsageDay {
+  day: string;
+  inputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  cachedReadTokens: number;
+  turns: number;
+  estimatedCostUsd: number;
+}
+
+export interface UnifiedUsageBySource {
+  source: UnifiedUsageSource;
+  inputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  cachedReadTokens: number;
+  turns: number;
+  estimatedCostUsd: number;
+  filesScanned: number;
+}
+
+export interface UnifiedUsageByModel {
+  modelId: string;
+  inputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  cachedReadTokens: number;
+  turns: number;
+  estimatedCostUsd: number;
+}
+
+export interface UnifiedUsageByHour {
+  hour: number;
+  totalTokens: number;
+  turns: number;
+}
+
+export interface UnifiedUsageReport {
+  days: number;
+  generatedAt: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalThinkingTokens: number;
+  totalCachedReadTokens: number;
+  totalTurns: number;
+  estimatedCostUsd: number;
+  cacheHitRatePct: number;
+  byDay: UnifiedUsageDay[];
+  bySource: UnifiedUsageBySource[];
+  byModel: UnifiedUsageByModel[];
+  byHour: UnifiedUsageByHour[];
+  scannedPaths: string[];
+}
+
 export type QuotaModelGroup = "gemini" | "claude" | "gpt" | "other";
 
 export function classifyModelGroup(modelId: string | null | undefined): QuotaModelGroup {
@@ -741,6 +915,27 @@ export function resolveAccountTierMultiple(
     return "20x";
   }
   return null;
+}
+
+const OUT_OF_CREDIT_PHRASES = [
+  "ai credits balance is too low",
+  "credit balance is too low",
+  "insufficient balance",
+  "insufficient_quota",
+  "exceeded your current quota",
+  "quota_exhausted",
+  "resource_exhausted",
+  "http 402",
+  "配额已耗尽",
+] as const;
+
+/**
+ * Checks whether an error message or provider payload indicates account credits/quota exhaustion.
+ */
+export function isOutOfCreditMessage(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  return OUT_OF_CREDIT_PHRASES.some((phrase) => lower.includes(phrase));
 }
 
 export const ScheduleKindSchema = z.enum([

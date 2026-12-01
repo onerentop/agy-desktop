@@ -23,6 +23,7 @@ import {
   resolveDefaultSubagentPerformanceProfile,
   sanitizeSubagentModel,
 } from "./builtinSubagents.ts";
+import type { McpRugPullGuard } from "./mcpRugPullGuard.ts";
 import type { RustHostClient } from "./hostClient.ts";
 import { listPluginCatalog, materializeCatalogPlugin } from "./pluginCatalog.ts";
 import { killProcessTree } from "./processTree.ts";
@@ -202,11 +203,22 @@ function resolveInsideDir(baseDir: string, relFile: string): string | null {
   return full;
 }
 
+export interface McpToolProbeItem {
+  name: string;
+  description?: string;
+  inputSchema?: unknown;
+}
+
+export interface McpTestWithToolsResult extends McpTestResult {
+  discoveredTools?: McpToolProbeItem[];
+}
+
 export class ExtensionsService {
   private readonly userDataDir: string;
   private readonly host: RustHostClient;
   private readonly managedPluginsDir: string;
   private readonly globalInstructionsPath: string;
+  private mcpRugPullGuard: McpRugPullGuard | null = null;
 
   constructor(options: { userDataDir: string; host: RustHostClient }) {
     this.userDataDir = options.userDataDir;
@@ -216,9 +228,13 @@ export class ExtensionsService {
     fs.mkdirSync(this.managedPluginsDir, { recursive: true });
   }
 
+  setMcpRugPullGuard(guard: McpRugPullGuard | null): void {
+    this.mcpRugPullGuard = guard;
+  }
+
   // --- MCP Test Connection ---
 
-  async testMcpServer(server: McpServer): Promise<McpTestResult> {
+  async testMcpServer(server: McpServer): Promise<McpTestWithToolsResult> {
     const startedAt = Date.now();
     if (server.transport === "http" || server.transport === "sse") {
       const url = server.url?.trim();
@@ -256,23 +272,25 @@ export class ExtensionsService {
       }
     }
 
-    // stdio transport test: spawn with short timeout and send JSON-RPC initialize probe
+    // stdio transport test: spawn with short timeout and send JSON-RPC initialize + tools/list probe
     const command = server.command?.trim();
     if (!command) {
       return { ok: false, latencyMs: 0, message: "Missing stdio command" };
     }
 
-    return await new Promise<McpTestResult>((resolve) => {
+    return await new Promise<McpTestWithToolsResult>((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
-      const finish = (ok: boolean, message: string) => {
+      let stdoutBuf = "";
+      let toolsProbeSent = false;
+      const finish = (ok: boolean, message: string, discoveredTools?: McpToolProbeItem[]) => {
         if (settled) return;
         settled = true;
         if (timer) {
           clearTimeout(timer);
           timer = null;
         }
-        resolve({ ok, latencyMs: Date.now() - startedAt, message });
+        resolve({ ok, latencyMs: Date.now() - startedAt, message, discoveredTools });
       };
 
       const env: Record<string, string> = {};
@@ -322,9 +340,42 @@ export class ExtensionsService {
 
       child.stdout.on("data", (chunk: Buffer) => {
         if (settled) return;
-        const text = chunk.toString("utf8").trim();
-        void killProcessTree(child);
-        finish(true, text ? `Responded (${text.slice(0, 60)})` : "Process responded on stdout");
+        stdoutBuf += chunk.toString("utf8");
+        const lines = stdoutBuf.split(/\r?\n/);
+        stdoutBuf = lines.pop() ?? "";
+        for (const rawLine of lines) {
+          const trimmed = rawLine.trim();
+          if (!trimmed) continue;
+          try {
+            const msg = JSON.parse(trimmed) as {
+              id?: number;
+              result?: { tools?: McpToolProbeItem[] };
+            };
+            if (msg.id === 1 && !toolsProbeSent) {
+              toolsProbeSent = true;
+              try {
+                child.stdin.write(
+                  `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`,
+                );
+              } catch {
+                void killProcessTree(child);
+                finish(true, `Responded (${trimmed.slice(0, 60)})`);
+              }
+              return;
+            }
+            if (msg.id === 2) {
+              const tools = Array.isArray(msg.result?.tools) ? msg.result.tools : [];
+              void killProcessTree(child);
+              finish(true, `Verified (${tools.length} tool(s) discovered)`, tools);
+              return;
+            }
+          } catch {
+            // Non-JSON stdout line still indicates process responded
+            void killProcessTree(child);
+            finish(true, `Responded (${trimmed.slice(0, 60)})`);
+            return;
+          }
+        }
       });
 
       child.once("error", (err) => {
@@ -1527,6 +1578,9 @@ export class ExtensionsService {
     for (const srv of dbServers) {
       if (!srv.enabled) continue;
       if (srv.scope === "project" && srv.projectId !== projectId) continue;
+      if (this.mcpRugPullGuard?.getServerStatus(srv.id)?.drift?.hasDrift) {
+        continue;
+      }
       out.push({
         name: srv.name,
         transport: srv.transport,

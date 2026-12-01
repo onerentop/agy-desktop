@@ -678,6 +678,10 @@ export class LanWebUiServer {
   >();
   private sseClients = new Map<ServerResponse, string>();
   private sseTickets = new Map<string, { deviceId: string; expiresAt: number }>();
+  private botInboundHandler?: (
+    kind: "feishu" | "telegram",
+    payload: unknown,
+  ) => Promise<{ ok: boolean; challenge?: string; ignored?: string }>;
   private readonly relayBridgeToken = crypto.randomBytes(32).toString("hex");
   private readonly relayBridgeDevice: StoredDevice = {
     id: "relay-cloud-bridge",
@@ -714,6 +718,15 @@ export class LanWebUiServer {
     this.tunnelController = options.tunnelController ?? new CloudflareTunnelController();
     this.loadPersistedDevices();
     this.refreshTailscaleFromInterfacesSync();
+  }
+
+  setBotInboundHandler(
+    handler: (
+      kind: "feishu" | "telegram",
+      payload: unknown,
+    ) => Promise<{ ok: boolean; challenge?: string; ignored?: string }>,
+  ): void {
+    this.botInboundHandler = handler;
   }
 
   private refreshTailscaleFromInterfacesSync(): void {
@@ -1781,6 +1794,26 @@ export class LanWebUiServer {
             "warn",
           );
           sendJson(res, 403, { error: "Untrusted Host header" });
+          return;
+        }
+
+        // Server-to-server Feishu bot webhook callback (does not carry browser Origin/Cookie;
+        // authenticated inside botGatewayService via verificationToken & allowedChatIds).
+        if (method === "POST" && pathname === "/api/bots/feishu/webhook") {
+          if (!this.botInboundHandler) {
+            sendJson(res, 503, { error: "Bot gateway unavailable" });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const result = await this.botInboundHandler("feishu", body);
+          if (result.challenge) {
+            sendJson(res, 200, { challenge: result.challenge });
+            return;
+          }
+          sendJson(res, result.ok ? 200 : 403, {
+            ok: result.ok,
+            ignored: result.ignored,
+          });
           return;
         }
 

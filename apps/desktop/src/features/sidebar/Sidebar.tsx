@@ -1,6 +1,7 @@
 import type { Project, RemoteHost, Session, WorktreeProbeResult } from "@agy-desktop/shared";
 import type { TFunction } from "i18next";
 import {
+  Activity,
   Archive,
   ArchiveRestore,
   ArrowUpDown,
@@ -11,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardCopy,
+  Columns2,
   Download,
   ExternalLink,
   FileCode,
@@ -78,7 +80,7 @@ function sortSessions(list: Session[], sortMode: SessionSortMode): Session[] {
 }
 
 export function Sidebar() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const sidebarWidth = useAppStore((s) => s.sidebarWidth);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const config = useAppStore((s) => s.config);
@@ -97,6 +99,7 @@ export function Sidebar() {
   const pendingAsksBySession = useAppStore((s) => s.pendingAsksBySession);
 
   const selectSession = useAppStore((s) => s.selectSession);
+  const openSplitSession = useAppStore((s) => s.openSplitSession);
   const createSession = useAppStore((s) => s.createSession);
   const deleteSession = useAppStore((s) => s.deleteSession);
   const forkSession = useAppStore((s) => s.forkSession);
@@ -117,6 +120,20 @@ export function Sidebar() {
   const remoteHosts = useAppStore((s) => s.remoteHosts);
   const openScheduled = useAppStore((s) => s.openScheduled);
   const closeScheduled = useAppStore((s) => s.closeScheduled);
+  const openBoard = useAppStore((s) => s.openBoard);
+  const closeBoard = useAppStore((s) => s.closeBoard);
+  const boardBadgeCount = useMemo(() => {
+    const runningCount = Object.values(runningSessions).filter(Boolean).length;
+    const permCount = Object.values(pendingPermissionsBySession).reduce(
+      (acc, list) => acc + (list?.length ?? 0),
+      0,
+    );
+    const askCount = Object.values(pendingAsksBySession).reduce(
+      (acc, list) => acc + (list?.length ?? 0),
+      0,
+    );
+    return runningCount + permCount + askCount;
+  }, [runningSessions, pendingPermissionsBySession, pendingAsksBySession]);
   const worktreeStatusBySession = useAppStore((s) => s.worktreeStatusBySession);
   const createIsolatedSession = useAppStore((s) => s.createIsolatedSession);
   const refreshWorktreeStatus = useAppStore((s) => s.refreshWorktreeStatus);
@@ -373,6 +390,23 @@ export function Sidebar() {
           </button>
         </div>
         <div className="flex flex-col items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => (mainView === "board" ? closeBoard() : openBoard())}
+            title="Activity Board & Usage"
+            className={`relative flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+              mainView === "board"
+                ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Activity className="h-4 w-4" />
+            {boardBadgeCount > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-running)] px-1 text-[9px] font-semibold text-white">
+                {boardBadgeCount > 9 ? "9+" : boardBadgeCount}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             onClick={() => (mainView === "projects" ? closeProjectsPage() : openProjectsPage())}
@@ -822,6 +856,19 @@ export function Sidebar() {
               >
                 <GitFork className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                 <span>{t("createBranch")}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={sess.id === activeSessionId}
+                onClick={() => {
+                  setOpenSessionMenuId(null);
+                  openSplitSession(sess.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <Columns2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                <span>{i18n.language.startsWith("zh") ? "右侧分屏打开" : "Split Right"}</span>
               </button>
               <button
                 type="button"
@@ -1573,8 +1620,29 @@ export function Sidebar() {
         )}
       </div>
 
-      {/* Footer: Projects + Scheduled + Extensions + Import + Settings */}
+      {/* Footer: Board + Projects + Scheduled + Extensions + Import + Settings */}
       <div className="flex shrink-0 flex-col gap-0.5 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-sidebar)] p-2">
+        <button
+          type="button"
+          onClick={() => (mainView === "board" ? closeBoard() : openBoard())}
+          className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[12.5px] transition-colors ${
+            mainView === "board"
+              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Activity className="h-3.5 w-3.5 shrink-0 opacity-80" />
+            <span className="truncate">
+              {i18n.language.startsWith("zh") ? "活动看板" : "Activity Board"}
+            </span>
+          </span>
+          {boardBadgeCount > 0 && (
+            <span className="rounded-full bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-running)]">
+              {boardBadgeCount}
+            </span>
+          )}
+        </button>
         <button
           type="button"
           onClick={() => (mainView === "projects" ? closeProjectsPage() : openProjectsPage())}

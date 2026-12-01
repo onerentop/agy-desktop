@@ -46,6 +46,7 @@ import { InstructionsEditorPane } from "../projects/ProjectModals.tsx";
 import { AuditBudgetsSection } from "./AuditBudgetsSection.tsx";
 import { AuthModelsSection } from "./AuthModelsSection.tsx";
 import { BackupSyncSection } from "./BackupSyncSection.tsx";
+import { BotChannelsSection } from "./BotChannelsSection.tsx";
 import { ComputerUseSection } from "./ComputerUseSection.tsx";
 import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
 import { ImportSessionsSection } from "./ImportSessionsSection.tsx";
@@ -209,6 +210,13 @@ const NAV_ITEMS: NavItemDef[] = [
     keywords:
       "audit security log redact budget concurrency worker background 审计 安全 日志 脱敏 预算 并发",
     icon: Shield,
+  },
+  {
+    id: "bot-channels",
+    group: "system",
+    labelKey: "tabBotChannels",
+    keywords: "bot telegram feishu lark im webhook remote 机器人 飞书 通道 远程",
+    icon: Bot,
   },
   {
     id: "system-info",
@@ -1145,6 +1153,9 @@ export function SettingsDialog() {
 
             {/* AUDIT LOG & CONCURRENCY BUDGETS (B8-AUDIT-1) */}
             {activeSection === "audit-budgets" && <AuditBudgetsSection />}
+
+            {/* UNIFIED TWO-WAY IM BOT CHANNELS */}
+            {activeSection === "bot-channels" && <BotChannelsSection />}
 
             {/* DECLARATIVE PERMISSION RULES & HOOKS CONSOLE (P0-1) */}
             {activeSection === "security-rules" && <SecurityRulesSection />}

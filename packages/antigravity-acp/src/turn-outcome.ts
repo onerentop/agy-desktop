@@ -41,6 +41,28 @@ export interface AntigravityTurnFailure {
   reachedModel: boolean;
 }
 
+const OUT_OF_CREDIT_PHRASES = [
+  "ai credits balance is too low",
+  "credit balance is too low",
+  "insufficient balance",
+  "insufficient_quota",
+  "exceeded your current quota",
+  "quota_exhausted",
+  "resource_exhausted",
+  "http 402",
+] as const;
+
+/**
+ * Detects whether an upstream error text or HTTP status code represents an out-of-credit /
+ * quota-exhausted refusal so the UI can offer one-click profile switching.
+ */
+export function isOutOfCreditErrorText(text: string, statusCode?: number): boolean {
+  if (statusCode === 402) return true;
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  return OUT_OF_CREDIT_PHRASES.some((phrase) => lower.includes(phrase));
+}
+
 export function parseGoDurationMs(raw: string): number {
   let total = 0;
   for (const [, amount, unit] of raw.matchAll(GO_DURATION_PART)) {
@@ -169,14 +191,19 @@ export function parseNativeErrorStepPayload(
   }
 
   const resetAt = extractQuotaResetAt(text, nowMs);
-  if (QUOTA_EXHAUSTED.test(text) || (resetAt && /429|RESOURCE_EXHAUSTED|quota/i.test(text))) {
+  if (
+    QUOTA_EXHAUSTED.test(text) ||
+    isOutOfCreditErrorText(text) ||
+    (resetAt && /429|RESOURCE_EXHAUSTED|quota/i.test(text))
+  ) {
+    const is402 = /\b402\b/.test(text) || /credits balance is too low/i.test(text);
     const resetHint = resetAt ? `（预计重置时间：${new Date(resetAt).toLocaleString()}）` : "";
     return {
       kind: "quota_exhausted",
-      statusCode: 429,
+      statusCode: is402 ? 402 : 429,
       resetAt,
       reachedModel,
-      message: `当前模型配额已耗尽（HTTP 429 QUOTA_EXHAUSTED）${resetHint}，请切换模型或稍后重试。`,
+      message: `当前模型配额已耗尽（HTTP ${is402 ? 402 : 429} QUOTA_EXHAUSTED）${resetHint}，请切换账号或模型后重试。`,
     };
   }
 

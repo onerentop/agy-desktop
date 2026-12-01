@@ -39,6 +39,8 @@ export interface SessionTelemetry {
   lastAutoCompactionAt?: number | null;
   lastAutoCompactionBeforeTokens?: number | null;
   lastAutoCompactionAfterTokens?: number | null;
+  /** Timestamp (ms) when the most recent turn ended, used for Prompt Cache TTL countdown. */
+  lastTurnEndedAt?: number | null;
 }
 
 export function createEmptySessionTelemetry(): SessionTelemetry {
@@ -68,6 +70,7 @@ export function createEmptySessionTelemetry(): SessionTelemetry {
     lastAutoCompactionAt: null,
     lastAutoCompactionBeforeTokens: null,
     lastAutoCompactionAfterTokens: null,
+    lastTurnEndedAt: null,
   };
 }
 

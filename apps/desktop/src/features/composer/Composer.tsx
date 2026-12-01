@@ -45,6 +45,7 @@ import { ImageAttachmentThumb } from "../chat/ImageAttachmentThumb.tsx";
 import { PrismComposerMascots } from "../prism/PrismMascot.tsx";
 import { VoiceOverlay } from "../voice/VoiceOverlay.tsx";
 import { ContextUsagePopover } from "./ContextUsagePopover.tsx";
+import { PromptCachePill } from "./PromptCachePill.tsx";
 import { ImageGenPopover } from "./ImageGenPopover.tsx";
 
 const BUILTIN_SLASH_COMMANDS: Array<{ name: string; description: string }> = [
@@ -1672,6 +1673,13 @@ export function Composer({
           </div>
 
           <div className="flex min-w-0 shrink items-center gap-1">
+            {/* Ephemeral Prompt Cache TTL Countdown */}
+            <PromptCachePill
+              sessionId={session.id}
+              modelId={activeModel?.id ?? session.modelId}
+              isRunning={isRunning}
+            />
+
             {/* Context Usage Ring, Live Token Speed & Inspector Popover */}
             <div className="shrink-0">
               <ContextUsagePopover

@@ -5,6 +5,7 @@ import {
   GitCompareArrows,
   Globe,
   Maximize2,
+  MessageSquareText,
   Minimize2,
   Plus,
   Puzzle,
@@ -18,6 +19,7 @@ import { SandboxedPluginFrame } from "../extensions/SandboxedPluginFrame.tsx";
 import { FilesTab } from "./FilesTab.tsx";
 import { PreviewTab } from "./PreviewTab.tsx";
 import { ReviewTab } from "./ReviewTab.tsx";
+import { SideChatTab } from "./SideChatTab.tsx";
 import { WorkersTab } from "./WorkersTab.tsx";
 
 const CORE_TABS = [
@@ -25,6 +27,7 @@ const CORE_TABS = [
   { id: "files", icon: FolderTree },
   { id: "preview", icon: Globe },
   { id: "workers", icon: Bot },
+  { id: "side-chat", icon: MessageSquareText },
 ] as const;
 
 export function WorkPanel() {
@@ -232,7 +235,9 @@ export function WorkPanel() {
                     active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
                   }`}
                 />
-                <span>{t(tab)}</span>
+                <span>
+                  {tab === "side-chat" ? (t("sideChatTab") === "sideChatTab" ? "侧边追问" : t("sideChatTab")) : t(tab)}
+                </span>
                 {badgeCount > 0 && (
                   <span
                     className={`rounded-full px-1.5 py-0 font-mono text-[9.5px] leading-4 ${
@@ -316,6 +321,7 @@ export function WorkPanel() {
         {workPanelTab === "workers" && (
           <WorkersTab key={`workers-${refreshNonce}`} parentSessionId={effectiveWorkerParentId} />
         )}
+        {workPanelTab === "side-chat" && <SideChatTab session={activeSession} />}
         {activePluginView && (
           <SandboxedPluginFrame
             key={`${activePluginView.tabId}-${refreshNonce}`}

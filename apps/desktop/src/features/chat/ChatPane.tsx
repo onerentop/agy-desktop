@@ -55,10 +55,12 @@ import { ConversationWidthHandles } from "./ConversationWidthHandles.tsx";
 import { FileAttachmentCard } from "./FileAttachmentCard.tsx";
 import { ImageAttachmentThumb } from "./ImageAttachmentThumb.tsx";
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
+import { OutOfCreditStrip } from "./OutOfCreditStrip.tsx";
 import { PeerWakeupBar, parsePeerWakeupMessage } from "./PeerWakeupCard.tsx";
 import { RadialMenu } from "./RadialMenu.tsx";
 import { type RewindScope, type RewindTarget, RewindTurnModal } from "./RewindTurnModal.tsx";
 import { SelectionQuoteBar } from "./SelectionQuoteBar.tsx";
+import { SessionOutlineRail } from "./SessionOutlineRail.tsx";
 import {
   DelegatedWakeupBar,
   extractInlineSubagentMention,
@@ -369,6 +371,7 @@ export function ChatPane() {
   const copySessionRef = useAppStore((s) => s.copySessionRef);
   const jumpToSessionBlock = useAppStore((s) => s.jumpToSessionBlock);
   const insertComposerText = useAppStore((s) => s.insertComposerText);
+  const openSideChatWithQuote = useAppStore((s) => s.openSideChatWithQuote);
   const refreshProjectsAndSessions = useAppStore((s) => s.refreshProjectsAndSessions);
   const bookmarkedBlockIds = useAppStore((s) =>
     s.activeSessionId
@@ -1594,6 +1597,7 @@ export function ChatPane() {
                     return (
                       <div
                         key={block.id}
+                        data-block-id={block.id}
                         ref={(el) => {
                           setBlockRef(el);
                           if (el) userMessageRefs.current.set(block.id, el);
@@ -2040,6 +2044,22 @@ export function ChatPane() {
           </div>
         </div>
 
+        {/* Right-edge Session Outline Navigation Rail */}
+        <SessionOutlineRail
+          blocks={blocks}
+          scrollRef={scrollRef}
+          hasCollapsedHistory={transcriptWindow.hiddenCount > 0 || transcriptHasMoreBlocks}
+          onExpandAllHistory={() => expandOlderSegments(true)}
+          onHighlightBlock={(bid) => {
+            useAppStore.setState({ highlightBlockId: bid });
+            window.setTimeout(() => {
+              if (useAppStore.getState().highlightBlockId === bid) {
+                useAppStore.setState({ highlightBlockId: null });
+              }
+            }, 1800);
+          }}
+        />
+
         {/* Floating Scroll-to-Bottom Button */}
         {showScrollBottom && (
           <button
@@ -2092,6 +2112,15 @@ export function ChatPane() {
             <span className="truncate">{t("contextCompactingBanner")}</span>
           </div>
         )}
+        <OutOfCreditStrip
+          blocks={blocks}
+          sessionId={activeSession.id}
+          isRunning={isRunning}
+          maxWidth={liveChatWidth}
+          onResendLastUserPrompt={(text) =>
+            void window.agyDesktop.agent.sendPrompt({ sessionId: activeSession.id, text })
+          }
+        />
         <Composer
           session={activeSession}
           projectPath={effectiveWorkspacePath}
@@ -2123,6 +2152,7 @@ export function ChatPane() {
         locale={config.locale}
         onQuote={(quoteBlock) => insertComposerText(quoteBlock)}
         onSendPrompt={(prompt) => void handleSelectionDirectSend(prompt)}
+        onAskSideChat={(text) => openSideChatWithQuote(activeSession.id, text)}
       />
 
       {rewindTarget && (

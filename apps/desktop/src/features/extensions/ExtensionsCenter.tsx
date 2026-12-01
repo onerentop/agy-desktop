@@ -2,6 +2,7 @@ import type {
   InstalledPlugin,
   McpScope,
   McpServer,
+  McpServerSecurityStatus,
   McpTestResult,
   McpTransport,
   PluginCatalogEntry,
@@ -23,6 +24,8 @@ import {
   RefreshCw,
   Save,
   Server,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Star,
   Trash2,
@@ -67,6 +70,16 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, McpTestResult>>({});
+  const [securityByServer, setSecurityByServer] = useState<
+    Record<string, McpServerSecurityStatus>
+  >({});
+
+  useEffect(() => {
+    void window.agyDesktop.mcp
+      .getSecurityStatus()
+      .then((res) => setSecurityByServer(res))
+      .catch(() => {});
+  }, [mcpServers.length]);
 
   // Form fields
   const [name, setName] = useState("");
@@ -169,14 +182,26 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
     try {
       const res = await window.agyDesktop.mcp.test(srv.id);
       setTestResults((prev) => ({ ...prev, [srv.id]: res }));
+      const sec = await window.agyDesktop.mcp.getSecurityStatus().catch(() => null);
+      if (sec) setSecurityByServer(sec);
       showToast(
-        res.ok
-          ? t("mcpTestPassed", { ms: res.latencyMs, msg: res.message })
-          : t("mcpTestFailed", { ms: res.latencyMs, msg: res.message }),
-        res.ok ? "success" : "error",
+        res.rugPullDrift?.hasDrift
+          ? `检测到 ${srv.name} 工具定义发生变更（Rug-Pull 预警），请确认是否信任新基线`
+          : res.ok
+            ? t("mcpTestPassed", { ms: res.latencyMs, msg: res.message })
+            : t("mcpTestFailed", { ms: res.latencyMs, msg: res.message }),
+        res.rugPullDrift?.hasDrift ? "error" : res.ok ? "success" : "error",
       );
     } finally {
       setTestingId(null);
+    }
+  };
+
+  const handleTrustBaseline = async (serverId: string) => {
+    const updated = await window.agyDesktop.mcp.trustBaseline(serverId);
+    if (updated) {
+      setSecurityByServer((prev) => ({ ...prev, [serverId]: updated }));
+      showToast("已确认并更新 MCP 工具安全基线", "success");
     }
   };
 
@@ -372,6 +397,8 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
               ? allProjects.find((p) => p.id === srv.projectId)?.name
               : null;
             const testRes = testResults[srv.id];
+            const sec = securityByServer[srv.id];
+            const drift = sec?.drift?.hasDrift ? sec.drift : null;
             return (
               <div
                 key={srv.id}
@@ -389,6 +416,17 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
                     <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                       {srv.scope === "global" ? t("scopeGlobal") : (projName ?? t("scopeProject"))}
                     </span>
+                    {drift ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-[var(--status-error)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-error)]">
+                        <ShieldAlert className="h-3 w-3" />
+                        <span>Rug-Pull 预警</span>
+                      </span>
+                    ) : sec ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-[var(--status-success)]/12 px-1.5 py-0.5 text-[10px] text-[var(--status-success)]">
+                        <ShieldCheck className="h-3 w-3" />
+                        <span>{sec.baselineCount} tools 已校验</span>
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -480,6 +518,28 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
                     <span className="truncate">
                       {testRes.latencyMs}ms · {testRes.message}
                     </span>
+                  </div>
+                )}
+
+                {drift && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-3 py-2 text-[11px] text-[var(--status-error)]">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium">
+                        检测到工具 Schema 漂移（{drift.baselineHash} → {drift.currentHash}）
+                      </div>
+                      <div className="truncate text-[10.5px] opacity-90">
+                        {drift.added.length > 0 && `新增: ${drift.added.join(", ")} `}
+                        {drift.modified.length > 0 && `变更: ${drift.modified.join(", ")} `}
+                        {drift.removed.length > 0 && `移除: ${drift.removed.join(", ")}`}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleTrustBaseline(srv.id)}
+                      className="shrink-0 rounded-md bg-[var(--status-error)] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90"
+                    >
+                      信任新基线
+                    </button>
                   </div>
                 )}
               </div>

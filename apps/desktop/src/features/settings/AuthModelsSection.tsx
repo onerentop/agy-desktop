@@ -96,6 +96,12 @@ export function AuthModelsSection({
   const [vertexLocation, setVertexLocation] = useState(authStatus?.vertexLocation ?? "us-central1");
   const [vertexCreds, setVertexCreds] = useState(authStatus?.vertexCredentialsPath ?? "");
   const [authBusy, setAuthBusy] = useState(false);
+  const [keychainProbe, setKeychainProbe] = useState<{
+    available: boolean;
+    email: string | null;
+    expired: boolean;
+  } | null>(null);
+  const [importingKeychain, setImportingKeychain] = useState(false);
 
   // Usage & Quota state
   const [usageDays, setUsageDays] = useState<7 | 30>(30);
@@ -112,6 +118,10 @@ export function AuthModelsSection({
     void refreshAuthProfiles();
     void refreshQuotaStatus();
     void loadUsage(usageDays);
+    void window.agyDesktop.auth
+      .probeSystemKeychain()
+      .then((res) => setKeychainProbe(res))
+      .catch(() => setKeychainProbe(null));
   }, [refreshAuthProfiles, refreshQuotaStatus, loadUsage, usageDays]);
 
   useEffect(() => {
@@ -653,6 +663,72 @@ export function AuthModelsSection({
             );
           })}
         </div>
+
+        {keychainProbe?.available && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--status-running)]/35 bg-[var(--status-running)]/10 px-3 py-2 text-xs">
+            <div className="min-w-0">
+              <div className="font-medium text-[var(--text-primary)]">
+                探测到本机系统钥匙串中的 AGY 登录凭证
+                {keychainProbe.email ? `（${keychainProbe.email}）` : ""}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                只读快照导入到隔离配置文件，绝不改写系统钥匙串，无需重复浏览器登录。
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                disabled={importingKeychain || authBusy}
+                onClick={async () => {
+                  setImportingKeychain(true);
+                  try {
+                    const res = await window.agyDesktop.auth.importSystemKeychain();
+                    if (res.ok) {
+                      await Promise.all([refreshAuthProfiles(), refreshAuthAndBinary(), refreshQuotaStatus()]);
+                      showToast(
+                        res.email ? `已从系统钥匙串导入 ${res.email}` : "已从系统钥匙串导入凭证",
+                        "success",
+                      );
+                    } else {
+                      showToast(res.error ?? "导入系统钥匙串凭证失败", "error");
+                    }
+                  } finally {
+                    setImportingKeychain(false);
+                  }
+                }}
+                className="rounded-md bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-50"
+              >
+                {importingKeychain ? "导入中…" : "导入到当前账号"}
+              </button>
+              <button
+                type="button"
+                disabled={importingKeychain || authBusy}
+                onClick={async () => {
+                  setImportingKeychain(true);
+                  try {
+                    const profileName = keychainProbe.email
+                      ? keychainProbe.email.split("@")[0] || "Keychain"
+                      : "Keychain";
+                    const res = await window.agyDesktop.auth.importSystemKeychain({
+                      createProfileName: profileName,
+                    });
+                    if (res.ok) {
+                      await Promise.all([refreshAuthProfiles(), refreshAuthAndBinary(), refreshQuotaStatus()]);
+                      showToast(`已新建账号「${profileName}」并导入凭证`, "success");
+                    } else {
+                      showToast(res.error ?? "新建账号导入失败", "error");
+                    }
+                  } finally {
+                    setImportingKeychain(false);
+                  }
+                }}
+                className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              >
+                新建独立账号导入
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 3. Active Profile Auth (All 4 Methods) & Models (B4-AUTH-2) */}
