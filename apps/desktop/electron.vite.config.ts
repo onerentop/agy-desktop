@@ -65,8 +65,16 @@ export default defineConfig({
             ) {
               return "vendor-react";
             }
-            if (id.includes("/katex/") || id.includes("/rehype-katex/")) {
-              return "vendor-katex";
+            // Keep KaTeX / math plugins out of manualChunks so Vite emits them strictly as
+            // lazy dynamic-import chunks (never preloaded in index.html on initial boot).
+            if (
+              id.includes("/katex/") ||
+              id.includes("/rehype-katex/") ||
+              id.includes("/remark-math/") ||
+              id.includes("/micromark-extension-math/") ||
+              id.includes("/mdast-util-math/")
+            ) {
+              return undefined;
             }
             if (
               id.includes("/react-markdown/") ||

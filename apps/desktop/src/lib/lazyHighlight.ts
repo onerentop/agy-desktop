@@ -107,8 +107,8 @@ const LANG_ALIASES: Record<string, string> = {
 const PLAIN_TEXT_LANGS = new Set(["", "text", "txt", "plain", "plaintext", "log", "output"]);
 
 const MAX_HIGHLIGHT_CODE_CHARS = 80_000;
-const MAX_HIGHLIGHT_CACHE = 180;
-const MAX_MERMAID_CACHE = 32;
+const MAX_HIGHLIGHT_CACHE = 96;
+const MAX_MERMAID_CACHE = 20;
 
 const highlightCache = new Map<string, string>();
 const mermaidCache = new Map<string, string>();

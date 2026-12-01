@@ -4,9 +4,16 @@ import {
   BuiltInBrowserMcpServer,
   MCP_TOOL_CALL_NAME,
   MCP_TOOL_SEARCH_NAME,
+  ORCHESTRATOR_ENTER_PLAN_TOOL_NAME,
+  ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
   selectMcpToolsForSession,
 } from "../electron/main/builtInBrowserMcp.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
+import {
+  buildEffectivePrompt,
+  hasStrictOutputConstraint,
+  isTrivialQuickPrompt,
+} from "../electron/main/promptContext.ts";
 import { McpSessionTokenRegistry } from "../electron/main/sessionOrchestrationMcp.ts";
 
 describe("speed optimization helpers", () => {
@@ -229,5 +236,85 @@ describe("speed optimization helpers", () => {
       "cancelled",
     );
     expect(cancelled?.map((t) => t.status)).toEqual(["pending"]);
+  });
+
+  it("omits orchestrator handoff MCP tools when orchestratorHandoffEnabled is false", () => {
+    const regularSession = selectMcpToolsForSession({
+      hasSessionOrchestration: true,
+      hasComputerUse: false,
+      hasRemoteSsh: false,
+      hasVisualRender: true,
+      hasOrchestratorHandoff: true,
+      deferSecondaryTools: true,
+      policy: {
+        isWorker: false,
+        allowedSubagentTools: null,
+        computerUseEnabled: false,
+        hasSshHosts: false,
+        orchestratorHandoffEnabled: false,
+      },
+    });
+    expect(regularSession.includeOrchestratorHandoff).toBe(false);
+    expect(regularSession.allTools.map((t) => t.name)).not.toContain(
+      ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
+    );
+    expect(regularSession.allTools.map((t) => t.name)).not.toContain(
+      ORCHESTRATOR_ENTER_PLAN_TOOL_NAME,
+    );
+
+    const orchSession = selectMcpToolsForSession({
+      hasSessionOrchestration: true,
+      hasComputerUse: false,
+      hasRemoteSsh: false,
+      hasVisualRender: true,
+      hasOrchestratorHandoff: true,
+      deferSecondaryTools: true,
+      policy: {
+        isWorker: false,
+        allowedSubagentTools: null,
+        computerUseEnabled: false,
+        hasSshHosts: false,
+        orchestratorHandoffEnabled: true,
+      },
+    });
+    expect(orchSession.includeOrchestratorHandoff).toBe(true);
+    expect(orchSession.tools.map((t) => t.name)).toContain(ORCHESTRATOR_EXIT_PLAN_TOOL_NAME);
+    expect(orchSession.tools.map((t) => t.name)).toContain(ORCHESTRATOR_ENTER_PLAN_TOOL_NAME);
+  });
+
+  it("suppresses conflicting FOLLOW_UPS and bloated turn-1 rubrics for trivial / strict-output prompts", () => {
+    expect(hasStrictOutputConstraint("只回复两个字：收到")).toBe(true);
+    expect(hasStrictOutputConstraint("Reply only OK")).toBe(true);
+    expect(hasStrictOutputConstraint("请帮我重构整个登录流程")).toBe(false);
+
+    expect(isTrivialQuickPrompt("你好")).toBe(true);
+    expect(isTrivialQuickPrompt("只回复两个字：收到")).toBe(true);
+    expect(isTrivialQuickPrompt("帮我优化设置页并做代码审查")).toBe(false);
+    expect(isTrivialQuickPrompt("检查一下构建脚本")).toBe(false);
+
+    const leanPrompt = buildEffectivePrompt({
+      userText: "只回复两个字：收到",
+      sessionMode: "agent",
+      preferredLocale: "zh-CN",
+      showFollowUpSuggestions: true,
+      availableSubagents: [
+        {
+          id: "s1",
+          slug: "explorer",
+          name: "explorer",
+          description: "Fast codebase search",
+          systemPrompt: "Search fast",
+          model: null,
+          permissionMode: "ask",
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    });
+    expect(leanPrompt).not.toContain("FOLLOW_UPS");
+    expect(leanPrompt).not.toContain("可用子智能体");
+    expect(leanPrompt).not.toContain("Visual Replies");
+    expect(leanPrompt.length).toBeLessThan(260);
   });
 });

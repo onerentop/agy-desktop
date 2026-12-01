@@ -189,6 +189,14 @@ export interface HostRpcMethods {
   "session.fork": { params: { id: string; title?: string }; result: Session };
 
   "turn.start": { params: { sessionId: string; preTreeOid?: string | null }; result: Turn };
+  "turn.startWithUserMessage": {
+    params: {
+      sessionId: string;
+      preTreeOid?: string | null;
+      payload: Record<string, unknown>;
+    };
+    result: { turn: Turn; block: TranscriptBlock };
+  };
   "turn.finish": {
     params: {
       turnId: string;
@@ -197,6 +205,7 @@ export interface HostRpcMethods {
       inputTokens?: number;
       outputTokens?: number;
       thinkingTokens?: number;
+      cachedReadTokens?: number;
     };
     result: Turn;
   };

@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import { enableCompileCache } from "node:module";
 import path from "node:path";
-import type {
-  AcpNormalizedEvent,
-  CloseBehavior,
-  LauncherAction,
-  PrismPalette,
+import {
+  type AcpNormalizedEvent,
+  type CloseBehavior,
+  isCustomOrchestratorModel,
+  type LauncherAction,
+  type PrismPalette,
 } from "@agy-desktop/shared";
 import { app, type BrowserWindow, crashReporter, net, protocol, session } from "electron";
 import { AgentBridge } from "./agentBridge.ts";
@@ -53,6 +54,18 @@ try {
   enableCompileCache?.();
 } catch {
   // Ignore on read-only or unsupported environments
+}
+
+// Enable Chromium GPU hardware rasterization & zero-copy compositing for smoother streaming UI
+// (skipped when AGY_DISABLE_GPU=1 is set for headless or software-rendered environments).
+if (process.env.AGY_DISABLE_GPU !== "1") {
+  try {
+    app.commandLine.appendSwitch("enable-gpu-rasterization");
+    app.commandLine.appendSwitch("enable-zero-copy");
+    app.commandLine.appendSwitch("ignore-gpu-blocklist");
+  } catch {
+    // Non-fatal if commandLine is unavailable in test harnesses
+  }
 }
 
 // Enable strictly local crash dump capture (never uploaded externally)
@@ -221,11 +234,53 @@ app
       host: hostClient,
     });
 
-    const emitEvent = (event: AcpNormalizedEvent) => {
+    // Coalesce high-frequency streaming text/thinking deltas per 16ms frame (~60fps) while
+    // flushing immediately before any non-delta or different-session event to preserve strict ordering.
+    const DELTA_COALESCE_WINDOW_MS = 16;
+    type CoalesceableDeltaEvent = Extract<
+      AcpNormalizedEvent,
+      { type: "text_delta" | "thinking_delta" }
+    >;
+    let pendingDelta: CoalesceableDeltaEvent | null = null;
+    let deltaFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const dispatchEventNow = (event: AcpNormalizedEvent) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("agent:event", event);
       }
       lanWebUiServer?.broadcastEvent(event);
+    };
+
+    const flushPendingDelta = () => {
+      if (deltaFlushTimer) {
+        clearTimeout(deltaFlushTimer);
+        deltaFlushTimer = null;
+      }
+      if (pendingDelta) {
+        const toSend = pendingDelta;
+        pendingDelta = null;
+        dispatchEventNow(toSend);
+      }
+    };
+
+    const emitEvent = (event: AcpNormalizedEvent) => {
+      if (event.type === "text_delta" || event.type === "thinking_delta") {
+        if (
+          pendingDelta &&
+          pendingDelta.type === event.type &&
+          pendingDelta.sessionId === event.sessionId &&
+          pendingDelta.turnId === event.turnId
+        ) {
+          pendingDelta = { ...pendingDelta, delta: pendingDelta.delta + event.delta };
+          return;
+        }
+        flushPendingDelta();
+        pendingDelta = event;
+        deltaFlushTimer = setTimeout(flushPendingDelta, DELTA_COALESCE_WINDOW_MS);
+        return;
+      }
+      flushPendingDelta();
+      dispatchEventNow(event);
     };
 
     const syncTaskbarBadge = async () => {
@@ -552,20 +607,25 @@ app
       return nonWorkerParents.length === 1 ? (nonWorkerParents[0] ?? null) : null;
     });
     builtInBrowserMcp.setSessionToolPolicyResolver(async (sessionId) => {
-      const [sess, cuPolicy, sshHosts] = await Promise.all([
+      const [sess, cfg, cuPolicy, sshHosts] = await Promise.all([
         sessionId
           ? activeHost.call("session.get", { id: sessionId }).catch(() => null)
           : Promise.resolve(null),
+        activeAgent.getConfig().catch(() => null),
         computerUse.getPolicyState().catch(() => null),
         remoteSsh.listHosts().catch(() => []),
       ]);
       const isWorker = Boolean(sess?.parentSessionId);
       const allowedSubagentTools = sessionId ? activeAgent.getActiveSubagentTools(sessionId) : null;
+      const effectiveModelId = sess?.modelId ?? cfg?.defaultModelId ?? null;
+      const orchestratorHandoffEnabled =
+        !isWorker && sess?.mode !== "plan" && isCustomOrchestratorModel(effectiveModelId);
       return {
         isWorker,
         allowedSubagentTools,
         computerUseEnabled: Boolean(cuPolicy?.enabled),
         hasSshHosts: sshHosts.length > 0,
+        orchestratorHandoffEnabled,
       };
     });
     builtInBrowserMcp.setAuditRecorder((input) => {
@@ -1228,8 +1288,17 @@ app
 
     mainWindow = attachMainWindow();
 
-    // Defer non-critical background services until after the main window is instantiated
-    setImmediate(() => {
+    // Defer non-critical background services until after the main window finishes first paint
+    // (with a 1.5s fallback timer) so Tray/LAN/Relay/Scheduler never compete with startup frame.
+    let deferredBootStarted = false;
+    let deferredBootFallback: ReturnType<typeof setTimeout> | null = null;
+    const startDeferredServices = () => {
+      if (deferredBootStarted) return;
+      deferredBootStarted = true;
+      if (deferredBootFallback) {
+        clearTimeout(deferredBootFallback);
+        deferredBootFallback = null;
+      }
       schedulerService?.start();
       trayService?.init(cfg?.locale ?? "zh-CN");
       void refreshTray();
@@ -1268,7 +1337,12 @@ app
         preventScreenSleep: cfg?.preventScreenSleep ?? false,
       });
       launcherService?.registerShortcut(cfg?.keybindings?.launcher);
+    };
+    mainWindow.once("ready-to-show", () => {
+      setImmediate(startDeferredServices);
     });
+    deferredBootFallback = setTimeout(startDeferredServices, 1_500);
+    deferredBootFallback.unref?.();
 
     app.on("activate", () => {
       if (!mainWindow || mainWindow.isDestroyed()) {

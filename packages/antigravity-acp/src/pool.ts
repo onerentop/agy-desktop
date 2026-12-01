@@ -75,6 +75,7 @@ interface ProjectStandbyEntry {
 }
 
 const DEFAULT_STANDBY_POOL_SIZE = 1;
+const MAX_PROJECT_STANDBY_SLOTS = 3;
 
 const NOOP_CALLBACKS: AcpHostCallbacks = {
   onEvent: () => {},
@@ -146,7 +147,8 @@ export class AcpSessionPool {
   >();
   private readonly sharedHosts = new Map<string, SharedHostEntry>();
   private readonly retiredHosts = new Set<AcpProcessHost>();
-  private projectStandby: ProjectStandbyEntry | null = null;
+  /** LRU multi-slot Level-2 project standby cache (keyed by `standbyKey + projectKey`). */
+  private readonly projectStandbys = new Map<string, ProjectStandbyEntry>();
   private standbyGeneration = 0;
 
   constructor(options?: AcpSessionPoolOptions) {
@@ -197,15 +199,27 @@ export class AcpSessionPool {
     return this.sharedHosts.size;
   }
 
+  private makeProjectSlotKey(standbyKey: string, projectKey: string): string {
+    return `${standbyKey}\0${projectKey}`;
+  }
+
   hasWarmProjectStandby(projectKey?: string): boolean {
-    const entry = this.projectStandby;
-    if (!entry?.runtime.isSessionAttached) return false;
-    if (projectKey !== undefined && entry.projectKey !== projectKey) return false;
-    return true;
+    this.pruneDeadEntries();
+    for (const entry of this.projectStandbys.values()) {
+      if (!entry.runtime.isSessionAttached) continue;
+      if (projectKey !== undefined && entry.projectKey !== projectKey) continue;
+      return true;
+    }
+    return false;
   }
 
   warmProjectStandbyCount(): number {
-    return this.hasWarmProjectStandby() ? 1 : 0;
+    this.pruneDeadEntries();
+    let count = 0;
+    for (const entry of this.projectStandbys.values()) {
+      if (entry.runtime.isSessionAttached) count++;
+    }
+    return count;
   }
 
   private pruneDeadEntries(): void {
@@ -219,10 +233,11 @@ export class AcpSessionPool {
         this.retiredHosts.delete(host);
       }
     }
-    if (this.projectStandby?.settled && !this.projectStandby.runtime.isSessionAttached) {
-      const dead = this.projectStandby;
-      this.projectStandby = null;
-      dead.onRelease?.(dead.prewarmSessionId);
+    for (const [slotKey, entry] of this.projectStandbys.entries()) {
+      if (entry.settled && !entry.runtime.isSessionAttached) {
+        this.projectStandbys.delete(slotKey);
+        entry.onRelease?.(entry.prewarmSessionId);
+      }
     }
   }
 
@@ -239,14 +254,22 @@ export class AcpSessionPool {
     }
   }
 
-  private async stopAndClearProjectStandby(): Promise<void> {
-    const prev = this.projectStandby;
-    this.projectStandby = null;
-    if (prev) {
-      const nativeId = prev.runtime.nativeSessionId;
-      prev.onRelease?.(prev.prewarmSessionId);
-      await prev.runtime.stop().catch(() => {});
-      void removeNativeSessionFiles(prev.profile, nativeId).catch(() => {});
+  private async disposeProjectStandbyEntry(entry: ProjectStandbyEntry): Promise<void> {
+    const nativeId = entry.runtime.nativeSessionId;
+    entry.onRelease?.(entry.prewarmSessionId);
+    await entry.runtime.stop().catch(() => {});
+    void removeNativeSessionFiles(entry.profile, nativeId).catch(() => {});
+  }
+
+  private async stopAndClearProjectStandby(keepStandbyKey?: string): Promise<void> {
+    const toDispose: ProjectStandbyEntry[] = [];
+    for (const [slotKey, entry] of this.projectStandbys.entries()) {
+      if (keepStandbyKey !== undefined && entry.standbyKey === keepStandbyKey) continue;
+      this.projectStandbys.delete(slotKey);
+      toDispose.push(entry);
+    }
+    if (toDispose.length > 0) {
+      await Promise.allSettled(toDispose.map((entry) => this.disposeProjectStandbyEntry(entry)));
     }
   }
 
@@ -347,9 +370,7 @@ export class AcpSessionPool {
       this.sharedHosts.delete(staleKey);
     }
     if (staleKeys.length > 0) {
-      if (this.projectStandby && this.projectStandby.standbyKey !== key) {
-        await this.stopAndClearProjectStandby();
-      }
+      await this.stopAndClearProjectStandby(key);
       await this.cleanupRetiredHostsIfIdle();
     }
 
@@ -358,9 +379,9 @@ export class AcpSessionPool {
   }
 
   /**
-   * Level-2 standby prewarm: maintains at most 1 project-ready ACP session on the shared
-   * `AcpProcessHost` (0 extra OS processes) so brand-new sessions in the active workspace
-   * rebind in ~0ms without paying even the ~50ms `session/new` round-trip.
+   * Level-2 standby prewarm: maintains up to `MAX_PROJECT_STANDBY_SLOTS` LRU project-ready ACP
+   * sessions on the shared `AcpProcessHost` (0 extra OS processes) so brand-new sessions across
+   * recently active workspaces rebind in ~0ms without paying the `session/new` round-trip.
    */
   async prewarmProjectSession(options: AcpProjectStandbyPrewarmOptions): Promise<void> {
     if (!this.prewarmEnabled) {
@@ -373,24 +394,28 @@ export class AcpSessionPool {
       additionalDirs: [],
     };
     const standbyKey = computeHostKey(genericOptions);
+    const slotKey = this.makeProjectSlotKey(standbyKey, options.projectKey);
     this.pruneDeadEntries();
 
-    if (
-      this.projectStandby &&
-      this.projectStandby.standbyKey === standbyKey &&
-      this.projectStandby.projectKey === options.projectKey
-    ) {
+    const existing = this.projectStandbys.get(slotKey);
+    if (existing) {
+      // Refresh LRU position
+      this.projectStandbys.delete(slotKey);
+      this.projectStandbys.set(slotKey, existing);
       options.onRelease?.(options.prewarmSessionId);
-      await this.projectStandby.readyPromise.catch(() => {});
+      await existing.readyPromise.catch(() => {});
       return;
     }
 
     const gen = this.standbyGeneration;
-    if (this.projectStandby) {
-      await this.stopAndClearProjectStandby();
-      if (gen !== this.standbyGeneration) {
-        options.onRelease?.(options.prewarmSessionId);
-        return;
+    // Evict oldest LRU slot(s) only when exceeding multi-slot capacity
+    while (this.projectStandbys.size >= MAX_PROJECT_STANDBY_SLOTS) {
+      const oldestKey = this.projectStandbys.keys().next().value;
+      if (oldestKey === undefined) break;
+      const evicted = this.projectStandbys.get(oldestKey);
+      this.projectStandbys.delete(oldestKey);
+      if (evicted) {
+        void this.disposeProjectStandbyEntry(evicted).catch(() => {});
       }
     }
 
@@ -413,7 +438,7 @@ export class AcpSessionPool {
       settled: false,
       onRelease: options.onRelease,
     };
-    this.projectStandby = entry;
+    this.projectStandbys.set(slotKey, entry);
 
     entry.readyPromise = (async () => {
       await sharedEntry.readyPromise;
@@ -432,7 +457,7 @@ export class AcpSessionPool {
         await dedicated.prewarm();
       }
 
-      if (gen !== this.standbyGeneration || this.projectStandby !== entry) {
+      if (gen !== this.standbyGeneration || this.projectStandbys.get(slotKey) !== entry) {
         await entry.runtime.stop().catch(() => {});
         return;
       }
@@ -446,7 +471,7 @@ export class AcpSessionPool {
         callbacks: NOOP_CALLBACKS,
       });
 
-      if (gen === this.standbyGeneration && this.projectStandby === entry) {
+      if (gen === this.standbyGeneration && this.projectStandbys.get(slotKey) === entry) {
         if (options.defaultModelId && entry.runtime.currentModel !== options.defaultModelId) {
           await entry.runtime.setModel(options.defaultModelId).catch(() => {});
         }
@@ -455,7 +480,7 @@ export class AcpSessionPool {
           entry.runtime.availableModels.find((m) => m.id === standbyModelId) ?? standbyModelId;
         if (
           gen === this.standbyGeneration &&
-          this.projectStandby === entry &&
+          this.projectStandbys.get(slotKey) === entry &&
           options.defaultThoughtLevel &&
           !isCloudOrchestratorModel(standbyModelObj) &&
           entry.runtime.currentThought !== options.defaultThoughtLevel
@@ -466,16 +491,13 @@ export class AcpSessionPool {
 
       entry.settled = true;
 
-      if (gen !== this.standbyGeneration || this.projectStandby !== entry) {
-        const nativeId = entry.runtime.nativeSessionId;
-        entry.onRelease?.(entry.prewarmSessionId);
-        await entry.runtime.stop().catch(() => {});
-        void removeNativeSessionFiles(entry.profile, nativeId).catch(() => {});
+      if (gen !== this.standbyGeneration || this.projectStandbys.get(slotKey) !== entry) {
+        await this.disposeProjectStandbyEntry(entry);
       }
     })().catch(async () => {
       entry.settled = true;
-      if (this.projectStandby === entry) {
-        this.projectStandby = null;
+      if (this.projectStandbys.get(slotKey) === entry) {
+        this.projectStandbys.delete(slotKey);
       }
       entry.onRelease?.(entry.prewarmSessionId);
       await entry.runtime.stop().catch(() => {});
@@ -500,11 +522,12 @@ export class AcpSessionPool {
     projectKey: string,
   ): ProjectStandbyEntry | null {
     this.pruneDeadEntries();
-    const entry = this.projectStandby;
-    if (!entry || entry.standbyKey !== standbyKey || entry.projectKey !== projectKey) {
+    const slotKey = this.makeProjectSlotKey(standbyKey, projectKey);
+    const entry = this.projectStandbys.get(slotKey);
+    if (!entry) {
       return null;
     }
-    this.projectStandby = null;
+    this.projectStandbys.delete(slotKey);
     return entry;
   }
 
@@ -667,15 +690,15 @@ export class AcpSessionPool {
 
   async stopAll(): Promise<void> {
     this.standbyGeneration++;
-    const prevProject = this.projectStandby;
-    this.projectStandby = null;
-    if (prevProject) {
+    const prevProjects = [...this.projectStandbys.values()];
+    this.projectStandbys.clear();
+    for (const prevProject of prevProjects) {
       prevProject.onRelease?.(prevProject.prewarmSessionId);
     }
 
     const activeRuntimes = [
       ...this.runtimes.values(),
-      ...(prevProject ? [prevProject.runtime] : []),
+      ...prevProjects.map((p) => p.runtime),
     ];
     this.runtimes.clear();
     this.lastUsedAt.clear();

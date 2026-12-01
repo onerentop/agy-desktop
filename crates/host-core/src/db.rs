@@ -1,14 +1,14 @@
 use crate::audit::{redact_json_value, redact_sensitive_text};
 use anyhow::{Context, Result};
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use uuid::Uuid;
 
-const CURRENT_SCHEMA_VERSION: i32 = 11;
+const CURRENT_SCHEMA_VERSION: i32 = 12;
 
 fn table_exists(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<bool> {
     let exists: bool = tx.query_row(
@@ -288,6 +288,7 @@ pub struct TokenUsageDayRow {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub thinking_tokens: i64,
+    pub cached_read_tokens: i64,
     pub turns: i64,
     pub estimated_cost_usd: f64,
 }
@@ -299,6 +300,7 @@ pub struct TokenUsageModelRow {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub thinking_tokens: i64,
+    pub cached_read_tokens: i64,
     pub turns: i64,
     pub estimated_cost_usd: f64,
 }
@@ -311,6 +313,7 @@ pub struct TokenUsageProjectRow {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub thinking_tokens: i64,
+    pub cached_read_tokens: i64,
     pub turns: i64,
     pub estimated_cost_usd: f64,
 }
@@ -322,6 +325,7 @@ pub struct TokenUsageStatsRow {
     pub total_input_tokens: i64,
     pub total_output_tokens: i64,
     pub total_thinking_tokens: i64,
+    pub total_cached_read_tokens: i64,
     pub total_turns: i64,
     pub estimated_cost_usd: f64,
     pub by_day: Vec<TokenUsageDayRow>,
@@ -418,6 +422,7 @@ pub struct TurnRow {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub thinking_tokens: i64,
+    pub cached_read_tokens: i64,
     pub started_at: i64,
     pub ended_at: Option<i64>,
 }
@@ -589,11 +594,14 @@ pub struct ArtifactRow {
 
 pub struct Database {
     conn: Connection,
+    read_only: bool,
 }
 
 impl Drop for Database {
     fn drop(&mut self) {
-        let _ = self.conn.execute_batch("PRAGMA optimize;");
+        if !self.read_only {
+            let _ = self.conn.execute_batch("PRAGMA optimize;");
+        }
     }
 }
 
@@ -606,6 +614,28 @@ impl Database {
         let conn = Connection::open(path)
             .with_context(|| format!("failed to open sqlite db {}", path.display()))?;
         Self::init(conn)
+    }
+
+    /// Opens a dedicated read-only WAL connection (`PRAGMA query_only = ON`) so concurrent
+    /// read RPCs (`session.get`, `transcript.list`, `permission.evaluate`) never queue behind
+    /// the global writer mutex.
+    pub fn open_readonly(path: &Path) -> Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)
+            .with_context(|| format!("failed to open readonly sqlite db {}", path.display()))?;
+        conn.execute_batch(
+            "
+            PRAGMA query_only = ON;
+            PRAGMA busy_timeout = 5000;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16000;
+            PRAGMA mmap_size = 134217728;
+            ",
+        )?;
+        Ok(Self {
+            conn,
+            read_only: true,
+        })
     }
 
     #[cfg(test)]
@@ -626,7 +656,10 @@ impl Database {
             PRAGMA mmap_size = 134217728;
             ",
         )?;
-        let mut db = Self { conn };
+        let mut db = Self {
+            conn,
+            read_only: false,
+        };
         db.migrate()?;
         Ok(db)
     }
@@ -1223,6 +1256,15 @@ impl Database {
                 PRAGMA user_version = 11;
                 ",
             )?;
+        }
+        if version < 12 {
+            add_column_if_missing(
+                &tx,
+                "turns",
+                "cached_read_tokens",
+                "ALTER TABLE turns ADD COLUMN cached_read_tokens INTEGER NOT NULL DEFAULT 0",
+            )?;
+            tx.execute_batch("PRAGMA user_version = 12;")?;
         }
         tx.commit()?;
         Ok(())
@@ -1916,8 +1958,8 @@ impl Database {
                 turn.status.as_str()
             };
             self.conn.execute(
-                "INSERT INTO turns(id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, started_at, ended_at)
-                 VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO turns(id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at)
+                 VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     forked_turn_id,
                     new_id,
@@ -1926,6 +1968,7 @@ impl Database {
                     turn.input_tokens,
                     turn.output_tokens,
                     turn.thinking_tokens,
+                    turn.cached_read_tokens,
                     turn.started_at,
                     turn.ended_at
                 ],
@@ -2191,8 +2234,8 @@ impl Database {
         let id = Uuid::new_v4().to_string();
         let ts = now_ms();
         self.conn.execute(
-            "INSERT INTO turns(id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, started_at, ended_at)
-             VALUES (?1, ?2, ?3, 'running', ?4, NULL, 0, 0, 0, ?5, NULL)",
+            "INSERT INTO turns(id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at)
+             VALUES (?1, ?2, ?3, 'running', ?4, NULL, 0, 0, 0, 0, ?5, NULL)",
             params![id, session_id, next_seq, pre_tree_oid, ts],
         )?;
         self.conn.execute(
@@ -2202,6 +2245,57 @@ impl Database {
         self.turn_get(&id)?.context("turn creation failed")
     }
 
+    /// Atomically starts a new turn and appends the initial user transcript block in a single
+    /// SQLite transaction, cutting pre-dispatch IPC round-trips and fsync overhead in half.
+    pub fn turn_start_with_user_message(
+        &mut self,
+        session_id: &str,
+        pre_tree_oid: Option<&str>,
+        payload: &Value,
+    ) -> Result<(TurnRow, TranscriptBlockRow)> {
+        let tx = self.conn.transaction()?;
+        let next_turn_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM turns WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+        let next_block_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM transcript_blocks WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+        let turn_id = Uuid::new_v4().to_string();
+        let block_id = Uuid::new_v4().to_string();
+        let ts = now_ms();
+        let payload_json = serde_json::to_string(payload)?;
+
+        tx.execute(
+            "INSERT INTO turns(id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at)
+             VALUES (?1, ?2, ?3, 'running', ?4, NULL, 0, 0, 0, 0, ?5, NULL)",
+            params![turn_id, session_id, next_turn_seq, pre_tree_oid, ts],
+        )?;
+        tx.execute(
+            "INSERT INTO transcript_blocks(id, session_id, turn_id, role, kind, payload_json, seq, created_at)
+             VALUES (?1, ?2, ?3, 'user', 'text', ?4, ?5, ?6)",
+            params![block_id, session_id, turn_id, payload_json, next_block_seq, ts],
+        )?;
+        tx.execute(
+            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+            params![ts, session_id],
+        )?;
+        tx.commit()?;
+
+        // Update FTS index outside the write transaction (best-effort, matches transcript_append_block).
+        self.fts_insert_block(&block_id, session_id, "text", payload);
+
+        let turn = self.turn_get(&turn_id)?.context("turn creation failed")?;
+        let block = self
+            .transcript_get_block(&block_id)?
+            .context("block creation failed")?;
+        Ok((turn, block))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn turn_finish(
         &self,
         turn_id: &str,
@@ -2210,19 +2304,22 @@ impl Database {
         input_tokens: i64,
         output_tokens: i64,
         thinking_tokens: i64,
+        cached_read_tokens: i64,
     ) -> Result<TurnRow> {
         let ts = now_ms();
         self.conn.execute(
             "UPDATE turns
              SET status = ?1, post_tree_oid = COALESCE(?2, post_tree_oid),
-                 input_tokens = ?3, output_tokens = ?4, thinking_tokens = ?5, ended_at = ?6
-             WHERE id = ?7",
+                 input_tokens = ?3, output_tokens = ?4, thinking_tokens = ?5,
+                 cached_read_tokens = ?6, ended_at = ?7
+             WHERE id = ?8",
             params![
                 status,
                 post_tree_oid,
                 input_tokens,
                 output_tokens,
                 thinking_tokens,
+                cached_read_tokens.max(0),
                 ts,
                 turn_id
             ],
@@ -2234,7 +2331,7 @@ impl Database {
         let row = self
             .conn
             .query_row(
-                "SELECT id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, started_at, ended_at
+                "SELECT id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at
                  FROM turns WHERE id = ?1",
                 params![turn_id],
                 map_turn_row,
@@ -2245,7 +2342,7 @@ impl Database {
 
     pub fn turn_list(&self, session_id: &str) -> Result<Vec<TurnRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, started_at, ended_at
+            "SELECT id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at
              FROM turns WHERE session_id = ?1 ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map(params![session_id], map_turn_row)?;
@@ -4041,6 +4138,7 @@ impl Database {
 
         let mut stmt = self.conn.prepare(
             "SELECT t.started_at, t.input_tokens, t.output_tokens, t.thinking_tokens,
+                    t.cached_read_tokens,
                     COALESCE(s.model_id, 'default') AS model_id,
                     s.project_id,
                     COALESCE(p.name, 'Temporary') AS project_name
@@ -4054,6 +4152,7 @@ impl Database {
         let mut total_in: i64 = 0;
         let mut total_out: i64 = 0;
         let mut total_think: i64 = 0;
+        let mut total_cached_read: i64 = 0;
         let mut total_turns: i64 = 0;
         let mut total_cost: f64 = 0.0;
 
@@ -4068,18 +4167,21 @@ impl Database {
                 row.get::<_, i64>(1)?,
                 row.get::<_, i64>(2)?,
                 row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, String>(6)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, String>(7)?,
             ))
         })?;
 
         for row in rows {
-            let (started_at, inp, out, think, model_id, project_id, project_name) = row?;
-            let cost = estimate_token_cost_usd(&model_id, inp, out, think);
+            let (started_at, inp, out, think, cached_read, model_id, project_id, project_name) =
+                row?;
+            let cost = estimate_token_cost_usd(&model_id, inp, out, think, cached_read);
             total_in += inp;
             total_out += out;
             total_think += think;
+            total_cached_read += cached_read;
             total_turns += 1;
             total_cost += cost;
 
@@ -4091,12 +4193,14 @@ impl Database {
                 input_tokens: 0,
                 output_tokens: 0,
                 thinking_tokens: 0,
+                cached_read_tokens: 0,
                 turns: 0,
                 estimated_cost_usd: 0.0,
             });
             day_entry.input_tokens += inp;
             day_entry.output_tokens += out;
             day_entry.thinking_tokens += think;
+            day_entry.cached_read_tokens += cached_read;
             day_entry.turns += 1;
             day_entry.estimated_cost_usd += cost;
 
@@ -4107,12 +4211,14 @@ impl Database {
                     input_tokens: 0,
                     output_tokens: 0,
                     thinking_tokens: 0,
+                    cached_read_tokens: 0,
                     turns: 0,
                     estimated_cost_usd: 0.0,
                 });
             model_entry.input_tokens += inp;
             model_entry.output_tokens += out;
             model_entry.thinking_tokens += think;
+            model_entry.cached_read_tokens += cached_read;
             model_entry.turns += 1;
             model_entry.estimated_cost_usd += cost;
 
@@ -4125,12 +4231,14 @@ impl Database {
                     input_tokens: 0,
                     output_tokens: 0,
                     thinking_tokens: 0,
+                    cached_read_tokens: 0,
                     turns: 0,
                     estimated_cost_usd: 0.0,
                 });
             proj_entry.input_tokens += inp;
             proj_entry.output_tokens += out;
             proj_entry.thinking_tokens += think;
+            proj_entry.cached_read_tokens += cached_read;
             proj_entry.turns += 1;
             proj_entry.estimated_cost_usd += cost;
         }
@@ -4152,6 +4260,7 @@ impl Database {
             total_input_tokens: total_in,
             total_output_tokens: total_out,
             total_thinking_tokens: total_think,
+            total_cached_read_tokens: total_cached_read,
             total_turns,
             estimated_cost_usd: (total_cost * 10000.0).round() / 10000.0,
             by_day: day_map.into_values().collect(),
@@ -4168,6 +4277,7 @@ impl Database {
 
         let mut stmt = self.conn.prepare(
             "SELECT t.started_at, t.input_tokens, t.output_tokens, t.thinking_tokens,
+                    t.cached_read_tokens,
                     COALESCE(s.model_id, 'default') AS model_id
              FROM turns t
              INNER JOIN sessions s ON s.id = t.session_id
@@ -4214,7 +4324,8 @@ impl Database {
                 row.get::<_, i64>(1)?,
                 row.get::<_, i64>(2)?,
                 row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
             ))
         })?;
 
@@ -4236,9 +4347,9 @@ impl Database {
         };
 
         for row in rows {
-            let (started_at, inp, out, think, model_id) = row?;
+            let (started_at, inp, out, think, cached_read, model_id) = row?;
             let tokens = inp + out + think;
-            let cost = estimate_token_cost_usd(&model_id, inp, out, think);
+            let cost = estimate_token_cost_usd(&model_id, inp, out, think, cached_read);
 
             add_window(&mut w7, started_at, inp, out, think, cost);
             if started_at >= cutoff_24h {
@@ -5534,19 +5645,34 @@ fn classify_quota_model_group(model_id: &str) -> (&'static str, &'static str) {
     ("other", "Other")
 }
 
-fn estimate_token_cost_usd(model_id: &str, input: i64, output: i64, thinking: i64) -> f64 {
+fn estimate_token_cost_usd(
+    model_id: &str,
+    input: i64,
+    output: i64,
+    thinking: i64,
+    cached_read: i64,
+) -> f64 {
     let lower = model_id.to_lowercase();
-    let (in_per_m, out_per_m) = if lower.contains("flash-lite") || lower.contains("lite") {
-        (0.10, 0.40)
-    } else if lower.contains("flash") {
-        (0.30, 2.50)
+    let (in_per_m, cache_per_m, out_per_m) = if lower.contains("opus") {
+        (15.0, 1.50, 75.0)
+    } else if lower.contains("haiku") {
+        (0.80, 0.08, 4.00)
+    } else if lower.contains("claude") || lower.contains("sonnet") {
+        (3.00, 0.30, 15.0)
+    } else if lower.contains("flash-lite") || lower.contains("lite") || lower.contains("hydrogen") {
+        (0.10, 0.025, 0.40)
+    } else if lower.contains("flash") || lower.contains("argon") {
+        (0.30, 0.075, 2.50)
+    } else if lower.contains("gpt") || lower.contains("openai") {
+        (2.50, 0.25, 10.0)
     } else {
-        // Default Pro / Antigravity tier estimate
-        (1.25, 10.00)
+        // Default Pro / Neon / Antigravity tier estimate
+        (1.25, 0.125, 10.00)
     };
     let in_cost = (input.max(0) as f64 / 1_000_000.0) * in_per_m;
+    let cache_cost = (cached_read.max(0) as f64 / 1_000_000.0) * cache_per_m;
     let out_cost = ((output.max(0) + thinking.max(0)) as f64 / 1_000_000.0) * out_per_m;
-    in_cost + out_cost
+    in_cost + cache_cost + out_cost
 }
 
 fn normalize_slug(raw: &str) -> String {
@@ -5806,8 +5932,9 @@ fn map_turn_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRow> {
         input_tokens: row.get(6)?,
         output_tokens: row.get(7)?,
         thinking_tokens: row.get(8)?,
-        started_at: row.get(9)?,
-        ended_at: row.get(10)?,
+        cached_read_tokens: row.get(9)?,
+        started_at: row.get(10)?,
+        ended_at: row.get(11)?,
     })
 }
 
@@ -6517,18 +6644,21 @@ mod tests {
 
         // 4. Token usage stats aggregation
         let t1 = db.turn_start("s1", None).expect("start turn");
-        db.turn_finish(&t1.id, "completed", None, 10000, 2000, 1000)
+        db.turn_finish(&t1.id, "completed", None, 10000, 2000, 1000, 50000)
             .expect("finish turn");
         let stats = db.stats_token_usage(30).expect("token stats");
         assert_eq!(stats.total_turns, 1);
         assert_eq!(stats.total_input_tokens, 10000);
         assert_eq!(stats.total_output_tokens, 2000);
         assert_eq!(stats.total_thinking_tokens, 1000);
+        assert_eq!(stats.total_cached_read_tokens, 50000);
         assert!(stats.estimated_cost_usd > 0.0);
         assert_eq!(stats.by_model.len(), 1);
         assert_eq!(stats.by_model[0].model_id, "gemini-pro");
+        assert_eq!(stats.by_model[0].cached_read_tokens, 50000);
         assert_eq!(stats.by_project.len(), 1);
         assert_eq!(stats.by_project[0].project_name, "MainRepo");
+        assert_eq!(stats.by_project[0].cached_read_tokens, 50000);
     }
 
     #[test]
@@ -6611,7 +6741,7 @@ mod tests {
             .expect("b3");
         db.transcript_append_block("s1", Some(&t2.id), "assistant", "text", &json!({ "text": "Second answer original" }))
             .expect("b4");
-        db.turn_finish(&t2.id, "completed", None, 5, 5, 0).expect("finish t2");
+        db.turn_finish(&t2.id, "completed", None, 5, 5, 0, 0).expect("finish t2");
 
         let (updated, branch) = db
             .session_branch_and_truncate("s1", Some(&b3.id), None, Some("Alpha Chat (Before edit)"))
@@ -6936,7 +7066,7 @@ mod tests {
 
         let now = now_ms();
         let t1 = db.turn_start(&s_gem.id, None).expect("t1");
-        db.turn_finish(&t1.id, "completed", None, 1_000, 500, 200).expect("f1");
+        db.turn_finish(&t1.id, "completed", None, 1_000, 500, 200, 0).expect("f1");
         // t1: 1 hour ago -> inside 5h, 24h, 7d
         db.conn
             .execute(
@@ -6946,7 +7076,7 @@ mod tests {
             .expect("backdate t1");
 
         let t2 = db.turn_start(&s_claude.id, None).expect("t2");
-        db.turn_finish(&t2.id, "completed", None, 2_000, 1_000, 0).expect("f2");
+        db.turn_finish(&t2.id, "completed", None, 2_000, 1_000, 0, 0).expect("f2");
         // t2: 10 hours ago -> outside 5h, inside 24h & 7d
         db.conn
             .execute(
@@ -6956,7 +7086,7 @@ mod tests {
             .expect("backdate t2");
 
         let t3 = db.turn_start(&s_gpt.id, None).expect("t3");
-        db.turn_finish(&t3.id, "completed", None, 4_000, 1_000, 0).expect("f3");
+        db.turn_finish(&t3.id, "completed", None, 4_000, 1_000, 0, 0).expect("f3");
         // t3: 3 days ago -> outside 5h & 24h, inside 7d
         db.conn
             .execute(
@@ -6966,7 +7096,7 @@ mod tests {
             .expect("backdate t3");
 
         let t4 = db.turn_start(&s_gem.id, None).expect("t4");
-        db.turn_finish(&t4.id, "completed", None, 9_999, 1, 0).expect("f4");
+        db.turn_finish(&t4.id, "completed", None, 9_999, 1, 0, 0).expect("f4");
         // t4: 10 days ago -> outside 7d completely
         db.conn
             .execute(
@@ -7307,5 +7437,76 @@ mod tests {
         // Delete
         assert!(db.permission_rule_delete(&r_proj.id).expect("delete"));
         assert!(!db.permission_rule_delete(&r_proj.id).expect("delete again"));
+    }
+
+    #[test]
+    fn v11_to_v12_migration_and_cached_read_tokens_stats() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("v11-upgrade.sqlite");
+
+        {
+            let db = Database::open(&db_path).expect("init");
+            // Simulate a v11 database whose `turns` table predates `cached_read_tokens`
+            db.conn
+                .execute_batch(
+                    "
+                    DROP TABLE IF EXISTS turns;
+                    CREATE TABLE turns (
+                        id TEXT PRIMARY KEY,
+                        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                        seq INTEGER NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'running',
+                        pre_tree_oid TEXT NULL,
+                        post_tree_oid TEXT NULL,
+                        input_tokens INTEGER NOT NULL DEFAULT 0,
+                        output_tokens INTEGER NOT NULL DEFAULT 0,
+                        thinking_tokens INTEGER NOT NULL DEFAULT 0,
+                        started_at INTEGER NOT NULL,
+                        ended_at INTEGER NULL
+                    );
+                    PRAGMA user_version = 11;
+                    ",
+                )
+                .expect("downgrade to v11");
+        }
+
+        let db = Database::open(&db_path).expect("migrate v11 -> v12");
+        let ver: i32 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(ver, CURRENT_SCHEMA_VERSION);
+
+        let sess = db
+            .session_create(
+                None,
+                Some("Neon Cache Test"),
+                Some("agent"),
+                Some("ask"),
+                Some("gemini-4-neon"),
+                None,
+            )
+            .expect("create session");
+        let t1 = db.turn_start(&sess.id, None).expect("start turn");
+        let finished = db
+            .turn_finish(&t1.id, "completed", None, 10_000, 1_000, 500, 250_000)
+            .expect("finish turn");
+        assert_eq!(finished.cached_read_tokens, 250_000);
+
+        let stats = db.stats_token_usage(30).expect("stats");
+        assert_eq!(stats.total_cached_read_tokens, 250_000);
+        assert_eq!(stats.by_model.len(), 1);
+        assert_eq!(stats.by_model[0].model_id, "gemini-4-neon");
+        assert_eq!(stats.by_model[0].cached_read_tokens, 250_000);
+        assert_eq!(stats.by_day.len(), 1);
+        assert_eq!(stats.by_day[0].cached_read_tokens, 250_000);
+
+        // Forked sessions preserve cached_read_tokens
+        let forked = db
+            .session_fork(&sess.id, Some("Forked"))
+            .expect("fork session");
+        let forked_turns = db.turn_list(&forked.id).expect("forked turns");
+        assert_eq!(forked_turns.len(), 1);
+        assert_eq!(forked_turns[0].cached_read_tokens, 250_000);
     }
 }

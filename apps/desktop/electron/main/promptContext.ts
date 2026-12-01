@@ -749,14 +749,59 @@ export interface BuildEffectivePromptInput {
   remoteWorkspace?: { hostId: string; remotePath: string; label?: string } | null;
 }
 
+/**
+ * Detects explicit output-restricted prompts (e.g. "只回复两个字：收到", "reply only OK")
+ * where appending conflicting instructions like mandatory `FOLLOW_UPS` JSON triggers heavy
+ * model thinking inflation (measured 10× extra thoughtTokens).
+ */
+export function hasStrictOutputConstraint(userText: string): boolean {
+  const t = userText.trim();
+  if (!t || t.length > 160) return false;
+  return /^(?:请)?(?:只|仅|只需|只要)(?:回复|回答|输出|返回)|(?:reply|respond|output|answer)\s+only\b|不要(?:任何)?其他(?:解释|说明|内容)/i.test(
+    t,
+  );
+}
+
+/**
+ * Detects trivial greeting/acknowledgement/strict-reply turns that do not need heavy
+ * visual-reply guidelines or the full multi-agent delegation rubric on turn 1.
+ */
+export function isTrivialQuickPrompt(userText: string): boolean {
+  const t = userText.trim();
+  if (!t || t.length > 24) return false;
+  if (/[/\\@`#]|https?:|\.[a-z]{1,5}\b/i.test(t)) return false;
+  if (
+    /代码|文件|项目|构建|测试|优化|审查|排查|修复|设计|部署|对比|图表|架构|天气|分析|实现|脚本|bug|fix|test|build|review|search|refactor/i.test(
+      t,
+    )
+  ) {
+    return false;
+  }
+  return (
+    hasStrictOutputConstraint(t) ||
+    /^(?:你好|您好|嗨|哈喽|在吗|谢谢|好的|收到|ok|hi|hello|hey|ping|thanks?)[!！。.?？~～]*$/i.test(t)
+  );
+}
+
 export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
   const sections: string[] = [];
   const isZh = input.preferredLocale === "zh-CN";
   const compactTurn = Boolean(input.compactSubsequentTurn);
+  const strictOutput = hasStrictOutputConstraint(input.userText);
+  const trivialQuick =
+    !input.activeSkill &&
+    !input.activeSubagent &&
+    !input.activeCustomMode &&
+    !input.referencedSnippets &&
+    !input.referencedSessionContexts &&
+    !input.remoteWorkspace &&
+    input.sessionMode !== "plan" &&
+    input.sessionMode !== "goal" &&
+    isTrivialQuickPrompt(input.userText);
 
   if (isZh && !compactTurn) {
     sections.push(
-      "[LANGUAGE REQUIREMENT — 强制中文思考与回复]\n请全程严格使用简体中文进行内部思考过程（thinking / thought summary / reasoning）、任务规划、步骤说明与最终回复，不要使用英文撰写思考摘要或分析过程；仅代码、文件路径、命令、符号标识符与专有名词保留原文。",
+      "[LANGUAGE REQUIREMENT — 强制中文思考与回复]\n全程使用简体中文进行内部思考过程与最终回复；仅代码、路径、命令与标识符保留原文。",
     );
   }
 
@@ -812,11 +857,11 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
       sections.push(`[PROJECT MEMORY]\n${memoryBlock}`);
     }
 
-    if (!input.isWorkerSession && !compactTurn) {
+    if (!input.isWorkerSession && !compactTurn && !trivialQuick) {
       sections.push(
         isZh
-          ? "[内联视觉图表 — Visual Replies]\n当回答涉及**多维度数据对比、能力评分矩阵、趋势变化、KPI 摘要、架构/流程总览**，或用户要求以图表/卡片/原型展示时，优先调用内置 MCP 工具 `html_render` 输出自包含的高质感 HTML/CSS/SVG 视觉卡片（使用 `:root` 主题变量、自适应桌面/手机宽度、禁止 `vh` 和硬编码颜色）；图表会直接渲染在你的文字回复上方并在桌面端/手机端/局域网 WebUI 同步展示，文字部分只需提炼关键结论，不必重复罗列图表数据。"
-          : "[INLINE VISUAL REPLIES]\nWhen answering with multi-dimensional comparisons, score matrices, trends, KPI summaries, architecture/flow overviews, or requested charts/cards/prototypes, proactively call the built-in MCP tool `html_render` with self-contained HTML/CSS/SVG (use `:root` theme variables, responsive layout, no `vh` or hardcoded colors). The visual renders above your reply across Desktop, Mobile, and LAN WebUI; keep prose focused on key takeaways without restating all chart data.",
+          ? "[内联视觉图表 — Visual Replies]\n涉及多维度对比、评分矩阵、趋势、KPI 或架构图时，优先调内置 MCP `html_render` 输出自包含 HTML/CSS/SVG（用 `:root` 变量，自适应宽，禁 `vh` 与硬编码色），正文仅提炼结论。"
+          : "[INLINE VISUAL REPLIES]\nFor multi-dimensional comparisons, score matrices, trends, KPIs, or diagrams, call built-in MCP `html_render` with self-contained HTML/CSS/SVG (use `:root` vars, responsive width, no `vh` or hardcoded colors); keep prose concise.",
       );
     }
   }
@@ -824,6 +869,7 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
   if (
     !input.activeSubagent &&
     !input.isWorkerSession &&
+    !trivialQuick &&
     input.availableSubagents &&
     input.availableSubagents.length > 0
   ) {
@@ -854,91 +900,25 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
         };
         const rosterLines = activeList.map((sub) => {
           const toolsText =
-            sub.tools && sub.tools.length > 0 ? ` [Tools: ${sub.tools.join(", ")}]` : "";
-          const desc = sub.description ? ` — ${truncateClean(sub.description, 220)}` : "";
+            sub.tools && sub.tools.length > 0 ? ` [${sub.tools.join(",")}]` : "";
+          const desc = sub.description ? ` — ${truncateClean(sub.description, 110)}` : "";
           return `- \`${sub.slug}\` (${sub.name})${toolsText}${desc}`;
         });
 
         if (autoDelegate) {
-          const BUILTIN_ROUTING_RULES: ReadonlyArray<[string, string, string]> = [
-            [
-              "explorer",
-              "broad codebase search, locating implementations across multiple files/modules, or tracing cross-layer architecture & data flow",
-              "大范围代码库检索、跨模块定位实现、梳理架构与数据流",
-            ],
-            [
-              "code-reviewer",
-              "reviewing code changes, diffs, or newly written logic for bugs, edge cases, security risks, or regressions before finishing/committing",
-              "提交前审查代码变更、边界缺陷、安全隐患与回归风险",
-            ],
-            [
-              "test-runner",
-              "running test suites, lint, typecheck, or build verification commands (especially with long output or in parallel with other work)",
-              "执行测试套件、Lint、类型检查或构建校验并提炼失败点",
-            ],
-            [
-              "ui-designer",
-              "designing, styling, or refining UI layouts, components, responsive polish, or browser-verified visual work",
-              "设计、美化或重构界面布局、交互样式与浏览器实时预览验证",
-            ],
-            [
-              "debugger",
-              "investigating tricky bugs, regressions, stack traces, or runtime logs to isolate root causes",
-              "排查疑难 Bug、回归故障、堆栈报错与运行日志以定位根因",
-            ],
-            [
-              "fixer",
-              "implementing well-scoped multi-file changes or bug fixes from a clear spec with build/test verification",
-              "按明确方案实施跨多文件的功能改动或修复并完成构建测试验证",
-            ],
-          ];
-          const routingLines = BUILTIN_ROUTING_RULES.filter(([slug]) => bySlug.has(slug)).map(
-            ([slug, enRule, zhRule]) => `- \`${slug}\`：${isZh ? zhRule : enRule}`,
-          );
-          const customSlugs = activeList
-            .filter(
-              (sub) => !BUILTIN_ROUTING_RULES.some(([slug]) => slug === sub.slug.toLowerCase()),
-            )
-            .map((sub) => `\`${sub.slug}\``);
-          if (customSlugs.length > 0) {
-            routingLines.push(
-              isZh
-                ? `- 自定义专家（${customSlugs.join("、")}）：当需求符合其职责描述时自动委派`
-                : `- Custom specialists (${customSlugs.join(", ")}): automatically delegate whenever the request matches their description below`,
-            );
-          }
-
           sections.push(
             (isZh
               ? [
                   "[可用子智能体 — 自动主动委派已开启]",
-                  '你是主协调智能体，可通过 MCP 工具 `delegate_task`（传入 `subagent: "<slug>"`）将专业子任务委派给下方已启用的子智能体。每个子智能体均在独立子会话中运行，拥有独立系统提示词、模型、工具白名单与实时卡片。',
-                  "无需等待用户点名或询问，只要任务符合下方专家领域或适合并行拆分，就应主动委派：",
-                  ...routingLines,
-                  "",
-                  "当前已启用子智能体：",
+                  '通过 `delegate_task`（传 `subagent: "<slug>"`）主动委派给下方专家，无需等待用户点名：',
                   ...rosterLines,
-                  "",
-                  "自动委派规范：",
-                  '1. 直接调用 `delegate_task` 并指定 `subagent: "<slug>"` 与自包含任务说明，无需先征求用户同意，也无需等用户输入 `@agent:<slug>` 或 `Task(<slug>)`。',
-                  "2. **多任务真并发规范**：需要并行拆出 2 个及以上子智能体时，**务必在单次 `delegate_task` 调用中传入 `tasks: [{ subagent, title, role, task, ... }, ...]` 数组**一次性真并发拉起全员（切勿连续发起多个独立的 `delegate_task` 调用，否则上游 ACP 会按序串行执行）。",
-                  '3. 必须使用默认同步屏障模式（`mode: "wait"`）：等**所有子智能体全部返回**后再统一综合给出最终结论；若返回 `waitTimedOut: true`，请立即调用 `session_wait(sessionIds=[...], timeoutMs=150000)` 批量等待全员结算，禁止在子智能体未全部返回时抢先下结论，也禁止在用户未明确要求时使用 `mode: "async"` 事后唤醒。',
-                  "4. 简单的单文件查看、常规问答或 1–2 行小改动直接自己完成，避免无谓冷启动开销。",
+                  '规范：2+ 并行子任务务必用单次 `delegate_task({ tasks: [...] })` 真并发拉起；默认 `mode: "wait"` 等全员结算（超时则调 `session_wait`）；简单单文件/常规问答直接自处理。',
                 ]
               : [
                   "[AVAILABLE SUBAGENTS — PROACTIVE AUTO-DELEGATION]",
-                  'You are the coordinator with specialized subagents available via MCP tool `delegate_task` (`subagent: "<slug>"`). Each delegated subagent runs in an isolated child session with its own system prompt, configured model, tool allowlist, and live in-chat progress card.',
-                  "PROACTIVELY delegate without waiting for the user to ask or specify a subagent name whenever a task matches a specialist's domain or can run in parallel:",
-                  ...routingLines,
-                  "",
-                  "Enabled subagents:",
+                  'PROACTIVELY delegate without waiting for the user via `delegate_task` (`subagent: "<slug>"`):',
                   ...rosterLines,
-                  "",
-                  "Auto-delegation rules:",
-                  '1. Automatically call `delegate_task` with `subagent: "<slug>"` and a self-contained brief — do NOT ask the user for permission to delegate or wait for `@agent:<slug>` / `Task(<slug>)`.',
-                  "2. **True Parallel Fan-Out**: Whenever delegating 2+ independent subtasks, ALWAYS pass them together in a SINGLE `delegate_task({ tasks: [{ subagent, title, role, task, ... }, ...] })` call so all child subagents start concurrently in true parallel (separate `delegate_task` calls are executed serially by the upstream ACP runner).",
-                  '3. Always use the default synchronous barrier (`mode: "wait"`): wait until ALL child subagents settle before delivering the final synthesis. If a slice returns `waitTimedOut: true`, call `session_wait(sessionIds=[...], timeoutMs=150000)` to await all remaining children — never conclude early and never use `mode: "async"` post-hoc wakeups unless the user explicitly asks for background execution.',
-                  "4. Handle trivial 1-file lookups, simple Q&A, or tiny 1–2 line edits directly yourself to avoid unnecessary overhead.",
+                  'Rules: batch 2+ independent subtasks in ONE `delegate_task({ tasks: [...] })` call for true parallelism; keep default `mode: "wait"` (use `session_wait` on timeout); handle trivial 1-file/Q&A directly.',
                 ]
             ).join("\n"),
           );
@@ -1032,7 +1012,7 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
     );
   }
 
-  if (input.showFollowUpSuggestions) {
+  if (input.showFollowUpSuggestions && !strictOutput) {
     if (compactTurn) {
       sections.push(
         isZh
@@ -1042,8 +1022,8 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
     } else {
       sections.push(
         isZh
-          ? `[后续建议]\n请在最终回复末尾附加一行隐藏 HTML 注释，内容为包含 2–3 条简短后续中文提问（每条不超过 24 字）的合法 JSON 数组：<!-- FOLLOW_UPS: ["...", "...", "..."] -->`
-          : `[FOLLOW-UP SUGGESTIONS]\nAt the very end of your final response, append a hidden HTML comment containing a valid JSON array of 2-3 concise, context-relevant next-step prompts the user may want to ask next (written in the same language as the user's message, each under 24 characters): <!-- FOLLOW_UPS: ["...", "...", "..."] -->`,
+          ? `[后续建议] 回复末尾附合法 JSON 注释（2–3 条中文提问，每条≤24字）：<!-- FOLLOW_UPS: ["...", "..."] -->`
+          : `[FOLLOW-UP SUGGESTIONS] Append valid JSON comment at end (2-3 short next prompts, <24 chars): <!-- FOLLOW_UPS: ["...", "..."] -->`,
       );
     }
   }

@@ -426,6 +426,7 @@ export class AcpSessionRuntime {
   private acpSessionId: string | null = null;
   private activeTurnId: string | null = null;
   private inFlightPromptCount = 0;
+  private turnEmittedText = false;
   private models: ModelOption[] = [];
   private currentModelId: string | null = null;
   private currentThoughtLevel: string | null = null;
@@ -870,7 +871,13 @@ export class AcpSessionRuntime {
           ? usageObj.cacheWriteTokens
           : undefined;
     const totalTokens = typeof usageObj.totalTokens === "number" ? usageObj.totalTokens : undefined;
-    if (inputTokens > 0 || outputTokens > 0 || thinkingTokens > 0 || (totalTokens ?? 0) > 0) {
+    if (
+      inputTokens > 0 ||
+      outputTokens > 0 ||
+      thinkingTokens > 0 ||
+      (cachedReadTokens ?? 0) > 0 ||
+      (totalTokens ?? 0) > 0
+    ) {
       // PromptResponse.usage aggregates cumulative tokens across all multi-step tool calls
       // in the turn (so cachedReadTokens/totalTokens can exceed contextWindow). Never write
       // it into `contextUsed`, which represents single-request context window occupancy
@@ -978,10 +985,12 @@ export class AcpSessionRuntime {
 
     this.activeTurnId = turnId;
     this.inFlightPromptCount += 1;
+    this.turnEmittedText = false;
     this.readRepair.reset();
-    const beforeStepIdx = this.options.customArgs
-      ? -1
-      : await readLastNativeStepIndex(this.options.profile, this.acpSessionId);
+    // Kick off step-index baseline read concurrently WITHOUT blocking `session/prompt` dispatch.
+    const beforeStepIdxPromise = this.options.customArgs
+      ? Promise.resolve(-1)
+      : readLastNativeStepIndex(this.options.profile, this.acpSessionId).catch(() => -1);
     this.host?.notifyTurnStateChanged();
     try {
       if (this.closed || !this.connection || !this.acpSessionId) {
@@ -994,10 +1003,17 @@ export class AcpSessionRuntime {
       );
       const stopReason = result.stopReason ?? "end_turn";
       this.emitPromptResponseUsage(turnId, result);
-      const turnFailure =
-        !this.options.customArgs && stopReason === "end_turn"
-          ? await inspectNativeTurnOutcome(this.options.profile, this.acpSessionId, beforeStepIdx)
-          : null;
+      // Only open the native conversation SQLite file to probe for silent errors when the turn
+      // ended without emitting any assistant text (saves 2 sync SQLite file opens per normal turn).
+      let turnFailure: AntigravityTurnFailure | null = null;
+      if (!this.options.customArgs && stopReason === "end_turn" && !this.turnEmittedText) {
+        const beforeStepIdx = await beforeStepIdxPromise;
+        turnFailure = await inspectNativeTurnOutcome(
+          this.options.profile,
+          this.acpSessionId,
+          beforeStepIdx,
+        );
+      }
       if (this.inFlightPromptCount <= 1) {
         this.boundCallbacks.onEvent({
           type: "turn_completed",
@@ -1119,6 +1135,9 @@ export class AcpSessionRuntime {
       case "agent_message_chunk": {
         const content = update.content as Record<string, unknown> | undefined;
         if (content?.type === "text" && typeof content.text === "string") {
+          if (content.text.trim().length > 0) {
+            this.turnEmittedText = true;
+          }
           callbacks.onEvent({
             type: "text_delta",
             sessionId,

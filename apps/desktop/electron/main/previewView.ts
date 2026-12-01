@@ -309,6 +309,9 @@ export class PreviewViewManager implements PreviewBrowserController {
   private readonly getWindow: () => BrowserWindow | null;
   private readonly onState: (state: PreviewTabsState) => void;
   private readonly callbacks: PreviewViewCallbacks;
+  /** Reclaim detached Chromium WebContentsView renderer processes after 5 min idle. */
+  private idleRecycleTimer: ReturnType<typeof setTimeout> | null = null;
+  private static readonly IDLE_RECYCLE_MS = 5 * 60_000;
 
   constructor(
     getWindow: () => BrowserWindow | null,
@@ -318,6 +321,36 @@ export class PreviewViewManager implements PreviewBrowserController {
     this.getWindow = getWindow;
     this.onState = onState;
     this.callbacks = callbacks;
+  }
+
+  private cancelIdleRecycle(): void {
+    if (this.idleRecycleTimer) {
+      clearTimeout(this.idleRecycleTimer);
+      this.idleRecycleTimer = null;
+    }
+  }
+
+  private scheduleIdleRecycle(): void {
+    this.cancelIdleRecycle();
+    if (this.tabs.size === 0 || this.attachedTabId !== null) return;
+    this.idleRecycleTimer = setTimeout(() => {
+      this.idleRecycleTimer = null;
+      if (this.attachedTabId !== null || this.lastBounds !== null || this.tabs.size === 0) return;
+      for (const entry of this.tabs.values()) {
+        this.closeTabWatcher(entry);
+        try {
+          if (!entry.view.webContents.isDestroyed()) {
+            entry.view.webContents.close();
+          }
+        } catch {
+          // ignore
+        }
+      }
+      this.tabs.clear();
+      this.activeTabId = null;
+      this.emit();
+    }, PreviewViewManager.IDLE_RECYCLE_MS);
+    this.idleRecycleTimer.unref?.();
   }
 
   private clampBounds(bounds: PreviewBounds): PreviewBounds {
@@ -695,6 +728,7 @@ export class PreviewViewManager implements PreviewBrowserController {
   }
 
   async mount(bounds: PreviewBounds, initialUrl?: string): Promise<PreviewTabsState> {
+    this.cancelIdleRecycle();
     this.lastBounds = this.clampBounds(bounds);
     if (this.tabs.size === 0) {
       const entry = this.createTabEntry(initialUrl);
@@ -722,6 +756,7 @@ export class PreviewViewManager implements PreviewBrowserController {
   unmount(): void {
     this.detachCurrent();
     this.lastBounds = null;
+    this.scheduleIdleRecycle();
   }
 
   setBounds(bounds: PreviewBounds): void {
@@ -733,6 +768,7 @@ export class PreviewViewManager implements PreviewBrowserController {
   }
 
   async navigate(url: string, tabId?: string): Promise<PreviewTabsState> {
+    this.cancelIdleRecycle();
     let entry =
       (tabId ? this.tabs.get(tabId) : null) ??
       (this.activeTabId ? this.tabs.get(this.activeTabId) : null);
@@ -1788,6 +1824,7 @@ export class PreviewViewManager implements PreviewBrowserController {
   }
 
   destroy(): void {
+    this.cancelIdleRecycle();
     const waiters = this.attachmentWaiters.splice(0);
     for (const resolve of waiters) resolve(false);
     this.unmount();

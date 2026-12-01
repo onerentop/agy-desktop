@@ -149,6 +149,25 @@ const DEFAULT_WORK_PANEL_STATE: SessionWorkPanelState = {
   maximized: false,
 };
 
+const MAX_CACHED_INACTIVE_SESSIONS = 10;
+
+function pruneRecordBySession<T>(
+  record: Record<string, T>,
+  keepIds: Set<string>,
+  maxInactive = MAX_CACHED_INACTIVE_SESSIONS,
+): Record<string, T> {
+  const entries = Object.entries(record);
+  if (entries.length <= maxInactive + keepIds.size) return record;
+  const inactiveKeys = entries.filter(([k]) => !keepIds.has(k)).map(([k]) => k);
+  if (inactiveKeys.length <= maxInactive) return record;
+  const toDrop = new Set(inactiveKeys.slice(0, inactiveKeys.length - maxInactive));
+  const next: Record<string, T> = {};
+  for (const [k, v] of entries) {
+    if (!toDrop.has(k)) next[k] = v;
+  }
+  return next;
+}
+
 interface NavEntry {
   sessionId: string | null;
 }
@@ -1538,6 +1557,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       ...DEFAULT_WORK_PANEL_STATE,
     };
 
+    const keepSessionIds = new Set<string>([sessionId]);
+    for (const [sid, active] of Object.entries(state.runningSessions)) {
+      if (active) keepSessionIds.add(sid);
+    }
+    for (const [sid, settling] of Object.entries(state.settlingSessions)) {
+      if (settling) keepSessionIds.add(sid);
+    }
+
     set({
       mainView: "chat",
       activeSessionId: sessionId,
@@ -1556,6 +1583,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       workPanelSelectedFile: savedPanel.selectedFile,
       workPanelPreviewUrl: savedPanel.previewUrl,
       workPanelMaximized: savedPanel.maximized,
+      streamingTextBySession: pruneRecordBySession(state.streamingTextBySession, keepSessionIds, 2),
+      streamingThinkingBySession: pruneRecordBySession(
+        state.streamingThinkingBySession,
+        keepSessionIds,
+        2,
+      ),
+      streamingToolsBySession: pruneRecordBySession(
+        state.streamingToolsBySession,
+        keepSessionIds,
+        2,
+      ),
+      streamingTimelineBySession: pruneRecordBySession(
+        state.streamingTimelineBySession,
+        keepSessionIds,
+        2,
+      ),
+      artifactsBySession: pruneRecordBySession(state.artifactsBySession, keepSessionIds),
+      todosBySession: pruneRecordBySession(state.todosBySession, keepSessionIds),
+      bgTasksBySession: pruneRecordBySession(state.bgTasksBySession, keepSessionIds),
+      worktreeStatusBySession: pruneRecordBySession(state.worktreeStatusBySession, keepSessionIds),
     });
 
     const INITIAL_TRANSCRIPT_BLOCK_LIMIT = 120;

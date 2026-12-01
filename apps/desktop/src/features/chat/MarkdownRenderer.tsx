@@ -1,6 +1,7 @@
 import { Check, Copy, Download, ImageOff, Maximize2, X } from "lucide-react";
 import {
   Children,
+  type ComponentProps,
   createContext,
   isValidElement,
   memo,
@@ -14,9 +15,7 @@ import {
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
-import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
 import { isGenUiLanguage } from "../../lib/genUiUtils.ts";
 import { highlightCodeLazy, renderMermaidLazy } from "../../lib/lazyHighlight.ts";
 import { splitStableMarkdownBlocks } from "../../lib/markdownStreaming.ts";
@@ -522,8 +521,37 @@ export function ShikiCodeView({
   );
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath];
-const REHYPE_PLUGINS = [rehypeKatex];
+const REMARK_PLUGINS_BASE = [remarkGfm];
+const REHYPE_PLUGINS_EMPTY: NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]> = [];
+
+const MATH_SYNTAX_RE =
+  /\$\$[\s\S]+?\$\$|(?<!\\)\$(?!\s)[^\n$]+?(?<!\s)\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)/;
+
+type MathPluginsBundle = {
+  remarkPlugins: NonNullable<ComponentProps<typeof ReactMarkdown>["remarkPlugins"]>;
+  rehypePlugins: NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>;
+};
+
+let cachedMathPlugins: MathPluginsBundle | null = null;
+let mathPluginsPromise: Promise<MathPluginsBundle> | null = null;
+
+function loadMathPluginsLazy(): Promise<MathPluginsBundle> {
+  if (cachedMathPlugins) return Promise.resolve(cachedMathPlugins);
+  if (!mathPluginsPromise) {
+    mathPluginsPromise = Promise.all([
+      import("remark-math"),
+      import("rehype-katex"),
+      import("katex/dist/katex.min.css"),
+    ]).then(([remarkMathMod, rehypeKatexMod]) => {
+      cachedMathPlugins = {
+        remarkPlugins: [remarkGfm, remarkMathMod.default],
+        rehypePlugins: [rehypeKatexMod.default],
+      };
+      return cachedMathPlugins;
+    });
+  }
+  return mathPluginsPromise;
+}
 
 const MarkdownChunk = memo(function MarkdownChunk({
   content,
@@ -536,6 +564,28 @@ const MarkdownChunk = memo(function MarkdownChunk({
   activeWorkspacePath: string | null;
   deferHighlight?: boolean;
 }) {
+  const needsMath = useMemo(() => MATH_SYNTAX_RE.test(content), [content]);
+  const [mathPlugins, setMathPlugins] = useState<MathPluginsBundle | null>(() =>
+    needsMath ? cachedMathPlugins : null,
+  );
+
+  useEffect(() => {
+    if (!needsMath) return;
+    if (cachedMathPlugins) {
+      setMathPlugins(cachedMathPlugins);
+      return;
+    }
+    let cancelled = false;
+    void loadMathPluginsLazy()
+      .then((bundle) => {
+        if (!cancelled) setMathPlugins(bundle);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [needsMath]);
+
   const orderedImageSources = useMemo(() => extractOrderedMarkdownImageSources(content), [content]);
   const resolvedImagesRef = useRef<Map<string, LightboxImageItem>>(new Map());
 
@@ -572,8 +622,8 @@ const MarkdownChunk = memo(function MarkdownChunk({
 
   return (
     <ReactMarkdown
-      remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={REHYPE_PLUGINS}
+      remarkPlugins={needsMath && mathPlugins ? mathPlugins.remarkPlugins : REMARK_PLUGINS_BASE}
+      rehypePlugins={needsMath && mathPlugins ? mathPlugins.rehypePlugins : REHYPE_PLUGINS_EMPTY}
       urlTransform={(url, key) => markdownUrlTransform(url, key)}
       components={{
         p({ node, children, ...props }) {

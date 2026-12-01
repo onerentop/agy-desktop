@@ -29,10 +29,22 @@ pub const PROTOCOL_VERSION: u32 = 1;
 struct HostContext {
     db_path: PathBuf,
     db: Mutex<Database>,
+    /// Dedicated WAL read-only connection so fast read RPCs never contend with writes.
+    db_read: Option<Mutex<Database>>,
     bg_tasks: Arc<BackgroundTaskManager>,
     computer: Arc<computer::ComputerUseEngine>,
     uia_refs: Arc<computer_uia::UiaRefStore>,
     shutdown: AtomicBool,
+}
+
+impl HostContext {
+    fn read_db(&self) -> std::sync::MutexGuard<'_, Database> {
+        if let Some(ref ro) = self.db_read {
+            ro.lock().unwrap_or_else(|e| e.into_inner())
+        } else {
+            self.db.lock().unwrap_or_else(|e| e.into_inner())
+        }
+    }
 }
 
 fn parse_db_path() -> PathBuf {
@@ -82,7 +94,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
 
         // --- Config ---
         "config.getAll" => {
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let db = ctx.read_db();
             Ok(Value::Object(db.config_get_all()?))
         }
         "config.set" => {
@@ -99,7 +111,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("includeArchived")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let db = ctx.read_db();
             Ok(serde_json::to_value(db.project_list(include_archived)?)?)
         }
         "project.openOrCreate" => {
@@ -177,7 +189,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 Some(Value::String(s)) => Some(Some(s.as_str())),
                 _ => None,
             };
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let db = ctx.read_db();
             Ok(serde_json::to_value(
                 db.session_list(project_filter, include_archived)?,
             )?)
@@ -212,7 +224,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "session.get" => {
             let id = param_str(params, "id")?;
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let db = ctx.read_db();
             Ok(serde_json::to_value(db.session_get(id)?)?)
         }
         "session.update" => {
@@ -264,6 +276,15 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.turn_start(session_id, pre_tree_oid)?)?)
         }
+        "turn.startWithUserMessage" => {
+            let session_id = param_str(params, "sessionId")?;
+            let pre_tree_oid = params.get("preTreeOid").and_then(Value::as_str);
+            let payload = params.get("payload").cloned().unwrap_or_else(|| json!({}));
+            let mut db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let (turn, block) =
+                db.turn_start_with_user_message(session_id, pre_tree_oid, &payload)?;
+            Ok(json!({ "turn": turn, "block": block }))
+        }
         "turn.finish" => {
             let turn_id = param_str(params, "turnId")?;
             let status = param_str(params, "status")?;
@@ -271,6 +292,10 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let input_tokens = params.get("inputTokens").and_then(Value::as_i64).unwrap_or(0);
             let output_tokens = params.get("outputTokens").and_then(Value::as_i64).unwrap_or(0);
             let thinking_tokens = params.get("thinkingTokens").and_then(Value::as_i64).unwrap_or(0);
+            let cached_read_tokens = params
+                .get("cachedReadTokens")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.turn_finish(
                 turn_id,
@@ -279,25 +304,26 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 input_tokens,
                 output_tokens,
                 thinking_tokens,
+                cached_read_tokens,
             )?)?)
         }
         "turn.list" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let db = ctx.read_db();
             Ok(serde_json::to_value(db.turn_list(session_id)?)?)
         }
 
         // --- Transcript ---
         "transcript.list" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let db = ctx.read_db();
             Ok(serde_json::to_value(db.transcript_list(session_id)?)?)
         }
         "transcript.listPage" => {
             let session_id = param_str(params, "sessionId")?;
             let limit = params.get("limit").and_then(Value::as_i64).unwrap_or(120);
             let before_seq = params.get("beforeSeq").and_then(Value::as_i64);
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let db = ctx.read_db();
             Ok(serde_json::to_value(db.transcript_list_page(
                 session_id,
                 limit,
@@ -332,7 +358,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let tool_kind = param_str(params, "toolKind")?;
             let tool_title = param_str(params, "toolTitle")?;
             let raw_input = params.get("rawInput");
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let db = ctx.read_db();
             Ok(serde_json::to_value(permissions::evaluate(
                 &db, session_id, tool_kind, tool_title, raw_input,
             )?)?)
@@ -349,7 +375,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "permission.listGrants" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let db = ctx.read_db();
             Ok(serde_json::to_value(db.permission_list_grants(session_id)?)?)
         }
         "permission.clearSessionGrants" => {
@@ -360,7 +386,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "permission.listRules" => {
             let project_id = params.get("projectId").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let db = ctx.read_db();
             Ok(serde_json::to_value(db.permission_rule_list(project_id)?)?)
         }
         "permission.upsertRule" => {
@@ -557,12 +583,21 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let turn_id = param_str(params, "turnId")?;
             let project_path = param_str(params, "projectPath")?;
             let pre_tree_oid = params.get("preTreeOid").and_then(Value::as_str);
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-            let (post_tree_oid, snapshots) =
-                review::capture_post_turn(&db, session_id, turn_id, project_path, pre_tree_oid)?;
-            for snap in &snapshots {
-                let _ = db.artifact_upsert(session_id, &snap.rel_path, &snap.op, Some(turn_id));
-            }
+            // Execute all external git diff/cat-file processes WITHOUT holding the global SQLite
+            // mutex so concurrent fast reads (`session.get`, `permission.evaluate`) never stall.
+            let (post_tree_oid, prepared) =
+                review::compute_post_turn_snapshots(project_path, pre_tree_oid)?;
+            let snapshots = if prepared.is_empty() {
+                Vec::new()
+            } else {
+                let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+                let rows =
+                    review::persist_post_turn_snapshots(&db, session_id, turn_id, prepared)?;
+                for snap in &rows {
+                    let _ = db.artifact_upsert(session_id, &snap.rel_path, &snap.op, Some(turn_id));
+                }
+                rows
+            };
             Ok(json!({
                 "postTreeOid": post_tree_oid,
                 "snapshots": snapshots,
@@ -570,7 +605,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "review.listTurnSnapshots" => {
             let session_id = param_str(params, "sessionId")?;
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let db = ctx.read_db();
             Ok(serde_json::to_value(
                 db.review_list_turn_snapshots(session_id)?,
             )?)
@@ -3117,9 +3152,11 @@ async fn main() -> Result<()> {
         );
     }
 
+    let db_read = Database::open_readonly(&db_path).ok().map(Mutex::new);
     let ctx = Arc::new(HostContext {
         db_path,
         db: Mutex::new(db),
+        db_read,
         bg_tasks: Arc::new(background_tasks::BackgroundTaskManager::new()),
         computer: Arc::new(computer::ComputerUseEngine::new()),
         uia_refs: Arc::new(computer_uia::UiaRefStore::new()),
@@ -3178,6 +3215,7 @@ mod tests {
         HostContext {
             db_path: PathBuf::from(":memory:"),
             db: Mutex::new(Database::open_in_memory().expect("db")),
+            db_read: None,
             bg_tasks: Arc::new(background_tasks::BackgroundTaskManager::new()),
             computer: Arc::new(computer::ComputerUseEngine::new()),
             uia_refs: Arc::new(computer_uia::UiaRefStore::new()),

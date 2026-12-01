@@ -794,6 +794,12 @@ export interface SessionMcpToolPolicy {
   allowedSubagentTools: readonly string[] | null;
   computerUseEnabled: boolean;
   hasSshHosts: boolean;
+  /**
+   * Whether Plan-and-Execute handoff tools (`orchestrator_exit_plan` / `orchestrator_enter_plan`)
+   * should be exposed. Defaults to true when omitted for backward compatibility; desktop sessions
+   * running regular single models set this to false to avoid ~400 tokens of unused tool schema.
+   */
+  orchestratorHandoffEnabled?: boolean;
 }
 
 export const MCP_TOOL_SEARCH_NAME = "tool_search";
@@ -1012,7 +1018,10 @@ export function selectMcpToolsForSession(input: {
       allowSet.has(VISUAL_RENDER_TOOL_NAME));
 
   const includeOrchestration = hasSessionOrchestration && !policy?.isWorker;
-  const includeOrchestratorHandoff = Boolean(hasOrchestratorHandoff) && !policy?.isWorker;
+  const includeOrchestratorHandoff =
+    Boolean(hasOrchestratorHandoff) &&
+    !policy?.isWorker &&
+    policy?.orchestratorHandoffEnabled !== false;
 
   const includeComputerUse =
     hasComputerUse && (policy ? policy.computerUseEnabled && !policy.isWorker : true);

@@ -496,9 +496,11 @@ interface TurnAccumulator {
   inputTokens: number;
   outputTokens: number;
   thinkingTokens: number;
+  cachedReadTokens: number;
   accumulatedInputTokens: number;
   accumulatedOutputTokens: number;
   accumulatedThinkingTokens: number;
+  accumulatedCachedReadTokens: number;
   autoTitleSeed?: {
     placeholderTitle: string;
     userPrompt: string;
@@ -1258,7 +1260,7 @@ export class AgentBridge {
       ? this.computeProjectStandbyKey(cwd, additionalDirs, userMcpServers, systemPromptAppend)
       : null;
 
-    const { started, fromStandby, fromProjectStandby } = await this.pool.ensureStarted({
+    const { started, fromStandby } = await this.pool.ensureStarted({
       sessionId,
       cwd,
       additionalDirs,
@@ -1281,7 +1283,9 @@ export class AgentBridge {
       ),
     });
 
-    if (fromProjectStandby && effectiveWorkspacePath) {
+    // Always replenish Level-2 project standby in the background (whether this attach hit or
+    // missed) so subsequent chats in this workspace consistently hit the ~10ms fast path.
+    if (effectiveWorkspacePath && !session.parentSessionId) {
       void this.prewarmProjectWorkspace({
         projectId: session.projectId,
         cwd,
@@ -1359,9 +1363,11 @@ export class AgentBridge {
     acc.accumulatedInputTokens += acc.inputTokens;
     acc.accumulatedOutputTokens += acc.outputTokens;
     acc.accumulatedThinkingTokens += acc.thinkingTokens;
+    acc.accumulatedCachedReadTokens += acc.cachedReadTokens;
     acc.inputTokens = 0;
     acc.outputTokens = 0;
     acc.thinkingTokens = 0;
+    acc.cachedReadTokens = 0;
   }
 
   private async dispatchPromptAndWaitWithSteers<
@@ -3156,22 +3162,33 @@ export class AgentBridge {
         return { turnId: `cancelled_${crypto.randomUUID().slice(0, 8)}` };
       }
 
-      // 2. Start turn & persist user message block IMMEDIATELY (do not block IPC on Git pre-turn snapshot)
-      const turn = await this.host.call("turn.start", {
-        sessionId: input.sessionId,
-        preTreeOid: null,
-      });
-
-      await this.host.call("transcript.appendBlock", {
-        sessionId: input.sessionId,
-        turnId: turn.id,
-        role: "user",
-        kind: "text",
-        payload: {
-          text: input.text,
-          attachments: input.attachments ?? [],
-        },
-      });
+      // 2. Start turn & persist user message block in a single atomic SQLite transaction RPC
+      //    (falls back to legacy two-step RPC only if running against an older host-core/mock).
+      const userPayload = {
+        text: input.text,
+        attachments: input.attachments ?? [],
+      };
+      const turn = await this.host
+        .call("turn.startWithUserMessage", {
+          sessionId: input.sessionId,
+          preTreeOid: null,
+          payload: userPayload,
+        })
+        .then((res) => res.turn)
+        .catch(async () => {
+          const fallbackTurn = await this.host.call("turn.start", {
+            sessionId: input.sessionId,
+            preTreeOid: null,
+          });
+          await this.host.call("transcript.appendBlock", {
+            sessionId: input.sessionId,
+            turnId: fallbackTurn.id,
+            role: "user",
+            kind: "text",
+            payload: userPayload,
+          });
+          return fallbackTurn;
+        });
       this.approveImageAttachments(input.attachments, effectiveWorkspacePath);
 
       // Auto-title first turn (instant placeholder + asynchronous semantic LLM refinement on completion)
@@ -3233,9 +3250,11 @@ export class AgentBridge {
         inputTokens: 0,
         outputTokens: 0,
         thinkingTokens: 0,
+        cachedReadTokens: 0,
         accumulatedInputTokens: 0,
         accumulatedOutputTokens: 0,
         accumulatedThinkingTokens: 0,
+        accumulatedCachedReadTokens: 0,
         autoTitleSeed,
       };
       if (onComplete) {
@@ -3397,8 +3416,9 @@ export class AgentBridge {
               "info",
               `ACP runtime started for session=${session.id} acpSessionId=${started.acpSessionId} (version=${started.agentVersion ?? "unknown"}, standby=${String(Boolean(fromStandby))}, projectStandby=${String(Boolean(fromProjectStandby))}, prePromptMs=${Date.now() - dispatchStartedAt})`,
             );
-            // Replenish Level-2 project-ready standby in the background for the next brand-new chat
-            if (fromProjectStandby && effectiveWorkspacePath) {
+            // Replenish Level-2 project-ready standby in the background whenever the workspace slot
+            // is vacant (not only on hits) so follow-up new chats avoid cold `session/new` waits.
+            if (effectiveWorkspacePath && !session.parentSessionId) {
               void this.prewarmProjectWorkspace({
                 projectId: session.projectId,
                 cwd,
@@ -3738,19 +3758,10 @@ export class AgentBridge {
             return;
           }
 
-          // Wait briefly (up to 1.5s) for the pre-turn Git snapshot before dispatching the prompt
-          // so fast model tool calls cannot mutate workspace files before `preTreeOid` is recorded.
-          if (acc.preTreeOidPromise && !acc.preTreeOid) {
-            let snapTimer: ReturnType<typeof setTimeout> | null = null;
-            await Promise.race([
-              acc.preTreeOidPromise,
-              new Promise<null>((resolve) => {
-                snapTimer = setTimeout(() => resolve(null), PRE_TURN_SNAPSHOT_WAIT_MS);
-              }),
-            ]).finally(() => {
-              if (snapTimer) clearTimeout(snapTimer);
-            });
-          }
+          // Do NOT block `session/prompt` dispatch waiting on `review.capturePreTurn` (~1.3s on
+          // Windows). The snapshot runs concurrently during LLM TTFT (2-4s) and is awaited lazily
+          // right before the first mutating tool call in `evaluatePermission` (or on turn settle),
+          // saving ~1.3s on every read-only/Q&A turn with zero loss of rollback safety.
 
           if (acc.cancelled || acc.finalized) {
             await this.finalizeTurn(acc, "cancelled", undefined, "cancelled");
@@ -4157,6 +4168,7 @@ export class AgentBridge {
     const totalInputTokens = acc.accumulatedInputTokens + acc.inputTokens;
     const totalRawOutputTokens = acc.accumulatedOutputTokens + acc.outputTokens;
     const totalRawThinkingTokens = acc.accumulatedThinkingTokens + acc.thinkingTokens;
+    const totalCachedReadTokens = acc.accumulatedCachedReadTokens + acc.cachedReadTokens;
 
     const finalOutputTokens =
       totalRawOutputTokens > 0
@@ -4175,6 +4187,7 @@ export class AgentBridge {
         inputTokens: totalInputTokens,
         outputTokens: finalOutputTokens,
         thinkingTokens: finalThinkingTokens,
+        cachedReadTokens: totalCachedReadTokens,
       })
       .catch(() => {});
 
@@ -4612,6 +4625,24 @@ export class AgentBridge {
       }) => {
         const res = await this.host.call("permission.evaluate", input);
         const activeTurn = this.activeTurns.get(input.sessionId);
+        // Ensure pre-turn Git snapshot settled before allowing any mutating tool to touch files.
+        // Because the snapshot launched before `session/prompt`, it has typically already finished
+        // during LLM TTFT so this await costs ~0ms in the common case.
+        if (
+          activeTurn?.preTreeOidPromise &&
+          !activeTurn.preTreeOid &&
+          isMutatingToolCall(input.toolKind, input.toolTitle)
+        ) {
+          let snapTimer: ReturnType<typeof setTimeout> | null = null;
+          await Promise.race([
+            activeTurn.preTreeOidPromise,
+            new Promise<null>((resolve) => {
+              snapTimer = setTimeout(() => resolve(null), PRE_TURN_SNAPSHOT_WAIT_MS);
+            }),
+          ]).finally(() => {
+            if (snapTimer) clearTimeout(snapTimer);
+          });
+        }
         const subagentPolicy = evaluateSubagentToolPolicy(
           input.toolKind,
           input.toolTitle,
@@ -5052,11 +5083,18 @@ export class AgentBridge {
       if (!acc) return;
       const isTurnUsageReport =
         event.contextUsed === undefined || event.turnTotalTokens !== undefined;
+      const cachedRead =
+        typeof event.cachedReadTokens === "number" &&
+        Number.isFinite(event.cachedReadTokens) &&
+        event.cachedReadTokens > 0
+          ? Math.floor(event.cachedReadTokens)
+          : 0;
       if (isTurnUsageReport) {
         // Authoritative end-of-turn PromptResponse.usage replaces any intermediate streaming values.
         if (event.inputTokens > 0) acc.inputTokens = event.inputTokens;
         if (event.outputTokens > 0) acc.outputTokens = event.outputTokens;
         if (event.thinkingTokens > 0) acc.thinkingTokens = event.thinkingTokens;
+        if (cachedRead > 0) acc.cachedReadTokens = cachedRead;
       } else {
         // Guard against context window occupancy (`contextUsed`) ever being persisted as uncached input.
         if (event.inputTokens > 0 && event.inputTokens !== event.contextUsed) {
@@ -5067,6 +5105,9 @@ export class AgentBridge {
         }
         if (event.thinkingTokens > 0) {
           acc.thinkingTokens = Math.max(acc.thinkingTokens, event.thinkingTokens);
+        }
+        if (cachedRead > 0) {
+          acc.cachedReadTokens = Math.max(acc.cachedReadTokens, cachedRead);
         }
       }
     }
