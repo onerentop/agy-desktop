@@ -20,11 +20,13 @@ describe("quota UI helpers", () => {
     expect(formatResetCountdown(in35m, true, base)).toBe("35分钟");
     expect(formatResetCountdown(in35m, false, base)).toBe("35m");
     expect(formatResetCountdown(expired, true, base)).toBe("即将重置");
+    expect(formatResetCountdown("1970-01-01T00:00:00Z", true, base)).toBeNull();
 
     expect(formatResetClock(in35m, true, base)).toBe("14:35");
     expect(formatResetClock(tomorrow, true, base)).toBe("明天 09:30");
     expect(formatResetClock(tomorrow, false, base)).toBe("Tom 09:30");
     expect(formatResetClock(expired, true, base)).toBeNull();
+    expect(formatResetClock("1970-01-01T00:00:00Z", true, base)).toBeNull();
   });
 
   it("formats fetched-ago strings and parses model group lists cleanly", () => {

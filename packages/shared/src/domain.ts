@@ -682,6 +682,7 @@ export type OfficialQuotaBucket = z.infer<typeof OfficialQuotaBucketSchema>;
 export const OfficialQuotaGroupSchema = z.object({
   name: z.string(),
   description: z.string().optional(),
+  models: z.array(z.string()).optional(),
   buckets: z.array(OfficialQuotaBucketSchema).default([]),
 });
 export type OfficialQuotaGroup = z.infer<typeof OfficialQuotaGroupSchema>;
@@ -704,6 +705,7 @@ export interface QuotaStatus {
   checkedAt: number;
   tierName?: string | null;
   tierId?: string | null;
+  tierMultiple?: string | null;
   tierUpgradeUri?: string | null;
   window5h?: QuotaWindowSummary;
   window24h?: QuotaWindowSummary;
@@ -711,6 +713,34 @@ export interface QuotaStatus {
   byModelGroup?: QuotaModelGroupUsage[];
   rateLimitedModels?: RateLimitNotice[];
   officialQuota?: OfficialQuotaSnapshot | null;
+}
+
+/**
+ * Extracts the Ultra tier multiplier (`5x` / `20x`) from subscription tier metadata,
+ * or `null` when the plan does not advertise one.
+ */
+export function resolveAccountTierMultiple(
+  tier:
+    | { id?: string | null; name?: string | null; description?: string | null }
+    | null
+    | undefined,
+): "5x" | "20x" | null {
+  if (!tier) return null;
+  const id = typeof tier.id === "string" ? tier.id.trim().toLowerCase() : "";
+  const name = typeof tier.name === "string" ? tier.name.trim() : "";
+  const description = typeof tier.description === "string" ? tier.description.trim() : "";
+  const text = `${id} ${name} ${description}`;
+  if (/(?:^|[-_\s])5x(?:$|[-_\s])|ultra[-_]?lite/i.test(text)) {
+    return "5x";
+  }
+  if (
+    /(?:^|[-_\s])20x(?:$|[-_\s])/i.test(text) ||
+    id === "g1-ultra-tier" ||
+    (/^g1-ultra(?:-[a-z0-9]+)?-tier$/i.test(id) && !/lite|5x/i.test(id))
+  ) {
+    return "20x";
+  }
+  return null;
 }
 
 export const ScheduleKindSchema = z.enum([
@@ -2174,6 +2204,7 @@ export const AppConfigSchema = z.object({
     .object({
       name: z.string(),
       id: z.string().nullable().default(null),
+      multiple: z.string().nullable().optional().default(null),
       upgradeUri: z.string().nullable().default(null),
       profileSlug: z.string().nullable().default(null),
       updatedAt: z.number().int(),

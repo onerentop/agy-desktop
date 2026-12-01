@@ -237,6 +237,11 @@ export function QuotaPopover() {
                 <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-success)]/14 px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-success)]">
                   <Sparkles className="h-2.5 w-2.5" />
                   <span className="truncate">{quotaStatus.tierName}</span>
+                  {quotaStatus.tierMultiple ? (
+                    <span className="font-mono text-[10px] font-semibold opacity-90">
+                      {quotaStatus.tierMultiple}
+                    </span>
+                  ) : null}
                 </span>
               ) : (
                 <span className="rounded-full bg-[var(--ds-tile)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">

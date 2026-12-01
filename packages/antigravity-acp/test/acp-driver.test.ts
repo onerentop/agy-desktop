@@ -16,7 +16,9 @@ import {
   extractPlanTodoSteps,
   extractQuestionsFromElicitation,
   formatAcpMcpServers,
+  isAgyAuthRequiredOutput,
   isCompatibleAntigravityVersion,
+  isOAuthPlanAuthMethod,
   parseAcpAccountTier,
   parseAcpRuntimeRetryLine,
   parseAgyUsageJson,
@@ -190,8 +192,29 @@ describe("antigravity-acp unit helpers", () => {
     ).toEqual({
       name: "Google AI Ultra",
       id: "g1-ultra-tier",
+      multiple: "20x",
       upgradeUri: null,
     });
+    expect(
+      parseAcpAccountTier({
+        antigravity: {
+          tier: { name: "Google AI Ultra Lite", id: "g1-ultra-lite-tier" },
+        },
+      })?.multiple,
+    ).toBe("5x");
+    expect(
+      parseAcpAccountTier({
+        antigravity: {
+          tier: { name: "Google AI Pro", id: "g1-pro-tier" },
+        },
+      })?.multiple,
+    ).toBeNull();
+    expect(isOAuthPlanAuthMethod("oauth-personal")).toBe(true);
+    expect(isOAuthPlanAuthMethod("oauth-business")).toBe(true);
+    expect(isOAuthPlanAuthMethod("gemini-api-key")).toBe(false);
+    expect(isOAuthPlanAuthMethod("agent-platform")).toBe(false);
+    expect(isAgyAuthRequiredOutput("Authentication required. Opening browser...")).toBe(true);
+    expect(isAgyAuthRequiredOutput('{"status":"SUCCESS"}')).toBe(false);
     expect(parseAcpAccountTier({ antigravity: { tier: { name: "  " } } })).toBeNull();
     expect(parseAcpAccountTier(null)).toBeNull();
     expect(classifyModelGroup("gemini-4-neon")).toBe("gemini");
@@ -241,6 +264,69 @@ describe("antigravity-acp unit helpers", () => {
     expect(parsedUsage?.groups[0]?.buckets[0]?.remainingFraction).toBeCloseTo(0.8983, 4);
     expect(parsedUsage?.groups[0]?.buckets[1]?.window).toBe("weekly");
     expect(parseAgyUsageJson("not json")).toBeNull();
+    expect(parseAgyUsageJson(JSON.stringify({ status: "ERROR", error: "signed out" }))).toBeNull();
+
+    // Edge cases: Proto3 omitted 0% remaining_fraction, 1970 epoch reset_time, window inference, models extraction
+    const nowMs = Date.parse("2026-12-01T00:00:00Z");
+    const edgeUsage = parseAgyUsageJson(
+      JSON.stringify({
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: {
+            groups: [
+              {
+                name: "Gemini Models",
+                description: "Models within this group: Gemini 4 Neon, Gemini 4 Carbon.",
+                models: ["Gemini 4 Neon", { name: "Gemini 4 Argon" }],
+                buckets: [
+                  {
+                    id: "b-disabled",
+                    name: "Five Hour Limit",
+                    disabled: true,
+                    reset_time: "1970-01-01T00:00:00Z",
+                  },
+                  {
+                    id: "b-future-zero",
+                    name: "Quota Bucket",
+                    reset_time: "2026-12-01T03:00:00Z",
+                  },
+                  {
+                    id: "b-weekly-zero",
+                    name: "Weekly Quota",
+                    reset_time: "2026-12-05T00:00:00Z",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      }),
+      nowMs,
+      "default",
+    );
+    expect(edgeUsage).not.toBeNull();
+    expect(edgeUsage?.groups[0]?.models).toEqual([
+      "Gemini 4 Neon",
+      "Gemini 4 Argon",
+      "Gemini 4 Carbon",
+    ]);
+    const edgeBuckets = edgeUsage?.groups[0]?.buckets ?? [];
+    expect(edgeBuckets.find((b) => b.id === "b-disabled")).toMatchObject({
+      window: "5h",
+      remainingFraction: 0,
+      resetTime: null,
+    });
+    expect(edgeBuckets.find((b) => b.id === "b-future-zero")).toMatchObject({
+      window: "5h",
+      remainingFraction: 0,
+      resetTime: "2026-12-01T03:00:00Z",
+    });
+    expect(edgeBuckets.find((b) => b.id === "b-weekly-zero")).toMatchObject({
+      window: "weekly",
+      remainingFraction: 0,
+      resetTime: "2026-12-05T00:00:00Z",
+    });
 
     // Isolated CLI quota env mirrors AGY Desktop's ACP OAuth token without requiring global `agy` CLI login
     fs.writeFileSync(profile.tokenPath, "fake-oauth-token-payload", "utf8");

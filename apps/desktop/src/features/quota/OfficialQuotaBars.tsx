@@ -42,7 +42,7 @@ export function formatResetCountdown(
 ): string | null {
   if (!resetTime) return null;
   const targetMs = Date.parse(resetTime);
-  if (!Number.isFinite(targetMs)) return null;
+  if (!Number.isFinite(targetMs) || targetMs <= 0) return null;
   const diffMs = targetMs - nowMs;
   if (diffMs <= 0) return isZh ? "即将重置" : "Resetting soon";
   const totalMins = Math.max(1, Math.round(diffMs / 60_000));
@@ -80,7 +80,7 @@ export function formatResetClock(
 ): string | null {
   if (!resetTime) return null;
   const targetMs = Date.parse(resetTime);
-  if (!Number.isFinite(targetMs) || targetMs <= nowMs) return null;
+  if (!Number.isFinite(targetMs) || targetMs <= 0 || targetMs <= nowMs) return null;
 
   const target = new Date(targetMs);
   const now = new Date(nowMs);
@@ -234,7 +234,10 @@ export function OfficialQuotaBars({
 
       <div className={compact ? "flex flex-col gap-1.5" : "grid grid-cols-1 gap-2 sm:grid-cols-2"}>
         {snapshot.groups.map((group) => {
-          const models = parseGroupModels(group.description);
+          const models =
+            group.models && group.models.length > 0
+              ? group.models
+              : parseGroupModels(group.description);
           const isExpanded = Boolean(expandedGroups[group.name]);
           const hasOverflowModels = models.length > 2;
           return (
@@ -344,7 +347,7 @@ export function OfficialQuotaBars({
                       </div>
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--ds-tile)]">
                         <div
-                          style={{ width: `${Math.max(2, pct)}%` }}
+                          style={{ width: pct <= 0 ? "0%" : `${Math.max(2, pct)}%` }}
                           className={`h-full rounded-full transition-all duration-300 ${barColor}`}
                         />
                       </div>

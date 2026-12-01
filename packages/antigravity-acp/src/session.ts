@@ -14,6 +14,7 @@ import {
   type OfficialQuotaSnapshot,
   type PendingAskRequest,
   type PendingPermissionRequest,
+  resolveAccountTierMultiple,
   type SlashCommand,
 } from "@agy-desktop/shared";
 import { buildPromptContentBlocks } from "./attachments.ts";
@@ -131,7 +132,26 @@ export interface AcpSessionRuntimeOptions {
 export interface AcpAccountTier {
   name: string;
   id: string | null;
+  multiple?: "5x" | "20x" | null;
   upgradeUri: string | null;
+}
+
+const AGY_SIGN_IN_PROMPT_RE = /Authentication required/i;
+const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Returns `true` only for Google OAuth / Gemini Enterprise subscription sign-ins that support
+ * `agy -p /usage` quota queries (API Key and Vertex AI are governed externally).
+ */
+export function isOAuthPlanAuthMethod(method: string | null | undefined): boolean {
+  return method === "oauth-personal" || method === "oauth-business";
+}
+
+/**
+ * Detects whether `agy` print-mode output is prompting to open a browser sign-in flow.
+ */
+export function isAgyAuthRequiredOutput(text: string): boolean {
+  return AGY_SIGN_IN_PROMPT_RE.test(text);
 }
 
 /**
@@ -148,11 +168,87 @@ export function parseAcpAccountTier(meta: unknown): AcpAccountTier | null {
   const name = typeof tierObj.name === "string" ? tierObj.name.trim() : "";
   if (!name) return null;
   const id = typeof tierObj.id === "string" && tierObj.id.trim() ? tierObj.id.trim() : null;
+  const description =
+    typeof tierObj.description === "string" && tierObj.description.trim()
+      ? tierObj.description.trim()
+      : null;
   const upgradeUri =
     typeof tierObj.upgradeUri === "string" && tierObj.upgradeUri.trim()
       ? tierObj.upgradeUri.trim()
       : null;
-  return { name, id, upgradeUri };
+  const multiple = resolveAccountTierMultiple({ id, name, description });
+  return { name, id, multiple, upgradeUri };
+}
+
+function normalizeKnownQuotaWindow(rawWindow: string): string | null {
+  const lower = rawWindow.trim().toLowerCase();
+  if (!lower) return null;
+  if (lower === "5h" || lower === "five_hour" || lower === "5-hour" || lower === "five-hour") {
+    return "5h";
+  }
+  if (
+    lower === "weekly" ||
+    lower === "7d" ||
+    lower === "1w" ||
+    lower === "seven_day" ||
+    lower === "seven-day"
+  ) {
+    return "weekly";
+  }
+  return rawWindow.trim();
+}
+
+function inferQuotaBucketWindow(
+  bucket: Record<string, unknown>,
+  parsedResetMs: number | null,
+  fetchedAt: number,
+): string {
+  if (typeof bucket.window === "string") {
+    const normalized = normalizeKnownQuotaWindow(bucket.window);
+    if (normalized) return normalized;
+  }
+  const hints = [bucket.id, bucket.name]
+    .filter((v): v is string => typeof v === "string" && v.trim() !== "")
+    .join(" ");
+  if (/\b(?:5h|five[\s_-]*hour|5[\s_-]*hour)\b/i.test(hints)) return "5h";
+  if (/\b(?:weekly|7d|1w|seven[\s_-]*day)\b/i.test(hints)) return "weekly";
+  if (parsedResetMs !== null && parsedResetMs > fetchedAt) {
+    return parsedResetMs <= fetchedAt + SIX_HOURS_MS ? "5h" : "weekly";
+  }
+  return "unknown";
+}
+
+function extractUsageGroupModels(group: Record<string, unknown>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (value: string) => {
+    const cleaned = value.trim().replace(/(?<=[a-z0-9)])\.+$/i, "");
+    if (!cleaned || seen.has(cleaned)) return;
+    seen.add(cleaned);
+    out.push(cleaned);
+  };
+  if (Array.isArray(group.models)) {
+    for (const item of group.models) {
+      if (typeof item === "string") {
+        add(item);
+      } else if (item && typeof item === "object") {
+        const entry = item as Record<string, unknown>;
+        const name = typeof entry.name === "string" ? entry.name : entry.id;
+        if (typeof name === "string") add(name);
+      }
+    }
+  }
+  if (typeof group.description === "string") {
+    const listed = /(?:^|\r?\n)\s*Models within this group:\s*([^\r\n]+)/i.exec(
+      group.description.trim(),
+    );
+    if (listed?.[1]) {
+      for (const m of listed[1].split(",")) {
+        add(m);
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -185,6 +281,7 @@ export function parseAgyUsageJson(
     }
   }
   if (!parsed || typeof parsed !== "object") return null;
+  if (parsed.status === "ERROR") return null;
 
   const command = parsed.command as Record<string, unknown> | undefined;
   const data = (command?.data ?? parsed.data ?? parsed) as Record<string, unknown> | undefined;
@@ -198,21 +295,40 @@ export function parseAgyUsageJson(
     if (!name) continue;
     const description =
       typeof g.description === "string" && g.description.trim() ? g.description.trim() : undefined;
+    const models = extractUsageGroupModels(g);
     const rawBuckets = Array.isArray(g.buckets) ? g.buckets : [];
     const buckets: OfficialQuotaBucket[] = [];
     for (const rawBucket of rawBuckets) {
       if (!rawBucket || typeof rawBucket !== "object") continue;
       const b = rawBucket as Record<string, unknown>;
-      const fractionRaw =
-        typeof b.remaining_fraction === "number"
-          ? b.remaining_fraction
-          : typeof b.remainingFraction === "number"
-            ? b.remainingFraction
+
+      const rawReset =
+        typeof b.reset_time === "string" && b.reset_time.trim()
+          ? b.reset_time.trim()
+          : typeof b.resetTime === "string" && b.resetTime.trim()
+            ? b.resetTime.trim()
             : null;
-      if (fractionRaw === null || !Number.isFinite(fractionRaw)) continue;
+      const parsedResetMs = rawReset ? Date.parse(rawReset) : Number.NaN;
+      // Filter Unix Epoch (`1970-01-01T00:00:00Z`) emitted for untouched buckets.
+      const validResetMs =
+        Number.isFinite(parsedResetMs) && parsedResetMs > 0 ? parsedResetMs : null;
+      const resetTime = validResetMs !== null ? rawReset : null;
+
+      const rawFraction =
+        b.remaining_fraction !== undefined ? b.remaining_fraction : b.remainingFraction;
+      let fractionRaw =
+        typeof rawFraction === "number" && Number.isFinite(rawFraction) ? rawFraction : null;
+      // Proto3 JSON omits zero-valued defaults; treat explicitly disabled buckets or omitted
+      // fractions paired with an active future reset timestamp as 0% remaining.
+      if (fractionRaw === null && (rawFraction === undefined || rawFraction === null)) {
+        if (b.disabled === true || (validResetMs !== null && validResetMs > fetchedAt)) {
+          fractionRaw = 0;
+        }
+      }
+      if (fractionRaw === null) continue;
       const remainingFraction = Math.max(0, Math.min(1, fractionRaw));
-      const windowVal =
-        typeof b.window === "string" && b.window.trim() ? b.window.trim() : "unknown";
+
+      const windowVal = inferQuotaBucketWindow(b, validResetMs, fetchedAt);
       const id =
         typeof b.id === "string" && b.id.trim()
           ? b.id.trim()
@@ -223,12 +339,6 @@ export function parseAgyUsageJson(
         typeof b.description === "string" && b.description.trim()
           ? b.description.trim()
           : undefined;
-      const resetTime =
-        typeof b.reset_time === "string" && b.reset_time.trim()
-          ? b.reset_time.trim()
-          : typeof b.resetTime === "string" && b.resetTime.trim()
-            ? b.resetTime.trim()
-            : null;
       buckets.push({
         id,
         name: bucketName,
@@ -244,7 +354,12 @@ export function parseAgyUsageJson(
         const rank = (w: string) => (w === "5h" ? 0 : w === "weekly" ? 1 : 2);
         return rank(a.window) - rank(b.window);
       });
-      groups.push({ name, description, buckets });
+      groups.push({
+        name,
+        description,
+        ...(models.length > 0 ? { models } : {}),
+        buckets,
+      });
     }
   }
 

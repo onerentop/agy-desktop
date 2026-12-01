@@ -23,7 +23,7 @@ export function getMinQuotaPercent(quota: QuotaStatus | null): number | null {
 export function formatQuotaResetCountdown(resetTime: string | null | undefined): string {
   if (!resetTime) return "";
   const ts = Date.parse(resetTime);
-  if (!Number.isFinite(ts)) return resetTime;
+  if (!Number.isFinite(ts) || ts <= 0) return "";
   const diffMs = ts - Date.now();
   if (diffMs <= 0) return "即将重置";
   const totalMin = Math.ceil(diffMs / 60_000);
@@ -108,6 +108,11 @@ export function QuotaSummaryPanel({ compact = false }: { compact?: boolean }) {
             <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
               {data?.tierName || data?.profileName || "AGY 账号额度"}
             </span>
+            {data?.tierMultiple ? (
+              <span className="shrink-0 rounded-full bg-[var(--accent-brand-soft)] px-1.5 py-[1px] font-mono text-[10px] font-semibold text-[var(--accent-brand-text)]">
+                {data.tierMultiple}
+              </span>
+            ) : null}
           </div>
           <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
             {data?.summary || (quota.loading ? "正在从桌面端获取最新额度…" : "点击右侧刷新获取官方剩余配额")}
@@ -158,9 +163,13 @@ export function QuotaSummaryPanel({ compact = false }: { compact?: boolean }) {
         <div className="flex flex-col gap-3">
           {groups.map((group) => (
             <div key={group.name} className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold text-[var(--text-secondary)]">
-                <span>{group.name}</span>
-                {group.description ? (
+              <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+                <span className="shrink-0">{group.name}</span>
+                {group.models && group.models.length > 0 ? (
+                  <span className="truncate font-normal text-[var(--text-muted)]">
+                    {group.models.join(", ")}
+                  </span>
+                ) : group.description ? (
                   <span className="truncate font-normal text-[var(--text-muted)]">
                     {group.description}
                   </span>

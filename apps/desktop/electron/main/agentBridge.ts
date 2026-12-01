@@ -15,6 +15,8 @@ import {
   cleanupManagedAgentFiles,
   clearAgyBinaryCache,
   enrichNodeStdioMcpServers,
+  isAgyAuthRequiredOutput,
+  isOAuthPlanAuthMethod,
   normalizeRelativeReadPath,
   parseAgyUsageJson,
   prepareCliQuotaEnv,
@@ -59,6 +61,7 @@ import {
   type QueuedPromptItem,
   type QuotaStatus,
   type RateLimitNotice,
+  resolveAccountTierMultiple,
   resolveEffectiveOrchestratorPair,
   type SendPromptInput,
   type Session,
@@ -1372,14 +1375,22 @@ export class AgentBridge {
 
   private recordAccountTier(profileSlug: string, tier: AcpAccountTier | null | undefined): void {
     if (!tier?.name.trim()) return;
+    const multiple = tier.multiple ?? resolveAccountTierMultiple(tier);
+    const normalizedTier: AcpAccountTier = { ...tier, multiple };
     const prev = this.accountTierByProfile.get(profileSlug);
-    this.accountTierByProfile.set(profileSlug, tier);
-    if (!prev || prev.name !== tier.name || prev.id !== tier.id) {
+    this.accountTierByProfile.set(profileSlug, normalizedTier);
+    if (
+      !prev ||
+      prev.name !== normalizedTier.name ||
+      prev.id !== normalizedTier.id ||
+      (prev.multiple ?? null) !== (normalizedTier.multiple ?? null)
+    ) {
       void this.updateConfig({
         cachedAccountTier: {
-          name: tier.name,
-          id: tier.id,
-          upgradeUri: tier.upgradeUri,
+          name: normalizedTier.name,
+          id: normalizedTier.id,
+          multiple: normalizedTier.multiple ?? null,
+          upgradeUri: normalizedTier.upgradeUri,
           profileSlug,
           updatedAt: Date.now(),
         },
@@ -1441,6 +1452,13 @@ export class AgentBridge {
     ]);
     if (!authStatus.authenticated) {
       return { ok: false, snapshot: null, error: "当前账号未登录，请先完成登录。" };
+    }
+    if (!isOAuthPlanAuthMethod(active.authMethod)) {
+      return {
+        ok: false,
+        snapshot: null,
+        error: "当前认证方式（API Key / Vertex AI）不使用 Google 订阅 /usage 配额接口。",
+      };
     }
 
     const slug = active.slug;
@@ -1529,6 +1547,17 @@ export class AgentBridge {
             if (settled) return;
             const piece = chunk.toString("utf8");
             out += piece;
+            if (isAgyAuthRequiredOutput(piece) || isAgyAuthRequiredOutput(out)) {
+              settled = true;
+              clearTimeout(timer);
+              try {
+                child.kill();
+              } catch {
+                // ignore
+              }
+              reject(new Error("当前 Google OAuth 登录态已失效，请在设置中重新登录账号后再查询配额。"));
+              return;
+            }
             // Early-resolve as soon as a complete, valid JSON usage snapshot arrives
             // instead of waiting for CLI teardown/exit overhead.
             if (piece.includes("}")) {
@@ -1546,7 +1575,19 @@ export class AgentBridge {
             }
           });
           child.stderr.on("data", (chunk: Buffer) => {
-            errText += chunk.toString("utf8");
+            if (settled) return;
+            const piece = chunk.toString("utf8");
+            errText += piece;
+            if (isAgyAuthRequiredOutput(piece) || isAgyAuthRequiredOutput(errText)) {
+              settled = true;
+              clearTimeout(timer);
+              try {
+                child.kill();
+              } catch {
+                // ignore
+              }
+              reject(new Error("当前 Google OAuth 登录态已失效，请在设置中重新登录账号后再查询配额。"));
+            }
           });
           child.once("error", (spawnErr) => {
             if (settled) return;
@@ -1710,6 +1751,7 @@ export class AgentBridge {
       const sharedStats = {
         tierName: tier?.name ?? null,
         tierId: tier?.id ?? null,
+        tierMultiple: tier?.multiple ?? resolveAccountTierMultiple(tier) ?? null,
         tierUpgradeUri: tier?.upgradeUri ?? null,
         window5h: quotaSummary?.window5h,
         window24h: quotaSummary?.window24h,
@@ -1732,6 +1774,7 @@ export class AgentBridge {
           ...sharedStats,
           tierName: null,
           tierId: null,
+          tierMultiple: null,
           tierUpgradeUri: null,
         };
       }

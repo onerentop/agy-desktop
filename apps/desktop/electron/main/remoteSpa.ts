@@ -9588,7 +9588,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
   function formatQuotaCountdown(iso) {
     if (!iso) return "";
     const ts = Date.parse(iso);
-    if (!Number.isFinite(ts)) return "";
+    if (!Number.isFinite(ts) || ts <= 0) return "";
     const diffMs = ts - Date.now();
     if (diffMs <= 0) return "即将重置";
     const mins = Math.ceil(diffMs / 60000);
@@ -9676,7 +9676,8 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       bodyHtml = '<div class="msg system">暂无额度数据，点击右上角刷新重试。</div>';
     } else {
       const summaryParts = [];
-      const tier = data.tierName || data.profileName || "AGY 账户";
+      const baseTier = data.tierName || data.profileName || "AGY 账户";
+      const tier = data.tierMultiple ? baseTier + " · " + data.tierMultiple : baseTier;
       summaryParts.push(
         '<div class="quota-summary-card">' +
           '<div style="min-width:0">' +
@@ -9716,9 +9717,15 @@ export const REMOTE_SPA_HTML = `<!doctype html>
               '</div>'
             );
           }).join("");
+          const modelsLine = Array.isArray(g.models) && g.models.length > 0
+            ? '<div style="font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(g.models.join(", ")) + '</div>'
+            : "";
           summaryParts.push(
             '<div class="quota-group-card">' +
-              '<div style="font-size:11px;font-weight:700;color:var(--muted);letter-spacing:0.02em">' + escapeHtml(g.name || "官方配额组") + '</div>' +
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
+                '<div style="font-size:11px;font-weight:700;color:var(--muted);letter-spacing:0.02em;flex-shrink:0">' + escapeHtml(g.name || "官方配额组") + '</div>' +
+                modelsLine +
+              '</div>' +
               bucketsHtml +
             '</div>'
           );
