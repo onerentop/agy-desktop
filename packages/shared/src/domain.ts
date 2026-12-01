@@ -685,6 +685,7 @@ export interface TokenUsageDay {
   inputTokens: number;
   outputTokens: number;
   thinkingTokens: number;
+  cachedReadTokens?: number;
   turns: number;
   estimatedCostUsd: number;
 }
@@ -694,6 +695,7 @@ export interface TokenUsageModel {
   inputTokens: number;
   outputTokens: number;
   thinkingTokens: number;
+  cachedReadTokens?: number;
   turns: number;
   estimatedCostUsd: number;
 }
@@ -704,6 +706,7 @@ export interface TokenUsageProject {
   inputTokens: number;
   outputTokens: number;
   thinkingTokens: number;
+  cachedReadTokens?: number;
   turns: number;
   estimatedCostUsd: number;
 }
@@ -713,6 +716,7 @@ export interface TokenUsageStats {
   totalInputTokens: number;
   totalOutputTokens: number;
   totalThinkingTokens: number;
+  totalCachedReadTokens?: number;
   totalTurns: number;
   estimatedCostUsd: number;
   byDay: TokenUsageDay[];
@@ -1074,6 +1078,7 @@ export const TurnSchema = z.object({
   inputTokens: z.number().int(),
   outputTokens: z.number().int(),
   thinkingTokens: z.number().int(),
+  cachedReadTokens: z.number().int().optional(),
   startedAt: z.number().int(),
   endedAt: z.number().int().nullable(),
 });
