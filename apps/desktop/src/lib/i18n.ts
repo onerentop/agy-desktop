@@ -117,6 +117,11 @@ const resources = {
       searchModels: "筛选模型…",
       reasoningLevel: "思考等级",
       manageModelsInSettings: "在设置中管理模型与认证",
+      cloudOrchestratorBadge: "自动编排",
+      cloudOrchestratorAutoShort: "云端自动",
+      cloudOrchestratorHint:
+        "云端自动编排模型由 Antigravity 服务端自动调度路由与思考深度，无需单独配置思考等级。",
+      configureLocalSubagents: "配置本地子智能体编排",
       modeAgent: "Agent",
       modePlan: "Plan",
       modeGoal: "Goal",
@@ -1894,6 +1899,11 @@ const resources = {
       searchModels: "Filter models…",
       reasoningLevel: "Reasoning",
       manageModelsInSettings: "Manage models & auth in Settings",
+      cloudOrchestratorBadge: "Auto-Routed",
+      cloudOrchestratorAutoShort: "Cloud Auto",
+      cloudOrchestratorHint:
+        "Cloud Orchestrator models automatically manage routing and reasoning depth server-side; no separate thinking level is needed.",
+      configureLocalSubagents: "Configure local subagent orchestration",
       modeAgent: "Agent",
       modePlan: "Plan",
       modeGoal: "Goal",

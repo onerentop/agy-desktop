@@ -1,4 +1,8 @@
-import type { CustomSubagent, PermissionMode } from "@agy-desktop/shared";
+import {
+  type CustomSubagent,
+  isCloudOrchestratorModel,
+  type PermissionMode,
+} from "@agy-desktop/shared";
 import {
   Bot,
   Brain,
@@ -293,16 +297,25 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
           enabled: true,
         });
       } else if (editing) {
+        const nextModel = model.trim() || null;
         await window.agyDesktop.subagents.update({
           id: editing.id,
           slug: finalSlug,
           name: finalName,
           description: description.trim(),
           systemPrompt,
-          model: model.trim() || null,
+          model: nextModel,
           permissionMode: permVal,
           tools,
         });
+        const nextModelObj = availableModels.find((m) => m.id === nextModel) ?? nextModel;
+        if (isCloudOrchestratorModel(nextModelObj) && editing.thoughtLevel) {
+          await window.agyDesktop.subagents.setThoughtLevel(
+            editing.id,
+            null,
+            effectiveProjectPath,
+          );
+        }
       }
       setEditing(null);
       await refreshExtensions();
@@ -374,6 +387,10 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
     setUpdatingModelIds((prev) => ({ ...prev, [sub.id]: true }));
     try {
       await window.agyDesktop.subagents.setModel(sub.id, nextModel, effectiveProjectPath);
+      const nextModelObj = availableModels.find((m) => m.id === nextModel) ?? nextModel;
+      if (isCloudOrchestratorModel(nextModelObj) && sub.thoughtLevel) {
+        await window.agyDesktop.subagents.setThoughtLevel(sub.id, null, effectiveProjectPath);
+      }
       await refreshExtensions();
       showToast(t("subagentModelUpdated"), "success");
     } catch (err) {
@@ -451,6 +468,8 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
       : sub.preferFastModel
         ? t("subagentModelAutoFastShort")
         : t("subagentModelInheritShort");
+    const subModelObj = availableModels.find((m) => m.id === sub.model) ?? sub.model;
+    const isOrchSubModel = isCloudOrchestratorModel(subModelObj);
     const activeThoughtOption =
       THOUGHT_OPTIONS.find(
         (opt) => (opt.value ?? "") === (sub.thoughtLevel?.toLowerCase() ?? ""),
@@ -593,28 +612,38 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
 
           {/* Per-Subagent Thought Level Selector */}
           <div className="relative" data-subagent-popover>
-            <button
-              type="button"
-              disabled={Boolean(updatingThoughtIds[sub.id])}
-              title={t("subagentThoughtLevel")}
-              onClick={() => {
-                setMenuId(null);
-                setModelPickerId(null);
-                setFormModelOpen(false);
-                setThoughtPickerId((prev) => (prev === sub.id ? null : sub.id));
-              }}
-              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] transition-colors disabled:opacity-50 ${
-                sub.thoughtLevel
-                  ? "border-[var(--border-strong)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Brain className="h-3 w-3 shrink-0 opacity-75" />
-              <span className="whitespace-nowrap">{activeThoughtLabel}</span>
-              <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-            </button>
+            {isOrchSubModel ? (
+              <span
+                title={t("cloudOrchestratorHint")}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 px-2 text-[11px] text-[var(--text-muted)]"
+              >
+                <Brain className="h-3 w-3 shrink-0 opacity-60" />
+                <span className="whitespace-nowrap">{t("cloudOrchestratorAutoShort")}</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={Boolean(updatingThoughtIds[sub.id])}
+                title={t("subagentThoughtLevel")}
+                onClick={() => {
+                  setMenuId(null);
+                  setModelPickerId(null);
+                  setFormModelOpen(false);
+                  setThoughtPickerId((prev) => (prev === sub.id ? null : sub.id));
+                }}
+                className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] transition-colors disabled:opacity-50 ${
+                  sub.thoughtLevel
+                    ? "border-[var(--border-strong)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Brain className="h-3 w-3 shrink-0 opacity-75" />
+                <span className="whitespace-nowrap">{activeThoughtLabel}</span>
+                <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+              </button>
+            )}
 
-            {thoughtPickerId === sub.id && (
+            {!isOrchSubModel && thoughtPickerId === sub.id && (
               <div
                 role="menu"
                 className="absolute right-0 top-full z-40 mt-1 w-44 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"

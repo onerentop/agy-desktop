@@ -1,18 +1,20 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
-import type {
-  AcpNormalizedEvent,
-  AttachmentInput,
-  AuthMethod,
-  ModelOption,
-  NetworkProxyConfig,
-  OfficialQuotaBucket,
-  OfficialQuotaGroup,
-  OfficialQuotaSnapshot,
-  PendingAskRequest,
-  PendingPermissionRequest,
-  SlashCommand,
+import {
+  type AcpNormalizedEvent,
+  type AttachmentInput,
+  type AuthMethod,
+  isCloudOrchestratorModel,
+  mergeNormalizedModelCatalog,
+  type ModelOption,
+  type NetworkProxyConfig,
+  type OfficialQuotaBucket,
+  type OfficialQuotaGroup,
+  type OfficialQuotaSnapshot,
+  type PendingAskRequest,
+  type PendingPermissionRequest,
+  type SlashCommand,
 } from "@agy-desktop/shared";
 import { buildPromptContentBlocks } from "./attachments.ts";
 import { AcpProcessHost, type AcpRuntimeRetryNotice, type AcpSessionSlot } from "./processHost.ts";
@@ -580,17 +582,17 @@ export class AcpSessionRuntime {
       this.accountTier = parsedTier;
     }
     const parsedConfig = parseAcpConfigOptions(sessionResp.configOptions);
-    this.models = parsedConfig.models;
+    this.models = mergeNormalizedModelCatalog(parsedConfig.models, this.models);
     this.currentModelId = parsedConfig.currentModelId;
     this.currentThoughtLevel = parsedConfig.currentThoughtLevel;
 
-    if (parsedConfig.models.length > 0) {
+    if (this.models.length > 0) {
       this.boundCallbacks.onEvent({
         type: "config_options_updated",
         sessionId: this.boundSessionId,
-        models: parsedConfig.models,
-        currentModelId: parsedConfig.currentModelId,
-        currentThoughtLevel: parsedConfig.currentThoughtLevel,
+        models: this.models,
+        currentModelId: this.currentModelId,
+        currentThoughtLevel: this.currentThoughtLevel,
       });
     }
 
@@ -679,9 +681,12 @@ export class AcpSessionRuntime {
     });
     const parsed = parseAcpConfigOptions((resp as Record<string, unknown>).configOptions);
     if (parsed.models.length > 0) {
-      this.models = parsed.models;
+      this.models = mergeNormalizedModelCatalog(parsed.models, this.models);
       this.currentModelId = parsed.currentModelId ?? modelId;
-      this.currentThoughtLevel = parsed.currentThoughtLevel;
+      const activeObj = this.models.find((m) => m.id === this.currentModelId) ?? this.currentModelId;
+      this.currentThoughtLevel = isCloudOrchestratorModel(activeObj)
+        ? null
+        : parsed.currentThoughtLevel;
       this.boundCallbacks.onEvent({
         type: "config_options_updated",
         sessionId: this.boundSessionId,
@@ -691,6 +696,10 @@ export class AcpSessionRuntime {
       });
     } else {
       this.currentModelId = modelId;
+      const modelObj = this.models.find((m) => m.id === modelId) ?? modelId;
+      if (isCloudOrchestratorModel(modelObj)) {
+        this.currentThoughtLevel = null;
+      }
     }
   }
 
@@ -702,9 +711,15 @@ export class AcpSessionRuntime {
       value: thoughtLevel,
     });
     const parsed = parseAcpConfigOptions((resp as Record<string, unknown>).configOptions);
-    this.currentThoughtLevel = parsed.currentThoughtLevel ?? thoughtLevel;
     if (parsed.models.length > 0) {
-      this.models = parsed.models;
+      this.models = mergeNormalizedModelCatalog(parsed.models, this.models);
+    }
+    const activeObj =
+      this.models.find((m) => m.id === this.currentModelId) ?? this.currentModelId;
+    this.currentThoughtLevel = isCloudOrchestratorModel(activeObj)
+      ? null
+      : (parsed.currentThoughtLevel ?? thoughtLevel);
+    if (parsed.models.length > 0) {
       this.boundCallbacks.onEvent({
         type: "config_options_updated",
         sessionId: this.boundSessionId,
@@ -1082,12 +1097,16 @@ export class AcpSessionRuntime {
             parsed.currentThoughtLevel !== this.currentThoughtLevel);
         if (hasChanges) {
           if (hasModels) {
-            this.models = parsed.models;
+            this.models = mergeNormalizedModelCatalog(parsed.models, this.models);
           }
           if (parsed.currentModelId !== null) {
             this.currentModelId = parsed.currentModelId;
           }
-          if (parsed.currentThoughtLevel !== null) {
+          const activeObj =
+            this.models.find((m) => m.id === this.currentModelId) ?? this.currentModelId;
+          if (isCloudOrchestratorModel(activeObj)) {
+            this.currentThoughtLevel = null;
+          } else if (parsed.currentThoughtLevel !== null) {
             this.currentThoughtLevel = parsed.currentThoughtLevel;
           }
           callbacks.onEvent({

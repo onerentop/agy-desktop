@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import os from "node:os";
+import { isCloudOrchestratorModel } from "@agy-desktop/shared";
 import { AcpProcessHost } from "./processHost.ts";
 import { type AgyProfile, removeNativeSessionFiles } from "./profile.ts";
 import {
@@ -449,10 +450,14 @@ export class AcpSessionPool {
         if (options.defaultModelId && entry.runtime.currentModel !== options.defaultModelId) {
           await entry.runtime.setModel(options.defaultModelId).catch(() => {});
         }
+        const standbyModelId = entry.runtime.currentModel ?? options.defaultModelId;
+        const standbyModelObj =
+          entry.runtime.availableModels.find((m) => m.id === standbyModelId) ?? standbyModelId;
         if (
           gen === this.standbyGeneration &&
           this.projectStandby === entry &&
           options.defaultThoughtLevel &&
+          !isCloudOrchestratorModel(standbyModelObj) &&
           entry.runtime.currentThought !== options.defaultThoughtLevel
         ) {
           await entry.runtime.setThoughtLevel(options.defaultThoughtLevel).catch(() => {});

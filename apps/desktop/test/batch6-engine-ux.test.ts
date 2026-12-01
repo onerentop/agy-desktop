@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { parseAcpConfigOptions } from "@agy-desktop/antigravity-acp";
+import { isCloudOrchestratorModel, mergeNormalizedModelCatalog } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
 import {
   buildEffectivePrompt,
@@ -337,5 +339,101 @@ describe("Batch 6 engine & UX utilities", () => {
     expect(
       computeDisplayModeRunElapsedMs({ state: "paused", elapsedMs: 15_000 }, 100_000, 125_000),
     ).toBe(15_000);
+  });
+
+  it("strips thoughtLevels from cloud Orchestrator models while preserving standard model levels on merge", () => {
+    expect(isCloudOrchestratorModel("gemini-pro-orchestrator-neon")).toBe(true);
+    expect(
+      isCloudOrchestratorModel({ id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" }),
+    ).toBe(true);
+    expect(isCloudOrchestratorModel({ id: "gemini-4-neon", name: "Gemini 4 Neon" })).toBe(false);
+    expect(isCloudOrchestratorModel(null)).toBe(false);
+    expect(isCloudOrchestratorModel(undefined)).toBe(false);
+    expect(isCloudOrchestratorModel("")).toBe(false);
+    expect(
+      isCloudOrchestratorModel({ id: "gemini-4-neon", name: "My Orchestrator Helper" }),
+    ).toBe(false);
+
+    const parsed = parseAcpConfigOptions([
+      {
+        id: "model",
+        type: "select",
+        currentValue: "gemini-4-neon",
+        options: [
+          { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { value: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+          { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        ],
+      },
+      {
+        id: "thought_level",
+        type: "select",
+        currentValue: "high",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ]);
+
+    const neon = parsed.models.find((m) => m.id === "gemini-4-neon");
+    const carbon = parsed.models.find((m) => m.id === "gemini-4-carbon");
+    const orch = parsed.models.find((m) => m.id === "gemini-pro-orchestrator-neon");
+    expect(neon?.thoughtLevels.map((t) => t.value)).toEqual(["low", "high"]);
+    expect(neon?.thoughtLevels).not.toBe(carbon?.thoughtLevels);
+    expect(orch?.thoughtLevels).toEqual([]);
+
+    const onOrch = parseAcpConfigOptions([
+      {
+        id: "model",
+        type: "select",
+        currentValue: "gemini-pro-orchestrator-neon",
+        options: [
+          { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        ],
+      },
+    ]);
+    expect(onOrch.currentThoughtLevel).toBeNull();
+
+    const onOrchWithStaleThought = parseAcpConfigOptions([
+      {
+        id: "model",
+        type: "select",
+        currentValue: "gemini-pro-orchestrator-neon",
+        options: [
+          { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+        ],
+      },
+      {
+        id: "thought_level",
+        type: "select",
+        currentValue: "high",
+        options: [{ value: "high", name: "High" }],
+      },
+    ]);
+    expect(onOrchWithStaleThought.currentThoughtLevel).toBeNull();
+    expect(
+      onOrchWithStaleThought.models.find((m) => m.id === "gemini-pro-orchestrator-neon")
+        ?.thoughtLevels,
+    ).toEqual([]);
+
+    const dirtyCached = [
+      ...parsed.models.filter((m) => m.id !== "gemini-pro-orchestrator-neon"),
+      {
+        id: "gemini-pro-orchestrator-neon",
+        name: "Orchestrator (Neon)",
+        thoughtLevels: [{ value: "high", label: "High" }],
+      },
+    ];
+    const merged = mergeNormalizedModelCatalog(onOrch.models, dirtyCached);
+    expect(merged.find((m) => m.id === "gemini-4-neon")?.thoughtLevels.map((t) => t.value)).toEqual([
+      "low",
+      "high",
+    ]);
+    expect(merged.find((m) => m.id === "gemini-pro-orchestrator-neon")?.thoughtLevels).toEqual([]);
+    // Empty incoming should stay empty so probes can distinguish failure vs cached fallback
+    expect(mergeNormalizedModelCatalog([], dirtyCached)).toEqual([]);
   });
 });

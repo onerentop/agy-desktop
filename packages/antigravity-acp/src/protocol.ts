@@ -1,10 +1,11 @@
-import type {
-  AskQuestionOption,
-  ModelOption,
-  PermissionOptionItem,
-  SlashCommand,
-  ThoughtLevelOption,
-  TodoStep,
+import {
+  type AskQuestionOption,
+  isCloudOrchestratorModel,
+  type ModelOption,
+  type PermissionOptionItem,
+  type SlashCommand,
+  type ThoughtLevelOption,
+  type TodoStep,
 } from "@agy-desktop/shared";
 
 const TOOL_TEXT_LIMIT = 8_000;
@@ -274,14 +275,18 @@ export function parseAcpConfigOptions(configOptions: unknown): ParsedConfigOptio
 
   const models: ModelOption[] = rawModels.map((m) => ({
     ...m,
-    thoughtLevels: m.id === currentModelId ? thoughtLevels : thoughtLevels,
+    // Cloud orchestrator models manage routing & reasoning depth server-side and never expose thought_level.
+    thoughtLevels: isCloudOrchestratorModel(m) ? [] : [...thoughtLevels],
   }));
+
+  const activeModel = models.find((m) => m.id === currentModelId) ?? currentModelId;
+  const effectiveThoughtLevel = isCloudOrchestratorModel(activeModel) ? null : currentThoughtLevel;
 
   return {
     models,
     currentModelId,
     thoughtLevels,
-    currentThoughtLevel,
+    currentThoughtLevel: effectiveThoughtLevel,
   };
 }
 

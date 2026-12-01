@@ -15,6 +15,7 @@ import {
   type LauncherAction,
   type LocalAppInfo,
   type McpServer,
+  mergeNormalizedModelCatalog,
   type ModelOption,
   type ModeRun,
   type OfficialQuotaSnapshot,
@@ -2707,7 +2708,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         break;
       case "config_options_updated":
         set((s) => ({
-          models: event.models.length > 0 ? event.models : s.models,
+          models:
+            event.models.length > 0
+              ? mergeNormalizedModelCatalog(event.models, s.models)
+              : s.models,
         }));
         break;
       case "available_commands_updated":

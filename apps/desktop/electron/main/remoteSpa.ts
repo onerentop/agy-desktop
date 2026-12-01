@@ -6106,7 +6106,8 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     }
     strip.classList.remove("hidden");
     const activeModel = state.models.find((m) => m.id === (sess.modelId || state.defaultModelId)) || state.models[0];
-    const thoughtLevels = (activeModel && activeModel.thoughtLevels) || [];
+    const isOrchModel = Boolean(activeModel && (/orchestrator/i.test(activeModel.id || "") || /^orchestrator\\b/i.test((activeModel.name || "").trim())));
+    const thoughtLevels = isOrchModel ? [] : ((activeModel && activeModel.thoughtLevels) || []);
     const fullDisabled = !state.allowRemoteFullAccess && sess.permissionMode !== "full-access";
 
     strip.innerHTML = \`
@@ -6132,7 +6133,9 @@ export const REMOTE_SPA_HTML = `<!doctype html>
             \${state.models.map((m) => \`<option value="\${escapeHtml(m.id)}" \${sess.modelId === m.id ? "selected" : ""}>\${escapeHtml(m.name)}</option>\`).join("")}
           </select>
         </label>
-        \${thoughtLevels.length > 0 ? \`
+        \${isOrchModel ? \`
+          <div style="font-size:11px;color:var(--muted);align-self:end;padding-bottom:6px">云端自动编排（自动调度思考深度）</div>
+        \` : thoughtLevels.length > 0 ? \`
           <label>
             <span>思考深度</span>
             <select id="ctrlThoughtSelect">
@@ -6150,7 +6153,17 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     const permSel = document.getElementById("ctrlPermSelect");
     if (permSel) permSel.onchange = () => void patchActiveSession({ permissionMode: permSel.value });
     const modelSel = document.getElementById("ctrlModelSelect");
-    if (modelSel) modelSel.onchange = () => void patchActiveSession({ modelId: modelSel.value || null });
+    if (modelSel) {
+      modelSel.onchange = () => {
+        const nextId = modelSel.value || null;
+        const effectiveId = nextId || state.defaultModelId;
+        const targetModel = state.models.find((m) => m.id === effectiveId);
+        const targetIsOrch = targetModel
+          ? (/orchestrator/i.test(targetModel.id || "") || /^orchestrator\\b/i.test((targetModel.name || "").trim()))
+          : /orchestrator/i.test(effectiveId || "");
+        void patchActiveSession(targetIsOrch ? { modelId: nextId, thoughtLevel: null } : { modelId: nextId });
+      };
+    }
     const thoughtSel = document.getElementById("ctrlThoughtSelect");
     if (thoughtSel) thoughtSel.onchange = () => void patchActiveSession({ thoughtLevel: thoughtSel.value || null });
 

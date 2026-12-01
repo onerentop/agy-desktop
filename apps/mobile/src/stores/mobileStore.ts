@@ -1,13 +1,15 @@
-import type {
-  BackgroundTaskSummary,
-  ModelOption,
-  PlanApproval,
-  Project,
-  ReviewSnapshot,
-  RollbackResult,
-  Session,
-  SessionTodo,
-  WorktreeProbeResult,
+import {
+  type BackgroundTaskSummary,
+  isCloudOrchestratorModel,
+  mergeNormalizedModelCatalog,
+  type ModelOption,
+  type PlanApproval,
+  type Project,
+  type ReviewSnapshot,
+  type RollbackResult,
+  type Session,
+  type SessionTodo,
+  type WorktreeProbeResult,
 } from "@agy-desktop/shared";
 import { create } from "zustand";
 import { createApiClient, type MobileApiClient, MobileApiError } from "../services/apiClient.ts";
@@ -2313,10 +2315,16 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
       if (event.type === "config_options_updated") {
         if (Array.isArray(event.models) && event.models.length > 0) {
+          const mergedModels = mergeNormalizedModelCatalog(event.models, get().models);
+          const nextDefaultModelId = event.currentModelId ?? get().defaultModelId;
+          const nextDefaultObj =
+            mergedModels.find((m) => m.id === nextDefaultModelId) ?? nextDefaultModelId;
           set({
-            models: event.models,
-            defaultModelId: event.currentModelId ?? get().defaultModelId,
-            defaultThoughtLevel: event.currentThoughtLevel ?? get().defaultThoughtLevel,
+            models: mergedModels,
+            defaultModelId: nextDefaultModelId,
+            defaultThoughtLevel: isCloudOrchestratorModel(nextDefaultObj)
+              ? null
+              : (event.currentThoughtLevel ?? get().defaultThoughtLevel),
           });
         }
         return;

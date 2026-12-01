@@ -1,6 +1,7 @@
 import {
   type AttachmentInput,
   formatSessionContextUri,
+  isCloudOrchestratorModel,
   type PermissionMode,
   parseSessionContextRefs,
   type Session,
@@ -155,7 +156,8 @@ export function Composer({
   const isRunning = runningSessions[session.id] === true;
   const activeModel =
     models.find((m) => m.id === (session.modelId ?? config.defaultModelId)) ?? models[0] ?? null;
-  const thoughtLevels = activeModel?.thoughtLevels ?? [];
+  const isOrchestratorModel = isCloudOrchestratorModel(activeModel);
+  const thoughtLevels = isOrchestratorModel ? [] : (activeModel?.thoughtLevels ?? []);
   const activeThought =
     thoughtLevels.find((l) => l.value === (session.thoughtLevel ?? config.defaultThoughtLevel)) ??
     thoughtLevels[0] ??
@@ -1629,10 +1631,16 @@ export function Composer({
                 <span className="truncate font-medium">
                   {activeModel?.name ?? t("defaultModelLabel")}
                 </span>
-                {activeThought && (
+                {isOrchestratorModel ? (
                   <span className="shrink-0 rounded-md bg-[var(--bg-hover)] px-1.5 py-px text-[10px] font-medium text-[var(--text-secondary)]">
-                    {activeThought.label}
+                    {t("cloudOrchestratorBadge")}
                   </span>
+                ) : (
+                  activeThought && (
+                    <span className="shrink-0 rounded-md bg-[var(--bg-hover)] px-1.5 py-px text-[10px] font-medium text-[var(--text-secondary)]">
+                      {activeThought.label}
+                    </span>
+                  )
                 )}
                 <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
               </button>
@@ -1662,71 +1670,101 @@ export function Composer({
                         {models.length === 0 ? t("defaultModelLabel") : t("noResults")}
                       </div>
                     ) : (
-                      filteredModels.map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            const nextLevels = m.thoughtLevels ?? [];
-                            const keepThought =
-                              session.thoughtLevel &&
-                              nextLevels.some((lvl) => lvl.value === session.thoughtLevel);
-                            void updateSession({
-                              id: session.id,
-                              modelId: m.id,
-                              ...(session.thoughtLevel && !keepThought
-                                ? { thoughtLevel: nextLevels[0]?.value ?? null }
-                                : {}),
-                            });
-                          }}
-                          className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                            (session.modelId ?? activeModel?.id) === m.id
-                              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                          }`}
-                        >
-                          <span className="truncate">{m.name}</span>
-                          {m.description && (
-                            <span className="truncate text-[10.5px] text-[var(--text-muted)]">
-                              {m.description}
-                            </span>
-                          )}
-                        </button>
-                      ))
+                      filteredModels.map((m) => {
+                        const itemIsOrch = isCloudOrchestratorModel(m);
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              const nextLevels = itemIsOrch ? [] : (m.thoughtLevels ?? []);
+                              const keepThought =
+                                session.thoughtLevel &&
+                                nextLevels.some((lvl) => lvl.value === session.thoughtLevel);
+                              void updateSession({
+                                id: session.id,
+                                modelId: m.id,
+                                ...(itemIsOrch
+                                  ? { thoughtLevel: null }
+                                  : session.thoughtLevel && !keepThought
+                                    ? { thoughtLevel: nextLevels[0]?.value ?? null }
+                                    : {}),
+                              });
+                            }}
+                            className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                              (session.modelId ?? activeModel?.id) === m.id
+                                ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <div className="flex w-full items-center justify-between gap-2">
+                              <span className="truncate">{m.name}</span>
+                              {itemIsOrch && (
+                                <span className="shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-muted)]">
+                                  {t("cloudOrchestratorBadge")}
+                                </span>
+                              )}
+                            </div>
+                            {m.description && (
+                              <span className="truncate text-[10.5px] text-[var(--text-muted)]">
+                                {m.description}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })
                     )}
                   </div>
 
-                  {thoughtLevels.length > 0 && (
+                  {isOrchestratorModel ? (
                     <div className="border-t border-[var(--border-subtle)] px-2.5 py-2">
-                      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        {t("reasoningLevel")}
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {thoughtLevels.map((lvl) => {
-                          const isSelected = activeThought?.value === lvl.value;
-                          return (
-                            <button
-                              key={lvl.value}
-                              type="button"
-                              onClick={() => {
-                                void updateSession({
-                                  id: session.id,
-                                  thoughtLevel: lvl.value,
-                                });
-                              }}
-                              className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
-                                isSelected
-                                  ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                                  : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              {lvl.label}
-                            </button>
-                          );
-                        })}
-                      </div>
+                      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                        {t("cloudOrchestratorHint")}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenPopover(null);
+                          openSettings("subagents");
+                        }}
+                        className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-neutral)] hover:underline"
+                      >
+                        <span>{t("configureLocalSubagents")} →</span>
+                      </button>
                     </div>
+                  ) : (
+                    thoughtLevels.length > 0 && (
+                      <div className="border-t border-[var(--border-subtle)] px-2.5 py-2">
+                        <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                          {t("reasoningLevel")}
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {thoughtLevels.map((lvl) => {
+                            const isSelected = activeThought?.value === lvl.value;
+                            return (
+                              <button
+                                key={lvl.value}
+                                type="button"
+                                onClick={() => {
+                                  void updateSession({
+                                    id: session.id,
+                                    thoughtLevel: lvl.value,
+                                  });
+                                }}
+                                className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                                  isSelected
+                                    ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                    : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {lvl.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )
                   )}
 
                   <div className="border-t border-[var(--border-subtle)] p-1.5">

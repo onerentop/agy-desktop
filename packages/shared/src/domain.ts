@@ -1170,6 +1170,61 @@ export const ModelOptionSchema = z.object({
 });
 export type ModelOption = z.infer<typeof ModelOptionSchema>;
 
+/**
+ * Returns true for Antigravity server-managed cloud orchestrator models
+ * (e.g. `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon`),
+ * whose routing and reasoning depth are managed automatically server-side without a `thought_level` option.
+ */
+export function isCloudOrchestratorModel(
+  modelOrId: { id?: string | null; name?: string | null } | string | null | undefined,
+): boolean {
+  if (!modelOrId) return false;
+  if (typeof modelOrId === "string") {
+    return /orchestrator/i.test(modelOrId);
+  }
+  const id = modelOrId.id ?? "";
+  const name = modelOrId.name ?? "";
+  return /orchestrator/i.test(id) || /^orchestrator\b/i.test(name.trim());
+}
+
+/**
+ * Normalizes a ModelOption so cloud orchestrator models never inherit stale/misapplied `thoughtLevels`.
+ */
+export function normalizeModelOption(model: ModelOption): ModelOption {
+  if (isCloudOrchestratorModel(model)) {
+    return Array.isArray(model.thoughtLevels) && model.thoughtLevels.length > 0
+      ? { ...model, thoughtLevels: [] }
+      : model;
+  }
+  return model;
+}
+
+/**
+ * Merges freshly discovered ACP models with previously cached models:
+ * - Cloud orchestrator models always have `thoughtLevels: []`;
+ * - Standard models preserve previously known `thoughtLevels` if the current ACP session
+ *   was on an orchestrator model (which omits `thought_level` from configOptions).
+ */
+export function mergeNormalizedModelCatalog(
+  incoming: ModelOption[],
+  previous: ModelOption[] = [],
+): ModelOption[] {
+  const prevById = new Map(previous.map((m) => [m.id, m]));
+  return incoming.map((raw) => {
+    const normalized = normalizeModelOption(raw);
+    if (isCloudOrchestratorModel(normalized)) {
+      return normalized;
+    }
+    if (normalized.thoughtLevels.length === 0) {
+      const prevLevels = prevById.get(normalized.id)?.thoughtLevels ?? [];
+      if (prevLevels.length > 0) {
+        return { ...normalized, thoughtLevels: [...prevLevels] };
+      }
+    }
+    return normalized;
+  });
+}
+
 export const SlashCommandSchema = z.object({
   name: z.string(),
   description: z.string().optional(),

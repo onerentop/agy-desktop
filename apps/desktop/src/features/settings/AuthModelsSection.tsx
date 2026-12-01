@@ -1,4 +1,9 @@
-import type { AuthMethod, AuthProfile, TokenUsageStats } from "@agy-desktop/shared";
+import {
+  type AuthMethod,
+  type AuthProfile,
+  isCloudOrchestratorModel,
+  type TokenUsageStats,
+} from "@agy-desktop/shared";
 import {
   AlertTriangle,
   BarChart3,
@@ -61,6 +66,7 @@ export function AuthModelsSection({
   const refreshAuthProfiles = useAppStore((s) => s.refreshAuthProfiles);
   const refreshQuotaStatus = useAppStore((s) => s.refreshQuotaStatus);
   const closeSettings = useAppStore((s) => s.closeSettings);
+  const openSettings = useAppStore((s) => s.openSettings);
   const openExtensions = useAppStore((s) => s.openExtensions);
   const showToast = useAppStore((s) => s.showToast);
 
@@ -109,7 +115,7 @@ export function AuthModelsSection({
   }, [authStatus?.vertexProject, authStatus?.vertexLocation, authStatus?.vertexCredentialsPath]);
 
   const selectedModelObj =
-    models.find((m) => m.id === (config.defaultModelId ?? models[0]?.id)) ?? null;
+    models.find((m) => m.id === (config.defaultModelId ?? models[0]?.id)) ?? models[0] ?? null;
 
   const handleCopyCommand = async (cmd: string) => {
     await navigator.clipboard.writeText(cmd).catch(() => {});
@@ -599,45 +605,77 @@ export function AuthModelsSection({
                 {t("defaultModelLabelSetting")}
               </div>
               <div className="flex max-h-32 flex-col gap-1 overflow-y-auto">
-                {models.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => void updateConfig({ defaultModelId: m.id })}
-                    className={`rounded-md px-2 py-1 text-left text-xs ${
-                      (config.defaultModelId ?? models[0]?.id) === m.id
-                        ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    {m.name}
-                  </button>
-                ))}
+                {models.map((m) => {
+                  const isOrch = isCloudOrchestratorModel(m);
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() =>
+                        void updateConfig({
+                          defaultModelId: m.id,
+                          ...(isOrch ? { defaultThoughtLevel: null } : {}),
+                        })
+                      }
+                      className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs ${
+                        (config.defaultModelId ?? models[0]?.id) === m.id
+                          ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <span className="truncate">{m.name}</span>
+                      {isOrch && (
+                        <span className="shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-muted)]">
+                          {t("cloudOrchestratorBadge")}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {selectedModelObj && selectedModelObj.thoughtLevels.length > 0 && (
+            {selectedModelObj && isCloudOrchestratorModel(selectedModelObj) ? (
               <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                <div className="mb-1.5 text-[11px] text-[var(--text-secondary)]">
-                  {t("defaultThoughtLabelSetting")}
+                <div className="mb-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                  {t("cloudOrchestratorBadge")}
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {selectedModelObj.thoughtLevels.map((lvl) => (
-                    <button
-                      key={lvl.value}
-                      type="button"
-                      onClick={() => void updateConfig({ defaultThoughtLevel: lvl.value })}
-                      className={`rounded-md border px-2.5 py-1 text-xs ${
-                        config.defaultThoughtLevel === lvl.value
-                          ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                          : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
-                      }`}
-                    >
-                      {lvl.label}
-                    </button>
-                  ))}
-                </div>
+                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  {t("cloudOrchestratorHint")}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openSettings("subagents")}
+                  className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-neutral)] hover:underline"
+                >
+                  <span>{t("configureLocalSubagents")} →</span>
+                </button>
               </div>
+            ) : (
+              selectedModelObj &&
+              selectedModelObj.thoughtLevels.length > 0 && (
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                  <div className="mb-1.5 text-[11px] text-[var(--text-secondary)]">
+                    {t("defaultThoughtLabelSetting")}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedModelObj.thoughtLevels.map((lvl) => (
+                      <button
+                        key={lvl.value}
+                        type="button"
+                        onClick={() => void updateConfig({ defaultThoughtLevel: lvl.value })}
+                        className={`rounded-md border px-2.5 py-1 text-xs ${
+                          config.defaultThoughtLevel === lvl.value
+                            ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                            : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                        }`}
+                      >
+                        {lvl.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
             )}
           </div>
         )}

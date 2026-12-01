@@ -35,8 +35,11 @@ import {
   type CustomSubagent,
   classifyModelGroup,
   type InstructionsSnapshot,
+  isCloudOrchestratorModel,
   isVisualRenderToolCall,
+  mergeNormalizedModelCatalog,
   type ModelOption,
+  normalizeModelOption,
   type NotificationKind,
   type OfficialQuotaSnapshot,
   type PendingAskRequest,
@@ -638,7 +641,12 @@ export class AgentBridge {
       mcpServers,
       systemPromptAppend,
       defaultModelId: params.cfg.defaultModelId,
-      defaultThoughtLevel: params.cfg.defaultThoughtLevel ?? "medium",
+      defaultThoughtLevel: isCloudOrchestratorModel(
+        params.cfg.cachedModels.find((m) => m.id === params.cfg.defaultModelId) ??
+          params.cfg.defaultModelId,
+      )
+        ? null
+        : (params.cfg.defaultThoughtLevel ?? "medium"),
       binaryPath: params.binaryPath,
       profile: profileDir,
       authMethod: params.activeProfile.authMethod,
@@ -892,6 +900,9 @@ export class AgentBridge {
     }
     const raw = await this.host.call("config.getAll", {});
     const parsed = AppConfigSchema.parse(raw);
+    if (parsed.cachedModels.length > 0) {
+      parsed.cachedModels = parsed.cachedModels.map(normalizeModelOption);
+    }
     this.cachedConfig = parsed;
     return parsed;
   }
@@ -1625,16 +1636,25 @@ export class AgentBridge {
         await runtime.setModel(targetModel).catch(() => {});
       }
 
-      const modelCatalog = started?.models.length ? started.models : cfg.cachedModels;
+      const discoveredModels =
+        runtime.availableModels.length > 0 ? runtime.availableModels : (started?.models ?? []);
+      const modelCatalog =
+        discoveredModels.length > 0
+          ? mergeNormalizedModelCatalog(discoveredModels, cfg.cachedModels)
+          : cfg.cachedModels.map(normalizeModelOption);
       const activeModelObj = modelCatalog.find(
         (m) => m.id === (runtime.currentModel ?? targetModel),
       );
-      const fastThought =
-        activeModelObj?.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
-          ?.value ??
-        activeModelObj?.thoughtLevels[0]?.value ??
-        "low";
-      if (fastThought && fastThought !== runtime.currentThought) {
+      const isActiveOrch = isCloudOrchestratorModel(
+        activeModelObj ?? runtime.currentModel ?? targetModel,
+      );
+      const fastThought = isActiveOrch
+        ? null
+        : (activeModelObj?.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
+            ?.value ??
+          activeModelObj?.thoughtLevels[0]?.value ??
+          "low");
+      if (!isActiveOrch && fastThought && fastThought !== runtime.currentThought) {
         await runtime.setThoughtLevel(fastThought).catch(() => {});
       }
 
@@ -1879,7 +1899,7 @@ export class AgentBridge {
         callbacks: this.makeCallbacks(),
       });
       probedAcpSessionId = started?.acpSessionId ?? null;
-      const models = started?.models ?? [];
+      const models = mergeNormalizedModelCatalog(started?.models ?? [], cfg.cachedModels);
       const commands = started?.commands ?? [];
       if (started?.accountTier) {
         this.recordAccountTier(active.slug, started.accountTier);
@@ -1890,14 +1910,20 @@ export class AgentBridge {
         `Refreshed ACP models (${models.length} models, ${commands.length} commands)`,
       );
       if (models.length > 0) {
+        const nextDefaultModelId = cfg.defaultModelId ?? started?.currentModelId ?? models[0]?.id ?? null;
+        const nextDefaultModelObj =
+          models.find((m) => m.id === nextDefaultModelId) ?? nextDefaultModelId;
+        const isDefaultOrch = isCloudOrchestratorModel(nextDefaultModelObj);
         await this.updateConfig({
           cachedModels: models,
-          ...(cfg.defaultModelId
-            ? {}
-            : { defaultModelId: started?.currentModelId ?? models[0]?.id ?? null }),
-          ...(cfg.defaultThoughtLevel
-            ? {}
-            : { defaultThoughtLevel: started?.currentThoughtLevel ?? null }),
+          ...(cfg.defaultModelId ? {} : { defaultModelId: nextDefaultModelId }),
+          ...(isDefaultOrch
+            ? cfg.defaultThoughtLevel !== null
+              ? { defaultThoughtLevel: null }
+              : {}
+            : cfg.defaultThoughtLevel
+              ? {}
+              : { defaultThoughtLevel: started?.currentThoughtLevel ?? null }),
         });
       }
       return { models, commands };
@@ -2582,10 +2608,15 @@ export class AgentBridge {
               })
               .catch(() => {});
             if (started.models.length > 0) {
-              const prevIds = cfg.cachedModels.map((m) => m.id).join(",");
-              const nextIds = started.models.map((m) => m.id).join(",");
-              if (prevIds !== nextIds) {
-                void this.updateConfig({ cachedModels: started.models }).catch(() => {});
+              const mergedModels = mergeNormalizedModelCatalog(started.models, cfg.cachedModels);
+              const prevSig = cfg.cachedModels
+                .map((m) => `${m.id}:${m.thoughtLevels.length}`)
+                .join(",");
+              const nextSig = mergedModels
+                .map((m) => `${m.id}:${m.thoughtLevels.length}`)
+                .join(",");
+              if (prevSig !== nextSig) {
+                void this.updateConfig({ cachedModels: mergedModels }).catch(() => {});
               }
             }
           }
@@ -2628,9 +2659,17 @@ export class AgentBridge {
             await runtime.setModel(desiredModel).catch(() => {});
           }
           acc.modelId = runtime.currentModel ?? desiredModel ?? acc.modelId;
-          const modelCatalog = started?.models.length ? started.models : cfg.cachedModels;
+          const discoveredModels =
+            runtime.availableModels.length > 0 ? runtime.availableModels : (started?.models ?? []);
+          const modelCatalog =
+            discoveredModels.length > 0
+              ? mergeNormalizedModelCatalog(discoveredModels, cfg.cachedModels)
+              : cfg.cachedModels.map(normalizeModelOption);
           const activeModelObj = modelCatalog.find(
-            (m) => m.id === (desiredModel ?? runtime.currentModel),
+            (m) => m.id === (runtime.currentModel ?? desiredModel),
+          );
+          const isActiveOrch = isCloudOrchestratorModel(
+            activeModelObj ?? runtime.currentModel ?? desiredModel,
           );
           const fastThought =
             activeModelObj?.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
@@ -2649,12 +2688,13 @@ export class AgentBridge {
             return activeModelObj.thoughtLevels[0]?.value ?? norm;
           };
           const balancedDefaultThought = resolveModelThought("medium");
-          const desiredThought =
-            resolveModelThought(activeSubagent?.thoughtLevel) ??
-            resolveModelThought(session.thoughtLevel) ??
-            resolveModelThought(cfg.defaultThoughtLevel) ??
-            balancedDefaultThought;
-          if (desiredThought && desiredThought !== runtime.currentThought) {
+          const desiredThought = isActiveOrch
+            ? null
+            : (resolveModelThought(activeSubagent?.thoughtLevel) ??
+              resolveModelThought(session.thoughtLevel) ??
+              resolveModelThought(cfg.defaultThoughtLevel) ??
+              balancedDefaultThought);
+          if (!isActiveOrch && desiredThought && desiredThought !== runtime.currentThought) {
             await runtime.setThoughtLevel(desiredThought).catch(() => {});
             // Persist settled default thought level back to SQLite when not temporarily overridden
             // so resumed/subsequent turns don't repeat redundant `setThoughtLevel` RPC round-trips.
@@ -3494,27 +3534,43 @@ export class AgentBridge {
         if (event.type === "turn_completed") {
           return;
         }
-        if (event.type === "runtime_status" && event.isRateLimit) {
-          const activeModelId =
-            event.modelId ?? this.activeTurns.get(event.sessionId)?.modelId ?? null;
-          this.recordRateLimitHit(activeModelId, event.retryAttempt ?? 1, event.message);
+        let outgoingEvent: AcpNormalizedEvent = event;
+        if (event.type === "config_options_updated" && event.models.length > 0) {
+          const mergedModels = mergeNormalizedModelCatalog(
+            event.models,
+            this.cachedConfig?.cachedModels ?? [],
+          );
+          const activeModelObj =
+            mergedModels.find((m) => m.id === event.currentModelId) ?? event.currentModelId;
+          outgoingEvent = {
+            ...event,
+            models: mergedModels,
+            currentThoughtLevel: isCloudOrchestratorModel(activeModelObj)
+              ? null
+              : event.currentThoughtLevel,
+          };
         }
-        this.emitEvent(event);
+        if (outgoingEvent.type === "runtime_status" && outgoingEvent.isRateLimit) {
+          const activeModelId =
+            outgoingEvent.modelId ?? this.activeTurns.get(outgoingEvent.sessionId)?.modelId ?? null;
+          this.recordRateLimitHit(activeModelId, outgoingEvent.retryAttempt ?? 1, outgoingEvent.message);
+        }
+        this.emitEvent(outgoingEvent);
         if (
-          event.type === "text_delta" ||
-          event.type === "thinking_delta" ||
-          event.type === "tool_call" ||
-          event.type === "usage_updated"
+          outgoingEvent.type === "text_delta" ||
+          outgoingEvent.type === "thinking_delta" ||
+          outgoingEvent.type === "tool_call" ||
+          outgoingEvent.type === "usage_updated"
         ) {
-          const acc = this.activeTurns.get(event.sessionId);
+          const acc = this.activeTurns.get(outgoingEvent.sessionId);
           if (acc) {
             acc.persistChain = acc.persistChain
-              .then(() => this.persistStreamEvent(event, acc))
+              .then(() => this.persistStreamEvent(outgoingEvent, acc))
               .catch(() => {});
             return;
           }
         }
-        void this.persistStreamEvent(event);
+        void this.persistStreamEvent(outgoingEvent);
       },
       evaluatePermission: async (input: {
         sessionId: string;

@@ -1,4 +1,9 @@
-import type { ModelOption, PermissionMode, SessionMode } from "@agy-desktop/shared";
+import {
+  isCloudOrchestratorModel,
+  type ModelOption,
+  type PermissionMode,
+  type SessionMode,
+} from "@agy-desktop/shared";
 import {
   Camera,
   Check,
@@ -278,7 +283,8 @@ export function ModelPickerSheet({
     () => models.find((m) => m.id === selectedModelId) ?? models[0] ?? null,
     [models, selectedModelId],
   );
-  const thoughtLevels = activeModel?.thoughtLevels ?? [];
+  const isOrchestratorModel = isCloudOrchestratorModel(activeModel);
+  const thoughtLevels = isOrchestratorModel ? [] : (activeModel?.thoughtLevels ?? []);
 
   const filteredModels = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -322,7 +328,11 @@ export function ModelPickerSheet({
         </div>
 
         <div className="max-h-[calc(82vh-68px)] space-y-3.5 overflow-y-auto px-4 py-3.5">
-          {thoughtLevels.length > 0 ? (
+          {isOrchestratorModel ? (
+            <div className="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+              云端自动编排模型由 Antigravity 服务端自动调度路由与思考深度，无需单独配置思考等级。
+            </div>
+          ) : thoughtLevels.length > 0 ? (
             <div>
               <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-muted)]">
                 <Sparkles className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
@@ -370,13 +380,23 @@ export function ModelPickerSheet({
               </div>
             ) : (
               filteredModels.map((m) => {
-                const selected = m.id === selectedModelId;
+                const selected = (selectedModelId || activeModel?.id || "") === m.id;
+                const itemIsOrch = isCloudOrchestratorModel(m);
                 return (
                   <button
                     key={m.id}
                     type="button"
                     onClick={() => {
-                      onSelectModel(m.id, m.thoughtLevels?.[0]?.value ?? null);
+                      let nextThought: string | null | undefined;
+                      if (itemIsOrch) {
+                        nextThought = null;
+                      } else if (m.thoughtLevels && m.thoughtLevels.length > 0) {
+                        const compatible =
+                          Boolean(selectedThoughtLevel) &&
+                          m.thoughtLevels.some((lvl) => lvl.value === selectedThoughtLevel);
+                        nextThought = compatible ? undefined : (m.thoughtLevels[0]?.value ?? null);
+                      }
+                      onSelectModel(m.id, nextThought);
                       onClose();
                     }}
                     className={`flex items-center justify-between gap-2 rounded-[13px] border px-3 py-2.5 text-left transition active:scale-[0.99] ${
