@@ -1576,6 +1576,39 @@ export interface ComputerCaptureSource {
   thumbnailDataUrl: string;
 }
 
+export type ComputerUiInvokeAction =
+  | "auto"
+  | "invoke"
+  | "toggle"
+  | "select"
+  | "expand"
+  | "collapse"
+  | "focus";
+
+export interface ComputerUiNode {
+  refId: string;
+  controlType: string;
+  name: string;
+  automationId?: string;
+  className?: string;
+  isEnabled: boolean;
+  isOffscreen: boolean;
+  hasKeyboardFocus: boolean;
+  isPassword: boolean;
+  valuePreview?: string;
+  rect: ComputerRect;
+  patterns: string[];
+  depth: number;
+}
+
+export interface ComputerUiTreeSnapshot {
+  window: ComputerWindowInfo;
+  nodes: ComputerUiNode[];
+  totalVisited: number;
+  truncated: boolean;
+  elapsedMs: number;
+}
+
 export type ComputerActionKind =
   | "screenshot"
   | "list_sources"
@@ -1588,7 +1621,10 @@ export type ComputerActionKind =
   | "scroll"
   | "type_text"
   | "press_key"
-  | "wait";
+  | "wait"
+  | "ui_tree"
+  | "ui_invoke"
+  | "ui_set_value";
 
 export interface ComputerActionInput {
   kind: ComputerActionKind;
@@ -1614,6 +1650,12 @@ export interface ComputerActionInput {
   key?: string;
   durationMs?: number;
   region?: { x: number; y: number; width: number; height: number };
+  refId?: string;
+  uiAction?: ComputerUiInvokeAction;
+  maxDepth?: number;
+  maxNodes?: number;
+  query?: string;
+  value?: string;
 }
 
 export interface ComputerActionResult {
@@ -1627,6 +1669,9 @@ export interface ComputerActionResult {
   activeWindow?: ComputerWindowInfo | null;
   resolvedPoint?: { x: number; y: number };
   targetWindow?: ComputerWindowInfo | null;
+  uiTree?: ComputerUiTreeSnapshot;
+  uiNode?: ComputerUiNode;
+  executedPattern?: string;
 }
 
 export interface ComputerGrantNeededEvent {

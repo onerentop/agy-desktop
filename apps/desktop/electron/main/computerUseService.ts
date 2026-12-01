@@ -216,6 +216,12 @@ function formatActionLabel(input: ComputerActionInput): string {
       return "Open External URL";
     case "wait":
       return `Wait ${Math.round(input.durationMs ?? 500)}ms`;
+    case "ui_tree":
+      return `UIA Tree (${input.targetProcess || input.windowTitle || "Active Window"})`;
+    case "ui_invoke":
+      return `UIA ${input.uiAction || "auto"} ${input.refId || ""}`.trim();
+    case "ui_set_value":
+      return `UIA SetValue ${input.refId || ""} (${(input.value ?? "").length} chars)`;
   }
 }
 
@@ -589,6 +595,9 @@ export class ComputerUseService {
       "type_text",
       "press_key",
       "wait",
+      "ui_tree",
+      "ui_invoke",
+      "ui_set_value",
     ]);
     if (!supportedKinds.has(input.kind)) {
       return {
@@ -606,7 +615,7 @@ export class ComputerUseService {
     const actionLabel = formatActionLabel(input);
     const toolName = `computer_${input.kind}`;
 
-    // 1. Native Rust Win32 atomic actions (coordinate/foreground inspection + policy check + SendInput)
+    // 1. Native Rust Win32 atomic actions (coordinate/foreground inspection + policy check + SendInput/UIA)
     if (
       input.kind === "get_active_window" ||
       input.kind === "click" ||
@@ -614,7 +623,10 @@ export class ComputerUseService {
       input.kind === "drag" ||
       input.kind === "scroll" ||
       input.kind === "type_text" ||
-      input.kind === "press_key"
+      input.kind === "press_key" ||
+      input.kind === "ui_tree" ||
+      input.kind === "ui_invoke" ||
+      input.kind === "ui_set_value"
     ) {
       const result = await this.executeNativeAction(input);
       await this.syncPolicyAfterAction(actionLabel, result, input.sessionId, toolName);
@@ -843,6 +855,89 @@ export class ComputerUseService {
         message: res.message,
         displayMetrics: res.displayMetrics,
         activeWindow: res.activeWindow,
+      };
+    }
+
+    if (input.kind === "ui_tree") {
+      const res = await this.host.call("computer.nativeExecute", {
+        actionKind: "ui_tree",
+        sessionId: input.sessionId ?? null,
+        selfPid: process.pid,
+        windowTitle: input.windowTitle,
+        targetProcess: input.targetProcess,
+        maxDepth: input.maxDepth,
+        maxNodes: input.maxNodes,
+        query: input.query,
+      });
+      return {
+        ok: res.ok,
+        check: res.check,
+        message: res.message,
+        targetWindow: res.targetWindow,
+        uiTree: res.uiTree,
+      };
+    }
+
+    if (input.kind === "ui_invoke") {
+      const refId = (input.refId ?? "").trim();
+      if (!refId) {
+        return {
+          ok: false,
+          check: {
+            allowed: false,
+            code: "invalid_input",
+            reason: "ui_invoke requires a non-empty 'refId' from computer_ui_tree.",
+            remainingSteps: 0,
+          },
+          message: "ui_invoke requires a non-empty 'refId' from computer_ui_tree.",
+        };
+      }
+      const res = await this.host.call("computer.nativeExecute", {
+        actionKind: "ui_invoke",
+        sessionId: input.sessionId ?? null,
+        selfPid: process.pid,
+        refId,
+        uiAction: input.uiAction ?? "auto",
+      });
+      return {
+        ok: res.ok,
+        check: res.check,
+        message: res.message,
+        targetWindow: res.targetWindow,
+        uiNode: res.uiNode,
+        executedPattern: res.executedPattern,
+      };
+    }
+
+    if (input.kind === "ui_set_value") {
+      const refId = (input.refId ?? "").trim();
+      const value = input.value;
+      if (!refId || typeof value !== "string" || value.length > 2000) {
+        return {
+          ok: false,
+          check: {
+            allowed: false,
+            code: "invalid_input",
+            reason: "ui_set_value requires a non-empty 'refId' and a string 'value' (<= 2000 chars).",
+            remainingSteps: 0,
+          },
+          message: "ui_set_value requires a non-empty 'refId' and a string 'value' (<= 2000 chars).",
+        };
+      }
+      const res = await this.host.call("computer.nativeExecute", {
+        actionKind: "ui_set_value",
+        sessionId: input.sessionId ?? null,
+        selfPid: process.pid,
+        refId,
+        value,
+      });
+      return {
+        ok: res.ok,
+        check: res.check,
+        message: res.message,
+        targetWindow: res.targetWindow,
+        uiNode: res.uiNode,
+        executedPattern: res.executedPattern,
       };
     }
 

@@ -43,11 +43,25 @@ const repoRoot = path.resolve(import.meta.dirname, "../../..");
 
 function resolveHostBinary(): string {
   const exe = process.platform === "win32" ? "agy-desktop-host-core.exe" : "agy-desktop-host-core";
-  const debugPath = path.join(repoRoot, "target", "debug", exe);
-  if (fs.existsSync(debugPath)) return debugPath;
-  const releasePath = path.join(repoRoot, "target", "release", exe);
-  if (fs.existsSync(releasePath)) return releasePath;
-  throw new Error(`host-core binary not found at ${debugPath} or ${releasePath}`);
+  const candidates = [
+    path.join(repoRoot, "target", "release", exe),
+    path.join(repoRoot, "target", "debug", exe),
+  ];
+  let best: string | null = null;
+  let bestMtime = -1;
+  for (const candidate of candidates) {
+    try {
+      const st = fs.statSync(candidate);
+      if (st.isFile() && st.mtimeMs > bestMtime) {
+        bestMtime = st.mtimeMs;
+        best = candidate;
+      }
+    } catch {
+      // ignore missing
+    }
+  }
+  if (best) return best;
+  throw new Error(`host-core binary not found under target/debug or target/release`);
 }
 
 const tempDirs: string[] = [];
@@ -198,6 +212,15 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
       expect(blockedFocusDisabled.ok).toBe(false);
       expect(blockedFocusDisabled.check.code).toBe("COMPUTER_USE_DISABLED");
 
+      // Pointerless UIA actions must also fail-closed before touching COM/OS windows
+      const blockedUiTreeDisabled = await cu.executeAction({
+        kind: "ui_tree",
+        windowTitle: "NonExistentWindowTitle12345",
+        sessionId: "sess-cu-1",
+      });
+      expect(blockedUiTreeDisabled.ok).toBe(false);
+      expect(blockedUiTreeDisabled.check.code).toBe("COMPUTER_USE_DISABLED");
+
       // 3. Enable without grant -> NO_ACTIVE_GRANT + emits inline grantNeeded
       await cu.updateSettings({ enabled: true, defaultMaxSteps: 5, defaultTtlSeconds: 120 });
       const blockedNoGrant = await cu.executeAction({
@@ -261,6 +284,41 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
         });
         expect(dotExeFocus.ok).toBe(false);
         expect(dotExeFocus.check.code).toBe("WINDOW_NOT_FOUND");
+
+        // UIA unknown refId & non-existent window must fail cleanly without burning steps
+        const missingUiRef = await cu.executeAction({
+          kind: "ui_invoke",
+          refId: "u999",
+          sessionId: "sess-cu-1",
+        });
+        expect(missingUiRef.ok).toBe(false);
+        expect(missingUiRef.check.code).toBe("UI_REF_NOT_FOUND");
+
+        const missingUiSet = await cu.executeAction({
+          kind: "ui_set_value",
+          refId: "u999",
+          value: "hello",
+          sessionId: "sess-cu-1",
+        });
+        expect(missingUiSet.ok).toBe(false);
+        expect(missingUiSet.check.code).toBe("UI_REF_NOT_FOUND");
+
+        const overlongUiSet = await cu.executeAction({
+          kind: "ui_set_value",
+          refId: "u1",
+          value: "x".repeat(2005),
+          sessionId: "sess-cu-1",
+        });
+        expect(overlongUiSet.ok).toBe(false);
+        expect(overlongUiSet.check.code).toBe("invalid_input");
+
+        const missingUiWin = await cu.executeAction({
+          kind: "ui_tree",
+          windowTitle: "DefinitelyNonExistentWindowTitle_AGY_UIA_Test",
+          sessionId: "sess-cu-1",
+        });
+        expect(missingUiWin.ok).toBe(false);
+        expect(missingUiWin.check.code).toBe("WINDOW_NOT_FOUND");
       }
 
       // 6. Emergency stop immediately revokes lease and notifies listeners

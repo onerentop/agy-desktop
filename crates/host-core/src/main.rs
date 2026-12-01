@@ -2,6 +2,7 @@ mod audit;
 mod background_tasks;
 mod computer;
 mod computer_native;
+mod computer_uia;
 mod config_sync;
 mod db;
 mod network_proxy;
@@ -30,6 +31,7 @@ struct HostContext {
     db: Mutex<Database>,
     bg_tasks: Arc<BackgroundTaskManager>,
     computer: Arc<computer::ComputerUseEngine>,
+    uia_refs: Arc<computer_uia::UiaRefStore>,
     shutdown: AtomicBool,
 }
 
@@ -1829,6 +1831,9 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "computer.updateSettings" => {
             let enabled = params.get("enabled").and_then(Value::as_bool);
+            if enabled == Some(false) {
+                ctx.uia_refs.clear_all();
+            }
             let default_max_steps = params
                 .get("defaultMaxSteps")
                 .and_then(Value::as_u64)
@@ -1895,6 +1900,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         }
         "computer.emergencyStop" => {
             let revoked = ctx.computer.emergency_stop();
+            ctx.uia_refs.clear_all();
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let _ = db.audit_record(
                 "computer_use",
@@ -2023,6 +2029,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
     let check_corner_abort = || -> Option<Value> {
         if computer_native::is_cursor_in_abort_corner() {
             let _ = ctx.computer.emergency_stop();
+            ctx.uia_refs.clear_all();
             record_audit(
                 "computer.corner_abort",
                 "Corner-abort failsafe triggered: cursor moved to top-left corner, revoked active lease",
@@ -2238,6 +2245,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 if computer_native::is_cursor_in_abort_corner() {
                     corner_hit = true;
                     let _ = ctx.computer.emergency_stop();
+                    ctx.uia_refs.clear_all();
                     return true;
                 }
                 !ctx.computer.has_active_valid_grant(session_id)
@@ -2389,6 +2397,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 if computer_native::is_cursor_in_abort_corner() {
                     corner_hit = true;
                     let _ = ctx.computer.emergency_stop();
+                    ctx.uia_refs.clear_all();
                     return true;
                 }
                 !ctx.computer.has_active_valid_grant(session_id)
@@ -2593,6 +2602,447 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 ))
             }
         }
+        "ui_tree" => {
+            let window_title = params
+                .get("windowTitle")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let target_process = params
+                .get("targetProcess")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let max_depth = params
+                .get("maxDepth")
+                .and_then(Value::as_u64)
+                .map(|v| (v as u32).clamp(1, 12))
+                .unwrap_or(6);
+            let max_nodes = params
+                .get("maxNodes")
+                .and_then(Value::as_u64)
+                .map(|v| (v as usize).clamp(1, 250))
+                .unwrap_or(120);
+            let query = params
+                .get("query")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let preflight = ctx.computer.preflight_lease_check(session_id);
+            if !preflight.allowed {
+                return Ok(json!({
+                    "ok": false,
+                    "check": preflight,
+                    "message": preflight.reason,
+                }));
+            }
+            if let Some(aborted) = check_corner_abort() {
+                return Ok(aborted);
+            }
+
+            #[cfg(windows)]
+            {
+                let resolved = if !window_title.is_empty() || !target_process.is_empty() {
+                    computer_native::find_window_by_hint(window_title, target_process, self_pid)
+                        .map(|(hwnd, info)| (hwnd as isize, info))
+                } else {
+                    computer_native::inspect_foreground_hwnd_raw()
+                };
+                let Some((hwnd_raw, info)) = resolved else {
+                    return Ok(make_rejected(
+                        "WINDOW_NOT_FOUND",
+                        if !window_title.is_empty() || !target_process.is_empty() {
+                            format!(
+                                "No visible window matched \"{}\"",
+                                if !window_title.is_empty() {
+                                    window_title
+                                } else {
+                                    target_process
+                                }
+                            )
+                        } else {
+                            "No foreground window detected.".to_string()
+                        },
+                        preflight.remaining_steps,
+                        false,
+                    ));
+                };
+
+                let check = ctx.computer.check_action(
+                    &info.process_name,
+                    &info.title,
+                    Some(info.pid),
+                    self_pid,
+                    "ui_tree",
+                    session_id,
+                );
+                if !check.allowed {
+                    record_audit(
+                        "computer.action_blocked",
+                        &format!("Blocked ui_tree on {}: {}", info.process_name, check.code),
+                        json!({
+                            "code": check.code,
+                            "targetProcess": info.process_name,
+                            "targetTitle": info.title,
+                        }),
+                        "warn",
+                    );
+                    return Ok(json!({
+                        "ok": false,
+                        "check": check,
+                        "message": check.reason,
+                        "targetWindow": info,
+                    }));
+                }
+
+                match computer_uia::capture_window_ui_tree(
+                    hwnd_raw,
+                    info.clone(),
+                    max_depth,
+                    max_nodes,
+                    query,
+                ) {
+                    Ok((snapshot, cached)) => {
+                        let node_count = snapshot.nodes.len();
+                        let elapsed_ms = snapshot.elapsed_ms;
+                        let truncated = snapshot.truncated;
+                        ctx.uia_refs.replace_session(session_id, cached);
+                        record_audit(
+                            "computer.ui_tree",
+                            &format!(
+                                "Captured UIA tree ({node_count} controls) from {}",
+                                info.process_name
+                            ),
+                            json!({
+                                "targetProcess": info.process_name,
+                                "nodeCount": node_count,
+                                "totalVisited": snapshot.total_visited,
+                                "truncated": truncated,
+                                "elapsedMs": elapsed_ms,
+                                "remainingSteps": check.remaining_steps,
+                            }),
+                            "info",
+                        );
+                        return Ok(json!({
+                            "ok": true,
+                            "check": check,
+                            "message": format!(
+                                "Captured {} UI controls from {} ({}) in {}ms{}",
+                                node_count,
+                                info.process_name,
+                                info.title,
+                                elapsed_ms,
+                                if truncated { " [truncated]" } else { "" }
+                            ),
+                            "targetWindow": info,
+                            "uiTree": snapshot,
+                        }));
+                    }
+                    Err(err) => {
+                        return Ok(json!({
+                            "ok": false,
+                            "check": check,
+                            "message": format!("UI Automation tree capture failed: {err}"),
+                            "targetWindow": info,
+                        }));
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (window_title, target_process, max_depth, max_nodes, query);
+                Ok(make_rejected(
+                    "UNSUPPORTED_PLATFORM",
+                    "Windows UI Automation is only supported on Windows.".to_string(),
+                    preflight.remaining_steps,
+                    false,
+                ))
+            }
+        }
+        "ui_invoke" => {
+            let ref_id = param_str(params, "refId")?.trim();
+            if ref_id.is_empty() {
+                return Err(anyhow::Error::new(ParamError(
+                    "'refId' cannot be empty".to_string(),
+                )));
+            }
+            let ui_action = computer_uia::UiInvokeAction::parse(
+                params.get("uiAction").and_then(Value::as_str),
+            )
+            .map_err(|e| anyhow::Error::new(ParamError(e.to_string())))?;
+
+            let preflight = ctx.computer.preflight_lease_check(session_id);
+            if !preflight.allowed {
+                return Ok(json!({
+                    "ok": false,
+                    "check": preflight,
+                    "message": preflight.reason,
+                }));
+            }
+            if let Some(aborted) = check_corner_abort() {
+                return Ok(aborted);
+            }
+
+            #[cfg(windows)]
+            {
+                let Some(target) = ctx.uia_refs.get(session_id, ref_id) else {
+                    return Ok(make_rejected(
+                        "UI_REF_NOT_FOUND",
+                        format!("Unknown UI control refId '{ref_id}'. Call computer_ui_tree first."),
+                        preflight.remaining_steps,
+                        false,
+                    ));
+                };
+                if !computer_uia::is_valid_window_handle(target.hwnd_raw) {
+                    return Ok(make_rejected(
+                        "UI_ELEMENT_STALE",
+                        format!("Target window for '{ref_id}' is no longer open. Call computer_ui_tree again."),
+                        preflight.remaining_steps,
+                        false,
+                    ));
+                }
+                let Some(live_win) = computer_native::inspect_hwnd_raw(target.hwnd_raw) else {
+                    return Ok(make_rejected(
+                        "UI_ELEMENT_STALE",
+                        format!("Could not inspect live window for '{ref_id}'."),
+                        preflight.remaining_steps,
+                        false,
+                    ));
+                };
+                if live_win.pid != target.window_pid {
+                    return Ok(make_rejected(
+                        "UI_ELEMENT_STALE",
+                        format!("Target window handle for '{ref_id}' changed process ownership. Call computer_ui_tree again."),
+                        preflight.remaining_steps,
+                        false,
+                    ));
+                }
+
+                let check = ctx.computer.check_action(
+                    &live_win.process_name,
+                    &live_win.title,
+                    Some(live_win.pid),
+                    self_pid,
+                    "ui_invoke",
+                    session_id,
+                );
+                if !check.allowed {
+                    record_audit(
+                        "computer.action_blocked",
+                        &format!("Blocked ui_invoke on {}: {}", live_win.process_name, check.code),
+                        json!({
+                            "code": check.code,
+                            "refId": ref_id,
+                            "targetProcess": live_win.process_name,
+                        }),
+                        "warn",
+                    );
+                    return Ok(json!({
+                        "ok": false,
+                        "check": check,
+                        "message": check.reason,
+                        "targetWindow": live_win,
+                    }));
+                }
+
+                match computer_uia::invoke_ui_target(&target, ui_action) {
+                    Ok(executed_pattern) => {
+                        record_audit(
+                            "computer.ui_invoke",
+                            &format!(
+                                "Pointerless UIA '{}' on {} [{}]",
+                                executed_pattern, target.node.ref_id, live_win.process_name
+                            ),
+                            json!({
+                                "refId": target.node.ref_id,
+                                "controlType": target.node.control_type,
+                                "pattern": executed_pattern,
+                                "targetProcess": live_win.process_name,
+                                "remainingSteps": check.remaining_steps,
+                            }),
+                            "info",
+                        );
+                        return Ok(json!({
+                            "ok": true,
+                            "check": check,
+                            "message": format!(
+                                "Executed pointerless UIA '{}' on {} ({}: \"{}\") in {}",
+                                executed_pattern,
+                                target.node.ref_id,
+                                target.node.control_type,
+                                target.node.name,
+                                live_win.process_name
+                            ),
+                            "targetWindow": live_win,
+                            "uiNode": target.node,
+                            "executedPattern": executed_pattern,
+                        }));
+                    }
+                    Err(err) => {
+                        return Ok(json!({
+                            "ok": false,
+                            "check": check,
+                            "message": err.to_string(),
+                            "targetWindow": live_win,
+                            "uiNode": target.node,
+                        }));
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (ref_id, ui_action);
+                Ok(make_rejected(
+                    "UNSUPPORTED_PLATFORM",
+                    "Windows UI Automation is only supported on Windows.".to_string(),
+                    preflight.remaining_steps,
+                    false,
+                ))
+            }
+        }
+        "ui_set_value" => {
+            let ref_id = param_str(params, "refId")?.trim();
+            if ref_id.is_empty() {
+                return Err(anyhow::Error::new(ParamError(
+                    "'refId' cannot be empty".to_string(),
+                )));
+            }
+            let value = param_str(params, "value")?;
+            let char_count = value.chars().count();
+            if char_count > 2000 {
+                return Err(anyhow::Error::new(ParamError(
+                    "'value' exceeds 2000 character safety limit".to_string(),
+                )));
+            }
+
+            let preflight = ctx.computer.preflight_lease_check(session_id);
+            if !preflight.allowed {
+                return Ok(json!({
+                    "ok": false,
+                    "check": preflight,
+                    "message": preflight.reason,
+                }));
+            }
+            if let Some(aborted) = check_corner_abort() {
+                return Ok(aborted);
+            }
+
+            #[cfg(windows)]
+            {
+                let Some(target) = ctx.uia_refs.get(session_id, ref_id) else {
+                    return Ok(make_rejected(
+                        "UI_REF_NOT_FOUND",
+                        format!("Unknown UI control refId '{ref_id}'. Call computer_ui_tree first."),
+                        preflight.remaining_steps,
+                        false,
+                    ));
+                };
+                if !computer_uia::is_valid_window_handle(target.hwnd_raw) {
+                    return Ok(make_rejected(
+                        "UI_ELEMENT_STALE",
+                        format!("Target window for '{ref_id}' is no longer open. Call computer_ui_tree again."),
+                        preflight.remaining_steps,
+                        false,
+                    ));
+                }
+                let Some(live_win) = computer_native::inspect_hwnd_raw(target.hwnd_raw) else {
+                    return Ok(make_rejected(
+                        "UI_ELEMENT_STALE",
+                        format!("Could not inspect live window for '{ref_id}'."),
+                        preflight.remaining_steps,
+                        false,
+                    ));
+                };
+                if live_win.pid != target.window_pid {
+                    return Ok(make_rejected(
+                        "UI_ELEMENT_STALE",
+                        format!("Target window handle for '{ref_id}' changed process ownership. Call computer_ui_tree again."),
+                        preflight.remaining_steps,
+                        false,
+                    ));
+                }
+
+                let check = ctx.computer.check_action(
+                    &live_win.process_name,
+                    &live_win.title,
+                    Some(live_win.pid),
+                    self_pid,
+                    "ui_set_value",
+                    session_id,
+                );
+                if !check.allowed {
+                    record_audit(
+                        "computer.action_blocked",
+                        &format!("Blocked ui_set_value on {}: {}", live_win.process_name, check.code),
+                        json!({
+                            "code": check.code,
+                            "refId": ref_id,
+                            "targetProcess": live_win.process_name,
+                            "charCount": char_count,
+                        }),
+                        "warn",
+                    );
+                    return Ok(json!({
+                        "ok": false,
+                        "check": check,
+                        "message": check.reason,
+                        "targetWindow": live_win,
+                    }));
+                }
+
+                match computer_uia::set_ui_target_value(&target, value) {
+                    Ok(executed_pattern) => {
+                        // Never log plaintext input into audit logs.
+                        record_audit(
+                            "computer.ui_set_value",
+                            &format!(
+                                "Set {char_count} char(s) pointerlessly on {} [{}]",
+                                target.node.ref_id, live_win.process_name
+                            ),
+                            json!({
+                                "refId": target.node.ref_id,
+                                "controlType": target.node.control_type,
+                                "charCount": char_count,
+                                "targetProcess": live_win.process_name,
+                                "remainingSteps": check.remaining_steps,
+                            }),
+                            "info",
+                        );
+                        return Ok(json!({
+                            "ok": true,
+                            "check": check,
+                            "message": format!(
+                                "Set {char_count} character(s) pointerlessly on {} ({}) in {}",
+                                target.node.ref_id, target.node.control_type, live_win.process_name
+                            ),
+                            "targetWindow": live_win,
+                            "uiNode": target.node,
+                            "executedPattern": executed_pattern,
+                        }));
+                    }
+                    Err(err) => {
+                        return Ok(json!({
+                            "ok": false,
+                            "check": check,
+                            "message": err.to_string(),
+                            "targetWindow": live_win,
+                            "uiNode": target.node,
+                        }));
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (ref_id, value, char_count);
+                Ok(make_rejected(
+                    "UNSUPPORTED_PLATFORM",
+                    "Windows UI Automation is only supported on Windows.".to_string(),
+                    preflight.remaining_steps,
+                    false,
+                ))
+            }
+        }
         other => Err(anyhow::Error::new(ParamError(format!(
             "Unsupported native Computer Use actionKind '{other}'"
         )))),
@@ -2672,6 +3122,7 @@ async fn main() -> Result<()> {
         db: Mutex::new(db),
         bg_tasks: Arc::new(background_tasks::BackgroundTaskManager::new()),
         computer: Arc::new(computer::ComputerUseEngine::new()),
+        uia_refs: Arc::new(computer_uia::UiaRefStore::new()),
         shutdown: AtomicBool::new(false),
     });
 
@@ -2729,6 +3180,7 @@ mod tests {
             db: Mutex::new(Database::open_in_memory().expect("db")),
             bg_tasks: Arc::new(background_tasks::BackgroundTaskManager::new()),
             computer: Arc::new(computer::ComputerUseEngine::new()),
+            uia_refs: Arc::new(computer_uia::UiaRefStore::new()),
             shutdown: AtomicBool::new(false),
         }
     }

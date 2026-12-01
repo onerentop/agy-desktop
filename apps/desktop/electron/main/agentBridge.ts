@@ -204,7 +204,7 @@ interface TurnAccumulator {
 
 const DANGEROUS_AUTO_TITLE_RE = /\b(delete|remove|drop|reset|format)\b|rm\s+-rf/i;
 const DANGEROUS_AUTO_PROXY_TOOL_RE =
-  /\b(ssh_exec|browser_evaluate|computer_focus_window|computer_click|computer_drag|computer_type|computer_press_key)\b/i;
+  /\b(ssh_exec|browser_evaluate|computer_focus_window|computer_click|computer_drag|computer_type|computer_press_key|computer_ui_invoke|computer_ui_set_value)\b/i;
 const DANGEROUS_AUTO_COMMAND_RE =
   /\b(?:rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|remove-item\b[^\n]*-recurse|del\s+\/[a-z]*[sqf]|rmdir\s+\/s|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|git\s+push\b[^\n]*(?:--force|-f\b)|drop\s+(?:table|database|schema)|truncate\s+table|format-volume|mkfs(?:\.[a-z0-9]+)?|dd\s+if=|shutdown\b|reboot\b|cipher\s+\/w|diskpart\b)\b/i;
 

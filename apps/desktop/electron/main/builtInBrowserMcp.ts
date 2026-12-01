@@ -604,6 +604,81 @@ const COMPUTER_USE_MCP_TOOLS: McpToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "computer_ui_tree",
+    description:
+      "POINTERLESS (PREFERRED): Inspect the native Windows UI Automation (UIA) semantic control tree of a target window (even in the background, without moving the user's physical mouse or stealing focus). Returns interactive controls tagged with refId (u1, u2, ...) and supported UIA patterns (invoke, value, toggle, select, expand). Password values are strictly redacted.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        windowTitle: {
+          type: "string",
+          description:
+            "Optional partial window title to inspect in the background without stealing focus (defaults to foreground window).",
+        },
+        targetProcess: {
+          type: "string",
+          description: "Optional process name to inspect (e.g. 'notepad', 'chrome', 'explorer').",
+        },
+        query: {
+          type: "string",
+          description:
+            "Optional case-insensitive filter on control name, automationId, controlType, or className.",
+        },
+        maxDepth: {
+          type: "number",
+          description: "Max BFS traversal depth (1..12, default 6).",
+        },
+        maxNodes: {
+          type: "number",
+          description: "Max controls returned (1..250, default 120).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_ui_invoke",
+    description:
+      "POINTERLESS (PREFERRED): Activate a UI control by refId from computer_ui_tree via native Windows UI Automation patterns (Invoke / Toggle / Select / Expand / Collapse / Focus) WITHOUT moving the user's physical mouse cursor. Re-verifies window ownership and security blacklists before execution.",
+    inputSchema: {
+      type: "object",
+      required: ["refId"],
+      properties: {
+        refId: {
+          type: "string",
+          description: "Control refId returned by computer_ui_tree (e.g. 'u5').",
+        },
+        uiAction: {
+          type: "string",
+          enum: ["auto", "invoke", "toggle", "select", "expand", "collapse", "focus"],
+          description:
+            "UIA pattern action to execute (default 'auto': tries invoke -> toggle -> select -> expand/collapse).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_ui_set_value",
+    description:
+      "POINTERLESS (PREFERRED): Set text directly into an editable UI control by refId via Windows UI Automation ValuePattern.SetValue WITHOUT moving the physical mouse cursor or requiring keyboard focus. Supports Unicode CJK/English text (<= 2000 chars); plaintext is never written to audit logs.",
+    inputSchema: {
+      type: "object",
+      required: ["refId", "value"],
+      properties: {
+        refId: {
+          type: "string",
+          description: "Editable control refId returned by computer_ui_tree (with 'value' pattern).",
+        },
+        value: {
+          type: "string",
+          description: "Text value to assign (0..2000 characters; empty string clears the field).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 const REMOTE_SSH_MCP_TOOLS: McpToolDefinition[] = [
@@ -1506,7 +1581,7 @@ export class BuiltInBrowserMcpServer {
         }
         if (selected.includeComputerUse) {
           parts.push(
-            "Guarded Computer Use tools (computer_status/computer_list_sources/computer_get_active_window/computer_screenshot/computer_click/computer_move/computer_drag/computer_scroll/computer_type/computer_press_key/computer_wait/computer_open_url/computer_focus_window) are available when enabled with an active user lease. Always inspect with computer_screenshot first and use its screenshot pixel coordinates (or pass region to zoom) for accurate DPI-mapped clicks.",
+            "Guarded Computer Use tools (computer_status/computer_list_sources/computer_get_active_window/computer_ui_tree/computer_ui_invoke/computer_ui_set_value/computer_screenshot/computer_click/computer_move/computer_drag/computer_scroll/computer_type/computer_press_key/computer_wait/computer_open_url/computer_focus_window) are available when enabled with an active user lease. Prefer pointerless Windows UI Automation (computer_ui_tree -> computer_ui_invoke / computer_ui_set_value) first so the user's physical mouse cursor is never hijacked; fall back to computer_screenshot + DPI-mapped computer_click/computer_type for custom-drawn apps.",
           );
         }
         if (selected.includeRemoteSsh) {
@@ -1903,6 +1978,9 @@ export class BuiltInBrowserMcpServer {
                   ...(res.targetWindow ? { targetWindow: res.targetWindow } : {}),
                   ...(res.activeWindow !== undefined ? { activeWindow: res.activeWindow } : {}),
                   ...(res.displayMetrics ? { displayMetrics: res.displayMetrics } : {}),
+                  ...(res.uiTree ? { uiTree: res.uiTree } : {}),
+                  ...(res.uiNode ? { uiNode: res.uiNode } : {}),
+                  ...(res.executedPattern ? { executedPattern: res.executedPattern } : {}),
                   ...(needsGrant
                     ? {
                         userActionHint:
@@ -2167,6 +2245,74 @@ export class BuiltInBrowserMcpServer {
           kind: "focus_hint",
           windowTitle: asString(args.windowTitle),
           targetProcess: asString(args.targetProcess),
+          sessionId: callerSessionId,
+        });
+        return formatActionResult(res);
+      }
+      if (name === "computer_ui_tree") {
+        const res = await cu.executeAction({
+          kind: "ui_tree",
+          windowTitle: asString(args.windowTitle),
+          targetProcess: asString(args.targetProcess),
+          query: asString(args.query),
+          maxDepth: asNumber(args.maxDepth),
+          maxNodes: asNumber(args.maxNodes),
+          sessionId: callerSessionId,
+        });
+        return formatActionResult(res);
+      }
+      if (name === "computer_ui_invoke") {
+        const refId = asString(args.refId)?.trim();
+        if (!refId) {
+          return { content: [{ type: "text", text: "'refId' is required." }], isError: true };
+        }
+        const validUiActions = [
+          "auto",
+          "invoke",
+          "toggle",
+          "select",
+          "expand",
+          "collapse",
+          "focus",
+        ] as const;
+        type ValidUiAction = (typeof validUiActions)[number];
+        let uiAction: ValidUiAction | undefined;
+        if (args.uiAction !== undefined) {
+          const rawAction = asString(args.uiAction)?.trim();
+          if (!rawAction || !validUiActions.includes(rawAction as ValidUiAction)) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Invalid 'uiAction': "${String(args.uiAction)}". Expected one of: ${validUiActions.join(", ")}.`,
+                },
+              ],
+              isError: true,
+            };
+          }
+          uiAction = rawAction as ValidUiAction;
+        }
+        const res = await cu.executeAction({
+          kind: "ui_invoke",
+          refId,
+          uiAction,
+          sessionId: callerSessionId,
+        });
+        return formatActionResult(res);
+      }
+      if (name === "computer_ui_set_value") {
+        const refId = asString(args.refId)?.trim();
+        const value = asString(args.value);
+        if (!refId || value === undefined) {
+          return {
+            content: [{ type: "text", text: "'refId' and string 'value' are required." }],
+            isError: true,
+          };
+        }
+        const res = await cu.executeAction({
+          kind: "ui_set_value",
+          refId,
+          value,
           sessionId: callerSessionId,
         });
         return formatActionResult(res);

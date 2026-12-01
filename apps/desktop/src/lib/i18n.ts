@@ -1738,7 +1738,7 @@ const resources = {
       computerHardBlockedTitle: "不可绕过系统/凭据硬黑名单",
       computerCapabilitiesTitle: "原生操控能力与硬件级安全保险丝",
       computerCapabilitiesDesc:
-        "支持高分屏 DPI 坐标映射截屏与局部 1:1 放大、Win32 原生鼠标点击/移动/拖拽/滚轮、Unicode 中英文输入、组合快捷键与毫秒级窗口置顶。租约生效期间自动显示防录屏置顶 HUD，按 Ctrl+Shift+F12 或将鼠标移至屏幕左上角 (0,0) 可立即紧急停止。",
+        "支持 Windows UI Automation 无指针控件树识别与后台点击/填字（不抢占物理鼠标）、高分屏 DPI 截屏与 1:1 局部放大、Win32 原生键鼠/Unicode 中英文输入与快捷键。租约生效期间自动显示防录屏置顶 HUD，按 Ctrl+Shift+F12 或将鼠标移至左上角 (0,0) 可立即紧急停止。",
       computerInlineActiveTitle: "电脑操控租约生效中",
       computerInlineOtherSessionHint: "绑定到其他会话",
       computerInlineKillSwitchHint: "急停：{{shortcut}} 或移至左上角",
@@ -3569,7 +3569,7 @@ const resources = {
       computerHardBlockedTitle: "Non-Bypassable OS & Credential Hard Blacklist",
       computerCapabilitiesTitle: "Native Control Primitives & Failsafes",
       computerCapabilitiesDesc:
-        "Supports DPI-aware screenshots with 1:1 region zoom, native Win32 click/move/drag/scroll, Unicode text typing, shortcut combos, and instant window focusing. While a lease is active, an always-on-top content-protected HUD is shown; press Ctrl+Shift+F12 or move the cursor to the top-left corner (0,0) for immediate emergency stop.",
+        "Supports pointerless Windows UI Automation (UIA) control tree inspection & background Invoke/SetValue without hijacking your physical mouse, plus DPI-aware screenshots with 1:1 zoom, native Win32 input, and Unicode typing. While active, a content-protected HUD is shown; press Ctrl+Shift+F12 or move the cursor to (0,0) for immediate emergency stop.",
       computerInlineActiveTitle: "Computer Use Lease Active",
       computerInlineOtherSessionHint: "Bound to another session",
       computerInlineKillSwitchHint: "Stop: {{shortcut}} or top-left corner",

@@ -8,6 +8,9 @@ import type {
   BackgroundTaskOutput,
   BackgroundTaskSummary,
   ComputerDisplayMetrics,
+  ComputerUiInvokeAction,
+  ComputerUiNode,
+  ComputerUiTreeSnapshot,
   ComputerUseCheckResult,
   ComputerUseGrant,
   ComputerUsePolicyState,
@@ -907,6 +910,12 @@ export interface HostRpcMethods {
       key?: string;
       windowTitle?: string;
       targetProcess?: string;
+      refId?: string;
+      uiAction?: ComputerUiInvokeAction;
+      maxDepth?: number;
+      maxNodes?: number;
+      query?: string;
+      value?: string;
     };
     result: {
       ok: boolean;
@@ -917,6 +926,9 @@ export interface HostRpcMethods {
       targetWindow?: ComputerWindowInfo | null;
       resolvedPoint?: { x: number; y: number };
       cornerAbortTriggered?: boolean;
+      uiTree?: ComputerUiTreeSnapshot;
+      uiNode?: ComputerUiNode;
+      executedPattern?: string;
     };
   };
 }

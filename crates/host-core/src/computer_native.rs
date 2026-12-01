@@ -442,6 +442,27 @@ mod platform {
         unsafe { inspect_hwnd(GetForegroundWindow()) }
     }
 
+    pub fn inspect_foreground_hwnd_raw() -> Option<(isize, ComputerWindowInfo)> {
+        ensure_dpi_aware();
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() {
+                return None;
+            }
+            let root = GetAncestor(hwnd, GA_ROOT);
+            let target = if root.is_null() { hwnd } else { root };
+            inspect_hwnd(target).map(|info| (target as isize, info))
+        }
+    }
+
+    pub fn inspect_hwnd_raw(hwnd_raw: isize) -> Option<ComputerWindowInfo> {
+        ensure_dpi_aware();
+        if hwnd_raw == 0 {
+            return None;
+        }
+        inspect_hwnd(hwnd_raw as HWND)
+    }
+
     pub fn inspect_window_at_point(x: i32, y: i32) -> Option<ComputerWindowInfo> {
         ensure_dpi_aware();
         unsafe {
@@ -933,7 +954,9 @@ pub use platform::{
 };
 
 #[cfg(windows)]
-pub use platform::{bring_hwnd_to_foreground, find_window_by_hint};
+pub use platform::{
+    bring_hwnd_to_foreground, find_window_by_hint, inspect_foreground_hwnd_raw, inspect_hwnd_raw,
+};
 
 #[cfg(test)]
 mod tests {
