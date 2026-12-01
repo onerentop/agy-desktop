@@ -402,14 +402,10 @@ export class AcpProcessHost {
     if (sessionId) {
       return this.slots.get(sessionId) ?? null;
     }
-    // Single-slot fallback for legacy/mock agents that omit `sessionId` on a request
+    // Single-slot fallback for legacy/mock agents that omit `sessionId` on a request.
+    // When multiple sessions share one host (`slots.size > 1`), fail closed to avoid cross-session misrouting.
     if (this.slots.size === 1) {
       return this.slots.values().next().value ?? null;
-    }
-    // If only one slot currently has an active turn, prefer it as fallback
-    const active = [...this.slots.values()].filter((s) => s.isTurnActive());
-    if (active.length === 1) {
-      return active[0] ?? null;
     }
     return null;
   }

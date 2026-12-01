@@ -78,16 +78,15 @@ export function prepareCliQuotaEnv(
   const cliHome = path.join(profile.geminiHome, "cli-home");
   const cliAppDir = path.join(cliHome, ".gemini", "antigravity-cli");
   const cliTokenPath = path.join(cliAppDir, "antigravity-oauth-token");
-  fs.mkdirSync(cliAppDir, { recursive: true });
+  fs.mkdirSync(cliAppDir, { recursive: true, mode: 0o700 });
 
   if (hasOAuthToken(profile)) {
-    fs.copyFileSync(profile.tokenPath, cliTokenPath);
-    if (process.platform !== "win32") {
-      try {
-        fs.chmodSync(cliTokenPath, 0o600);
-      } catch {
-        // best-effort permission tightening
-      }
+    const tokenContent = fs.readFileSync(profile.tokenPath);
+    fs.writeFileSync(cliTokenPath, tokenContent, { mode: 0o600 });
+    try {
+      fs.chmodSync(cliTokenPath, 0o600);
+    } catch {
+      // best-effort permission tightening
     }
   } else if (fs.existsSync(cliTokenPath)) {
     try {

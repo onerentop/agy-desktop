@@ -13,6 +13,7 @@ import type {
 
 const MAX_SCAN_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_CLI_SCAN_DEPTH = 4;
+const MAX_CACHE_ENTRIES = 500;
 
 export interface ParsedUsageRecord {
   timestampMs: number;
@@ -139,6 +140,15 @@ function readJsonlRecordsIncremental(filePath: string): ParsedUsageRecord[] | nu
     if (rec) records.push(rec);
   }
 
+  if (fileCache.has(filePath)) {
+    fileCache.delete(filePath);
+  } else {
+    while (fileCache.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = fileCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      fileCache.delete(oldestKey);
+    }
+  }
   fileCache.set(filePath, {
     mtimeMs: stat.mtimeMs,
     size: stat.size,
@@ -264,7 +274,9 @@ export async function scanLocalAntigravityUsage(options: {
   const homeDir = options.homeDir ?? os.homedir();
   const dayKeys = buildDayWindow(days, nowMs);
   const daySet = new Set(dayKeys);
-  const cutoffMs = new Date(dayKeys[0] ?? toLocalDayString(nowMs)).getTime();
+  const firstDay = dayKeys[0] ?? toLocalDayString(nowMs);
+  const [cutY = 1970, cutM = 1, cutD = 1] = firstDay.split("-").map((v) => Number.parseInt(v, 10));
+  const cutoffMs = new Date(cutY, cutM - 1, cutD).getTime();
 
   const sourceFiles: Array<{ source: UnifiedUsageSource; files: string[] }> = [];
 

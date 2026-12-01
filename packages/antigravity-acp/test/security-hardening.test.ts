@@ -78,11 +78,15 @@ describe("antigravity-acp security hardening", () => {
       path.join("nested", "a.ts"),
     );
 
-    // Traversal attempts must return null
+    // Traversal attempts, UNC paths, and Windows reserved device names must return null
     expect(normalizeRelativeReadPath(root, "src/../../.env")).toBeNull();
     expect(normalizeRelativeReadPath(root, "..")).toBeNull();
     expect(normalizeRelativeReadPath(root, "../outside.txt")).toBeNull();
     expect(normalizeRelativeReadPath(root, path.resolve(root, "..", "secret.txt"))).toBeNull();
+    expect(normalizeRelativeReadPath(root, "\\\\attacker\\share\\secret.txt")).toBeNull();
+    expect(normalizeRelativeReadPath(root, "CON")).toBeNull();
+    expect(normalizeRelativeReadPath(root, "nested/NUL.log")).toBeNull();
+    expect(normalizeRelativeReadPath(root, "COM1")).toBeNull();
   });
 
   it("never falls through AcpProcessHost.resolveSlot when a non-empty unknown sessionId is given", () => {
@@ -114,10 +118,23 @@ describe("antigravity-acp security hardening", () => {
     expect(resolveSlot("sess-a")).toBe(slotA);
     // Non-empty unknown sessionId MUST return null (no fall-through to single slot or active turn)
     expect(resolveSlot("sess-unknown")).toBeNull();
-    // Missing/empty sessionId falls back to single slot
+    // Missing/empty sessionId falls back to single slot when slots.size === 1
     expect(resolveSlot(null)).toBe(slotA);
     expect(resolveSlot(undefined)).toBe(slotA);
     expect(resolveSlot("")).toBe(slotA);
+
+    // When slots.size > 1, omitting sessionId MUST fail closed (never guess an active slot)
+    const slotB: AcpSessionSlot = {
+      ...slotA,
+      acpSessionId: "sess-b",
+      isTurnActive: () => false,
+    };
+    host.registerSession(slotB);
+    expect(resolveSlot("sess-a")).toBe(slotA);
+    expect(resolveSlot("sess-b")).toBe(slotB);
+    expect(resolveSlot(null)).toBeNull();
+    expect(resolveSlot(undefined)).toBeNull();
+    expect(resolveSlot("")).toBeNull();
   });
 
   it("enforces strict https: protocol on authorization URLs, OAuth callbacks, and validation_url", () => {

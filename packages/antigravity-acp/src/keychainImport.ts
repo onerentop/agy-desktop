@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -280,14 +281,30 @@ export async function snapshotKeychainTokenToProfile(
         : "系统钥匙串中的登录凭证格式无效或无法读取。",
     };
   }
-  fs.mkdirSync(path.dirname(profile.tokenPath), { recursive: true });
-  fs.writeFileSync(profile.tokenPath, JSON.stringify(decoded.rawObject), "utf8");
-  if ((options.platform ?? process.platform) !== "win32") {
+  const tokenDir = path.dirname(profile.tokenPath);
+  fs.mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
+  const payload = JSON.stringify(decoded.rawObject);
+  const tmpPath = `${profile.tokenPath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  fs.writeFileSync(tmpPath, payload, { encoding: "utf8", mode: 0o600 });
+  try {
+    fs.chmodSync(tmpPath, 0o600);
+  } catch {
+    // best-effort permission tightening
+  }
+  try {
+    fs.renameSync(tmpPath, profile.tokenPath);
+  } catch {
+    fs.writeFileSync(profile.tokenPath, payload, { encoding: "utf8", mode: 0o600 });
     try {
-      fs.chmodSync(profile.tokenPath, 0o600);
+      fs.unlinkSync(tmpPath);
     } catch {
-      // best-effort permission tightening
+      // ignore
     }
+  }
+  try {
+    fs.chmodSync(profile.tokenPath, 0o600);
+  } catch {
+    // best-effort permission tightening
   }
   prepareCliQuotaEnv(profile, {});
   return { ok: true, email: decoded.email };
