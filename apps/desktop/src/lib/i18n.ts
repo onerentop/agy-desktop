@@ -508,6 +508,11 @@ const resources = {
       secPresetApplyBtn: "一键导入",
       secPresetAppliedToast: "已导入 {{count}} 条安全预设规则",
       secPresetAlreadyExistsToast: "该预设规则均已存在，未重复添加",
+      secPresetHassleFreeDevTitle: "省心开发全自动（推荐 · 护栏+默认放行）",
+      secPresetHassleFreeDevDesc:
+        "内置敏感凭据与破坏命令 DENY 护栏 + git push 强确认，其余常规编辑与终端命令（含 && / 管道）全部免审批放行",
+      secPresetHassleFreeDevPreview:
+        "DENY: .env/私钥/rm -rf/强推/硬回滚 · ASK: git push* · ALLOW: *",
       secPresetBlockSecretsTitle: "禁止读取敏感凭据",
       secPresetBlockSecretsDesc: "在任何模式下阻止读取 .env、*.pem、*.key、id_rsa 等敏感文件",
       secPresetBlockDestructiveTitle: "禁止高危破坏命令",
@@ -2343,6 +2348,11 @@ const resources = {
       secPresetApplyBtn: "Apply Preset",
       secPresetAppliedToast: "Imported {{count}} security preset rule(s)",
       secPresetAlreadyExistsToast: "All rules in this preset already exist",
+      secPresetHassleFreeDevTitle: "Hassle-Free Dev (Recommended · Guardrails + Auto-Allow)",
+      secPresetHassleFreeDevDesc:
+        "Blocks .env/key reads and destructive commands, confirms git push, and auto-approves all other routine edits and shell commands (including && / pipes)",
+      secPresetHassleFreeDevPreview:
+        "DENY: .env/keys/rm -rf/force-push/reset --hard · ASK: git push* · ALLOW: *",
       secPresetBlockSecretsTitle: "Block Sensitive Credential Reads",
       secPresetBlockSecretsDesc: "Block reading .env, *.pem, *.key, and id_rsa files in every mode",
       secPresetBlockDestructiveTitle: "Block Destructive Shell Commands",

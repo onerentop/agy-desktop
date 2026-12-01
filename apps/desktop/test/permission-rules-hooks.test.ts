@@ -17,6 +17,7 @@ import {
   validateLifecycleHookConfig,
 } from "../electron/main/lifecycleHooksService.ts";
 import { deriveSuggestedPermissionRule } from "../src/features/approvals/permissionRuleDraft.ts";
+import { SECURITY_PRESET_PACKS } from "../src/features/settings/securityRulePresets.ts";
 
 const tempDirs: string[] = [];
 
@@ -505,5 +506,69 @@ describe("P0-1 Declarative Permission Rules & Lifecycle Hooks Security", () => {
       },
     );
     expect(matched).toBe(true);
+  });
+
+  it("provides the hassle-free dev preset pack with guardrails before wildcard allow", async () => {
+    const pack = SECURITY_PRESET_PACKS.find((p) => p.id === "preset-hassle-free-dev");
+    expect(pack).toBeDefined();
+    expect(pack?.featured).toBe(true);
+
+    const rules = pack?.rules ?? [];
+    const allowWildcardIdx = rules.findIndex(
+      (r) => r.effect === "allow" && r.toolKind === "*" && r.pattern === "*",
+    );
+    expect(allowWildcardIdx).toBeGreaterThan(0);
+    for (let i = 0; i < allowWildcardIdx; i += 1) {
+      expect(["deny", "ask"]).toContain(rules[i]?.effect);
+    }
+
+    const binPath = resolveFreshHostCoreBinary();
+    if (!binPath) return;
+
+    const dbDir = makeTempDir("agy-hassle-free-preset-");
+    const dbPath = path.join(dbDir, "test.sqlite");
+    const host = new RustHostClient({ dbPath, binaryPath: binPath });
+    host.start();
+    try {
+      const session = await host.call<{ id: string }>("session.create", {
+        title: "HassleFreePresetTest",
+        mode: "agent",
+        permissionMode: "ask",
+      });
+
+      for (const rule of rules) {
+        await host.call("permission.upsertRule", {
+          scope: "global",
+          projectId: null,
+          effect: rule.effect,
+          toolKind: rule.toolKind,
+          pattern: rule.pattern,
+          description: rule.description,
+          enabled: true,
+          priority: rule.priority,
+        });
+      }
+
+      const evalCase = async (
+        toolKind: string,
+        toolTitle: string,
+        rawInput?: Record<string, unknown>,
+      ) =>
+        host.call<{ decision: string }>("permission.evaluate", {
+          sessionId: session.id,
+          toolKind,
+          toolTitle,
+          rawInput,
+        });
+
+      expect((await evalCase("execute", "run_command", { CommandLine: "pnpm -r test && git status" })).decision).toBe("allow");
+      expect((await evalCase("execute", "run_command", { CommandLine: "pnpm -r test && git push origin master" })).decision).toBe("ask");
+      expect((await evalCase("execute", "run_command", { CommandLine: "pnpm test && rm -rf /tmp/x" })).decision).toBe("deny");
+      expect((await evalCase("execute", "run_command", { CommandLine: "Remove-Item -Recurse -Force ./dist" })).decision).toBe("deny");
+      expect((await evalCase("read", "read_file", { Path: ".env.local" })).decision).toBe("deny");
+      expect((await evalCase("edit", "edit_file", { TargetFile: "src/index.ts" })).decision).toBe("allow");
+    } finally {
+      await host.stop();
+    }
   });
 });

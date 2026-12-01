@@ -28,148 +28,10 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
-
-interface PresetRuleDef {
-  effect: PermissionRuleEffect;
-  toolKind: PermissionRuleToolKind;
-  pattern: string;
-  priority: number;
-  description: string;
-}
-
-interface SecurityPresetPack {
-  id: string;
-  labelKey: string;
-  descKey: string;
-  badgeEffect: PermissionRuleEffect;
-  rules: PresetRuleDef[];
-}
-
-const SECURITY_PRESET_PACKS: SecurityPresetPack[] = [
-  {
-    id: "preset-block-secrets",
-    labelKey: "secPresetBlockSecretsTitle",
-    descKey: "secPresetBlockSecretsDesc",
-    badgeEffect: "deny",
-    rules: [
-      {
-        effect: "deny",
-        toolKind: "read",
-        pattern: "**/.env*",
-        priority: 10,
-        description: "Block reading .env credential files",
-      },
-      {
-        effect: "deny",
-        toolKind: "read",
-        pattern: "**/*.pem",
-        priority: 10,
-        description: "Block reading PEM private key / certificate files",
-      },
-      {
-        effect: "deny",
-        toolKind: "read",
-        pattern: "**/*.key",
-        priority: 10,
-        description: "Block reading .key private key files",
-      },
-      {
-        effect: "deny",
-        toolKind: "read",
-        pattern: "**/id_rsa*",
-        priority: 10,
-        description: "Block reading SSH id_rsa key files",
-      },
-    ],
-  },
-  {
-    id: "preset-block-destructive",
-    labelKey: "secPresetBlockDestructiveTitle",
-    descKey: "secPresetBlockDestructiveDesc",
-    badgeEffect: "deny",
-    rules: [
-      {
-        effect: "deny",
-        toolKind: "execute",
-        pattern: "rm -rf *",
-        priority: 10,
-        description: "Block destructive recursive deletion",
-      },
-      {
-        effect: "deny",
-        toolKind: "execute",
-        pattern: "git push --force*",
-        priority: 10,
-        description: "Block destructive git force push",
-      },
-      {
-        effect: "deny",
-        toolKind: "execute",
-        pattern: "git reset --hard*",
-        priority: 10,
-        description: "Block destructive git hard reset",
-      },
-    ],
-  },
-  {
-    id: "preset-ask-git-push",
-    labelKey: "secPresetAskGitPushTitle",
-    descKey: "secPresetAskGitPushDesc",
-    badgeEffect: "ask",
-    rules: [
-      {
-        effect: "ask",
-        toolKind: "execute",
-        pattern: "git push*",
-        priority: 30,
-        description: "Always require confirmation before pushing to remote",
-      },
-    ],
-  },
-  {
-    id: "preset-allow-safe-dev",
-    labelKey: "secPresetAllowSafeDevTitle",
-    descKey: "secPresetAllowSafeDevDesc",
-    badgeEffect: "allow",
-    rules: [
-      {
-        effect: "allow",
-        toolKind: "execute",
-        pattern: "pnpm test*",
-        priority: 80,
-        description: "Auto-approve pnpm test runs",
-      },
-      {
-        effect: "allow",
-        toolKind: "execute",
-        pattern: "pnpm typecheck*",
-        priority: 80,
-        description: "Auto-approve pnpm typecheck runs",
-      },
-      {
-        effect: "allow",
-        toolKind: "execute",
-        pattern: "cargo test*",
-        priority: 80,
-        description: "Auto-approve Rust cargo test runs",
-      },
-      {
-        effect: "allow",
-        toolKind: "execute",
-        pattern: "git status*",
-        priority: 80,
-        description: "Auto-approve read-only git status",
-      },
-      {
-        effect: "allow",
-        toolKind: "execute",
-        pattern: "git diff*",
-        priority: 80,
-        description: "Auto-approve read-only git diff",
-      },
-    ],
-  },
-];
+import {
+  SECURITY_PRESET_PACKS,
+  type SecurityPresetPack,
+} from "./securityRulePresets.ts";
 
 const TOOL_KINDS: PermissionRuleToolKind[] = ["*", "read", "edit", "execute", "search", "other"];
 const HOOK_EVENTS: LifecycleHookEvent[] = ["PreToolUse", "PostToolUse", "Stop"];
@@ -656,7 +518,11 @@ export function SecurityRulesSection() {
               {SECURITY_PRESET_PACKS.map((pack) => (
                 <div
                   key={pack.id}
-                  className="flex flex-col justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5"
+                  className={`flex flex-col justify-between gap-2 rounded-lg border bg-[var(--bg-surface)] p-2.5 ${
+                    pack.featured
+                      ? "border-[var(--status-success)]/40 sm:col-span-2"
+                      : "border-[var(--border-subtle)]"
+                  }`}
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2">
@@ -675,7 +541,9 @@ export function SecurityRulesSection() {
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate font-mono text-[10px] text-[var(--text-muted)]">
-                      {pack.rules.map((r) => r.pattern).join(", ")}
+                      {pack.previewKey
+                        ? t(pack.previewKey)
+                        : pack.rules.map((r) => r.pattern).join(", ")}
                     </span>
                     <button
                       type="button"
