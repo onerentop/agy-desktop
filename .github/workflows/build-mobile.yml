@@ -94,7 +94,7 @@ jobs:
           ls -lh apps/mobile/output/android/AGY-Remote-android.apk
 
       - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AGY-Remote-Android-APK
           path: apps/mobile/output/android/AGY-Remote-android.apk
@@ -564,7 +564,7 @@ jobs:
           rm -f "${RUNNER_TEMP}/build_certificate.p12" "${RUNNER_TEMP}/profile.mobileprovision" "${RUNNER_TEMP}/profile.plist" || true
 
       - name: Upload iOS IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AGY-Remote-iOS-IPA
           path: apps/mobile/output/ios/*.ipa
