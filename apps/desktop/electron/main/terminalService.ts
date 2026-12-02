@@ -3,8 +3,39 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { DetectedTerminalPort } from "@agy-desktop/shared";
 
 const MAX_BUFFER_CHARS = 120_000;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI escape codes for port scanning
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const LOCAL_DEV_URL_RE =
+  /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{4,5})(\/[^\s"'<>)\]]*)?/gi;
+
+export function extractLocalDevServerUrls(
+  chunk: string,
+): Array<{ port: number; url: string }> {
+  if (!chunk) return [];
+  const clean = chunk.replace(ANSI_ESCAPE_RE, "");
+  const found: Array<{ port: number; url: string }> = [];
+  const seen = new Set<number>();
+  LOCAL_DEV_URL_RE.lastIndex = 0;
+  let match = LOCAL_DEV_URL_RE.exec(clean);
+  while (match !== null) {
+    const port = Number.parseInt(match[2] ?? "", 10);
+    if (Number.isInteger(port) && port >= 1024 && port <= 65535 && !seen.has(port)) {
+      seen.add(port);
+      const rawPath = (match[3] ?? "/").replace(/[.,;!?]+$/, "") || "/";
+      const proto = match[0].toLowerCase().startsWith("https://") ? "https" : "http";
+      found.push({
+        port,
+        url: `${proto}://127.0.0.1:${port}${rawPath}`,
+      });
+    }
+    match = LOCAL_DEV_URL_RE.exec(clean);
+  }
+  LOCAL_DEV_URL_RE.lastIndex = 0;
+  return found;
+}
 
 export interface TerminalSessionSummary {
   id: string;
@@ -27,19 +58,47 @@ interface ManagedTerminal {
 /**
  * Lightweight, zero-native-addon interactive shell manager for AGY Desktop's built-in terminal drawer.
  * Keeps a persistent shell process per terminal tab, streams stdout/stderr chunks to the renderer,
- * accepts live stdin commands, and cleanly tears down process trees on close/quit.
+ * detects local dev-server listening URLs/ports, accepts live stdin commands, and cleanly tears down
+ * process trees on close/quit.
  */
 export class InteractiveTerminalService {
   private readonly terminals = new Map<string, ManagedTerminal>();
+  private readonly detectedPorts = new Map<string, DetectedTerminalPort>();
   private readonly onDataCallback: (event: { id: string; chunk: string }) => void;
   private readonly onExitCallback: (event: { id: string; exitCode: number | null }) => void;
+  private readonly onPortDetectedCallback?: (event: DetectedTerminalPort) => void;
 
   constructor(callbacks: {
     onData: (event: { id: string; chunk: string }) => void;
     onExit: (event: { id: string; exitCode: number | null }) => void;
+    onPortDetected?: (event: DetectedTerminalPort) => void;
   }) {
     this.onDataCallback = callbacks.onData;
     this.onExitCallback = callbacks.onExit;
+    this.onPortDetectedCallback = callbacks.onPortDetected;
+  }
+
+  list(): TerminalSessionSummary[] {
+    return [...this.terminals.values()].map((t) => ({
+      id: t.id,
+      cwd: t.cwd,
+      shell: t.shell,
+      running: t.running,
+      startedAt: t.startedAt,
+    }));
+  }
+
+  listDetectedPorts(): DetectedTerminalPort[] {
+    const active: DetectedTerminalPort[] = [];
+    for (const [key, item] of this.detectedPorts.entries()) {
+      const term = this.terminals.get(item.terminalId);
+      if (!term || !term.running) {
+        this.detectedPorts.delete(key);
+        continue;
+      }
+      active.push(item);
+    }
+    return active.sort((a, b) => b.detectedAt - a.detectedAt);
   }
 
   private resolveShell(): { command: string; args: string[]; label: string } {
@@ -123,12 +182,30 @@ export class InteractiveTerminalService {
       if (!chunk) return;
       entry.buffer = (entry.buffer + chunk).slice(-MAX_BUFFER_CHARS);
       this.onDataCallback({ id, chunk });
+      const urls = extractLocalDevServerUrls(chunk);
+      for (const found of urls) {
+        const key = `${id}:${found.port}`;
+        const prev = this.detectedPorts.get(key);
+        const now = Date.now();
+        if (!prev || prev.url !== found.url || now - prev.detectedAt > 5_000) {
+          const detected: DetectedTerminalPort = {
+            terminalId: id,
+            port: found.port,
+            url: found.url,
+            cwd: entry.cwd,
+            detectedAt: now,
+          };
+          this.detectedPorts.set(key, detected);
+          this.onPortDetectedCallback?.(detected);
+        }
+      }
     };
 
     child.stdout.on("data", pushChunk);
     child.stderr.on("data", pushChunk);
     child.once("close", (code) => {
       entry.running = false;
+      this.clearDetectedPortsForTerminal(id);
       const footer = `\n[Process exited with code ${String(code ?? 0)}]\n`;
       entry.buffer = (entry.buffer + footer).slice(-MAX_BUFFER_CHARS);
       this.onDataCallback({ id, chunk: footer });
@@ -195,8 +272,17 @@ export class InteractiveTerminalService {
     const entry = this.terminals.get(id);
     if (!entry) return;
     this.terminals.delete(id);
+    this.clearDetectedPortsForTerminal(id);
     if (entry.running) {
       this.killTree(entry.child);
+    }
+  }
+
+  private clearDetectedPortsForTerminal(terminalId: string): void {
+    for (const [key, item] of this.detectedPorts.entries()) {
+      if (item.terminalId === terminalId) {
+        this.detectedPorts.delete(key);
+      }
     }
   }
 

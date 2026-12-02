@@ -10,6 +10,7 @@ import type {
   PreviewPickedElement,
   PreviewTabState,
   PreviewTabsState,
+  PreviewViewportPreset,
 } from "@agy-desktop/shared";
 import { type BrowserWindow, type WebContents, WebContentsView } from "electron";
 import {
@@ -272,6 +273,18 @@ export function isAllowedPreviewNavigation(url: string, allowedLocalDir: string 
 
 const MAX_CONSOLE_ENTRIES_PER_TAB = 80;
 const PICKER_CONSOLE_PREFIX = "__AGY_PICKER__:";
+const MOBILE_EMULATION_USER_AGENT =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+
+const VIEWPORT_PRESET_SIZES: Record<
+  Exclude<PreviewViewportPreset, "desktop">,
+  { width: number; height: number; mobile: boolean }
+> = {
+  mobile: { width: 390, height: 844, mobile: true },
+  "mobile-landscape": { width: 844, height: 390, mobile: true },
+  tablet: { width: 768, height: 1024, mobile: true },
+  "tablet-landscape": { width: 1024, height: 768, mobile: true },
+};
 
 interface PreviewTabEntry {
   tabId: string;
@@ -286,6 +299,8 @@ interface PreviewTabEntry {
   pickerActive: boolean;
   pickerNonce: string | null;
   choiceNonce: string | null;
+  viewportPreset: PreviewViewportPreset;
+  defaultUserAgent: string;
 }
 
 export interface PreviewViewCallbacks {
@@ -393,7 +408,58 @@ export class PreviewViewManager implements PreviewBrowserController {
       localFilePath: entry.localFilePath,
       consoleErrorCount: entry.consoleEntries.filter((c) => c.level === "error").length,
       pickerActive: entry.pickerActive,
+      viewportPreset: entry.viewportPreset,
     };
+  }
+
+  private computeBoundsForEntry(entry: PreviewTabEntry, container: PreviewBounds): PreviewBounds {
+    const clamped = this.clampBounds(container);
+    if (entry.viewportPreset === "desktop") {
+      return clamped;
+    }
+    const spec = VIEWPORT_PRESET_SIZES[entry.viewportPreset];
+    const padX = 12;
+    const padY = 12;
+    const maxW = Math.max(0, clamped.width - padX * 2);
+    const maxH = Math.max(0, clamped.height - padY * 2);
+    if (maxW === 0 || maxH === 0) return clamped;
+    const scale = Math.min(1, maxW / spec.width, maxH / spec.height);
+    const width = Math.max(200, Math.round(spec.width * scale));
+    const height = Math.max(200, Math.round(spec.height * scale));
+    const x = clamped.x + Math.max(0, Math.floor((clamped.width - width) / 2));
+    const y = clamped.y + Math.max(0, Math.floor((clamped.height - height) / 2));
+    return { x, y, width, height };
+  }
+
+  private applyViewportEmulation(entry: PreviewTabEntry, applyBounds = true): void {
+    const wc = entry.view.webContents;
+    if (wc.isDestroyed()) return;
+    if (applyBounds && this.lastBounds && this.attachedTabId === entry.tabId) {
+      entry.view.setBounds(this.computeBoundsForEntry(entry, this.lastBounds));
+    }
+    try {
+      if (entry.viewportPreset === "desktop") {
+        wc.disableDeviceEmulation();
+        if (entry.defaultUserAgent && wc.getUserAgent() !== entry.defaultUserAgent) {
+          wc.setUserAgent(entry.defaultUserAgent);
+        }
+      } else {
+        const spec = VIEWPORT_PRESET_SIZES[entry.viewportPreset];
+        if (wc.getUserAgent() !== MOBILE_EMULATION_USER_AGENT) {
+          wc.setUserAgent(MOBILE_EMULATION_USER_AGENT);
+        }
+        wc.enableDeviceEmulation({
+          screenPosition: spec.mobile ? "mobile" : "desktop",
+          screenSize: { width: spec.width, height: spec.height },
+          viewPosition: { x: 0, y: 0 },
+          deviceScaleFactor: 2,
+          viewSize: { width: spec.width, height: spec.height },
+          scale: 1,
+        });
+      }
+    } catch {
+      // ignore emulation errors when WebContents is mid-teardown
+    }
   }
 
   getState(): PreviewTabsState {
@@ -433,7 +499,9 @@ export class PreviewViewManager implements PreviewBrowserController {
     if (!win || !this.activeTabId || !this.lastBounds) return;
     if (this.attachedTabId === this.activeTabId) {
       const current = this.tabs.get(this.activeTabId);
-      current?.view.setBounds(this.clampBounds(this.lastBounds));
+      if (current) {
+        current.view.setBounds(this.computeBoundsForEntry(current, this.lastBounds));
+      }
       this.notifyAttached();
       return;
     }
@@ -441,8 +509,9 @@ export class PreviewViewManager implements PreviewBrowserController {
     const next = this.tabs.get(this.activeTabId);
     if (!next) return;
     win.contentView.addChildView(next.view);
-    next.view.setBounds(this.clampBounds(this.lastBounds));
+    next.view.setBounds(this.computeBoundsForEntry(next, this.lastBounds));
     this.attachedTabId = next.tabId;
+    this.applyViewportEmulation(next, false);
     this.notifyAttached();
   }
 
@@ -479,6 +548,8 @@ export class PreviewViewManager implements PreviewBrowserController {
       pickerActive: false,
       pickerNonce: null,
       choiceNonce: null,
+      viewportPreset: "desktop",
+      defaultUserAgent: view.webContents.getUserAgent(),
     };
 
     const pushConsoleEntry = (item: Omit<PreviewConsoleEntry, "id" | "timestamp">) => {
@@ -523,6 +594,9 @@ export class PreviewViewManager implements PreviewBrowserController {
           .catch(() => {});
       } else {
         entry.choiceNonce = null;
+      }
+      if (entry.viewportPreset !== "desktop") {
+        this.applyViewportEmulation(entry, false);
       }
     });
     view.webContents.on("did-navigate", (_ev, url) => {
@@ -763,8 +837,21 @@ export class PreviewViewManager implements PreviewBrowserController {
     this.lastBounds = this.clampBounds(bounds);
     if (!this.attachedTabId) return;
     const entry = this.tabs.get(this.attachedTabId);
-    entry?.view.setBounds(this.lastBounds);
+    if (entry) {
+      entry.view.setBounds(this.computeBoundsForEntry(entry, this.lastBounds));
+    }
     this.notifyAttached();
+  }
+
+  setViewportPreset(preset: PreviewViewportPreset, tabId?: string): PreviewTabsState {
+    const entry =
+      (tabId ? this.tabs.get(tabId) : null) ??
+      (this.activeTabId ? this.tabs.get(this.activeTabId) : null);
+    if (!entry) return this.getState();
+    entry.viewportPreset = preset;
+    this.applyViewportEmulation(entry, true);
+    this.emit();
+    return this.getState();
   }
 
   async navigate(url: string, tabId?: string): Promise<PreviewTabsState> {

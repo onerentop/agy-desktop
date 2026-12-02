@@ -9,6 +9,7 @@ import {
   Columns2,
   GitBranch,
   GitCommit,
+  GitFork,
   GitMerge,
   GitPullRequest,
   History,
@@ -36,6 +37,7 @@ import {
   GitBranchSwitcherBar,
   GitCommitHistoryView,
   GitDeliveryView,
+  IssueTrackerView,
 } from "./GitDeliveryPanel.tsx";
 import { buildSplitDiffRows } from "./splitDiffUtils.ts";
 
@@ -685,11 +687,12 @@ export function ReviewTab({
   const worktreeStatusBySession = useAppStore((s) => s.worktreeStatusBySession);
   const refreshWorktreeStatus = useAppStore((s) => s.refreshWorktreeStatus);
   const refreshProjectsAndSessions = useAppStore((s) => s.refreshProjectsAndSessions);
+  const selectSession = useAppStore((s) => s.selectSession);
   const openWorktreeMergeModal = useAppStore((s) => s.openWorktreeMergeModal);
   const insertComposerText = useAppStore((s) => s.insertComposerText);
   const showToast = useAppStore((s) => s.showToast);
 
-  const [panelTab, setPanelTab] = useState<"diff" | "delivery" | "history">("diff");
+  const [panelTab, setPanelTab] = useState<"diff" | "delivery" | "issues" | "history">("diff");
   const [subMode, setSubMode] = useState<"turns" | "working">("turns");
   const [diffViewMode, setDiffViewMode] = useState<DiffViewMode>("unified");
   const [snapshots, setSnapshots] = useState<ReviewSnapshot[]>([]);
@@ -952,6 +955,36 @@ export function ReviewTab({
       } else if (res.ok) {
         showToast(t("rolledBackTurnMsg", { count: res.rolledBackPaths.length }), "success");
         await load();
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForkTurn = async (turnId: string, createWorktree: boolean) => {
+    if (!sessionId) return;
+    setBusy(true);
+    try {
+      const res = await window.agyDesktop.sessions.forkAtTurn({
+        sessionId,
+        turnId,
+        createWorktree,
+      });
+      await refreshProjectsAndSessions();
+      await selectSession(res.session.id);
+      if (res.warning) {
+        showToast(res.warning, "info");
+      } else {
+        showToast(
+          createWorktree
+            ? res.worktreeApplied
+              ? "已从检查点分叉并创建隔离 Worktree（已还原当时代码树）"
+              : "已从检查点分叉并创建隔离 Worktree"
+            : "已从检查点分叉新会话",
+          "success",
+        );
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
@@ -1393,17 +1426,41 @@ export function ReviewTab({
                           <span className="text-[var(--status-error)]">-{group.del}</span>
                         </span>
                       </div>
-                      {!allRolledBack && (
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          disabled={busy}
-                          onClick={() => void handleRollbackTurn(group.turnId)}
-                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--status-error)]/10 hover:text-[var(--status-error)] disabled:opacity-40"
+                          disabled={busy || !sessionId}
+                          onClick={() => void handleForkTurn(group.turnId, false)}
+                          title="从该轮检查点分叉新对话（保留原会话完整历史）"
+                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                         >
-                          <RotateCcw className="h-2.5 w-2.5" />
-                          <span>{t("rollbackTurn")}</span>
+                          <GitFork className="h-2.5 w-2.5" />
+                          <span>分叉</span>
                         </button>
-                      )}
+                        {isGitRepo && (
+                          <button
+                            type="button"
+                            disabled={busy || !sessionId}
+                            onClick={() => void handleForkTurn(group.turnId, true)}
+                            title="从该轮检查点创建独立 Git Worktree 并还原当时代码树"
+                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--accent-neutral)]/15 hover:text-[var(--text-primary)] disabled:opacity-40"
+                          >
+                            <GitBranch className="h-2.5 w-2.5" />
+                            <span>Worktree分叉</span>
+                          </button>
+                        )}
+                        {!allRolledBack && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleRollbackTurn(group.turnId)}
+                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--status-error)]/10 hover:text-[var(--status-error)] disabled:opacity-40"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            <span>{t("rollbackTurn")}</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {/* Turn Snapshot Cards */}
@@ -1642,6 +1699,18 @@ export function ReviewTab({
             </button>
             <button
               type="button"
+              onClick={() => setPanelTab("issues")}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+                panelTab === "issues"
+                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <GitBranch className="h-3 w-3" />
+              <span className="truncate">工单</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setPanelTab("history")}
               className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
                 panelTab === "history"
@@ -1660,8 +1729,17 @@ export function ReviewTab({
         <GitDeliveryView
           projectPath={projectPath}
           baseBranch={session?.worktreeBaseBranch ?? null}
+          issueRef={session?.issueRef ?? null}
           onDispatchFixPrompt={handleDispatchDeliveryPrompt}
           onAfterPush={() => void load()}
+        />
+      ) : panelTab === "issues" && isGitRepo && projectPath ? (
+        <IssueTrackerView
+          projectId={session?.projectId ?? null}
+          projectPath={mainProjectPath ?? projectPath}
+          onSessionCreated={(newSessionId) => {
+            void selectSession(newSessionId);
+          }}
         />
       ) : panelTab === "history" && isGitRepo && projectPath ? (
         <GitCommitHistoryView projectPath={projectPath} />

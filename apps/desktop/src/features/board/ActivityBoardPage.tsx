@@ -694,6 +694,13 @@ export function ActivityBoardPage() {
                     <div className="mt-1.5 text-xl font-semibold">
                       {usageReport.cacheHitRatePct.toFixed(1)}%
                     </div>
+                    {usageReport.totalCachedReadTokens > 0 && (
+                      <div className="mt-1 text-[11px] text-[var(--status-success)]">
+                        {isZh
+                          ? `缓存读取 ${formatCompactTokens(usageReport.totalCachedReadTokens)} · 约省 $${((usageReport.totalCachedReadTokens / 1_000_000) * 2.25).toFixed(3)}`
+                          : `Cached ${formatCompactTokens(usageReport.totalCachedReadTokens)} · ~$${((usageReport.totalCachedReadTokens / 1_000_000) * 2.25).toFixed(3)} saved`}
+                      </div>
+                    )}
                   </div>
                 </div>
 

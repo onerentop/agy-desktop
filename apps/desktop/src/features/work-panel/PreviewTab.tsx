@@ -1,8 +1,10 @@
 import type {
+  DetectedTerminalPort,
   PreviewChoiceSelection,
   PreviewConsoleEntry,
   PreviewTabState,
   PreviewTabsState,
+  PreviewViewportPreset,
 } from "@agy-desktop/shared";
 import {
   ArrowLeft,
@@ -13,10 +15,15 @@ import {
   ExternalLink,
   Flame,
   Globe,
+  Monitor,
   Pause,
   Plus,
   RefreshCw,
+  RotateCw,
   Send,
+  Smartphone,
+  Tablet,
+  Terminal,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -55,6 +62,7 @@ export function PreviewTab({ suspended }: { suspended: boolean }) {
   const [consoleEntries, setConsoleEntries] = useState<PreviewConsoleEntry[]>([]);
   const [selectedChoice, setSelectedChoice] = useState<PreviewChoiceSelection | null>(null);
   const [sendingChoice, setSendingChoice] = useState(false);
+  const [detectedPorts, setDetectedPorts] = useState<DetectedTerminalPort[]>([]);
 
   const activeTab: PreviewTabState | null =
     tabsState.tabs.find((tab) => tab.tabId === tabsState.activeTabId) ?? tabsState.tabs[0] ?? null;
@@ -139,12 +147,26 @@ export function PreviewTab({ suspended }: { suspended: boolean }) {
         return curr;
       });
     });
+    void window.agyDesktop.terminal
+      .listDetectedPorts()
+      .then((ports) => {
+        if (active && Array.isArray(ports)) setDetectedPorts(ports.slice(0, 6));
+      })
+      .catch(() => {});
+    const unsubPort = window.agyDesktop.terminal.onPortDetected((detected) => {
+      if (!active) return;
+      setDetectedPorts((prev) => {
+        const filtered = prev.filter((item) => item.url !== detected.url);
+        return [detected, ...filtered].slice(0, 6);
+      });
+    });
     return () => {
       active = false;
       unsubState();
       unsubPicked();
       unsubChoice();
       unsubConsole();
+      unsubPort();
     };
   }, [insertComposerText, sendChoiceToActiveSession, showToast, t]);
 
@@ -388,6 +410,85 @@ export function PreviewTab({ suspended }: { suspended: boolean }) {
           />
         </div>
 
+        {/* Viewport Emulation Preset Pill */}
+        <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+          {(
+            [
+              {
+                key: "desktop" as const,
+                icon: Monitor,
+                title: "桌面视图 (100%)",
+                isActive: (activeTab?.viewportPreset ?? "desktop") === "desktop",
+              },
+              {
+                key: "mobile" as const,
+                icon: Smartphone,
+                title: "手机视口 (390×844)",
+                isActive:
+                  activeTab?.viewportPreset === "mobile" ||
+                  activeTab?.viewportPreset === "mobile-landscape",
+              },
+              {
+                key: "tablet" as const,
+                icon: Tablet,
+                title: "平板视口 (768×1024)",
+                isActive:
+                  activeTab?.viewportPreset === "tablet" ||
+                  activeTab?.viewportPreset === "tablet-landscape",
+              },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                disabled={!activeTab}
+                title={item.title}
+                onClick={async () => {
+                  const next = await window.agyDesktop.preview.setViewportPreset(
+                    item.key,
+                    activeTab?.tabId,
+                  );
+                  setTabsState(next);
+                }}
+                className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors disabled:opacity-30 ${
+                  item.isActive
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+              </button>
+            );
+          })}
+          {activeTab && activeTab.viewportPreset && activeTab.viewportPreset !== "desktop" && (
+            <button
+              type="button"
+              title="旋转横竖屏"
+              onClick={async () => {
+                const cur = activeTab.viewportPreset ?? "desktop";
+                const toggled: PreviewViewportPreset =
+                  cur === "mobile"
+                    ? "mobile-landscape"
+                    : cur === "mobile-landscape"
+                      ? "mobile"
+                      : cur === "tablet"
+                        ? "tablet-landscape"
+                        : "tablet";
+                const next = await window.agyDesktop.preview.setViewportPreset(
+                  toggled,
+                  activeTab.tabId,
+                );
+                setTabsState(next);
+              }}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <RotateCw className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+
         {/* Grouped Right Action Pill */}
         <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
           <button
@@ -438,6 +539,29 @@ export function PreviewTab({ suspended }: { suspended: boolean }) {
           </button>
         </div>
       </div>
+
+      {/* Detected Local Dev Server Ports Bar */}
+      {detectedPorts.length > 0 && (
+        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/60 px-2.5 py-1 text-[11px]">
+          <Terminal className="h-3 w-3 shrink-0 text-[var(--status-success)]" />
+          <span className="shrink-0 text-[var(--text-muted)]">探测到服务:</span>
+          {detectedPorts.map((item) => (
+            <button
+              key={`${item.terminalId}-${item.port}`}
+              type="button"
+              onClick={() => void handleNavigate(item.url)}
+              title={`点击预览 ${item.url}`}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] transition-colors ${
+                activeTabUrl === item.url
+                  ? "border-[var(--status-success)]/50 bg-[var(--status-success)]/15 text-[var(--status-success)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span>:{item.port}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Element Picker Active Banner */}
       {activeTab?.pickerActive && (

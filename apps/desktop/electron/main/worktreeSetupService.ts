@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { isWithinRoot } from "./previewView.ts";
@@ -14,7 +14,213 @@ export interface WorktreeSetupConfig {
   "setup-worktree"?: string[];
   "setup-worktree-windows"?: string[];
   "setup-worktree-unix"?: string[];
+  /** Optional teardown shell commands executed before deleting/cleaning up a worktree */
+  teardown?: string[];
+  "teardown-windows"?: string[];
+  "teardown-unix"?: string[];
   timeoutMs?: number;
+}
+
+export interface WorktreeTeardownResult {
+  ran: boolean;
+  configSource: string | null;
+  blockedUntrusted?: boolean;
+  commands: WorktreeSetupResult["commands"];
+  errors: string[];
+}
+
+export interface WorktreeIncludeRule {
+  pattern: string;
+  negated: boolean;
+  dirOnly: boolean;
+  anchored: boolean;
+}
+
+const MAX_WORKTREE_INCLUDE_FILES = 500;
+const MAX_WORKTREE_INCLUDE_TOTAL_BYTES = 100 * 1024 * 1024; // 100 MiB safety cap
+const FORBIDDEN_INCLUDE_SEGMENTS = new Set([".git", "node_modules"]);
+
+/**
+ * Parses `.worktreeinclude` using standard `.gitignore` semantics (comments `#`, negation `!`,
+ * directory-only trailing `/`, root-anchored leading `/`).
+ */
+export function parseWorktreeIncludeRules(raw: string): WorktreeIncludeRule[] {
+  const rules: WorktreeIncludeRule[] = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    let body = trimmed;
+    let negated = false;
+    if (body.startsWith("!")) {
+      negated = true;
+      body = body.slice(1).trim();
+    }
+    if (!body) continue;
+    const anchored = body.startsWith("/");
+    if (anchored) body = body.slice(1);
+    const dirOnly = body.endsWith("/");
+    if (dirOnly) body = body.replace(/\/+$/, "");
+    body = body.replace(/\\/g, "/");
+    if (!body) continue;
+    rules.push({ pattern: body, negated, dirOnly, anchored });
+  }
+  return rules;
+}
+
+function globToRegExp(glob: string): RegExp {
+  let rx = "^";
+  let i = 0;
+  while (i < glob.length) {
+    const ch = glob[i]!;
+    if (ch === "*") {
+      if (glob[i + 1] === "*") {
+        if (glob[i + 2] === "/") {
+          rx += "(?:.*/)?";
+          i += 3;
+        } else {
+          rx += ".*";
+          i += 2;
+        }
+      } else {
+        rx += "[^/]*";
+        i += 1;
+      }
+    } else if (ch === "?") {
+      rx += "[^/]";
+      i += 1;
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      rx += `\\${ch}`;
+      i += 1;
+    } else {
+      rx += ch;
+      i += 1;
+    }
+  }
+  rx += "$";
+  return new RegExp(rx, process.platform === "win32" ? "i" : "");
+}
+
+function singleRuleMatches(rule: WorktreeIncludeRule, relPosix: string): boolean {
+  const norm = relPosix.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!norm) return false;
+  if (rule.dirOnly) {
+    const prefix = rule.pattern;
+    if (rule.anchored || prefix.includes("/")) {
+      const re = globToRegExp(`${prefix}/**`);
+      return re.test(norm);
+    }
+    const segRe = globToRegExp(prefix);
+    const parts = norm.split("/");
+    return parts.slice(0, -1).some((seg) => segRe.test(seg));
+  }
+  if (rule.anchored || rule.pattern.includes("/")) {
+    return globToRegExp(rule.pattern).test(norm);
+  }
+  const base = norm.split("/").pop() ?? norm;
+  return globToRegExp(rule.pattern).test(base) || globToRegExp(rule.pattern).test(norm);
+}
+
+/**
+ * Evaluates a gitignored relative file path against parsed `.worktreeinclude` rules.
+ * Always rejects `.git/` and `node_modules/` segments to prevent catastrophic disk bloat.
+ */
+export function matchWorktreeIncludePath(
+  relPosix: string,
+  rules: readonly WorktreeIncludeRule[],
+): boolean {
+  const norm = relPosix.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!norm || norm.includes("..")) return false;
+  const segments = norm.split("/");
+  if (segments.some((seg) => FORBIDDEN_INCLUDE_SEGMENTS.has(seg.toLowerCase()))) {
+    return false;
+  }
+  let matched = false;
+  for (const rule of rules) {
+    if (singleRuleMatches(rule, norm)) {
+      matched = !rule.negated;
+    }
+  }
+  return matched;
+}
+
+/**
+ * Discovers gitignored files in `projectPath` that match `<projectPath>/.worktreeinclude`
+ * (Claude Code double-safety semantics: tracked files are never duplicated).
+ */
+export function collectWorktreeIncludeFiles(projectPath: string): {
+  present: boolean;
+  files: string[];
+  warnings: string[];
+} {
+  const includeFile = path.join(projectPath, ".worktreeinclude");
+  if (!fs.existsSync(includeFile)) {
+    return { present: false, files: [], warnings: [] };
+  }
+  let raw: string;
+  try {
+    if (!fs.statSync(includeFile).isFile()) {
+      return { present: false, files: [], warnings: [] };
+    }
+    raw = fs.readFileSync(includeFile, "utf8");
+  } catch {
+    return { present: false, files: [], warnings: [] };
+  }
+
+  const rules = parseWorktreeIncludeRules(raw);
+  if (rules.length === 0) {
+    return { present: true, files: [], warnings: [] };
+  }
+
+  const warnings: string[] = [];
+  let rawList: string;
+  try {
+    rawList = execFileSync(
+      "git",
+      ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+      {
+        cwd: projectPath,
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+        windowsHide: true,
+      },
+    );
+  } catch (err) {
+    warnings.push(
+      `Skipped .worktreeinclude (failed to query gitignored files: ${err instanceof Error ? err.message : String(err)})`,
+    );
+    return { present: true, files: [], warnings };
+  }
+
+  const selected: string[] = [];
+  let totalBytes = 0;
+  for (const entry of rawList.split("\0")) {
+    const rel = entry.trim();
+    if (!rel) continue;
+    if (!matchWorktreeIncludePath(rel, rules)) continue;
+    const full = path.resolve(projectPath, rel);
+    if (!isWithinRoot(projectPath, full)) continue;
+    try {
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      if (selected.length >= MAX_WORKTREE_INCLUDE_FILES) {
+        warnings.push(
+          `.worktreeinclude file count cap (${MAX_WORKTREE_INCLUDE_FILES}) reached; remaining files skipped.`,
+        );
+        break;
+      }
+      if (totalBytes + st.size > MAX_WORKTREE_INCLUDE_TOTAL_BYTES) {
+        warnings.push(
+          `.worktreeinclude total size cap (100 MiB) reached at ${rel}; remaining files skipped.`,
+        );
+        break;
+      }
+      totalBytes += st.size;
+      selected.push(rel);
+    } catch {
+      // ignore vanished files
+    }
+  }
+  return { present: true, files: selected, warnings };
 }
 
 export interface WorktreeSetupResult {
@@ -45,6 +251,7 @@ export function loadWorktreeSetupConfig(projectPath: string): {
   configSource: string | null;
   copyFiles: string[];
   commands: string[];
+  teardownCommands: string[];
   timeoutMs: number;
 } {
   const candidates = [
@@ -78,6 +285,19 @@ export function loadWorktreeSetupConfig(projectPath: string): {
       const commands = rawCommands.filter(
         (x): x is string => typeof x === "string" && x.trim().length > 0,
       );
+
+      const platformTeardown =
+        process.platform === "win32" ? parsed["teardown-windows"] : parsed["teardown-unix"];
+      const rawTeardown =
+        Array.isArray(platformTeardown) && platformTeardown.length > 0
+          ? platformTeardown
+          : Array.isArray(parsed.teardown)
+            ? parsed.teardown
+            : [];
+      const teardownCommands = rawTeardown.filter(
+        (x): x is string => typeof x === "string" && x.trim().length > 0,
+      );
+
       const timeoutMs =
         typeof parsed.timeoutMs === "number" && Number.isFinite(parsed.timeoutMs)
           ? Math.max(2_000, Math.min(MAX_CMD_TIMEOUT_MS, Math.round(parsed.timeoutMs)))
@@ -87,6 +307,7 @@ export function loadWorktreeSetupConfig(projectPath: string): {
         configSource: path.relative(projectPath, filePath).replace(/\\/g, "/"),
         copyFiles,
         commands,
+        teardownCommands,
         timeoutMs,
       };
     } catch {
@@ -98,6 +319,7 @@ export function loadWorktreeSetupConfig(projectPath: string): {
     configSource: null,
     copyFiles: [],
     commands: [],
+    teardownCommands: [],
     timeoutMs: DEFAULT_CMD_TIMEOUT_MS,
   };
 }
@@ -192,13 +414,62 @@ export async function runWorktreeSetup(input: {
   onLog?: (level: "info" | "warn", message: string) => void;
 }): Promise<WorktreeSetupResult> {
   const loaded = loadWorktreeSetupConfig(input.projectPath);
+  const includeScan = collectWorktreeIncludeFiles(input.projectPath);
+
+  const copiedFiles: string[] = [];
+  const commands: WorktreeSetupResult["commands"] = [];
+  const errors: string[] = [...includeScan.warnings];
+  const copiedSet = new Set<string>();
+
+  const copySingleRelativeFile = (rel: string, label: string) => {
+    const cleaned = rel.trim().replace(/^[\\/]+/, "");
+    if (!cleaned || path.isAbsolute(rel)) {
+      errors.push(`Skipped invalid ${label} entry: ${rel}`);
+      return;
+    }
+    const dedupeKey = process.platform === "win32" ? cleaned.toLowerCase() : cleaned;
+    if (copiedSet.has(dedupeKey)) return;
+    const src = path.resolve(input.projectPath, cleaned);
+    const dst = path.resolve(input.worktreePath, cleaned);
+    if (!isWithinRoot(input.projectPath, src) || !isWithinRoot(input.worktreePath, dst)) {
+      errors.push(`Blocked path traversal in ${label}: ${rel}`);
+      return;
+    }
+    try {
+      const st = fs.lstatSync(src);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return;
+      }
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+      copiedSet.add(dedupeKey);
+      copiedFiles.push(cleaned);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return;
+      errors.push(`Failed to copy ${cleaned}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  // Pure file copying via `.worktreeinclude` executes zero shell code and enforces gitignored-only
+  // double-safety + size/count caps, so it can safely run before checking script trust.
+  for (const rel of includeScan.files) {
+    copySingleRelativeFile(rel, ".worktreeinclude");
+  }
+
   if (!loaded.configSource || (loaded.copyFiles.length === 0 && loaded.commands.length === 0)) {
+    const ran = copiedFiles.length > 0;
+    if (ran || errors.length > 0) {
+      input.onLog?.(
+        errors.length > 0 ? "warn" : "info",
+        `Worktree .worktreeinclude finished: copied=${copiedFiles.length}, warnings=${errors.length}`,
+      );
+    }
     return {
-      ran: false,
-      configSource: loaded.configSource,
-      copiedFiles: [],
-      commands: [],
-      errors: [],
+      ran,
+      configSource: includeScan.present ? ".worktreeinclude" : loaded.configSource,
+      copiedFiles,
+      commands,
+      errors,
     };
   }
 
@@ -219,42 +490,19 @@ export async function runWorktreeSetup(input: {
       filePath: configFullPath,
       sha256,
     });
+    errors.push(msg);
     return {
-      ran: false,
+      ran: copiedFiles.length > 0,
       configSource: loaded.configSource,
       blockedUntrusted: true,
-      copiedFiles: [],
+      copiedFiles,
       commands: [],
-      errors: [msg],
+      errors,
     };
   }
 
-  const copiedFiles: string[] = [];
-  const commands: WorktreeSetupResult["commands"] = [];
-  const errors: string[] = [];
-
   for (const rel of loaded.copyFiles) {
-    const cleaned = rel.trim().replace(/^[\\/]+/, "");
-    if (!cleaned || path.isAbsolute(rel)) {
-      errors.push(`Skipped invalid copyFiles entry: ${rel}`);
-      continue;
-    }
-    const src = path.resolve(input.projectPath, cleaned);
-    const dst = path.resolve(input.worktreePath, cleaned);
-    if (!isWithinRoot(input.projectPath, src) || !isWithinRoot(input.worktreePath, dst)) {
-      errors.push(`Blocked path traversal in copyFiles: ${rel}`);
-      continue;
-    }
-    try {
-      if (!fs.existsSync(src) || !fs.statSync(src).isFile()) {
-        continue;
-      }
-      fs.mkdirSync(path.dirname(dst), { recursive: true });
-      fs.copyFileSync(src, dst);
-      copiedFiles.push(cleaned);
-    } catch (err) {
-      errors.push(`Failed to copy ${cleaned}: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    copySingleRelativeFile(rel, "copyFiles");
   }
 
   for (const cmd of loaded.commands) {
@@ -282,6 +530,84 @@ export async function runWorktreeSetup(input: {
     ran: true,
     configSource: loaded.configSource,
     copiedFiles,
+    commands,
+    errors,
+  };
+}
+
+/**
+ * Executes declarative worktree teardown commands (`teardown` / `teardown-windows` / `teardown-unix`)
+ * before a Git worktree is removed or cleaned up. Enforces the same SHA-256 workspace script trust gate.
+ */
+export async function runWorktreeTeardown(input: {
+  projectPath: string;
+  worktreePath: string;
+  branch?: string | null;
+  allowUntrustedConfig?: boolean;
+  isConfigTrusted?: (projectPath: string, relPath: string, fullPath: string) => boolean;
+  onLog?: (level: "info" | "warn", message: string) => void;
+}): Promise<WorktreeTeardownResult> {
+  const loaded = loadWorktreeSetupConfig(input.projectPath);
+  if (!loaded.configSource || loaded.teardownCommands.length === 0) {
+    return {
+      ran: false,
+      configSource: loaded.configSource,
+      commands: [],
+      errors: [],
+    };
+  }
+  if (!fs.existsSync(input.worktreePath)) {
+    return {
+      ran: false,
+      configSource: loaded.configSource,
+      commands: [],
+      errors: [],
+    };
+  }
+
+  const resolvedProject = path.resolve(input.projectPath);
+  const configFullPath = path.resolve(resolvedProject, loaded.configSource);
+  const trusted =
+    input.allowUntrustedConfig === true ||
+    (input.isConfigTrusted
+      ? input.isConfigTrusted(resolvedProject, loaded.configSource, configFullPath)
+      : isTrustedWorkspaceScript(resolvedProject, loaded.configSource, configFullPath));
+  if (!trusted) {
+    const msg = `Skipped untrusted worktree teardown config (${loaded.configSource}).`;
+    input.onLog?.("warn", msg);
+    return {
+      ran: false,
+      configSource: loaded.configSource,
+      blockedUntrusted: true,
+      commands: [],
+      errors: [msg],
+    };
+  }
+
+  const commands: WorktreeSetupResult["commands"] = [];
+  const errors: string[] = [];
+  for (const cmd of loaded.teardownCommands) {
+    const res = await runSetupCommand(cmd, {
+      cwd: input.worktreePath,
+      projectPath: input.projectPath,
+      branch: input.branch ?? null,
+      timeoutMs: loaded.timeoutMs,
+    });
+    commands.push(res);
+    if (!res.ok) {
+      const msg = `Worktree teardown command failed (${cmd}): ${res.output || `exit=${res.exitCode ?? "timeout"}`}`;
+      errors.push(msg);
+      input.onLog?.("warn", msg);
+    }
+  }
+
+  input.onLog?.(
+    errors.length > 0 ? "warn" : "info",
+    `Worktree teardown (${loaded.configSource}) finished: commands=${commands.length}, errors=${errors.length}`,
+  );
+  return {
+    ran: true,
+    configSource: loaded.configSource,
     commands,
     errors,
   };
