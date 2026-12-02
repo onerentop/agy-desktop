@@ -15,7 +15,7 @@ path = "src/main.rs"
 aes-gcm = "0.10"
 anyhow = "1"
 argon2 = "0.5"
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4"
 ignore = "0.4"
