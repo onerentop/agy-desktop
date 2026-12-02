@@ -1,7 +1,10 @@
+import { SYSTEM_DEFAULT_TTS_VOICE_ID } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
 import {
+  getMobileVoiceSampleText,
   isHighRiskApprovalRequest,
   parseVoiceApprovalCommand,
+  shouldUseDesktopNeuralVoice,
 } from "../src/services/voiceService.ts";
 import { resetMobileStoreForTest, useMobileStore } from "../src/stores/mobileStore.ts";
 
@@ -43,5 +46,19 @@ describe("Phase 2b — Mobile voice approval parsing & high-risk guard", () => {
     const buf = useMobileStore.getState().terminalBuffers["term-1"];
     expect(buf).toContain("hello world\n");
     expect(buf).toContain("exitCode=0");
+  });
+
+  it("routes desktop neural TTS presets vs offline device mode and persists voiceTtsVoice", () => {
+    resetMobileStoreForTest();
+    expect(shouldUseDesktopNeuralVoice("")).toBe(true);
+    expect(shouldUseDesktopNeuralVoice("edge:zh-CN-XiaoxiaoNeural")).toBe(true);
+    expect(shouldUseDesktopNeuralVoice(SYSTEM_DEFAULT_TTS_VOICE_ID)).toBe(false);
+
+    expect(getMobileVoiceSampleText("edge:zh-CN-liaoning-XiaobeiNeural")).toContain("东北话");
+    expect(getMobileVoiceSampleText("edge:zh-HK-HiuMaanNeural")).toContain("廣東話");
+    expect(getMobileVoiceSampleText("edge:en-US-AriaNeural")).toContain("AGY Remote");
+
+    useMobileStore.getState().setVoiceTtsVoice("edge:zh-CN-YunxiNeural");
+    expect(useMobileStore.getState().voiceTtsVoice).toBe("edge:zh-CN-YunxiNeural");
   });
 });

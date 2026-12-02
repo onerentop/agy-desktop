@@ -5,6 +5,14 @@
  * - Markdown-aware speech synthesis (TTS) cleaner & player
  */
 
+import {
+  DEFAULT_NEURAL_TTS_VOICE_ID,
+  findPresetNeuralTtsVoice,
+  isPresetNeuralTtsVoiceId,
+  SYSTEM_DEFAULT_TTS_VOICE_ID,
+} from "@agy-desktop/shared";
+import type { VoiceLanguageCode } from "../types/mobile.ts";
+
 export const MAX_VOICE_CAPTURE_MS = 35_000;
 const TARGET_SAMPLE_RATE = 16_000;
 
@@ -425,12 +433,114 @@ export class WebSpeechRecognizerController {
   }
 }
 
+let activeNeuralAudio: HTMLAudioElement | null = null;
+let activeNeuralAudioUrl: string | null = null;
+
+export function shouldUseDesktopNeuralVoice(voiceId?: string | null): boolean {
+  const trimmed = (voiceId ?? "").trim();
+  if (!trimmed) return true;
+  if (trimmed === SYSTEM_DEFAULT_TTS_VOICE_ID) return false;
+  return isPresetNeuralTtsVoiceId(trimmed);
+}
+
+export function getMobileVoiceSampleText(
+  voiceId: string | null | undefined,
+  language: VoiceLanguageCode = "auto",
+): string {
+  const preset = findPresetNeuralTtsVoice(voiceId || DEFAULT_NEURAL_TTS_VOICE_ID);
+  if (preset) {
+    if (preset.locale.startsWith("en")) {
+      return "AGY Remote neural voice playback is ready.";
+    }
+    if (preset.locale === "zh-HK") {
+      return "你好，呢個係 AGY Remote 廣東話神經網絡語音試聽。";
+    }
+    if (preset.shortName.includes("liaoning")) {
+      return "哈喽啊，我是东北话音色晓北，手机远程任务进度我都给你念明白！";
+    }
+    if (preset.shortName.includes("shaanxi")) {
+      return "你好呀，我是陕西话音色晓妮，手机远程语音播报准备就绪啦。";
+    }
+    if (preset.locale === "zh-TW") {
+      return "哈囉你好，這是 AGY Remote 台灣腔神經網絡語音試聽測試。";
+    }
+  }
+  return language === "en-US"
+    ? "AGY Remote voice playback is ready."
+    : "AGY Remote 远程语音播报已就绪。";
+}
+
+export function stopSynthesizedAudio(): void {
+  if (activeNeuralAudio) {
+    try {
+      activeNeuralAudio.onended = null;
+      activeNeuralAudio.onerror = null;
+      activeNeuralAudio.pause();
+      activeNeuralAudio.src = "";
+    } catch {
+      // ignore cleanup errors
+    }
+    activeNeuralAudio = null;
+  }
+  if (activeNeuralAudioUrl) {
+    try {
+      URL.revokeObjectURL(activeNeuralAudioUrl);
+    } catch {
+      // ignore revoke errors
+    }
+    activeNeuralAudioUrl = null;
+  }
+}
+
+export async function playSynthesizedAudioBase64(options: {
+  audioBase64: string;
+  mimeType?: string;
+  onStateChange?: (speaking: boolean) => void;
+}): Promise<void> {
+  stopSynthesizedAudio();
+  const AudioCtor = globalThis.Audio;
+  if (typeof AudioCtor !== "function" || typeof URL.createObjectURL !== "function") {
+    throw new Error("当前环境不支持音频流播放");
+  }
+  const binary = atob(options.audioBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: options.mimeType || "audio/mpeg" });
+  const url = URL.createObjectURL(blob);
+  const audio = new AudioCtor(url);
+  activeNeuralAudio = audio;
+  activeNeuralAudioUrl = url;
+  audio.onended = () => {
+    if (activeNeuralAudio === audio) {
+      stopSynthesizedAudio();
+      options.onStateChange?.(false);
+    }
+  };
+  audio.onerror = () => {
+    if (activeNeuralAudio === audio) {
+      stopSynthesizedAudio();
+      options.onStateChange?.(false);
+    }
+  };
+  options.onStateChange?.(true);
+  try {
+    await audio.play();
+  } catch (err) {
+    stopSynthesizedAudio();
+    options.onStateChange?.(false);
+    throw err;
+  }
+}
+
 export function speakWithWebSynthesis(options: {
   text: string;
   language?: string;
   rate?: number;
   onStateChange?: (speaking: boolean) => void;
 }): void {
+  stopSynthesizedAudio();
   const synth = globalThis.speechSynthesis;
   const UtteranceCtor = globalThis.SpeechSynthesisUtterance;
   if (!synth || typeof UtteranceCtor !== "function") {
@@ -457,6 +567,7 @@ export function speakWithWebSynthesis(options: {
 }
 
 export function stopWebSynthesis(): void {
+  stopSynthesizedAudio();
   try {
     globalThis.speechSynthesis?.cancel();
   } catch {

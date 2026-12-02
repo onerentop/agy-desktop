@@ -695,6 +695,40 @@ export class MobileApiClient {
     };
   }
 
+  async synthesizeVoice(input: {
+    text: string;
+    voice?: string;
+    rate?: number;
+  }): Promise<{
+    ok: boolean;
+    audioBase64?: string;
+    mimeType?: string;
+    voiceId?: string;
+    error?: string;
+  }> {
+    const res = await this.request<{
+      ok?: boolean;
+      audioBase64?: string;
+      mimeType?: string;
+      voiceId?: string;
+      error?: string;
+    }>("POST", "/api/voice/synthesize", {
+      body: {
+        text: input.text,
+        ...(input.voice ? { voice: input.voice } : {}),
+        ...(typeof input.rate === "number" ? { rate: input.rate } : {}),
+      },
+      timeoutMs: 20_000,
+    });
+    return {
+      ok: Boolean(res?.ok && typeof res?.audioBase64 === "string" && res.audioBase64.length > 0),
+      audioBase64: typeof res?.audioBase64 === "string" ? res.audioBase64 : undefined,
+      mimeType: typeof res?.mimeType === "string" ? res.mimeType : "audio/mpeg",
+      voiceId: typeof res?.voiceId === "string" ? res.voiceId : undefined,
+      error: typeof res?.error === "string" ? res.error : undefined,
+    };
+  }
+
   async pingLatency(): Promise<number> {
     const startedAt = Date.now();
     await this.request<RemoteStatusResponse>("GET", "/api/status", { timeoutMs: 5_000 });

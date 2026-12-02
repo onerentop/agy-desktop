@@ -1,12 +1,17 @@
 import {
   computeE2eeKeyFingerprint,
+  DEFAULT_NEURAL_TTS_VOICE_ID,
+  findPresetNeuralTtsVoice,
   isE2eeCryptoAvailable,
+  PRESET_NEURAL_TTS_VOICES,
+  SYSTEM_DEFAULT_TTS_VOICE_ID,
   type RemotePushConfig,
 } from "@agy-desktop/shared";
 import {
   ArrowRightLeft,
   Bell,
   Check,
+  ChevronDown,
   Cloud,
   Gauge,
   KeyRound,
@@ -21,6 +26,7 @@ import {
   Send,
   ShieldAlert,
   Smartphone,
+  Sparkles,
   Sun,
   Trash2,
   Volume2,
@@ -31,6 +37,10 @@ import { QuotaSummaryPanel } from "../components/QuotaSheet.tsx";
 import { showToast } from "../components/ToastHost.tsx";
 import { createApiClient } from "../services/apiClient.ts";
 import { getMobileBridge } from "../services/nativeBridge.ts";
+import {
+  getMobileVoiceSampleText,
+  shouldUseDesktopNeuralVoice,
+} from "../services/voiceService.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import type {
   HostConnectionKind,
@@ -120,11 +130,14 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const voiceEngine = useMobileStore((s) => s.voiceEngine);
   const voiceLanguage = useMobileStore((s) => s.voiceLanguage);
   const voiceTtsRate = useMobileStore((s) => s.voiceTtsRate);
+  const voiceTtsVoice = useMobileStore((s) => s.voiceTtsVoice);
   const speakingBlockId = useMobileStore((s) => s.speakingBlockId);
   const setVoiceEngine = useMobileStore((s) => s.setVoiceEngine);
   const setVoiceLanguage = useMobileStore((s) => s.setVoiceLanguage);
   const setVoiceTtsRate = useMobileStore((s) => s.setVoiceTtsRate);
+  const setVoiceTtsVoice = useMobileStore((s) => s.setVoiceTtsVoice);
   const speakBlock = useMobileStore((s) => s.speakBlock);
+  const [ttsPickerOpen, setTtsPickerOpen] = useState(false);
   const notificationPrefs = useMobileStore((s) => s.notificationPrefs);
   const setNotificationPrefs = useMobileStore((s) => s.setNotificationPrefs);
 
@@ -295,6 +308,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
     { key: "approvals", label: "审批" },
     { key: "translateThought", label: "中文思考" },
     { key: "voiceTranscribe", label: "语音听写" },
+    { key: "voiceSynthesize", label: "神经音色" },
     { key: "attachments", label: "附件上传" },
     { key: "quota", label: "额度查询" },
     { key: "promptQueue", label: "排队引导" },
@@ -439,6 +453,139 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
             </div>
           </div>
 
+          {/* Neural TTS Voice Picker (Desktop 12 Presets + Local Offline Fallback) */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                朗读音色
+              </span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                  capabilities.voiceSynthesize && shouldUseDesktopNeuralVoice(voiceTtsVoice)
+                    ? "bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+                    : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                }`}
+              >
+                {capabilities.voiceSynthesize && shouldUseDesktopNeuralVoice(voiceTtsVoice)
+                  ? "桌面神经音色"
+                  : shouldUseDesktopNeuralVoice(voiceTtsVoice)
+                    ? "待连接桌面（当前回退本机）"
+                    : "手机本机离线"}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setTtsPickerOpen((v) => !v)}
+              className="flex h-9 w-full items-center justify-between gap-2 rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 text-[12px] text-[var(--text-primary)] active:scale-[0.99]"
+            >
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
+                {shouldUseDesktopNeuralVoice(voiceTtsVoice) ? (
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
+                ) : (
+                  <Smartphone className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                )}
+                <span className="truncate font-medium">
+                  {voiceTtsVoice === SYSTEM_DEFAULT_TTS_VOICE_ID
+                    ? "手机本机音色（离线）"
+                    : (findPresetNeuralTtsVoice(voiceTtsVoice || DEFAULT_NEURAL_TTS_VOICE_ID)
+                        ?.labelZh ?? "晓晓 · 温柔女声")}
+                </span>
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                  ttsPickerOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+
+            {ttsPickerOpen ? (
+              <div className="flex max-h-60 flex-col gap-1 overflow-y-auto rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1.5">
+                <div className="px-2 py-0.5 text-[10px] font-semibold text-[var(--text-muted)]">
+                  桌面预置神经网络音色（12 个 · 断网自动回退本机）
+                </div>
+                {PRESET_NEURAL_TTS_VOICES.map((preset) => {
+                  const selected =
+                    voiceTtsVoice === preset.id ||
+                    (!voiceTtsVoice && preset.id === DEFAULT_NEURAL_TTS_VOICE_ID);
+                  const previewKey = `__voice_preview__:${preset.id}`;
+                  const playingThis = speakingBlockId === previewKey;
+                  return (
+                    <div
+                      key={preset.id}
+                      className={`flex items-center justify-between gap-2 rounded-[9px] px-2.5 py-1.5 transition ${
+                        selected ? "bg-[var(--accent-brand-soft)]" : "hover:bg-[var(--bg-subtle)]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVoiceTtsVoice(preset.id);
+                          setTtsPickerOpen(false);
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                            {preset.labelZh}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-muted)]">
+                            {preset.tagZh}
+                          </span>
+                        </div>
+                        <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                          {preset.descZh}
+                        </div>
+                      </button>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          aria-label={`试听 ${preset.labelZh}`}
+                          onClick={() =>
+                            void speakBlock(
+                              previewKey,
+                              getMobileVoiceSampleText(preset.id, voiceLanguage),
+                              preset.id,
+                            )
+                          }
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--accent-brand)] active:scale-95"
+                        >
+                          <Volume2
+                            className={`h-3.5 w-3.5 ${playingThis ? "animate-pulse" : ""}`}
+                          />
+                        </button>
+                        {selected ? (
+                          <Check className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+                        ) : (
+                          <span className="h-3.5 w-3.5" />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                <div className="mt-1 border-t border-[var(--border-hairline)] pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoiceTtsVoice(SYSTEM_DEFAULT_TTS_VOICE_ID);
+                      setTtsPickerOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-[9px] px-2.5 py-2 text-left text-[12px] ${
+                      voiceTtsVoice === SYSTEM_DEFAULT_TTS_VOICE_ID
+                        ? "bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
+                        : "text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <span>手机本机音色（强制离线）</span>
+                    {voiceTtsVoice === SYSTEM_DEFAULT_TTS_VOICE_ID ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : null}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">朗读语速</span>
             <div className="flex items-center gap-1">
@@ -461,9 +608,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                 onClick={() =>
                   void speakBlock(
                     "__voice_preview__",
-                    voiceLanguage === "en-US"
-                      ? "AGY Remote voice playback is ready."
-                      : "AGY 手机端语音朗读已就绪。",
+                    getMobileVoiceSampleText(voiceTtsVoice, voiceLanguage),
                   )
                 }
                 className="ml-1 inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--text-primary)] active:scale-95"

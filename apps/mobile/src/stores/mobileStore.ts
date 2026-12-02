@@ -2,6 +2,7 @@ import {
   type BackgroundTaskSummary,
   type CliModelLabel,
   CUSTOM_ORCHESTRATOR_MODEL_ID,
+  DEFAULT_NEURAL_TTS_VOICE_ID,
   isAnyOrchestratorModel,
   mergeNormalizedModelCatalog,
   type ModelOption,
@@ -30,6 +31,12 @@ import {
   type RelayRemoteHost,
 } from "../services/relayClient.ts";
 import { computeReconnectDelayMs, SseManager } from "../services/sseManager.ts";
+import {
+  playSynthesizedAudioBase64,
+  sanitizeTextForSpeech,
+  shouldUseDesktopNeuralVoice,
+  stopSynthesizedAudio,
+} from "../services/voiceService.ts";
 import {
   type ApprovalsSnapshot,
   type BgOutputResponse,
@@ -307,12 +314,14 @@ interface PersistedVoicePrefs {
   voiceEngine: VoiceEngineMode;
   voiceLanguage: VoiceLanguageCode;
   voiceTtsRate: number;
+  voiceTtsVoice: string;
 }
 
 const DEFAULT_VOICE_PREFS: PersistedVoicePrefs = {
   voiceEngine: "desktop",
   voiceLanguage: "auto",
   voiceTtsRate: 1.05,
+  voiceTtsVoice: "",
 };
 
 function loadPersistedVoicePrefs(): PersistedVoicePrefs {
@@ -332,7 +341,9 @@ function loadPersistedVoicePrefs(): PersistedVoicePrefs {
       typeof parsed.voiceTtsRate === "number" && Number.isFinite(parsed.voiceTtsRate)
         ? Math.max(0.75, Math.min(1.5, parsed.voiceTtsRate))
         : DEFAULT_VOICE_PREFS.voiceTtsRate;
-    return { voiceEngine: engine, voiceLanguage: lang, voiceTtsRate: rate };
+    const voiceTtsVoice =
+      typeof parsed.voiceTtsVoice === "string" ? parsed.voiceTtsVoice.trim().slice(0, 128) : "";
+    return { voiceEngine: engine, voiceLanguage: lang, voiceTtsRate: rate, voiceTtsVoice };
   } catch {
     return { ...DEFAULT_VOICE_PREFS };
   }
@@ -460,6 +471,7 @@ export interface ComposerAttachmentDraft {
 
 // Runtime-scoped non-reactive controllers & sequence guards
 let activeApiClient: MobileApiClient | null = null;
+let mobileSpeakSeq = 0;
 let activeSseManager: SseManager | null = null;
 let hostConnectSeq = 0;
 let transcriptReqSeq = 0;
@@ -759,6 +771,7 @@ export interface MobileStoreState {
   voiceEngine: VoiceEngineMode;
   voiceLanguage: VoiceLanguageCode;
   voiceTtsRate: number;
+  voiceTtsVoice: string;
   speakingBlockId: string | null;
   autoSpeakApprovals: boolean;
   handsFreeApproval: boolean;
@@ -849,13 +862,14 @@ export interface MobileStoreState {
   setVoiceEngine: (engine: VoiceEngineMode) => void;
   setVoiceLanguage: (language: VoiceLanguageCode) => void;
   setVoiceTtsRate: (rate: number) => void;
+  setVoiceTtsVoice: (voice: string) => void;
   transcribeVoice: (input: {
     audioBase64: string;
     mimeType?: string;
     language?: string;
     prompt?: string;
   }) => Promise<VoiceTranscribeResponse>;
-  speakBlock: (blockId: string, text: string) => Promise<void>;
+  speakBlock: (blockId: string, text: string, overrideVoice?: string) => Promise<void>;
   stopSpeaking: () => Promise<void>;
   setAutoSpeakApprovals: (enabled: boolean) => void;
   setHandsFreeApproval: (enabled: boolean) => void;
@@ -1067,6 +1081,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     voiceEngine: initialVoicePrefs.voiceEngine,
     voiceLanguage: initialVoicePrefs.voiceLanguage,
     voiceTtsRate: initialVoicePrefs.voiceTtsRate,
+    voiceTtsVoice: initialVoicePrefs.voiceTtsVoice,
     speakingBlockId: null,
     autoSpeakApprovals: false,
     handsFreeApproval: false,
@@ -1094,6 +1109,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         voiceEngine: voicePrefs.voiceEngine,
         voiceLanguage: voicePrefs.voiceLanguage,
         voiceTtsRate: voicePrefs.voiceTtsRate,
+        voiceTtsVoice: voicePrefs.voiceTtsVoice,
       });
     },
 
@@ -2491,22 +2507,34 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
     setVoiceEngine(engine) {
       const next: VoiceEngineMode = engine === "device" ? "device" : "desktop";
-      const { voiceLanguage, voiceTtsRate } = get();
-      savePersistedVoicePrefs({ voiceEngine: next, voiceLanguage, voiceTtsRate });
+      const { voiceLanguage, voiceTtsRate, voiceTtsVoice } = get();
+      savePersistedVoicePrefs({ voiceEngine: next, voiceLanguage, voiceTtsRate, voiceTtsVoice });
       set({ voiceEngine: next });
     },
 
     setVoiceLanguage(language) {
-      const { voiceEngine, voiceTtsRate } = get();
-      savePersistedVoicePrefs({ voiceEngine, voiceLanguage: language, voiceTtsRate });
+      const { voiceEngine, voiceTtsRate, voiceTtsVoice } = get();
+      savePersistedVoicePrefs({ voiceEngine, voiceLanguage: language, voiceTtsRate, voiceTtsVoice });
       set({ voiceLanguage: language });
     },
 
     setVoiceTtsRate(rate) {
       const clamped = Math.max(0.75, Math.min(1.5, Math.round(rate * 100) / 100));
-      const { voiceEngine, voiceLanguage } = get();
-      savePersistedVoicePrefs({ voiceEngine, voiceLanguage, voiceTtsRate: clamped });
+      const { voiceEngine, voiceLanguage, voiceTtsVoice } = get();
+      savePersistedVoicePrefs({ voiceEngine, voiceLanguage, voiceTtsRate: clamped, voiceTtsVoice });
       set({ voiceTtsRate: clamped });
+    },
+
+    setVoiceTtsVoice(voice) {
+      const cleaned = voice.trim().slice(0, 128);
+      const { voiceEngine, voiceLanguage, voiceTtsRate } = get();
+      savePersistedVoicePrefs({
+        voiceEngine,
+        voiceLanguage,
+        voiceTtsRate,
+        voiceTtsVoice: cleaned,
+      });
+      set({ voiceTtsVoice: cleaned });
     },
 
     async transcribeVoice(input) {
@@ -2516,30 +2544,72 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       return activeApiClient.transcribeVoice(input);
     },
 
-    async speakBlock(blockId, text) {
+    async speakBlock(blockId, text, overrideVoice) {
       const bridge = getMobileBridge();
       if (get().speakingBlockId === blockId) {
         await get().stopSpeaking();
         return;
       }
+      await get().stopSpeaking();
+      const seq = ++mobileSpeakSeq;
+      const cleanText = sanitizeTextForSpeech(text);
+      if (!cleanText) return;
+
+      set({ speakingBlockId: blockId });
+
+      const targetVoice = overrideVoice !== undefined ? overrideVoice : get().voiceTtsVoice;
+      const canUseDesktopNeural = Boolean(
+        activeApiClient &&
+          get().capabilities.voiceSynthesize &&
+          shouldUseDesktopNeuralVoice(targetVoice),
+      );
+
+      if (canUseDesktopNeural && activeApiClient) {
+        try {
+          const synth = await activeApiClient.synthesizeVoice({
+            text: cleanText,
+            voice: targetVoice || DEFAULT_NEURAL_TTS_VOICE_ID,
+            rate: get().voiceTtsRate,
+          });
+          if (seq !== mobileSpeakSeq) return;
+          if (synth.ok && synth.audioBase64) {
+            await playSynthesizedAudioBase64({
+              audioBase64: synth.audioBase64,
+              mimeType: synth.mimeType,
+              onStateChange: (speaking) => {
+                if (seq === mobileSpeakSeq && !speaking && get().speakingBlockId === blockId) {
+                  set({ speakingBlockId: null });
+                }
+              },
+            });
+            return;
+          }
+        } catch {
+          if (seq !== mobileSpeakSeq) return;
+          // Fall through smoothly to on-device TTS when offline or desktop synthesis fails
+        }
+      }
+
+      if (seq !== mobileSpeakSeq) return;
       if (!bridge.speakText) {
-        set({ lastError: "当前运行环境不支持语音朗读" });
+        if (get().speakingBlockId === blockId) {
+          set({ speakingBlockId: null, lastError: "当前运行环境不支持语音朗读" });
+        }
         return;
       }
-      set({ speakingBlockId: blockId });
       try {
         await bridge.speakText({
-          text,
+          text: cleanText,
           language: get().voiceLanguage,
           rate: get().voiceTtsRate,
           onStateChange: (speaking) => {
-            if (!speaking && get().speakingBlockId === blockId) {
+            if (seq === mobileSpeakSeq && !speaking && get().speakingBlockId === blockId) {
               set({ speakingBlockId: null });
             }
           },
         });
       } catch (err) {
-        if (get().speakingBlockId === blockId) {
+        if (seq === mobileSpeakSeq && get().speakingBlockId === blockId) {
           set({ speakingBlockId: null });
         }
         const msg = err instanceof Error ? err.message : String(err);
@@ -2548,6 +2618,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     },
 
     async stopSpeaking() {
+      mobileSpeakSeq += 1;
+      stopSynthesizedAudio();
       set({ speakingBlockId: null });
       const bridge = getMobileBridge();
       try {
@@ -3072,6 +3144,7 @@ export function resetMobileStoreForTest(): void {
     voiceEngine: DEFAULT_VOICE_PREFS.voiceEngine,
     voiceLanguage: DEFAULT_VOICE_PREFS.voiceLanguage,
     voiceTtsRate: DEFAULT_VOICE_PREFS.voiceTtsRate,
+    voiceTtsVoice: DEFAULT_VOICE_PREFS.voiceTtsVoice,
     speakingBlockId: null,
     snippets: createDefaultSnippets(),
     notificationPrefs: { ...DEFAULT_NOTIFICATION_PREFS },

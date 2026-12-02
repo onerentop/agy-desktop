@@ -89,6 +89,7 @@ export interface RemoteServerCapabilities {
   approvals: boolean;
   translateThought?: boolean;
   voiceTranscribe?: boolean;
+  voiceSynthesize?: boolean;
   attachments?: boolean;
   quota?: boolean;
   promptQueue?: boolean;
@@ -121,6 +122,7 @@ export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
   approvals: false,
   translateThought: false,
   voiceTranscribe: false,
+  voiceSynthesize: false,
   attachments: false,
   quota: false,
   promptQueue: false,
