@@ -249,6 +249,34 @@ function extractLatestAssistantReply(blocks: TranscriptBlock[]): string | null {
   return null;
 }
 
+function extractEmptyReplyDiagnostics(blocks: TranscriptBlock[]): string | null {
+  const failedTools: string[] = [];
+  let lastSystemError: string | null = null;
+  for (const b of blocks) {
+    if (!b || !b.payload || typeof b.payload !== "object") continue;
+    if (b.kind === "tool_call" && b.payload.status === "failed") {
+      const title =
+        typeof b.payload.title === "string" && b.payload.title.trim()
+          ? b.payload.title.trim()
+          : "tool_call";
+      const out =
+        typeof b.payload.output === "string" && b.payload.output.trim()
+          ? b.payload.output.trim().replace(/\s+/g, " ").slice(0, 140)
+          : "";
+      failedTools.push(out ? `${title}: ${out}` : title);
+    } else if (b.role === "system" && b.kind === "text" && b.payload.isError) {
+      const text = typeof b.payload.text === "string" ? b.payload.text.trim() : "";
+      if (text) lastSystemError = text.slice(0, 220);
+    }
+  }
+  if (lastSystemError) return lastSystemError;
+  if (failedTools.length > 0) {
+    const sample = failedTools.slice(-3).join(" | ");
+    return `Child subagent ended without a reply after tool failure(s): ${sample}`;
+  }
+  return null;
+}
+
 function clampTimeout(raw?: number): number {
   if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_WAIT_TIMEOUT_MS;
   return Math.max(500, Math.min(MAX_WAIT_TIMEOUT_MS, Math.round(raw)));
@@ -1503,14 +1531,21 @@ export class SessionOrchestrationMcpService {
         if (!this.cancelledTaskIds.has(taskId)) {
           const blocks = await this.deps.listTranscript(childSession.id).catch(() => []);
           const summary = extractLatestAssistantReply(blocks);
-          record.summary = summary ?? res.error ?? null;
-          record.error = res.status === "error" ? (res.error ?? "Child turn failed") : null;
-          record.status =
-            res.status === "completed"
-              ? "completed"
-              : res.status === "cancelled"
-                ? "cancelled"
-                : "failed";
+          const emptyDiag = !summary ? extractEmptyReplyDiagnostics(blocks) : null;
+          if (res.status === "completed" && !summary && emptyDiag) {
+            record.summary = emptyDiag;
+            record.error = emptyDiag;
+            record.status = "failed";
+          } else {
+            record.summary = summary ?? res.error ?? emptyDiag ?? null;
+            record.error = res.status === "error" ? (res.error ?? emptyDiag ?? "Child turn failed") : null;
+            record.status =
+              res.status === "completed"
+                ? "completed"
+                : res.status === "cancelled"
+                  ? "cancelled"
+                  : "failed";
+          }
         }
       } catch (err) {
         if (!this.cancelledTaskIds.has(taskId)) {

@@ -323,6 +323,105 @@ const HOT_CACHE_TTL_MS = 5_000;
 
 export const ORCHESTRATOR_REVIEW_CADENCE_CALLS = 60;
 export const MAX_ORCHESTRATOR_HANDOFFS = 7;
+export const MAX_TURN_AUTO_RECOVERIES = 2;
+
+export interface TurnRecoveryContext {
+  policyDeniedTools: ReadonlyArray<{ toolKey: string; toolTitle: string; reason: string }>;
+  userDeniedTools: ReadonlyArray<{ toolKey: string; toolTitle: string }>;
+  failedTools: ReadonlyArray<{ toolTitle: string; output?: string }>;
+  isPlanTurn: boolean;
+  isWorkerSession: boolean;
+  locale?: "zh-CN" | "en-US" | null;
+}
+
+/**
+ * Builds a concise, safe continuation prompt when upstream ACP aborts/ends a turn with zero
+ * assistant text right after a tool permission denial or tool failure.
+ * Keeps the session alive and directs the model to adapt using permitted alternatives without
+ * retrying or attempting to bypass blocked permissions.
+ */
+export function buildToolFailureRecoveryPrompt(ctx: TurnRecoveryContext): string | null {
+  const hasPolicyDenies = ctx.policyDeniedTools.length > 0;
+  const hasUserDenies = ctx.userDeniedTools.length > 0;
+  const hasFailedTools = ctx.failedTools.length > 0;
+  if (!hasPolicyDenies && !hasUserDenies && !hasFailedTools) {
+    return null;
+  }
+
+  const isZh = (ctx.locale ?? "zh-CN") === "zh-CN";
+  const lines: string[] = [];
+
+  if (hasPolicyDenies) {
+    const sample = ctx.policyDeniedTools
+      .slice(0, 4)
+      .map((d) => `- ${d.toolTitle || d.toolKey}: ${d.reason}`)
+      .join("\n");
+    if (isZh) {
+      lines.push(
+        "[系统自动续跑 — 工具权限拦截恢复]",
+        "你刚才发起的部分工具调用被系统权限策略拦截，导致上一轮在输出回复前提前中断：",
+        sample,
+        ctx.isPlanTurn
+          ? "当前会话处于只读规划模式（Plan Mode）。请勿重试被禁止的写操作或受限命令，也不要尝试绕过权限限制；请立即改用允许的只读工具（例如 `read_file` 或纯只读检索命令）继续完成调研并输出完整答复。"
+          : "请勿重试被拦截的操作或尝试绕过权限限制；请立即改用其他允许的工具继续完成当前任务，若确因权限受限无法完成，请直接向用户清晰说明阻塞原因与建议。",
+      );
+    } else {
+      lines.push(
+        "[AUTO-CONTINUE — TOOL PERMISSION BLOCKED]",
+        "One or more tool calls were blocked by permission policy, causing the previous stage to terminate before replying:",
+        sample,
+        ctx.isPlanTurn
+          ? "This session is in read-only Plan Mode. Do NOT retry blocked mutating/restricted commands or attempt to bypass restrictions; continue immediately using permitted read-only tools (such as `read_file`) and produce your response."
+          : "Do NOT retry blocked actions or attempt to bypass restrictions; continue immediately with permitted alternatives, or explain the blocker clearly to the user if no permitted path exists.",
+      );
+    }
+  } else if (hasUserDenies) {
+    const sample = ctx.userDeniedTools
+      .slice(0, 4)
+      .map((d) => `- ${d.toolTitle || d.toolKey}`)
+      .join("\n");
+    if (isZh) {
+      lines.push(
+        "[系统自动续跑 — 用户拒绝了工具执行]",
+        "用户刚刚拒绝了以下工具调用，导致上一轮提前中断：",
+        sample,
+        "请严格尊重用户的决定，切勿再次请求相同操作或试图绕过；请改用其他安全方式继续推进任务，或直接向用户说明当前进展与可选方案。",
+      );
+    } else {
+      lines.push(
+        "[AUTO-CONTINUE — USER DENIED TOOL EXECUTION]",
+        "The user denied the following tool call(s), which interrupted the previous stage:",
+        sample,
+        "Respect the user's decision—do NOT re-request the denied action or attempt to bypass it. Continue using an alternative approach or clearly explain the status and next options to the user.",
+      );
+    }
+  } else if (hasFailedTools) {
+    const sample = ctx.failedTools
+      .slice(0, 4)
+      .map((f) => {
+        const snippet = f.output ? ` (${f.output.replace(/\s+/g, " ").slice(0, 140)})` : "";
+        return `- ${f.toolTitle}${snippet}`;
+      })
+      .join("\n");
+    if (isZh) {
+      lines.push(
+        "[系统自动续跑 — 工具执行失败恢复]",
+        "本轮中以下工具执行失败或被连带取消，导致回复中断：",
+        sample,
+        "请勿停在此处；请根据错误信息调整参数、改用其他可用工具继续完成任务，或汇总已有发现直接回复用户。",
+      );
+    } else {
+      lines.push(
+        "[AUTO-CONTINUE — TOOL EXECUTION FAILURE RECOVERY]",
+        "The following tool call(s) failed or were canceled, interrupting the previous stage:",
+        sample,
+        "Do not stop silently; adapt your approach using available tools or summarize your findings and blockers directly.",
+      );
+    }
+  }
+
+  return lines.join("\n");
+}
 
 const ORCHESTRATOR_HANDOFF_TOOL_NAME_RE =
   /^(?:(?:mcp__[\w-]+__|call\s+|use\s+|tool[:\s]+)?(?:[\w-]+[/:.])*)?(?:orchestrator_exit_plan|orchestrator_enter_plan)(?:\s*\(.*\))?$/i;
@@ -490,6 +589,10 @@ interface TurnAccumulator {
   thinkingContent: string;
   totalThinkingContent: string;
   toolStates: Map<string, TurnToolState>;
+  policyDeniedTools: Array<{ toolKey: string; toolTitle: string; reason: string }>;
+  userDeniedTools: Array<{ toolKey: string; toolTitle: string }>;
+  failedToolsInStage: Array<{ toolTitle: string; output?: string }>;
+  autoRecoveryCount: number;
   pendingVisualOutputs?: Array<{ title: string; output: string }>;
   persistChain: Promise<void>;
   pendingSteerPromises: Array<Promise<{ stopReason: string; failed?: boolean }>>;
@@ -596,6 +699,9 @@ export class AgentBridge {
       finalText: string;
       errorMessage?: string;
     }) => void
+  >();
+  private readonly permissionRequestListeners = new Set<
+    (request: PendingPermissionRequest) => void
   >();
   private readonly onTurnCancelled?: (sessionId: string) => void;
   private readonly onTurnSettled?: (event: {
@@ -816,7 +922,18 @@ export class AgentBridge {
     this.host = options.host;
     this.secrets = options.secrets;
     this.extensions = options.extensions;
-    this.emitEvent = options.emitEvent;
+    this.emitEvent = (event: AcpNormalizedEvent) => {
+      options.emitEvent(event);
+      if (event.type === "permission_request" && this.permissionRequestListeners.size > 0) {
+        for (const listener of this.permissionRequestListeners) {
+          try {
+            listener(event.request);
+          } catch {
+            // Isolate listener errors
+          }
+        }
+      }
+    };
     this.onNotify = options.onNotify;
     this.onRunningChanged = options.onRunningChanged;
     this.getBuiltInMcpServers = options.getBuiltInMcpServers;
@@ -861,6 +978,15 @@ export class AgentBridge {
     this.turnSettledListeners.add(listener);
     return () => {
       this.turnSettledListeners.delete(listener);
+    };
+  }
+
+  subscribePermissionRequest(
+    listener: (request: PendingPermissionRequest) => void,
+  ): () => void {
+    this.permissionRequestListeners.add(listener);
+    return () => {
+      this.permissionRequestListeners.delete(listener);
     };
   }
 
@@ -2865,6 +2991,16 @@ export class AgentBridge {
       },
     });
 
+    if (input.decision === "deny") {
+      const activeAcc = this.activeTurns.get(entry.request.sessionId);
+      if (activeAcc && activeAcc.userDeniedTools.length < 8) {
+        activeAcc.userDeniedTools.push({
+          toolKey: entry.request.toolKey,
+          toolTitle: entry.request.toolTitle,
+        });
+      }
+    }
+
     entry.resolve({ decision: input.decision, optionId: input.optionId });
   }
 
@@ -3245,6 +3381,10 @@ export class AgentBridge {
         thinkingContent: "",
         totalThinkingContent: "",
         toolStates: new Map(),
+        policyDeniedTools: [],
+        userDeniedTools: [],
+        failedToolsInStage: [],
+        autoRecoveryCount: 0,
         persistChain: Promise.resolve(),
         pendingSteerPromises: [],
         inputTokens: 0,
@@ -3973,6 +4113,62 @@ export class AgentBridge {
               }
             }
 
+            // Branch A2: Universal recovery when upstream ACP terminates a stage without any
+            // assistant text right after a policy denial, user denial, or tool execution failure.
+            // Prevents turns (normal, plan mode, and delegated subagents) from silently halting.
+            if (
+              !res.turnFailure &&
+              !lastStageHadText &&
+              acc.autoRecoveryCount < MAX_TURN_AUTO_RECOVERIES &&
+              (acc.policyDeniedTools.length > 0 ||
+                acc.userDeniedTools.length > 0 ||
+                acc.failedToolsInStage.length > 0)
+            ) {
+              const recoveryPrompt = buildToolFailureRecoveryPrompt({
+                policyDeniedTools: acc.policyDeniedTools.splice(0),
+                userDeniedTools: acc.userDeniedTools.splice(0),
+                failedTools: acc.failedToolsInStage.splice(0),
+                isPlanTurn: acc.isPlanTurn,
+                isWorkerSession: Boolean(session.parentSessionId),
+                locale: cfg.locale,
+              });
+              if (recoveryPrompt) {
+                acc.autoRecoveryCount += 1;
+                await this.snapshotAndResetStageTokens(acc);
+                await this.sealActiveThinkingSegment(acc);
+                await this.sealActiveTextSegment(acc);
+                this.logger?.log(
+                  "acp",
+                  "info",
+                  `Auto-recovering turn=${turn.id} session=${session.id} after tool denial/failure without assistant reply (attempt=${acc.autoRecoveryCount}/${MAX_TURN_AUTO_RECOVERIES}, prevStopReason=${res.stopReason})`,
+                );
+                this.emitEvent({
+                  type: "runtime_status",
+                  sessionId: input.sessionId,
+                  status: "waiting_model",
+                  message: isZhLocale
+                    ? "部分工具执行受限或失败，正在自动切换方案继续..."
+                    : "Tool execution was blocked or failed; automatically continuing with fallback...",
+                });
+                textLenBeforeStage = acc.totalTextContent.length;
+                res = await this.dispatchPromptAndWaitWithSteers(
+                  acc,
+                  runtime,
+                  turn.id,
+                  recoveryPrompt,
+                  [],
+                );
+                if (acc.finalized) {
+                  return;
+                }
+                await acc.persistChain.catch(() => {});
+                lastStageHadText =
+                  acc.totalTextContent.length > textLenBeforeStage ||
+                  acc.textContent.trim().length > 0;
+                continue;
+              }
+            }
+
             // Branch B: Engine-level Fan-In Barrier Gate for synchronous delegated children
             if (
               barrierPass < MAX_SYNC_BARRIER_PASSES &&
@@ -4625,6 +4821,15 @@ export class AgentBridge {
       }) => {
         const res = await this.host.call("permission.evaluate", input);
         const activeTurn = this.activeTurns.get(input.sessionId);
+        const recordPolicyDeny = (toolKey: string, reason: string) => {
+          if (activeTurn && activeTurn.policyDeniedTools.length < 8) {
+            activeTurn.policyDeniedTools.push({
+              toolKey,
+              toolTitle: input.toolTitle,
+              reason,
+            });
+          }
+        };
         // Ensure pre-turn Git snapshot settled before allowing any mutating tool to touch files.
         // Because the snapshot launched before `session/prompt`, it has typically already finished
         // during LLM TTFT so this await costs ~0ms in the common case.
@@ -4649,6 +4854,7 @@ export class AgentBridge {
           activeTurn?.activeSubagentTools ?? undefined,
         );
         if (subagentPolicy?.decision === "deny") {
+          recordPolicyDeny(res.toolKey, subagentPolicy.reason);
           return {
             ...res,
             decision: "deny" as const,
@@ -4677,10 +4883,12 @@ export class AgentBridge {
           return { blocked: false, reason: undefined, executed: [] };
         });
         if (preHookRes.blocked) {
+          const reason = preHookRes.reason || "Blocked by PreToolUse lifecycle hook";
+          recordPolicyDeny(res.toolKey, reason);
           return {
             ...res,
             decision: "deny" as const,
-            reason: preHookRes.reason || "Blocked by PreToolUse lifecycle hook",
+            reason,
           };
         }
         const isHandoffTool =
@@ -4698,11 +4906,13 @@ export class AgentBridge {
           isOrchestratorPlanBlockedTool(input.toolKind, input.toolTitle, input.rawInput)
         ) {
           activeTurn.orchestratorState.planReadOnlyBlocked = true;
+          const reason =
+            "Plan phase is read-only inside [PLAN-EXECUTE PROTOCOL]. Complete read-only inspection first, then call orchestrator_exit_plan(plan) to hand off edits to the Executor model.";
+          recordPolicyDeny(res.toolKey, reason);
           return {
             ...res,
             decision: "deny" as const,
-            reason:
-              "Plan phase is read-only inside [PLAN-EXECUTE PROTOCOL]. Complete read-only inspection first, then call orchestrator_exit_plan(plan) to hand off edits to the Executor model.",
+            reason,
           };
         }
         if (activeTurn?.orchestratorState?.phase === "executing" && !isHandoffTool) {
@@ -4734,7 +4944,11 @@ export class AgentBridge {
           };
         }
         const turnOverride = activeTurn?.overridePermissionMode;
-        if (turnOverride === "ask" && res.decision === "allow") {
+        const isSafeReadOnlyApproval =
+          res.decision === "allow" &&
+          (res.reason === "read-only tool" ||
+            res.reason === "read-only inspection command in plan mode");
+        if (turnOverride === "ask" && res.decision === "allow" && !isSafeReadOnlyApproval) {
           return {
             ...res,
             decision: "ask" as const,
@@ -4765,6 +4979,9 @@ export class AgentBridge {
             decision: "allow" as const,
             reason: "Active subagent/mode full-access policy",
           };
+        }
+        if (res.decision === "deny") {
+          recordPolicyDeny(res.toolKey, res.reason);
         }
         return res;
       },
@@ -4980,6 +5197,12 @@ export class AgentBridge {
         output: resolvedOutput,
         changedPaths: mergedPaths.size > 0 ? [...mergedPaths] : undefined,
       };
+      if (payload.status === "failed" && acc.failedToolsInStage.length < 8) {
+        acc.failedToolsInStage.push({
+          toolTitle: payload.title,
+          output: payload.output,
+        });
+      }
       if (payload.status !== "failed") {
         this.approveToolImagesFromToolCall(payload, acc.projectPath);
       }
