@@ -8,16 +8,12 @@ export default defineConfig({
     build: {
       minify: true,
       sourcemap: false,
-      externalizeDeps: {
-        exclude: [
-          "@agy-desktop/antigravity-acp",
-          "@agy-desktop/shared",
-          "@agentclientprotocol/sdk",
-          "zod",
-        ],
-      },
+      // Bundle all pure-JS main-process dependencies (including @larksuiteoapi/node-sdk,
+      // msedge-tts, zod, @agentclientprotocol/sdk, workspace packages) into out/main/index.js
+      // because electron-builder.yml strips node_modules/** except the explicit native/data list.
+      externalizeDeps: false,
       rollupOptions: {
-        external: ["transcribe-cpp", "koffi", "opencc-js"],
+        external: ["electron", "transcribe-cpp", "koffi", "opencc-js"],
         input: {
           index: resolve(__dirname, "electron/main/index.ts"),
         },

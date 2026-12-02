@@ -605,4 +605,24 @@ describe("Batch B — Eliminating Stubs & Restoring Real Capabilities", () => {
     expect(s2.get("ephemeral")).toBeNull();
     expect(encryptCalls).toBe(beforeReloadEncrypts + 1);
   });
+
+  it("keeps electron-vite main bundling aligned with electron-builder.yml node_modules allowlist", () => {
+    const desktopRoot = path.resolve(import.meta.dirname, "..");
+    const viteCfg = fs.readFileSync(path.join(desktopRoot, "electron.vite.config.ts"), "utf8");
+    const builderCfg = fs.readFileSync(path.join(desktopRoot, "electron-builder.yml"), "utf8");
+
+    // electron-builder.yml strips `!node_modules/**`, so main MUST bundle pure-JS dependencies
+    // instead of letting electron-vite's default externalizeDeps leave runtime packages missing in app.asar.
+    expect(viteCfg).toMatch(/externalizeDeps:\s*false/);
+
+    const externalMatch = /rollupOptions:\s*\{[\s\S]*?external:\s*\[([^\]]+)\]/.exec(viteCfg);
+    expect(externalMatch).not.toBeNull();
+    const externals = [...(externalMatch?.[1] ?? "").matchAll(/["']([^"']+)["']/g)]
+      .map((m) => m[1])
+      .filter((pkg) => pkg !== "electron");
+    expect(externals.length).toBeGreaterThan(0);
+    for (const pkg of externals) {
+      expect(builderCfg).toContain(`node_modules/${pkg}/**`);
+    }
+  });
 });
