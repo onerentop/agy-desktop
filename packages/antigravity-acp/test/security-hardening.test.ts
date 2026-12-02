@@ -6,6 +6,7 @@ import {
   AcpProcessHost,
   type AcpSessionSlot,
   buildAgyArgs,
+  normalizeProfileBaseDir,
   normalizeRelativeReadPath,
   parseAuthorizationUrl,
   parseNativeErrorStepPayload,
@@ -187,6 +188,23 @@ describe("antigravity-acp security hardening", () => {
       expect(outcome?.kind).toBe("validation_required");
       expect(outcome?.validationUrl).toBeUndefined();
       expect(outcome?.message).not.toContain(dangerousUrl);
+    }
+  });
+
+  it("prevents recursive profiles/<slug>/profiles/<slug> directory nesting in prepareProfile", () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "agy-prof-guard-"));
+    try {
+      const p1 = prepareProfile(tmpBase, "default");
+      expect(p1.geminiHome).toBe(path.join(tmpBase, "profiles", "default"));
+
+      // Passing an existing profile dir or `profiles` dir must normalize back to tmpBase
+      expect(normalizeProfileBaseDir(p1.geminiHome)).toBe(path.resolve(tmpBase));
+      expect(normalizeProfileBaseDir(path.join(tmpBase, "profiles"))).toBe(path.resolve(tmpBase));
+      const p2 = prepareProfile(p1.geminiHome, "default");
+      expect(p2.geminiHome).toBe(p1.geminiHome);
+      expect(fs.existsSync(path.join(p1.geminiHome, "profiles"))).toBe(false);
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
     }
   });
 });

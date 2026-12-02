@@ -43,8 +43,36 @@ export interface AgyProfile {
   tokenPath: string;
 }
 
+/**
+ * Prevents accidental recursive nesting like `<dataDir>/profiles/default/profiles/default`
+ * when a caller mistakenly passes an existing profile directory as `baseDataDir`.
+ */
+export function normalizeProfileBaseDir(baseDataDir: string): string {
+  let resolved = path.resolve(baseDataDir);
+  for (let i = 0; i < 4; i += 1) {
+    const base = path.basename(resolved);
+    const parent = path.dirname(resolved);
+    if (parent === resolved) break;
+    if (base.toLowerCase() === "profiles") {
+      resolved = parent;
+      continue;
+    }
+    const parentBase = path.basename(parent);
+    const grandParent = path.dirname(parent);
+    if (parentBase.toLowerCase() === "profiles" && grandParent !== parent) {
+      resolved = grandParent;
+      continue;
+    }
+    break;
+  }
+  return resolved;
+}
+
 export function prepareProfile(baseDataDir: string, profileName = "default"): AgyProfile {
-  const geminiHome = path.join(baseDataDir, "profiles", profileName);
+  const safeBase = normalizeProfileBaseDir(baseDataDir);
+  const safeProfile =
+    profileName.trim().replace(/[\\/]+/g, "_").replace(/^\.+$/, "") || "default";
+  const geminiHome = path.join(safeBase, "profiles", safeProfile);
   const acpDir = path.join(geminiHome, "antigravity-acp");
   fs.mkdirSync(acpDir, { recursive: true });
   return {
