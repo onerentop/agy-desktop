@@ -1,6 +1,17 @@
 {
   "name": "@agy-desktop/mobile",
   "version": "0.1.0",
+  "description": "AGY Remote Capacitor Android & iOS companion client",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/onerentop/agy-desktop.git",
+    "directory": "apps/mobile"
+  },
+  "homepage": "https://github.com/onerentop/agy-desktop#readme",
+  "bugs": {
+    "url": "https://github.com/onerentop/agy-desktop/issues"
+  },
   "private": true,
   "type": "module",
   "scripts": {

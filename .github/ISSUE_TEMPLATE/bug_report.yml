@@ -1,0 +1,65 @@
+name: Bug Report / 问题反馈
+description: Report a crash, regression, or unexpected behavior in AGY Desktop, Mobile, or Relay.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Both English and Simplified Chinese are welcome.
+        感谢反馈问题！支持中文或英文填写。
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component / 受影响模块
+      options:
+        - Desktop App (apps/desktop)
+        - Rust Host Core / Computer Use (crates/host-core)
+        - Antigravity ACP / Auth (packages/antigravity-acp)
+        - Mobile Companion (apps/mobile)
+        - Self-Hosted Relay (apps/relay)
+        - Other / 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述
+      description: A clear and concise description of what went wrong and what you expected instead.
+      placeholder: Describe the issue clearly...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: |
+        1. Open Settings -> ...
+        2. Click '...'
+        3. Observe error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment / 运行环境
+      description: OS version, Node/Rust versions (if running from source), and `agy --version`.
+      value: |
+        - OS: Windows 11 / macOS / Linux
+        - AGY Desktop version / commit:
+        - `agy --version`:
+        - Browser / Mobile OS (if applicable):
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Screenshots / 日志或截图（请先脱敏密钥与个人凭证）
+      description: Paste relevant snippets from logs or attach screenshots. Never include OAuth tokens or API keys.
+      render: text

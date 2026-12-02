@@ -120,14 +120,14 @@ describe("Batch 4 compaction & prompt context continuity", () => {
   it("deduplicates Windows/POSIX paths and protects Progress & Decisions with per-section budgets", () => {
     expect(
       deduplicateCompactionPaths([
-        "D:\\workspace\\projects\\agy-desktop\\apps\\desktop\\src\\WorkPanel.tsx",
-        "D:/workspace/projects/agy-desktop/apps/desktop/src/WorkPanel.tsx",
-        "/D:/workspace/projects/agy-desktop/apps/desktop/src/WorkPanel.tsx",
-        "/d:/workspace/projects/agy-desktop/apps/desktop/src/Other.tsx",
+        "D:\\workspace\\sample-project\\apps\\desktop\\src\\WorkPanel.tsx",
+        "D:/workspace/sample-project/apps/desktop/src/WorkPanel.tsx",
+        "/D:/workspace/sample-project/apps/desktop/src/WorkPanel.tsx",
+        "/d:/workspace/sample-project/apps/desktop/src/Other.tsx",
       ]),
     ).toEqual([
-      "D:/workspace/projects/agy-desktop/apps/desktop/src/WorkPanel.tsx",
-      "d:/workspace/projects/agy-desktop/apps/desktop/src/Other.tsx",
+      "D:/workspace/sample-project/apps/desktop/src/WorkPanel.tsx",
+      "d:/workspace/sample-project/apps/desktop/src/Other.tsx",
     ]);
 
     const noisyTools: TranscriptBlock[] = Array.from({ length: 12 }, (_, idx) => ({

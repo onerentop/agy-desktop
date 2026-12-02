@@ -1,6 +1,26 @@
 {
   "name": "agy-desktop",
   "version": "0.1.0",
+  "description": "High-performance Desktop & Mobile AI coding workspace for Antigravity CLI (Electron, React 19, Rust Host Core)",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/onerentop/agy-desktop.git"
+  },
+  "homepage": "https://github.com/onerentop/agy-desktop#readme",
+  "bugs": {
+    "url": "https://github.com/onerentop/agy-desktop/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "agy",
+    "ai-coding",
+    "electron",
+    "rust",
+    "computer-use",
+    "mcp",
+    "cdp"
+  ],
   "private": true,
   "type": "module",
   "engines": {

@@ -6,12 +6,12 @@
 
 ## 1. 服务器一键部署（Docker + Caddy 自动 HTTPS）
 
-1. 将域名（如 `agy.topren.top`）的 DNS `A` 记录解析到你的公网服务器 IP，确保放行 `80` 和 `443` 端口。
-2. 将 `apps/relay` 目录上传到服务器（例如 `/opt/agy-relay`），在目录下新建 `.env`：
+1. 将域名（如 `relay.example.com`）的 DNS `A` 记录解析到你的公网服务器 IP，确保放行 `80` 和 `443` 端口。
+2. 将 `apps/relay` 目录上传到服务器（例如 `/opt/agy-relay`），复制 `.env.example` 为 `.env` 并填写配置：
 
 ```env
-RELAY_DOMAIN=agy.topren.top
-RELAY_ADMIN_USER=ren
+RELAY_DOMAIN=relay.example.com
+RELAY_ADMIN_USER=admin
 RELAY_ADMIN_PASS=请换成你的强密码
 RELAY_ALLOW_REGISTRATION=false
 ```
@@ -26,7 +26,7 @@ docker compose up -d
 4. 验证健康检查：
 
 ```bash
-curl https://agy.topren.top/relay/health
+curl https://relay.example.com/relay/health
 # {"ok":true,"service":"agy-relay","onlineHosts":0,"allowRegistration":false}
 ```
 
@@ -34,5 +34,5 @@ curl https://agy.topren.top/relay/health
 
 ## 2. 桌面端与手机端连接
 
-1. **桌面端**：打开 AGY Desktop → **设置 → 局域网 WebUI → 云端中继（Relay 登录直连）**，填入 `https://agy.topren.top` 与账号密码，点击 **登录并连接云端**。
+1. **桌面端**：打开 AGY Desktop → **设置 → 局域网 WebUI → 云端中继（Relay 登录直连）**，填入 `https://relay.example.com` 与账号密码，点击 **登录并连接云端**。
 2. **手机端（iOS / Android）**：打开 AGY Remote，在 **云端账号直连** 页填入同一地址与账号密码，点击 **登录并发现我的电脑**，即可看到在线电脑列表并一键直连。

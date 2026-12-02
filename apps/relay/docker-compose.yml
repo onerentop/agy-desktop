@@ -6,7 +6,7 @@ services:
     environment:
       RELAY_HOST: "0.0.0.0"
       RELAY_PORT: "8787"
-      # Replace with your public domain (e.g. https://agy.topren.top)
+      # Replace with your public domain (e.g. https://relay.example.com)
       RELAY_PUBLIC_URL: "https://${RELAY_DOMAIN:?Set RELAY_DOMAIN in .env}"
       # Initial login credentials (created automatically on first boot)
       RELAY_ADMIN_USER: "${RELAY_ADMIN_USER:-admin}"

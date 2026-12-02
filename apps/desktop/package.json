@@ -1,6 +1,17 @@
 {
   "name": "@agy-desktop/desktop",
   "version": "0.1.0",
+  "description": "AGY Desktop Electron + React 19 client application",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/onerentop/agy-desktop.git",
+    "directory": "apps/desktop"
+  },
+  "homepage": "https://github.com/onerentop/agy-desktop#readme",
+  "bugs": {
+    "url": "https://github.com/onerentop/agy-desktop/issues"
+  },
   "private": true,
   "type": "module",
   "main": "./out/main/index.js",

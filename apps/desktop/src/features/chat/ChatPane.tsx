@@ -409,13 +409,6 @@ export function ChatPane() {
   });
   const outlineHighlightTimerRef = useRef<number | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [hasOverflow, setHasOverflow] = useState(false);
-  const [activeMinimapId, setActiveMinimapId] = useState<string | null>(null);
-  const [hoveredMinimap, setHoveredMinimap] = useState<{
-    id: string;
-    idx: number;
-    preview: string;
-  } | null>(null);
   const [dismissedErrorIds, setDismissedErrorIds] = useState<Record<string, boolean>>({});
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
@@ -840,7 +833,6 @@ export function ChatPane() {
     const el = scrollRef.current;
     if (!el) return;
     const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
-    setHasOverflow(el.scrollHeight > el.clientHeight + 32);
 
     const decision = evaluateAutoScrollPin({
       wasPinned: isPinnedRef.current,
@@ -858,24 +850,7 @@ export function ChatPane() {
     if (decision.shouldSnapToBottom && !pendingScrollAdjustRef.current) {
       snapToBottom();
     }
-
-    // Track active visible user block for minimap highlight
-    if (userBlocks.length > 1) {
-      const containerTop = el.getBoundingClientRect().top;
-      let closestId: string | null = userBlocks[0]?.id ?? null;
-      let bestDist = Number.POSITIVE_INFINITY;
-      for (const b of userBlocks) {
-        const node = userMessageRefs.current.get(b.id);
-        if (!node) continue;
-        const dist = Math.abs(node.getBoundingClientRect().top - containerTop - 80);
-        if (dist < bestDist) {
-          bestDist = dist;
-          closestId = b.id;
-        }
-      }
-      setActiveMinimapId(closestId);
-    }
-  }, [userBlocks, snapToBottom]);
+  }, [snapToBottom]);
 
   const runScrollMetricsRef = useRef(runScrollMetrics);
   runScrollMetricsRef.current = runScrollMetrics;
@@ -999,7 +974,6 @@ export function ChatPane() {
     if (isPinnedRef.current && !pendingScrollAdjustRef.current) {
       snapToBottom();
     }
-    setHasOverflow(el.scrollHeight > el.clientHeight + 32);
   }, [scrollSignal, snapToBottom]);
 
   // Observe BOTH the scroll viewport and the inner content wrapper so dynamic height changes
@@ -1013,7 +987,6 @@ export function ChatPane() {
       if (isPinnedRef.current && !pendingScrollAdjustRef.current) {
         snapToBottom();
       }
-      setHasOverflow(el.scrollHeight > el.clientHeight + 32);
     });
     observer.observe(el);
     const contentEl = contentRef.current;
@@ -1215,68 +1188,8 @@ export function ChatPane() {
         </div>
       )}
 
-      {/* Main Transcript + Left-edge Minimap */}
+      {/* Main Transcript + Right-edge Session Outline Rail */}
       <div className="relative flex min-h-0 flex-1">
-        {/* Left-edge Conversation Minimap (only when content overflows) */}
-        {userBlocks.length > 1 && hasOverflow && (
-          <div className="relative hidden w-6 shrink-0 flex-col items-center justify-center py-3 pl-1.5 opacity-65 transition-opacity hover:opacity-100 focus-within:opacity-100 lg:flex">
-            {hoveredMinimap && (
-              <div className="pointer-events-none absolute left-7 z-30 w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-2.5 text-left text-[11.5px] shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
-                <div className="mb-0.5 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
-                  #{hoveredMinimap.idx + 1}
-                </div>
-                <div className="line-clamp-2 text-[var(--text-primary)]">
-                  {hoveredMinimap.preview}
-                </div>
-              </div>
-            )}
-            <div className="flex max-h-full flex-col items-center justify-center gap-1.5 overflow-hidden">
-              {userBlocks.map((b, idx) => {
-                const preview = String((b.payload as Record<string, unknown>).text ?? "").slice(
-                  0,
-                  120,
-                );
-                const isCurrent = activeMinimapId === b.id;
-                return (
-                  <button
-                    key={b.id}
-                    type="button"
-                    aria-label={`#${idx + 1}`}
-                    onMouseEnter={() => setHoveredMinimap({ id: b.id, idx, preview })}
-                    onMouseLeave={() => setHoveredMinimap(null)}
-                    onFocus={() => setHoveredMinimap({ id: b.id, idx, preview })}
-                    onBlur={() => setHoveredMinimap(null)}
-                    onClick={() => {
-                      const reduced =
-                        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-                      const existing = userMessageRefs.current.get(b.id);
-                      if (existing) {
-                        isPinnedRef.current = false;
-                        existing.scrollIntoView({
-                          behavior: reduced ? "auto" : "smooth",
-                          block: "center",
-                        });
-                        return;
-                      }
-                      const segIdx = findSegmentIndexForBlockId(b.id);
-                      if (segIdx >= 0) {
-                        const needed = transcriptSegments.length - Math.max(0, segIdx - 2);
-                        setVisibleSegmentLimit((prev) => Math.max(prev, needed));
-                        setPendingScrollTarget({ kind: "user", id: b.id });
-                      }
-                    }}
-                    className={`h-1.5 shrink-0 rounded-full transition-all ${
-                      isCurrent
-                        ? "w-4 bg-[var(--text-primary)]"
-                        : "w-2 bg-[var(--border-strong)]/80 hover:w-3.5 hover:bg-[var(--text-secondary)]"
-                    }`}
-                  />
-                );
-              })}
-            </div>
-          </div>
-        )}
-
         {/* biome-ignore lint/a11y/noStaticElementInteractions: Optional settings-gated radial right-click menu on chat empty area */}
         <div
           ref={scrollRef}

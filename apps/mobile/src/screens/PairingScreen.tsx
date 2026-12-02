@@ -596,7 +596,7 @@ export function PairingScreen({
                       autoCorrect="off"
                       value={relayUrl}
                       onChange={(e) => setRelayUrl(e.target.value)}
-                      placeholder="https://agy.topren.top"
+                      placeholder="https://relay.example.com"
                       className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 font-mono text-[13px] text-[var(--text-primary)] outline-none transition-colors placeholder:font-sans placeholder:text-[12.5px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
                     />
                   </div>

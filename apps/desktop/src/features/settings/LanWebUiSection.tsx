@@ -147,7 +147,7 @@ export function LanWebUiSection() {
     const cleanUrl = relayUrlDraft.trim();
     const cleanUser = relayUsernameDraft.trim();
     if (!cleanUrl) {
-      const msg = "请先手动输入中继服务器地址（例如 https://agy.topren.top）";
+      const msg = "请先手动输入中继服务器地址（例如 https://relay.example.com）";
       setRelayActionError(msg);
       showToast(msg, "error");
       return;

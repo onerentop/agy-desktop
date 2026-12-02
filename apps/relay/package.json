@@ -1,6 +1,17 @@
 {
   "name": "@agy-desktop/relay",
   "version": "0.1.0",
+  "description": "Zero-dependency self-hosted reverse-tunnel cloud relay for AGY Desktop & Mobile",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/onerentop/agy-desktop.git",
+    "directory": "apps/relay"
+  },
+  "homepage": "https://github.com/onerentop/agy-desktop/tree/master/apps/relay",
+  "bugs": {
+    "url": "https://github.com/onerentop/agy-desktop/issues"
+  },
   "private": true,
   "type": "module",
   "scripts": {

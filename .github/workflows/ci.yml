@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workspace-checks:
+    name: Typecheck & Package Tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck all TypeScript packages
+        run: pnpm run typecheck
+
+      - name: Run non-host package tests
+        run: |
+          pnpm --filter @agy-desktop/shared test
+          pnpm --filter @agy-desktop/antigravity-acp test
+          pnpm --filter @agy-desktop/mobile test
+          pnpm --filter @agy-desktop/relay test
+
+      - name: Build mobile & relay bundles
+        run: |
+          pnpm --filter @agy-desktop/mobile build
+          pnpm --filter @agy-desktop/relay build
+
+  rust-and-desktop:
+    name: Rust Host Core & Desktop Tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Rust clippy & tests
+        run: |
+          cargo clippy --manifest-path Cargo.toml --all-targets
+          cargo test --manifest-path Cargo.toml -p host-core
+
+      - name: Build Rust host-core (debug for desktop integration tests)
+        run: pnpm run build:host
+
+      - name: Run desktop unit & integration tests
+        run: pnpm --filter @agy-desktop/desktop test
+
+      - name: Build desktop bundle
+        run: pnpm --filter @agy-desktop/desktop build

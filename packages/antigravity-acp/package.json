@@ -1,6 +1,13 @@
 {
   "name": "@agy-desktop/antigravity-acp",
   "version": "0.1.0",
+  "description": "Antigravity ACP stdio runtime bridge, profile isolation, and OAuth sync",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/onerentop/agy-desktop.git",
+    "directory": "packages/antigravity-acp"
+  },
   "private": true,
   "type": "module",
   "main": "./src/index.ts",

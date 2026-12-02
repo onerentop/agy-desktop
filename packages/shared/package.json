@@ -1,6 +1,13 @@
 {
   "name": "@agy-desktop/shared",
   "version": "0.1.0",
+  "description": "Shared TypeScript domain models, IPC, and JSON-RPC schemas for AGY Desktop",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/onerentop/agy-desktop.git",
+    "directory": "packages/shared"
+  },
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
