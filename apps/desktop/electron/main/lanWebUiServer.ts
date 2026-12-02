@@ -35,6 +35,7 @@ import {
   type SessionTodo,
   type TailscaleStatus,
   type TranscriptBlock,
+  type VoiceSynthesizeResult,
   type WorkingTreeDiffEntry,
   type WorktreeProbeResult,
 } from "@agy-desktop/shared";
@@ -233,6 +234,11 @@ export interface LanWebUiDelegate {
     language?: string;
     prompt?: string;
   }) => Promise<{ text: string; provider: string }>;
+  synthesizeSpeech?: (input: {
+    text: string;
+    voice?: string;
+    rate?: number;
+  }) => Promise<VoiceSynthesizeResult>;
   saveRemoteAttachment?: (input: {
     name: string;
     mimeType: string;
@@ -2374,6 +2380,7 @@ export class LanWebUiServer {
               approvals: Boolean(this.delegate.getAllPendingApprovals),
               translateThought: Boolean(this.delegate.translateThought),
               voiceTranscribe: Boolean(this.delegate.transcribeVoice),
+              voiceSynthesize: Boolean(this.delegate.synthesizeSpeech),
               attachments: Boolean(this.delegate.saveRemoteAttachment),
               quota: Boolean(this.delegate.getQuotaStatus),
               promptQueue: Boolean(
@@ -2862,6 +2869,39 @@ export class LanWebUiServer {
           } catch (err) {
             const message = err instanceof Error ? err.message : "Voice transcription failed";
             sendJson(res, 503, { error: message });
+          }
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/voice/synthesize") {
+          if (!this.delegate.synthesizeSpeech) {
+            sendJson(res, 501, { error: "Voice synthesis endpoint is not configured" });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const text = typeof body.text === "string" ? body.text.trim() : "";
+          if (!text) {
+            sendJson(res, 400, { error: "text is required" });
+            return;
+          }
+          if (text.length > 4000) {
+            sendJson(res, 413, { error: "Text exceeds maximum synthesis length (4000 chars)" });
+            return;
+          }
+          const voice =
+            typeof body.voice === "string" && body.voice.trim()
+              ? body.voice.trim().slice(0, 128)
+              : undefined;
+          const rate =
+            typeof body.rate === "number" && Number.isFinite(body.rate)
+              ? Math.max(0.5, Math.min(2.0, body.rate))
+              : undefined;
+          try {
+            const result = await this.delegate.synthesizeSpeech({ text, voice, rate });
+            sendJson(res, result.ok ? 200 : 503, result);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : "Voice synthesis failed";
+            sendJson(res, 503, { ok: false, error: message });
           }
           return;
         }

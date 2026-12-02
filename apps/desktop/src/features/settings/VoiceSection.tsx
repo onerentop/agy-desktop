@@ -1,4 +1,11 @@
-import type { VoiceLocalModelState, VoiceSttProvider } from "@agy-desktop/shared";
+import {
+  DEFAULT_NEURAL_TTS_VOICE_ID,
+  findPresetNeuralTtsVoice,
+  PRESET_NEURAL_TTS_VOICES,
+  SYSTEM_DEFAULT_TTS_VOICE_ID,
+  type VoiceLocalModelState,
+  type VoiceSttProvider,
+} from "@agy-desktop/shared";
 import {
   Check,
   ChevronDown,
@@ -7,6 +14,8 @@ import {
   KeyRound,
   Loader2,
   Mic,
+  Sparkles,
+  Square,
   Trash2,
   Volume2,
   X,
@@ -15,6 +24,12 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type AudioInputOption, listAudioInputDevices } from "../../lib/audioWav.ts";
 import { useAppStore } from "../../stores/appStore.ts";
+import {
+  getVoiceSampleText,
+  shouldUseNeuralTtsVoice,
+  speakDesktopTts,
+  stopDesktopTts,
+} from "../voice/ttsPlayer.ts";
 
 const VOICE_LANGUAGES = [
   { code: "zh-CN", label: "中文 (zh-CN)" },
@@ -31,7 +46,8 @@ function formatBytes(bytes: number): string {
 }
 
 export function VoiceSection() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = (i18n.language || "zh-CN").toLowerCase().startsWith("zh");
   const config = useAppStore((s) => s.config);
   const updateConfig = useAppStore((s) => s.updateConfig);
   const showToast = useAppStore((s) => s.showToast);
@@ -44,9 +60,17 @@ export function VoiceSection() {
   const [hasApiKey, setHasApiKey] = useState(false);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
+  const [ttsTestState, setTtsTestState] = useState<"idle" | "loading" | "playing">("idle");
+  const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
   const [localModels, setLocalModels] = useState<VoiceLocalModelState[]>([]);
   const [audioInputs, setAudioInputs] = useState<AudioInputOption[]>([]);
   const [micMenuOpen, setMicMenuOpen] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      stopDesktopTts();
+    };
+  }, []);
 
   useEffect(() => {
     setEndpointDraft(voice.sttEndpoint);
@@ -180,18 +204,57 @@ export function VoiceSection() {
     showToast(t("voiceSavedToast"), "info");
   };
 
-  const handleTestVoice = () => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(t("voiceTestSampleText"));
-    utter.lang = voice.language || "zh-CN";
-    utter.rate = voice.ttsRate || 1.0;
-    if (voice.ttsVoice) {
-      const found = voices.find((v) => v.name === voice.ttsVoice);
-      if (found) utter.voice = found;
-    }
-    window.speechSynthesis.speak(utter);
+  const playSampleForVoice = (targetVoiceId: string) => {
+    setTtsTestState("loading");
+    setPreviewingVoiceId(targetVoiceId || DEFAULT_NEURAL_TTS_VOICE_ID);
+    const sampleText = getVoiceSampleText(
+      targetVoiceId,
+      "你好，这是 AGY Desktop 实时语音引擎的试听测试。",
+      "Hello! This is a neural voice preview from AGY Desktop.",
+    );
+    let fallbackNotified = false;
+    void speakDesktopTts({
+      text: sampleText,
+      voice: targetVoiceId,
+      rate: voice.ttsRate || 1.0,
+      language: voice.language || "zh-CN",
+      onStart: () => {
+        setTtsTestState("playing");
+      },
+      onEnd: () => {
+        setTtsTestState("idle");
+        setPreviewingVoiceId(null);
+      },
+      onFallback: () => {
+        if (!fallbackNotified) {
+          fallbackNotified = true;
+          showToast(t("voiceTestTtsFallbackToast"), "info");
+        }
+      },
+    });
   };
+
+  const handleTestVoice = () => {
+    if (ttsTestState !== "idle") {
+      stopDesktopTts();
+      setTtsTestState("idle");
+      setPreviewingVoiceId(null);
+      return;
+    }
+    playSampleForVoice(voice.ttsVoice);
+  };
+
+  const selectedPresetVoice =
+    findPresetNeuralTtsVoice(voice.ttsVoice) ??
+    (!voice.ttsVoice ? findPresetNeuralTtsVoice(DEFAULT_NEURAL_TTS_VOICE_ID) : null);
+  const selectedVoiceIsNeural = shouldUseNeuralTtsVoice(voice.ttsVoice);
+  const selectedVoiceDisplay = selectedPresetVoice
+    ? isZh
+      ? selectedPresetVoice.labelZh
+      : selectedPresetVoice.labelEn
+    : voice.ttsVoice === SYSTEM_DEFAULT_TTS_VOICE_ID
+      ? t("voiceTtsSystemDefault")
+      : voice.ttsVoice || t("voiceTtsVoiceDefault");
 
   const activeMicName =
     audioInputs.find((d) => d.deviceId === voice.inputDeviceId)?.label ||
@@ -595,27 +658,123 @@ export function VoiceSection() {
             <button
               type="button"
               onClick={() => setVoiceMenuOpen((v) => !v)}
-              className="flex w-full items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+              className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
             >
-              <span className="truncate">{voice.ttsVoice || t("voiceTtsVoiceDefault")}</span>
+              <span className="flex min-w-0 items-center gap-2 truncate">
+                <span className="truncate">{selectedVoiceDisplay}</span>
+                <span
+                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                    selectedVoiceIsNeural
+                      ? "bg-[var(--status-success-soft,rgba(16,185,129,0.12))] text-[var(--status-success)]"
+                      : "bg-[var(--bg-active)] text-[var(--text-muted)]"
+                  }`}
+                >
+                  {selectedVoiceIsNeural ? t("voiceTtsBadgeNeural") : t("voiceTtsBadgeOffline")}
+                </span>
+              </span>
               <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             </button>
             {voiceMenuOpen && (
               <div
                 role="menu"
-                className="absolute top-full left-0 z-30 mt-1 max-h-52 w-full overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                className="absolute top-full left-0 z-30 mt-1 max-h-72 w-full overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1.5 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
               >
+                {/* Group 1: Preset Neural Voices */}
+                <div className="flex items-center gap-1.5 px-2 py-1 text-[10.5px] font-semibold text-[var(--text-muted)]">
+                  <Sparkles className="h-3 w-3 text-[var(--status-success)]" />
+                  <span>{t("voiceTtsGroupNeural")}</span>
+                </div>
+                {PRESET_NEURAL_TTS_VOICES.map((preset) => {
+                  const isSelected =
+                    voice.ttsVoice === preset.id ||
+                    (!voice.ttsVoice && preset.id === DEFAULT_NEURAL_TTS_VOICE_ID);
+                  const isPreviewing = previewingVoiceId === preset.id && ttsTestState !== "idle";
+                  return (
+                    <div
+                      key={preset.id}
+                      role="menuitem"
+                      tabIndex={0}
+                      onClick={() => {
+                        setVoiceMenuOpen(false);
+                        void patchVoice({ ttsVoice: preset.id });
+                      }}
+                      onKeyDown={(ev) => {
+                        if (ev.key === "Enter" || ev.key === " ") {
+                          ev.preventDefault();
+                          setVoiceMenuOpen(false);
+                          void patchVoice({ ttsVoice: preset.id });
+                        }
+                      }}
+                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-medium">
+                            {isZh ? preset.labelZh : preset.labelEn}
+                          </span>
+                          <span
+                            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-none ${
+                              preset.recommended
+                                ? "bg-[var(--status-success-soft,rgba(16,185,129,0.14))] text-[var(--status-success)]"
+                                : "bg-[var(--bg-active)] text-[var(--text-muted)]"
+                            }`}
+                          >
+                            {isZh ? preset.tagZh : preset.tagEn}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 truncate text-[10.5px] text-[var(--text-muted)]">
+                          {isZh ? preset.descZh : preset.descEn}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          title={t("voiceTestTtsBtn")}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            if (isPreviewing) {
+                              stopDesktopTts();
+                              setTtsTestState("idle");
+                              setPreviewingVoiceId(null);
+                            } else {
+                              playSampleForVoice(preset.id);
+                            }
+                          }}
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        >
+                          {isPreviewing && ttsTestState === "loading" ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : isPreviewing ? (
+                            <Square className="h-2.5 w-2.5 fill-current" />
+                          ) : (
+                            <Volume2 className="h-3 w-3" />
+                          )}
+                        </button>
+                        {isSelected ? (
+                          <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                        ) : (
+                          <span className="h-3.5 w-3.5" />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Group 2: System Local Voices (Offline) */}
+                <div className="mt-1.5 border-t border-[var(--border-subtle)] px-2 pt-2 pb-1 text-[10.5px] font-semibold text-[var(--text-muted)]">
+                  {t("voiceTtsGroupSystem")}
+                </div>
                 <button
                   type="button"
                   role="menuitem"
                   onClick={() => {
                     setVoiceMenuOpen(false);
-                    void patchVoice({ ttsVoice: "" });
+                    void patchVoice({ ttsVoice: SYSTEM_DEFAULT_TTS_VOICE_ID });
                   }}
                   className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
-                  <span>{t("voiceTtsVoiceDefault")}</span>
-                  {!voice.ttsVoice && (
+                  <span>{t("voiceTtsSystemDefault")}</span>
+                  {voice.ttsVoice === SYSTEM_DEFAULT_TTS_VOICE_ID && (
                     <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
                   )}
                 </button>
@@ -672,8 +831,20 @@ export function VoiceSection() {
               onClick={handleTestVoice}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
-              <Volume2 className="h-3.5 w-3.5" />
-              <span>{t("voiceTestTtsBtn")}</span>
+              {ttsTestState === "loading" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : ttsTestState === "playing" ? (
+                <Square className="h-3 w-3 fill-current" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {ttsTestState === "loading"
+                  ? t("voiceTestTtsLoading")
+                  : ttsTestState === "playing"
+                    ? t("voiceTestTtsStop")
+                    : t("voiceTestTtsBtn")}
+              </span>
             </button>
           </div>
         </div>

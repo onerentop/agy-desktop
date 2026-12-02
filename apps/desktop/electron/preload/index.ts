@@ -428,6 +428,7 @@ const agyDesktop: AgyDesktopApi = {
       };
     },
     transcribe: (input) => ipcRenderer.invoke("voice:transcribe", input),
+    synthesizeSpeech: (input) => ipcRenderer.invoke("voice:synthesizeSpeech", input),
   },
   remoteHosts: {
     list: () => ipcRenderer.invoke("remoteHosts:list"),

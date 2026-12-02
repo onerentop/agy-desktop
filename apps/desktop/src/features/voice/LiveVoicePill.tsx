@@ -8,6 +8,7 @@ import {
   transitionLiveVoice,
 } from "../../lib/voiceState.ts";
 import { useAppStore } from "../../stores/appStore.ts";
+import { speakDesktopTts, stopDesktopTts } from "./ttsPlayer.ts";
 
 const SPEECH_RMS_THRESHOLD = 0.03;
 const SILENCE_COMMIT_MS = 1400;
@@ -66,9 +67,7 @@ export function LiveVoicePill() {
   }, []);
 
   const stopSpeaking = useCallback(() => {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    stopDesktopTts();
   }, []);
 
   const startListeningRef = useRef<() => void>(() => {});
@@ -300,28 +299,22 @@ export function LiveVoicePill() {
       }
       lastSpokenBlockIdRef.current = latestAssistant.id;
       const spokenText = stripMarkdownForSpeech(latestAssistant.text);
-      if (!voiceCfg.ttsEnabled || !spokenText || !("speechSynthesis" in window)) {
+      if (!voiceCfg.ttsEnabled || !spokenText) {
         setVoiceState((prev) => transitionLiveVoice(prev, { type: "assistant_reply", text: "" }));
         return;
       }
       setVoiceState((prev) =>
         transitionLiveVoice(prev, { type: "assistant_reply", text: spokenText }),
       );
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(spokenText);
-      utter.lang = voiceCfg.language || "zh-CN";
-      utter.rate = voiceCfg.ttsRate || 1.0;
-      if (voiceCfg.ttsVoice) {
-        const found = window.speechSynthesis.getVoices().find((v) => v.name === voiceCfg.ttsVoice);
-        if (found) utter.voice = found;
-      }
-      utter.onend = () => {
-        setVoiceState((prev) => transitionLiveVoice(prev, { type: "tts_done" }));
-      };
-      utter.onerror = () => {
-        setVoiceState((prev) => transitionLiveVoice(prev, { type: "tts_done" }));
-      };
-      window.speechSynthesis.speak(utter);
+      void speakDesktopTts({
+        text: spokenText,
+        voice: voiceCfg.ttsVoice,
+        rate: voiceCfg.ttsRate || 1.0,
+        language: voiceCfg.language || "zh-CN",
+        onEnd: () => {
+          setVoiceState((prev) => transitionLiveVoice(prev, { type: "tts_done" }));
+        },
+      });
     })();
 
     return () => {

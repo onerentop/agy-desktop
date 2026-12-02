@@ -3779,6 +3779,13 @@ export function registerIpcHandlers(deps: {
     (_ev, input: { audioBase64: string; mimeType: string; language?: string }) =>
       voiceService.transcribe(input),
   );
+  handleTrusted(
+    "voice:synthesizeSpeech",
+    (ev, input: { text: string; voice?: string; rate?: number }) => {
+      assertTrustedIpcSender(ev);
+      return voiceService.synthesizeSpeech(input);
+    },
+  );
 
   // --- Batch 9: SSH Remote Hosts & Remote Workspace (B9-SSH-1) ---
   handleTrusted("remoteHosts:list", (ev) => {

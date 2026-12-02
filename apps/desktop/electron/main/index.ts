@@ -754,6 +754,7 @@ app
           language: input.language,
           prompt: input.prompt,
         }),
+      synthesizeSpeech: (input) => voiceService.synthesizeSpeech(input),
       listSessions: (opts) =>
         activeHost.call("session.list", { includeArchived: Boolean(opts?.includeArchived) }),
       getSessionTranscript: async (sessionId) => {

@@ -1074,6 +1074,17 @@ export interface AgyDesktopApi {
       mimeType: string;
       language?: string;
     }) => Promise<{ text: string; provider: string }>;
+    synthesizeSpeech: (input: {
+      text: string;
+      voice?: string;
+      rate?: number;
+    }) => Promise<{
+      ok: boolean;
+      audioBase64?: string;
+      mimeType?: string;
+      voiceId?: string;
+      error?: string;
+    }>;
   };
   remoteHosts: {
     list: () => Promise<RemoteHost[]>;
