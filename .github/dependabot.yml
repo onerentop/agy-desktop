@@ -4,19 +4,93 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 5
+      day: "monday"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+      prefix-development: "chore(deps-dev)"
     groups:
       dev-dependencies:
         dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
+      production-minor-patch:
+        dependency-type: "production"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # Major upgrades (e.g. @capacitor/* v6 -> v8, Electron, React) are handled manually
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+      # Pre-1.0 native package where minor bumps may include breaking changes
+      - dependency-name: "transcribe-cpp"
+        update-types:
+          - "version-update:semver-minor"
 
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 5
+      day: "monday"
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      cargo-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+      # Pre-1.0 crates follow Cargo SemVer where 0.x -> 0.y is a breaking change
+      - dependency-name: "rand"
+        update-types:
+          - "version-update:semver-minor"
+      - dependency-name: "aes-gcm"
+        update-types:
+          - "version-update:semver-minor"
+      - dependency-name: "argon2"
+        update-types:
+          - "version-update:semver-minor"
+      - dependency-name: "base64"
+        update-types:
+          - "version-update:semver-minor"
+      - dependency-name: "rusqlite"
+        update-types:
+          - "version-update:semver-minor"
+      - dependency-name: "sha2"
+        update-types:
+          - "version-update:semver-minor"
+      - dependency-name: "windows"
+        update-types:
+          - "version-update:semver-minor"
+      - dependency-name: "windows-sys"
+        update-types:
+          - "version-update:semver-minor"
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 5
+      day: "monday"
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
