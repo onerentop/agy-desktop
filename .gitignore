@@ -9,6 +9,7 @@ coverage/
 
 # Local Runtime Data
 .ref/
+.trellis/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
