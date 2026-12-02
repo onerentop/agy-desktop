@@ -285,7 +285,30 @@ pub fn probe(project_path: &str) -> Result<WorktreeProbeResult> {
     })
 }
 
+fn sanitize_custom_branch(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('/');
+    if trimmed.is_empty() || trimmed.len() > 80 || trimmed.starts_with('-') || trimmed.contains("..") {
+        return None;
+    }
+    let valid = trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'));
+    if !valid || trimmed.ends_with(".lock") || trimmed.ends_with('.') || trimmed.contains("//") {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+#[cfg(test)]
 pub fn create(project_path: &str, base_branch: Option<&str>) -> Result<CreatedWorktree> {
+    create_with_branch(project_path, base_branch, None)
+}
+
+pub fn create_with_branch(
+    project_path: &str,
+    base_branch: Option<&str>,
+    custom_branch: Option<&str>,
+) -> Result<CreatedWorktree> {
     let repo_lock = lock_repo(Path::new(project_path));
     let _repo_guard = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -325,7 +348,17 @@ pub fn create(project_path: &str, base_branch: Option<&str>) -> Result<CreatedWo
     })?;
 
     let target_dir: PathBuf = worktrees_root.join(&short_id);
-    let branch = format!("agy/wt-{short_id}");
+    let branch = if let Some(requested) = custom_branch.and_then(sanitize_custom_branch) {
+        let ref_check = format!("refs/heads/{requested}");
+        let (exists, _, _) = run_git(&proj_dir, &["show-ref", "--verify", "--quiet", &ref_check])?;
+        if exists {
+            format!("{requested}-{}", &short_id[..4])
+        } else {
+            requested
+        }
+    } else {
+        format!("agy/wt-{short_id}")
+    };
 
     let target_str = target_dir.to_string_lossy().to_string();
     let (ok, _stdout, stderr) = run_git(
@@ -924,5 +957,32 @@ mod tests {
         assert!(cleanup(&repo_str, &wt_b.worktree_path, &wt_b.branch, false)
             .expect("cleanup b")
             .ok);
+    }
+
+    #[test]
+    fn create_with_custom_branch_respects_slug_and_disambiguates_collisions() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let repo_dir = tmp.path().join("repo-custom-branch");
+        fs::create_dir_all(&repo_dir).expect("mkdir");
+        assert!(run_git(&repo_dir, &["init", "-b", "main"]).unwrap().0);
+        assert!(run_git(&repo_dir, &["config", "user.name", "Test"]).unwrap().0);
+        assert!(run_git(&repo_dir, &["config", "user.email", "t@example.com"]).unwrap().0);
+        fs::write(repo_dir.join("README.md"), "hi\n").unwrap();
+        assert!(run_git(&repo_dir, &["add", "."]).unwrap().0);
+        assert!(run_git(&repo_dir, &["commit", "-m", "init"]).unwrap().0);
+
+        let repo_str = repo_dir.to_string_lossy().to_string();
+        let wt1 = create_with_branch(&repo_str, Some("main"), Some("issue/42-fix-login"))
+            .expect("create first custom branch");
+        assert_eq!(wt1.branch, "issue/42-fix-login");
+
+        // Second creation with same branch name must disambiguate cleanly
+        let wt2 = create_with_branch(&repo_str, Some("main"), Some("issue/42-fix-login"))
+            .expect("create second colliding branch");
+        assert!(wt2.branch.starts_with("issue/42-fix-login-"));
+        assert_ne!(wt2.branch, wt1.branch);
+
+        assert!(cleanup(&repo_str, &wt1.worktree_path, &wt1.branch, false).unwrap().ok);
+        assert!(cleanup(&repo_str, &wt2.worktree_path, &wt2.branch, false).unwrap().ok);
     }
 }

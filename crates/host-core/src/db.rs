@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use uuid::Uuid;
 
-const CURRENT_SCHEMA_VERSION: i32 = 12;
+const CURRENT_SCHEMA_VERSION: i32 = 13;
 
 fn table_exists(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<bool> {
     let exists: bool = tx.query_row(
@@ -215,6 +215,12 @@ pub struct SessionRow {
     pub fast_mode: bool,
     pub title_source: String,
     pub custom_mode_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forked_from_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forked_from_turn_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue_ref: Option<Value>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -1266,6 +1272,27 @@ impl Database {
             )?;
             tx.execute_batch("PRAGMA user_version = 12;")?;
         }
+        if version < 13 {
+            add_column_if_missing(
+                &tx,
+                "sessions",
+                "forked_from_session_id",
+                "ALTER TABLE sessions ADD COLUMN forked_from_session_id TEXT NULL",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "sessions",
+                "forked_from_turn_id",
+                "ALTER TABLE sessions ADD COLUMN forked_from_turn_id TEXT NULL",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "sessions",
+                "issue_ref_json",
+                "ALTER TABLE sessions ADD COLUMN issue_ref_json TEXT NULL",
+            )?;
+            tx.execute_batch("PRAGMA user_version = 13;")?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1671,7 +1698,7 @@ impl Database {
             "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                     is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                     parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, created_at, updated_at
+                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, created_at, updated_at
              FROM sessions WHERE 1=1",
         );
         if !include_archived {
@@ -1820,7 +1847,7 @@ impl Database {
                 "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                         is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                         parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                        import_source, import_external_id, fast_mode, title_source, custom_mode_id, created_at, updated_at
+                        import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, created_at, updated_at
                  FROM sessions WHERE id = ?1",
                 params![id],
                 map_session_row,
@@ -2004,6 +2031,210 @@ impl Database {
 
         self.session_get(&new_id)?
             .context("forked session disappeared")
+    }
+
+    /// Forks a session cleanly at a specific historical turn (inclusive) without mutating the
+    /// source session. Copies turns (`seq <= target_turn.seq`), transcript blocks, and review
+    /// snapshots, resets `acp_session_id = NULL` so the next prompt replays truncated history,
+    /// and optionally binds the fork to a dedicated Git worktree.
+    #[allow(clippy::too_many_arguments)]
+    pub fn session_fork_at_turn(
+        &self,
+        source_id: &str,
+        turn_id: &str,
+        title: Option<&str>,
+        worktree_path: Option<&str>,
+        worktree_branch: Option<&str>,
+        worktree_base_branch: Option<&str>,
+    ) -> Result<SessionRow> {
+        self.with_savepoint("session_fork_at_turn", || {
+            let source = self
+                .session_get(source_id)?
+                .context("source session not found")?;
+            let target_turn_seq: i64 = self
+                .conn
+                .query_row(
+                    "SELECT seq FROM turns WHERE id = ?1 AND session_id = ?2",
+                    params![turn_id, source_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .context("target turn not found in source session")?;
+
+            let new_id = Uuid::new_v4().to_string();
+            let ts = now_ms();
+            let new_title = title
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| t.trim().to_string())
+                .unwrap_or_else(|| format!("{} (Fork #{})", source.title, target_turn_seq));
+
+            let has_wt = worktree_path
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some();
+            let wt_status = if has_wt { Some("active") } else { None };
+            let issue_ref_json = source
+                .issue_ref
+                .as_ref()
+                .and_then(|v| serde_json::to_string(v).ok());
+
+            self.conn.execute(
+                "INSERT INTO sessions(
+                    id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level,
+                    pinned, archived, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
+                    fast_mode, title_source, custom_mode_id,
+                    forked_from_session_id, forked_from_turn_id, issue_ref_json, created_at, updated_at
+                 )
+                 VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9, ?10, ?11, ?12, 'user', ?13, ?14, ?15, ?16, ?17, ?17)",
+                params![
+                    new_id,
+                    source.project_id,
+                    new_title,
+                    source.mode,
+                    source.permission_mode,
+                    source.model_id,
+                    source.thought_level,
+                    worktree_path,
+                    worktree_branch,
+                    worktree_base_branch,
+                    wt_status,
+                    i32::from(source.fast_mode),
+                    source.custom_mode_id,
+                    source_id,
+                    turn_id,
+                    issue_ref_json,
+                    ts
+                ],
+            )?;
+
+            let source_turns = self.turn_list(source_id)?;
+            let mut turn_id_map = std::collections::HashMap::<String, String>::new();
+            let mut included_turn_ids = std::collections::HashSet::<String>::new();
+            for turn in source_turns {
+                if turn.seq > target_turn_seq {
+                    continue;
+                }
+                let forked_turn_id = Uuid::new_v4().to_string();
+                let status = if turn.status == "running" {
+                    "completed"
+                } else {
+                    turn.status.as_str()
+                };
+                self.conn.execute(
+                    "INSERT INTO turns(id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    params![
+                        forked_turn_id,
+                        new_id,
+                        turn.seq,
+                        status,
+                        turn.pre_tree_oid,
+                        turn.post_tree_oid,
+                        turn.input_tokens,
+                        turn.output_tokens,
+                        turn.thinking_tokens,
+                        turn.cached_read_tokens,
+                        turn.started_at,
+                        turn.ended_at
+                    ],
+                )?;
+                included_turn_ids.insert(turn.id.clone());
+                turn_id_map.insert(turn.id, forked_turn_id);
+            }
+
+            // Compute highest block seq belonging to any included turn so unturned system blocks
+            // created before or during the cutoff turn are preserved, while later turns are excluded.
+            let max_included_block_seq: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT MAX(b.seq) FROM transcript_blocks b
+                     JOIN turns t ON t.id = b.turn_id
+                     WHERE t.session_id = ?1 AND t.seq <= ?2",
+                    params![source_id, target_turn_seq],
+                    |r| r.get::<_, Option<i64>>(0),
+                )
+                .optional()?
+                .flatten();
+
+            let source_blocks = self.transcript_list(source_id)?;
+            for block in source_blocks {
+                let keep = match &block.turn_id {
+                    Some(tid) => included_turn_ids.contains(tid),
+                    None => max_included_block_seq.map(|m| block.seq <= m).unwrap_or(false),
+                };
+                if !keep {
+                    continue;
+                }
+                let forked_block_id = Uuid::new_v4().to_string();
+                let mapped_turn_id = block
+                    .turn_id
+                    .as_ref()
+                    .and_then(|tid| turn_id_map.get(tid))
+                    .cloned();
+                let payload_json = serde_json::to_string(&block.payload)?;
+                self.conn.execute(
+                    "INSERT INTO transcript_blocks(id, session_id, turn_id, role, kind, payload_json, seq, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        forked_block_id,
+                        new_id,
+                        mapped_turn_id,
+                        block.role,
+                        block.kind,
+                        payload_json,
+                        block.seq,
+                        block.created_at
+                    ],
+                )?;
+                self.fts_insert_block(&forked_block_id, &new_id, &block.kind, &block.payload);
+            }
+
+            let source_snaps = self.review_list_turn_snapshots(source_id)?;
+            for snap in source_snaps {
+                let Some(mapped_turn_id) = turn_id_map.get(&snap.turn_id) else {
+                    continue;
+                };
+                let forked_snap_id = Uuid::new_v4().to_string();
+                let diff_json = serde_json::to_string(&snap.diff_hunks)?;
+                self.conn.execute(
+                    "INSERT INTO review_snapshots(id, session_id, turn_id, rel_path, op, pre_hash, post_hash, pre_blob_oid, diff_hunks_json, rolled_back, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        forked_snap_id,
+                        new_id,
+                        mapped_turn_id,
+                        snap.rel_path,
+                        snap.op,
+                        snap.pre_hash,
+                        snap.post_hash,
+                        snap.pre_blob_oid,
+                        diff_json,
+                        i32::from(snap.rolled_back),
+                        snap.created_at
+                    ],
+                )?;
+            }
+
+            self.session_get(&new_id)?
+                .context("forked session disappeared")
+        })
+    }
+
+    pub fn session_set_issue_ref(
+        &self,
+        id: &str,
+        issue_ref: Option<&Value>,
+    ) -> Result<SessionRow> {
+        let encoded = match issue_ref {
+            Some(v) if !v.is_null() => Some(serde_json::to_string(v)?),
+            _ => None,
+        };
+        let ts = now_ms();
+        self.conn.execute(
+            "UPDATE sessions SET issue_ref_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![encoded, ts, id],
+        )?;
+        self.session_get(id)?.context("session not found")
     }
 
     pub fn session_branch_and_truncate(
@@ -3804,7 +4035,7 @@ impl Database {
             "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                     is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                     parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, created_at, updated_at
+                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, created_at, updated_at
              FROM sessions
              WHERE parent_session_id = ?1
              ORDER BY created_at ASC",
@@ -5835,8 +6066,13 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
         fast_mode: row.get::<_, i32>(23)? != 0,
         title_source: row.get(24)?,
         custom_mode_id: row.get(25)?,
-        created_at: row.get(26)?,
-        updated_at: row.get(27)?,
+        forked_from_session_id: row.get(26)?,
+        forked_from_turn_id: row.get(27)?,
+        issue_ref: row
+            .get::<_, Option<String>>(28)?
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
+        created_at: row.get(29)?,
+        updated_at: row.get(30)?,
     })
 }
 
@@ -7508,5 +7744,75 @@ mod tests {
         let forked_turns = db.turn_list(&forked.id).expect("forked turns");
         assert_eq!(forked_turns.len(), 1);
         assert_eq!(forked_turns[0].cached_read_tokens, 250_000);
+    }
+
+    #[test]
+    fn v13_session_fork_at_turn_preserves_source_and_truncates_fork() {
+        let db = Database::open_in_memory().expect("db");
+        let sess = db
+            .session_create(None, Some("Origin"), Some("agent"), Some("auto"), None, None)
+            .expect("create session");
+        let issue = json!({
+            "provider": "github",
+            "id": "42",
+            "number": 42,
+            "title": "Fix login timeout",
+            "url": "https://github.com/org/repo/issues/42"
+        });
+        let updated = db
+            .session_set_issue_ref(&sess.id, Some(&issue))
+            .expect("set issue ref");
+        assert_eq!(
+            updated.issue_ref.as_ref().and_then(|v| v.get("number")).and_then(Value::as_i64),
+            Some(42)
+        );
+
+        let t1 = db.turn_start(&sess.id, Some("aaaaaaa")).expect("t1");
+        db.transcript_append_block(&sess.id, Some(&t1.id), "user", "text", &json!({ "text": "Step 1" }))
+            .expect("b1");
+        db.transcript_append_block(&sess.id, Some(&t1.id), "assistant", "text", &json!({ "text": "Done 1" }))
+            .expect("b2");
+        db.turn_finish(&t1.id, "completed", Some("bbbbbbb"), 100, 50, 0, 200)
+            .expect("finish t1");
+
+        let t2 = db.turn_start(&sess.id, Some("bbbbbbb")).expect("t2");
+        db.transcript_append_block(&sess.id, Some(&t2.id), "user", "text", &json!({ "text": "Step 2" }))
+            .expect("b3");
+        db.transcript_append_block(&sess.id, Some(&t2.id), "assistant", "text", &json!({ "text": "Done 2" }))
+            .expect("b4");
+        db.turn_finish(&t2.id, "completed", Some("ccccccc"), 120, 60, 0, 300)
+            .expect("finish t2");
+
+        let forked = db
+            .session_fork_at_turn(
+                &sess.id,
+                &t1.id,
+                Some("Experiment B"),
+                Some("D:/wt/exp-b"),
+                Some("agy/wt-exp-b"),
+                Some("main"),
+            )
+            .expect("fork at turn 1");
+
+        assert_eq!(forked.title, "Experiment B");
+        assert_eq!(forked.acp_session_id, None);
+        assert_eq!(forked.forked_from_session_id.as_deref(), Some(sess.id.as_str()));
+        assert_eq!(forked.forked_from_turn_id.as_deref(), Some(t1.id.as_str()));
+        assert_eq!(forked.worktree_path.as_deref(), Some("D:/wt/exp-b"));
+        assert_eq!(forked.worktree_status.as_deref(), Some("active"));
+        assert_eq!(
+            forked.issue_ref.as_ref().and_then(|v| v.get("number")).and_then(Value::as_i64),
+            Some(42)
+        );
+
+        let forked_turns = db.turn_list(&forked.id).expect("forked turns");
+        assert_eq!(forked_turns.len(), 1);
+        assert_eq!(forked_turns[0].post_tree_oid.as_deref(), Some("bbbbbbb"));
+        let forked_blocks = db.transcript_list(&forked.id).expect("forked blocks");
+        assert_eq!(forked_blocks.len(), 2);
+
+        // Source session remains completely untouched
+        assert_eq!(db.turn_list(&sess.id).expect("orig turns").len(), 2);
+        assert_eq!(db.transcript_list(&sess.id).expect("orig blocks").len(), 4);
     }
 }

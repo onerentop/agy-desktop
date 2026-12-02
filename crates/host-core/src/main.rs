@@ -268,6 +268,29 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.session_fork(id, title)?)?)
         }
+        "session.forkAtTurn" => {
+            let session_id = param_str(params, "sessionId")?;
+            let turn_id = param_str(params, "turnId")?;
+            let title = params.get("title").and_then(Value::as_str);
+            let worktree_path = params.get("worktreePath").and_then(Value::as_str);
+            let worktree_branch = params.get("worktreeBranch").and_then(Value::as_str);
+            let worktree_base_branch = params.get("worktreeBaseBranch").and_then(Value::as_str);
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(serde_json::to_value(db.session_fork_at_turn(
+                session_id,
+                turn_id,
+                title,
+                worktree_path,
+                worktree_branch,
+                worktree_base_branch,
+            )?)?)
+        }
+        "session.setIssueRef" => {
+            let id = param_str(params, "id")?;
+            let issue_ref = params.get("issueRef");
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(serde_json::to_value(db.session_set_issue_ref(id, issue_ref)?)?)
+        }
 
         // --- Turns ---
         "turn.start" => {
@@ -633,6 +656,12 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 project_path,
                 turn_id,
             )?)?)
+        }
+        "review.applyTreeSnapshotToDir" => {
+            let target_dir = param_str(params, "targetDir")?;
+            let tree_oid = param_str(params, "treeOid")?;
+            review::apply_tree_snapshot_to_dir(target_dir, tree_oid)?;
+            Ok(json!({ "ok": true }))
         }
         "review.commit" => {
             let project_path = param_str(params, "projectPath")?;
@@ -1139,11 +1168,24 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let project_path = param_str(params, "projectPath")?;
             Ok(serde_json::to_value(worktree::probe(project_path)?)?)
         }
+        "worktree.provisionDir" => {
+            let project_path = param_str(params, "projectPath")?;
+            let base_branch = params.get("baseBranch").and_then(Value::as_str);
+            let branch_name = params.get("branchName").and_then(Value::as_str);
+            let created = worktree::create_with_branch(project_path, base_branch, branch_name)?;
+            Ok(json!({
+                "worktreePath": created.worktree_path,
+                "branch": created.branch,
+                "baseBranch": created.base_branch,
+                "isDirty": created.is_dirty,
+            }))
+        }
         "worktree.create" => {
             let project_id = param_str(params, "projectId")?;
             let project_path = param_str(params, "projectPath")?;
             let session_title = params.get("sessionTitle").and_then(Value::as_str);
             let base_branch = params.get("baseBranch").and_then(Value::as_str);
+            let branch_name = params.get("branchName").and_then(Value::as_str);
             let mode = params.get("mode").and_then(Value::as_str);
             let permission_mode = params.get("permissionMode").and_then(Value::as_str);
             let model_id = params.get("modelId").and_then(Value::as_str);
@@ -1161,7 +1203,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                     anyhow::bail!("parent session not found: {pid}");
                 }
             }
-            let created = worktree::create(project_path, base_branch)?;
+            let created = worktree::create_with_branch(project_path, base_branch, branch_name)?;
             let default_title = format!("Isolated ({})", created.branch);
             let title = session_title
                 .filter(|t| !t.trim().is_empty())
@@ -3094,11 +3136,13 @@ fn is_blocking_rpc_method(method: &str) -> bool {
             | "review.status"
             | "review.workingTreeDiff"
             | "review.rollbackTurn"
+            | "review.applyTreeSnapshotToDir"
             | "review.listBranches"
             | "review.checkoutBranch"
             | "review.commitLog"
             | "review.commitDiff"
             | "review.pushBranch"
+            | "worktree.provisionDir"
             | "worktree.create"
             | "worktree.status"
             | "worktree.merge"

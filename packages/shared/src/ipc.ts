@@ -43,6 +43,7 @@ import type {
   ImportSourceKind,
   InstalledPlugin,
   InstructionsSnapshot,
+  IssueTrackerProvider,
   LanWebUiStatus,
   LifecycleHookConfigFile,
   RelayClientState,
@@ -209,6 +210,21 @@ export interface OpenPreviewHtmlInput {
   workspacePath?: string | null;
 }
 
+export type PreviewViewportPreset =
+  | "desktop"
+  | "mobile"
+  | "mobile-landscape"
+  | "tablet"
+  | "tablet-landscape";
+
+export interface DetectedTerminalPort {
+  terminalId: string;
+  port: number;
+  url: string;
+  cwd: string;
+  detectedAt: number;
+}
+
 export interface PreviewTabState {
   tabId: string;
   url: string;
@@ -220,6 +236,7 @@ export interface PreviewTabState {
   localFilePath: string | null;
   consoleErrorCount?: number;
   pickerActive?: boolean;
+  viewportPreset?: PreviewViewportPreset;
 }
 
 export interface PreviewTabsState {
@@ -519,6 +536,12 @@ export interface AgyDesktopApi {
     }) => Promise<Session>;
     delete: (id: string) => Promise<void>;
     fork: (id: string, title?: string) => Promise<Session>;
+    forkAtTurn: (input: {
+      sessionId: string;
+      turnId: string;
+      title?: string;
+      createWorktree?: boolean;
+    }) => Promise<{ session: Session; worktreeApplied?: boolean; warning?: string }>;
     branchAndTruncate: (input: {
       sessionId: string;
       fromBlockId?: string | null;
@@ -642,7 +665,7 @@ export interface AgyDesktopApi {
   };
   native: {
     respondCloseRequest: (input: {
-      action: "tray" | "quit" | "cancel";
+      action: "tray" | "daemon" | "quit" | "cancel";
       remember?: boolean;
       behavior?: CloseBehavior;
     }) => Promise<void>;
@@ -854,6 +877,10 @@ export interface AgyDesktopApi {
     reload: (tabId?: string) => Promise<void>;
     openExternal: (url: string) => Promise<void>;
     setElementPicker: (enabled: boolean, tabId?: string) => Promise<{ active: boolean }>;
+    setViewportPreset: (
+      preset: PreviewViewportPreset,
+      tabId?: string,
+    ) => Promise<PreviewTabsState>;
     getConsoleEntries: (tabId?: string) => Promise<PreviewConsoleEntry[]>;
     clearConsoleEntries: (tabId?: string) => Promise<void>;
     onStateChange: (listener: (state: PreviewTabsState) => void) => () => void;
@@ -1017,7 +1044,12 @@ export interface AgyDesktopApi {
       allowRemoteFullAccess?: boolean;
       push?: Partial<import("./domain.ts").RemotePushConfig>;
     }) => Promise<LanWebUiStatus>;
-    testPush: (override?: { barkUrl?: string }) => Promise<{ ok: boolean; error?: string }>;
+    testPush: (override?: {
+      barkUrl?: string;
+      webhookUrl?: string;
+      webhookType?: "generic" | "dingtalk" | "wecom";
+      webhookSecret?: string;
+    }) => Promise<{ ok: boolean; error?: string }>;
   };
   relay: {
     getStatus: () => Promise<RelayClientState>;
@@ -1025,6 +1057,8 @@ export interface AgyDesktopApi {
     connect: () => Promise<RelayClientState>;
     disconnect: () => Promise<RelayClientState>;
     logout: () => Promise<RelayClientState>;
+    rotateE2eeKey: () => Promise<RelayClientState>;
+    setRequireE2ee: (requireE2ee: boolean) => Promise<RelayClientState>;
   };
   voice: {
     getSecretState: () => Promise<{ hasApiKey: boolean }>;
@@ -1113,6 +1147,16 @@ export interface AgyDesktopApi {
     revoke: (input: { projectPath: string; fileRelPath?: string }) => Promise<{ ok: true }>;
   };
   terminal: {
+    list: () => Promise<
+      Array<{
+        id: string;
+        cwd: string;
+        shell: string;
+        running: boolean;
+        startedAt: number;
+      }>
+    >;
+    listDetectedPorts: () => Promise<DetectedTerminalPort[]>;
     create: (cwd?: string | null) => Promise<{
       id: string;
       cwd: string;
@@ -1129,6 +1173,7 @@ export interface AgyDesktopApi {
     close: (id: string) => Promise<void>;
     onData: (listener: (event: { id: string; chunk: string }) => void) => () => void;
     onExit: (listener: (event: { id: string; exitCode: number | null }) => void) => () => void;
+    onPortDetected: (listener: (event: DetectedTerminalPort) => void) => () => void;
   };
   team: {
     getSnapshot: (projectId?: string | null) => Promise<TeamBoardSnapshot>;
@@ -1258,5 +1303,47 @@ export interface AgyDesktopApi {
     }) => Promise<BotGatewayConfig>;
     getStatus: () => Promise<BotGatewayStatus>;
     testChannel: (kind: BotChannelKind) => Promise<BotTestResult>;
+  };
+  issues: {
+    list: (input: {
+      projectPath?: string | null;
+      provider?: IssueTrackerProvider;
+      state?: "open" | "closed" | "all";
+      limit?: number;
+      search?: string;
+    }) => Promise<{
+      provider: IssueTrackerProvider;
+      items: import("./domain.ts").TrackedIssueItem[];
+      configured: boolean;
+      error?: string;
+    }>;
+    get: (input: {
+      projectPath?: string | null;
+      provider: IssueTrackerProvider;
+      key: string;
+    }) => Promise<import("./domain.ts").TrackedIssueItem | null>;
+    saveLinearApiKey: (apiKey: string) => Promise<{ ok: true; hasKey: boolean }>;
+    getLinearStatus: () => Promise<{ hasKey: boolean }>;
+    startWorktreeSession: (input: {
+      projectId: string;
+      projectPath: string;
+      issue: import("./domain.ts").TrackedIssueItem;
+      createWorktree?: boolean;
+      autoSendPrompt?: boolean;
+    }) => Promise<{
+      session: Session;
+      worktreeCreated: boolean;
+      promptText: string;
+      warning?: string;
+    }>;
+  };
+  daemon: {
+    getStatus: () => Promise<import("./domain.ts").DaemonStatus>;
+    enterDaemonMode: () => Promise<import("./domain.ts").DaemonStatus>;
+    getAutostart: () => Promise<import("./domain.ts").AutostartStatus>;
+    setAutostart: (input: {
+      enabled: boolean;
+      headless?: boolean;
+    }) => Promise<import("./domain.ts").AutostartStatus>;
   };
 }

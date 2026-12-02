@@ -431,6 +431,33 @@ export type WorktreeStatusTag = z.infer<typeof WorktreeStatusTagSchema>;
 export const WorkerStatusSchema = z.enum(["idle", "running", "completed", "failed", "cancelled"]);
 export type WorkerStatus = z.infer<typeof WorkerStatusSchema>;
 
+export const SessionIssueRefSchema = z.object({
+  provider: z.enum(["github", "linear"]),
+  id: z.string(),
+  number: z.number().int().optional(),
+  key: z.string().optional(),
+  title: z.string(),
+  url: z.string(),
+  repo: z.string().optional(),
+});
+export type SessionIssueRef = z.infer<typeof SessionIssueRefSchema>;
+
+export type IssueTrackerProvider = "github" | "linear";
+
+export interface TrackedIssueItem {
+  provider: IssueTrackerProvider;
+  id: string;
+  number?: number;
+  key: string;
+  title: string;
+  body: string;
+  state: string;
+  url: string;
+  labels: string[];
+  author: string | null;
+  updatedAt: string | null;
+}
+
 export const SessionSchema = z.object({
   id: z.string(),
   projectId: z.string().nullable(),
@@ -458,6 +485,9 @@ export const SessionSchema = z.object({
   fastMode: z.boolean().default(false),
   titleSource: z.enum(["auto", "user"]).default("auto"),
   customModeId: z.string().nullable().default(null),
+  forkedFromSessionId: z.string().nullable().optional(),
+  forkedFromTurnId: z.string().nullable().optional(),
+  issueRef: SessionIssueRefSchema.nullable().optional(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 });
@@ -565,7 +595,7 @@ export interface SessionArtifact {
   updatedAt: number;
 }
 
-export const CloseBehaviorSchema = z.enum(["ask", "tray", "quit"]);
+export const CloseBehaviorSchema = z.enum(["ask", "tray", "daemon", "quit"]);
 export type CloseBehavior = z.infer<typeof CloseBehaviorSchema>;
 
 export const WindowBoundsSchema = z.object({
@@ -2041,9 +2071,16 @@ export const VoiceConfigSchema = z.object({
 });
 export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
 
+export const RemotePushWebhookTypeSchema = z.enum(["generic", "dingtalk", "wecom"]);
+export type RemotePushWebhookType = z.infer<typeof RemotePushWebhookTypeSchema>;
+
 export const RemotePushConfigSchema = z.object({
   barkEnabled: z.boolean().default(false),
   barkUrl: z.string().max(512).default(""),
+  webhookEnabled: z.boolean().optional(),
+  webhookUrl: z.string().max(1024).optional(),
+  webhookType: RemotePushWebhookTypeSchema.optional(),
+  webhookSecret: z.string().max(256).optional(),
   onApproval: z.boolean().default(true),
   onComplete: z.boolean().default(true),
   onError: z.boolean().default(true),
@@ -2131,6 +2168,29 @@ export interface RelayClientState {
   autoConnect: boolean;
   connectedAt: number | null;
   lastError: string | null;
+  e2eePublicKey?: string | null;
+  e2eeFingerprint?: string | null;
+  requireE2ee?: boolean;
+}
+
+export interface AutostartStatus {
+  supported: boolean;
+  enabled: boolean;
+  headless: boolean;
+  platform: string;
+  unitPath?: string;
+  reason?: string;
+}
+
+export interface DaemonStatus {
+  daemonModeActive: boolean;
+  startedHeadless: boolean;
+  windowActive: boolean;
+  relayConnected: boolean;
+  lanRunning: boolean;
+  activeSessions: number;
+  uptimeSec: number;
+  autostart: AutostartStatus;
 }
 
 export interface RelayLoginInput {

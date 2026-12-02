@@ -912,6 +912,48 @@ pub fn validate_commit_hash(raw: &str) -> Result<String> {
     Ok(hash.to_string())
 }
 
+/// Applies a previously captured Git tree snapshot (`tree_oid`) to an isolated target worktree
+/// directory without polluting its staged Git index (`git read-tree --reset -u <oid>` followed
+/// immediately by `git reset --mixed HEAD`).
+pub fn apply_tree_snapshot_to_dir(target_dir: &str, tree_oid: &str) -> Result<()> {
+    let valid_oid = validate_commit_hash(tree_oid)?;
+    if !is_git_repo(target_dir) {
+        bail!("target directory is not a Git repository/worktree: {target_dir}");
+    }
+    let verify = run_git(target_dir, &["cat-file", "-t", &valid_oid], None)?;
+    if !verify.status.success() || String::from_utf8_lossy(&verify.stdout).trim() != "tree" {
+        bail!("git object {valid_oid} is not a valid tree snapshot");
+    }
+
+    // Remove untracked non-ignored files in the isolated target worktree before restoring the snapshot
+    // (does NOT pass -x so gitignored local files like .env remain untouched).
+    let clean_res = run_git(target_dir, &["clean", "-fd"], None)?;
+    if !clean_res.status.success() {
+        let stderr = String::from_utf8_lossy(&clean_res.stderr);
+        bail!("git clean -fd failed: {}", stderr.trim());
+    }
+
+    let read_res = run_git(
+        target_dir,
+        &["-c", "core.autocrlf=false", "read-tree", "--reset", "-u", &valid_oid],
+        None,
+    )?;
+    if !read_res.status.success() {
+        let stderr = String::from_utf8_lossy(&read_res.stderr);
+        bail!("git read-tree failed: {}", stderr.trim());
+    }
+
+    if has_head_commit(target_dir) {
+        let reset_res = run_git(target_dir, &["reset", "--mixed", "HEAD"], None)?;
+        if !reset_res.status.success() {
+            let stderr = String::from_utf8_lossy(&reset_res.stderr);
+            bail!("git reset --mixed HEAD failed: {}", stderr.trim());
+        }
+    }
+
+    Ok(())
+}
+
 /// Strips embedded credentials (`user:pass@`) from HTTP(S)/SSH URLs while preserving host and path.
 pub fn sanitize_remote_url(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -1576,5 +1618,45 @@ mod tests {
         assert!(switched.ok, "switch failed: {:?}", switched.error);
         assert!(!switched.created);
         assert_eq!(switched.branch, orig_branch);
+    }
+
+    #[test]
+    fn apply_tree_snapshot_restores_working_tree_without_staging_index() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_string_lossy().to_string();
+
+        assert!(run_git(&root, &["init"], None).unwrap().status.success());
+        assert!(run_git(&root, &["config", "user.name", "Test"], None).unwrap().status.success());
+        assert!(run_git(&root, &["config", "user.email", "t@example.com"], None).unwrap().status.success());
+
+        fs::write(dir.path().join("hello.txt"), "v1\n").unwrap();
+        assert!(run_git(&root, &["add", "."], None).unwrap().status.success());
+        assert!(run_git(&root, &["commit", "-m", "v1"], None).unwrap().status.success());
+
+        // Capture a dirty tree snapshot with v2 + extra file
+        fs::write(dir.path().join("hello.txt"), "v2-dirty\n").unwrap();
+        fs::write(dir.path().join("draft.txt"), "checkpoint-file\n").unwrap();
+        let (is_repo, tree_oid) = capture_tree_snapshot(&root).expect("capture snapshot");
+        assert!(is_repo);
+        let oid = tree_oid.expect("tree oid");
+
+        // Reset back to v1 and add an unrelated file
+        fs::write(dir.path().join("hello.txt"), "v3-later\n").unwrap();
+        fs::remove_file(dir.path().join("draft.txt")).unwrap();
+        fs::write(dir.path().join("later.txt"), "remove-me\n").unwrap();
+
+        apply_tree_snapshot_to_dir(&root, &oid).expect("apply tree snapshot");
+
+        assert_eq!(fs::read_to_string(dir.path().join("hello.txt")).unwrap(), "v2-dirty\n");
+        assert_eq!(fs::read_to_string(dir.path().join("draft.txt")).unwrap(), "checkpoint-file\n");
+        assert!(!dir.path().join("later.txt").exists());
+
+        // Staged index must remain clean (nothing staged against HEAD)
+        let staged = run_git(&root, &["diff", "--cached", "--name-only"], None).unwrap();
+        assert!(
+            String::from_utf8_lossy(&staged.stdout).trim().is_empty(),
+            "expected clean staged index, got: {}",
+            String::from_utf8_lossy(&staged.stdout)
+        );
     }
 }

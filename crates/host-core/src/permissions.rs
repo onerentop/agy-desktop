@@ -919,9 +919,271 @@ fn is_edit_kind(kind: &str) -> bool {
     matches!(kind, "edit" | "write" | "delete" | "move")
 }
 
-fn is_plan_blocked_tool(kind: &str, tool_key: &str) -> bool {
-    if is_edit_kind(kind) || kind == "execute" {
+fn has_unsafe_plan_shell_syntax(cmd: &str) -> bool {
+    let mut in_single = false;
+    let mut in_double = false;
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '\\' && in_double && i + 1 < chars.len() {
+            i += 2;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = true;
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        // Reject command substitution inside double quotes or unquoted regions.
+        if (ch == '$' && i + 1 < chars.len() && chars[i + 1] == '(') || ch == '`' {
+            return true;
+        }
+        if !in_double {
+            if matches!(ch, ';' | '&' | '>' | '<' | '\n' | '\r') {
+                return true;
+            }
+            // Reject logical OR `||` (allow single `|` pipeline, each stage validated below).
+            if ch == '|' && i + 1 < chars.len() && chars[i + 1] == '|' {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    in_single || in_double
+}
+
+fn split_unquoted_pipes(cmd: &str) -> Vec<String> {
+    let mut stages = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if let Some(q) = quote {
+            if ch == '\\' && q == '"' && i + 1 < chars.len() {
+                cur.push(ch);
+                cur.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            if ch == q {
+                quote = None;
+            }
+            cur.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            cur.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '|' {
+            stages.push(cur.trim().to_string());
+            cur.clear();
+            i += 1;
+            continue;
+        }
+        cur.push(ch);
+        i += 1;
+    }
+    stages.push(cur.trim().to_string());
+    stages
+}
+
+fn is_safe_readonly_git_subcommand(args: &[String]) -> bool {
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let tok = args[idx].as_str();
+        let lower = tok.to_lowercase();
+        if matches!(lower.as_str(), "--no-pager" | "-p" | "--paginate") {
+            idx += 1;
+            continue;
+        }
+        if matches!(lower.as_str(), "-c" | "--config-env") {
+            // `-c` can set `core.fsmonitor` / `diff.external` to execute arbitrary commands.
+            return false;
+        }
+        if tok == "-C" || matches!(lower.as_str(), "--git-dir" | "--work-tree") {
+            idx += 2;
+            continue;
+        }
+        if lower.starts_with("--git-dir=") || lower.starts_with("--work-tree=") {
+            idx += 1;
+            continue;
+        }
+        if tok.starts_with('-') {
+            return false;
+        }
+        break;
+    }
+
+    let Some(sub_raw) = args.get(idx) else {
+        return false;
+    };
+    let sub = sub_raw.to_lowercase();
+    let rest = &args[idx + 1..];
+
+    let has_forbidden_flag = |flags: &[&str]| {
+        rest.iter().any(|a| {
+            let l = a.to_lowercase();
+            flags.iter().any(|f| l == *f || l.starts_with(&format!("{f}=")))
+        })
+    };
+
+    match sub.as_str() {
+        "status" | "rev-parse" | "ls-files" | "ls-tree" | "describe" | "shortlog" | "blame"
+        | "grep" | "rev-list" | "cat-file" | "merge-base" | "for-each-ref" => true,
+        "diff" | "log" | "show" => {
+            !has_forbidden_flag(&["--output", "--ext-diff", "--textconv"])
+        }
+        "branch" => {
+            if has_forbidden_flag(&[
+                "-d",
+                "-D",
+                "-m",
+                "-M",
+                "-c",
+                "-C",
+                "-f",
+                "--delete",
+                "--move",
+                "--copy",
+                "--force",
+                "--set-upstream-to",
+                "-u",
+                "--unset-upstream",
+                "--edit-description",
+            ]) {
+                return false;
+            }
+            // Only allow listing/inspecting branches (no positional branch creation argument).
+            let has_list_flag = rest.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "-l" | "--list" | "-a" | "--all" | "-r" | "--remotes" | "-v" | "-vv"
+                        | "--show-current" | "--contains" | "--merged" | "--no-merged"
+                )
+            });
+            has_list_flag || rest.iter().all(|a| a.starts_with('-'))
+        }
+        "tag" => {
+            rest.is_empty()
+                || rest
+                    .iter()
+                    .any(|a| matches!(a.as_str(), "-l" | "--list"))
+        }
+        "remote" => match rest.first().map(|s| s.to_lowercase()).as_deref() {
+            None | Some("-v") | Some("--verbose") | Some("show") | Some("get-url") => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn is_safe_readonly_single_command(segment: &str) -> bool {
+    let trimmed = segment.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let tokens = split_shell_tokens(trimmed);
+    let mut idx = 0usize;
+    while idx < tokens.len() && is_env_assignment_token(&tokens[idx]) {
+        idx += 1;
+    }
+    let Some(raw_bin) = tokens.get(idx) else {
+        return false;
+    };
+    let bin = normalize_executable_name(raw_bin);
+    let args = &tokens[idx + 1..];
+    if is_wrapper_or_interpreter(&bin, args) {
+        return false;
+    }
+
+    let has_flag = |flags: &[&str]| {
+        args.iter().any(|a| {
+            let l = a.to_lowercase();
+            flags.iter().any(|f| l == *f || l.starts_with(&format!("{f}=")))
+        })
+    };
+
+    match bin.as_str() {
+        "rg" | "ripgrep" => !has_flag(&["--pre", "--pre-glob"]),
+        "grep" | "egrep" | "fgrep" | "ag" | "ack" => true,
+        "fd" | "fdfind" => !has_flag(&["-x", "--exec", "-X", "--exec-batch"]),
+        "find" => !has_flag(&[
+            "-exec",
+            "-execdir",
+            "-ok",
+            "-okdir",
+            "-delete",
+            "-fprint",
+            "-fprint0",
+            "-fprintf",
+            "-fls",
+        ]),
+        "ls" | "dir" | "tree" | "pwd" | "cat" | "head" | "tail" | "wc" | "stat" | "file"
+        | "which" | "where" | "dirname" | "basename" | "realpath" | "readlink" | "uniq"
+        | "cut" | "tr" => true,
+        "sort" => !has_flag(&["-o", "--output"]),
+        // PowerShell read-only inspection cmdlets
+        "get-childitem" | "gci" | "get-content" | "gc" | "type" | "select-string" | "sls"
+        | "select-object" | "select" | "measure-object" | "measure" | "sort-object"
+        | "get-location" | "gl" | "test-path" | "get-item" | "gi" | "get-itemproperty"
+        | "format-table" | "ft" | "format-list" | "fl" => {
+            !has_flag(&["-outfile", "-outvariable", "-o", "--output"])
+        }
+        "git" => is_safe_readonly_git_subcommand(args),
+        _ => false,
+    }
+}
+
+/// Strictly classifies whether a shell command is a pure read-only workspace inspection command
+/// safe to run in Plan mode (e.g. `rg`, `git status/diff/log`, `ls`, `Get-ChildItem`, and pure
+/// read-only pipelines like `rg ... | Select-Object -First 40`).
+/// Never allows redirections, command substitutions, shell wrappers, logical chains, or mutating flags.
+pub fn is_safe_readonly_plan_command(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() || has_unsafe_plan_shell_syntax(trimmed) {
+        return false;
+    }
+    let stages = split_unquoted_pipes(trimmed);
+    if stages.is_empty() || stages.len() > 6 {
+        return false;
+    }
+    stages.iter().all(|s| is_safe_readonly_single_command(s))
+}
+
+fn is_safe_readonly_plan_execute(kind: &str, raw_input: Option<&Value>) -> bool {
+    if kind != "execute" {
+        return false;
+    }
+    extract_command(raw_input)
+        .map(|cmd| is_safe_readonly_plan_command(&cmd))
+        .unwrap_or(false)
+}
+
+fn is_plan_blocked_tool(kind: &str, tool_key: &str, raw_input: Option<&Value>) -> bool {
+    if is_edit_kind(kind) {
         return true;
+    }
+    if kind == "execute" {
+        return !is_safe_readonly_plan_execute(kind, raw_input);
     }
     if let Some(sub) = tool_key.rsplit_once(":tool_call:").map(|(_, s)| s) {
         return matches!(
@@ -959,10 +1221,14 @@ fn evaluate_core(
 ) -> Result<PermissionEvaluation> {
     let kind = tool_kind.trim().to_lowercase();
     let tool_key = derive_tool_key(&kind, tool_title, raw_input);
+    let safe_readonly_plan_exec =
+        session_mode == "plan" && is_safe_readonly_plan_execute(&kind, raw_input);
 
-    // 1. Plan mode is strictly read-only: block workspace edits, shell execution, and mutating
-    //    proxied tools regardless of permission mode, declarative allow rules, or prior session grants.
-    if session_mode == "plan" && is_plan_blocked_tool(&kind, &tool_key) {
+    // 1. Plan mode is strictly read-only: block workspace edits, mutating/arbitrary shell execution,
+    //    and mutating proxied tools regardless of permission mode, declarative allow rules, or prior
+    //    session grants. Pure read-only inspection commands (e.g. `rg`, `git status`, `Get-ChildItem`)
+    //    proceed to declarative rule evaluation below.
+    if session_mode == "plan" && is_plan_blocked_tool(&kind, &tool_key, raw_input) {
         let reason = format!("plan mode is read-only and blocks {tool_key} until approved");
         if write_audit {
             let _ = db.audit_log(
@@ -1042,6 +1308,17 @@ fn evaluate_core(
                 "allowed by session grant",
             ));
         }
+    }
+
+    // 4b. Pure read-only inspection commands in Plan mode (already cleared by declarative rules
+    //     and session deny grants) are auto-allowed so planning & read-only explorer subagents
+    //     can search the codebase without stalling or aborting the turn.
+    if safe_readonly_plan_exec {
+        return Ok(PermissionEvaluation::simple(
+            "allow",
+            tool_key,
+            "read-only inspection command in plan mode",
+        ));
     }
 
     // 5. Fallback to session permission mode.
@@ -1275,6 +1552,105 @@ mod tests {
             let read_res = evaluate(&db, &sess.id, "read", "read_file", None).expect("eval");
             assert_eq!(read_res.decision, "allow");
         }
+    }
+
+    #[test]
+    fn plan_mode_allows_pure_readonly_inspection_commands_and_blocks_all_mutations() {
+        use crate::db::PermissionRuleUpsertInput;
+
+        let db = Database::open_in_memory().expect("db");
+        let sess = db
+            .session_create(None, Some("PlanInspect"), Some("plan"), Some("ask"), None, None)
+            .expect("session");
+
+        // Pure read-only search & git inspection commands are allowed in Plan mode
+        for safe_cmd in [
+            "rg -n \"window-all-closed|tray\" apps/desktop/electron/main/index.ts",
+            "rg -n \"SessionRow\" crates/host-core/src/db.rs | Select-Object -First 40",
+            "Get-ChildItem -Path apps/desktop/src/features/board -Name",
+            "git status",
+            "git diff --stat",
+            "git log --oneline -n 10 | head -n 5",
+            "git branch --list",
+            "git remote -v",
+            "ls -la apps/desktop",
+            "find src -name \"*.ts\" | wc -l",
+        ] {
+            let res = evaluate(
+                &db,
+                &sess.id,
+                "execute",
+                "run_command",
+                Some(&json!({ "CommandLine": safe_cmd })),
+            )
+            .expect("eval safe plan cmd");
+            assert_eq!(
+                res.decision, "allow",
+                "expected read-only command to be allowed in plan mode: {safe_cmd}"
+            );
+        }
+
+        // Mutating, chained, redirected, wrapped, or dangerous-flag commands remain strictly denied
+        for blocked_cmd in [
+            "rm -rf build",
+            "rg foo src > out.txt",
+            "rg foo src && rm -rf build",
+            "rg foo src; echo hi",
+            "rg foo src || rm -rf build",
+            "rg $(whoami) src",
+            "rg `whoami` src",
+            "rg --pre=cat foo src",
+            "find . -delete",
+            "find . -exec rm {} ;",
+            "fd -x rm",
+            "git checkout -b hack",
+            "git commit -m nope",
+            "git branch -D main",
+            "git branch new-branch",
+            "git -c diff.external=sh diff",
+            "git diff --output=leak.patch",
+            "rg foo src | sh",
+            "pwsh -Command \"Get-ChildItem\"",
+            "node -e \"console.log(1)\"",
+            "sort -o out.txt file.txt",
+        ] {
+            let res = evaluate(
+                &db,
+                &sess.id,
+                "execute",
+                "run_command",
+                Some(&json!({ "CommandLine": blocked_cmd })),
+            )
+            .expect("eval blocked plan cmd");
+            assert_eq!(
+                res.decision, "deny",
+                "expected dangerous/mutating command to stay denied in plan mode: {blocked_cmd}"
+            );
+        }
+
+        // Declarative deny rules (e.g. `.env*`) still override read-only Plan commands
+        db.permission_rule_upsert(PermissionRuleUpsertInput {
+            id: None,
+            scope: "global",
+            project_id: None,
+            effect: "deny",
+            tool_kind: "*",
+            pattern: "**/.env*",
+            description: Some("Block dotenv everywhere"),
+            enabled: Some(true),
+            priority: Some(10),
+        })
+        .expect("deny dotenv");
+
+        let secret_cat = evaluate(
+            &db,
+            &sess.id,
+            "execute",
+            "run_command",
+            Some(&json!({ "CommandLine": "cat .env" })),
+        )
+        .expect("eval cat .env");
+        assert_eq!(secret_cat.decision, "deny");
     }
 
     #[test]

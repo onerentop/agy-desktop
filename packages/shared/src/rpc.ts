@@ -52,6 +52,7 @@ import type {
   ScheduleKind,
   Session,
   SessionArtifact,
+  SessionIssueRef,
   SessionMode,
   SessionStrategy,
   SessionTodo,
@@ -187,6 +188,21 @@ export interface HostRpcMethods {
   };
   "session.delete": { params: { id: string }; result: { ok: true } };
   "session.fork": { params: { id: string; title?: string }; result: Session };
+  "session.forkAtTurn": {
+    params: {
+      sessionId: string;
+      turnId: string;
+      title?: string;
+      worktreePath?: string | null;
+      worktreeBranch?: string | null;
+      worktreeBaseBranch?: string | null;
+    };
+    result: Session;
+  };
+  "session.setIssueRef": {
+    params: { id: string; issueRef: SessionIssueRef | null };
+    result: Session;
+  };
 
   "turn.start": { params: { sessionId: string; preTreeOid?: string | null }; result: Turn };
   "turn.startWithUserMessage": {
@@ -352,6 +368,10 @@ export interface HostRpcMethods {
   "review.rollbackTurn": {
     params: { projectPath: string; turnId: string };
     result: RollbackResult;
+  };
+  "review.applyTreeSnapshotToDir": {
+    params: { targetDir: string; treeOid: string };
+    result: { ok: true };
   };
   "review.commit": {
     params: { projectPath: string; message: string; relPaths?: string[] };
@@ -538,12 +558,26 @@ export interface HostRpcMethods {
   };
 
   "worktree.probe": { params: { projectPath: string }; result: WorktreeProbeResult };
+  "worktree.provisionDir": {
+    params: {
+      projectPath: string;
+      baseBranch?: string | null;
+      branchName?: string | null;
+    };
+    result: {
+      worktreePath: string;
+      branch: string;
+      baseBranch: string;
+      isDirty: boolean;
+    };
+  };
   "worktree.create": {
     params: {
       projectId: string;
       projectPath: string;
       sessionTitle?: string;
       baseBranch?: string | null;
+      branchName?: string | null;
       mode?: SessionMode;
       permissionMode?: PermissionMode;
       modelId?: string | null;
