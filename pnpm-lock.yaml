@@ -43,8 +43,8 @@ importers:
         specifier: ^0.19.1
         version: 0.19.1
       lucide-react:
-        specifier: ^0.511.0
-        version: 0.511.0(react@19.3.1)
+        specifier: ^0.577.0
+        version: 0.577.0(react@19.3.1)
       mermaid:
         specifier: ^12.4.0
         version: 12.4.0
@@ -79,8 +79,8 @@ importers:
         specifier: ^4.6.0
         version: 4.6.0
       transcribe-cpp:
-        specifier: 0.2.2
-        version: 0.2.2
+        specifier: 0.2.4
+        version: 0.2.4
       zod:
         specifier: ^4.0.0
         version: 4.6.7
@@ -134,8 +134,8 @@ importers:
         specifier: ^6.2.4
         version: 6.2.4(@capacitor/core@6.2.4)
       lucide-react:
-        specifier: ^0.511.0
-        version: 0.511.0(react@19.3.1)
+        specifier: ^0.577.0
+        version: 0.577.0(react@19.3.1)
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -1025,30 +1025,30 @@ packages:
     peerDependencies:
       vite: ^5.2.0 || ^6 || ^7 || ^8
 
-  '@transcribe-cpp/darwin-arm64-metal@0.2.2':
-    resolution: {integrity: sha512-Ctv6bm0MiH/C0LLTn3B6GCXh0rdPH6V3Oh3B9UzHK9UL2BQRfd7h+uFDls4QUvbQfdiH+rougcRazW562QvinQ==}
+  '@transcribe-cpp/darwin-arm64-metal@0.2.4':
+    resolution: {integrity: sha512-7a1cZLpcHN5VFtTPCkFo01rdIruk7vG+dNjjP465bZhz+mZeQucf4p383zCyXgbsnZBkpORH/zevIDfiEFCSpw==}
     cpu: [arm64]
     os: [darwin]
 
-  '@transcribe-cpp/darwin-x64-cpu@0.2.2':
-    resolution: {integrity: sha512-6VghtWVGT2gPd9zzA3JFtdDtoqtcKlOiyYVU9rMpyf7N1Hj4X6e8x/z2+zbE62R38Cx1g+e+CjFTTzog5GCAQA==}
+  '@transcribe-cpp/darwin-x64-cpu@0.2.4':
+    resolution: {integrity: sha512-Qs5qhZ0MuGhpL3hZf2k/6cmKFeuefNQTPcuJgC/SgjwaK6QhnOk4wXfkIBAGGf3KiD4D0QohJAF2BbAqpzG26Q==}
     cpu: [x64]
     os: [darwin]
 
-  '@transcribe-cpp/linux-arm64-cpu-vulkan@0.2.2':
-    resolution: {integrity: sha512-qqRqPbkLXTGvGfgoxrnnlMtpDKH9SYTd9piKLl5muCY4ZnyubbA0VvWiArIuQFp8ITZNUXSaEmnBp5BczI3Tiw==}
+  '@transcribe-cpp/linux-arm64-cpu-vulkan@0.2.4':
+    resolution: {integrity: sha512-+YQB++d4S6U6dzCvrdUiDt3m+Pdx3yZtxLWXHXRpBKuRM/P0Vo/A7XuOuz7w81c/mWGnDMVYLgOf0tnFoXXbHA==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@transcribe-cpp/linux-x64-cpu-vulkan@0.2.2':
-    resolution: {integrity: sha512-k8t794Xh/DbUNiVutxTmclW9MNCR0FxpPhH57bHji0vevs+wAyo4h2HqDtswtPezflNspOmFvtzam+2mGieAUg==}
+  '@transcribe-cpp/linux-x64-cpu-vulkan@0.2.4':
+    resolution: {integrity: sha512-S3gNRtSXi7/Om/M+h08kn295EiOL9JZNiyguUPhDuBi3YTflAn/R5amfY4z0ozwEsw7SJVYAweYygFVDZoL3Xg==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@transcribe-cpp/win32-x64-cpu-vulkan@0.2.2':
-    resolution: {integrity: sha512-EhSjJtfbqYaIjQiCXLh8wrwjL1k9HJxjCwA28p/nORm+txso7MpjFnFM55dCb+T2mdN1HSWCtWDR8+I/HJe2vQ==}
+  '@transcribe-cpp/win32-x64-cpu-vulkan@0.2.4':
+    resolution: {integrity: sha512-qt/byhiR2FdVdrautXOalSXk9329+NQW0F+FivamcemPFZRkTWCkqQE3AiHszaFJE7SK4emZg5ic0qoKQvc6zQ==}
     cpu: [x64]
     os: [win32]
 
@@ -1998,11 +1998,12 @@ packages:
 
   glob@7.2.3:
     resolution: {integrity: sha512-nFR0zLpU2YCaRxwoCJvL6UvCH2JFyFVIvwTLsIf21AuHlMskA1hhTdk+LlYJtOlYt9v6dvszD2BGRqBL+iQK9Q==}
-    deprecated: Glob versions prior to v9 are no longer supported
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   glob@9.3.4:
     resolution: {integrity: sha512-qaSc49hojMOv1EPM4EuyITjDSgSKI0rthoHnvE81tcOi1SCVndHko7auqxdQ14eiQG2NDBJBE86+2xIrbIvrbA==}
     engines: {node: '>=16 || 14 >=14.17'}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   global-agent@3.0.0:
     resolution: {integrity: sha512-PT6XReJ+D07JvGoxQMkT6qji/jVNfX/h364XHZOWeRzy64sSFr+xJ5OX7LI3b4MPQzdL4H8Y8M0xzPpsVMwA8Q==}
@@ -2383,8 +2384,8 @@ packages:
     resolution: {integrity: sha512-Jo6dJ04CmSjuznwJSS3pUeWmd/H0ffTlkXXgwZi+eq1UCmqQwCh+eLsYOYCwY991i2Fah4h1BEMCx4qThGbsiA==}
     engines: {node: '>=10'}
 
-  lucide-react@0.511.0:
-    resolution: {integrity: sha512-VK5a2ydJ7xm8GvBeKLS9mu1pVK6ucef9780JVUjw6bAjJL/QXnd4Y0p7SPeOUMC27YhzNCZvm5d/QX0Tp3rc0w==}
+  lucide-react@0.577.0:
+    resolution: {integrity: sha512-4LjoFv2eEPwYDPg/CUdBJQSDfPyzXCRrVW1X7jrx/trgxnxkHFjnVZINbzvzxjN70dxychOfg+FTYwBiS3pQ5A==}
     peerDependencies:
       react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
 
@@ -3105,6 +3106,7 @@ packages:
   tar@6.2.1:
     resolution: {integrity: sha512-DZ4yORTwrbTj/7MZYq2w+/ZFdI6OZ/f9SFHR+71gIVUZhOQPHzVCLpvRnPgyaMpfWxxk/4ONva3GQSyNIKRv6A==}
     engines: {node: '>=10'}
+    deprecated: Old versions of tar are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   tar@7.5.24:
     resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
@@ -3145,8 +3147,8 @@ packages:
     resolution: {integrity: sha512-e0votIpp4Uo2AJYSzVHV6xCcawuiez3DzqDAbrTc3YxBkplN6e+dM13ZeIcZnDg/QpSuU2zfZ3rzwY8ukEnaXw==}
     engines: {node: '>=14.14'}
 
-  transcribe-cpp@0.2.2:
-    resolution: {integrity: sha512-uzun32AIpT0NGe9WHkqCeg8aSLm1qYZ83alWuRfgpgd7RfIKGn0KBTmE/FHDFoX2mV8JMDBh8X5qCw2dt2kZ/w==}
+  transcribe-cpp@0.2.4:
+    resolution: {integrity: sha512-PS5dgcYEIWCVmJNgbFdafntyUX/1OxQPTscOrBcmXiIuvZY6skXwwG2KcDS2FVO48aavx5/9t8RkStespaDPxg==}
     engines: {node: '>=22'}
 
   tree-kill@1.2.2:
@@ -4265,19 +4267,19 @@ snapshots:
       tailwindcss: 4.3.5
       vite: 8.4.0(@types/node@24.19.4)(jiti@2.7.0)
 
-  '@transcribe-cpp/darwin-arm64-metal@0.2.2':
+  '@transcribe-cpp/darwin-arm64-metal@0.2.4':
     optional: true
 
-  '@transcribe-cpp/darwin-x64-cpu@0.2.2':
+  '@transcribe-cpp/darwin-x64-cpu@0.2.4':
     optional: true
 
-  '@transcribe-cpp/linux-arm64-cpu-vulkan@0.2.2':
+  '@transcribe-cpp/linux-arm64-cpu-vulkan@0.2.4':
     optional: true
 
-  '@transcribe-cpp/linux-x64-cpu-vulkan@0.2.2':
+  '@transcribe-cpp/linux-x64-cpu-vulkan@0.2.4':
     optional: true
 
-  '@transcribe-cpp/win32-x64-cpu-vulkan@0.2.2':
+  '@transcribe-cpp/win32-x64-cpu-vulkan@0.2.4':
     optional: true
 
   '@tybys/wasm-util@0.10.5':
@@ -5757,7 +5759,7 @@ snapshots:
     dependencies:
       yallist: 4.0.0
 
-  lucide-react@0.511.0(react@19.3.1):
+  lucide-react@0.577.0(react@19.3.1):
     dependencies:
       react: 19.3.1
 
@@ -6878,15 +6880,15 @@ snapshots:
 
   tmp@0.2.7: {}
 
-  transcribe-cpp@0.2.2:
+  transcribe-cpp@0.2.4:
     dependencies:
       koffi: 3.3.8
     optionalDependencies:
-      '@transcribe-cpp/darwin-arm64-metal': 0.2.2
-      '@transcribe-cpp/darwin-x64-cpu': 0.2.2
-      '@transcribe-cpp/linux-arm64-cpu-vulkan': 0.2.2
-      '@transcribe-cpp/linux-x64-cpu-vulkan': 0.2.2
-      '@transcribe-cpp/win32-x64-cpu-vulkan': 0.2.2
+      '@transcribe-cpp/darwin-arm64-metal': 0.2.4
+      '@transcribe-cpp/darwin-x64-cpu': 0.2.4
+      '@transcribe-cpp/linux-arm64-cpu-vulkan': 0.2.4
+      '@transcribe-cpp/linux-x64-cpu-vulkan': 0.2.4
+      '@transcribe-cpp/win32-x64-cpu-vulkan': 0.2.4
 
   tree-kill@1.2.2: {}
 

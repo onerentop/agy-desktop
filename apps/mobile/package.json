@@ -33,7 +33,7 @@
     "@capacitor/app": "^6.0.3",
     "@capacitor/core": "^6.2.4",
     "@capacitor/ios": "^6.2.4",
-    "lucide-react": "^0.511.0",
+    "lucide-react": "^0.577.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"

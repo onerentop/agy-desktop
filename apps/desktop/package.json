@@ -30,7 +30,7 @@
     "@larksuiteoapi/node-sdk": "^1.77.0",
     "i18next": "^27.2.10",
     "katex": "^0.19.1",
-    "lucide-react": "^0.511.0",
+    "lucide-react": "^0.577.0",
     "mermaid": "^12.4.0",
     "msedge-tts": "^2.1.1",
     "opencc-js": "^1.4.2",
@@ -42,7 +42,7 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "shiki": "^4.6.0",
-    "transcribe-cpp": "0.2.2",
+    "transcribe-cpp": "0.2.4",
     "zod": "^4.0.0",
     "zustand": "^5.1.0"
   },
