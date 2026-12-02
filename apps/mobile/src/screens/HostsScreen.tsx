@@ -1,4 +1,8 @@
-import type { RemotePushConfig } from "@agy-desktop/shared";
+import {
+  computeE2eeKeyFingerprint,
+  isE2eeCryptoAvailable,
+  type RemotePushConfig,
+} from "@agy-desktop/shared";
 import {
   ArrowRightLeft,
   Bell,
@@ -22,7 +26,7 @@ import {
   Volume2,
   Wifi,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { QuotaSummaryPanel } from "../components/QuotaSheet.tsx";
 import { showToast } from "../components/ToastHost.tsx";
 import { createApiClient } from "../services/apiClient.ts";
@@ -141,9 +145,46 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const [barkLoading, setBarkLoading] = useState(false);
   const [barkSaving, setBarkSaving] = useState(false);
   const [barkTesting, setBarkTesting] = useState(false);
+  const [e2eeFingerprints, setE2eeFingerprints] = useState<Record<string, string>>({});
+  const attemptedE2eeKeysRef = useRef<Set<string>>(new Set());
 
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? null;
   const canRemotePush = Boolean(capabilities.remotePush && activeHost?.token);
+
+  useEffect(() => {
+    if (!isE2eeCryptoAvailable()) return;
+    const pubKeys = new Set<string>();
+    for (const h of hosts) {
+      if (h.e2eePublicKey) pubKeys.add(h.e2eePublicKey);
+    }
+    for (const rh of relayHosts) {
+      if (rh.e2eePublicKey) pubKeys.add(rh.e2eePublicKey);
+    }
+    const missing = [...pubKeys].filter((pk) => !attemptedE2eeKeysRef.current.has(pk));
+    if (missing.length === 0) return;
+    for (const pk of missing) {
+      attemptedE2eeKeysRef.current.add(pk);
+    }
+    let cancelled = false;
+    void Promise.all(
+      missing.map(async (pk) => {
+        const fp = await computeE2eeKeyFingerprint(pk).catch(() => "");
+        return [pk, fp] as const;
+      }),
+    ).then((pairs) => {
+      if (cancelled) return;
+      const patch: Record<string, string> = {};
+      for (const [pk, fp] of pairs) {
+        if (fp) patch[pk] = fp;
+      }
+      if (Object.keys(patch).length > 0) {
+        setE2eeFingerprints((prev) => ({ ...prev, ...patch }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hosts, relayHosts]);
 
   useEffect(() => {
     if (!canRemotePush || !activeHost?.baseUrl || !activeHost.token) return;
@@ -152,6 +193,8 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
     const client = createApiClient({
       baseUrl: activeHost.baseUrl,
       token: activeHost.token,
+      e2eeHostPublicKey: activeHost.e2eePublicKey ?? null,
+      relayHostId: activeHost.relayHostId ?? null,
     });
     void client
       .getPushSettings()
@@ -169,7 +212,14 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
     return () => {
       cancelled = true;
     };
-  }, [canRemotePush, activeHost?.id, activeHost?.baseUrl, activeHost?.token]);
+  }, [
+    canRemotePush,
+    activeHost?.id,
+    activeHost?.baseUrl,
+    activeHost?.token,
+    activeHost?.e2eePublicKey,
+    activeHost?.relayHostId,
+  ]);
   const connMeta = getConnectionStatusMeta(connectionStatus);
   const bridge = getMobileBridge();
   const bridgeLabel =
@@ -562,6 +612,8 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                       const client = createApiClient({
                         baseUrl: activeHost.baseUrl,
                         token: activeHost.token,
+                        e2eeHostPublicKey: activeHost.e2eePublicKey ?? null,
+                        relayHostId: activeHost.relayHostId ?? null,
                       });
                       void client
                         .testPushSettings(barkPush.barkUrl)
@@ -590,10 +642,14 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                       const client = createApiClient({
                         baseUrl: activeHost.baseUrl,
                         token: activeHost.token,
+                        e2eeHostPublicKey: activeHost.e2eePublicKey ?? null,
+                        relayHostId: activeHost.relayHostId ?? null,
                       });
                       void client
                         .updatePushSettings({
-                          ...barkPush,
+                          barkEnabled: barkPush.barkEnabled,
+                          barkUrl: barkPush.barkUrl,
+                          onlyWhenOffline: barkPush.onlyWhenOffline,
                           onApproval: notificationPrefs.onApproval,
                           onComplete: notificationPrefs.onComplete,
                           onError: notificationPrefs.onError,
@@ -753,6 +809,19 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                         <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
                           {rh.name}
                         </span>
+                        {rh.e2eePublicKey ? (
+                          <span
+                            title={
+                              e2eeFingerprints[rh.e2eePublicKey]
+                                ? `E2EE 安全指纹：${e2eeFingerprints[rh.e2eePublicKey]}`
+                                : "已启用端到端加密 (E2EE)"
+                            }
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--status-success-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--status-success-fg)]"
+                          >
+                            <Lock className="h-2.5 w-2.5" />
+                            <span>{e2eeFingerprints[rh.e2eePublicKey] || "E2EE"}</span>
+                          </span>
+                        ) : null}
                       </div>
                       <button
                         type="button"
@@ -836,6 +905,19 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                         >
                           {kindPill.label}
                         </span>
+                        {host.e2eePublicKey ? (
+                          <span
+                            title={
+                              e2eeFingerprints[host.e2eePublicKey]
+                                ? `E2EE 安全指纹：${e2eeFingerprints[host.e2eePublicKey]}`
+                                : "已启用端到端加密 (E2EE)"
+                            }
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] bg-[var(--status-success-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--status-success-fg)]"
+                          >
+                            <Lock className="h-2.5 w-2.5" />
+                            <span>{e2eeFingerprints[host.e2eePublicKey] || "E2EE"}</span>
+                          </span>
+                        ) : null}
                         {isCurrent ? (
                           <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] bg-[var(--accent-brand)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
                             <Check className="h-2.5 w-2.5 stroke-[2.8]" />

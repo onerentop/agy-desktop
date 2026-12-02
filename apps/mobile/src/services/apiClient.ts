@@ -1,15 +1,26 @@
-import type {
-  BackgroundTaskSummary,
-  PlanApproval,
-  Project,
-  QueuedPromptItem,
-  QuotaStatus,
-  RemotePushConfig,
-  ReviewSnapshot,
-  RollbackResult,
-  Session,
-  SessionTodo,
-  WorktreeProbeResult,
+import {
+  type BackgroundTaskSummary,
+  decryptE2eeJson,
+  deriveE2eeSharedKey,
+  type E2eeCryptoKey,
+  type E2eeKeyPairSerialized,
+  type E2eeRpcRequestPayload,
+  type E2eeRpcResponsePayload,
+  encryptE2eeJson,
+  generateE2eeKeyPair,
+  isE2eeCryptoAvailable,
+  isE2eeEnvelope,
+  isValidE2eePublicKey,
+  type PlanApproval,
+  type Project,
+  type QueuedPromptItem,
+  type QuotaStatus,
+  type RemotePushConfig,
+  type ReviewSnapshot,
+  type RollbackResult,
+  type Session,
+  type SessionTodo,
+  type WorktreeProbeResult,
 } from "@agy-desktop/shared";
 import type {
   ApprovalsSnapshot,
@@ -25,6 +36,7 @@ import type {
   RemotePreviewTarget,
   RemoteSkillSummary,
   RemoteStatusResponse,
+  RemoteTerminalSummary,
   ResolvePlanPayload,
   RespondAskPayload,
   RespondPermissionPayload,
@@ -49,7 +61,67 @@ import { getMobileBridge, type MobileBridge } from "./nativeBridge.ts";
 import { normalizeBaseUrl } from "./pairLinkParser.ts";
 
 const MOBILE_DEVICE_ID_STORAGE_KEY = "agy.mobile.device_id.v1";
+const MOBILE_E2EE_KEYPAIR_STORAGE_KEY = "agy.mobile.e2ee.keypair.v1";
 let fallbackMobileDeviceId: string | null = null;
+let cachedMobileE2eeKeyPair: E2eeKeyPairSerialized | null = null;
+let mobileE2eeKeyPairPromise: Promise<E2eeKeyPairSerialized | null> | null = null;
+
+export async function getOrCreateMobileE2eeKeyPair(): Promise<E2eeKeyPairSerialized | null> {
+  if (!isE2eeCryptoAvailable()) return null;
+  if (cachedMobileE2eeKeyPair) return cachedMobileE2eeKeyPair;
+  try {
+    if (typeof globalThis.localStorage !== "undefined") {
+      const raw = globalThis.localStorage.getItem(MOBILE_E2EE_KEYPAIR_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<E2eeKeyPairSerialized>;
+        if (
+          typeof parsed.publicKey === "string" &&
+          isValidE2eePublicKey(parsed.publicKey) &&
+          typeof parsed.privateKey === "string" &&
+          parsed.privateKey.length > 40
+        ) {
+          cachedMobileE2eeKeyPair = {
+            publicKey: parsed.publicKey,
+            privateKey: parsed.privateKey,
+          };
+          return cachedMobileE2eeKeyPair;
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  if (!mobileE2eeKeyPairPromise) {
+    mobileE2eeKeyPairPromise = (async () => {
+      const generated = await generateE2eeKeyPair();
+      cachedMobileE2eeKeyPair = generated;
+      try {
+        if (typeof globalThis.localStorage !== "undefined") {
+          globalThis.localStorage.setItem(
+            MOBILE_E2EE_KEYPAIR_STORAGE_KEY,
+            JSON.stringify(generated),
+          );
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return generated;
+    })().finally(() => {
+      mobileE2eeKeyPairPromise = null;
+    });
+  }
+  return mobileE2eeKeyPairPromise;
+}
+
+export function extractRelayHostIdFromBaseUrl(baseUrl: string): string | null {
+  try {
+    const parsed = new URL(baseUrl);
+    const match = /^\/t\/([^/]+)\/?$/.exec(parsed.pathname);
+    return match?.[1] ? decodeURIComponent(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
 
 function generateDeviceId(): string {
   try {
@@ -170,6 +242,14 @@ export interface MobileApiClientOptions {
   token?: string | null;
   bridge?: MobileBridge;
   defaultTimeoutMs?: number;
+  e2eeHostPublicKey?: string | null;
+  relayHostId?: string | null;
+}
+
+export interface ActiveE2eeContext {
+  hostId: string;
+  clientPublicKey: string;
+  sharedKey: E2eeCryptoKey;
 }
 
 export class MobileApiClient {
@@ -177,12 +257,53 @@ export class MobileApiClient {
   private token: string | null;
   private readonly bridge: MobileBridge;
   private readonly defaultTimeoutMs: number;
+  private readonly e2eeHostPublicKey: string | null;
+  private readonly relayHostId: string | null;
+  private e2eeContextPromise: Promise<ActiveE2eeContext | null> | null = null;
 
   constructor(options: MobileApiClientOptions) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl);
     this.token = options.token?.trim() || null;
     this.bridge = options.bridge ?? getMobileBridge();
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 15_000;
+    this.e2eeHostPublicKey =
+      options.e2eeHostPublicKey && isValidE2eePublicKey(options.e2eeHostPublicKey)
+        ? options.e2eeHostPublicKey.trim()
+        : null;
+    this.relayHostId =
+      options.relayHostId?.trim() || extractRelayHostIdFromBaseUrl(this.baseUrl);
+  }
+
+  isE2eeEnabled(): boolean {
+    return Boolean(this.e2eeHostPublicKey && this.relayHostId && isE2eeCryptoAvailable());
+  }
+
+  getE2eeHostPublicKey(): string | null {
+    return this.e2eeHostPublicKey;
+  }
+
+  async getE2eeContext(): Promise<ActiveE2eeContext | null> {
+    if (!this.isE2eeEnabled() || !this.e2eeHostPublicKey || !this.relayHostId) {
+      return null;
+    }
+    if (!this.e2eeContextPromise) {
+      const peerPub = this.e2eeHostPublicKey;
+      const hostId = this.relayHostId;
+      this.e2eeContextPromise = (async () => {
+        const keyPair = await getOrCreateMobileE2eeKeyPair();
+        if (!keyPair) return null;
+        const sharedKey = await deriveE2eeSharedKey(keyPair.privateKey, peerPub, hostId);
+        return {
+          hostId,
+          clientPublicKey: keyPair.publicKey,
+          sharedKey,
+        };
+      })().catch(() => {
+        this.e2eeContextPromise = null;
+        return null;
+      });
+    }
+    return this.e2eeContextPromise;
   }
 
   getToken(): string | null {
@@ -200,6 +321,7 @@ export class MobileApiClient {
       body?: unknown;
       auth?: boolean;
       timeoutMs?: number;
+      e2ee?: boolean;
     },
   ): Promise<T> {
     const url = `${this.baseUrl}${path}`;
@@ -224,15 +346,65 @@ export class MobileApiClient {
       serializedBody = JSON.stringify(options.body);
     }
 
+    const e2eeCtx = options?.e2ee === false ? null : await this.getE2eeContext();
     let res: { status: number; headers: Record<string, string>; body: string };
     try {
-      res = await this.bridge.fetch({
-        url,
-        method,
-        headers,
-        body: serializedBody,
-        timeoutMs: options?.timeoutMs ?? this.defaultTimeoutMs,
-      });
+      if (e2eeCtx) {
+        const innerHeaders: Record<string, string> = {};
+        for (const [k, v] of Object.entries(headers)) {
+          if (k.toLowerCase() !== "authorization") innerHeaders[k] = v;
+        }
+        const innerReq: E2eeRpcRequestPayload = {
+          method,
+          path,
+          headers: innerHeaders,
+          ...(serializedBody !== undefined ? { body: serializedBody, bodyEncoding: "utf8" } : {}),
+        };
+        const envelope = await encryptE2eeJson(
+          e2eeCtx.sharedKey,
+          e2eeCtx.clientPublicKey,
+          innerReq,
+          `req:${e2eeCtx.hostId}`,
+        );
+        const outerHeaders: Record<string, string> = {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-AGY-Remote": "1",
+          "X-AGY-E2EE": "1",
+          "X-AGY-Client-PubKey": e2eeCtx.clientPublicKey,
+          ...(useAuth && this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+        };
+        const rawRes = await this.bridge.fetch({
+          url: `${this.baseUrl}/api/e2ee/rpc`,
+          method: "POST",
+          headers: outerHeaders,
+          body: JSON.stringify(envelope),
+          timeoutMs: options?.timeoutMs ?? this.defaultTimeoutMs,
+        });
+        const maybeEnv = parseJsonSafe(rawRes.body);
+        if (rawRes.status >= 200 && rawRes.status < 300 && isE2eeEnvelope(maybeEnv)) {
+          const decrypted = await decryptE2eeJson<E2eeRpcResponsePayload>(
+            e2eeCtx.sharedKey,
+            maybeEnv,
+            `res:${e2eeCtx.hostId}`,
+          );
+          res = {
+            status: decrypted.status,
+            headers: decrypted.headers ?? {},
+            body: decrypted.body ?? "",
+          };
+        } else {
+          res = rawRes;
+        }
+      } else {
+        res = await this.bridge.fetch({
+          url,
+          method,
+          headers,
+          body: serializedBody,
+          timeoutMs: options?.timeoutMs ?? this.defaultTimeoutMs,
+        });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const isTimeout = /timeout|timed out|abort/i.test(msg);
@@ -320,6 +492,7 @@ export class MobileApiClient {
   async issueSseTicket(): Promise<SseTicketResponse> {
     return this.request<SseTicketResponse>("POST", "/api/events/ticket", {
       body: {},
+      e2ee: false,
     });
   }
 
@@ -734,6 +907,56 @@ export class MobileApiClient {
       `/api/sessions/${encodeURIComponent(sessionId)}/preview/targets`,
     );
     return Array.isArray(res?.targets) ? res.targets : [];
+  }
+
+  // Interactive Remote Terminal (#8)
+  async listTerminals(): Promise<{ terminals: RemoteTerminalSummary[]; allowWrite: boolean }> {
+    const res = await this.request<{
+      terminals?: RemoteTerminalSummary[];
+      allowWrite?: boolean;
+    }>("GET", "/api/terminals");
+    return {
+      terminals: Array.isArray(res?.terminals) ? res.terminals : [],
+      allowWrite: Boolean(res?.allowWrite),
+    };
+  }
+
+  async createTerminal(cwd?: string): Promise<RemoteTerminalSummary> {
+    const res = await this.request<{ terminal: RemoteTerminalSummary }>("POST", "/api/terminals", {
+      body: cwd ? { cwd } : {},
+    });
+    return res.terminal;
+  }
+
+  async getTerminalOutput(id: string): Promise<{
+    id: string;
+    output: string;
+    running: boolean;
+    cwd: string | null;
+  }> {
+    return this.request("GET", `/api/terminals/${encodeURIComponent(id)}/output`);
+  }
+
+  async writeTerminal(id: string, data: string): Promise<void> {
+    await this.request("POST", `/api/terminals/${encodeURIComponent(id)}/write`, {
+      body: { data },
+    });
+  }
+
+  async interruptTerminal(id: string): Promise<void> {
+    await this.request("POST", `/api/terminals/${encodeURIComponent(id)}/write`, {
+      body: { interrupt: true },
+    });
+  }
+
+  async clearTerminalBuffer(id: string): Promise<void> {
+    await this.request("POST", `/api/terminals/${encodeURIComponent(id)}/write`, {
+      body: { clear: true },
+    });
+  }
+
+  async closeTerminal(id: string): Promise<void> {
+    await this.request("DELETE", `/api/terminals/${encodeURIComponent(id)}`);
   }
 
   buildPreviewProxyUrl(port: number, subPath = "/", ticket?: string): string {

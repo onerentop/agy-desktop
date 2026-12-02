@@ -463,3 +463,76 @@ export function stopWebSynthesis(): void {
     // ignore
   }
 }
+
+/**
+ * Unlocks iOS WKWebView / Safari Web Speech Synthesis audio queue synchronously inside
+ * a direct user click/tap gesture so subsequent async approval announcements can speak.
+ */
+export function primeWebSpeechSynthesis(): boolean {
+  try {
+    const synth = globalThis.speechSynthesis;
+    const UtteranceCtor = globalThis.SpeechSynthesisUtterance;
+    if (!synth || typeof UtteranceCtor !== "function") return false;
+    const silent = new UtteranceCtor("");
+    silent.volume = 0;
+    synth.speak(silent);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type VoiceApprovalDecision = "allow_once" | "allow_session" | "deny";
+
+const DENY_PATTERNS = [
+  /(?:不要|别|不可|不能|不行|不允许|不同意|不批准|不通过|不执行|取消|拒绝|驳回|禁止|停止|算了)(?:允许|同意|批准|执行|通过)?/,
+  /\b(?:deny|reject|decline|cancel|stop|no|don'?t|do not)\b/i,
+];
+const ALLOW_SESSION_PATTERNS = [
+  /(?:本会话|这次会话|全部|一直|始终|总是|永远)(?:允许|同意|批准|通过)/,
+  /\b(?:allow\s+session|always\s+allow|allow\s+all)\b/i,
+];
+const ALLOW_ONCE_PATTERNS = [
+  /(?:允许|同意|批准|通过|确认|放行|可以|好的|执行)(?:一次|吧|一下)?/,
+  /\b(?:allow(?:\s+once)?|approve|yes|confirm|ok(?:ay)?|proceed)\b/i,
+];
+
+/**
+ * Parses spoken approval intents in Chinese or English.
+ * Checks explicit negation/deny FIRST to prevent "不要允许" from being misclassified as allow.
+ */
+export function parseVoiceApprovalCommand(transcript: string): VoiceApprovalDecision | null {
+  const text = transcript.trim();
+  if (!text) return null;
+  for (const re of DENY_PATTERNS) {
+    if (re.test(text)) return "deny";
+  }
+  for (const re of ALLOW_SESSION_PATTERNS) {
+    if (re.test(text)) return "allow_session";
+  }
+  for (const re of ALLOW_ONCE_PATTERNS) {
+    if (re.test(text)) return "allow_once";
+  }
+  return null;
+}
+
+const HIGH_RISK_APPROVAL_RE =
+  /(?:rm\s+-rf|rm\s+-fr|rmdir\s+\/s|remove-item\b[^\n]*-recurse[^\n]*-force|git\s+push\b[^\n]*(?:--force|-f\b)|git\s+reset\s+--hard|drop\s+(?:table|database)\b|truncate\s+table\b|mkfs\.|dd\s+if=|format\s+[a-z]:|shutdown\b|reboot\b|del\s+\/f\s+\/s|chmod\s+-r\s+777)/i;
+
+/**
+ * Returns true if the permission request represents a destructive or irreversible command
+ * that MUST NOT be approved purely via hands-free voice command.
+ */
+export function isHighRiskApprovalRequest(toolTitle: string, rawInput?: unknown): boolean {
+  const parts: string[] = [toolTitle || ""];
+  if (typeof rawInput === "string") {
+    parts.push(rawInput);
+  } else if (rawInput && typeof rawInput === "object") {
+    try {
+      parts.push(JSON.stringify(rawInput));
+    } catch {
+      // ignore circular
+    }
+  }
+  return HIGH_RISK_APPROVAL_RE.test(parts.join(" "));
+}

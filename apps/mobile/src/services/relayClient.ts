@@ -15,6 +15,7 @@ export interface RelayRemoteHost {
   connectedAt: number | null;
   lastSeenAt: number;
   proxyBaseUrl: string;
+  e2eePublicKey?: string | null;
 }
 
 export function normalizeRelayBaseUrl(rawUrl: string): string {

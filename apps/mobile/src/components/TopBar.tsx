@@ -1,4 +1,5 @@
-import { Gauge, Menu, Moon, Plus, Sun } from "lucide-react";
+import { isE2eeCryptoAvailable } from "@agy-desktop/shared";
+import { Gauge, Lock, Menu, Moon, Plus, Sun } from "lucide-react";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import { getConnectionStatusMeta } from "../utils/format.ts";
 import { useThemeStore } from "../utils/theme.ts";
@@ -127,6 +128,15 @@ export function TopBar({
                     <span className="shrink-0 opacity-45">·</span>
                     <span className="truncate">{activeHost.name}</span>
                   </>
+                ) : null}
+                {activeHost?.e2eePublicKey && isE2eeCryptoAvailable() ? (
+                  <span
+                    title="已启用端到端加密 (ECDH P-256 + AES-256-GCM)"
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--status-success-soft)] px-1 py-0.5 font-mono text-[9.5px] font-semibold text-[var(--status-success-fg)]"
+                  >
+                    <Lock className="h-2.5 w-2.5" />
+                    <span>E2EE</span>
+                  </span>
                 ) : null}
               </div>
             </button>

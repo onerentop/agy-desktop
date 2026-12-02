@@ -49,6 +49,8 @@ export interface HostProfile {
   token: string | null;
   deviceId: string | null;
   deviceLabel: string | null;
+  relayHostId?: string | null;
+  e2eePublicKey?: string | null;
   lastConnectedAt: number | null;
   latencyMs: number | null;
   createdAt: number;
@@ -63,6 +65,8 @@ export interface HostProfileInput {
   token?: string | null;
   deviceId?: string | null;
   deviceLabel?: string | null;
+  relayHostId?: string | null;
+  e2eePublicKey?: string | null;
 }
 
 export type ConnectionStatus =
@@ -99,6 +103,7 @@ export interface RemoteServerCapabilities {
   preview?: boolean;
   visualRenders?: boolean;
   computerUse?: boolean;
+  terminals?: boolean;
   orchestratorSettings?: boolean;
   toolImages?: boolean;
   remotePush?: boolean;
@@ -132,7 +137,28 @@ export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
   preview: false,
   visualRenders: false,
   computerUse: false,
+  terminals: false,
 };
+
+export interface RemoteTerminalSummary {
+  id: string;
+  cwd: string;
+  shell: string;
+  running: boolean;
+  startedAt: number;
+}
+
+export interface MobileTerminalDataSseEvent {
+  type: "terminal_data";
+  id: string;
+  chunk: string;
+}
+
+export interface MobileTerminalExitSseEvent {
+  type: "terminal_exit";
+  id: string;
+  exitCode: number | null;
+}
 
 export interface MobileComputerUseGrant {
   id: string;
@@ -181,7 +207,9 @@ export interface MobileComputerGrantNeededSseEvent extends MobileComputerGrantNe
 export type MobileSseEvent =
   | AcpNormalizedEvent
   | MobileComputerPolicyChangedSseEvent
-  | MobileComputerGrantNeededSseEvent;
+  | MobileComputerGrantNeededSseEvent
+  | MobileTerminalDataSseEvent
+  | MobileTerminalExitSseEvent;
 
 export interface VisualRenderContentResponse {
   ok: boolean;

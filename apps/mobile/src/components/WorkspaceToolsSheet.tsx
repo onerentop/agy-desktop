@@ -12,22 +12,29 @@ import {
   Globe,
   Loader2,
   Monitor,
+  Plus,
   RefreshCw,
   Search,
+  Send,
   Smartphone,
   Square,
   Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEscapeToClose } from "../hooks/useEscapeToClose.ts";
 import { getMobileBridge } from "../services/nativeBridge.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
-import type { RemotePreviewTarget, SessionFileReadResponse } from "../types/mobile.ts";
+import type {
+  RemotePreviewTarget,
+  RemoteTerminalSummary,
+  SessionFileReadResponse,
+} from "../types/mobile.ts";
 import { formatRelativeTime } from "../utils/format.ts";
 import { showToast } from "./ToastHost.tsx";
 
-export type WorkspaceToolTab = "files" | "bg" | "preview";
+export type WorkspaceToolTab = "files" | "terminal" | "bg" | "preview";
 
 interface WorkspaceToolsSheetProps {
   open: boolean;
@@ -115,6 +122,14 @@ export function WorkspaceToolsSheet({
   const listPreviewTargets = useMobileStore((s) => s.listPreviewTargets);
   const issuePreviewProxyUrl = useMobileStore((s) => s.issuePreviewProxyUrl);
   const fetchPreviewContent = useMobileStore((s) => s.fetchPreviewContent);
+  const terminalBuffers = useMobileStore((s) => s.terminalBuffers);
+  const listTerminals = useMobileStore((s) => s.listTerminals);
+  const createTerminal = useMobileStore((s) => s.createTerminal);
+  const getTerminalOutput = useMobileStore((s) => s.getTerminalOutput);
+  const writeTerminal = useMobileStore((s) => s.writeTerminal);
+  const interruptTerminal = useMobileStore((s) => s.interruptTerminal);
+  const clearTerminalBuffer = useMobileStore((s) => s.clearTerminalBuffer);
+  const closeTerminal = useMobileStore((s) => s.closeTerminal);
 
   const activeHost = useMemo(
     () => hosts.find((h) => h.id === activeHostId) ?? null,
@@ -158,6 +173,78 @@ export function WorkspaceToolsSheet({
   const [previewTargets, setPreviewTargets] = useState<RemotePreviewTarget[]>([]);
   const [selectedPreviewId, setSelectedPreviewId] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<"iframe" | "srcdoc">("iframe");
+
+  // Tab 1.5: Interactive Terminal state (#8)
+  const [termLoading, setTermLoading] = useState(false);
+  const [termError, setTermError] = useState<string | null>(null);
+  const [terminals, setTerminals] = useState<RemoteTerminalSummary[]>([]);
+  const [termAllowWrite, setTermAllowWrite] = useState(false);
+  const [selectedTermId, setSelectedTermId] = useState<string | null>(null);
+  const [termInput, setTermInput] = useState("");
+  const [termSending, setTermSending] = useState(false);
+  const termOutputEndRef = useRef<HTMLDivElement | null>(null);
+
+  const loadTerminals = useCallback(async () => {
+    if (!capabilities.terminals) return;
+    setTermLoading(true);
+    setTermError(null);
+    try {
+      const res = await listTerminals();
+      setTerminals(res.terminals);
+      setTermAllowWrite(res.allowWrite);
+      const nextId =
+        res.terminals.find((t) => t.id === selectedTermId)?.id ?? res.terminals[0]?.id ?? null;
+      setSelectedTermId(nextId);
+      if (nextId) {
+        await getTerminalOutput(nextId).catch(() => {});
+      }
+    } catch (err) {
+      setTermError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTermLoading(false);
+    }
+  }, [capabilities.terminals, getTerminalOutput, listTerminals, selectedTermId]);
+
+  useEffect(() => {
+    if (open && activeTab === "terminal") {
+      void loadTerminals();
+    }
+  }, [open, activeTab, loadTerminals]);
+
+  const activeTermOutput = selectedTermId ? (terminalBuffers[selectedTermId] ?? "") : "";
+  useEffect(() => {
+    if (open && activeTab === "terminal" && activeTermOutput) {
+      termOutputEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [open, activeTab, activeTermOutput]);
+
+  const handleCreateTerminal = async () => {
+    setTermSending(true);
+    try {
+      const created = await createTerminal();
+      await loadTerminals();
+      setSelectedTermId(created.id);
+      showToast("已新建远程终端", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setTermSending(false);
+    }
+  };
+
+  const handleSendTerminalCmd = async () => {
+    const cmd = termInput.trim();
+    if (!selectedTermId || !cmd) return;
+    setTermSending(true);
+    try {
+      await writeTerminal(selectedTermId, cmd);
+      setTermInput("");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setTermSending(false);
+    }
+  };
   const [previewViewport, setPreviewViewport] = useState<"mobile" | "desktop">("mobile");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewSrcDoc, setPreviewSrcDoc] = useState<string | null>(null);
@@ -605,13 +692,14 @@ export function WorkspaceToolsSheet({
       >
         <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
 
-        {/* Header + 3-Segment Native Capsule Tabs */}
+        {/* Header + 4-Segment Native Capsule Tabs */}
         <div className="mb-3 flex items-center justify-between gap-2">
-          <div className="grid flex-1 grid-cols-3 gap-1 rounded-[13px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
+          <div className="grid flex-1 grid-cols-4 gap-1 rounded-[13px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
             {(
               [
                 { id: "files", label: "文件", Icon: FolderOpen },
-                { id: "bg", label: "后台日志", Icon: Terminal },
+                { id: "terminal", label: "终端", Icon: Terminal },
+                { id: "bg", label: "后台日志", Icon: Monitor },
                 { id: "preview", label: "预览", Icon: Globe },
               ] as Array<{ id: WorkspaceToolTab; label: string; Icon: typeof FolderOpen }>
             ).map(({ id, label, Icon }) => {
@@ -771,6 +859,163 @@ export function WorkspaceToolsSheet({
                 ) : (
                   <div className="flex-1 overflow-y-auto rounded-[13px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 p-1">
                     {renderTreeNodes(visibleFileTree)}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {/* Tab 1.5: Interactive Remote Terminal (#8) */}
+        {activeTab === "terminal" ? (
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+            {!capabilities.terminals ? (
+              <div className="rounded-[14px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-4 py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+                桌面端暂未启用远程终端能力，请更新并重启桌面端
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+                    {terminals.map((term, idx) => (
+                      <button
+                        key={term.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTermId(term.id);
+                          void getTerminalOutput(term.id).catch(() => {});
+                        }}
+                        className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-2.5 font-mono text-[11px] transition active:scale-95 ${
+                          selectedTermId === term.id
+                            ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
+                            : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            term.running ? "bg-[var(--status-success)]" : "bg-[var(--text-muted)]"
+                          }`}
+                        />
+                        <span>#{idx + 1}</span>
+                      </button>
+                    ))}
+                    {termAllowWrite ? (
+                      <button
+                        type="button"
+                        disabled={termSending}
+                        onClick={() => void handleCreateTerminal()}
+                        className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] active:scale-95 disabled:opacity-45"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>新建</span>
+                      </button>
+                    ) : null}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={termLoading}
+                    onClick={() => void loadTerminals()}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] active:scale-95 disabled:opacity-45"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${termLoading ? "animate-spin" : ""}`} />
+                    <span>刷新</span>
+                  </button>
+                </div>
+
+                {!termAllowWrite ? (
+                  <div className="rounded-[12px] border border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] px-3 py-2 text-[11.5px] text-[var(--status-warning-fg)]">
+                    当前为只读观察模式。如需从手机输入终端命令，请在桌面端开启「允许远程完全访问」。
+                  </div>
+                ) : null}
+
+                {termError ? (
+                  <div className="rounded-[12px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-3 py-2.5 text-[12px] text-[var(--status-error-fg)]">
+                    {termError}
+                  </div>
+                ) : terminals.length === 0 ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-[14px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-4 py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+                    <span>桌面端当前暂无打开的交互终端</span>
+                    {termAllowWrite ? (
+                      <button
+                        type="button"
+                        disabled={termSending}
+                        onClick={() => void handleCreateTerminal()}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--accent-brand)] px-4 text-[12px] font-semibold text-white active:scale-95 disabled:opacity-50"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>新建桌面终端</span>
+                      </button>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="flex min-h-0 flex-1 flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] text-[var(--text-muted)]">
+                      <span className="truncate font-mono">
+                        {terminals.find((t) => t.id === selectedTermId)?.cwd ?? ""}
+                      </span>
+                      {termAllowWrite && selectedTermId ? (
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void interruptTerminal(selectedTermId)}
+                            className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--status-warning-fg)] active:scale-95"
+                          >
+                            Ctrl+C
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void clearTerminalBuffer(selectedTermId)}
+                            className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] active:scale-95"
+                          >
+                            清空
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await closeTerminal(selectedTermId);
+                              await loadTerminals();
+                            }}
+                            aria-label="关闭终端"
+                            className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1 text-[var(--status-error-fg)] active:scale-95"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <pre className="min-h-0 flex-1 overflow-auto rounded-[14px] border border-[var(--border-hairline)] bg-[#0f1117] p-3 font-mono text-[11.5px] leading-[1.45] whitespace-pre-wrap break-all text-[#e5e7eb]">
+                      {activeTermOutput || "（终端输出为空）"}
+                      <div ref={termOutputEndRef} />
+                    </pre>
+
+                    {termAllowWrite && selectedTermId ? (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={termInput}
+                          onChange={(e) => setTermInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void handleSendTerminalCmd();
+                            }
+                          }}
+                          placeholder="输入 Shell 命令后回车…"
+                          className="h-10 min-w-0 flex-1 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 font-mono text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-brand)]"
+                        />
+                        <button
+                          type="button"
+                          disabled={termSending || !termInput.trim()}
+                          onClick={() => void handleSendTerminalCmd()}
+                          aria-label="发送终端命令"
+                          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[var(--accent-brand)] text-white transition active:scale-95 disabled:opacity-40"
+                        >
+                          <Send className="h-4 w-4" />
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 )}
               </>

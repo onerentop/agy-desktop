@@ -1,3 +1,4 @@
+import { decryptE2eeText, isE2eeEnvelope } from "@agy-desktop/shared";
 import type { ConnectionStatus, MobileSseEvent } from "../types/mobile.ts";
 import { type MobileApiClient, MobileApiError } from "./apiClient.ts";
 import { getMobileBridge, type MobileBridge, type SseSubscriptionHandle } from "./nativeBridge.ts";
@@ -270,9 +271,17 @@ export class SseManager {
       return;
     }
 
-    const sseUrl = `${this.apiClient.baseUrl}/api/events?ticket=${encodeURIComponent(ticket)}`;
+    const e2eeCtx = this.apiClient.isE2eeEnabled()
+      ? await this.apiClient.getE2eeContext().catch(() => null)
+      : null;
+    if (!this.running || seq !== this.connectSeq) return;
+
+    const sseUrl = e2eeCtx
+      ? `${this.apiClient.baseUrl}/api/events?ticket=${encodeURIComponent(ticket)}&e2eePub=${encodeURIComponent(e2eeCtx.clientPublicKey)}`
+      : `${this.apiClient.baseUrl}/api/events?ticket=${encodeURIComponent(ticket)}`;
     const sseId = `agy-sse-${seq}`;
     let erroredBeforeResolve = false;
+    let decryptChain = Promise.resolve();
 
     const markLiveAndSync = () => {
       this.clearSilentStatusTimer();
@@ -285,6 +294,25 @@ export class SseManager {
       this.resetLivenessWatchdog(seq);
       if (wasReconnect) {
         this.callbacks.onReconnectSync();
+      }
+    };
+
+    const dispatchDecodedEvent = (eventName: string, data: string) => {
+      if (!this.running || seq !== this.connectSeq) return;
+      if (eventName === "connected") {
+        if (this.status !== "live") {
+          markLiveAndSync();
+        }
+        return;
+      }
+      if (eventName !== "agy" && eventName !== "message") return;
+      try {
+        const parsed = JSON.parse(data) as MobileSseEvent;
+        if (parsed && typeof parsed === "object" && "type" in parsed) {
+          this.callbacks.onEvent(parsed);
+        }
+      } catch {
+        // Ignore malformed JSON frames
       }
     };
 
@@ -303,21 +331,36 @@ export class SseManager {
         onEvent: (eventName, data) => {
           if (!this.running || seq !== this.connectSeq) return;
           this.resetLivenessWatchdog(seq);
-          if (eventName === "connected") {
-            if (this.status !== "live") {
-              markLiveAndSync();
-            }
+          if (eventName === "e2ee" && e2eeCtx) {
+            decryptChain = decryptChain
+              .then(async () => {
+                if (!this.running || seq !== this.connectSeq) return;
+                const env = JSON.parse(data) as unknown;
+                if (!isE2eeEnvelope(env)) return;
+                const plainFrame = await decryptE2eeText(
+                  e2eeCtx.sharedKey,
+                  env,
+                  `sse:${e2eeCtx.hostId}`,
+                );
+                let innerEvent = "message";
+                const dataLines: string[] = [];
+                for (const line of plainFrame.split(/\r?\n/)) {
+                  if (line.startsWith("event:")) {
+                    innerEvent = line.slice(6).trim() || "message";
+                  } else if (line.startsWith("data:")) {
+                    dataLines.push(line.slice(5).replace(/^ /, ""));
+                  }
+                }
+                if (dataLines.length > 0) {
+                  dispatchDecodedEvent(innerEvent, dataLines.join("\n"));
+                }
+              })
+              .catch(() => {
+                // Ignore undecryptable or stale frame
+              });
             return;
           }
-          if (eventName !== "agy" && eventName !== "message") return;
-          try {
-            const parsed = JSON.parse(data) as MobileSseEvent;
-            if (parsed && typeof parsed === "object" && "type" in parsed) {
-              this.callbacks.onEvent(parsed);
-            }
-          } catch {
-            // Ignore malformed JSON frames
-          }
+          dispatchDecodedEvent(eventName, data);
         },
         onError: (message, status) => {
           if (!this.running || seq !== this.connectSeq) return;

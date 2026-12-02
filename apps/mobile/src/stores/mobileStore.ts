@@ -54,6 +54,7 @@ import {
   type RemotePreviewTarget,
   type RemoteServerCapabilities,
   type RemoteSkillSummary,
+  type RemoteTerminalSummary,
   type ResolvePlanPayload,
   type RespondAskPayload,
   type RespondPermissionPayload,
@@ -759,6 +760,11 @@ export interface MobileStoreState {
   voiceLanguage: VoiceLanguageCode;
   voiceTtsRate: number;
   speakingBlockId: string | null;
+  autoSpeakApprovals: boolean;
+  handsFreeApproval: boolean;
+
+  // Interactive remote terminal live buffers
+  terminalBuffers: Record<string, string>;
 
   // Persisted quick prompt snippets & lifecycle notification preferences
   snippets: MobileSnippetItem[];
@@ -851,6 +857,8 @@ export interface MobileStoreState {
   }) => Promise<VoiceTranscribeResponse>;
   speakBlock: (blockId: string, text: string) => Promise<void>;
   stopSpeaking: () => Promise<void>;
+  setAutoSpeakApprovals: (enabled: boolean) => void;
+  setHandsFreeApproval: (enabled: boolean) => void;
 
   // Actions: Event dispatch & utility
   translateThought: (text: string, targetLang?: string) => Promise<TranslateThoughtResponse>;
@@ -906,6 +914,18 @@ export interface MobileStoreState {
   issuePreviewProxyUrl: (port: number, path?: string) => Promise<string>;
   fetchPreviewContent: (port: number, path?: string) => Promise<PreviewContentResponse>;
   getVisualRender: (visualId: string) => Promise<VisualRenderContentResponse>;
+  listTerminals: () => Promise<{ terminals: RemoteTerminalSummary[]; allowWrite: boolean }>;
+  createTerminal: (cwd?: string) => Promise<RemoteTerminalSummary>;
+  getTerminalOutput: (id: string) => Promise<{
+    id: string;
+    output: string;
+    running: boolean;
+    cwd: string | null;
+  }>;
+  writeTerminal: (id: string, data: string) => Promise<void>;
+  interruptTerminal: (id: string) => Promise<void>;
+  clearTerminalBuffer: (id: string) => Promise<void>;
+  closeTerminal: (id: string) => Promise<void>;
 }
 
 function getInitialPersistedState(): PersistedHostStorage {
@@ -934,7 +954,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     if (
       activeApiClient &&
       activeApiClient.baseUrl === host.baseUrl &&
-      activeApiClient.getToken() === host.token
+      activeApiClient.getToken() === host.token &&
+      activeApiClient.getE2eeHostPublicKey() === (host.e2eePublicKey ?? null)
     ) {
       return activeApiClient;
     }
@@ -942,6 +963,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       baseUrl: host.baseUrl,
       token: host.token,
       bridge: getMobileBridge(),
+      e2eeHostPublicKey: host.e2eePublicKey ?? null,
+      relayHostId: host.relayHostId ?? null,
     });
     return activeApiClient;
   };
@@ -1045,6 +1068,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     voiceLanguage: initialVoicePrefs.voiceLanguage,
     voiceTtsRate: initialVoicePrefs.voiceTtsRate,
     speakingBlockId: null,
+    autoSpeakApprovals: false,
+    handsFreeApproval: false,
+    terminalBuffers: {},
 
     snippets: initialSnippets,
     notificationPrefs: { ...initialNotificationPrefs },
@@ -1113,6 +1139,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         connectionKind: "tunnel",
         token: account.token,
         deviceLabel: `${account.username} · Relay`,
+        relayHostId: remoteHost.hostId,
+        e2eePublicKey: remoteHost.e2eePublicKey ?? null,
       });
       await get().selectHost(saved.id, { autoConnect: true });
       const status = get().connectionStatus;
@@ -1148,6 +1176,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           token: input.token !== undefined ? input.token : existing.token,
           deviceId: input.deviceId !== undefined ? input.deviceId : existing.deviceId,
           deviceLabel: input.deviceLabel !== undefined ? input.deviceLabel : existing.deviceLabel,
+          relayHostId: input.relayHostId !== undefined ? input.relayHostId : existing.relayHostId,
+          e2eePublicKey:
+            input.e2eePublicKey !== undefined ? input.e2eePublicKey : existing.e2eePublicKey,
           updatedAt: now,
         };
         const nextHosts = hosts.map((h) => (h.id === existing.id ? updated : h));
@@ -1165,6 +1196,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         token: input.token ?? null,
         deviceId: input.deviceId ?? null,
         deviceLabel: input.deviceLabel ?? null,
+        relayHostId: input.relayHostId ?? null,
+        e2eePublicKey: input.e2eePublicKey ?? null,
         lastConnectedAt: null,
         latencyMs: null,
         createdAt: now,
@@ -1363,6 +1396,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         baseUrl: host.baseUrl,
         token: host.token,
         bridge: getMobileBridge(),
+        e2eeHostPublicKey: host.e2eePublicKey ?? null,
+        relayHostId: host.relayHostId ?? null,
       });
       activeApiClient = client;
 
@@ -2046,6 +2081,31 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     },
 
     handleAgyEvent(event: MobileSseEvent) {
+      if (event.type === "terminal_data") {
+        set((state) => {
+          const prev = state.terminalBuffers[event.id] ?? "";
+          const next = (prev + event.chunk).slice(-60_000);
+          return {
+            terminalBuffers: { ...state.terminalBuffers, [event.id]: next },
+          };
+        });
+        return;
+      }
+
+      if (event.type === "terminal_exit") {
+        set((state) => {
+          const prev = state.terminalBuffers[event.id] ?? "";
+          const suffix = `\n[进程已退出, exitCode=${event.exitCode ?? "null"}]\n`;
+          return {
+            terminalBuffers: {
+              ...state.terminalBuffers,
+              [event.id]: (prev + suffix).slice(-60_000),
+            },
+          };
+        });
+        return;
+      }
+
       if (event.type === "computer_policy_changed") {
         set((state) => {
           const policy = event.policy ?? null;
@@ -2334,6 +2394,10 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
             sessionId: req.sessionId,
             count: get().pendingApprovalCount + 1,
           });
+          if (get().autoSpeakApprovals) {
+            const spoken = `需要权限审批，工具 ${req.toolTitle}${req.reason ? `，${req.reason}` : ""}`;
+            void get().speakBlock(`approval:${req.requestId}`, spoken);
+          }
         }
         void get().loadApprovals();
         if (sid && sid === activeSid) {
@@ -2491,6 +2555,18 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       } catch {
         // ignore
       }
+    },
+
+    setAutoSpeakApprovals(enabled) {
+      set({ autoSpeakApprovals: Boolean(enabled) });
+    },
+
+    setHandsFreeApproval(enabled) {
+      const next = Boolean(enabled);
+      set({
+        handsFreeApproval: next,
+        ...(next ? { autoSpeakApprovals: true } : {}),
+      });
     },
 
     async translateThought(text, targetLang = "zh-CN") {
@@ -2892,6 +2968,53 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         setCachedVisualRender(hostId, visualId, res);
       }
       return res;
+    },
+
+    async listTerminals() {
+      const client = ensureClientForActiveHost();
+      return client.listTerminals();
+    },
+
+    async createTerminal(cwd) {
+      const client = ensureClientForActiveHost();
+      return client.createTerminal(cwd);
+    },
+
+    async getTerminalOutput(id) {
+      const client = ensureClientForActiveHost();
+      const res = await client.getTerminalOutput(id);
+      set((state) => ({
+        terminalBuffers: { ...state.terminalBuffers, [id]: res.output },
+      }));
+      return res;
+    },
+
+    async writeTerminal(id, data) {
+      const client = ensureClientForActiveHost();
+      await client.writeTerminal(id, data);
+    },
+
+    async interruptTerminal(id) {
+      const client = ensureClientForActiveHost();
+      await client.interruptTerminal(id);
+    },
+
+    async clearTerminalBuffer(id) {
+      const client = ensureClientForActiveHost();
+      await client.clearTerminalBuffer(id);
+      set((state) => ({
+        terminalBuffers: { ...state.terminalBuffers, [id]: "" },
+      }));
+    },
+
+    async closeTerminal(id) {
+      const client = ensureClientForActiveHost();
+      await client.closeTerminal(id);
+      set((state) => {
+        const next = { ...state.terminalBuffers };
+        delete next[id];
+        return { terminalBuffers: next };
+      });
     },
   };
 });
