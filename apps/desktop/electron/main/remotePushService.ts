@@ -1,13 +1,77 @@
-import type { RemotePushConfig } from "@agy-desktop/shared";
+import crypto from "node:crypto";
+import type { RemotePushConfig, RemotePushWebhookType } from "@agy-desktop/shared";
+import {
+  assertSafeHttpsWebhookUrl,
+  postPinnedHttpsJson,
+  type PinnedHttpsWebhookTarget,
+} from "./botGatewayService.ts";
 
 export const DEFAULT_REMOTE_PUSH_CONFIG: RemotePushConfig = {
   barkEnabled: false,
   barkUrl: "",
+  webhookEnabled: false,
+  webhookUrl: "",
+  webhookType: "generic",
+  webhookSecret: "",
   onApproval: true,
   onComplete: true,
   onError: true,
   onlyWhenOffline: false,
 };
+
+/**
+ * Signs a DingTalk custom robot webhook URL using HMAC-SHA256 (`timestamp + "\n" + secret`).
+ */
+export function buildSignedDingTalkUrl(
+  rawUrl: string,
+  secret: string,
+  timestampMs = Date.now(),
+): string {
+  const parsed = new URL(rawUrl.trim());
+  const trimmedSecret = secret.trim();
+  if (!trimmedSecret) return parsed.toString();
+  const stringToSign = `${timestampMs}\n${trimmedSecret}`;
+  const sign = crypto
+    .createHmac("sha256", trimmedSecret)
+    .update(stringToSign, "utf8")
+    .digest("base64");
+  parsed.searchParams.set("timestamp", String(timestampMs));
+  parsed.searchParams.set("sign", sign);
+  return parsed.toString();
+}
+
+export function buildWebhookPushPayload(
+  webhookType: RemotePushWebhookType,
+  input: { title: string; body: string; deepLink: string; sessionId?: string | null },
+): Record<string, unknown> {
+  const title = input.title.trim() || "AGY Desktop";
+  const body = input.body.trim() || "桌面端有新的状态更新";
+  if (webhookType === "dingtalk") {
+    return {
+      msgtype: "markdown",
+      markdown: {
+        title,
+        text: `### ${title}\n\n${body}\n\n[打开 AGY Remote](${input.deepLink})`,
+      },
+    };
+  }
+  if (webhookType === "wecom") {
+    return {
+      msgtype: "markdown",
+      markdown: {
+        content: `### ${title}\n> ${body.replace(/\n/g, "\n> ")}`,
+      },
+    };
+  }
+  return {
+    source: "agy-desktop",
+    title,
+    body,
+    deepLink: input.deepLink,
+    sessionId: input.sessionId ?? null,
+    timestamp: Date.now(),
+  };
+}
 
 const PUSH_REQUEST_TIMEOUT_MS = 8_000;
 const DEDUP_TTL_MS = 60_000;
@@ -92,10 +156,20 @@ export function buildMobileOpenDeepLink(input: {
 
 export class RemotePushService {
   private readonly fetchImpl: typeof fetch;
+  private readonly hasCustomFetch: boolean;
+  private readonly validateWebhookUrl: (rawUrl: string) => Promise<unknown>;
+  private readonly pinnedPostImpl: typeof postPinnedHttpsJson;
   private readonly dedupMap = new Map<string, number>();
 
-  constructor(options?: { fetchImpl?: typeof fetch }) {
+  constructor(options?: {
+    fetchImpl?: typeof fetch;
+    validateWebhookUrl?: (rawUrl: string) => Promise<unknown>;
+    pinnedPostImpl?: typeof postPinnedHttpsJson;
+  }) {
+    this.hasCustomFetch = Boolean(options?.fetchImpl);
     this.fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+    this.validateWebhookUrl = options?.validateWebhookUrl ?? assertSafeHttpsWebhookUrl;
+    this.pinnedPostImpl = options?.pinnedPostImpl ?? postPinnedHttpsJson;
   }
 
   private isDuplicate(key: string): boolean {
@@ -120,7 +194,9 @@ export class RemotePushService {
     config: RemotePushConfig,
     input: RemotePushNotificationInput,
   ): Promise<RemotePushSendResult> {
-    if (!config.barkEnabled || !config.barkUrl.trim()) {
+    const barkReady = Boolean(config.barkEnabled && config.barkUrl.trim());
+    const webhookReady = Boolean(config.webhookEnabled && (config.webhookUrl ?? "").trim());
+    if (!barkReady && !webhookReady) {
       return { ok: false, skipped: true };
     }
     if (config.onlyWhenOffline && input.hasOnlineClients) {
@@ -130,21 +206,143 @@ export class RemotePushService {
       return { ok: true, skipped: true };
     }
 
-    let endpoint: string;
-    try {
-      endpoint = normalizeBarkEndpoint(config.barkUrl);
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    const deepLink = buildMobileOpenDeepLink({ sessionId: input.sessionId, tab: input.tab });
+    const title = input.title.trim() || "AGY Remote";
+    const body = input.body.trim() || "桌面端有新的状态更新";
+    const tasks: Array<Promise<RemotePushSendResult>> = [];
+
+    if (barkReady) {
+      try {
+        const endpoint = normalizeBarkEndpoint(config.barkUrl);
+        tasks.push(
+          this.postBarkPayload(endpoint, {
+            title,
+            body,
+            group: "AGY Remote",
+            level: input.level ?? "timeSensitive",
+            url: deepLink,
+            isArchive: "1",
+          }),
+        );
+      } catch (err) {
+        tasks.push(
+          Promise.resolve({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+        );
+      }
     }
 
-    return this.postBarkPayload(endpoint, {
-      title: input.title.trim() || "AGY Remote",
-      body: input.body.trim() || "桌面端有新的状态更新",
-      group: "AGY Remote",
-      level: input.level ?? "timeSensitive",
-      url: buildMobileOpenDeepLink({ sessionId: input.sessionId, tab: input.tab }),
-      isArchive: "1",
+    if (webhookReady) {
+      tasks.push(
+        this.postWebhookNotification(
+          {
+            url: (config.webhookUrl ?? "").trim(),
+            type: config.webhookType ?? "generic",
+            secret: (config.webhookSecret ?? "").trim(),
+          },
+          { title, body, deepLink, sessionId: input.sessionId },
+        ),
+      );
+    }
+
+    const results = await Promise.all(tasks);
+    const anyOk = results.some((r) => r.ok);
+    const firstErr = results.find((r) => !r.ok && r.error)?.error;
+    return anyOk ? { ok: true } : { ok: false, error: firstErr ?? "推送请求失败" };
+  }
+
+  async postWebhookNotification(
+    target: { url: string; type: RemotePushWebhookType; secret?: string },
+    input: { title: string; body: string; deepLink: string; sessionId?: string | null },
+  ): Promise<RemotePushSendResult> {
+    let parsed: URL;
+    try {
+      parsed = new URL(target.url.trim());
+    } catch {
+      return { ok: false, error: "Webhook 推送地址格式无效" };
+    }
+    let validatedTarget: unknown;
+    try {
+      validatedTarget = await this.validateWebhookUrl(parsed.toString());
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Webhook URL 被安全策略拦截",
+      };
+    }
+    const finalUrl =
+      target.type === "dingtalk" && target.secret?.trim()
+        ? buildSignedDingTalkUrl(parsed.toString(), target.secret.trim())
+        : parsed.toString();
+    const payload = buildWebhookPushPayload(target.type, input);
+    const payloadJson = JSON.stringify(payload);
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json; charset=utf-8",
+    };
+    if (target.type === "generic" && target.secret?.trim()) {
+      headers["X-AGY-Signature-256"] = `sha256=${crypto
+        .createHmac("sha256", target.secret.trim())
+        .update(payloadJson, "utf8")
+        .digest("hex")}`;
+    }
+
+    const pinned =
+      !this.hasCustomFetch &&
+      validatedTarget &&
+      typeof validatedTarget === "object" &&
+      typeof (validatedTarget as PinnedHttpsWebhookTarget).address === "string" &&
+      ((validatedTarget as PinnedHttpsWebhookTarget).family === 4 ||
+        (validatedTarget as PinnedHttpsWebhookTarget).family === 6)
+        ? ({
+            url: new URL(finalUrl),
+            address: (validatedTarget as PinnedHttpsWebhookTarget).address,
+            family: (validatedTarget as PinnedHttpsWebhookTarget).family,
+          } satisfies PinnedHttpsWebhookTarget)
+        : null;
+
+    if (pinned) {
+      try {
+        const res = await this.pinnedPostImpl(pinned, payloadJson, PUSH_REQUEST_TIMEOUT_MS, headers);
+        if (res.status < 200 || res.status >= 300) {
+          return { ok: false, error: `Webhook HTTP ${res.status}` };
+        }
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PUSH_REQUEST_TIMEOUT_MS);
+    try {
+      const response = await this.fetchImpl(finalUrl, {
+        method: "POST",
+        headers,
+        body: payloadJson,
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        return { ok: false, error: `Webhook HTTP ${response.status}` };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async sendWebhookTest(target: {
+    url: string;
+    type: RemotePushWebhookType;
+    secret?: string;
+  }): Promise<{ ok: boolean; error?: string }> {
+    const res = await this.postWebhookNotification(target, {
+      title: "AGY Desktop 测试推送",
+      body: "Webhook 多通道推送配置成功，审批与任务状态将实时送达。",
+      deepLink: buildMobileOpenDeepLink({ tab: "chat" }),
     });
+    return res.ok ? { ok: true } : { ok: false, error: res.error ?? "Webhook 推送测试失败" };
   }
 
   async sendTest(barkUrl: string): Promise<{ ok: boolean; error?: string }> {

@@ -4,16 +4,26 @@ import fs from "node:fs";
 import https from "node:https";
 import net from "node:net";
 import path from "node:path";
+import * as Lark from "@larksuiteoapi/node-sdk";
 import type {
   BotChannelKind,
   BotGatewayConfig,
   BotGatewayStatus,
   BotInboundMessage,
   BotTestResult,
+  PendingPermissionRequest,
 } from "@agy-desktop/shared";
 import type { AgentBridge } from "./agentBridge.ts";
 import type { RustHostClient } from "./hostClient.ts";
 import type { SecretStore } from "./secrets.ts";
+
+export interface BotApprovalAction {
+  channel: BotChannelKind;
+  chatId: string;
+  callbackId?: string;
+  requestId: string;
+  decision: "allow_once" | "allow_session" | "deny";
+}
 
 const BOT_SECRET_TELEGRAM_TOKEN = "bot-gateway-telegram-token";
 const BOT_SECRET_FEISHU_APP_SECRET = "bot-gateway-feishu-app-secret";
@@ -206,12 +216,14 @@ export async function assertSafeHttpsWebhookUrl(
   };
 }
 
-function postPinnedHttpsJson(
+export function postPinnedHttpsJson(
   target: PinnedHttpsWebhookTarget,
   payload: unknown,
   timeoutMs: number,
+  extraHeaders?: Record<string, string>,
 ): Promise<{ status: number; body: string }> {
-  const bodyBuf = Buffer.from(JSON.stringify(payload), "utf8");
+  const bodyStr = typeof payload === "string" ? payload : JSON.stringify(payload);
+  const bodyBuf = Buffer.from(bodyStr, "utf8");
   const cleanHost = target.url.hostname.replace(/^\[|\]$/g, "");
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -237,8 +249,9 @@ function postPinnedHttpsJson(
         method: "POST",
         servername: net.isIP(cleanHost) === 0 ? target.url.hostname : undefined,
         headers: {
+          ...extraHeaders,
           host: target.url.host,
-          "content-type": "application/json",
+          "content-type": "application/json; charset=utf-8",
           "content-length": String(bodyBuf.length),
         },
         timeout: timeoutMs,
@@ -369,6 +382,74 @@ export function parseTelegramUpdate(update: unknown): BotInboundMessage | null {
 }
 
 /**
+ * Parses a Telegram `callback_query` update produced by an interactive approval inline button.
+ * Expects `callback_data` formatted as `perm:<decision>:<requestId>`.
+ */
+export function parseTelegramCallbackQuery(update: unknown): BotApprovalAction | null {
+  if (!update || typeof update !== "object") return null;
+  const u = update as Record<string, unknown>;
+  const cb = u.callback_query as Record<string, unknown> | undefined;
+  if (!cb || typeof cb !== "object") return null;
+  const callbackId = typeof cb.id === "string" ? cb.id : undefined;
+  const data = typeof cb.data === "string" ? cb.data.trim() : "";
+  const match = /^perm:(allow_once|allow_session|deny):([a-zA-Z0-9._:-]{4,128})$/.exec(data);
+  if (!match?.[1] || !match[2]) return null;
+  const msg = cb.message as Record<string, unknown> | undefined;
+  const chat = msg?.chat as Record<string, unknown> | undefined;
+  const from = cb.from as Record<string, unknown> | undefined;
+  const chatId =
+    chat?.id !== undefined && chat?.id !== null
+      ? String(chat.id)
+      : from?.id !== undefined && from?.id !== null
+        ? String(from.id)
+        : "";
+  if (!chatId) return null;
+  return {
+    channel: "telegram",
+    chatId,
+    callbackId,
+    decision: match[1] as BotApprovalAction["decision"],
+    requestId: match[2],
+  };
+}
+
+/**
+ * Parses a Feishu `card.action.trigger` event payload into a normalized approval action.
+ */
+export function parseFeishuCardAction(payload: unknown): BotApprovalAction | null {
+  if (!payload || typeof payload !== "object") return null;
+  const obj = payload as Record<string, unknown>;
+  const action = obj.action as Record<string, unknown> | undefined;
+  const value = action?.value as Record<string, unknown> | undefined;
+  if (!value || value.kind !== "perm") return null;
+  const decision = value.decision;
+  const requestId = typeof value.requestId === "string" ? value.requestId.trim() : "";
+  if (
+    (decision !== "allow_once" && decision !== "allow_session" && decision !== "deny") ||
+    !requestId
+  ) {
+    return null;
+  }
+  const ctx = obj.context as Record<string, unknown> | undefined;
+  const operator = obj.operator as Record<string, unknown> | undefined;
+  const chatId =
+    typeof ctx?.open_chat_id === "string" && ctx.open_chat_id
+      ? ctx.open_chat_id
+      : typeof value.chatId === "string" && value.chatId
+        ? value.chatId
+        : typeof operator?.open_id === "string"
+          ? operator.open_id
+          : "";
+  if (!chatId) return null;
+  return {
+    channel: "feishu",
+    chatId,
+    requestId,
+    decision,
+  };
+}
+
+/**
  * Parses a Feishu / Lark webhook callback payload.
  * Handles both `url_verification` challenge handshakes and `im.message.receive_v1` text events.
  */
@@ -453,10 +534,77 @@ class TelegramBotAdapter implements BotChannelAdapter {
     return parseTelegramUpdate(payload);
   }
 
-  isAuthorized(msg: BotInboundMessage): boolean {
+  isAuthorizedChatId(chatId: string): boolean {
     const allowed = this.getCfg().allowedChatIds;
     if (allowed.length === 0) return false;
-    return allowed.includes(msg.chatId) || allowed.includes("*");
+    return allowed.includes(chatId) || allowed.includes("*");
+  }
+
+  isAuthorized(msg: BotInboundMessage): boolean {
+    return this.isAuthorizedChatId(msg.chatId);
+  }
+
+  async deleteWebhook(signal?: AbortSignal): Promise<void> {
+    const token = this.getCfg().botToken.trim();
+    if (!token) return;
+    try {
+      await fetch(`https://api.telegram.org/bot${token}/deleteWebhook?drop_pending_updates=false`, {
+        method: "POST",
+        signal: signal ?? AbortSignal.timeout(8_000),
+      });
+    } catch {
+      // Non-fatal: proceed to getUpdates polling
+    }
+  }
+
+  async answerCallbackQuery(callbackId: string, text: string): Promise<void> {
+    const token = this.getCfg().botToken.trim();
+    if (!token || !callbackId) return;
+    try {
+      await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          callback_query_id: callbackId,
+          text: text.slice(0, 180),
+        }),
+        signal: AbortSignal.timeout(6_000),
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async sendApprovalPrompt(
+    chatId: string,
+    req: PendingPermissionRequest,
+  ): Promise<{ ok: boolean; error?: string }> {
+    const token = this.getCfg().botToken.trim();
+    if (!token) return { ok: false, error: "Telegram botToken is empty" };
+    const summary = [
+      `🔐 需要权限审批`,
+      `工具: ${req.toolTitle}`,
+      ...(req.reason ? [`说明: ${req.reason.slice(0, 300)}`] : []),
+    ].join("\n");
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: summary,
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: "✅ 允许一次", callback_data: `perm:allow_once:${req.requestId}` },
+              { text: "🔓 本会话允许", callback_data: `perm:allow_session:${req.requestId}` },
+              { text: "❌ 拒绝", callback_data: `perm:deny:${req.requestId}` },
+            ],
+          ],
+        },
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    return res.ok ? { ok: true } : { ok: false, error: `Telegram sendMessage HTTP ${res.status}` };
   }
 
   async sendReply(chatId: string, text: string): Promise<{ ok: boolean; error?: string }> {
@@ -511,28 +659,75 @@ class TelegramBotAdapter implements BotChannelAdapter {
 
 class FeishuBotAdapter implements BotChannelAdapter {
   readonly kind = "feishu" as const;
+  private cachedClientKey = "";
+  private larkClient: Lark.Client | null = null;
+
   constructor(private readonly getCfg: () => BotGatewayConfig["feishu"]) {}
+
+  private getOrCreateLarkClient(): Lark.Client | null {
+    const cfg = this.getCfg();
+    const appId = cfg.appId.trim();
+    const appSecret = cfg.appSecret.trim();
+    if (!appId || !appSecret) return null;
+    const key = `${appId}:${appSecret.length}:${crypto.createHash("sha256").update(appSecret).digest("hex").slice(0, 12)}`;
+    if (!this.larkClient || this.cachedClientKey !== key) {
+      this.larkClient = new Lark.Client({
+        appId,
+        appSecret,
+        loggerLevel: Lark.LoggerLevel.error,
+      });
+      this.cachedClientKey = key;
+    }
+    return this.larkClient;
+  }
 
   parseInbound(payload: unknown): BotInboundMessage | null {
     return parseFeishuEvent(payload).message;
   }
 
-  isAuthorized(msg: BotInboundMessage): boolean {
+  isAuthorizedChatId(chatId: string): boolean {
     const allowed = this.getCfg().allowedChatIds;
     if (allowed.length === 0) return false;
-    return allowed.includes(msg.chatId) || allowed.includes("*");
+    return allowed.includes(chatId) || allowed.includes("*");
   }
 
-  async sendReply(_chatId: string, text: string): Promise<{ ok: boolean; error?: string }> {
+  isAuthorized(msg: BotInboundMessage): boolean {
+    return this.isAuthorizedChatId(msg.chatId);
+  }
+
+  async sendReply(chatId: string, text: string): Promise<{ ok: boolean; error?: string }> {
+    const chunks = splitBotMessageChunks(text, 3500);
+    const client = this.getOrCreateLarkClient();
+    if (client && chatId) {
+      try {
+        for (const chunk of chunks) {
+          await client.im.message.create({
+            params: { receive_id_type: "chat_id" },
+            data: {
+              receive_id: chatId,
+              msg_type: "text",
+              content: JSON.stringify({ text: chunk }),
+            },
+          });
+        }
+        return { ok: true };
+      } catch (err) {
+        if (!this.getCfg().webhookUrl.trim()) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      }
+    }
+
     const webhookUrl = this.getCfg().webhookUrl.trim();
-    if (!webhookUrl) return { ok: false, error: "Feishu webhookUrl is empty" };
+    if (!webhookUrl) {
+      return { ok: false, error: "Feishu appId/appSecret and webhookUrl are both empty" };
+    }
     let pinnedTarget: PinnedHttpsWebhookTarget;
     try {
       pinnedTarget = await assertSafeHttpsWebhookUrl(webhookUrl);
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
-    const chunks = splitBotMessageChunks(text, 3500);
     for (const chunk of chunks) {
       try {
         const res = await postPinnedHttpsJson(
@@ -553,10 +748,119 @@ class FeishuBotAdapter implements BotChannelAdapter {
     return { ok: true };
   }
 
+  async sendApprovalCard(
+    chatId: string,
+    req: PendingPermissionRequest,
+  ): Promise<{ ok: boolean; error?: string }> {
+    const client = this.getOrCreateLarkClient();
+    if (!client || !chatId) {
+      return this.sendReply(
+        chatId,
+        `🔐 需要权限审批\n工具: ${req.toolTitle}${req.reason ? `\n说明: ${req.reason.slice(0, 300)}` : ""}`,
+      );
+    }
+    const card = {
+      config: { wide_screen_mode: true },
+      header: {
+        title: { tag: "plain_text", content: "🔐 AGY Desktop 权限审批" },
+        template: "orange",
+      },
+      elements: [
+        {
+          tag: "div",
+          text: {
+            tag: "lark_md",
+            content: `**工具**: ${req.toolTitle}\n${req.reason ? `**说明**: ${req.reason.slice(0, 300)}` : ""}`,
+          },
+        },
+        {
+          tag: "action",
+          actions: [
+            {
+              tag: "button",
+              text: { tag: "plain_text", content: "✅ 允许一次" },
+              type: "primary",
+              value: { kind: "perm", requestId: req.requestId, decision: "allow_once", chatId },
+            },
+            {
+              tag: "button",
+              text: { tag: "plain_text", content: "🔓 本会话允许" },
+              type: "default",
+              value: { kind: "perm", requestId: req.requestId, decision: "allow_session", chatId },
+            },
+            {
+              tag: "button",
+              text: { tag: "plain_text", content: "❌ 拒绝" },
+              type: "danger",
+              value: { kind: "perm", requestId: req.requestId, decision: "deny", chatId },
+            },
+          ],
+        },
+      ],
+    };
+    try {
+      await client.im.message.create({
+        params: { receive_id_type: "chat_id" },
+        data: {
+          receive_id: chatId,
+          msg_type: "interactive",
+          content: JSON.stringify(card),
+        },
+      });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   async testConnection(): Promise<BotTestResult> {
-    const webhookUrl = this.getCfg().webhookUrl.trim();
+    const cfg = this.getCfg();
+    const appId = cfg.appId.trim();
+    const appSecret = cfg.appSecret.trim();
+    if (appId && appSecret) {
+      try {
+        const resp = await fetch(
+          "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json; charset=utf-8" },
+            body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+            signal: AbortSignal.timeout(8_000),
+          },
+        );
+        const json = (await resp.json().catch(() => ({}))) as {
+          code?: number;
+          msg?: string;
+          tenant_access_token?: string;
+        };
+        if (resp.ok && json.code === 0 && json.tenant_access_token) {
+          return {
+            ok: true,
+            channel: "feishu",
+            message: "Feishu App credentials verified (WSClient ready)",
+          };
+        }
+        return {
+          ok: false,
+          channel: "feishu",
+          message: json.msg || `Feishu auth failed (HTTP ${resp.status})`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          channel: "feishu",
+          message: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    const webhookUrl = cfg.webhookUrl.trim();
     if (!webhookUrl) {
-      return { ok: false, channel: "feishu", message: "Missing Feishu Webhook URL" };
+      return {
+        ok: false,
+        channel: "feishu",
+        message: "Missing Feishu App ID/Secret or Webhook URL",
+      };
     }
     try {
       const pinnedTarget = await assertSafeHttpsWebhookUrl(webhookUrl);
@@ -616,10 +920,17 @@ export class BotGatewayService {
   private chatSessionMap = new Map<string, string>();
   private sessionToChatMap = new Map<string, { channel: BotChannelKind; chatId: string }>();
   private seenEventIds = new Map<string, number>();
+  private processedApprovalIds = new Set<string>();
   private unsubTurnSettled: (() => void) | null = null;
-  private telegramPollTimer: ReturnType<typeof setInterval> | null = null;
+  private unsubPermissionRequest: (() => void) | null = null;
+  private telegramPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private telegramAbortController: AbortController | null = null;
+  private telegramWebhookCleared = false;
+  private telegramConflictBackoffMs = 0;
   private telegramOffset = 0;
   private pollingTelegram = false;
+  private feishuWsClient: Lark.WSClient | null = null;
+  private feishuWsCredKey = "";
 
   private readonly telegramAdapter: TelegramBotAdapter;
   private readonly feishuAdapter: FeishuBotAdapter;
@@ -662,6 +973,22 @@ export class BotGatewayService {
             this.status[target.channel].lastError =
               err instanceof Error ? err.message : String(err);
           });
+      });
+    }
+
+    if (typeof deps.agent.subscribePermissionRequest === "function") {
+      this.unsubPermissionRequest = deps.agent.subscribePermissionRequest((req) => {
+        const target = this.sessionToChatMap.get(req.sessionId);
+        if (!target) return;
+        if (target.channel === "telegram") {
+          void this.telegramAdapter.sendApprovalPrompt(target.chatId, req).catch((err) => {
+            this.status.telegram.lastError = err instanceof Error ? err.message : String(err);
+          });
+        } else {
+          void this.feishuAdapter.sendApprovalCard(target.chatId, req).catch((err) => {
+            this.status.feishu.lastError = err instanceof Error ? err.message : String(err);
+          });
+        }
       });
     }
   }
@@ -860,6 +1187,63 @@ export class BotGatewayService {
     this.status[kind].lastError = null;
   }
 
+  private tryAuthorizeAndClaimApproval(
+    action: BotApprovalAction,
+  ): { allowed: true } | { allowed: false; reason: "unauthorized_chat" | "duplicate_approval" } {
+    const adapter = action.channel === "telegram" ? this.telegramAdapter : this.feishuAdapter;
+    if (!adapter.isAuthorizedChatId(action.chatId)) {
+      return { allowed: false, reason: "unauthorized_chat" };
+    }
+    const idempotencyKey = `${action.channel}:perm:${action.requestId}`;
+    if (this.processedApprovalIds.has(idempotencyKey)) {
+      return { allowed: false, reason: "duplicate_approval" };
+    }
+    this.processedApprovalIds.add(idempotencyKey);
+    if (this.processedApprovalIds.size > 1000) {
+      const oldest = this.processedApprovalIds.values().next().value;
+      if (oldest) this.processedApprovalIds.delete(oldest);
+    }
+    return { allowed: true };
+  }
+
+  private async executeClaimedApprovalAction(action: BotApprovalAction): Promise<{ ok: boolean }> {
+    const label =
+      action.decision === "deny"
+        ? "已拒绝"
+        : action.decision === "allow_session"
+          ? "已设为本会话允许"
+          : "已允许一次";
+    if (action.channel === "telegram" && action.callbackId) {
+      void this.telegramAdapter.answerCallbackQuery(action.callbackId, label);
+    }
+    await this.agent.respondPermission({
+      requestId: action.requestId,
+      decision: action.decision,
+    });
+    this.status[action.channel].messagesHandled += 1;
+    this.status[action.channel].connected = true;
+    this.status[action.channel].lastError = null;
+    return { ok: true };
+  }
+
+  private async handleApprovalAction(
+    action: BotApprovalAction,
+  ): Promise<{ ok: boolean; ignored?: string }> {
+    const claim = this.tryAuthorizeAndClaimApproval(action);
+    if (!claim.allowed) {
+      if (action.channel === "telegram" && action.callbackId) {
+        const tip =
+          claim.reason === "unauthorized_chat" ? "未授权的会话" : "该审批已处理";
+        void this.telegramAdapter.answerCallbackQuery(action.callbackId, tip);
+      }
+      return {
+        ok: claim.reason === "duplicate_approval",
+        ignored: claim.reason,
+      };
+    }
+    return this.executeClaimedApprovalAction(action);
+  }
+
   async handleInbound(
     kind: BotChannelKind,
     payload: unknown,
@@ -891,6 +1275,11 @@ export class BotGatewayService {
       return { ok: true };
     }
 
+    const cbAction = parseTelegramCallbackQuery(payload);
+    if (cbAction) {
+      return this.handleApprovalAction(cbAction);
+    }
+
     const adapter = this.telegramAdapter;
     const msg = adapter.parseInbound(payload);
     if (!msg) return { ok: true, ignored: "empty_or_non_text" };
@@ -905,17 +1294,34 @@ export class BotGatewayService {
     const cfg = this.config.telegram;
     if (!cfg.enabled || !cfg.botToken.trim()) return;
     this.pollingTelegram = true;
+    const controller = new AbortController();
+    this.telegramAbortController = controller;
+    const timeoutId = setTimeout(() => controller.abort(), 12_000);
     try {
+      if (!this.telegramWebhookCleared) {
+        await this.telegramAdapter.deleteWebhook(controller.signal);
+        this.telegramWebhookCleared = true;
+      }
       const res = await fetch(
         `https://api.telegram.org/bot${cfg.botToken.trim()}/getUpdates?timeout=0&offset=${this.telegramOffset}`,
-        { signal: AbortSignal.timeout(8000) },
+        { signal: controller.signal },
       );
       this.status.telegram.lastPollAt = Date.now();
+      if (res.status === 409) {
+        this.telegramConflictBackoffMs = Math.min(
+          60_000,
+          this.telegramConflictBackoffMs > 0 ? this.telegramConflictBackoffMs * 2 : 5_000,
+        );
+        this.status.telegram.connected = false;
+        this.status.telegram.lastError = `HTTP 409 Conflict (backing off ${Math.round(this.telegramConflictBackoffMs / 1000)}s)`;
+        return;
+      }
       if (!res.ok) {
         this.status.telegram.connected = false;
         this.status.telegram.lastError = `HTTP ${res.status}`;
         return;
       }
+      this.telegramConflictBackoffMs = 0;
       const data = (await res.json()) as {
         ok?: boolean;
         result?: Array<Record<string, unknown>>;
@@ -931,25 +1337,144 @@ export class BotGatewayService {
         await this.handleInbound("telegram", upd);
       }
     } catch (err) {
-      this.status.telegram.connected = false;
-      this.status.telegram.lastError = err instanceof Error ? err.message : String(err);
+      if (!controller.signal.aborted) {
+        this.status.telegram.connected = false;
+        this.status.telegram.lastError = err instanceof Error ? err.message : String(err);
+      }
     } finally {
+      clearTimeout(timeoutId);
+      if (this.telegramAbortController === controller) {
+        this.telegramAbortController = null;
+      }
       this.pollingTelegram = false;
+      this.scheduleNextTelegramPoll();
+    }
+  }
+
+  private scheduleNextTelegramPoll(): void {
+    if (this.telegramPollTimer) {
+      clearTimeout(this.telegramPollTimer);
+      this.telegramPollTimer = null;
+    }
+    if (!this.config.telegram.enabled || !this.config.telegram.botToken.trim()) {
+      return;
+    }
+    const baseMs = Math.max(3000, (this.config.telegram.pollIntervalSec || 5) * 1000);
+    const delayMs = Math.max(baseMs, this.telegramConflictBackoffMs);
+    this.telegramPollTimer = setTimeout(() => {
+      this.telegramPollTimer = null;
+      void this.pollTelegramOnce();
+    }, delayMs);
+    this.telegramPollTimer.unref?.();
+  }
+
+  private stopFeishuWsClient(): void {
+    if (this.feishuWsClient) {
+      try {
+        (this.feishuWsClient as unknown as { close?: () => void }).close?.();
+      } catch {
+        // ignore close errors
+      }
+      this.feishuWsClient = null;
+      this.feishuWsCredKey = "";
+    }
+  }
+
+  private syncFeishuWsClient(): void {
+    const cfg = this.config.feishu;
+    const appId = cfg.appId.trim();
+    const appSecret = cfg.appSecret.trim();
+    if (!cfg.enabled || !appId || !appSecret) {
+      this.stopFeishuWsClient();
+      return;
+    }
+    const credKey = `${appId}:${crypto.createHash("sha256").update(appSecret).digest("hex").slice(0, 12)}`;
+    if (this.feishuWsClient && this.feishuWsCredKey === credKey) {
+      return;
+    }
+    this.stopFeishuWsClient();
+    try {
+      const dispatcher = new Lark.EventDispatcher({}).register({
+        "im.message.receive_v1": async (data: unknown) => {
+          const parsed = parseFeishuEvent({ event: data });
+          const msg = parsed.message;
+          if (!msg) return;
+          if (!this.feishuAdapter.isAuthorized(msg)) return;
+          const eventId = parsed.eventId ?? msg.messageId;
+          if (eventId && this.isDuplicateEvent(`feishu:${eventId}`)) return;
+          this.status.feishu.lastPollAt = Date.now();
+          void this.dispatchInboundMessage("feishu", msg).catch((err) => {
+            this.status.feishu.lastError = err instanceof Error ? err.message : String(err);
+          });
+        },
+        "card.action.trigger": async (data: unknown) => {
+          const action = parseFeishuCardAction(data);
+          if (!action) {
+            return { toast: { type: "warning", content: "无效审批操作" } };
+          }
+          // Synchronously verify authorization & idempotency before returning toast (O(1) in-memory)
+          const claim = this.tryAuthorizeAndClaimApproval(action);
+          if (!claim.allowed) {
+            if (claim.reason === "unauthorized_chat") {
+              return { toast: { type: "error", content: "未授权的会话，已拒绝审批操作" } };
+            }
+            return { toast: { type: "info", content: "该审批已处理，请勿重复操作" } };
+          }
+          // Immediately ACK within Feishu's 3-second card callback window while executing asynchronously
+          void this.executeClaimedApprovalAction(action).catch((err) => {
+            this.status.feishu.lastError = err instanceof Error ? err.message : String(err);
+          });
+          return {
+            toast: {
+              type: "success",
+              content:
+                action.decision === "deny"
+                  ? "已提交拒绝"
+                  : action.decision === "allow_session"
+                    ? "已提交本会话允许"
+                    : "已提交允许一次",
+            },
+          };
+        },
+      });
+
+      const wsClient = new Lark.WSClient({
+        appId,
+        appSecret,
+        loggerLevel: Lark.LoggerLevel.error,
+      });
+      this.feishuWsClient = wsClient;
+      this.feishuWsCredKey = credKey;
+      void wsClient
+        .start({ eventDispatcher: dispatcher })
+        .then(() => {
+          this.status.feishu.connected = true;
+          this.status.feishu.lastError = null;
+        })
+        .catch((err: unknown) => {
+          this.status.feishu.connected = false;
+          this.status.feishu.lastError = err instanceof Error ? err.message : String(err);
+        });
+    } catch (err) {
+      this.status.feishu.connected = false;
+      this.status.feishu.lastError = err instanceof Error ? err.message : String(err);
     }
   }
 
   private restartPollingIfNeeded(): void {
     if (this.telegramPollTimer) {
-      clearInterval(this.telegramPollTimer);
+      clearTimeout(this.telegramPollTimer);
       this.telegramPollTimer = null;
     }
+    this.telegramAbortController?.abort();
+    this.telegramAbortController = null;
+    this.telegramWebhookCleared = false;
+    this.telegramConflictBackoffMs = 0;
+
     if (this.config.telegram.enabled && this.config.telegram.botToken.trim()) {
-      const intervalMs = Math.max(3000, (this.config.telegram.pollIntervalSec || 5) * 1000);
-      this.telegramPollTimer = setInterval(() => {
-        void this.pollTelegramOnce();
-      }, intervalMs);
-      this.telegramPollTimer.unref?.();
+      this.scheduleNextTelegramPoll();
     }
+    this.syncFeishuWsClient();
   }
 
   start(): void {
@@ -961,9 +1486,16 @@ export class BotGatewayService {
       this.unsubTurnSettled();
       this.unsubTurnSettled = null;
     }
+    if (this.unsubPermissionRequest) {
+      this.unsubPermissionRequest();
+      this.unsubPermissionRequest = null;
+    }
     if (this.telegramPollTimer) {
-      clearInterval(this.telegramPollTimer);
+      clearTimeout(this.telegramPollTimer);
       this.telegramPollTimer = null;
     }
+    this.telegramAbortController?.abort();
+    this.telegramAbortController = null;
+    this.stopFeishuWsClient();
   }
 }

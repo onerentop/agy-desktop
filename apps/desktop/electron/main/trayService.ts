@@ -111,15 +111,18 @@ export interface TraySessionLink {
 export class TrayService {
   private tray: Tray | null = null;
   private readonly onShowWindow: () => void;
+  private readonly onEnterDaemonMode?: () => void;
   private readonly onSelectSession: (sessionId: string) => void;
   private readonly onQuit: () => void;
 
   constructor(options: {
     onShowWindow: () => void;
+    onEnterDaemonMode?: () => void;
     onSelectSession: (sessionId: string) => void;
     onQuit: () => void;
   }) {
     this.onShowWindow = options.onShowWindow;
+    this.onEnterDaemonMode = options.onEnterDaemonMode;
     this.onSelectSession = options.onSelectSession;
     this.onQuit = options.onQuit;
   }
@@ -143,14 +146,36 @@ export class TrayService {
     locale: "zh-CN" | "en-US";
     runningSessions: TraySessionLink[];
     pinnedSessions: TraySessionLink[];
+    daemonMode?: boolean;
   }): void {
     if (!this.tray) return;
     const zh = opts.locale === "zh-CN";
+    this.tray.setToolTip(
+      opts.daemonMode
+        ? zh
+          ? "AGY Desktop · 后台守护运行中（低内存）"
+          : "AGY Desktop · Headless Daemon Running"
+        : "AGY Desktop",
+    );
     const template: MenuItemConstructorOptions[] = [
       {
-        label: zh ? "打开 AGY Desktop" : "Open AGY Desktop",
+        label: opts.daemonMode
+          ? zh
+            ? "唤醒 AGY Desktop 窗口（后台守护运行中）"
+            : "Wake AGY Desktop Window (Daemon Active)"
+          : zh
+            ? "打开 AGY Desktop"
+            : "Open AGY Desktop",
         click: () => this.onShowWindow(),
       },
+      ...(!opts.daemonMode && this.onEnterDaemonMode
+        ? [
+            {
+              label: zh ? "转入无窗后台守护（释放内存）" : "Switch to Headless Daemon (Free RAM)",
+              click: () => this.onEnterDaemonMode?.(),
+            },
+          ]
+        : []),
       { type: "separator" },
     ];
 

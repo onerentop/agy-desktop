@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { enableCompileCache } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import {
   type AcpNormalizedEvent,
@@ -15,8 +16,10 @@ import {
   APP_USER_MODEL_ID,
   registerWindowsAppUserModelIdentity,
 } from "./appBranding.ts";
+import { AutostartService, parseHeadlessCliFlag } from "./autostartService.ts";
 import { BuiltInBrowserMcpServer } from "./builtInBrowserMcp.ts";
 import { ComputerUseService } from "./computerUseService.ts";
+import { DaemonRuntimeController } from "./daemonRuntime.ts";
 import { readEffectiveDataDir } from "./dataRelocation.ts";
 import { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import { ExtensionsService } from "./extensionsService.ts";
@@ -39,6 +42,7 @@ import { installSessionSecurityPolicies, PREVIEW_SESSION_PARTITION } from "./sec
 import { SessionOrchestrationMcpService } from "./sessionOrchestrationMcp.ts";
 import { applyTaskbarUnreadBadge } from "./taskbarBadge.ts";
 import { TeamCoordinationService } from "./teamCoordinationService.ts";
+import { InteractiveTerminalService } from "./terminalService.ts";
 import { ThoughtTranslatorService } from "./thoughtTranslator.ts";
 import { TrayService } from "./trayService.ts";
 import { VaultSyncService } from "./vaultSyncService.ts";
@@ -91,7 +95,27 @@ let lanWebUiServer: LanWebUiServer | null = null;
 let relayClientInstance: RelayTunnelClient | null = null;
 let thoughtTranslatorInstance: ThoughtTranslatorService | null = null;
 let voiceServiceInstance: VoiceService | null = null;
+let terminalServiceInstance: InteractiveTerminalService | null = null;
+let daemonRuntimeInstance: DaemonRuntimeController | null = null;
+let autostartServiceInstance: AutostartService | null = null;
+let wakeMainWindowFn: (() => Promise<void>) | null = null;
 let isForceQuitting = false;
+
+// Enforce single instance so waking an active headless daemon restores/rebuilds the main window
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", (_ev, argv) => {
+    if (!parseHeadlessCliFlag(argv)) {
+      if (daemonRuntimeInstance) {
+        void daemonRuntimeInstance.wakeMainWindow().catch(() => {});
+      } else {
+        showAndFocusMainWindow();
+      }
+    }
+  });
+}
 
 const REMOTE_ATTACHMENTS_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 const REMOTE_ATTACHMENTS_MAX_TOTAL_BYTES = 200 * 1024 * 1024;
@@ -163,7 +187,14 @@ async function pruneRemoteAttachmentsDir(dir: string): Promise<void> {
 }
 
 function showAndFocusMainWindow(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (daemonRuntimeInstance) {
+      void daemonRuntimeInstance.wakeMainWindow().catch(() => {});
+    } else if (wakeMainWindowFn) {
+      void wakeMainWindowFn().catch(() => {});
+    }
+    return;
+  }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
@@ -194,6 +225,9 @@ if (process.platform === "win32") {
 app
   .whenReady()
   .then(async () => {
+    if (!gotSingleInstanceLock) {
+      return;
+    }
     installSessionSecurityPolicies({
       app,
       defaultSession: session.defaultSession,
@@ -325,6 +359,7 @@ app
           locale: cfg.locale,
           runningSessions,
           pinnedSessions,
+          daemonMode: daemonRuntimeInstance?.isDaemonModeActive() ?? false,
         });
       } catch {
         // Non-fatal tray refresh
@@ -509,7 +544,13 @@ app
 
     trayService = new TrayService({
       onShowWindow: showAndFocusMainWindow,
+      onEnterDaemonMode: () => {
+        if (daemonRuntimeInstance) {
+          void daemonRuntimeInstance.enterDaemonMode().catch(() => {});
+        }
+      },
       onSelectSession: (sessionId) => {
+        showAndFocusMainWindow();
         emitEvent({ type: "navigate_session", sessionId });
       },
       onQuit: () => {
@@ -662,6 +703,34 @@ app
       if (!session.projectId) return null;
       return resolveProjectRootPath(session.projectId);
     };
+
+    terminalServiceInstance = new InteractiveTerminalService({
+      onData: (payload) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("terminal:data", payload);
+        }
+        lanWebUiServer?.broadcastTerminalEvent({
+          type: "terminal_data",
+          id: payload.id,
+          chunk: payload.chunk,
+        });
+      },
+      onExit: (payload) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("terminal:exit", payload);
+        }
+        lanWebUiServer?.broadcastTerminalEvent({
+          type: "terminal_exit",
+          id: payload.id,
+          exitCode: payload.exitCode,
+        });
+      },
+      onPortDetected: (payload) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("terminal:portDetected", payload);
+        }
+      },
+    });
 
     lanWebUiServer = new LanWebUiServer({
       devicesFilePath: path.join(userDataDir, "data", "lan-paired-devices.json"),
@@ -1115,6 +1184,23 @@ app
           localUrlRe.lastIndex = 0;
         }
 
+        for (const detected of terminalServiceInstance?.listDetectedPorts() ?? []) {
+          try {
+            const parsed = new URL(detected.url);
+            const rawPath = `${parsed.pathname || "/"}${parsed.search || ""}`;
+            addTarget({
+              id: `term:${detected.terminalId}:${detected.port}`,
+              title: `Terminal :${detected.port}`,
+              url: detected.url,
+              port: detected.port,
+              path: rawPath,
+              source: "bg_process",
+            });
+          } catch {
+            // ignore malformed url
+          }
+        }
+
         return targets;
       },
       readVisualRender: (visualId) => visualRenderStore.readVisualRender(visualId),
@@ -1152,6 +1238,24 @@ app
       },
       emergencyStopComputer: () => computerUse.emergencyStop("remote_emergency_stop"),
       getComputerEmergencyShortcut: () => computerUse.getEmergencyShortcutLabel(),
+      listTerminals: () => terminalServiceInstance?.list() ?? [],
+      createTerminal: (cwd) => {
+        if (!terminalServiceInstance) {
+          throw new Error("Terminal service not ready");
+        }
+        return terminalServiceInstance.create(cwd || os.homedir());
+      },
+      getTerminalOutput: (id) =>
+        terminalServiceInstance?.getBuffer(id) ?? { ok: false, buffer: "", running: false },
+      writeTerminal: (id, input) =>
+        terminalServiceInstance?.write(id, input) ?? { ok: false, error: "Terminal service not ready" },
+      interruptTerminal: (id) => terminalServiceInstance?.interrupt(id) ?? { ok: false },
+      clearTerminalBuffer: (id) => {
+        terminalServiceInstance?.clearBuffer(id);
+      },
+      closeTerminal: (id) => {
+        terminalServiceInstance?.close(id);
+      },
       onAudit: (action, summary, detail, severity) => {
         void activeHost
           .call("audit.record", {
@@ -1176,21 +1280,123 @@ app
       },
     });
 
+    const startedHeadless = parseHeadlessCliFlag(process.argv);
+    autostartServiceInstance = new AutostartService({
+      electronApp: app,
+    });
+
     const onRespondCloseRequest = async (input: {
-      action: "tray" | "quit" | "cancel";
+      action: "tray" | "daemon" | "quit" | "cancel";
       remember?: boolean;
       behavior?: CloseBehavior;
     }) => {
-      if (input.remember && (input.action === "tray" || input.action === "quit")) {
+      if (
+        input.remember &&
+        (input.action === "tray" || input.action === "daemon" || input.action === "quit")
+      ) {
         await agentBridge?.updateConfig({ closeBehavior: input.behavior ?? input.action });
       }
       if (input.action === "tray") {
         mainWindow?.hide();
+      } else if (input.action === "daemon") {
+        await daemonRuntimeInstance?.enterDaemonMode();
       } else if (input.action === "quit") {
         isForceQuitting = true;
         app.quit();
       }
     };
+
+    const attachMainWindow = (
+      themeOverride?: "dark" | "light" | "system",
+      prismPaletteOverride?: PrismPalette,
+      savedBoundsOverride?: import("@agy-desktop/shared").WindowBounds | null,
+    ) => {
+      const win = createMainWindow(themeOverride ?? "dark", {
+        prismPalette: prismPaletteOverride ?? "default",
+        savedBounds: savedBoundsOverride ?? null,
+        onBoundsChange: (bounds) => {
+          void agentBridge?.updateConfig({ windowBounds: bounds }).catch(() => {});
+        },
+      });
+      win.on("close", (ev) => {
+        if (isForceQuitting) return;
+        // Allow programmatic window destroy when transitioning into headless daemon mode
+        if (daemonRuntimeInstance?.isDaemonModeActive()) return;
+        ev.preventDefault();
+        void (async () => {
+          const latest = await agentBridge?.getConfig().catch(() => null);
+          const behavior: CloseBehavior = latest?.closeBehavior ?? "ask";
+          if (behavior === "tray") {
+            win.hide();
+          } else if (behavior === "daemon") {
+            await daemonRuntimeInstance?.enterDaemonMode();
+          } else if (behavior === "quit") {
+            isForceQuitting = true;
+            app.quit();
+          } else {
+            emitEvent({ type: "close_requested" });
+          }
+        })();
+      });
+      win.on("closed", () => {
+        if (mainWindow === win) {
+          mainWindow = null;
+        }
+      });
+      return win;
+    };
+
+    wakeMainWindowFn = async () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        return;
+      }
+      const latest = await agentBridge?.getConfig().catch(() => null);
+      mainWindow = attachMainWindow(
+        latest?.theme ?? "dark",
+        latest?.prismPalette ?? "default",
+        latest?.windowBounds ?? null,
+      );
+      mainWindow.show();
+      mainWindow.focus();
+    };
+
+    daemonRuntimeInstance = new DaemonRuntimeController({
+      startedHeadless,
+      hooks: {
+        hasLiveMainWindow: () => Boolean(mainWindow && !mainWindow.isDestroyed()),
+        destroyMainWindowForDaemon: () => {
+          try {
+            previewManager?.destroy();
+          } catch {
+            // ignore
+          }
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            const targetWin = mainWindow;
+            mainWindow = null;
+            targetWin.destroy();
+          }
+        },
+        ensureMainWindowVisible: async () => {
+          await wakeMainWindowFn?.();
+        },
+        getRelayConnected: () => relayClientInstance?.getStatus().status === "connected",
+        getLanRunning: () => Boolean(lanWebUiServer?.getStatus().running),
+        getActiveSessionCount: () => agentBridge?.listActiveSessionIds().length ?? 0,
+        getAutostartStatus: () =>
+          autostartServiceInstance?.getStatus() ?? {
+            supported: false,
+            enabled: false,
+            headless: true,
+            platform: process.platform,
+          },
+        onStateChanged: () => {
+          void refreshTray();
+        },
+      },
+    });
 
     registerIpcHandlers({
       getWindow: () => mainWindow,
@@ -1232,6 +1438,9 @@ app
       teamCoordination,
       visualRenderStore,
       diagnosticsLogger,
+      terminalService: terminalServiceInstance,
+      daemonRuntime: daemonRuntimeInstance,
+      autostartService: autostartServiceInstance,
       thoughtTranslator: activeThoughtTranslator,
       defaultDataDir: defaultUserDataDir,
       activeDataDir: userDataDir,
@@ -1256,40 +1465,8 @@ app
     // handshakes overlap with BrowserWindow creation and renderer hydration.
     void agentBridge.prewarm().catch(() => {});
 
-    const attachMainWindow = (
-      themeOverride?: "dark" | "light" | "system",
-      prismPaletteOverride?: PrismPalette,
-    ) => {
-      const win = createMainWindow(themeOverride ?? cfg?.theme ?? "dark", {
-        prismPalette: prismPaletteOverride ?? cfg?.prismPalette ?? "default",
-        savedBounds: cfg?.windowBounds ?? null,
-        onBoundsChange: (bounds) => {
-          void agentBridge?.updateConfig({ windowBounds: bounds }).catch(() => {});
-        },
-      });
-      win.on("close", (ev) => {
-        if (isForceQuitting) return;
-        ev.preventDefault();
-        void (async () => {
-          const latest = await agentBridge?.getConfig().catch(() => null);
-          const behavior: CloseBehavior = latest?.closeBehavior ?? "ask";
-          if (behavior === "tray") {
-            win.hide();
-          } else if (behavior === "quit") {
-            isForceQuitting = true;
-            app.quit();
-          } else {
-            emitEvent({ type: "close_requested" });
-          }
-        })();
-      });
-      return win;
-    };
-
-    mainWindow = attachMainWindow();
-
     // Defer non-critical background services until after the main window finishes first paint
-    // (with a 1.5s fallback timer) so Tray/LAN/Relay/Scheduler never compete with startup frame.
+    // (or start immediately when launched in --headless daemon mode).
     let deferredBootStarted = false;
     let deferredBootFallback: ReturnType<typeof setTimeout> | null = null;
     const startDeferredServices = () => {
@@ -1338,26 +1515,30 @@ app
       });
       launcherService?.registerShortcut(cfg?.keybindings?.launcher);
     };
-    mainWindow.once("ready-to-show", () => {
-      setImmediate(startDeferredServices);
-    });
-    deferredBootFallback = setTimeout(startDeferredServices, 1_500);
-    deferredBootFallback.unref?.();
+
+    if (startedHeadless) {
+      diagnosticsLogger.log(
+        "main",
+        "info",
+        "Started AGY Desktop in --headless daemon mode (no BrowserWindow created).",
+      );
+      startDeferredServices();
+    } else {
+      mainWindow = attachMainWindow(
+        cfg?.theme ?? "dark",
+        cfg?.prismPalette ?? "default",
+        cfg?.windowBounds ?? null,
+      );
+      mainWindow.once("ready-to-show", () => {
+        setImmediate(startDeferredServices);
+      });
+      deferredBootFallback = setTimeout(startDeferredServices, 1_500);
+      deferredBootFallback.unref?.();
+    }
 
     app.on("activate", () => {
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        void agentBridge
-          ?.getConfig()
-          .then((latest) => {
-            if (!mainWindow || mainWindow.isDestroyed()) {
-              mainWindow = attachMainWindow(latest.theme, latest.prismPalette);
-            }
-          })
-          .catch(() => {
-            if (!mainWindow || mainWindow.isDestroyed()) {
-              mainWindow = attachMainWindow();
-            }
-          });
+      if (daemonRuntimeInstance) {
+        void daemonRuntimeInstance.wakeMainWindow().catch(() => {});
       } else {
         showAndFocusMainWindow();
       }
@@ -1370,6 +1551,7 @@ app
 
 let shuttingDown = false;
 app.on("before-quit", (event) => {
+  if (!gotSingleInstanceLock) return;
   isForceQuitting = true;
   if (shuttingDown) return;
   shuttingDown = true;
@@ -1403,6 +1585,9 @@ app.on("before-quit", (event) => {
 });
 
 app.on("window-all-closed", () => {
+  if (daemonRuntimeInstance?.shouldPreventQuitOnAllWindowsClosed(isForceQuitting)) {
+    return;
+  }
   if (process.platform !== "darwin") {
     app.quit();
   }

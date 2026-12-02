@@ -28,6 +28,7 @@ import type {
   PermissionMode,
   PermissionRuleUpsertInput,
   PreviewBounds,
+  PreviewViewportPreset,
   RemoteHostAuthKind,
   S3SyncConfig,
   ScheduleKind,
@@ -121,7 +122,12 @@ import {
   revokeWorkspaceScriptTrust,
   trustWorkspaceScript,
 } from "./workspaceTrustService.ts";
-import { runWorktreeSetup } from "./worktreeSetupService.ts";
+import {
+  buildIssueBootstrapPrompt,
+  buildIssueBranchSlug,
+  IssueTrackerService,
+} from "./issueTrackerService.ts";
+import { runWorktreeSetup, runWorktreeTeardown } from "./worktreeSetupService.ts";
 
 const MAX_INLINE_IMAGE_BYTES = 15 * 1024 * 1024;
 const ALLOWED_IMAGE_MIMES: Record<string, string> = {
@@ -655,10 +661,13 @@ export function registerIpcHandlers(deps: {
   visualRenderStore?: VisualRenderStore;
   diagnosticsLogger: DiagnosticsLogger;
   thoughtTranslator?: ThoughtTranslatorService;
+  terminalService?: InteractiveTerminalService;
+  daemonRuntime?: import("./daemonRuntime.ts").DaemonRuntimeController;
+  autostartService?: import("./autostartService.ts").AutostartService;
   defaultDataDir: string;
   activeDataDir: string;
   onRespondCloseRequest: (input: {
-    action: "tray" | "quit" | "cancel";
+    action: "tray" | "daemon" | "quit" | "cancel";
     remember?: boolean;
     behavior?: CloseBehavior;
   }) => Promise<void>;
@@ -1592,6 +1601,80 @@ export function registerIpcHandlers(deps: {
     host.call("session.fork", title ? { id, title } : { id }),
   );
   handleTrusted(
+    "sessions:forkAtTurn",
+    async (
+      _ev,
+      input: {
+        sessionId: string;
+        turnId: string;
+        title?: string;
+        createWorktree?: boolean;
+      },
+    ) => {
+      const source = await host.call("session.get", { id: input.sessionId });
+      if (!source) {
+        throw new Error(`Session not found: ${input.sessionId}`);
+      }
+      let worktreePath: string | null = null;
+      let worktreeBranch: string | null = null;
+      let worktreeBaseBranch: string | null = null;
+      let worktreeApplied = false;
+      let warning: string | undefined;
+
+      if (input.createWorktree && source.projectId) {
+        const projects = await host.call("project.list", { includeArchived: true });
+        const proj = projects.find((p) => p.id === source.projectId);
+        const turns = await host.call("turn.list", { sessionId: input.sessionId });
+        const targetTurn = turns.find((t) => t.id === input.turnId);
+        const treeOid = targetTurn?.postTreeOid ?? targetTurn?.preTreeOid ?? null;
+
+        if (proj && !proj.remoteHostId && proj.rootPath) {
+          try {
+            const wt = await host.call("worktree.provisionDir", {
+              projectPath: proj.rootPath,
+              baseBranch: source.worktreeBaseBranch ?? null,
+            });
+            worktreePath = wt.worktreePath;
+            worktreeBranch = wt.branch;
+            worktreeBaseBranch = wt.baseBranch;
+            if (treeOid) {
+              await host.call("review.applyTreeSnapshotToDir", {
+                targetDir: wt.worktreePath,
+                treeOid,
+              });
+              worktreeApplied = true;
+            }
+            void runWorktreeSetup({
+              projectPath: proj.rootPath,
+              worktreePath: wt.worktreePath,
+              branch: wt.branch,
+              onLog: (level, msg) => diagnosticsLogger?.log("main", level, msg),
+            }).catch(() => {});
+          } catch (err) {
+            warning = `已分叉对话上下文，但创建隔离 Worktree 失败：${err instanceof Error ? err.message : String(err)}`;
+          }
+        } else {
+          warning = "当前项目不支持本地 Git Worktree，已仅分叉对话上下文。";
+        }
+      }
+
+      const forked = await host.call("session.forkAtTurn", {
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        ...(input.title ? { title: input.title } : {}),
+        worktreePath,
+        worktreeBranch,
+        worktreeBaseBranch,
+      });
+      void onRefreshTray();
+      return {
+        session: forked,
+        worktreeApplied,
+        ...(warning ? { warning } : {}),
+      };
+    },
+  );
+  handleTrusted(
     "sessions:branchAndTruncate",
     (
       _ev,
@@ -2076,7 +2159,11 @@ export function registerIpcHandlers(deps: {
     "native:respondCloseRequest",
     (
       _ev,
-      input: { action: "tray" | "quit" | "cancel"; remember?: boolean; behavior?: CloseBehavior },
+      input: {
+        action: "tray" | "daemon" | "quit" | "cancel";
+        remember?: boolean;
+        behavior?: CloseBehavior;
+      },
     ) => onRespondCloseRequest(input),
   );
   handleTrusted("native:getLauncherStatus", () => launcher.getStatus());
@@ -2997,6 +3084,11 @@ export function registerIpcHandlers(deps: {
   handleTrusted("preview:setElementPicker", (_ev, enabled: boolean, tabId?: string) =>
     preview.setElementPicker(Boolean(enabled), tabId),
   );
+  handleTrusted(
+    "preview:setViewportPreset",
+    (_ev, preset: PreviewViewportPreset, tabId?: string) =>
+      preview.setViewportPreset(preset, tabId),
+  );
   handleTrusted("preview:getConsoleEntries", (_ev, tabId?: string) =>
     preview.getConsoleEntries(tabId),
   );
@@ -3173,6 +3265,12 @@ export function registerIpcHandlers(deps: {
       if (input.sessionId) {
         await agent.closeSession(input.sessionId);
       }
+      await runWorktreeTeardown({
+        projectPath: input.projectPath,
+        worktreePath: input.worktreePath,
+        branch: input.branch,
+        onLog: (level, msg) => diagnosticsLogger?.log("main", level, msg),
+      }).catch(() => {});
       const res = await host.call("worktree.cleanup", input);
       recordAudit(
         "worktree",
@@ -3598,9 +3696,17 @@ export function registerIpcHandlers(deps: {
   );
   handleTrusted(
     "lanWebUi:testPush",
-    async (ev, override?: { barkUrl?: string }) => {
+    async (
+      ev,
+      override?: {
+        barkUrl?: string;
+        webhookUrl?: string;
+        webhookType?: "generic" | "dingtalk" | "wecom";
+        webhookSecret?: string;
+      },
+    ) => {
       assertTrustedIpcSender(ev);
-      return lanWebUi.testPush(override?.barkUrl);
+      return lanWebUi.testPush(override);
     },
   );
 
@@ -3644,6 +3750,16 @@ export function registerIpcHandlers(deps: {
     assertTrustedIpcSender(ev);
     if (!relayClient) throw new Error("Relay client not initialized");
     return relayClient.logout();
+  });
+  handleTrusted("relay:rotateE2eeKey", (ev) => {
+    assertTrustedIpcSender(ev);
+    if (!relayClient) throw new Error("Relay client not initialized");
+    return relayClient.rotateE2eeKeyPair();
+  });
+  handleTrusted("relay:setRequireE2ee", (ev, requireE2ee: boolean) => {
+    assertTrustedIpcSender(ev);
+    if (!relayClient) throw new Error("Relay client not initialized");
+    return relayClient.setRequireE2ee(requireE2ee);
   });
 
   // --- Batch 9: Voice Dictation & Local/Custom STT (B9-VOICE-1) ---
@@ -3876,20 +3992,28 @@ export function registerIpcHandlers(deps: {
   );
 
   // --- Built-in Interactive Terminal Service (P0-4) ---
-  const terminalService = new InteractiveTerminalService({
-    onData: (payload) => {
-      const win = getWindow();
-      if (win && !win.isDestroyed()) {
-        win.webContents.send("terminal:data", payload);
-      }
-    },
-    onExit: (payload) => {
-      const win = getWindow();
-      if (win && !win.isDestroyed()) {
-        win.webContents.send("terminal:exit", payload);
-      }
-    },
-  });
+  const terminalService =
+    deps.terminalService ??
+    new InteractiveTerminalService({
+      onData: (payload) => {
+        const win = getWindow();
+        if (win && !win.isDestroyed()) {
+          win.webContents.send("terminal:data", payload);
+        }
+      },
+      onExit: (payload) => {
+        const win = getWindow();
+        if (win && !win.isDestroyed()) {
+          win.webContents.send("terminal:exit", payload);
+        }
+      },
+      onPortDetected: (payload) => {
+        const win = getWindow();
+        if (win && !win.isDestroyed()) {
+          win.webContents.send("terminal:portDetected", payload);
+        }
+      },
+    });
   app.once("before-quit", () => {
     terminalService.disposeAll();
     cancelAllWorkspaceChecks();
@@ -3973,6 +4097,14 @@ export function registerIpcHandlers(deps: {
     return botGateway.testChannel(kind);
   });
 
+  handleTrusted("terminal:list", (ev) => {
+    assertTrustedIpcSender(ev);
+    return terminalService.list();
+  });
+  handleTrusted("terminal:listDetectedPorts", (ev) => {
+    assertTrustedIpcSender(ev);
+    return terminalService.listDetectedPorts();
+  });
   handleTrusted("terminal:create", (ev, cwd?: string | null) => {
     assertTrustedIpcSender(ev);
     return terminalService.create(cwd);
@@ -4492,4 +4624,170 @@ export function registerIpcHandlers(deps: {
     );
     return { ok: true };
   });
+
+  // --- Issue Tracker Integration (GitHub Issues + Linear) ---
+  const issueTracker = new IssueTrackerService({ secrets });
+  handleTrusted(
+    "issues:list",
+    async (
+      ev,
+      input: {
+        projectPath?: string | null;
+        provider?: "github" | "linear";
+        state?: "open" | "closed" | "all";
+        limit?: number;
+        search?: string;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      let verifiedPath: string | null = null;
+      if (input.projectPath?.trim()) {
+        const allowedRoots = await collectAllowedHookProjectRoots();
+        verifiedPath = assertAllowedWorkspaceRoot(input.projectPath, allowedRoots);
+      }
+      return issueTracker.listIssues({ ...input, projectPath: verifiedPath });
+    },
+  );
+  handleTrusted(
+    "issues:get",
+    async (
+      ev,
+      input: { projectPath?: string | null; provider: "github" | "linear"; key: string },
+    ) => {
+      assertTrustedIpcSender(ev);
+      let verifiedPath: string | null = null;
+      if (input.projectPath?.trim()) {
+        const allowedRoots = await collectAllowedHookProjectRoots();
+        verifiedPath = assertAllowedWorkspaceRoot(input.projectPath, allowedRoots);
+      }
+      return issueTracker.getIssue({ ...input, projectPath: verifiedPath });
+    },
+  );
+  handleTrusted("issues:saveLinearApiKey", (ev, apiKey: string) => {
+    assertTrustedIpcSender(ev);
+    return issueTracker.saveLinearApiKey(apiKey);
+  });
+  handleTrusted("issues:getLinearStatus", (ev) => {
+    assertTrustedIpcSender(ev);
+    return { hasKey: issueTracker.hasLinearApiKey() };
+  });
+  handleTrusted(
+    "issues:startWorktreeSession",
+    async (
+      ev,
+      input: {
+        projectId: string;
+        projectPath: string;
+        issue: import("@agy-desktop/shared").TrackedIssueItem;
+        createWorktree?: boolean;
+        autoSendPrompt?: boolean;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      const allowedRoots = await collectAllowedHookProjectRoots();
+      const verifiedPath = assertAllowedWorkspaceRoot(input.projectPath, allowedRoots);
+      const sessionTitle = `${input.issue.key} ${input.issue.title}`.trim().slice(0, 80);
+      let createdSession: import("@agy-desktop/shared").Session;
+      let worktreeCreated = false;
+      let warning: string | undefined;
+
+      if (input.createWorktree !== false) {
+        try {
+          const wtRes = await host.call("worktree.create", {
+            projectId: input.projectId,
+            projectPath: verifiedPath,
+            sessionTitle,
+            branchName: buildIssueBranchSlug(input.issue),
+          });
+          createdSession = wtRes.session;
+          worktreeCreated = Boolean(wtRes.session.worktreePath);
+          if (wtRes.session.worktreePath) {
+            void runWorktreeSetup({
+              projectPath: verifiedPath,
+              worktreePath: wtRes.session.worktreePath,
+              branch: wtRes.session.worktreeBranch,
+              onLog: (level, msg) => diagnosticsLogger?.log("main", level, msg),
+            }).catch(() => {});
+          }
+        } catch (err) {
+          warning = `创建隔离 Worktree 失败，已回退为普通会话：${err instanceof Error ? err.message : String(err)}`;
+          createdSession = await host.call("session.create", {
+            projectId: input.projectId,
+            title: sessionTitle,
+          });
+        }
+      } else {
+        createdSession = await host.call("session.create", {
+          projectId: input.projectId,
+          title: sessionTitle,
+        });
+      }
+
+      const issueRef = {
+        provider: input.issue.provider,
+        id: input.issue.id,
+        ...(typeof input.issue.number === "number" ? { number: input.issue.number } : {}),
+        key: input.issue.key,
+        title: input.issue.title,
+        url: input.issue.url,
+      };
+      createdSession = await host.call("session.setIssueRef", {
+        id: createdSession.id,
+        issueRef,
+      });
+
+      const promptText = buildIssueBootstrapPrompt(input.issue);
+      if (input.autoSendPrompt !== false) {
+        void agent.sendPrompt({ sessionId: createdSession.id, text: promptText }).catch((err) => {
+          diagnosticsLogger?.log(
+            "main",
+            "warn",
+            `Issue auto-send prompt failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+      }
+      void onRefreshTray();
+      return {
+        session: createdSession,
+        worktreeCreated,
+        promptText,
+        ...(warning ? { warning } : {}),
+      };
+    },
+  );
+
+  // --- Headless Daemon & OS Autostart (Phase 4 / #2) ---
+  handleTrusted("daemon:getStatus", (ev) => {
+    assertTrustedIpcSender(ev);
+    if (!deps.daemonRuntime) {
+      throw new Error("Daemon runtime is not initialized");
+    }
+    return deps.daemonRuntime.getStatus();
+  });
+  handleTrusted("daemon:enterDaemonMode", async (ev) => {
+    assertTrustedIpcSender(ev);
+    if (!deps.daemonRuntime) {
+      throw new Error("Daemon runtime is not initialized");
+    }
+    const status = await deps.daemonRuntime.enterDaemonMode();
+    void onRefreshTray();
+    return status;
+  });
+  handleTrusted("daemon:getAutostart", (ev) => {
+    assertTrustedIpcSender(ev);
+    if (!deps.autostartService) {
+      throw new Error("Autostart service is not initialized");
+    }
+    return deps.autostartService.getStatus();
+  });
+  handleTrusted(
+    "daemon:setAutostart",
+    (ev, input: { enabled: boolean; headless?: boolean }) => {
+      assertTrustedIpcSender(ev);
+      if (!deps.autostartService) {
+        throw new Error("Autostart service is not initialized");
+      }
+      return deps.autostartService.setConfig(input);
+    },
+  );
 }

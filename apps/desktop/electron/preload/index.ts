@@ -141,6 +141,7 @@ const agyDesktop: AgyDesktopApi = {
     update: (input) => ipcRenderer.invoke("sessions:update", input),
     delete: (id) => ipcRenderer.invoke("sessions:delete", id),
     fork: (id, title) => ipcRenderer.invoke("sessions:fork", id, title),
+    forkAtTurn: (input) => ipcRenderer.invoke("sessions:forkAtTurn", input),
     branchAndTruncate: (input) => ipcRenderer.invoke("sessions:branchAndTruncate", input),
     exportSession: (sessionId, format) =>
       ipcRenderer.invoke("sessions:exportSession", sessionId, format),
@@ -285,6 +286,8 @@ const agyDesktop: AgyDesktopApi = {
     openExternal: (url) => ipcRenderer.invoke("preview:openExternal", url),
     setElementPicker: (enabled, tabId) =>
       ipcRenderer.invoke("preview:setElementPicker", enabled, tabId),
+    setViewportPreset: (preset, tabId) =>
+      ipcRenderer.invoke("preview:setViewportPreset", preset, tabId),
     getConsoleEntries: (tabId) => ipcRenderer.invoke("preview:getConsoleEntries", tabId),
     clearConsoleEntries: (tabId) => ipcRenderer.invoke("preview:clearConsoleEntries", tabId),
     onStateChange: (listener) => {
@@ -405,6 +408,8 @@ const agyDesktop: AgyDesktopApi = {
     connect: () => ipcRenderer.invoke("relay:connect"),
     disconnect: () => ipcRenderer.invoke("relay:disconnect"),
     logout: () => ipcRenderer.invoke("relay:logout"),
+    rotateE2eeKey: () => ipcRenderer.invoke("relay:rotateE2eeKey"),
+    setRequireE2ee: (requireE2ee) => ipcRenderer.invoke("relay:setRequireE2ee", requireE2ee),
   },
   voice: {
     getSecretState: () => ipcRenderer.invoke("voice:getSecretState"),
@@ -464,6 +469,8 @@ const agyDesktop: AgyDesktopApi = {
     revoke: (input) => ipcRenderer.invoke("workspaceTrust:revoke", input),
   },
   terminal: {
+    list: () => ipcRenderer.invoke("terminal:list"),
+    listDetectedPorts: () => ipcRenderer.invoke("terminal:listDetectedPorts"),
     create: (cwd) => ipcRenderer.invoke("terminal:create", cwd ?? null),
     write: (id, input) => ipcRenderer.invoke("terminal:write", id, input),
     interrupt: (id) => ipcRenderer.invoke("terminal:interrupt", id),
@@ -483,6 +490,14 @@ const agyDesktop: AgyDesktopApi = {
       ) => listener(data);
       ipcRenderer.on("terminal:exit", wrapped);
       return () => ipcRenderer.removeListener("terminal:exit", wrapped);
+    },
+    onPortDetected: (listener) => {
+      const wrapped = (
+        _ev: Electron.IpcRendererEvent,
+        data: { terminalId: string; port: number; url: string; cwd: string; detectedAt: number },
+      ) => listener(data);
+      ipcRenderer.on("terminal:portDetected", wrapped);
+      return () => ipcRenderer.removeListener("terminal:portDetected", wrapped);
     },
   },
   team: {
@@ -542,6 +557,19 @@ const agyDesktop: AgyDesktopApi = {
     updateConfig: (patch) => ipcRenderer.invoke("bots:updateConfig", patch),
     getStatus: () => ipcRenderer.invoke("bots:getStatus"),
     testChannel: (kind) => ipcRenderer.invoke("bots:testChannel", kind),
+  },
+  issues: {
+    list: (input) => ipcRenderer.invoke("issues:list", input),
+    get: (input) => ipcRenderer.invoke("issues:get", input),
+    saveLinearApiKey: (apiKey) => ipcRenderer.invoke("issues:saveLinearApiKey", apiKey),
+    getLinearStatus: () => ipcRenderer.invoke("issues:getLinearStatus"),
+    startWorktreeSession: (input) => ipcRenderer.invoke("issues:startWorktreeSession", input),
+  },
+  daemon: {
+    getStatus: () => ipcRenderer.invoke("daemon:getStatus"),
+    enterDaemonMode: () => ipcRenderer.invoke("daemon:enterDaemonMode"),
+    getAutostart: () => ipcRenderer.invoke("daemon:getAutostart"),
+    setAutostart: (input) => ipcRenderer.invoke("daemon:setAutostart", input),
   },
 };
 

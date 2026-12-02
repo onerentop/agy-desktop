@@ -58,6 +58,10 @@ export function LanWebUiSection() {
   const [pushDraft, setPushDraft] = useState<RemotePushConfig>(() => ({
     barkEnabled: Boolean(config.lanWebUi?.push?.barkEnabled),
     barkUrl: config.lanWebUi?.push?.barkUrl ?? "",
+    webhookEnabled: Boolean(config.lanWebUi?.push?.webhookEnabled),
+    webhookUrl: config.lanWebUi?.push?.webhookUrl ?? "",
+    webhookType: config.lanWebUi?.push?.webhookType ?? "generic",
+    webhookSecret: config.lanWebUi?.push?.webhookSecret ?? "",
     onApproval: config.lanWebUi?.push?.onApproval ?? true,
     onComplete: config.lanWebUi?.push?.onComplete ?? true,
     onError: config.lanWebUi?.push?.onError ?? true,
@@ -339,12 +343,19 @@ export function LanWebUiSection() {
     }
   };
 
-  const handleTestPush = async () => {
+  const handleTestPush = async (channel: "bark" | "webhook" = "bark") => {
     setPushTesting(true);
     try {
-      const res = await window.agyDesktop.lanWebUi.testPush({
-        barkUrl: pushDraft.barkUrl.trim() || undefined,
-      });
+      const res =
+        channel === "webhook"
+          ? await window.agyDesktop.lanWebUi.testPush({
+              webhookUrl: (pushDraft.webhookUrl ?? "").trim() || undefined,
+              webhookType: pushDraft.webhookType ?? "generic",
+              webhookSecret: (pushDraft.webhookSecret ?? "").trim() || undefined,
+            })
+          : await window.agyDesktop.lanWebUi.testPush({
+              barkUrl: pushDraft.barkUrl.trim() || undefined,
+            });
       if (res.ok) {
         showToast(t("lanPushTestSuccessToast"), "success");
       } else {
@@ -745,6 +756,64 @@ export function LanWebUiSection() {
                 {relayState.hostName} ({relayState.hostId.slice(0, 12)})
               </div>
             </div>
+            <div className="col-span-full flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
+              <div className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-400">
+                  E2EE P-256
+                </span>
+                <span>
+                  安全指纹：
+                  <strong className="font-mono text-[var(--text-primary)]">
+                    {relayState.e2eeFingerprint || "初始化中…"}
+                  </strong>
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(relayState.requireE2ee)}
+                    disabled={relayBusy}
+                    onChange={async (e) => {
+                      setRelayBusy(true);
+                      try {
+                        const next = await window.agyDesktop.relay.setRequireE2ee(e.target.checked);
+                        setRelayState(next);
+                        showToast(
+                          e.target.checked ? "已强制云端中继仅接受 E2EE 密文请求" : "已关闭强制 E2EE",
+                          "success",
+                        );
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : String(err), "error");
+                      } finally {
+                        setRelayBusy(false);
+                      }
+                    }}
+                    className="h-3.5 w-3.5 rounded accent-[var(--accent-neutral)]"
+                  />
+                  <span>强制仅密文</span>
+                </label>
+                <button
+                  type="button"
+                  disabled={relayBusy}
+                  onClick={async () => {
+                    setRelayBusy(true);
+                    try {
+                      const next = await window.agyDesktop.relay.rotateE2eeKey();
+                      setRelayState(next);
+                      showToast(`已轮换 E2EE 密钥（新指纹：${next.e2eeFingerprint ?? ""}）`, "success");
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : String(err), "error");
+                    } finally {
+                      setRelayBusy(false);
+                    }
+                  }}
+                  className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  轮换密钥
+                </button>
+              </div>
+            </div>
           </div>
         ) : (
           <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -969,6 +1038,74 @@ export function LanWebUiSection() {
           />
         </label>
 
+        {/* Multi-channel Webhook Push (Generic / DingTalk / WeCom) */}
+        <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
+                多通道 Webhook 推送（通用 / 钉钉 / 企业微信）
+              </div>
+              <div className="text-[10.5px] text-[var(--text-muted)]">
+                仅允许安全的公网 HTTPS 地址；钉钉支持 HMAC-SHA256 加签，通用通道支持 X-AGY-Signature-256。
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="启用多通道 Webhook 推送"
+              checked={Boolean(pushDraft.webhookEnabled)}
+              onChange={(e) =>
+                setPushDraft((prev) => ({ ...prev, webhookEnabled: e.target.checked }))
+              }
+              className="h-4 w-4 shrink-0 accent-[var(--accent-neutral)]"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <select
+              value={pushDraft.webhookType ?? "generic"}
+              onChange={(e) =>
+                setPushDraft((prev) => ({
+                  ...prev,
+                  webhookType: e.target.value as "generic" | "dingtalk" | "wecom",
+                }))
+              }
+              className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] outline-none"
+            >
+              <option value="generic">通用 JSON Webhook</option>
+              <option value="dingtalk">钉钉自定义机器人</option>
+              <option value="wecom">企业微信群机器人</option>
+            </select>
+            <input
+              type="url"
+              value={pushDraft.webhookUrl ?? ""}
+              onChange={(e) => setPushDraft((prev) => ({ ...prev, webhookUrl: e.target.value }))}
+              placeholder="https://oapi.dingtalk.com/robot/send?access_token=..."
+              className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-[11px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] sm:col-span-2"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="password"
+              value={pushDraft.webhookSecret ?? ""}
+              onChange={(e) =>
+                setPushDraft((prev) => ({ ...prev, webhookSecret: e.target.value }))
+              }
+              placeholder="可选加签密钥（钉钉 SEC... 或通用 HMAC Secret）"
+              className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-[11px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+            />
+            <button
+              type="button"
+              disabled={pushTesting || !(pushDraft.webhookUrl ?? "").trim()}
+              onClick={() => void handleTestPush("webhook")}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            >
+              <Send className="h-3 w-3" />
+              <span>测试 Webhook</span>
+            </button>
+          </div>
+        </div>
+
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {(
             [
@@ -999,7 +1136,7 @@ export function LanWebUiSection() {
           <button
             type="button"
             disabled={pushTesting || !pushDraft.barkUrl.trim()}
-            onClick={() => void handleTestPush()}
+            onClick={() => void handleTestPush("bark")}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
           >
             <Send className="h-3 w-3" />

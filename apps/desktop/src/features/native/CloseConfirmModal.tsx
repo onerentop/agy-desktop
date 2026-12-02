@@ -17,9 +17,9 @@ export function CloseConfirmModal() {
 
   if (!open) return null;
 
-  const respond = async (action: "tray" | "quit" | "cancel") => {
+  const respond = async (action: "tray" | "daemon" | "quit" | "cancel") => {
     setOpen(false);
-    if (remember && (action === "tray" || action === "quit")) {
+    if (remember && (action === "tray" || action === "daemon" || action === "quit")) {
       await updateConfig({ closeBehavior: action }).catch(() => {});
     }
     await window.agyDesktop.native.respondCloseRequest({
@@ -83,6 +83,14 @@ export function CloseConfirmModal() {
           >
             <Minimize2 className="h-3.5 w-3.5" />
             <span>{t("closeToTrayBtn")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void respond("daemon")}
+            title="销毁主窗口释放 Chromium 内存，仅保留后台守护与远程中继 24/7 在线"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-neutral)]/50 bg-[var(--accent-neutral)]/10 px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--accent-neutral)]/20"
+          >
+            <span>后台守护（省内存）</span>
           </button>
           <button
             type="button"

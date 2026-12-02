@@ -16,6 +16,7 @@
   "dependencies": {
     "@agy-desktop/antigravity-acp": "workspace:*",
     "@agy-desktop/shared": "workspace:*",
+    "@larksuiteoapi/node-sdk": "^1.77.0",
     "i18next": "^27.2.10",
     "katex": "^0.19.1",
     "lucide-react": "^0.511.0",

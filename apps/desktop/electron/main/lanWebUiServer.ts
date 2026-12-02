@@ -318,6 +318,31 @@ export interface LanWebUiDelegate {
   emergencyStopComputer?: () => Promise<ComputerUsePolicyState>;
   getComputerEmergencyShortcut?: () => string;
   onPushConfigChanged?: (push: RemotePushConfig) => void | Promise<void>;
+  // Interactive terminal remote bridge
+  listTerminals?: () => Array<{
+    id: string;
+    cwd: string;
+    shell: string;
+    running: boolean;
+    startedAt: number;
+  }>;
+  createTerminal?: (cwd?: string) => {
+    id: string;
+    cwd: string;
+    shell: string;
+    running: boolean;
+    startedAt: number;
+  };
+  getTerminalOutput?: (id: string) => {
+    ok: boolean;
+    buffer: string;
+    running: boolean;
+    cwd?: string;
+  };
+  writeTerminal?: (id: string, input: string) => { ok: boolean; error?: string };
+  interruptTerminal?: (id: string) => { ok: boolean };
+  clearTerminalBuffer?: (id: string) => void;
+  closeTerminal?: (id: string) => void;
 }
 
 export type LanWebUiServerOptions = LanWebUiDelegate & {
@@ -860,6 +885,17 @@ export class LanWebUiServer {
     return { ...this.pushConfig };
   }
 
+  /**
+   * Returns a redacted push config safe for remote/mobile HTTP clients without exposing webhookSecret.
+   */
+  getPublicPushConfig(): RemotePushConfig & { hasWebhookSecret: boolean } {
+    return {
+      ...this.pushConfig,
+      webhookSecret: "",
+      hasWebhookSecret: Boolean(this.pushConfig.webhookSecret?.trim()),
+    };
+  }
+
   setPushConfig(
     patch: Partial<RemotePushConfig>,
     options?: { audit?: boolean },
@@ -876,6 +912,24 @@ export class LanWebUiServer {
           ? Boolean(patch.barkEnabled)
           : this.pushConfig.barkEnabled,
       barkUrl: normalizedUrl,
+      webhookEnabled:
+        patch.webhookEnabled !== undefined
+          ? Boolean(patch.webhookEnabled)
+          : Boolean(this.pushConfig.webhookEnabled),
+      webhookUrl:
+        typeof patch.webhookUrl === "string"
+          ? patch.webhookUrl.trim()
+          : (this.pushConfig.webhookUrl ?? ""),
+      webhookType:
+        patch.webhookType === "dingtalk" ||
+        patch.webhookType === "wecom" ||
+        patch.webhookType === "generic"
+          ? patch.webhookType
+          : (this.pushConfig.webhookType ?? "generic"),
+      webhookSecret:
+        typeof patch.webhookSecret === "string"
+          ? patch.webhookSecret.trim()
+          : (this.pushConfig.webhookSecret ?? ""),
       onApproval:
         patch.onApproval !== undefined ? Boolean(patch.onApproval) : this.pushConfig.onApproval,
       onComplete:
@@ -889,9 +943,11 @@ export class LanWebUiServer {
     if (options?.audit !== false) {
       this.delegate.onAudit?.(
         "lan.update_push_settings",
-        `Updated Bark remote push enabled=${this.pushConfig.barkEnabled}`,
+        `Updated remote push barkEnabled=${this.pushConfig.barkEnabled} webhookEnabled=${Boolean(this.pushConfig.webhookEnabled)} webhookType=${this.pushConfig.webhookType ?? "generic"}`,
         {
           barkEnabled: this.pushConfig.barkEnabled,
+          webhookEnabled: Boolean(this.pushConfig.webhookEnabled),
+          webhookType: this.pushConfig.webhookType ?? "generic",
           onlyWhenOffline: this.pushConfig.onlyWhenOffline,
         },
         "info",
@@ -900,10 +956,41 @@ export class LanWebUiServer {
     return this.getPushConfig();
   }
 
-  async testPush(overrideBarkUrl?: string): Promise<{ ok: boolean; error?: string }> {
+  async testPush(
+    override?:
+      | string
+      | {
+          barkUrl?: string;
+          webhookUrl?: string;
+          webhookType?: "generic" | "dingtalk" | "wecom";
+          webhookSecret?: string;
+        },
+  ): Promise<{ ok: boolean; error?: string }> {
+    const normalized =
+      typeof override === "string" ? { barkUrl: override } : (override ?? {});
+    if (typeof normalized.webhookUrl === "string" && normalized.webhookUrl.trim()) {
+      const res = await this.pushService.sendWebhookTest({
+        url: normalized.webhookUrl.trim(),
+        type: normalized.webhookType ?? this.pushConfig.webhookType ?? "generic",
+        secret:
+          normalized.webhookSecret !== undefined
+            ? normalized.webhookSecret
+            : this.pushConfig.webhookSecret,
+      });
+      if (!res.ok) {
+        this.delegate.onAudit?.(
+          "lan.push_test_failed",
+          `Webhook push test failed: ${res.error ?? "unknown error"}`,
+          { channel: normalized.webhookType ?? "generic" },
+          "warn",
+        );
+      }
+      return res;
+    }
+
     const targetUrl =
-      typeof overrideBarkUrl === "string" && overrideBarkUrl.trim()
-        ? overrideBarkUrl.trim()
+      typeof normalized.barkUrl === "string" && normalized.barkUrl.trim()
+        ? normalized.barkUrl.trim()
         : this.pushConfig.barkUrl;
     const res = await this.pushService.sendTest(targetUrl);
     if (!res.ok) {
@@ -1470,6 +1557,18 @@ export class LanWebUiServer {
       type: "computer_grant_needed",
       ...ev,
     })}\n\n`;
+    for (const res of Array.from(this.sseClients.keys())) {
+      this.writeSseChunk(res, payload);
+    }
+  }
+
+  broadcastTerminalEvent(
+    ev:
+      | { type: "terminal_data"; id: string; chunk: string }
+      | { type: "terminal_exit"; id: string; exitCode: number | null },
+  ): void {
+    if (this.sseClients.size === 0) return;
+    const payload = `event: agy\ndata: ${JSON.stringify(ev)}\n\n`;
     for (const res of Array.from(this.sseClients.keys())) {
       this.writeSseChunk(res, payload);
     }
@@ -2308,6 +2407,7 @@ export class LanWebUiServer {
                   this.delegate.grantComputerLease &&
                   this.delegate.emergencyStopComputer,
               ),
+              terminals: Boolean(this.delegate.listTerminals),
               remotePush: true,
             },
           });
@@ -2315,15 +2415,27 @@ export class LanWebUiServer {
         }
 
         if (method === "GET" && pathname === "/api/push-settings") {
-          sendJson(res, 200, { ok: true, push: this.getPushConfig() });
+          sendJson(res, 200, { ok: true, push: this.getPublicPushConfig() });
           return;
         }
 
         if (method === "PUT" && pathname === "/api/push-settings") {
-          const body = await readJsonBody(req);
+          const body = (await readJsonBody(req)) as Partial<RemotePushConfig> & {
+            clearWebhookSecret?: boolean;
+          };
+          // Remote clients receive a redacted empty webhookSecret; preserve stored secret unless
+          // a non-empty replacement or explicit clearWebhookSecret=true is sent.
+          const sanitizedPatch: Partial<RemotePushConfig> = { ...body };
+          if (
+            sanitizedPatch.webhookSecret !== undefined &&
+            !sanitizedPatch.webhookSecret.trim() &&
+            body.clearWebhookSecret !== true
+          ) {
+            delete sanitizedPatch.webhookSecret;
+          }
           let nextPush: RemotePushConfig;
           try {
-            nextPush = this.setPushConfig(body as Partial<RemotePushConfig>);
+            nextPush = this.setPushConfig(sanitizedPatch);
           } catch (err) {
             sendJson(res, 400, {
               error: err instanceof Error ? err.message : "Invalid push settings",
@@ -2331,15 +2443,28 @@ export class LanWebUiServer {
             return;
           }
           void Promise.resolve(this.delegate.onPushConfigChanged?.(nextPush)).catch(() => {});
-          sendJson(res, 200, { ok: true, push: nextPush });
+          sendJson(res, 200, { ok: true, push: this.getPublicPushConfig() });
           return;
         }
 
         if (method === "POST" && pathname === "/api/push-settings/test") {
           const body = await readJsonBody(req);
-          const result = await this.testPush(
-            typeof body.barkUrl === "string" ? body.barkUrl : undefined,
-          );
+          const webhookUrl = typeof body.webhookUrl === "string" ? body.webhookUrl.trim() : "";
+          const result = webhookUrl
+            ? await this.testPush({
+                webhookUrl,
+                webhookType:
+                  body.webhookType === "dingtalk" ||
+                  body.webhookType === "wecom" ||
+                  body.webhookType === "generic"
+                    ? body.webhookType
+                    : undefined,
+                webhookSecret:
+                  typeof body.webhookSecret === "string" && body.webhookSecret.trim()
+                    ? body.webhookSecret.trim()
+                    : undefined,
+              })
+            : await this.testPush(typeof body.barkUrl === "string" ? body.barkUrl : undefined);
           sendJson(res, result.ok ? 200 : 400, result);
           return;
         }
@@ -3805,6 +3930,147 @@ export class LanWebUiServer {
           } finally {
             this.inFlightApprovals.delete(lockKey);
           }
+          return;
+        }
+
+        // --- Remote Interactive Terminal Endpoints ---
+        if (method === "GET" && pathname === "/api/terminals") {
+          if (!this.delegate.listTerminals) {
+            sendJson(res, 501, { error: "Interactive terminal endpoint is not configured" });
+            return;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            terminals: this.delegate.listTerminals(),
+            allowWrite: this.isRemoteFullAccessAllowed(),
+          });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/terminals") {
+          if (!this.delegate.createTerminal) {
+            sendJson(res, 501, { error: "Interactive terminal endpoint is not configured" });
+            return;
+          }
+          if (this.rejectFullAccessIfDisabled(res, authed, "POST /api/terminals")) {
+            return;
+          }
+          const body = await readJsonBody(req);
+          let safeCwd: string | undefined;
+          if (typeof body.cwd === "string" && body.cwd.trim()) {
+            const resolved = path.resolve(body.cwd.trim());
+            let isDir = false;
+            try {
+              isDir = fs.statSync(resolved).isDirectory();
+            } catch {
+              isDir = false;
+            }
+            if (!isDir) {
+              sendJson(res, 400, { error: "Invalid terminal cwd: directory does not exist" });
+              return;
+            }
+            safeCwd = resolved;
+          }
+          const created = this.delegate.createTerminal(safeCwd);
+          this.delegate.onAudit?.(
+            "lan.terminal_create",
+            `Remote device "${authed.label}" opened terminal ${created.id}`,
+            { deviceId: authed.id, terminalId: created.id, cwd: created.cwd },
+            "warn",
+          );
+          sendJson(res, 201, { ok: true, terminal: created });
+          return;
+        }
+
+        const termOutputMatch = pathname.match(/^\/api\/terminals\/([^/]+)\/output$/);
+        if (method === "GET" && termOutputMatch?.[1]) {
+          if (!this.delegate.getTerminalOutput) {
+            sendJson(res, 501, { error: "Interactive terminal endpoint is not configured" });
+            return;
+          }
+          const termId = safeDecodePathParam(termOutputMatch[1]);
+          const out = this.delegate.getTerminalOutput(termId);
+          if (!out.ok) {
+            sendJson(res, 404, { error: "Terminal not found" });
+            return;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            id: termId,
+            output: out.buffer,
+            running: out.running,
+            cwd: out.cwd ?? null,
+          });
+          return;
+        }
+
+        const termWriteMatch = pathname.match(/^\/api\/terminals\/([^/]+)\/write$/);
+        if (method === "POST" && termWriteMatch?.[1]) {
+          if (!this.delegate.writeTerminal) {
+            sendJson(res, 501, { error: "Interactive terminal endpoint is not configured" });
+            return;
+          }
+          if (this.rejectFullAccessIfDisabled(res, authed, `POST ${pathname}`)) {
+            return;
+          }
+          const termId = safeDecodePathParam(termWriteMatch[1]);
+          const body = await readJsonBody(req);
+          if (body.interrupt === true) {
+            const ok = this.delegate.interruptTerminal?.(termId)?.ok ?? false;
+            if (ok) {
+              this.delegate.onAudit?.(
+                "lan.terminal_interrupt",
+                `Remote device "${authed.label}" sent Ctrl+C to terminal ${termId}`,
+                { deviceId: authed.id, terminalId: termId },
+                "warn",
+              );
+            }
+            sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: "Terminal not running" });
+            return;
+          }
+          if (body.clear === true) {
+            this.delegate.clearTerminalBuffer?.(termId);
+            this.delegate.onAudit?.(
+              "lan.terminal_clear",
+              `Remote device "${authed.label}" cleared terminal ${termId} buffer`,
+              { deviceId: authed.id, terminalId: termId },
+              "info",
+            );
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+          const data = typeof body.data === "string" ? body.data : "";
+          if (!data || data.length > 4096) {
+            sendJson(res, 400, { error: "Invalid terminal input (1..4096 chars required)" });
+            return;
+          }
+          const result = this.delegate.writeTerminal(termId, data);
+          if (!result.ok) {
+            sendJson(res, 400, { error: result.error || "Failed to write terminal" });
+            return;
+          }
+          this.delegate.onAudit?.(
+            "lan.terminal_write",
+            `Remote device "${authed.label}" sent command to terminal ${termId}`,
+            { deviceId: authed.id, terminalId: termId, preview: data.slice(0, 120) },
+            "warn",
+          );
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        const termDeleteMatch = pathname.match(/^\/api\/terminals\/([^/]+)$/);
+        if (method === "DELETE" && termDeleteMatch?.[1]) {
+          if (!this.delegate.closeTerminal) {
+            sendJson(res, 501, { error: "Interactive terminal endpoint is not configured" });
+            return;
+          }
+          if (this.rejectFullAccessIfDisabled(res, authed, `DELETE ${pathname}`)) {
+            return;
+          }
+          const termId = safeDecodePathParam(termDeleteMatch[1]);
+          this.delegate.closeTerminal(termId);
+          sendJson(res, 200, { ok: true });
           return;
         }
 
