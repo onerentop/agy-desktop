@@ -98,6 +98,7 @@ let voiceServiceInstance: VoiceService | null = null;
 let terminalServiceInstance: InteractiveTerminalService | null = null;
 let daemonRuntimeInstance: DaemonRuntimeController | null = null;
 let autostartServiceInstance: AutostartService | null = null;
+let secretsInstance: SecretStore | null = null;
 let wakeMainWindowFn: (() => Promise<void>) | null = null;
 let isForceQuitting = false;
 
@@ -263,6 +264,8 @@ app
     hostClient.start();
 
     const secrets = new SecretStore(userDataDir);
+    secretsInstance = secrets;
+    await secrets.init();
     const extensions = new ExtensionsService({
       userDataDir,
       host: hostClient,
@@ -1579,6 +1582,7 @@ app.on("before-quit", (event) => {
       await safeRun(() => powerService?.dispose());
       await safeRun(() => voiceServiceInstance?.dispose());
       await safeRun(() => thoughtTranslatorInstance?.flushCacheToDisk());
+      await safeRun(() => secretsInstance?.flush());
       await safeRun(() => hostClient?.stop());
     } finally {
       app.exit(0);

@@ -92,8 +92,11 @@ export function QuotaPopover() {
   const isUnauth =
     quotaStatus?.state === "unauthenticated" ||
     (quotaStatus === null && authStatus !== null && !authStatus.authenticated);
+  const isLoginWaitingCode = Boolean(isUnauth && authStatus?.loginInProgress);
   const tokens5h = quotaStatus?.window5h?.totalTokens ?? 0;
-  const shortTier = getShortTierBadge(quotaStatus, t);
+  const shortTier = isLoginWaitingCode
+    ? t("quotaShortWaitingCode")
+    : getShortTierBadge(quotaStatus, t);
   const officialSnapshot = quotaStatus?.officialQuota ?? null;
   const pillMetrics = summarizeOfficialPillMetrics(officialSnapshot);
   const lowestOfficialPct =
@@ -173,17 +176,26 @@ export function QuotaPopover() {
   const pillDotClass =
     hasRateLimit || (lowestOfficialPct !== null && lowestOfficialPct < 20)
       ? "bg-[var(--status-error)] animate-pulse"
-      : isUnauth
-        ? "bg-[var(--status-error)]"
-        : lowestOfficialPct !== null && lowestOfficialPct < 50
-          ? "bg-[var(--status-warning)]"
-          : "bg-[var(--status-success)]";
+      : isLoginWaitingCode
+        ? "bg-[var(--status-warning)] animate-pulse"
+        : isUnauth
+          ? "bg-[var(--status-error)]"
+          : lowestOfficialPct !== null && lowestOfficialPct < 50
+            ? "bg-[var(--status-warning)]"
+            : "bg-[var(--status-success)]";
 
   return (
     <div className="relative" data-quota-popover>
       <button
         type="button"
-        onClick={handleToggleOpen}
+        onClick={() => {
+          if (isLoginWaitingCode) {
+            setOpen(false);
+            openSettings("models-auth");
+            return;
+          }
+          handleToggleOpen();
+        }}
         title={pillTooltip}
         aria-label={t("quotaPillTooltip")}
         aria-expanded={open}

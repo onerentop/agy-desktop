@@ -1,8 +1,14 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import {
   decodeAgyStoredToken,
+  ensureIsolatedOAuthTokenSynced,
+  hasOAuthToken,
   isOutOfCreditErrorText,
   parseNativeErrorStepPayload,
+  prepareProfile,
 } from "../src/index.ts";
 
 function makeFakeJwt(payload: Record<string, unknown>): string {
@@ -66,5 +72,62 @@ describe("isOutOfCreditErrorText & parseNativeErrorStepPayload", () => {
     );
     expect(parsed?.kind).toBe("quota_exhausted");
     expect(parsed?.statusCode).toBe(402);
+  });
+});
+
+describe("ensureIsolatedOAuthTokenSynced", () => {
+  it("falls back to system keychain snapshot when agy --login writes to OS keyring instead of profile file", async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sync-test-"));
+    try {
+      const profile = prepareProfile(tmpBase, "default");
+      expect(hasOAuthToken(profile)).toBe(false);
+
+      const snapshotMock = vi.fn(async (target: typeof profile) => {
+        fs.writeFileSync(
+          target.tokenPath,
+          JSON.stringify({ access_token: "ya29.fresh", refresh_token: "1//fresh" }),
+          "utf8",
+        );
+        return { ok: true, email: "fresh@example.com" };
+      });
+
+      const res = await ensureIsolatedOAuthTokenSynced(profile, snapshotMock);
+      expect(snapshotMock).toHaveBeenCalledTimes(1);
+      expect(res).toEqual({
+        synced: true,
+        source: "system_keychain",
+        email: "fresh@example.com",
+      });
+      expect(hasOAuthToken(profile)).toBe(true);
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("mirrors existing profile token to cli-home without reading OS keychain", async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sync-test-"));
+    try {
+      const profile = prepareProfile(tmpBase, "work");
+      fs.writeFileSync(
+        profile.tokenPath,
+        JSON.stringify({ access_token: "ya29.file", refresh_token: "1//file" }),
+        "utf8",
+      );
+      const snapshotMock = vi.fn(async () => ({ ok: false, email: null }));
+
+      const res = await ensureIsolatedOAuthTokenSynced(profile, snapshotMock);
+      expect(snapshotMock).not.toHaveBeenCalled();
+      expect(res).toEqual({ synced: true, source: "profile_file" });
+      const mirrored = path.join(
+        profile.geminiHome,
+        "cli-home",
+        ".gemini",
+        "antigravity-cli",
+        "antigravity-oauth-token",
+      );
+      expect(fs.existsSync(mirrored)).toBe(true);
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
   });
 });

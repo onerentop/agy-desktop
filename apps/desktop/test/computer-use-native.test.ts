@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ComputerDisplayMetrics, ComputerScreenshotMeta } from "@agy-desktop/shared";
+import { desktopCapturer } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({
@@ -23,6 +24,14 @@ vi.mock("electron", () => ({
   shell: {
     openExternal: vi.fn(async () => {}),
   },
+  nativeImage: {
+    createFromBitmap: vi.fn((buf: Buffer, size: { width: number; height: number }) => ({
+      getSize: () => size,
+      toBitmap: () => buf,
+      toJPEG: () => Buffer.from("fake-jpeg-som-bytes"),
+      toDataURL: () => "data:image/png;base64,SOM_ANNOTATED",
+    })),
+  },
   BrowserWindow: vi.fn(),
 }));
 
@@ -35,8 +44,13 @@ import {
   ComputerUseService,
   computeSafeCropRect,
   computeScaledCaptureSize,
+  formatComputerScreenshotMetaLines,
   mapCoordinatesToPhysicalScreen,
 } from "../electron/main/computerUseService.ts";
+import {
+  buildSomMarksFromUiTree,
+  renderSomOverlayOnBgraBitmap,
+} from "../electron/main/computerUseSom.ts";
 import { RustHostClient } from "../electron/main/hostClient.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
@@ -145,6 +159,170 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
     expect(
       mapCoordinatesToPhysicalScreen({ x: 99999, y: -50 }, "screen", fullShotMeta, metrics),
     ).toEqual({ x: 2559, y: 0 });
+
+    // Unmapped single-window screenshot metadata must NOT distort click coordinates or advertise physicalRegion
+    const windowShotMeta: ComputerScreenshotMeta = {
+      ...fullShotMeta,
+      imageWidth: 1440,
+      imageHeight: 864,
+      sourceKind: "window",
+      sourceName: "Google Chrome",
+      region: null,
+    };
+    expect(
+      mapCoordinatesToPhysicalScreen({ x: 300, y: 200 }, "screenshot", windowShotMeta, metrics),
+    ).toEqual({ x: 300, y: 200 });
+
+    const screenLines = formatComputerScreenshotMetaLines(fullShotMeta).join("\n");
+    expect(screenLines).toContain("physicalRegion=(0,0,2560x1440)");
+    expect(screenLines).toContain("Pass screenshot pixel coordinates (0..1440, 0..810)");
+
+    const windowLines = formatComputerScreenshotMetaLines(windowShotMeta).join("\n");
+    expect(windowLines).toContain("sourceKind=window");
+    expect(windowLines).toContain("screen click coordinate space was NOT updated");
+    expect(windowLines).not.toContain("physicalRegion=");
+    expect(windowLines).not.toContain("Pass screenshot pixel coordinates");
+  });
+
+  it("projects UIA controls into Set-of-Marks (SoM) badges and draws high-contrast BGRA overlays", () => {
+    const uiTree = {
+      window: {
+        pid: 1234,
+        processName: "chrome.exe",
+        title: "Wikipedia - Google Chrome",
+        rect: { left: 0, top: 0, width: 2560, height: 1600 },
+      },
+      totalVisited: 10,
+      truncated: false,
+      elapsedMs: 12,
+      nodes: [
+        // Giant wrapper container (>85% of screen) -> filtered out
+        {
+          refId: "u1",
+          controlType: "Pane",
+          name: "Root",
+          isEnabled: true,
+          isOffscreen: false,
+          hasKeyboardFocus: false,
+          isPassword: false,
+          rect: { left: 0, top: 0, width: 2560, height: 1600 },
+          patterns: ["invoke"],
+          depth: 1,
+        },
+        // Valid search input box -> scaled to 1440x900
+        {
+          refId: "u2",
+          controlType: "Edit",
+          name: "Search Wikipedia",
+          isEnabled: true,
+          isOffscreen: false,
+          hasKeyboardFocus: false,
+          isPassword: false,
+          rect: { left: 640, top: 200, width: 640, height: 80 },
+          patterns: ["value"],
+          depth: 3,
+        },
+        // Non-interactive static text -> filtered out
+        {
+          refId: "u3",
+          controlType: "Text",
+          name: "Static heading",
+          isEnabled: true,
+          isOffscreen: false,
+          hasKeyboardFocus: false,
+          isPassword: false,
+          rect: { left: 100, top: 400, width: 300, height: 40 },
+          patterns: [],
+          depth: 3,
+        },
+        // Valid submit button
+        {
+          refId: "u4",
+          controlType: "Button",
+          name: "Search",
+          isEnabled: true,
+          isOffscreen: false,
+          hasKeyboardFocus: false,
+          isPassword: false,
+          rect: { left: 1280, top: 200, width: 160, height: 80 },
+          patterns: ["invoke"],
+          depth: 3,
+        },
+        // Out-of-viewport node -> filtered out
+        {
+          refId: "u5",
+          controlType: "Button",
+          name: "Offscreen",
+          isEnabled: true,
+          isOffscreen: false,
+          hasKeyboardFocus: false,
+          isPassword: false,
+          rect: { left: 3000, top: 200, width: 120, height: 60 },
+          patterns: ["invoke"],
+          depth: 3,
+        },
+      ],
+    };
+
+    const marks = buildSomMarksFromUiTree({
+      uiTree,
+      imageWidth: 1440,
+      imageHeight: 900,
+      referencePhysicalRect: { left: 0, top: 0, width: 2560, height: 1600 },
+      maxMarks: 20,
+    });
+    expect(marks.map((m) => m.refId)).toEqual(["u2", "u4"]);
+    expect(marks[0].box).toEqual({ left: 360, top: 113, width: 360, height: 45 });
+    expect(marks[0].center).toEqual({ x: 540, y: 136 });
+    expect(marks[1].box).toEqual({ left: 720, top: 113, width: 90, height: 45 });
+
+    // Render onto a solid black BGRA bitmap and verify pure non-mutating overlay pixels
+    const canvasW = 320;
+    const canvasH = 180;
+    const black = Buffer.alloc(canvasW * canvasH * 4, 0);
+    for (let i = 3; i < black.length; i += 4) black[i] = 255;
+
+    const smallMarks = buildSomMarksFromUiTree({
+      uiTree,
+      imageWidth: canvasW,
+      imageHeight: canvasH,
+      referencePhysicalRect: { left: 0, top: 0, width: 2560, height: 1600 },
+    });
+    const rendered = renderSomOverlayOnBgraBitmap(black, canvasW, canvasH, smallMarks);
+
+    // Original buffer untouched; rendered buffer has bright colored border & white badge pixels
+    expect(black[0]).toBe(0);
+    let nonBlackPixels = 0;
+    let whitePixels = 0;
+    for (let i = 0; i < rendered.length; i += 4) {
+      const b = rendered[i];
+      const g = rendered[i + 1];
+      const r = rendered[i + 2];
+      if (r > 0 || g > 0 || b > 0) nonBlackPixels++;
+      if (r === 255 && g === 255 && b === 255) whitePixels++;
+    }
+    expect(nonBlackPixels).toBeGreaterThan(200);
+    expect(whitePixels).toBeGreaterThan(40);
+
+    // MCP metadata lines include SoM legend with refIds, centers, and patterns
+    const annotatedMeta: ComputerScreenshotMeta = {
+      imageWidth: 1440,
+      imageHeight: 900,
+      sourceKind: "screen",
+      sourceName: "Entire Screen",
+      region: { left: 0, top: 0, width: 2560, height: 1600 },
+      scaleFactor: 1.5,
+      virtualScreen: { left: 0, top: 0, width: 2560, height: 1600 },
+      cursorX: 100,
+      cursorY: 100,
+      foregroundWindow: null,
+      annotated: true,
+      somMarks: marks,
+    };
+    const somText = formatComputerScreenshotMetaLines(annotatedMeta).join("\n");
+    expect(somText).toContain("SoM annotations (2 marks drawn");
+    expect(somText).toContain('- u2 | Edit "Search Wikipedia" | center=(540,136) [value]');
+    expect(somText).toContain('- u4 | Button "Search" | center=(765,136) [invoke]');
   });
 
   it("renders zero-JS strictly escaped overlay HUD HTML with content-security-policy", () => {
@@ -178,6 +356,7 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
         host,
         settingsFilePath: path.join(tmpDir, "cu-settings.json"),
         enableRuntimeOverlays: false,
+        enableNativeFastCapture: false,
       });
 
       const grantEvents: Array<{ code: string; sessionId: string | null }> = [];
@@ -239,7 +418,7 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
       expect(blockedFocusNoGrant.ok).toBe(false);
       expect(blockedFocusNoGrant.check.code).toBe("NO_ACTIVE_GRANT");
 
-      // 4. Grant lease for sess-cu-1 -> dangerous OS shortcuts blocked without burning steps
+      // 4. Grant lease for sess-cu-1 -> dangerous OS shortcuts & invalid URLs blocked without burning steps
       await cu.requestGrant({ sessionId: "sess-cu-1", maxSteps: 5, ttlSeconds: 120 });
       const blockedCad = await cu.executeAction({
         kind: "press_key",
@@ -248,6 +427,7 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
       });
       expect(blockedCad.ok).toBe(false);
       expect(blockedCad.check.code).toBe("INVALID_OR_BLOCKED_KEY");
+      expect(blockedCad.check.remainingSteps).toBe(5);
 
       const blockedWinL = await cu.executeAction({
         kind: "press_key",
@@ -256,6 +436,16 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
       });
       expect(blockedWinL.ok).toBe(false);
       expect(blockedWinL.check.code).toBe("INVALID_OR_BLOCKED_KEY");
+      expect(blockedWinL.check.remainingSteps).toBe(5);
+
+      const blockedFileUrl = await cu.executeAction({
+        kind: "open_url",
+        url: "file:///C:/Windows/win.ini",
+        sessionId: "sess-cu-1",
+      });
+      expect(blockedFileUrl.ok).toBe(false);
+      expect(blockedFileUrl.check.code).toBe("invalid_url");
+      expect(blockedFileUrl.check.remainingSteps).toBe(5);
 
       // Overly long text rejected pre-execution
       const blockedLongText = await cu.executeAction({
@@ -284,6 +474,7 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
         });
         expect(dotExeFocus.ok).toBe(false);
         expect(dotExeFocus.check.code).toBe("WINDOW_NOT_FOUND");
+        expect(dotExeFocus.check.remainingSteps).toBe(4);
 
         // UIA unknown refId & non-existent window must fail cleanly without burning steps
         const missingUiRef = await cu.executeAction({
@@ -321,6 +512,111 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
         expect(missingUiWin.check.code).toBe("WINDOW_NOT_FOUND");
       }
 
+      // 5b. Invalid screenshot combinations and missing windows must NOT burn lease steps or spoof ALLOWED
+      const invalidWindowZoom = await cu.executeAction({
+        kind: "screenshot",
+        windowTitle: "Google Chrome",
+        region: { x: 0, y: 0, width: 100, height: 100 },
+        sessionId: "sess-cu-1",
+      });
+      expect(invalidWindowZoom.ok).toBe(false);
+      expect(invalidWindowZoom.check.code).toBe("invalid_input");
+      expect(invalidWindowZoom.check.remainingSteps).toBe(4);
+
+      vi.mocked(desktopCapturer.getSources).mockResolvedValueOnce([
+        {
+          id: "screen:0:0",
+          name: "Entire Screen",
+          display_id: "0",
+          appIcon: null,
+          thumbnail: {
+            getSize: () => ({ width: 1440, height: 900 }),
+            toDataURL: () => "data:image/png;base64,AAAA",
+          },
+        },
+      ] as never);
+      const missingWinShot = await cu.executeAction({
+        kind: "screenshot",
+        windowTitle: "DefinitelyNoSuchWindow_9999",
+        sessionId: "sess-cu-1",
+      });
+      expect(missingWinShot.ok).toBe(false);
+      expect(missingWinShot.check.code).toBe("WINDOW_NOT_FOUND");
+      expect(missingWinShot.check.remainingSteps).toBe(4);
+
+      // Single-window screenshot succeeds and leaves region as null (never spoof full-screen physicalRegion)
+      vi.mocked(desktopCapturer.getSources).mockResolvedValueOnce([
+        {
+          id: "screen:0:0",
+          name: "Entire Screen",
+          display_id: "0",
+          appIcon: null,
+          thumbnail: {
+            getSize: () => ({ width: 1440, height: 900 }),
+            toDataURL: () => "data:image/png;base64,AAAA",
+          },
+        },
+        {
+          id: "window:12345:0",
+          name: "Docs - Google Chrome",
+          display_id: "",
+          appIcon: null,
+          thumbnail: {
+            getSize: () => ({ width: 1440, height: 864 }),
+            toDataURL: () => "data:image/png;base64,BBBB",
+          },
+        },
+      ] as never);
+      const winShot = await cu.executeAction({
+        kind: "screenshot",
+        windowTitle: "Google Chrome",
+        sessionId: "sess-cu-1",
+      });
+      expect(winShot.ok).toBe(true);
+      expect(winShot.check.remainingSteps).toBe(3);
+      expect(winShot.screenshotMeta?.sourceKind).toBe("window");
+      expect(winShot.screenshotMeta?.region).toBeNull();
+      expect(winShot.screenshotMeta?.imageWidth).toBe(1440);
+      expect(winShot.screenshotMeta?.imageHeight).toBe(864);
+
+      // 5c. Full-screen screenshot requests ONLY types:["screen"] (no background window thumbnails)
+      // and encodes JPEG(80) when `toJPEG` is available; `annotate: true` still consumes exactly 1 step (3 -> 2).
+      const somBitmap = Buffer.alloc(1440 * 900 * 4, 255);
+      const getSourcesMock = vi.mocked(desktopCapturer.getSources);
+      getSourcesMock.mockClear();
+      getSourcesMock.mockResolvedValueOnce([
+        {
+          id: "screen:0:0",
+          name: "Entire Screen",
+          display_id: "0",
+          appIcon: null,
+          thumbnail: {
+            getSize: () => ({ width: 1440, height: 900 }),
+            toBitmap: () => somBitmap,
+            toJPEG: () => Buffer.from("fake-jpeg-bytes"),
+            toDataURL: () => "data:image/png;base64,RAW_FULL",
+          },
+        },
+      ] as never);
+      const somShot = await cu.executeAction({
+        kind: "screenshot",
+        annotate: true,
+        maxMarks: 25,
+        sessionId: "sess-cu-1",
+      });
+      expect(somShot.ok).toBe(true);
+      expect(somShot.check.remainingSteps).toBe(2);
+      expect(getSourcesMock).toHaveBeenCalledWith(expect.objectContaining({ types: ["screen"] }));
+      expect(typeof somShot.screenshotMeta?.annotated).toBe("boolean");
+      if (somShot.screenshotMeta?.annotated) {
+        expect(somShot.screenshotMeta.somMarks?.length ?? 0).toBeGreaterThan(0);
+      } else {
+        expect(somShot.screenshotMeta?.somSkippedReason).toBeTruthy();
+        // Un-annotated JPEG path verified cleanly
+        expect(somShot.screenshotMeta?.mimeType).toBe("image/jpeg");
+        expect(somShot.capturedDataUrl?.startsWith("data:image/jpeg;base64,")).toBe(true);
+      }
+
       // 6. Emergency stop immediately revokes lease and notifies listeners
       const stopped = await cu.emergencyStop("test_stop");
       expect(stopped.activeGrant).toBeNull();
@@ -331,6 +627,131 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
       cu.dispose();
     } finally {
       await host.stop();
+    }
+  });
+
+  it("uses sub-50ms native GDI fast screen capture path, cleans up temp BGRA, and enforces policy blocks", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cu-fast-gdi-"));
+    tempDirs.push(tmpDir);
+    const bgraPath = path.join(tmpDir, "frame.bgra");
+    const rawBgra = Buffer.alloc(64 * 36 * 4, 255);
+    fs.writeFileSync(bgraPath, rawBgra);
+
+    const getSourcesMock = vi.mocked(desktopCapturer.getSources);
+    getSourcesMock.mockClear();
+
+    const mockHost = {
+      call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "computer.getPolicyState") {
+          return {
+            enabled: true,
+            defaultMaxSteps: 20,
+            defaultTtlSeconds: 300,
+            hardBlockedProcesses: ["1password.exe"],
+            customBlockedProcesses: [],
+            activeGrant: {
+              id: "g-fast",
+              sessionId: "sess-fast",
+              grantedAt: Date.now() - 1000,
+              expiresAt: Date.now() + 60_000,
+              maxSteps: 20,
+              stepsUsed: 0,
+              revoked: false,
+            },
+          };
+        }
+        if (method === "computer.nativeInfo") {
+          return {
+            virtualScreen: { left: 0, top: 0, width: 2560, height: 1600 },
+            primaryWidth: 2560,
+            primaryHeight: 1600,
+            cursorX: 100,
+            cursorY: 100,
+            foregroundWindow: null,
+            platform: "win32",
+            nativeControlSupported: true,
+          };
+        }
+        if (method === "computer.nativeExecute" && params?.actionKind === "capture_screen_fast") {
+          return {
+            ok: true,
+            check: { allowed: true, code: "ALLOWED", reason: "ok", remainingSteps: 19 },
+            message: "Captured native GDI screen (64x36) in 18ms",
+            nativeCapture: {
+              bgraPath,
+              width: 64,
+              height: 36,
+              region: { left: 0, top: 0, width: 2560, height: 1600 },
+              elapsedMs: 18,
+            },
+          };
+        }
+        return {};
+      }),
+    };
+
+    const cu = new ComputerUseService({
+      host: mockHost as never,
+      enableNativeFastCapture: true,
+    });
+
+    if (process.platform === "win32") {
+      const res = await cu.executeAction({
+        kind: "screenshot",
+        sessionId: "sess-fast",
+      });
+      expect(res.ok).toBe(true);
+      expect(res.message).toContain("nativeGdi=18ms");
+      expect(res.screenshotMeta?.mimeType).toBe("image/jpeg");
+      expect(res.capturedDataUrl?.startsWith("data:image/jpeg;base64,")).toBe(true);
+      expect(getSourcesMock).not.toHaveBeenCalled();
+      // Temp BGRA file must be deleted immediately after encoding
+      expect(fs.existsSync(bgraPath)).toBe(false);
+
+      // Policy rejection from native fast capture must NEVER fall back to desktopCapturer
+      mockHost.call.mockImplementationOnce(async () => ({
+        enabled: true,
+        defaultMaxSteps: 20,
+        defaultTtlSeconds: 300,
+        hardBlockedProcesses: ["1password.exe"],
+        customBlockedProcesses: [],
+        activeGrant: {
+          id: "g-fast",
+          sessionId: "sess-fast",
+          grantedAt: Date.now() - 1000,
+          expiresAt: Date.now() + 60_000,
+          maxSteps: 20,
+          stepsUsed: 1,
+          revoked: false,
+        },
+      }));
+      mockHost.call.mockImplementationOnce(async () => ({
+        virtualScreen: { left: 0, top: 0, width: 2560, height: 1600 },
+        primaryWidth: 2560,
+        primaryHeight: 1600,
+        cursorX: 100,
+        cursorY: 100,
+        foregroundWindow: null,
+        platform: "win32",
+        nativeControlSupported: true,
+      }));
+      mockHost.call.mockImplementationOnce(async () => ({
+        ok: false,
+        check: {
+          allowed: false,
+          code: "BLOCKED_CAPTURE_SOURCE",
+          reason: 'Full-screen screenshot refused: blocked window "1Password" is visible',
+          remainingSteps: 19,
+        },
+        message: 'Full-screen screenshot refused: blocked window "1Password" is visible',
+      }));
+      const blocked = await cu.executeAction({
+        kind: "screenshot",
+        sessionId: "sess-fast",
+      });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.check.code).toBe("BLOCKED_CAPTURE_SOURCE");
+      expect(getSourcesMock).not.toHaveBeenCalled();
     }
   });
 });

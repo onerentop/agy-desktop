@@ -337,6 +337,8 @@ pub struct TokenUsageStatsRow {
     pub by_day: Vec<TokenUsageDayRow>,
     pub by_model: Vec<TokenUsageModelRow>,
     pub by_project: Vec<TokenUsageProjectRow>,
+    pub earliest_cached_turn_at: Option<i64>,
+    pub acp_session_model_map: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4363,9 +4365,16 @@ impl Database {
 
     // --- Token Usage Stats (Batch 4) ---
 
-    pub fn stats_token_usage(&self, days: i64) -> Result<TokenUsageStatsRow> {
+    pub fn stats_token_usage(
+        &self,
+        days: i64,
+        tz_offset_minutes: Option<i32>,
+    ) -> Result<TokenUsageStatsRow> {
         let clamped_days = days.clamp(1, 365);
         let cutoff_ms = now_ms() - clamped_days * 24 * 60 * 60 * 1000;
+        let tz_secs = tz_offset_minutes.unwrap_or(0).clamp(-840, 840) * 60;
+        let tz_offset = chrono::FixedOffset::east_opt(tz_secs)
+            .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("utc offset"));
 
         let mut stmt = self.conn.prepare(
             "SELECT t.started_at, t.input_tokens, t.output_tokens, t.thinking_tokens,
@@ -4417,7 +4426,7 @@ impl Database {
             total_cost += cost;
 
             let day_key = chrono::DateTime::from_timestamp_millis(started_at)
-                .map(|dt| dt.format("%Y-%m-%d").to_string())
+                .map(|dt| dt.with_timezone(&tz_offset).format("%Y-%m-%d").to_string())
                 .unwrap_or_else(|| "1970-01-01".to_string());
             let day_entry = day_map.entry(day_key.clone()).or_insert(TokenUsageDayRow {
                 day: day_key,
@@ -4474,6 +4483,32 @@ impl Database {
             proj_entry.estimated_cost_usd += cost;
         }
 
+        let earliest_cached_turn_at: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT MIN(started_at) FROM turns WHERE cached_read_tokens > 0",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+
+        let mut acp_session_model_map = std::collections::BTreeMap::<String, String>::new();
+        {
+            let mut sess_stmt = self.conn.prepare(
+                "SELECT acp_session_id, COALESCE(model_id, 'default')
+                 FROM sessions
+                 WHERE acp_session_id IS NOT NULL AND TRIM(acp_session_id) != ''",
+            )?;
+            let sess_rows = sess_stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in sess_rows {
+                let (acp_sid, model_id) = row?;
+                acp_session_model_map.insert(acp_sid, model_id);
+            }
+        }
+
         let mut by_model: Vec<TokenUsageModelRow> = model_map.into_values().collect();
         by_model.sort_by(|a, b| {
             (b.input_tokens + b.output_tokens + b.thinking_tokens)
@@ -4497,6 +4532,8 @@ impl Database {
             by_day: day_map.into_values().collect(),
             by_model,
             by_project,
+            earliest_cached_turn_at,
+            acp_session_model_map,
         })
     }
 
@@ -6882,7 +6919,7 @@ mod tests {
         let t1 = db.turn_start("s1", None).expect("start turn");
         db.turn_finish(&t1.id, "completed", None, 10000, 2000, 1000, 50000)
             .expect("finish turn");
-        let stats = db.stats_token_usage(30).expect("token stats");
+        let stats = db.stats_token_usage(30, None).expect("token stats");
         assert_eq!(stats.total_turns, 1);
         assert_eq!(stats.total_input_tokens, 10000);
         assert_eq!(stats.total_output_tokens, 2000);
@@ -7723,19 +7760,45 @@ mod tests {
                 None,
             )
             .expect("create session");
+        db.conn
+            .execute(
+                "UPDATE sessions SET acp_session_id = ?1 WHERE id = ?2",
+                params!["conv-neon-123", sess.id],
+            )
+            .expect("bind acp_session_id");
         let t1 = db.turn_start(&sess.id, None).expect("start turn");
         let finished = db
             .turn_finish(&t1.id, "completed", None, 10_000, 1_000, 500, 250_000)
             .expect("finish turn");
         assert_eq!(finished.cached_read_tokens, 250_000);
 
-        let stats = db.stats_token_usage(30).expect("stats");
+        let stats = db.stats_token_usage(30, None).expect("stats");
         assert_eq!(stats.total_cached_read_tokens, 250_000);
+        assert_eq!(stats.earliest_cached_turn_at, Some(finished.started_at));
+        assert_eq!(
+            stats
+                .acp_session_model_map
+                .get("conv-neon-123")
+                .map(String::as_str),
+            Some("gemini-4-neon")
+        );
         assert_eq!(stats.by_model.len(), 1);
         assert_eq!(stats.by_model[0].model_id, "gemini-4-neon");
         assert_eq!(stats.by_model[0].cached_read_tokens, 250_000);
         assert_eq!(stats.by_day.len(), 1);
         assert_eq!(stats.by_day[0].cached_read_tokens, 250_000);
+
+        // Timezone offset shifts day key cleanly (02:00 UTC -> previous calendar day in UTC-8)
+        let yesterday_utc_02 = (now_ms() / 86_400_000 - 1) * 86_400_000 + 2 * 3_600_000;
+        db.conn
+            .execute(
+                "UPDATE turns SET started_at = ?1 WHERE id = ?2",
+                params![yesterday_utc_02, t1.id],
+            )
+            .expect("set started_at to 02:00 UTC");
+        let stats_utc = db.stats_token_usage(30, Some(0)).expect("utc stats");
+        let stats_pst = db.stats_token_usage(30, Some(-480)).expect("pst stats");
+        assert_ne!(stats_utc.by_day[0].day, stats_pst.by_day[0].day);
 
         // Forked sessions preserve cached_read_tokens
         let forked = db

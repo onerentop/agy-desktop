@@ -223,35 +223,93 @@ function collectJsonlRecursive(rootDir: string, depth: number, out: string[]): v
   }
 }
 
-function estimateCostUsd(
+function getModelPricingPerMillion(modelId: string): {
+  inPerM: number;
+  cachePerM: number;
+  outPerM: number;
+} {
+  const lower = modelId.toLowerCase();
+  if (lower.includes("opus")) {
+    return { inPerM: 15.0, cachePerM: 1.5, outPerM: 75.0 };
+  }
+  if (lower.includes("haiku")) {
+    return { inPerM: 0.8, cachePerM: 0.08, outPerM: 4.0 };
+  }
+  if (lower.includes("claude") || lower.includes("sonnet")) {
+    return { inPerM: 3.0, cachePerM: 0.3, outPerM: 15.0 };
+  }
+  if (lower.includes("flash-lite") || lower.includes("lite") || lower.includes("hydrogen")) {
+    return { inPerM: 0.1, cachePerM: 0.025, outPerM: 0.4 };
+  }
+  if (lower.includes("flash") || lower.includes("argon")) {
+    return { inPerM: 0.3, cachePerM: 0.075, outPerM: 2.5 };
+  }
+  if (lower.includes("gpt") || lower.includes("openai")) {
+    return { inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0 };
+  }
+  // Default Pro / Neon / Carbon / Antigravity tier estimate (aligned with db.rs & contextUsageMetrics.ts)
+  return { inPerM: 1.25, cachePerM: 0.125, outPerM: 10.0 };
+}
+
+export function estimateUsageCostUsd(
+  modelId: string,
   inputTokens: number,
   outputTokens: number,
   thinkingTokens: number,
   cachedReadTokens: number,
 ): number {
+  const { inPerM, cachePerM, outPerM } = getModelPricingPerMillion(modelId);
   const uncachedInput = Math.max(0, inputTokens);
   const cachedInput = Math.max(0, cachedReadTokens);
-  // Conservative blended reference pricing ($/1M tokens) for local estimation
-  // Note: Antigravity transcript `input_tokens` already excludes `cache_read_tokens`.
+  // Antigravity transcript `input_tokens` already excludes `cache_read_tokens`.
   return (
-    (uncachedInput * 1.25 +
-      cachedInput * 0.125 +
-      (Math.max(0, outputTokens) + Math.max(0, thinkingTokens)) * 5.0) /
+    (uncachedInput * inPerM +
+      cachedInput * cachePerM +
+      (Math.max(0, outputTokens) + Math.max(0, thinkingTokens)) * outPerM) /
     1_000_000
   );
 }
 
+function estimateCachedReadCostUsd(modelId: string, cachedReadTokens: number): number {
+  const cachedInput = Math.max(0, cachedReadTokens);
+  if (cachedInput === 0) return 0;
+  const { cachePerM } = getModelPricingPerMillion(modelId);
+  return (cachedInput * cachePerM) / 1_000_000;
+}
+
 const THINKING_TIER_SUFFIX_RE = /-(?:minimal|low|medium|high|max|none)$/i;
 
+function extractBrainConversationId(filePath: string): string | undefined {
+  const logsDir = path.dirname(filePath);
+  if (path.basename(logsDir) !== "logs") return undefined;
+  const sysDir = path.dirname(logsDir);
+  if (path.basename(sysDir) !== ".system_generated") return undefined;
+  const convId = path.basename(path.dirname(sysDir));
+  return convId || undefined;
+}
+
 /**
- * Maps a transcript-level model id (e.g. `gemini-4-neon-high`) onto the matching
- * Desktop SQLite base model id (e.g. `gemini-4-neon`) when supplementing legacy
- * desktop-db rows that predate `turns.cached_read_tokens`.
+ * Maps a desktop-transcript record onto the matching Desktop SQLite model id
+ * when supplementing legacy `desktop-db` turns that predate `turns.cached_read_tokens`.
+ *
+ * Resolution priority:
+ * 1. Exact `acp_session_id` (brain conversation dir) -> `sessions.model_id` (handles orchestrators & `"default"` lines)
+ * 2. Exact `transcriptModel` match in `dbModelIds`
+ * 3. Stripped thinking-tier suffix (e.g. `gemini-4-neon-high` -> `gemini-4-neon`) in `dbModelIds`
+ * 4. `null` when unmatched — avoids creating 0-turn ghost rows or polluting IDE/CLI tiered model rows
  */
 export function resolveSupplementaryModelId(
   transcriptModel: string,
   dbModelIds: ReadonlySet<string>,
-): string {
+  conversationId?: string,
+  acpSessionModelMap?: Readonly<Record<string, string>>,
+): string | null {
+  if (conversationId && acpSessionModelMap) {
+    const mapped = acpSessionModelMap[conversationId];
+    if (mapped && dbModelIds.has(mapped)) {
+      return mapped;
+    }
+  }
   if (dbModelIds.has(transcriptModel)) {
     return transcriptModel;
   }
@@ -259,7 +317,7 @@ export function resolveSupplementaryModelId(
   if (stripped && stripped !== transcriptModel && dbModelIds.has(stripped)) {
     return stripped;
   }
-  return transcriptModel;
+  return null;
 }
 
 function toUtcDayString(tsMs: number): string {
@@ -332,23 +390,30 @@ export async function scanLocalAntigravityUsage(options: {
     files: Array.from(new Set(cliFiles.map((f) => path.resolve(f)))),
   });
 
+  interface ScannedRecordEntry {
+    rec: ParsedUsageRecord;
+    conversationId?: string;
+  }
+
   const scannedBySource = new Map<
     UnifiedUsageSource,
-    { records: ParsedUsageRecord[]; filesScanned: number }
+    { records: ScannedRecordEntry[]; filesScanned: number }
   >();
   const scannedPaths: string[] = [];
 
   for (const group of sourceFiles) {
-    const records: ParsedUsageRecord[] = [];
+    const records: ScannedRecordEntry[] = [];
     let filesScanned = 0;
     for (const filePath of group.files) {
       const parsed = readJsonlRecordsIncremental(filePath);
       if (!parsed) continue;
       filesScanned += 1;
       scannedPaths.push(filePath);
+      const conversationId =
+        group.source === "desktop-transcript" ? extractBrainConversationId(filePath) : undefined;
       for (const rec of parsed) {
         if (rec.timestampMs >= cutoffMs && daySet.has(toLocalDayString(rec.timestampMs))) {
-          records.push(rec);
+          records.push({ rec, conversationId });
         }
       }
     }
@@ -389,6 +454,14 @@ export async function scanLocalAntigravityUsage(options: {
   const dbDaysWithCache = new Set<string>();
   const dbModelIds = new Set<string>();
   let dbHasAllCacheWithoutDayBreakdown = false;
+  const earliestCachedTurnAt =
+    hasDesktopDb &&
+    typeof dbStats?.earliestCachedTurnAt === "number" &&
+    Number.isFinite(dbStats.earliestCachedTurnAt) &&
+    dbStats.earliestCachedTurnAt > 0
+      ? dbStats.earliestCachedTurnAt
+      : null;
+  const acpSessionModelMap = hasDesktopDb ? dbStats?.acpSessionModelMap : undefined;
 
   if (hasDesktopDb && dbStats) {
     const dbCachedReadTokens =
@@ -456,19 +529,38 @@ export async function scanLocalAntigravityUsage(options: {
 
   const addRecordToAggregates = (
     rec: ParsedUsageRecord,
-    options: {
+    opts: {
       includeMainTotals: boolean;
       includeCachedRead: boolean;
-      modelIdOverride?: string;
+      /**
+       * For supplementary desktop-transcript records:
+       * - `string`: attribute cachedReadTokens (+ supplemental cache cost) to that DB model
+       * - `null`: unmatched legacy record — include in totals/days/source, but do NOT create a 0-turn ghost row or pollute IDE/CLI rows
+       * - `undefined`: primary (non-supplementary) source — use `rec.model`
+       */
+      targetModelId: string | null | undefined;
     },
-  ) => {
-    const { includeMainTotals, includeCachedRead, modelIdOverride } = options;
-    const cost = estimateCostUsd(
+  ): number => {
+    const { includeMainTotals, includeCachedRead, targetModelId } = opts;
+    const fullCost = estimateUsageCostUsd(
+      rec.model,
       rec.inputTokens,
       rec.outputTokens,
       rec.thinkingTokens,
       rec.cachedReadTokens,
     );
+    const pricingModelForSupplementalCache =
+      rec.model !== "default"
+        ? rec.model
+        : typeof targetModelId === "string"
+          ? targetModelId
+          : rec.model;
+    const supplementalCacheCost =
+      !includeMainTotals && includeCachedRead
+        ? estimateCachedReadCostUsd(pricingModelForSupplementalCache, rec.cachedReadTokens)
+        : 0;
+    const appliedCost = includeMainTotals ? fullCost : supplementalCacheCost;
+
     const dayKey = toLocalDayString(rec.timestampMs);
     const dayEntry = dayMap.get(dayKey);
     if (dayEntry) {
@@ -480,8 +572,8 @@ export async function scanLocalAntigravityUsage(options: {
         dayEntry.outputTokens += rec.outputTokens;
         dayEntry.thinkingTokens += rec.thinkingTokens;
         dayEntry.turns += 1;
-        dayEntry.estimatedCostUsd += cost;
       }
+      dayEntry.estimatedCostUsd += appliedCost;
     }
 
     const hour = new Date(rec.timestampMs).getHours();
@@ -491,10 +583,13 @@ export async function scanLocalAntigravityUsage(options: {
       hourEntry.turns += 1;
     }
 
-    if (includeMainTotals || (includeCachedRead && rec.cachedReadTokens > 0)) {
-      const targetModelId = modelIdOverride ?? rec.model;
-      const modelEntry = modelMap.get(targetModelId) ?? {
-        modelId: targetModelId,
+    const resolvedModelId = targetModelId === undefined ? rec.model : targetModelId;
+    if (
+      resolvedModelId !== null &&
+      (includeMainTotals || (includeCachedRead && rec.cachedReadTokens > 0))
+    ) {
+      const modelEntry = modelMap.get(resolvedModelId) ?? {
+        modelId: resolvedModelId,
         inputTokens: 0,
         outputTokens: 0,
         thinkingTokens: 0,
@@ -510,9 +605,9 @@ export async function scanLocalAntigravityUsage(options: {
         modelEntry.outputTokens += rec.outputTokens;
         modelEntry.thinkingTokens += rec.thinkingTokens;
         modelEntry.turns += 1;
-        modelEntry.estimatedCostUsd += cost;
       }
-      modelMap.set(targetModelId, modelEntry);
+      modelEntry.estimatedCostUsd += appliedCost;
+      modelMap.set(resolvedModelId, modelEntry);
     }
 
     if (includeCachedRead) {
@@ -523,8 +618,10 @@ export async function scanLocalAntigravityUsage(options: {
       totalOutputTokens += rec.outputTokens;
       totalThinkingTokens += rec.thinkingTokens;
       totalTurns += 1;
-      estimatedCostUsd += cost;
     }
+    estimatedCostUsd += appliedCost;
+
+    return appliedCost;
   };
 
   for (const source of ["desktop-transcript", "ide", "cli"] as const) {
@@ -537,19 +634,30 @@ export async function scanLocalAntigravityUsage(options: {
     let srcCached = 0;
     let srcCost = 0;
 
-    for (const rec of bucket.records) {
-      const skipSupplementaryCache =
-        isSupplementaryDesktopTranscript &&
-        (dbHasAllCacheWithoutDayBreakdown || dbDaysWithCache.has(toUtcDayString(rec.timestampMs)));
+    for (const { rec, conversationId } of bucket.records) {
+      let skipSupplementaryCache = false;
+      if (isSupplementaryDesktopTranscript) {
+        if (earliestCachedTurnAt !== null) {
+          // Exact millisecond cutoff: turns at or after the first DB-persisted cached turn
+          // are already authoritative in SQLite; turns before it are legacy pre-v12 rows.
+          skipSupplementaryCache = rec.timestampMs >= earliestCachedTurnAt;
+        } else {
+          // Fallback for older host-core snapshots lacking `earliestCachedTurnAt`
+          skipSupplementaryCache =
+            dbHasAllCacheWithoutDayBreakdown ||
+            dbDaysWithCache.has(toLocalDayString(rec.timestampMs)) ||
+            dbDaysWithCache.has(toUtcDayString(rec.timestampMs));
+        }
+      }
       const includeCachedRead = !skipSupplementaryCache;
-      const modelIdOverride = isSupplementaryDesktopTranscript
-        ? resolveSupplementaryModelId(rec.model, dbModelIds)
+      const targetModelId = isSupplementaryDesktopTranscript
+        ? resolveSupplementaryModelId(rec.model, dbModelIds, conversationId, acpSessionModelMap)
         : undefined;
 
-      addRecordToAggregates(rec, {
+      const appliedCost = addRecordToAggregates(rec, {
         includeMainTotals: !isSupplementaryDesktopTranscript,
         includeCachedRead,
-        modelIdOverride,
+        targetModelId,
       });
 
       srcInput += rec.inputTokens;
@@ -558,19 +666,19 @@ export async function scanLocalAntigravityUsage(options: {
       if (includeCachedRead) {
         srcCached += rec.cachedReadTokens;
       }
-      srcCost += estimateCostUsd(
-        rec.inputTokens,
-        rec.outputTokens,
-        rec.thinkingTokens,
-        rec.cachedReadTokens,
-      );
+      srcCost += appliedCost;
     }
 
     if (isSupplementaryDesktopTranscript) {
-      // Attribute supplemental legacy cachedReadTokens to desktop-db card
+      // Attribute supplemental legacy cachedReadTokens + cache cost to desktop-db card
       const dbCard = bySourceList.find((s) => s.source === "desktop-db");
-      if (dbCard && srcCached > 0) {
-        dbCard.cachedReadTokens += srcCached;
+      if (dbCard) {
+        if (srcCached > 0) {
+          dbCard.cachedReadTokens += srcCached;
+        }
+        if (srcCost > 0) {
+          dbCard.estimatedCostUsd += srcCost;
+        }
       }
     } else if (bucket.records.length > 0 || bucket.filesScanned > 0) {
       bySourceList.push({

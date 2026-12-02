@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { promisify } from "node:util";
 import type { NetworkProxyConfig } from "@agy-desktop/shared";
 import { resolveAgySpawnSpec } from "./binary.ts";
+import { snapshotKeychainTokenToProfile } from "./keychainImport.ts";
 import {
   type AgyProfile,
   buildAgyArgs,
@@ -10,6 +11,7 @@ import {
   cleanupTempDirWithRetry,
   createProcessTempDir,
   hasOAuthToken,
+  prepareCliQuotaEnv,
 } from "./profile.ts";
 import {
   extractAuthUrlFromText,
@@ -43,11 +45,65 @@ export async function killProcessTree(pid: number | undefined): Promise<void> {
   }
 }
 
+export interface OAuthTokenSyncResult {
+  synced: boolean;
+  source: "profile_file" | "system_keychain" | "none";
+  email?: string | null;
+  error?: string;
+}
+
+/**
+ * Ensures the target isolated profile has an on-disk OAuth token + mirrored CLI quota home
+ * immediately after `agy acp --login` exits with code 0.
+ *
+ * On Windows, recent `agy` CLI builds (e.g. v1.5.18+) write the freshly minted OAuth token
+ * into the OS Credential Manager (`gemini:antigravity`) instead of `profile.tokenPath`.
+ * Falling back to a read-only snapshot from the OS keyring keeps the isolated profile
+ * immediately authenticated without forcing the user to manually click "Import Account".
+ */
+export async function ensureIsolatedOAuthTokenSynced(
+  profile: AgyProfile,
+  snapshotFromKeychain: (
+    target: AgyProfile,
+  ) => Promise<{ ok: boolean; email: string | null; error?: string }> = (target) =>
+    snapshotKeychainTokenToProfile(target),
+): Promise<OAuthTokenSyncResult> {
+  if (hasOAuthToken(profile)) {
+    try {
+      prepareCliQuotaEnv(profile, {});
+    } catch {
+      // Best-effort CLI quota mirror
+    }
+    return { synced: true, source: "profile_file" };
+  }
+  const snap = await snapshotFromKeychain(profile);
+  if (snap.ok && hasOAuthToken(profile)) {
+    return {
+      synced: true,
+      source: "system_keychain",
+      email: snap.email,
+    };
+  }
+  return {
+    synced: false,
+    source: "none",
+    email: snap.email,
+    error: snap.error,
+  };
+}
+
 interface ActiveLoginFlow {
   child: ChildProcessWithoutNullStreams;
   tempDir: string;
+  profile: AgyProfile;
+  authMethod: "oauth-personal" | "oauth-business";
   pendingUrl: ParsedAuthorizationUrl | null;
-  exitPromise: Promise<{ code: number | null; stderr: string }>;
+  exitPromise: Promise<{
+    code: number | null;
+    stderr: string;
+    tokenSynced: boolean;
+    syncError?: string;
+  }>;
 }
 
 export class AntigravityAuthManager {
@@ -71,15 +127,22 @@ export class AntigravityAuthManager {
     authMethod?: "oauth-personal" | "oauth-business";
     networkProxy?: NetworkProxyConfig | null;
     startupTimeoutMs?: number;
+    onLoginComplete?: (info: {
+      ok: boolean;
+      profile: AgyProfile;
+      authMethod: "oauth-personal" | "oauth-business";
+      syncedFromKeychain: boolean;
+    }) => void | Promise<void>;
   }): Promise<{ authUrl: string }> {
     await this.cancelLogin();
 
+    const authMethod = options.authMethod ?? "oauth-personal";
     const tempDir = createProcessTempDir();
     const args = buildAgyArgs(options.profile, ["--login"]);
     const env = buildAgyEnv({
       profile: options.profile,
       tempDir,
-      authMethod: options.authMethod ?? "oauth-personal",
+      authMethod,
       networkProxy: options.networkProxy,
       forLogin: true,
     });
@@ -165,19 +228,55 @@ export class AntigravityAuthManager {
       });
     });
 
-    const exitPromise = new Promise<{ code: number | null; stderr: string }>((resolve) => {
+    const exitPromise = new Promise<{
+      code: number | null;
+      stderr: string;
+      tokenSynced: boolean;
+      syncError?: string;
+    }>((resolve) => {
       child.once("exit", (code) => {
-        void cleanupTempDirWithRetry(tempDir);
-        if (this.activeLogin?.child === child) {
-          this.activeLogin = null;
-        }
-        resolve({ code, stderr: stderrBuf });
+        void (async () => {
+          void cleanupTempDirWithRetry(tempDir);
+          let tokenSynced = false;
+          let syncError: string | undefined;
+          let syncedFromKeychain = false;
+          if (code === 0) {
+            const syncRes = await ensureIsolatedOAuthTokenSynced(options.profile).catch(
+              (err): OAuthTokenSyncResult => ({
+                synced: false,
+                source: "none",
+                error: err instanceof Error ? err.message : String(err),
+              }),
+            );
+            tokenSynced = syncRes.synced;
+            syncError = syncRes.error;
+            syncedFromKeychain = syncRes.source === "system_keychain";
+          }
+          if (this.activeLogin?.child === child) {
+            this.activeLogin = null;
+          }
+          if (code === 0 && tokenSynced && options.onLoginComplete) {
+            try {
+              await options.onLoginComplete({
+                ok: true,
+                profile: options.profile,
+                authMethod,
+                syncedFromKeychain,
+              });
+            } catch {
+              // Best-effort post-login hook
+            }
+          }
+          resolve({ code, stderr: stderrBuf, tokenSynced, syncError });
+        })();
       });
     });
 
     const flow: ActiveLoginFlow = {
       child,
       tempDir,
+      profile: options.profile,
+      authMethod,
       pendingUrl: null,
       exitPromise,
     };
@@ -217,9 +316,14 @@ export class AntigravityAuthManager {
     let loginTimer: NodeJS.Timeout | null = null;
     const result = await Promise.race([
       flow.exitPromise,
-      new Promise<{ code: number | null; stderr: string }>((resolve) => {
+      new Promise<{
+        code: number | null;
+        stderr: string;
+        tokenSynced: boolean;
+        syncError?: string;
+      }>((resolve) => {
         loginTimer = setTimeout(
-          () => resolve({ code: -1, stderr: "等待登录确认超时（30s）" }),
+          () => resolve({ code: -1, stderr: "等待登录确认超时（30s）", tokenSynced: false }),
           30_000,
         );
       }),
@@ -228,6 +332,14 @@ export class AntigravityAuthManager {
     });
 
     if (result.code === 0) {
+      if (!result.tokenSynced) {
+        return {
+          ok: false,
+          error:
+            result.syncError ||
+            "登录已完成，但未能同步凭证到当前隔离账号目录，请点击「导入到当前账号」或重试。",
+        };
+      }
       return { ok: true };
     }
     await this.cancelLogin();

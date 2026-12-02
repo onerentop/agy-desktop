@@ -521,4 +521,235 @@ describe("BuiltInBrowserMcpServer (Streamable HTTP MCP)", () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it("chains multiple computer actions in computer_batch, returns JPEG screenshotAfter, and aborts on first error", async () => {
+    const browser = createMockController();
+    const executed: string[] = [];
+    const mockComputerUse = {
+      executeAction: vi.fn(
+        async (input: { kind: string; key?: string; x?: number; y?: number }) => {
+          executed.push(input.kind);
+          if (input.kind === "press_key" && input.key === "Ctrl+Alt+Delete") {
+            return {
+              ok: false,
+              check: {
+                allowed: false,
+                code: "INVALID_OR_BLOCKED_KEY",
+                reason: "Blocked dangerous shortcut",
+                remainingSteps: 18,
+              },
+              message: "Blocked dangerous shortcut",
+            };
+          }
+          if (input.kind === "ui_tree") {
+            return {
+              ok: true,
+              check: { allowed: true, code: "ALLOWED", reason: "ok", remainingSteps: 16 },
+              message: "Captured 1 UIA control(s)",
+              uiTree: {
+                window: {
+                  title: "Settings",
+                  processName: "chrome.exe",
+                  pid: 4242,
+                },
+                nodes: [
+                  {
+                    refId: "u1",
+                    controlType: "Button",
+                    name: "Save Changes",
+                    rect: { left: 100, top: 200, width: 120, height: 40 },
+                    patterns: ["Invoke"],
+                    isEnabled: true,
+                    isOffscreen: false,
+                  },
+                ],
+                totalVisited: 1,
+                truncated: false,
+                elapsedMs: 12,
+              },
+            };
+          }
+          if (input.kind === "screenshot") {
+            return {
+              ok: true,
+              check: { allowed: true, code: "ALLOWED", reason: "ok", remainingSteps: 17 },
+              message: 'Captured "Entire Screen" (1440x900, scale=1.5x)',
+              capturedDataUrl: `data:image/jpeg;base64,${Buffer.from("jpeg-batch-shot").toString("base64")}`,
+              screenshotMeta: {
+                imageWidth: 1440,
+                imageHeight: 900,
+                sourceKind: "screen" as const,
+                sourceName: "Entire Screen",
+                region: { left: 0, top: 0, width: 2560, height: 1600 },
+                scaleFactor: 1.5,
+                virtualScreen: { left: 0, top: 0, width: 2560, height: 1600 },
+                cursorX: 100,
+                cursorY: 200,
+                foregroundWindow: null,
+                mimeType: "image/jpeg" as const,
+              },
+            };
+          }
+          return {
+            ok: true,
+            check: { allowed: true, code: "ALLOWED", reason: "ok", remainingSteps: 18 },
+            message: `Executed ${input.kind}`,
+          };
+        },
+      ),
+      composeContactSheetDataUrl: vi.fn((frames: ReadonlyArray<{ dataUrl: string; label?: string }>) => ({
+        dataUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsL",
+        mimeType: "image/jpeg" as const,
+        width: 1280,
+        height: 400,
+        frameCount: frames.length,
+      })),
+      guardExternalCdpAction: vi.fn(async () => ({
+        allowed: false,
+        code: "NO_ACTIVE_GRANT",
+        reason: "No active Computer Use grant.",
+        remainingSteps: 0,
+      })),
+      getCdpSettings: vi.fn(() => ({ cdpEnabled: false, cdpPort: 9222 })),
+    };
+
+    const server = new BuiltInBrowserMcpServer({
+      browser,
+      computerUse: mockComputerUse as never,
+    });
+    activeServers.push(server);
+    const { url } = await server.start();
+
+    const callBatch = async (id: number, args: Record<string, unknown>) => {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${server.getToken()}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: "computer_batch", arguments: args },
+        }),
+      });
+      return (await res.json()) as {
+        result: {
+          content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+          isError?: boolean;
+        };
+      };
+    };
+
+    // 1. Happy path: click -> type -> wait + automatic screenshotAfter returns JPEG image in one turn
+    const okRes = await callBatch(10, {
+      steps: [
+        { action: "click", x: 100, y: 200 },
+        { action: "type", text: "hello", submit: true },
+        { action: "wait", durationMs: 200 },
+      ],
+      screenshotAfter: true,
+    });
+    expect(okRes.result.isError).toBeUndefined();
+    expect(executed).toEqual(["click", "type_text", "wait", "screenshot"]);
+    expect(okRes.result.content[0]?.text).toContain("4/4 step(s) succeeded");
+    expect(okRes.result.content[1]?.type).toBe("image");
+    expect(okRes.result.content[1]?.mimeType).toBe("image/jpeg");
+
+    // 2. Fail-closed circuit breaker: stopOnError=true halts immediately on blocked shortcut
+    executed.length = 0;
+    const stopRes = await callBatch(11, {
+      steps: [
+        { action: "wait", durationMs: 100 },
+        { action: "press_key", key: "Ctrl+Alt+Delete" },
+        { action: "click", x: 50, y: 50 },
+      ],
+      stopOnError: true,
+      screenshotAfter: true,
+    });
+    expect(stopRes.result.isError).toBe(true);
+    expect(executed).toEqual(["wait", "press_key"]);
+    expect(stopRes.result.content[0]?.text).toContain("stopped early on error");
+    expect(stopRes.result.content[0]?.text).toContain("FAIL:INVALID_OR_BLOCKED_KEY");
+
+    // 3. Multi-screenshot batch + wait_for_settle automatically composes a numbered Contact Sheet
+    executed.length = 0;
+    const sheetRes = await callBatch(12, {
+      steps: [
+        { action: "wait_for_settle", maxWaitMs: 3000, settleMs: 300 },
+        { action: "screenshot", detail: "fast" },
+        { action: "scroll", x: 500, y: 500, deltaY: 600 },
+        { action: "screenshot", detail: "fast" },
+      ],
+      detail: "fast",
+    });
+    expect(sheetRes.result.isError).toBeUndefined();
+    expect(executed).toEqual(["wait_for_settle", "screenshot", "scroll", "screenshot"]);
+    expect(mockComputerUse.composeContactSheetDataUrl).toHaveBeenCalledTimes(1);
+    expect(sheetRes.result.content[0]?.text).toContain("Contact sheet composed: 2 frames tiled");
+    expect(sheetRes.result.content[0]?.text).not.toContain("Frame #1 (step");
+    expect(sheetRes.result.content[0]?.text).toContain("do NOT call read_file on browser-screenshots/");
+    expect(sheetRes.result.content[1]?.type).toBe("image");
+
+    // 3b. Plain-text uiSummaryAfter appends interactive UIA controls with zero image payload
+    executed.length = 0;
+    const uiOnlyRes = await callBatch(120, {
+      steps: [{ action: "click", x: 160, y: 220 }],
+      uiSummaryAfter: true,
+    });
+    expect(uiOnlyRes.result.isError).toBeUndefined();
+    expect(executed).toEqual(["click", "ui_tree"]);
+    expect(uiOnlyRes.result.content).toHaveLength(1);
+    expect(uiOnlyRes.result.content[0]?.text).toContain('UI Summary (chrome.exe | "Settings"');
+    expect(uiOnlyRes.result.content[0]?.text).toContain(
+      '- u1 | Button "Save Changes" | screenCenter=(160,220) [Invoke]',
+    );
+
+    // 4. External Chrome CDP action enforces Computer Use lease guard before touching any tab
+    const cdpRes = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${server.getToken()}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 13,
+        method: "tools/call",
+        params: {
+          name: "computer_cdp_action",
+          arguments: { action: "navigate", url: "https://github.com/trending" },
+        },
+      }),
+    });
+    const cdpJson = (await cdpRes.json()) as {
+      result: { content: Array<{ type: string; text?: string }>; isError?: boolean };
+    };
+    expect(cdpJson.result.isError).toBe(true);
+    expect(cdpJson.result.content[0]?.text).toContain("NO_ACTIVE_GRANT");
+
+    // 5. computer_cdp_status respects user's cdpEnabled=false toggle without probing localhost
+    const cdpStatusRes = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${server.getToken()}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 14,
+        method: "tools/call",
+        params: {
+          name: "computer_cdp_status",
+          arguments: {},
+        },
+      }),
+    });
+    const cdpStatusJson = (await cdpStatusRes.json()) as {
+      result: { content: Array<{ type: string; text?: string }>; isError?: boolean };
+    };
+    expect(cdpStatusJson.result.isError).toBeUndefined();
+    expect(cdpStatusJson.result.content[0]?.text).toContain('"cdpEnabled": false');
+  });
 });

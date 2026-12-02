@@ -8,6 +8,7 @@ import type {
   BackgroundTaskOutput,
   BackgroundTaskSummary,
   ComputerDisplayMetrics,
+  ComputerRect,
   ComputerUiInvokeAction,
   ComputerUiNode,
   ComputerUiTreeSnapshot,
@@ -667,7 +668,10 @@ export interface HostRpcMethods {
   "profile.activate": { params: { id: string }; result: AuthProfile };
   "profile.delete": { params: { id: string }; result: { ok: true } };
 
-  "stats.tokenUsage": { params: { days?: number }; result: TokenUsageStats };
+  "stats.tokenUsage": {
+    params: { days?: number; tzOffsetMinutes?: number };
+    result: TokenUsageStats;
+  };
   "stats.quotaSummary": { params: Record<string, never>; result: QuotaSummaryStats };
 
   "context.listCheckpoints": { params: { sessionId: string }; result: ContextCheckpoint[] };
@@ -959,6 +963,16 @@ export interface HostRpcMethods {
       maxNodes?: number;
       query?: string;
       value?: string;
+      srcRect?: ComputerRect;
+      dstWidth?: number;
+      dstHeight?: number;
+      maxEdge?: number;
+      annotate?: boolean;
+      maxWaitMs?: number;
+      settleMs?: number;
+      minWaitMs?: number;
+      pollIntervalMs?: number;
+      expectTitleChange?: boolean;
     };
     result: {
       ok: boolean;
@@ -972,6 +986,28 @@ export interface HostRpcMethods {
       uiTree?: ComputerUiTreeSnapshot;
       uiNode?: ComputerUiNode;
       executedPattern?: string;
+      blockedWindow?: string | null;
+      somSkippedReason?: string | null;
+      settle?: {
+        settled: boolean;
+        elapsedMs: number;
+        samples: number;
+        changed: boolean;
+        titleChanged: boolean;
+        finalTitle: string;
+        lastDiffScore: number;
+        backend: string;
+      };
+      nativeCapture?: {
+        bgraPath: string;
+        width: number;
+        height: number;
+        region: ComputerRect;
+        elapsedMs: number;
+        backend?: string;
+        dirtyRects?: number;
+        reusedCachedFrame?: boolean;
+      };
     };
   };
 }

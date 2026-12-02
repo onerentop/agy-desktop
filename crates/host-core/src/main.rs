@@ -1,8 +1,23 @@
 mod audit;
 mod background_tasks;
 mod computer;
+mod computer_dxgi;
 mod computer_native;
 mod computer_uia;
+mod computer_wgc;
+
+// Hint hybrid GPU drivers (NVIDIA Optimus / AMD Enduro) to keep the headless host-core helper
+// on the integrated GPU that physically drives laptop built-in displays, preventing
+// DXGI_ERROR_UNSUPPORTED (0x887A0004) on hybrid graphics laptops.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static NvOptimusEnablement: u32 = 0x0000_0000;
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static AmdPowerXpressRequestHighPerformance: i32 = 0;
 mod config_sync;
 mod db;
 mod network_proxy;
@@ -1408,8 +1423,14 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         // --- Token Usage Stats (Batch 4) ---
         "stats.tokenUsage" => {
             let days = params.get("days").and_then(Value::as_i64).unwrap_or(30);
+            let tz_offset_minutes = params
+                .get("tzOffsetMinutes")
+                .and_then(Value::as_i64)
+                .map(|v| v.clamp(-840, 840) as i32);
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(serde_json::to_value(db.stats_token_usage(days)?)?)
+            Ok(serde_json::to_value(
+                db.stats_token_usage(days, tz_offset_minutes)?,
+            )?)
         }
         "stats.quotaSummary" => {
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -1978,6 +1999,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
         "computer.emergencyStop" => {
             let revoked = ctx.computer.emergency_stop();
             ctx.uia_refs.clear_all();
+            computer_wgc::release_all_wgc_sessions();
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let _ = db.audit_record(
                 "computer_use",
@@ -2069,6 +2091,471 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
         })
     };
 
+    if action_kind == "check_sensitive_windows" {
+        let preflight = ctx.computer.preflight_lease_check(session_id);
+        if !preflight.allowed {
+            return Ok(json!({
+                "ok": false,
+                "check": preflight,
+                "message": preflight.reason,
+            }));
+        }
+        let visible: Vec<(String, String)> = computer_native::list_visible_windows()
+            .into_iter()
+            .map(|w| (w.process_name, w.title))
+            .collect();
+        let blocked_window = ctx.computer.find_blocked_visible_window(&visible);
+        return Ok(json!({
+            "ok": true,
+            "check": preflight,
+            "message": match &blocked_window {
+                Some(name) => format!("Sensitive window visible: {name}"),
+                None => "No blocked sensitive windows visible.".to_string(),
+            },
+            "blockedWindow": blocked_window,
+        }));
+    }
+
+    let check_corner_abort = || -> Option<Value> {
+        if computer_native::is_cursor_in_abort_corner() {
+            let _ = ctx.computer.emergency_stop();
+            ctx.uia_refs.clear_all();
+            computer_wgc::release_all_wgc_sessions();
+            record_audit(
+                "computer.corner_abort",
+                "Corner-abort failsafe triggered: cursor moved to top-left corner, revoked active lease",
+                json!({ "actionKind": action_kind }),
+                "warn",
+            );
+            return Some(make_rejected(
+                "CORNER_ABORT_TRIGGERED",
+                "Corner-abort failsafe triggered (cursor in top-left corner). Active Computer Use lease has been revoked.".to_string(),
+                0,
+                true,
+            ));
+        }
+        None
+    };
+
+    if action_kind == "capture_screen_fast" {
+        let preflight = ctx.computer.preflight_lease_check(session_id);
+        if !preflight.allowed {
+            return Ok(json!({
+                "ok": false,
+                "check": preflight,
+                "message": preflight.reason,
+            }));
+        }
+        if let Some(aborted) = check_corner_abort() {
+            return Ok(aborted);
+        }
+
+        let req_window_title = params
+            .get("windowTitle")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let req_target_process = params
+            .get("targetProcess")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+
+        // Single-window WGC fast path (captures even occluded background windows in ~15-30ms).
+        if !req_window_title.is_empty() {
+            #[cfg(windows)]
+            {
+                let Some((hwnd, win_info)) = computer_native::find_window_by_hint(
+                    req_window_title,
+                    req_target_process,
+                    self_pid,
+                ) else {
+                    return Ok(make_rejected(
+                        "WINDOW_NOT_FOUND",
+                        format!(
+                            "Requested window \"{req_window_title}\" was not found; refusing to fall back to full-screen capture."
+                        ),
+                        preflight.remaining_steps,
+                        false,
+                    ));
+                };
+
+                let target_check = ctx.computer.validate_target_only(
+                    &win_info.process_name,
+                    &win_info.title,
+                    Some(win_info.pid),
+                    self_pid,
+                    "screenshot",
+                );
+                if !target_check.allowed {
+                    return Ok(make_rejected(
+                        &target_check.code,
+                        target_check.reason,
+                        preflight.remaining_steps,
+                        false,
+                    ));
+                }
+
+                let max_edge = params
+                    .get("maxEdge")
+                    .and_then(Value::as_i64)
+                    .map(|v| (v as i32).clamp(320, 3840))
+                    .unwrap_or(1440);
+                let capture = match computer_native::capture_window_bgra_to_file(
+                    hwnd,
+                    win_info.rect,
+                    max_edge,
+                ) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        return Ok(make_rejected(
+                            "NATIVE_CAPTURE_FAILED",
+                            format!("Native WGC window capture failed: {err}"),
+                            preflight.remaining_steps,
+                            false,
+                        ));
+                    }
+                };
+
+                let want_annotate = params
+                    .get("annotate")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mut som_ui_tree: Option<computer_uia::ComputerUiTreeSnapshot> = None;
+                let mut som_skipped_reason: Option<String> = None;
+                if want_annotate {
+                    let max_depth = params
+                        .get("maxDepth")
+                        .and_then(Value::as_u64)
+                        .map(|v| (v as u32).clamp(1, 12))
+                        .unwrap_or(8);
+                    let max_nodes = params
+                        .get("maxNodes")
+                        .and_then(Value::as_u64)
+                        .map(|v| (v as usize).clamp(1, 250))
+                        .unwrap_or(120);
+                    match computer_uia::capture_window_ui_tree(
+                        hwnd as isize,
+                        win_info.clone(),
+                        max_depth,
+                        max_nodes,
+                        None,
+                    ) {
+                        Ok((snapshot, cached)) => {
+                            ctx.uia_refs.replace_session(session_id, cached);
+                            som_ui_tree = Some(snapshot);
+                        }
+                        Err(err) => {
+                            som_skipped_reason =
+                                Some(format!("UI Automation tree capture failed: {err}"));
+                        }
+                    }
+                }
+
+                let check = ctx.computer.check_action(
+                    &win_info.process_name,
+                    &win_info.title,
+                    Some(win_info.pid),
+                    self_pid,
+                    "screenshot",
+                    session_id,
+                );
+                if !check.allowed {
+                    let _ = std::fs::remove_file(&capture.bgra_path);
+                    return Ok(json!({
+                        "ok": false,
+                        "check": check,
+                        "message": check.reason,
+                    }));
+                }
+
+                let metrics = computer_native::get_display_metrics();
+                return Ok(json!({
+                    "ok": true,
+                    "check": check,
+                    "message": format!(
+                        "Captured native WGC window \"{}\" ({}x{}) in {}ms",
+                        win_info.title, capture.width, capture.height, capture.elapsed_ms
+                    ),
+                    "displayMetrics": metrics,
+                    "targetWindow": win_info,
+                    "nativeCapture": capture,
+                    "uiTree": som_ui_tree,
+                    "somSkippedReason": som_skipped_reason,
+                }));
+            }
+            #[cfg(not(windows))]
+            {
+                return Ok(make_rejected(
+                    "NATIVE_CAPTURE_FAILED",
+                    "Native WGC window capture is only supported on Windows.".to_string(),
+                    preflight.remaining_steps,
+                    false,
+                ));
+            }
+        }
+
+        let visible: Vec<(String, String)> = computer_native::list_visible_windows()
+            .into_iter()
+            .map(|w| (w.process_name, w.title))
+            .collect();
+        if let Some(blocked_name) = ctx.computer.find_blocked_visible_window(&visible) {
+            return Ok(make_rejected(
+                "BLOCKED_CAPTURE_SOURCE",
+                format!("Full-screen screenshot refused: blocked window \"{blocked_name}\" is visible"),
+                preflight.remaining_steps,
+                false,
+            ));
+        }
+
+        let metrics = computer_native::get_display_metrics();
+        let primary_w = metrics.primary_width.max(1);
+        let primary_h = metrics.primary_height.max(1);
+        let virt = metrics.virtual_screen;
+
+        let src_rect = if let Some(reg) = params.get("srcRect").and_then(Value::as_object) {
+            let raw_left = reg.get("left").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let raw_top = reg.get("top").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let raw_w = reg.get("width").and_then(Value::as_i64).unwrap_or(primary_w as i64) as i32;
+            let raw_h = reg.get("height").and_then(Value::as_i64).unwrap_or(primary_h as i64) as i32;
+            let min_x = virt.left;
+            let min_y = virt.top;
+            let max_x = virt.left + virt.width.max(primary_w);
+            let max_y = virt.top + virt.height.max(primary_h);
+            let left = raw_left.clamp(min_x, (max_x - 16).max(min_x));
+            let top = raw_top.clamp(min_y, (max_y - 16).max(min_y));
+            let width = raw_w.clamp(16, (max_x - left).max(16));
+            let height = raw_h.clamp(16, (max_y - top).max(16));
+            computer_native::ComputerRect {
+                left,
+                top,
+                width,
+                height,
+            }
+        } else {
+            computer_native::ComputerRect {
+                left: 0,
+                top: 0,
+                width: primary_w,
+                height: primary_h,
+            }
+        };
+
+        let dst_w = params
+            .get("dstWidth")
+            .and_then(Value::as_i64)
+            .map(|v| (v as i32).clamp(16, 3840))
+            .unwrap_or(src_rect.width.min(1440));
+        let dst_h = params
+            .get("dstHeight")
+            .and_then(Value::as_i64)
+            .map(|v| (v as i32).clamp(16, 2160))
+            .unwrap_or(src_rect.height.min(1440));
+
+        let want_annotate = params
+            .get("annotate")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut som_ui_tree: Option<computer_uia::ComputerUiTreeSnapshot> = None;
+        let mut som_skipped_reason: Option<String> = None;
+
+        if want_annotate {
+            #[cfg(windows)]
+            {
+                let max_depth = params
+                    .get("maxDepth")
+                    .and_then(Value::as_u64)
+                    .map(|v| (v as u32).clamp(1, 12))
+                    .unwrap_or(8);
+                let max_nodes = params
+                    .get("maxNodes")
+                    .and_then(Value::as_u64)
+                    .map(|v| (v as usize).clamp(1, 250))
+                    .unwrap_or(120);
+                if let Some((hwnd_raw, info)) = computer_native::inspect_foreground_hwnd_raw() {
+                    let target_check = ctx.computer.validate_target_only(
+                        &info.process_name,
+                        &info.title,
+                        Some(info.pid),
+                        self_pid,
+                        "ui_tree",
+                    );
+                    if !target_check.allowed {
+                        som_skipped_reason = Some(target_check.reason);
+                    } else {
+                        match computer_uia::capture_window_ui_tree(
+                            hwnd_raw,
+                            info,
+                            max_depth,
+                            max_nodes,
+                            None,
+                        ) {
+                            Ok((snapshot, cached)) => {
+                                ctx.uia_refs.replace_session(session_id, cached);
+                                som_ui_tree = Some(snapshot);
+                            }
+                            Err(err) => {
+                                som_skipped_reason =
+                                    Some(format!("UI Automation tree capture failed: {err}"));
+                            }
+                        }
+                    }
+                } else {
+                    som_skipped_reason = Some("No foreground window detected.".to_string());
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                som_skipped_reason =
+                    Some("Windows UI Automation SoM overlay is only supported on Windows.".to_string());
+            }
+        }
+
+        let check = ctx
+            .computer
+            .check_action("", "", None, self_pid, "screenshot", session_id);
+        if !check.allowed {
+            return Ok(json!({
+                "ok": false,
+                "check": check,
+                "message": check.reason,
+            }));
+        }
+
+        match computer_native::capture_screen_bgra_to_file(src_rect, dst_w, dst_h) {
+            Ok(capture) => {
+                let backend_label = match capture.backend.as_str() {
+                    "wgc" => "WGC",
+                    "dxgi" => "DXGI",
+                    _ => "GDI",
+                };
+                return Ok(json!({
+                    "ok": true,
+                    "check": check,
+                    "message": format!(
+                        "Captured native {backend_label} screen ({}x{}) in {}ms",
+                        capture.width, capture.height, capture.elapsed_ms
+                    ),
+                    "displayMetrics": metrics,
+                    "nativeCapture": capture,
+                    "uiTree": som_ui_tree,
+                    "somSkippedReason": som_skipped_reason,
+                }));
+            }
+            Err(err) => {
+                return Ok(make_rejected(
+                    "NATIVE_CAPTURE_FAILED",
+                    format!("Native fast screen capture failed: {err}"),
+                    check.remaining_steps,
+                    false,
+                ));
+            }
+        }
+    }
+
+    if action_kind == "wait_for_settle" {
+        let preflight = ctx.computer.preflight_lease_check(session_id);
+        if !preflight.allowed {
+            return Ok(json!({
+                "ok": false,
+                "check": preflight,
+                "message": preflight.reason,
+            }));
+        }
+        if let Some(aborted) = check_corner_abort() {
+            return Ok(aborted);
+        }
+        let max_wait_ms = params
+            .get("maxWaitMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(5_000)
+            .clamp(200, 15_000);
+        let settle_ms = params
+            .get("settleMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(350)
+            .clamp(120, 3_000);
+        let min_wait_ms = params
+            .get("minWaitMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(200)
+            .clamp(0, max_wait_ms.min(5_000));
+        let poll_interval_ms = params
+            .get("pollIntervalMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(120)
+            .clamp(50, 500);
+        let expect_title_change = params
+            .get("expectTitleChange")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let check = ctx
+            .computer
+            .check_action("", "", None, self_pid, "wait_for_settle", session_id);
+        if !check.allowed {
+            return Ok(json!({
+                "ok": false,
+                "check": check,
+                "message": check.reason,
+            }));
+        }
+
+        let computer_ref = Arc::clone(&ctx.computer);
+        let session_owned = session_id.map(ToOwned::to_owned);
+        let settle_res = computer_native::wait_for_screen_settle(
+            max_wait_ms,
+            settle_ms,
+            min_wait_ms,
+            poll_interval_ms,
+            expect_title_change,
+            move || !computer_ref.preflight_lease_check(session_owned.as_deref()).allowed,
+        );
+        match settle_res {
+            Ok(info) => {
+                record_audit(
+                    "computer.wait_for_settle",
+                    &format!(
+                        "wait_for_settle settled={} in {}ms ({} samples, backend={})",
+                        info.settled, info.elapsed_ms, info.samples, info.backend
+                    ),
+                    json!({
+                        "settled": info.settled,
+                        "elapsedMs": info.elapsed_ms,
+                        "samples": info.samples,
+                        "changed": info.changed,
+                        "titleChanged": info.title_changed,
+                        "backend": info.backend,
+                        "remainingSteps": check.remaining_steps,
+                    }),
+                    "info",
+                );
+                return Ok(json!({
+                    "ok": true,
+                    "check": check,
+                    "message": format!(
+                        "{} in {}ms (samples={}, changed={}, title=\"{}\", backend={})",
+                        if info.settled { "Screen settled" } else { "Wait timeout reached" },
+                        info.elapsed_ms,
+                        info.samples,
+                        info.changed,
+                        info.final_title,
+                        info.backend
+                    ),
+                    "settle": info,
+                }));
+            }
+            Err(err) => {
+                return Ok(make_rejected(
+                    "WAIT_ABORTED",
+                    format!("wait_for_settle aborted: {err}"),
+                    check.remaining_steps,
+                    computer_native::is_cursor_in_abort_corner(),
+                ));
+            }
+        }
+    }
+
     if action_kind == "get_active_window" {
         let check = ctx
             .computer
@@ -2102,26 +2589,6 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
             "activeWindow": active_window,
         }));
     }
-
-    let check_corner_abort = || -> Option<Value> {
-        if computer_native::is_cursor_in_abort_corner() {
-            let _ = ctx.computer.emergency_stop();
-            ctx.uia_refs.clear_all();
-            record_audit(
-                "computer.corner_abort",
-                "Corner-abort failsafe triggered: cursor moved to top-left corner, revoked active lease",
-                json!({ "actionKind": action_kind }),
-                "warn",
-            );
-            return Some(make_rejected(
-                "CORNER_ABORT_TRIGGERED",
-                "Corner-abort failsafe triggered (cursor in top-left corner). Active Computer Use lease has been revoked.".to_string(),
-                0,
-                true,
-            ));
-        }
-        None
-    };
 
     let param_i32 = |key: &str| -> Result<i32> {
         let num = params
@@ -2512,10 +2979,11 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
             let parsed = match computer_native::parse_key_combo(raw_key) {
                 Ok(p) => p,
                 Err(err) => {
+                    let preflight = ctx.computer.preflight_lease_check(session_id);
                     return Ok(make_rejected(
                         "INVALID_OR_BLOCKED_KEY",
                         err.to_string(),
-                        0,
+                        preflight.remaining_steps,
                         false,
                     ));
                 }
@@ -2616,7 +3084,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                                 target_process
                             }
                         ),
-                        0,
+                        preflight.remaining_steps,
                         false,
                     ));
                 };
@@ -2674,12 +3142,13 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 Ok(make_rejected(
                     "UNSUPPORTED_PLATFORM",
                     "Native window focus in host-core is currently supported on Windows.".to_string(),
-                    0,
+                    preflight.remaining_steps,
                     false,
                 ))
             }
         }
-        "ui_tree" => {
+        "ui_tree" | "ui_tree_som" => {
+            let is_som_overlay = action_kind == "ui_tree_som";
             let window_title = params
                 .get("windowTitle")
                 .and_then(Value::as_str)
@@ -2746,25 +3215,37 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                     ));
                 };
 
-                let check = ctx.computer.check_action(
-                    &info.process_name,
-                    &info.title,
-                    Some(info.pid),
-                    self_pid,
-                    "ui_tree",
-                    session_id,
-                );
+                let check = if is_som_overlay {
+                    ctx.computer.validate_target_only(
+                        &info.process_name,
+                        &info.title,
+                        Some(info.pid),
+                        self_pid,
+                        "ui_tree",
+                    )
+                } else {
+                    ctx.computer.check_action(
+                        &info.process_name,
+                        &info.title,
+                        Some(info.pid),
+                        self_pid,
+                        "ui_tree",
+                        session_id,
+                    )
+                };
                 if !check.allowed {
-                    record_audit(
-                        "computer.action_blocked",
-                        &format!("Blocked ui_tree on {}: {}", info.process_name, check.code),
-                        json!({
-                            "code": check.code,
-                            "targetProcess": info.process_name,
-                            "targetTitle": info.title,
-                        }),
-                        "warn",
-                    );
+                    if !is_som_overlay {
+                        record_audit(
+                            "computer.action_blocked",
+                            &format!("Blocked ui_tree on {}: {}", info.process_name, check.code),
+                            json!({
+                                "code": check.code,
+                                "targetProcess": info.process_name,
+                                "targetTitle": info.title,
+                            }),
+                            "warn",
+                        );
+                    }
                     return Ok(json!({
                         "ok": false,
                         "check": check,
@@ -2896,6 +3377,40 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                     ));
                 }
 
+                let required_pattern: Option<&str> = match ui_action {
+                    computer_uia::UiInvokeAction::Invoke => Some("invoke"),
+                    computer_uia::UiInvokeAction::Toggle => Some("toggle"),
+                    computer_uia::UiInvokeAction::Select => Some("select"),
+                    computer_uia::UiInvokeAction::Expand
+                    | computer_uia::UiInvokeAction::Collapse => Some("expand"),
+                    computer_uia::UiInvokeAction::Auto | computer_uia::UiInvokeAction::Focus => None,
+                };
+                let preflight_pattern_unsupported = match required_pattern {
+                    Some(req) => !target.node.patterns.iter().any(|p| p == req),
+                    None => {
+                        matches!(ui_action, computer_uia::UiInvokeAction::Auto)
+                            && target.node.patterns.is_empty()
+                    }
+                };
+                if preflight_pattern_unsupported {
+                    let msg = format!(
+                        "PATTERN_UNSUPPORTED: Control '{}' ({}) does not support requested UIA action.",
+                        target.node.ref_id, target.node.control_type
+                    );
+                    return Ok(json!({
+                        "ok": false,
+                        "check": {
+                            "allowed": false,
+                            "code": "PATTERN_UNSUPPORTED",
+                            "reason": msg,
+                            "remainingSteps": preflight.remaining_steps,
+                        },
+                        "message": msg,
+                        "targetWindow": live_win,
+                        "uiNode": target.node,
+                    }));
+                }
+
                 let check = ctx.computer.check_action(
                     &live_win.process_name,
                     &live_win.title,
@@ -2957,10 +3472,24 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                         }));
                     }
                     Err(err) => {
+                        let msg = err.to_string();
+                        let err_code = msg
+                            .split_once(':')
+                            .map(|(prefix, _)| prefix.trim())
+                            .filter(|p| {
+                                !p.is_empty()
+                                    && p.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+                            })
+                            .unwrap_or("UIA_INVOKE_FAILED");
                         return Ok(json!({
                             "ok": false,
-                            "check": check,
-                            "message": err.to_string(),
+                            "check": {
+                                "allowed": false,
+                                "code": err_code,
+                                "reason": msg,
+                                "remainingSteps": check.remaining_steps,
+                            },
+                            "message": msg,
                             "targetWindow": live_win,
                             "uiNode": target.node,
                         }));
@@ -3040,6 +3569,25 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                     ));
                 }
 
+                if !target.node.patterns.iter().any(|p| p == "value") {
+                    let msg = format!(
+                        "PATTERN_UNSUPPORTED: Control '{}' ({}) does not support pointerless ValuePattern.SetValue.",
+                        target.node.ref_id, target.node.control_type
+                    );
+                    return Ok(json!({
+                        "ok": false,
+                        "check": {
+                            "allowed": false,
+                            "code": "PATTERN_UNSUPPORTED",
+                            "reason": msg,
+                            "remainingSteps": preflight.remaining_steps,
+                        },
+                        "message": msg,
+                        "targetWindow": live_win,
+                        "uiNode": target.node,
+                    }));
+                }
+
                 let check = ctx.computer.check_action(
                     &live_win.process_name,
                     &live_win.title,
@@ -3099,10 +3647,24 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                         }));
                     }
                     Err(err) => {
+                        let msg = err.to_string();
+                        let err_code = msg
+                            .split_once(':')
+                            .map(|(prefix, _)| prefix.trim())
+                            .filter(|p| {
+                                !p.is_empty()
+                                    && p.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+                            })
+                            .unwrap_or("UIA_INVOKE_FAILED");
                         return Ok(json!({
                             "ok": false,
-                            "check": check,
-                            "message": err.to_string(),
+                            "check": {
+                                "allowed": false,
+                                "code": err_code,
+                                "reason": msg,
+                                "remainingSteps": check.remaining_steps,
+                            },
+                            "message": msg,
                             "targetWindow": live_win,
                             "uiNode": target.node,
                         }));
@@ -3416,5 +3978,117 @@ mod tests {
             },
         );
         assert!(resp.error.is_none());
+    }
+
+    #[test]
+    fn computer_rpc_preflight_rejections_preserve_remaining_steps() {
+        let ctx = test_ctx();
+        let enable = dispatch_with_method_code(
+            &ctx,
+            RpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(1)),
+                method: "computer.updateSettings".to_string(),
+                params: json!({
+                    "enabled": true,
+                    "defaultMaxSteps": 7,
+                    "defaultTtlSeconds": 120
+                }),
+            },
+        );
+        assert!(enable.error.is_none());
+
+        let grant = dispatch_with_method_code(
+            &ctx,
+            RpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(2)),
+                method: "computer.requestGrant".to_string(),
+                params: json!({ "sessionId": "s-preflight", "maxSteps": 7, "ttlSeconds": 120 }),
+            },
+        );
+        assert!(grant.error.is_none());
+
+        // Blocked dangerous shortcut preserves accurate remainingSteps (never spoofed as 0)
+        let cad = dispatch_with_method_code(
+            &ctx,
+            RpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(3)),
+                method: "computer.nativeExecute".to_string(),
+                params: json!({
+                    "actionKind": "press_key",
+                    "sessionId": "s-preflight",
+                    "selfPid": 999,
+                    "key": "Ctrl+Alt+Delete"
+                }),
+            },
+        );
+        assert!(cad.error.is_none());
+        let cad_res = cad.result.unwrap();
+        assert_eq!(cad_res["ok"], false);
+        assert_eq!(cad_res["check"]["code"], "INVALID_OR_BLOCKED_KEY");
+        assert_eq!(cad_res["check"]["remainingSteps"], 7);
+
+        // Missing focus_hint window preserves accurate remainingSteps
+        let missing = dispatch_with_method_code(
+            &ctx,
+            RpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(4)),
+                method: "computer.nativeExecute".to_string(),
+                params: json!({
+                    "actionKind": "focus_hint",
+                    "sessionId": "s-preflight",
+                    "selfPid": 999,
+                    "windowTitle": "DefinitelyNoSuchWindow_HostCore_Test_9999"
+                }),
+            },
+        );
+        assert!(missing.error.is_none());
+        let missing_res = missing.result.unwrap();
+        assert_eq!(missing_res["ok"], false);
+        assert_eq!(missing_res["check"]["code"], "WINDOW_NOT_FOUND");
+        assert_eq!(missing_res["check"]["remainingSteps"], 7);
+
+        // ui_tree_som internal action also enforces lease + window checks without burning steps
+        let som_missing = dispatch_with_method_code(
+            &ctx,
+            RpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(5)),
+                method: "computer.nativeExecute".to_string(),
+                params: json!({
+                    "actionKind": "ui_tree_som",
+                    "sessionId": "s-preflight",
+                    "selfPid": 999,
+                    "windowTitle": "DefinitelyNoSuchWindow_SoM_Test_9999"
+                }),
+            },
+        );
+        assert!(som_missing.error.is_none());
+        let som_res = som_missing.result.unwrap();
+        assert_eq!(som_res["ok"], false);
+        assert_eq!(som_res["check"]["code"], "WINDOW_NOT_FOUND");
+        assert_eq!(som_res["check"]["remainingSteps"], 7);
+
+        // check_sensitive_windows fast check preserves lease budget (0 steps burned)
+        let sens = dispatch_with_method_code(
+            &ctx,
+            RpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(6)),
+                method: "computer.nativeExecute".to_string(),
+                params: json!({
+                    "actionKind": "check_sensitive_windows",
+                    "sessionId": "s-preflight",
+                    "selfPid": 999
+                }),
+            },
+        );
+        assert!(sens.error.is_none());
+        let sens_res = sens.result.unwrap();
+        assert_eq!(sens_res["ok"], true);
+        assert_eq!(sens_res["check"]["remainingSteps"], 7);
     }
 }

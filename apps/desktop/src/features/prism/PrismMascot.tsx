@@ -20,21 +20,11 @@ interface PetBody {
   squash: number;
 }
 
-interface PetRenderItem {
-  id: PetSpecies;
-  x: number;
-  y: number;
-  facing: 1 | -1;
-  walking: boolean;
-  phase: number;
-  squash: number;
-  stacked: boolean;
-}
-
 const PET_WIDTH = 28;
 const STACK_STEP_Y = 22;
 const GRAVITY = 960;
 const IDLE_SLEEP_MS = 40_000;
+const ROAM_FRAME_INTERVAL_MS = 42; // ~24fps for idle/running roaming; 60fps while dragging/airborne
 const DUAL_ROSTER: PetSpecies[] = ["cat", "crab"];
 const FULL_ROSTER: PetSpecies[] = ["cat", "crab", "dragon", "whale"];
 
@@ -283,18 +273,14 @@ export function PrismComposerMascots({
   const [rainbow, setRainbow] = useState(false);
   const [sleeping, setSleeping] = useState(false);
   const [bubble, setBubble] = useState<{ petId: PetSpecies; text: string } | null>(null);
-  const [renderItems, setRenderItems] = useState<PetRenderItem[]>(() =>
-    bodiesRef.current.map((b) => ({
-      id: b.id,
-      x: b.x,
-      y: b.y,
-      facing: b.facing,
-      walking: b.walking,
-      phase: b.phase,
-      squash: b.squash,
-      stacked: false,
-    })),
+  const [rosterIds, setRosterIds] = useState<PetSpecies[]>(() =>
+    bodiesRef.current.map((b) => b.id),
   );
+  const outerElRefs = useRef<Map<PetSpecies, HTMLDivElement>>(new Map());
+  const innerElRefs = useRef<Map<PetSpecies, HTMLDivElement>>(new Map());
+  const activeFactionRef = useRef<PetSpecies | null>(null);
+  const sleepingRef = useRef(sleeping);
+  sleepingRef.current = sleeping;
 
   const isRunningRef = useRef(isRunning);
   isRunningRef.current = isRunning;
@@ -308,6 +294,32 @@ export function PrismComposerMascots({
   });
 
   const activeFaction = resolveModelFaction(activeModelId);
+  activeFactionRef.current = activeFaction;
+
+  // Apply GPU-composited transforms directly to DOM nodes without triggering React reconciliation.
+  const applyTransformsToDom = useCallback(() => {
+    const running = isRunningRef.current;
+    const isSleep = sleepingRef.current;
+    const faction = activeFactionRef.current;
+    for (const b of bodiesRef.current) {
+      const outer = outerElRefs.current.get(b.id);
+      const inner = innerElRefs.current.get(b.id);
+      const isFactionLead = faction === b.id;
+      const waddleDeg = !isSleep && b.walking && b.y <= 0.5 ? Math.sin(b.phase) * 5.5 : 0;
+      const runningBounce =
+        !isSleep && running && b.y <= 0.5
+          ? Math.abs(Math.sin(b.phase * 0.85)) * (isFactionLead ? 4.5 : 2.5)
+          : 0;
+      const scaleX = b.facing * (1 + b.squash * 0.14);
+      const scaleY = 1 - b.squash * 0.16;
+      if (outer) {
+        outer.style.transform = `translate3d(${b.x.toFixed(1)}px, ${(-(b.y + runningBounce)).toFixed(1)}px, 0)`;
+      }
+      if (inner) {
+        inner.style.transform = `scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)}) rotate(${waddleDeg.toFixed(1)}deg)`;
+      }
+    }
+  }, []);
 
   const wakeUp = useCallback(() => {
     lastActiveRef.current = Date.now();
@@ -348,6 +360,7 @@ export function PrismComposerMascots({
       };
     });
     bodiesRef.current = next;
+    setRosterIds(next.map((b) => b.id));
     wakeUp();
   }, [fullRoster, wakeUp]);
 
@@ -393,6 +406,10 @@ export function PrismComposerMascots({
 
     let rafId = 0;
     let lastTs = performance.now();
+    let lastCommitTs = 0;
+
+    // Paint initial transforms immediately on wake/mount
+    applyTransformsToDom();
 
     const step = (now: number) => {
       if (document.hidden) {
@@ -401,17 +418,25 @@ export function PrismComposerMascots({
         return;
       }
 
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      const drag = dragRef.current;
+      const bodies = bodiesRef.current;
+      const anyAirborne = bodies.some((b) => !b.stackedOn && (b.y > 0.5 || Math.abs(b.vy) > 5));
+
+      // Throttle ground roaming to ~24fps while keeping dragging/airborne physics at full 60fps.
+      if (!drag && !anyAirborne && now - lastCommitTs < ROAM_FRAME_INTERVAL_MS) {
+        rafId = window.requestAnimationFrame(step);
+        return;
+      }
+      lastCommitTs = now;
+
+      const dt = Math.min(0.08, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
 
       const running = isRunningRef.current;
-      const drag = dragRef.current;
-      const bodies = bodiesRef.current;
       const maxX = Math.max(0, railWidthRef.current - PET_WIDTH);
       const byId = new Map(bodies.map((b) => [b.id, b]));
 
       // Check idle sleep condition (0fps when nobody is flying/dragged and AI is idle)
-      const anyAirborne = bodies.some((b) => !b.stackedOn && (b.y > 0.5 || Math.abs(b.vy) > 5));
       if (!running && !drag && !anyAirborne && Date.now() - lastActiveRef.current > IDLE_SLEEP_MS) {
         setSleeping(true);
         return;
@@ -542,25 +567,13 @@ export function PrismComposerMascots({
         b.facing = host.facing;
       }
 
-      setRenderItems(
-        bodies.map((b) => ({
-          id: b.id,
-          x: b.x,
-          y: b.y,
-          facing: b.facing,
-          walking: b.walking,
-          phase: b.phase,
-          squash: b.squash,
-          stacked: b.stackedOn !== null,
-        })),
-      );
-
+      applyTransformsToDom();
       rafId = window.requestAnimationFrame(step);
     };
 
     rafId = window.requestAnimationFrame(step);
     return () => window.cancelAnimationFrame(rafId);
-  }, [enabled, sleeping, showBubble, t]);
+  }, [enabled, sleeping, showBubble, t, applyTransformsToDom]);
 
   const toggleStackAll = useCallback(
     (anchorId: PetSpecies) => {
@@ -758,68 +771,68 @@ export function PrismComposerMascots({
   return (
     <div
       ref={railRef}
+      style={{ contain: "layout style" }}
       className={`pointer-events-none absolute right-5 bottom-full left-5 z-10 h-0 select-none transition-opacity duration-200 ${
         obscured ? "opacity-20" : "opacity-100"
       }`}
     >
-      {renderItems.map((item) => {
-        const isFactionLead = activeFaction === item.id;
-        const waddleDeg =
-          !sleeping && item.walking && item.y <= 0.5 ? Math.sin(item.phase) * 5.5 : 0;
-        const runningBounce =
-          !sleeping && isRunning && item.y <= 0.5
-            ? Math.abs(Math.sin(item.phase * 0.85)) * (isFactionLead ? 4.5 : 2.5)
-            : 0;
-        const scaleX = item.facing * (1 + item.squash * 0.14);
-        const scaleY = 1 - item.squash * 0.16;
+      {rosterIds.map((petId) => {
+        const body = bodiesRef.current.find((b) => b.id === petId);
+        const initX = body?.x ?? 24;
+        const initY = body?.y ?? 0;
+        const initFacing = body?.facing ?? 1;
+        const isFactionLead = activeFaction === petId;
 
         return (
           <div
-            key={item.id}
+            key={petId}
+            ref={(el) => {
+              if (el) outerElRefs.current.set(petId, el);
+              else outerElRefs.current.delete(petId);
+            }}
             role="application"
             aria-label={t("prismMascotLabel")}
             title={t("prismMascotTooltip")}
             onMouseEnter={wakeUp}
-            onPointerDown={(e) => handlePointerDown(item.id, e)}
+            onPointerDown={(e) => handlePointerDown(petId, e)}
             onPointerMove={handlePointerMove}
-            onPointerUp={(e) => handlePointerUp(item.id, e)}
-            onDoubleClick={(e) => handleDoubleClick(item.id, e)}
-            onContextMenu={(e) => handleContextMenu(item.id, e)}
+            onPointerUp={(e) => handlePointerUp(petId, e)}
+            onDoubleClick={(e) => handleDoubleClick(petId, e)}
+            onContextMenu={(e) => handleContextMenu(petId, e)}
             style={{
-              transform: `translate3d(${item.x.toFixed(1)}px, ${(-(item.y + runningBounce)).toFixed(1)}px, 0)`,
-              bottom: -3,
+              transform: `translate3d(${initX.toFixed(1)}px, ${(-initY).toFixed(1)}px, 0)`,
+              bottom: 2,
+              willChange: "transform",
             }}
             className={`absolute left-0 cursor-grab active:cursor-grabbing ${
               obscured ? "pointer-events-none" : "pointer-events-auto"
             }`}
           >
-            {bubble?.petId === item.id && (
+            {bubble?.petId === petId && (
               <div className="pointer-events-none absolute bottom-full left-1/2 mb-1 -translate-x-1/2 whitespace-nowrap rounded-full border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] shadow-sm backdrop-blur-md">
                 {bubble.text}
               </div>
             )}
 
             <div
-              className={`relative origin-bottom transition-[filter] duration-200 ${
-                rainbow ? "prism-mascot-rainbow" : ""
-              }`}
+              ref={(el) => {
+                if (el) innerElRefs.current.set(petId, el);
+                else innerElRefs.current.delete(petId);
+              }}
+              className={`relative origin-bottom ${rainbow ? "prism-mascot-rainbow" : ""}`}
               style={{
-                transform: `scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)}) rotate(${waddleDeg.toFixed(1)}deg)`,
-                filter: rainbow
-                  ? undefined
-                  : isFactionLead
-                    ? "drop-shadow(0 2px 3px rgba(0, 0, 0, 0.28)) drop-shadow(0 0 6px var(--prism-glow, rgba(129, 140, 248, 0.45)))"
-                    : "drop-shadow(0 2px 3px rgba(0, 0, 0, 0.26))",
+                transform: `scale(${initFacing}, 1)`,
+                willChange: "transform",
               }}
             >
               <PixelSprite
-                species={item.id}
+                species={petId}
                 sleeping={sleeping}
                 active={isFactionLead || isRunning}
               />
             </div>
 
-            {sleeping && !item.stacked && (
+            {sleeping && !body?.stackedOn && (
               <span className="pointer-events-none absolute -top-2 -right-2 font-mono text-[9px] font-semibold text-[var(--text-muted)]">
                 zZ
               </span>

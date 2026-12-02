@@ -429,7 +429,7 @@ const ORCHESTRATOR_PROXY_TOOL_TITLE_RE = /^(?:(?:mcp__[\w-]+__|[\w-]+[/:.])*)?to
 const ORCHESTRATOR_NON_HANDOFF_KINDS = /^(?:edit|write|delete|create|patch|save|read|search)$/i;
 const ORCHESTRATOR_BLOCKED_KINDS = /^(?:edit|write|delete|create|patch|save)$/i;
 const ORCHESTRATOR_BLOCKED_TOOL_RE =
-  /(?:^|[\s/:._-])(write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|patch|create_file|delete_file|remove_file|apply_diff|computer_click|computer_move|computer_drag|computer_scroll|computer_type|computer_press_key|computer_open_url|computer_focus_window|computer_ui_invoke|computer_ui_set_value)(?:$|[\s/:._-])/i;
+  /(?:^|[\s/:._-])(write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|patch|create_file|delete_file|remove_file|apply_diff|computer_batch|computer_click|computer_move|computer_drag|computer_scroll|computer_type|computer_press_key|computer_open_url|computer_focus_window|computer_ui_invoke|computer_ui_set_value|computer_cdp_action)(?:$|[\s/:._-])/i;
 
 /**
  * Identifies legitimate invocations of `orchestrator_exit_plan` / `orchestrator_enter_plan`
@@ -617,7 +617,7 @@ interface TurnAccumulator {
 
 const DANGEROUS_AUTO_TITLE_RE = /\b(delete|remove|drop|reset|format)\b|rm\s+-rf/i;
 const DANGEROUS_AUTO_PROXY_TOOL_RE =
-  /\b(ssh_exec|browser_evaluate|computer_focus_window|computer_click|computer_drag|computer_type|computer_press_key|computer_ui_invoke|computer_ui_set_value)\b/i;
+  /\b(ssh_exec|browser_evaluate|computer_batch|computer_focus_window|computer_click|computer_drag|computer_type|computer_press_key|computer_ui_invoke|computer_ui_set_value|computer_cdp_action)\b/i;
 const DANGEROUS_AUTO_COMMAND_RE =
   /\b(?:rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|remove-item\b[^\n]*-recurse|del\s+\/[a-z]*[sqf]|rmdir\s+\/s|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|git\s+push\b[^\n]*(?:--force|-f\b)|drop\s+(?:table|database|schema)|truncate\s+table|format-volume|mkfs(?:\.[a-z0-9]+)?|dd\s+if=|shutdown\b|reboot\b|cipher\s+\/w|diskpart\b)\b/i;
 
@@ -2152,6 +2152,28 @@ export class AgentBridge {
     }
   }
 
+  private async finalizeOAuthLogin(
+    profileSlug: string,
+    mode: "oauth-personal" | "oauth-business",
+    syncedFromKeychain = false,
+  ): Promise<void> {
+    this.accountTierByProfile.delete(profileSlug);
+    this.officialQuotaByProfile.delete(profileSlug);
+    await this.invalidateRuntimes().catch(() => {});
+    await this.updateConfig({
+      authMethod: mode,
+      cachedAccountTier: null,
+      cachedOfficialQuota: null,
+    }).catch(() => {});
+    this.logger?.log(
+      "acp",
+      "info",
+      `Completed ${mode} login for profile=${profileSlug}${syncedFromKeychain ? " (synced from system keychain)" : ""}`,
+    );
+    void this.prewarm().catch(() => {});
+    void this.fetchOfficialQuota({ force: true }).catch(() => {});
+  }
+
   async startOAuthLogin(
     mode: "oauth-personal" | "oauth-business" = "oauth-personal",
   ): Promise<{ authUrl: string }> {
@@ -2169,6 +2191,10 @@ export class AgentBridge {
       profile: profileDir,
       authMethod: mode,
       networkProxy: cfg.networkProxy,
+      onLoginComplete: async ({ ok, authMethod, syncedFromKeychain }) => {
+        if (!ok) return;
+        await this.finalizeOAuthLogin(active.slug, authMethod, syncedFromKeychain);
+      },
     });
     this.logger?.log("acp", "info", `Started ${mode} login flow for profile=${active.slug}`);
     void this.host
@@ -2196,10 +2222,6 @@ export class AgentBridge {
 
   async submitOAuthCode(codeOrUrl: string): Promise<{ ok: boolean; error?: string }> {
     const res = await this.authManager.submitOAuthCode(codeOrUrl);
-    if (res.ok) {
-      await this.invalidateRuntimes().catch(() => {});
-      void this.prewarm().catch(() => {});
-    }
     return res;
   }
 

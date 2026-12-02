@@ -103,21 +103,41 @@ fn process_matches(candidate: &str, blocked: &str) -> bool {
 fn allows_empty_target_process(action_kind: &str) -> bool {
     matches!(
         action_kind.trim().to_ascii_lowercase().as_str(),
-        "list_sources" | "open_url" | "screenshot" | "get_active_window" | "wait"
+        "list_sources" | "open_url" | "screenshot" | "get_active_window" | "wait" | "wait_for_settle"
     )
 }
 
-fn is_self_target(target_pid: Option<u32>, self_pid: Option<u32>, window_title: &str) -> bool {
+fn is_self_process_family(target_process: &str) -> bool {
+    let norm = normalize_process_name(target_process);
+    let base = strip_process_ext(&norm);
+    base.is_empty()
+        || matches!(
+            base,
+            "electron" | "agy desktop" | "agy-desktop" | "agydesktop"
+        )
+}
+
+fn is_self_target(
+    target_process: &str,
+    target_pid: Option<u32>,
+    self_pid: Option<u32>,
+    window_title: &str,
+) -> bool {
     if let (Some(t), Some(s)) = (target_pid, self_pid) {
         if t == s {
             return true;
         }
     }
+    if !is_self_process_family(target_process) {
+        return false;
+    }
     let lower_title = window_title.trim().to_ascii_lowercase();
     lower_title == "agy desktop"
         || lower_title.starts_with("agy desktop ")
         || lower_title.starts_with("agy desktop -")
-        || lower_title.contains("agy-desktop")
+        || lower_title == "agy-desktop"
+        || lower_title.starts_with("agy-desktop ")
+        || lower_title.starts_with("agy-desktop -")
 }
 
 impl ComputerUseEngine {
@@ -251,7 +271,7 @@ impl ComputerUseEngine {
             .map(|a| a.grant.max_steps.saturating_sub(a.grant.steps_used))
             .unwrap_or(0);
 
-        if is_self_target(target_pid, self_pid, target_window_title) {
+        if is_self_target(target_process, target_pid, self_pid, target_window_title) {
             return ComputerUseCheckResult {
                 allowed: false,
                 code: "SELF_TARGET_BLOCKED".to_string(),
@@ -536,7 +556,7 @@ impl ComputerUseEngine {
                 remaining_steps: 0,
             };
         }
-        if is_self_target(target_pid, self_pid, target_window_title) {
+        if is_self_target(target_process, target_pid, self_pid, target_window_title) {
             return ComputerUseCheckResult {
                 allowed: false,
                 code: "SELF_TARGET_BLOCKED".to_string(),
@@ -590,6 +610,43 @@ impl ComputerUseEngine {
             reason: "Target verified.".to_string(),
             remaining_steps: current_remaining,
         }
+    }
+
+    /// Fast in-memory check over visible OS window `(process_name, title)` pairs so full-screen
+    /// screenshot capture can refuse sensitive/blacklisted windows in <1ms without rendering thumbnails.
+    pub fn find_blocked_visible_window(&self, windows: &[(String, String)]) -> Option<String> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for (proc_raw, title_raw) in windows {
+            let proc_norm = normalize_process_name(proc_raw);
+            let title_lower = title_raw.trim().to_ascii_lowercase();
+            let hit_hard = !proc_norm.is_empty()
+                && HARD_BLOCKED_PROCESSES
+                    .iter()
+                    .any(|blocked| process_matches(&proc_norm, blocked));
+            let hit_custom = !proc_norm.is_empty()
+                && guard
+                    .custom_blocked_processes
+                    .iter()
+                    .any(|blocked| process_matches(&proc_norm, blocked));
+            let hit_title_hard = HARD_BLOCKED_PROCESSES.iter().any(|blocked| {
+                let tok = strip_process_ext(blocked);
+                tok.len() >= 4 && title_lower.contains(tok)
+            });
+            let hit_title_custom = guard.custom_blocked_processes.iter().any(|blocked| {
+                let norm = normalize_process_name(blocked);
+                let tok = strip_process_ext(&norm);
+                tok.len() >= 4 && title_lower.contains(tok)
+            });
+            if hit_hard || hit_custom || hit_title_hard || hit_title_custom {
+                let display = title_raw.trim();
+                return Some(if !display.is_empty() {
+                    display.to_string()
+                } else {
+                    proc_norm
+                });
+            }
+        }
+        None
     }
 }
 
@@ -776,8 +833,8 @@ mod tests {
             assert_eq!(res.code, "UNKNOWN_TARGET_PROCESS_BLOCKED");
         }
 
-        // Legitimate empty target_process for list_sources / open_url / screenshot remains allowed
-        for allowed_action in ["list_sources", "open_url", "screenshot"] {
+        // Legitimate empty target_process for list_sources / open_url / screenshot / wait_for_settle remains allowed
+        for allowed_action in ["list_sources", "open_url", "screenshot", "wait", "wait_for_settle"] {
             let res = engine.check_action("", "", None, Some(999), allowed_action, Some("s1"));
             assert!(res.allowed, "expected empty target to be allowed for '{allowed_action}'");
         }
@@ -907,5 +964,80 @@ mod tests {
         // Emergency stop immediately invalidates active grant for mid-drag/mid-type abort checks
         assert!(engine.emergency_stop());
         assert!(!engine.has_active_valid_grant(Some("sess-1")));
+    }
+
+    #[test]
+    fn third_party_window_with_agy_desktop_title_is_not_self_blocked() {
+        let engine = ComputerUseEngine::new();
+        engine.update_settings(Some(true), Some(10), Some(60), None);
+        let _grant = engine
+            .request_grant(Some("sess-self"), Some(10), Some(60))
+            .expect("grant");
+
+        // Third-party processes whose window titles happen to contain "AGY-Desktop" or "AGY Desktop"
+        // must NOT trigger SELF_TARGET_BLOCKED when PID != self_pid.
+        let explorer = engine.validate_target_only(
+            "explorer.exe",
+            "AGY-Desktop-Windows-EXE - 文件资源管理器",
+            Some(8624),
+            Some(51420),
+            "ui_tree",
+        );
+        assert!(explorer.allowed);
+        assert_eq!(explorer.code, "TARGET_OK");
+
+        let chrome = engine.check_action(
+            "chrome.exe",
+            "AGY Desktop - Release Notes - Google Chrome",
+            Some(1852),
+            Some(51420),
+            "ui_tree",
+            Some("sess-self"),
+        );
+        assert!(chrome.allowed);
+        assert_eq!(chrome.code, "ALLOWED");
+
+        // Another Electron / AGY Desktop instance with matching title still remains blocked.
+        let second_instance = engine.validate_target_only(
+            "AGY Desktop.exe",
+            "AGY Desktop - Workspace",
+            Some(9999),
+            Some(51420),
+            "ui_tree",
+        );
+        assert!(!second_instance.allowed);
+        assert_eq!(second_instance.code, "SELF_TARGET_BLOCKED");
+
+        // Same PID is always blocked regardless of process name or title.
+        let same_pid = engine.validate_target_only(
+            "explorer.exe",
+            "Unrelated Title",
+            Some(51420),
+            Some(51420),
+            "ui_tree",
+        );
+        assert!(!same_pid.allowed);
+        assert_eq!(same_pid.code, "SELF_TARGET_BLOCKED");
+
+        // Fast visible-window sensitive screening catches hard & custom blacklists
+        engine.update_settings(Some(true), Some(10), Some(60), Some(vec!["vaultapp.exe".into()]));
+        assert_eq!(
+            engine.find_blocked_visible_window(&[
+                ("chrome.exe".into(), "NodeSeek".into()),
+                ("explorer.exe".into(), "Documents".into()),
+            ]),
+            None
+        );
+        assert_eq!(
+            engine.find_blocked_visible_window(&[
+                ("chrome.exe".into(), "NodeSeek".into()),
+                ("1password.exe".into(), "1Password Vault".into()),
+            ]),
+            Some("1Password Vault".to_string())
+        );
+        assert_eq!(
+            engine.find_blocked_visible_window(&[("vaultapp.exe".into(), "Secrets".into())]),
+            Some("Secrets".to_string())
+        );
     }
 }

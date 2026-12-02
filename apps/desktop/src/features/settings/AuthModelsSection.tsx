@@ -17,6 +17,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ClipboardPaste,
   Cloud,
   Copy,
   ExternalLink,
@@ -128,6 +129,40 @@ export function AuthModelsSection({
     setOauthUrl(authStatus?.pendingAuthUrl ?? null);
   }, [authStatus?.pendingAuthUrl]);
 
+  // While an OAuth flow is waiting on browser callback, poll auth status every 2s so
+  // localhost auto-callback completion immediately updates the UI & top quota pill without manual reload.
+  useEffect(() => {
+    if (!oauthUrl) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void window.agyDesktop.auth
+        .getStatus()
+        .then(async (latest) => {
+          if (cancelled) return;
+          if (latest.authenticated && !latest.loginInProgress) {
+            window.clearInterval(timer);
+            setOauthUrl(null);
+            setOauthCode("");
+            await Promise.all([
+              refreshAuthAndBinary(),
+              refreshAuthProfiles(),
+              refreshQuotaStatus(),
+            ]);
+            void window.agyDesktop.auth
+              .fetchOfficialQuota({ force: true })
+              .then(() => refreshQuotaStatus())
+              .catch(() => {});
+            showToast(t("authSignedIn"), "success");
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [oauthUrl, refreshAuthAndBinary, refreshAuthProfiles, refreshQuotaStatus, showToast, t]);
+
   useEffect(() => {
     setVertexProject(authStatus?.vertexProject ?? "");
     setVertexLocation(authStatus?.vertexLocation ?? "us-central1");
@@ -136,6 +171,17 @@ export function AuthModelsSection({
 
   const [orchPopoverRole, setOrchPopoverRole] = useState<"planner" | "executor" | null>(null);
   const orchSectionRef = useRef<HTMLDivElement>(null);
+  const oauthCardRef = useRef<HTMLElement>(null);
+  const oauthInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!oauthUrl) return;
+    const raf = window.requestAnimationFrame(() => {
+      oauthCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      oauthInputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [oauthUrl]);
 
   useEffect(() => {
     if (!orchPopoverRole) return;
@@ -342,15 +388,20 @@ export function AuthModelsSection({
     }
   };
 
-  const handleSubmitOAuthCode = async () => {
-    if (!oauthCode.trim() || authBusy) return;
+  const handleSubmitOAuthCode = async (overrideCode?: string) => {
+    const raw = (overrideCode ?? oauthCode).trim();
+    if (!raw || authBusy) return;
     setAuthBusy(true);
     try {
-      const res = await window.agyDesktop.auth.submitOAuthCode(oauthCode.trim());
+      const res = await window.agyDesktop.auth.submitOAuthCode(raw);
       if (res.ok) {
         setOauthUrl(null);
         setOauthCode("");
         await Promise.all([refreshAuthAndBinary(), refreshAuthProfiles(), refreshQuotaStatus()]);
+        void window.agyDesktop.auth
+          .fetchOfficialQuota({ force: true })
+          .then(() => refreshQuotaStatus())
+          .catch(() => {});
         showToast(t("authSignedIn"), "success");
       } else {
         showToast(res.error ?? t("authLoginFailed"), "error");
@@ -359,6 +410,23 @@ export function AuthModelsSection({
       showToast(err instanceof Error ? err.message : t("authLoginFailed"), "error");
     } finally {
       setAuthBusy(false);
+    }
+  };
+
+  const handlePasteAndSubmitOAuth = async () => {
+    if (authBusy) return;
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) {
+        showToast(t("oauthClipboardEmpty"), "info");
+        oauthInputRef.current?.focus();
+        return;
+      }
+      setOauthCode(text);
+      await handleSubmitOAuthCode(text);
+    } catch {
+      oauthInputRef.current?.focus();
+      showToast(t("oauthClipboardEmpty"), "info");
     }
   };
 
@@ -406,6 +474,75 @@ export function AuthModelsSection({
 
   return (
     <div className="flex flex-col gap-4">
+      {/* 0. Active OAuth Code Paste Card — pinned at very top so users never miss Step 2/2 */}
+      {oauthUrl && (
+        <section
+          ref={oauthCardRef}
+          className="rounded-xl border-2 border-[var(--status-warning)]/70 bg-[var(--status-warning)]/10 p-4 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+              <KeyRound className="h-4 w-4 text-[var(--status-warning)]" />
+              <span>{t("oauthStepTitle")}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void window.agyDesktop.preview.openExternal(oauthUrl)}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <ExternalLink className="h-3 w-3" />
+                <span>{t("oauthReopenBrowserBtn")}</span>
+              </button>
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => void handleCancelOAuth()}
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                {t("oauthCancelLogin")}
+              </button>
+            </div>
+          </div>
+          <p className="mt-1.5 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+            {t("oauthPasteHint")}
+          </p>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <input
+              ref={oauthInputRef}
+              type="text"
+              value={oauthCode}
+              onChange={(e) => setOauthCode(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && oauthCode.trim() && !authBusy) {
+                  e.preventDefault();
+                  void handleSubmitOAuthCode();
+                }
+              }}
+              placeholder={t("oauthCodePlaceholder")}
+              className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--status-warning)]"
+            />
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() => void handlePasteAndSubmitOAuth()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+            >
+              <ClipboardPaste className="h-3.5 w-3.5" />
+              <span>{t("oauthPasteAndSubmitBtn")}</span>
+            </button>
+            <button
+              type="button"
+              disabled={authBusy || !oauthCode.trim()}
+              onClick={() => void handleSubmitOAuthCode()}
+              className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            >
+              {t("submitCode")}
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* 1. CLI Binary Runtime & Version Guide (B4-AUTH-5) */}
       <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1162,33 +1299,18 @@ export function AuthModelsSection({
         </div>
 
         {oauthUrl && (
-          <div className="mt-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3">
-            <p className="text-[11px] text-[var(--text-secondary)]">{t("oauthPasteHint")}</p>
-            <div className="mt-2 flex gap-2">
-              <input
-                type="text"
-                value={oauthCode}
-                onChange={(e) => setOauthCode(e.target.value)}
-                placeholder={t("oauthCodePlaceholder")}
-                className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none"
-              />
-              <button
-                type="button"
-                disabled={authBusy || !oauthCode.trim()}
-                onClick={() => void handleSubmitOAuthCode()}
-                className="rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
-              >
-                {t("submitCode")}
-              </button>
-              <button
-                type="button"
-                disabled={authBusy}
-                onClick={() => void handleCancelOAuth()}
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
-              >
-                {t("oauthCancelLogin")}
-              </button>
-            </div>
+          <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-[var(--status-warning)]/50 bg-[var(--status-warning)]/10 px-3 py-2 text-[11px] text-[var(--text-primary)]">
+            <span>{t("oauthWaitingHint")}</span>
+            <button
+              type="button"
+              onClick={() => {
+                oauthCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                oauthInputRef.current?.focus();
+              }}
+              className="shrink-0 rounded-md bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90"
+            >
+              {t("submitCode")}
+            </button>
           </div>
         )}
 

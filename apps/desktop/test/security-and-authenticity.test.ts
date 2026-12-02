@@ -562,4 +562,47 @@ describe("Batch B — Eliminating Stubs & Restoring Real Capabilities", () => {
       }),
     ).toThrow(/metacharacters/i);
   });
+
+  it("uses async safeStorage APIs for SecretStore init preload, re-encryption, write queue & flush", async () => {
+    const dir = makeTempDir("agy-async-sec-");
+    let encryptCalls = 0;
+    const mockAdapter = {
+      isAsyncEncryptionAvailable: async () => true,
+      encryptStringAsync: async (plain: string) => {
+        encryptCalls += 1;
+        return Buffer.from(`ENC(${plain})`, "utf8");
+      },
+      decryptStringAsync: async (buf: Buffer) => {
+        const s = buf.toString("utf8");
+        const m = /^ENC\((.*)\)$/.exec(s);
+        if (!m) throw new Error("bad cipher");
+        return { result: m[1]!, shouldReEncrypt: s === "ENC(rotate-me)" };
+      },
+    };
+
+    // 1. Write asynchronously and flush to disk
+    const s1 = new SecretStore(dir, { storageAdapter: mockAdapter });
+    await s1.init();
+    expect(s1.isEncryptionAvailable()).toBe(true);
+    const res = s1.set("relay-token", "tok-123");
+    expect(res.encrypted).toBe(true);
+    expect(s1.get("relay-token")).toBe("tok-123");
+    s1.set("rotate-key", "rotate-me");
+    s1.set("ephemeral", "temp-val");
+    s1.delete("ephemeral");
+    await s1.flush();
+
+    expect(fs.existsSync(path.join(dir, "secrets", "ephemeral.bin"))).toBe(false);
+    const rawDisk = fs.readFileSync(path.join(dir, "secrets", "relay-token.bin"), "utf8");
+    expect(rawDisk).toBe("AGYSEC1:ENC:ENC(tok-123)");
+
+    // 2. Reload in a fresh store: decrypts into memory & auto-re-encrypts flagged entry
+    const beforeReloadEncrypts = encryptCalls;
+    const s2 = new SecretStore(dir, { storageAdapter: mockAdapter });
+    await s2.init();
+    expect(s2.get("relay-token")).toBe("tok-123");
+    expect(s2.get("rotate-key")).toBe("rotate-me");
+    expect(s2.get("ephemeral")).toBeNull();
+    expect(encryptCalls).toBe(beforeReloadEncrypts + 1);
+  });
 });

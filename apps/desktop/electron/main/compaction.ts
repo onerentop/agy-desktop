@@ -4,8 +4,10 @@ const MAX_FALLBACK_SUMMARY_CHARS = 4600;
 const MAX_LLM_SUMMARY_CHARS = 6500;
 const DEFAULT_MAX_LLM_TRANSCRIPT_CHARS = 42_000;
 const MIN_VALID_LLM_SUMMARY_CHARS = 40;
+export const DEFAULT_COMPACTION_SCREENSHOT_WINDOW = 3;
 
 const FOLLOW_UPS_COMMENT_RE = /<!--\s*FOLLOW_UPS:\s*[\s\S]*?-->/gi;
+const SCREENSHOT_TOOL_NAME_RE = /\b(computer_screenshot|browser_screenshot)\b/i;
 
 export type CompactionStrategy = "llm" | "fallback";
 
@@ -137,6 +139,89 @@ function fitBulletSection(heading: string, items: string[], maxChars: number): s
   return body.length > maxChars ? `${body.slice(0, maxChars - 16)}... [truncated]` : body;
 }
 
+export function isScreenshotToolBlock(block: TranscriptBlock): boolean {
+  if (block.kind !== "tool_call" || !block.payload || typeof block.payload !== "object") {
+    return false;
+  }
+  const p = block.payload as Record<string, unknown>;
+  const title = typeof p.title === "string" ? p.title : "";
+  const toolName = typeof p.toolName === "string" ? p.toolName : "";
+  const rawInputName =
+    p.rawInput &&
+    typeof p.rawInput === "object" &&
+    !Array.isArray(p.rawInput) &&
+    typeof (p.rawInput as Record<string, unknown>).name === "string"
+      ? String((p.rawInput as Record<string, unknown>).name)
+      : "";
+  if (
+    SCREENSHOT_TOOL_NAME_RE.test(title) ||
+    SCREENSHOT_TOOL_NAME_RE.test(toolName) ||
+    SCREENSHOT_TOOL_NAME_RE.test(rawInputName)
+  ) {
+    return true;
+  }
+  const output = typeof p.output === "string" ? p.output : "";
+  return (
+    /^\s*Captured\s+/i.test(output) &&
+    (/Saved file:\s*\S+screenshot-/i.test(output) ||
+      /Coordinate metadata:|Window capture metadata:/i.test(output))
+  );
+}
+
+export function summarizeScreenshotToolBlock(block: TranscriptBlock): string {
+  const p = (block.payload ?? {}) as Record<string, unknown>;
+  const rawOut = typeof p.output === "string" ? p.output.trim() : "";
+  const firstLine =
+    rawOut
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean) ?? "";
+  const savedMatch = rawOut.match(/Saved file:\s*([^\r\n]+)/i);
+  const savedPath = savedMatch?.[1] ? normalizeCompactionPath(savedMatch[1]) : "";
+  const parts: string[] = [];
+  if (firstLine) {
+    parts.push(firstLine.slice(0, 140));
+  }
+  if (savedPath) {
+    parts.push(`file: ${savedPath}`);
+  }
+  return parts.join(" | ") || "screenshot captured";
+}
+
+export function computeScreenshotSlidingWindow(
+  blocks: ReadonlyArray<TranscriptBlock>,
+  keepLatest = DEFAULT_COMPACTION_SCREENSHOT_WINDOW,
+): {
+  prunedIndices: Set<number>;
+  firstPrunedIndex: number | null;
+  prunedCount: number;
+  keptCount: number;
+} {
+  const safeKeep = Math.max(1, Math.round(keepLatest));
+  const shotIndices: number[] = [];
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i];
+    if (b && isScreenshotToolBlock(b)) {
+      shotIndices.push(i);
+    }
+  }
+  if (shotIndices.length <= safeKeep) {
+    return {
+      prunedIndices: new Set<number>(),
+      firstPrunedIndex: null,
+      prunedCount: 0,
+      keptCount: shotIndices.length,
+    };
+  }
+  const toPrune = shotIndices.slice(0, shotIndices.length - safeKeep);
+  return {
+    prunedIndices: new Set<number>(toPrune),
+    firstPrunedIndex: toPrune[0] ?? null,
+    prunedCount: toPrune.length,
+    keptCount: safeKeep,
+  };
+}
+
 /**
  * Deterministic local compaction fallback with normalized path deduplication and
  * per-section character budgets so verbose tool calls never starve Progress & Decisions.
@@ -144,17 +229,24 @@ function fitBulletSection(heading: string, items: string[], maxChars: number): s
 export function buildCompactionSummary(
   blocks: TranscriptBlock[],
   priorCheckpointSummary?: string | null,
+  options?: { screenshotWindowSize?: number },
 ): CompactionSummaryResult {
   const { activeBlocks, estimatedTokensBefore } = extractCompactionSource(
     blocks,
     priorCheckpointSummary,
+  );
+  const shotWindow = computeScreenshotSlidingWindow(
+    activeBlocks,
+    options?.screenshotWindowSize ?? DEFAULT_COMPACTION_SCREENSHOT_WINDOW,
   );
 
   const userGoals: string[] = [];
   const assistantNotes: string[] = [];
   const toolActions: string[] = [];
 
-  for (const b of activeBlocks) {
+  for (let idx = 0; idx < activeBlocks.length; idx += 1) {
+    const b = activeBlocks[idx];
+    if (!b) continue;
     const p = b.payload as Record<string, unknown>;
     if (b.role === "user" && b.kind === "text") {
       const txt = stripNoiseComments(typeof p.text === "string" ? p.text : "");
@@ -163,12 +255,21 @@ export function buildCompactionSummary(
       const txt = stripNoiseComments(typeof p.text === "string" ? p.text : "");
       if (txt) assistantNotes.push(txt.replace(/\s+/g, " ").slice(0, 280));
     } else if (b.kind === "tool_call") {
+      if (shotWindow.prunedIndices.has(idx)) {
+        if (idx === shotWindow.firstPrunedIndex) {
+          toolActions.push(
+            `Screenshot history pruned (${shotWindow.prunedCount} older capture(s) folded; kept latest ${shotWindow.keptCount})`,
+          );
+        }
+        continue;
+      }
       const rawTitle = typeof p.title === "string" ? p.title : "Tool";
       const title = rawTitle.replace(/\s+/g, " ").trim().slice(0, 120);
       const status = typeof p.status === "string" ? p.status : "done";
       const changedList = deduplicateCompactionPaths(p.changedPaths, 4);
-      const entry =
-        changedList.length > 0
+      const entry = isScreenshotToolBlock(b)
+        ? `${title} (${status}) [${summarizeScreenshotToolBlock(b)}]`
+        : changedList.length > 0
           ? `${title} (${status}) [${changedList.join(", ")}]`
           : `${title} (${status})`;
       // Collapse consecutive duplicate tool action lines
@@ -207,9 +308,15 @@ export function buildCompactionSummary(
   };
 }
 
-function formatTranscriptEntriesForLlm(activeBlocks: TranscriptBlock[]): string[] {
+function formatTranscriptEntriesForLlm(
+  activeBlocks: TranscriptBlock[],
+  screenshotWindowSize = DEFAULT_COMPACTION_SCREENSHOT_WINDOW,
+): string[] {
+  const shotWindow = computeScreenshotSlidingWindow(activeBlocks, screenshotWindowSize);
   const entries: string[] = [];
-  for (const b of activeBlocks) {
+  for (let idx = 0; idx < activeBlocks.length; idx += 1) {
+    const b = activeBlocks[idx];
+    if (!b) continue;
     const p = b.payload as Record<string, unknown>;
     if (b.role === "user" && b.kind === "text") {
       const txt = stripNoiseComments(typeof p.text === "string" ? p.text : "");
@@ -225,9 +332,24 @@ function formatTranscriptEntriesForLlm(activeBlocks: TranscriptBlock[]): string[
         entries.push(`[ASSISTANT]\n${truncateHeadTail(txt, 3000)}`);
       }
     } else if (b.kind === "tool_call") {
+      if (shotWindow.prunedIndices.has(idx)) {
+        if (idx === shotWindow.firstPrunedIndex) {
+          entries.push(
+            `[TOOL] Screenshot history window: folded ${shotWindow.prunedCount} older screenshot(s) to save context (kept latest ${shotWindow.keptCount} in active window)`,
+          );
+        }
+        continue;
+      }
       const title =
         typeof p.title === "string" ? p.title.replace(/\s+/g, " ").trim().slice(0, 160) : "Tool";
       const status = typeof p.status === "string" ? p.status : "completed";
+      if (isScreenshotToolBlock(b)) {
+        const line = `[TOOL] ${title} (${status}) | ${summarizeScreenshotToolBlock(b)}`;
+        if (entries[entries.length - 1] !== line) {
+          entries.push(line);
+        }
+        continue;
+      }
       const changed = deduplicateCompactionPaths(p.changedPaths, 6);
       const rawOut = typeof p.output === "string" ? p.output.trim() : "";
       const outSnippet = rawOut ? truncateHeadTail(rawOut, status === "failed" ? 500 : 280) : "";

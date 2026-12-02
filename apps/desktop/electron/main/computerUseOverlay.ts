@@ -72,7 +72,9 @@ function sanitizeAccentRgb(raw?: string): string {
 }
 
 /**
- * Zero-JS fullscreen transparent edge-glow overlay HTML shown while AI Computer Use is active.
+ * Zero-JS fullscreen transparent edge indicator HTML shown while AI Computer Use is active.
+ * Renders a completely static hairline border with ZERO continuous CSS animations or fullscreen
+ * `box-shadow` repaints so the transparent overlay window consumes 0% CPU/GPU between frames.
  */
 export function buildComputerUseEdgeGlowHtml(params?: { accentRgb?: string }): string {
   const rgb = sanitizeAccentRgb(params?.accentRgb);
@@ -81,8 +83,8 @@ export function buildComputerUseEdgeGlowHtml(params?: { accentRgb?: string }): s
     "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; img-src 'none'; form-action 'none';\">",
     "<style>",
     "html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;pointer-events:none;}",
-    `@keyframes agyEdgePulse{0%,100%{box-shadow:inset 0 0 0 3px rgba(${rgb},0.85),inset 0 0 26px rgba(${rgb},0.35);}50%{box-shadow:inset 0 0 0 4px rgba(${rgb},1),inset 0 0 42px rgba(${rgb},0.55);}}`,
-    `.frame{position:fixed;inset:0;pointer-events:none;animation:agyEdgePulse 2.2s ease-in-out infinite;}`,
+    `@keyframes agyEdgePulse{0%,100%{opacity:0.65;}50%{opacity:0.95;}}`,
+    `.frame{box-sizing:border-box;position:fixed;inset:0;border:3px solid rgba(${rgb},0.85);pointer-events:none;}`,
     "</style></head><body><div class='frame'></div></body></html>",
   ].join("");
 }
@@ -98,6 +100,7 @@ export class ComputerUseOverlayHud {
   private tickTimer: NodeJS.Timeout | null = null;
   private latestPolicy: ComputerUsePolicyState | null = null;
   private lastActionLabel: string | null = null;
+  private lastRenderedHtml: string | null = null;
   private shortcutLabel = "Ctrl+Shift+F12";
   private readonly onEmergencyStop: () => void;
   private readonly onLeaseExpired?: () => void;
@@ -159,10 +162,12 @@ export class ComputerUseOverlayHud {
       }
     }
     this.edgeWin = null;
+    this.lastRenderedHtml = null;
   }
 
   private ensureTickTimer(): void {
     if (this.tickTimer) return;
+    // Check lease expiry and refresh HUD every 5s (instead of 1s full-page loadURL churn).
     this.tickTimer = setInterval(() => {
       const policy = this.latestPolicy;
       const grant = policy?.activeGrant;
@@ -172,7 +177,7 @@ export class ComputerUseOverlayHud {
         return;
       }
       this.renderHtml();
-    }, 1000);
+    }, 5000);
     this.tickTimer.unref?.();
   }
 
@@ -261,7 +266,9 @@ export class ComputerUseOverlayHud {
     });
 
     try {
-      edgeWin.setIgnoreMouseEvents(true, { forward: true });
+      // Do NOT pass `{ forward: true }` on Windows: mouse-event forwarding hooks every OS
+      // mouse-move across the fullscreen transparent overlay and causes severe UI sluggishness.
+      edgeWin.setIgnoreMouseEvents(true);
       edgeWin.setAlwaysOnTop(true, "screen-saver");
       edgeWin.setContentProtection(true);
     } catch {
@@ -290,7 +297,14 @@ export class ComputerUseOverlayHud {
     if (!this.win || this.win.isDestroyed() || !this.latestPolicy?.activeGrant) return;
     const grant = this.latestPolicy.activeGrant;
     const remainingSteps = Math.max(0, grant.maxSteps - grant.stepsUsed);
-    const remainingSeconds = Math.max(0, Math.ceil((grant.expiresAt - Date.now()) / 1000));
+    const rawRemainingSeconds = Math.max(0, Math.ceil((grant.expiresAt - Date.now()) / 1000));
+    // Quantize countdown display to 10s buckets when >60s (5s buckets under 60s) so we avoid
+    // rebuilding the Electron HUD page every second while keeping remaining time accurate.
+    const bucket = rawRemainingSeconds > 60 ? 10 : 5;
+    const remainingSeconds =
+      rawRemainingSeconds <= 5
+        ? rawRemainingSeconds
+        : Math.ceil(rawRemainingSeconds / bucket) * bucket;
     const html = buildComputerUseHudHtml({
       remainingSteps,
       maxSteps: grant.maxSteps,
@@ -298,6 +312,10 @@ export class ComputerUseOverlayHud {
       lastActionLabel: this.lastActionLabel,
       shortcutLabel: this.shortcutLabel,
     });
+    if (html === this.lastRenderedHtml && this.win.isVisible()) {
+      return;
+    }
+    this.lastRenderedHtml = html;
     void this.win
       .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
       .then(() => {

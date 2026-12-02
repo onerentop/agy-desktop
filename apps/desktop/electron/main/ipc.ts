@@ -938,11 +938,13 @@ export function registerIpcHandlers(deps: {
 
   // Token Usage Stats
   handleTrusted("stats:tokenUsage", (_ev, days?: number) =>
-    host.call("stats.tokenUsage", { days }),
+    host.call("stats.tokenUsage", { days, tzOffsetMinutes: -new Date().getTimezoneOffset() }),
   );
   handleTrusted("stats:unifiedUsage", async (ev, days?: number) => {
     assertTrustedIpcSender(ev);
-    const desktopDbStats = await host.call("stats.tokenUsage", { days }).catch(() => null);
+    const desktopDbStats = await host
+      .call("stats.tokenUsage", { days, tzOffsetMinutes: -new Date().getTimezoneOffset() })
+      .catch(() => null);
     return scanLocalAntigravityUsage({
       days,
       desktopDataDirs: Array.from(new Set([activeDataDir, defaultDataDir].filter(Boolean))),
@@ -3934,12 +3936,22 @@ export function registerIpcHandlers(deps: {
         defaultMaxSteps?: number;
         defaultTtlSeconds?: number;
         customBlockedProcesses?: string[];
+        cdpEnabled?: boolean;
+        cdpPort?: number;
       },
     ) => {
       assertTrustedIpcSender(ev);
       return computerUse.updateSettings(input);
     },
   );
+  handleTrusted("computer:cdpStatus", (ev, port?: number) => {
+    assertTrustedIpcSender(ev);
+    return computerUse.getCdpStatus(port);
+  });
+  handleTrusted("computer:cdpLaunch", (ev, port?: number) => {
+    assertTrustedIpcSender(ev);
+    return computerUse.launchCdpBrowser(port);
+  });
   handleTrusted(
     "computer:requestGrant",
     (ev, input?: { sessionId?: string | null; maxSteps?: number; ttlSeconds?: number }) => {

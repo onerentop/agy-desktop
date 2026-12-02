@@ -752,6 +752,10 @@ export interface TokenUsageStats {
   byDay: TokenUsageDay[];
   byModel: TokenUsageModel[];
   byProject: TokenUsageProject[];
+  /** Earliest turn `startedAt` (epoch ms) in SQLite that persisted `cached_read_tokens > 0`. */
+  earliestCachedTurnAt?: number | null;
+  /** Mapping from `sessions.acp_session_id` (brain conversation id) to `sessions.model_id`. */
+  acpSessionModelMap?: Record<string, string>;
 }
 
 export type UnifiedUsageSource = "desktop-db" | "desktop-transcript" | "cli" | "ide";
@@ -2464,6 +2468,38 @@ export interface ComputerUsePolicyState {
   hardBlockedProcesses: string[];
   customBlockedProcesses: string[];
   activeGrant: ComputerUseGrant | null;
+  /** Whether external Chrome/Edge CDP fast-path probing & control is enabled (default true). */
+  cdpEnabled?: boolean;
+  /** Preferred localhost CDP debugging port (1024..65535, default 9222). */
+  cdpPort?: number;
+}
+
+export interface ComputerCdpTabSummary {
+  id: string;
+  title: string;
+  url: string;
+}
+
+export interface ComputerCdpStatus {
+  cdpEnabled: boolean;
+  configuredPort: number;
+  connected: boolean;
+  port: number;
+  browser?: string;
+  protocolVersion?: string;
+  tabCount: number;
+  tabs: ComputerCdpTabSummary[];
+  hint?: string;
+  launchCommand: string;
+}
+
+export interface ComputerCdpLaunchResult {
+  ok: boolean;
+  port: number;
+  browserName?: string;
+  execPath?: string;
+  message: string;
+  status: ComputerCdpStatus;
 }
 
 export interface ComputerUseCheckResult {
@@ -2501,18 +2537,37 @@ export interface ComputerDisplayMetrics {
   nativeControlSupported: boolean;
 }
 
+export interface ComputerSomMark {
+  refId: string;
+  controlType: string;
+  name: string;
+  patterns: string[];
+  /** Bounding box in the returned screenshot image pixel space */
+  box: ComputerRect;
+  /** Center point in the returned screenshot image pixel space */
+  center: { x: number; y: number };
+}
+
 export interface ComputerScreenshotMeta {
   imageWidth: number;
   imageHeight: number;
   sourceKind: "screen" | "window";
   sourceName: string;
-  /** Physical virtual-screen rectangle represented by this screenshot image */
-  region: ComputerRect;
+  /** Physical virtual-screen rectangle represented by this screenshot image (`null` for unmapped single-window captures) */
+  region: ComputerRect | null;
   scaleFactor: number;
   virtualScreen: ComputerRect;
   cursorX: number;
   cursorY: number;
   foregroundWindow: ComputerWindowInfo | null;
+  /** Whether Set-of-Marks (SoM) UIA numbered overlays were drawn onto the image */
+  annotated?: boolean;
+  /** Numbered UIA controls rendered onto the screenshot when `annotated` is true */
+  somMarks?: ComputerSomMark[];
+  /** Non-fatal reason why SoM overlay was skipped (e.g., foreground window is self/blocked or non-Windows) */
+  somSkippedReason?: string;
+  /** Encoded image MIME type (`image/jpeg` for fast compressed transport or `image/png` fallback) */
+  mimeType?: "image/jpeg" | "image/png";
 }
 
 export interface ComputerCaptureSource {
@@ -2568,9 +2623,23 @@ export type ComputerActionKind =
   | "type_text"
   | "press_key"
   | "wait"
+  | "wait_for_settle"
   | "ui_tree"
   | "ui_invoke"
   | "ui_set_value";
+
+export type ComputerScreenshotDetail = "fast" | "standard" | "high";
+
+export interface ComputerScreenSettleInfo {
+  settled: boolean;
+  elapsedMs: number;
+  samples: number;
+  changed: boolean;
+  titleChanged: boolean;
+  finalTitle: string;
+  lastDiffScore: number;
+  backend: string;
+}
 
 export interface ComputerActionInput {
   kind: ComputerActionKind;
@@ -2595,7 +2664,15 @@ export interface ComputerActionInput {
   submit?: boolean;
   key?: string;
   durationMs?: number;
+  maxWaitMs?: number;
+  settleMs?: number;
+  minWaitMs?: number;
+  pollIntervalMs?: number;
+  expectTitleChange?: boolean;
   region?: { x: number; y: number; width: number; height: number };
+  detail?: ComputerScreenshotDetail;
+  annotate?: boolean;
+  maxMarks?: number;
   refId?: string;
   uiAction?: ComputerUiInvokeAction;
   maxDepth?: number;
@@ -2618,6 +2695,7 @@ export interface ComputerActionResult {
   uiTree?: ComputerUiTreeSnapshot;
   uiNode?: ComputerUiNode;
   executedPattern?: string;
+  settle?: ComputerScreenSettleInfo;
 }
 
 export interface ComputerGrantNeededEvent {

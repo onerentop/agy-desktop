@@ -12,10 +12,23 @@ import {
   VISUAL_RENDER_THEME_GUIDE,
   VISUAL_RENDER_TOOL_NAME,
 } from "@agy-desktop/shared";
-import type { ComputerUseService } from "./computerUseService.ts";
+import {
+  type ComputerUseService,
+  formatComputerScreenshotMetaLines,
+} from "./computerUseService.ts";
 import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
+import {
+  cdpClickSelector,
+  cdpEvalTab,
+  cdpFillSelector,
+  cdpNavigateTab,
+  cdpSnapshotTab,
+  discoverChromeCdpEndpoint,
+  listChromeCdpTabs,
+} from "./externalChromeCdp.ts";
 import type { PreviewBrowserController } from "./previewView.ts";
 import type { RemoteSshService } from "./remoteSshService.ts";
+import { ScreenshotHistoryWindow } from "./screenshotHistoryWindow.ts";
 import {
   McpSessionTokenRegistry,
   SESSION_ORCHESTRATION_MCP_TOOLS,
@@ -332,6 +345,11 @@ const BROWSER_MCP_TOOLS: McpToolDefinition[] = [
           type: "string",
           description: "Optional tab ID (defaults to active tab).",
         },
+        forceImage: {
+          type: "boolean",
+          description:
+            "If true, always attach the inline PNG even when visually identical to the immediately preceding screenshot (default: false; unchanged frames omit duplicate image bytes to save context tokens).",
+        },
       },
       additionalProperties: false,
     },
@@ -394,7 +412,7 @@ const COMPUTER_USE_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "computer_screenshot",
     description:
-      "Capture a high-legibility guarded OS screen or window screenshot (up to 1440px) with exact coordinate metadata for click/drag inverse mapping. Pass `region` to zoom into a dense UI area at native 1:1 resolution.",
+      "Capture a high-legibility guarded OS screen or window screenshot (up to 1440px) with exact coordinate metadata for click/drag inverse mapping. Pass `region` to zoom into a dense UI area at native 1:1 resolution, or pass `annotate: true` to draw Set-of-Marks (SoM) numbered boxes (`u1`, `u2`, ...) directly onto the screenshot with matching UIA refIds ready for `computer_ui_invoke` / `computer_ui_set_value`.",
     inputSchema: {
       type: "object",
       properties: {
@@ -423,6 +441,26 @@ const COMPUTER_USE_MCP_TOOLS: McpToolDefinition[] = [
           type: "string",
           enum: ["screenshot", "normalized_1000", "screen"],
           description: "Coordinate space for `region` (default: 'screenshot').",
+        },
+        detail: {
+          type: "string",
+          enum: ["fast", "standard", "high"],
+          description:
+            "Screenshot detail tier: 'fast' (1024px JPEG q65, ~35-55KB, ideal for rapid scanning without MCP payload offload), 'standard' (1440px JPEG q80, default), or 'high' (1600px JPEG q88).",
+        },
+        annotate: {
+          type: "boolean",
+          description:
+            "If true (Windows UIA), draws Set-of-Marks (SoM) numbered bounding boxes (`u1`, `u2`, ...) directly on the screenshot and populates matching UIA refIds without consuming an extra lease step (default: false).",
+        },
+        maxMarks: {
+          type: "number",
+          description: "Optional maximum number of SoM numbered badges to draw when `annotate: true` (1..100, default: 40).",
+        },
+        forceImage: {
+          type: "boolean",
+          description:
+            "If true, always attach the inline PNG even when visually identical to the immediately preceding screenshot (default: false; unchanged frames omit duplicate image bytes to save context tokens).",
         },
       },
       additionalProperties: false,
@@ -674,6 +712,206 @@ const COMPUTER_USE_MCP_TOOLS: McpToolDefinition[] = [
         value: {
           type: "string",
           description: "Text value to assign (0..2000 characters; empty string clears the field).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_wait_for_settle",
+    description:
+      "EVENT-DRIVEN SMART WAIT (PREFERRED OVER BLIND computer_wait): Polls tiny 96x54 luminance thumbnails via native DXGI/GDI plus foreground window title until page loading/animation settles cleanly (not stuck on 'Untitled'/'Loading...'), returning immediately when ready instead of wasting fixed sleep delays.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        maxWaitMs: {
+          type: "number",
+          description: "Maximum time to wait in milliseconds (200..15000, default 5000).",
+        },
+        settleMs: {
+          type: "number",
+          description: "Required continuous visually stable duration in ms before returning (120..3000, default 350).",
+        },
+        minWaitMs: {
+          type: "number",
+          description: "Minimum elapsed ms before declaring settled (0..5000, default 200).",
+        },
+        pollIntervalMs: {
+          type: "number",
+          description: "Sampling interval in ms (50..500, default 120).",
+        },
+        expectTitleChange: {
+          type: "boolean",
+          description: "If true, waits until the foreground window title changes from its initial value before settling (great right after navigating or opening a URL).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_cdp_status",
+    description:
+      "EXTERNAL CHROME FAST-PATH DISCOVERY (0 LEASE STEPS): Probes localhost Chrome/Edge DevTools Protocol (CDP, default ports 9222-9224) and lists attachable browser tabs. When connected, prefer `computer_cdp_snapshot` / `computer_cdp_action` for 10x faster millisecond DOM/JS browser control.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        port: {
+          type: "number",
+          description: "Optional local CDP port (1024..65535, defaults to AGY_CHROME_CDP_PORT or probing 9222..9224).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_cdp_snapshot",
+    description:
+      "EXTERNAL CHROME FAST DOM SNAPSHOT (10x FASTER THAN VISUAL SCREENSHOTS): Reads a live tab's title, URL, visible text excerpt, and interactive elements with CSS selectors directly over local CDP without moving the physical mouse. Enforces Computer Use lease & audit policy.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        port: { type: "number", description: "Optional local CDP port." },
+        tabId: { type: "string", description: "Optional exact tab ID from computer_cdp_status." },
+        tabQuery: { type: "string", description: "Optional partial title or URL match to pick the target tab." },
+        maxElements: { type: "number", description: "Max interactive elements to return (5..120, default 50)." },
+        maxTextChars: { type: "number", description: "Max visible page text characters (400..12000, default 4000)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_cdp_action",
+    description:
+      "EXTERNAL CHROME FAST DOM ACTION: Execute a deterministic `navigate`, `click`, `fill`, or `eval` directly inside a local CDP-enabled Chrome/Edge tab with built-in auto-waiting and zero mouse hijacking. Enforces Computer Use lease, http(s) URL allowlist, and audit logging.",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: {
+          type: "string",
+          enum: ["navigate", "click", "fill", "eval"],
+          description: "CDP action to perform.",
+        },
+        port: { type: "number", description: "Optional local CDP port." },
+        tabId: { type: "string", description: "Optional exact tab ID from computer_cdp_status." },
+        tabQuery: { type: "string", description: "Optional partial title or URL match to pick the target tab." },
+        url: { type: "string", description: "Target http(s) URL for action='navigate'." },
+        selector: { type: "string", description: "CSS selector for action='click' or action='fill'." },
+        value: { type: "string", description: "Text value for action='fill'." },
+        submit: { type: "boolean", description: "If true, submits the form / presses Enter after action='fill'." },
+        expression: { type: "string", description: "JavaScript expression to evaluate for action='eval'." },
+        waitMs: { type: "number", description: "Auto-wait timeout in ms for navigation/selector readiness." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "computer_batch",
+    description:
+      "FAST MULTI-ACTION CHAINING (PREFERRED FOR 2+ DETERMINISTIC STEPS): Execute an ordered array of up to 12 Computer Use actions locally in one turn (e.g. open_url -> wait_for_settle -> screenshot -> scroll -> screenshot) to cut LLM round-trips by 3x-5x. Every step still enforces full lease budget, security blacklist, self-target guard, and emergency stop; aborts immediately on first error when stopOnError=true (default). When 2..4 `screenshot` steps run inside one batch and `contactSheet` is true (default), all captured frames are tiled into a single high-resolution `#1..#4` contact sheet (`1x2` vertical stack for 2 frames, `2x2` grid for 3..4 frames) so nothing is dropped. For text/control inspection without visual payload, pass `uiSummaryAfter: true` for zero-image, zero-offload plain-text UIA output.",
+    inputSchema: {
+      type: "object",
+      required: ["steps"],
+      properties: {
+        steps: {
+          type: "array",
+          minItems: 1,
+          maxItems: 12,
+          description:
+            "Ordered sequence of 1..12 actions. Each item specifies `action` ('click'|'move'|'drag'|'scroll'|'type'|'press_key'|'wait'|'wait_for_settle'|'focus_window'|'open_url'|'ui_invoke'|'ui_set_value'|'screenshot') plus that action's parameters.",
+          items: {
+            type: "object",
+            required: ["action"],
+            properties: {
+              action: {
+                type: "string",
+                enum: [
+                  "click",
+                  "move",
+                  "drag",
+                  "scroll",
+                  "type",
+                  "press_key",
+                  "wait",
+                  "wait_for_settle",
+                  "focus_window",
+                  "open_url",
+                  "ui_invoke",
+                  "ui_set_value",
+                  "screenshot",
+                ],
+              },
+              x: { type: "number" },
+              y: { type: "number" },
+              fromX: { type: "number" },
+              fromY: { type: "number" },
+              toX: { type: "number" },
+              toY: { type: "number" },
+              button: { type: "string", enum: ["left", "right", "middle"] },
+              clicks: { type: "number" },
+              modifiers: { type: "array", items: { type: "string" } },
+              deltaX: { type: "number" },
+              deltaY: { type: "number" },
+              coordinateSpace: {
+                type: "string",
+                enum: ["screenshot", "normalized_1000", "screen"],
+              },
+              text: { type: "string" },
+              submit: { type: "boolean" },
+              key: { type: "string" },
+              durationMs: { type: "number" },
+              maxWaitMs: { type: "number" },
+              settleMs: { type: "number" },
+              minWaitMs: { type: "number" },
+              pollIntervalMs: { type: "number" },
+              expectTitleChange: { type: "boolean" },
+              windowTitle: { type: "string" },
+              targetProcess: { type: "string" },
+              url: { type: "string" },
+              refId: { type: "string" },
+              uiAction: {
+                type: "string",
+                enum: ["auto", "invoke", "toggle", "select", "expand", "collapse", "focus"],
+              },
+              value: { type: "string" },
+              detail: { type: "string", enum: ["fast", "standard", "high"] },
+              annotate: { type: "boolean" },
+              maxMarks: { type: "number" },
+              forceImage: { type: "boolean" },
+            },
+          },
+        },
+        stopOnError: {
+          type: "boolean",
+          description: "Stop executing remaining steps immediately if any step fails or is blocked (default: true).",
+        },
+        screenshotAfter: {
+          type: "boolean",
+          description:
+            "If true and the last executed step is not already a screenshot, automatically capture a final screenshot after the chain completes.",
+        },
+        uiSummaryAfter: {
+          type: "boolean",
+          description:
+            "If true and the last executed step is not already ui_tree, appends a compact plain-text UI Automation control summary of the foreground window (zero image payload / zero resource offload, eliminating an extra read_file turn when visuals are not needed).",
+        },
+        detail: {
+          type: "string",
+          enum: ["fast", "standard", "high"],
+          description: "Default screenshot detail tier for `screenshotAfter` and batch screenshot steps (default: 'standard'; pass 'fast' for lightweight 1024px captures).",
+        },
+        contactSheet: {
+          type: "boolean",
+          description:
+            "If true (default) and the batch captures 2..4 screenshots, tiles them into a single high-resolution numbered `#1..#4` contact sheet image (`1x2` vertical stack for 2 frames, `2x2` grid for 3..4 frames).",
+        },
+        annotate: {
+          type: "boolean",
+          description: "Optional Set-of-Marks (SoM) overlay flag for the automatic `screenshotAfter` capture.",
+        },
+        maxMarks: {
+          type: "number",
+          description: "Optional max SoM marks for the automatic `screenshotAfter` capture.",
         },
       },
       additionalProperties: false,
@@ -1198,6 +1436,7 @@ export class BuiltInBrowserMcpServer {
     | null = null;
   private server: http.Server | null = null;
   private port: number | null = null;
+  private readonly screenshotWindow = new ScreenshotHistoryWindow();
 
   constructor(options: {
     browser: PreviewBrowserController;
@@ -1292,24 +1531,27 @@ export class BuiltInBrowserMcpServer {
 
   revokeSessionToken(sessionId: string): void {
     this.sessionTokens.revokeSession(sessionId);
+    this.screenshotWindow.clearSession(sessionId);
   }
 
   rebindSessionToken(fromSessionId: string, toSessionId: string): boolean {
+    this.screenshotWindow.rebindSession(fromSessionId, toSessionId);
     return this.sessionTokens.rebindSession(fromSessionId, toSessionId);
   }
 
-  private persistScreenshot(dataBase64: string): string | null {
+  private persistScreenshot(dataBase64: string, mimeType = "image/png"): string | null {
     if (!this.screenshotsDir) return null;
     try {
       fs.mkdirSync(this.screenshotsDir, { recursive: true });
-      const fileName = `screenshot-${Date.now()}-${crypto.randomBytes(3).toString("hex")}.png`;
+      const ext = mimeType === "image/jpeg" ? "jpg" : "png";
+      const fileName = `screenshot-${Date.now()}-${crypto.randomBytes(3).toString("hex")}.${ext}`;
       const fullPath = path.join(this.screenshotsDir, fileName);
       fs.writeFileSync(fullPath, Buffer.from(dataBase64, "base64"));
 
       // Prune oldest screenshots to avoid unbounded disk growth
       const entries = fs
         .readdirSync(this.screenshotsDir)
-        .filter((f) => f.startsWith("screenshot-") && f.endsWith(".png"))
+        .filter((f) => f.startsWith("screenshot-") && (f.endsWith(".png") || f.endsWith(".jpg")))
         .sort();
       if (entries.length > MAX_SAVED_SCREENSHOTS) {
         for (const stale of entries.slice(0, entries.length - MAX_SAVED_SCREENSHOTS)) {
@@ -1664,7 +1906,7 @@ export class BuiltInBrowserMcpServer {
         }
         if (selected.includeComputerUse) {
           parts.push(
-            "Guarded Computer Use tools (computer_status/computer_list_sources/computer_get_active_window/computer_ui_tree/computer_ui_invoke/computer_ui_set_value/computer_screenshot/computer_click/computer_move/computer_drag/computer_scroll/computer_type/computer_press_key/computer_wait/computer_open_url/computer_focus_window) are available when enabled with an active user lease. Prefer pointerless Windows UI Automation (computer_ui_tree -> computer_ui_invoke / computer_ui_set_value) first so the user's physical mouse cursor is never hijacked; fall back to computer_screenshot + DPI-mapped computer_click/computer_type for custom-drawn apps.",
+            "Guarded Computer Use tools (computer_status/computer_list_sources/computer_get_active_window/computer_ui_tree/computer_ui_invoke/computer_ui_set_value/computer_screenshot/computer_batch/computer_click/computer_move/computer_drag/computer_scroll/computer_type/computer_press_key/computer_wait/computer_open_url/computer_focus_window) are available when enabled with an active user lease. Prefer pointerless Windows UI Automation (computer_ui_tree -> computer_ui_invoke / computer_ui_set_value) first so the user's physical mouse cursor is never hijacked; use computer_batch to chain 2+ deterministic steps (e.g. click -> type -> wait -> screenshot) in one turn for 3x-5x faster execution.",
           );
         }
         if (selected.includeRemoteSsh) {
@@ -1810,7 +2052,7 @@ export class BuiltInBrowserMcpServer {
     } else if (this.remoteSsh && name.startsWith("ssh_")) {
       result = await this.handleRemoteSshToolCall(name, args, callerSessionId);
     } else {
-      result = await this.handleToolCall(name, args);
+      result = await this.handleToolCall(name, args, callerSessionId);
     }
     return compactMcpToolResult(result);
   }
@@ -2199,6 +2441,11 @@ export class BuiltInBrowserMcpServer {
           rx !== undefined && ry !== undefined && rw !== undefined && rh !== undefined
             ? { x: rx, y: ry, width: rw, height: rh }
             : undefined;
+        const rawDetail = asString(args.detail);
+        const detail =
+          rawDetail === "fast" || rawDetail === "standard" || rawDetail === "high"
+            ? rawDetail
+            : undefined;
         const res = await cu.executeAction({
           kind: "screenshot",
           sessionId: callerSessionId,
@@ -2206,39 +2453,57 @@ export class BuiltInBrowserMcpServer {
           targetProcess: asString(args.targetProcess),
           region,
           coordinateSpace: parseCoordSpace(),
+          detail,
+          annotate: args.annotate === true,
+          maxMarks: asNumber(args.maxMarks),
         });
         if (!res.ok || !res.capturedDataUrl) {
           return formatActionResult(res);
         }
-        const base64 = res.capturedDataUrl.replace(/^data:image\/\w+;base64,/, "");
-        const savedPath = this.persistScreenshot(base64);
         const meta = res.screenshotMeta;
+        const mimeType =
+          meta?.mimeType ??
+          (res.capturedDataUrl.startsWith("data:image/jpeg") ? "image/jpeg" : "image/png");
+        const base64 = res.capturedDataUrl.replace(/^data:image\/\w+;base64,/, "");
+        const savedPath = this.persistScreenshot(base64, mimeType);
+        const sourceSignature = [
+          meta?.sourceKind ?? "screen",
+          meta?.sourceName ?? "",
+          meta?.region
+            ? `${meta.region.left},${meta.region.top},${meta.region.width}x${meta.region.height}`
+            : "unmapped",
+          meta?.annotated ? "som" : "raw",
+        ].join("|");
+        const windowDecision = this.screenshotWindow.recordCapture({
+          sessionId: callerSessionId,
+          tool: "computer_screenshot",
+          sourceSignature,
+          label: meta?.sourceName ?? res.message,
+          width: meta?.imageWidth ?? 0,
+          height: meta?.imageHeight ?? 0,
+          dataBase64: base64,
+          savedPath,
+          forceImage: asBoolean(args.forceImage),
+        });
         const lines = [
           `${res.message} (remainingSteps=${res.check.remainingSteps})`,
-          ...(meta
-            ? [
-                `Coordinate metadata: image=${meta.imageWidth}x${meta.imageHeight}, physicalRegion=(${meta.region.left},${meta.region.top},${meta.region.width}x${meta.region.height}), scaleFactor=${meta.scaleFactor}, cursor=(${meta.cursorX},${meta.cursorY})`,
-                ...(meta.foregroundWindow
-                  ? [
-                      `Foreground window: ${meta.foregroundWindow.processName} | "${meta.foregroundWindow.title}" (pid=${meta.foregroundWindow.pid})`,
-                    ]
-                  : []),
-                `Pass screenshot pixel coordinates (0..${meta.imageWidth}, 0..${meta.imageHeight}) directly to computer_click / computer_move / computer_drag / computer_scroll (or pass region to zoom).`,
-              ]
-            : []),
+          ...(meta ? formatComputerScreenshotMetaLines(meta) : []),
+          ...windowDecision.summaryLines,
           ...(savedPath
             ? [
                 `Saved file: ${savedPath}`,
                 `To display this screenshot inline, embed as Markdown: ![Desktop Screenshot](${savedPath})`,
+                "Note: Do NOT call read_file on browser-screenshots/ paths (they are outside the workspace and only for Markdown display); inspect the attached image (or its session-local offloaded media file) directly.",
               ]
             : []),
         ];
-        return {
-          content: [
-            { type: "text", text: lines.join("\n") },
-            { type: "image", data: base64, mimeType: "image/png" },
-          ],
-        };
+        const content: Array<
+          { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
+        > = [{ type: "text", text: lines.join("\n") }];
+        if (windowDecision.includeInlineImage) {
+          content.push({ type: "image", data: base64, mimeType });
+        }
+        return { content };
       }
       if (name === "computer_click") {
         const x = asNumber(args.x);
@@ -2450,6 +2715,621 @@ export class BuiltInBrowserMcpServer {
         });
         return formatActionResult(res);
       }
+      if (name === "computer_wait_for_settle") {
+        const res = await cu.executeAction({
+          kind: "wait_for_settle",
+          sessionId: callerSessionId,
+          maxWaitMs: asNumber(args.maxWaitMs),
+          settleMs: asNumber(args.settleMs),
+          minWaitMs: asNumber(args.minWaitMs),
+          pollIntervalMs: asNumber(args.pollIntervalMs),
+          expectTitleChange: asBoolean(args.expectTitleChange),
+        });
+        return formatActionResult(res);
+      }
+      if (name === "computer_cdp_status") {
+        const cdpSettings =
+          typeof cu.getCdpSettings === "function"
+            ? cu.getCdpSettings()
+            : { cdpEnabled: true, cdpPort: undefined };
+        if (!cdpSettings.cdpEnabled) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    cdpEnabled: false,
+                    connected: false,
+                    port: cdpSettings.cdpPort ?? 9222,
+                    message: "External Chrome CDP is disabled in Settings → Computer Use.",
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          };
+        }
+        const port = asNumber(args.port) ?? cdpSettings.cdpPort;
+        const endpoint = await discoverChromeCdpEndpoint(port);
+        if (!endpoint.connected) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({ cdpEnabled: true, ...endpoint }, null, 2),
+              },
+            ],
+          };
+        }
+        const { tabs } = await listChromeCdpTabs(endpoint.port).catch(() => ({
+          port: endpoint.port,
+          tabs: [],
+        }));
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  cdpEnabled: true,
+                  ...endpoint,
+                  tabCount: tabs.length,
+                  tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url })),
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      }
+      if (name === "computer_cdp_snapshot") {
+        const check = await cu.guardExternalCdpAction({
+          sessionId: callerSessionId,
+          actionKind: "cdp_snapshot",
+          toolName: "computer_cdp_snapshot",
+          summary: `External Chrome CDP snapshot${asString(args.tabQuery) ? ` (${asString(args.tabQuery)})` : ""}`,
+        });
+        if (!check.allowed) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    ok: false,
+                    code: check.code,
+                    message: check.reason,
+                    remainingSteps: check.remainingSteps,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+            isError: true,
+          };
+        }
+        const configuredPort =
+          typeof cu.getCdpSettings === "function" ? cu.getCdpSettings().cdpPort : undefined;
+        const snap = await cdpSnapshotTab({
+          port: asNumber(args.port) ?? configuredPort,
+          tabId: asString(args.tabId),
+          tabQuery: asString(args.tabQuery),
+          maxElements: asNumber(args.maxElements),
+          maxTextChars: asNumber(args.maxTextChars),
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: compactMcpToolText(
+                JSON.stringify(
+                  {
+                    ok: true,
+                    remainingSteps: check.remainingSteps,
+                    ...snap,
+                  },
+                  null,
+                  2,
+                ),
+              ),
+            },
+          ],
+        };
+      }
+      if (name === "computer_cdp_action") {
+        const action = asString(args.action)?.trim() ?? "";
+        if (!["navigate", "click", "fill", "eval"].includes(action)) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Unsupported computer_cdp_action "${action}" (expected navigate|click|fill|eval).`,
+              },
+            ],
+            isError: true,
+          };
+        }
+        const check = await cu.guardExternalCdpAction({
+          sessionId: callerSessionId,
+          actionKind: `cdp_${action}`,
+          toolName: "computer_cdp_action",
+          summary: `External Chrome CDP ${action}`,
+        });
+        if (!check.allowed) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    ok: false,
+                    code: check.code,
+                    message: check.reason,
+                    remainingSteps: check.remainingSteps,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+            isError: true,
+          };
+        }
+        const configuredPort =
+          typeof cu.getCdpSettings === "function" ? cu.getCdpSettings().cdpPort : undefined;
+        const port = asNumber(args.port) ?? configuredPort;
+        const tabId = asString(args.tabId);
+        const tabQuery = asString(args.tabQuery);
+        const waitMs = asNumber(args.waitMs);
+        let payload: unknown;
+        if (action === "navigate") {
+          payload = await cdpNavigateTab({
+            port,
+            tabId,
+            tabQuery,
+            url: asString(args.url) ?? "",
+            waitMs,
+          });
+        } else if (action === "click") {
+          payload = await cdpClickSelector({
+            port,
+            tabId,
+            tabQuery,
+            selector: asString(args.selector) ?? "",
+            waitMs,
+          });
+        } else if (action === "fill") {
+          payload = await cdpFillSelector({
+            port,
+            tabId,
+            tabQuery,
+            selector: asString(args.selector) ?? "",
+            value: asString(args.value) ?? "",
+            submit: asBoolean(args.submit),
+            waitMs,
+          });
+        } else {
+          payload = await cdpEvalTab({
+            port,
+            tabId,
+            tabQuery,
+            expression: asString(args.expression) ?? "",
+          });
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: compactMcpToolText(
+                JSON.stringify(
+                  {
+                    ok: true,
+                    action,
+                    remainingSteps: check.remainingSteps,
+                    result: payload,
+                  },
+                  null,
+                  2,
+                ),
+              ),
+            },
+          ],
+        };
+      }
+      if (name === "computer_batch") {
+        const rawSteps = Array.isArray(args.steps) ? args.steps : [];
+        if (rawSteps.length === 0 || rawSteps.length > 12) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "'steps' must be a non-empty array of 1..12 Computer Use actions.",
+              },
+            ],
+            isError: true,
+          };
+        }
+        const stopOnError = args.stopOnError !== false;
+        const screenshotAfter = args.screenshotAfter === true;
+        const uiSummaryAfter = args.uiSummaryAfter === true;
+        const enableContactSheet = args.contactSheet !== false;
+        const rawDefaultDetail = asString(args.detail);
+        const defaultDetail =
+          rawDefaultDetail === "fast" ||
+          rawDefaultDetail === "standard" ||
+          rawDefaultDetail === "high"
+            ? rawDefaultDetail
+            : undefined;
+        const batchStepLogs: Array<{
+          index: number;
+          action: string;
+          ok: boolean;
+          code: string;
+          message: string;
+          remainingSteps: number;
+        }> = [];
+        const batchShots: Array<{
+          stepIndex: number;
+          result: Awaited<ReturnType<ComputerUseService["executeAction"]>>;
+          forceImage: boolean;
+        }> = [];
+        let lastShotResult: Awaited<ReturnType<ComputerUseService["executeAction"]>> | null = null;
+        let lastShotForceImage = false;
+        let lastActionName = "";
+        let anyFailed = false;
+        let abortedEarly = false;
+        let lastRemainingSteps = 0;
+
+        const mapStepActionToToolName = (action: string): string | null => {
+          switch (action) {
+            case "click":
+              return "computer_click";
+            case "move":
+              return "computer_move";
+            case "drag":
+              return "computer_drag";
+            case "scroll":
+              return "computer_scroll";
+            case "type":
+              return "computer_type";
+            case "press_key":
+              return "computer_press_key";
+            case "wait":
+              return "computer_wait";
+            case "wait_for_settle":
+              return "computer_wait_for_settle";
+            case "focus_window":
+              return "computer_focus_window";
+            case "open_url":
+              return "computer_open_url";
+            case "ui_invoke":
+              return "computer_ui_invoke";
+            case "ui_set_value":
+              return "computer_ui_set_value";
+            case "screenshot":
+              return "computer_screenshot";
+            default:
+              return null;
+          }
+        };
+
+        for (let i = 0; i < rawSteps.length; i += 1) {
+          const rawStep = rawSteps[i];
+          if (!rawStep || typeof rawStep !== "object" || Array.isArray(rawStep)) {
+            anyFailed = true;
+            batchStepLogs.push({
+              index: i + 1,
+              action: "invalid",
+              ok: false,
+              code: "invalid_input",
+              message: `Step #${i + 1} must be an object with an 'action' field.`,
+              remainingSteps: lastRemainingSteps,
+            });
+            if (stopOnError) {
+              abortedEarly = true;
+              break;
+            }
+            continue;
+          }
+          const stepObj = rawStep as Record<string, unknown>;
+          const action = asString(stepObj.action)?.trim() ?? "";
+          const mappedTool = mapStepActionToToolName(action);
+          if (!mappedTool) {
+            anyFailed = true;
+            batchStepLogs.push({
+              index: i + 1,
+              action: action || "missing",
+              ok: false,
+              code: "unsupported_action",
+              message: `Unsupported batch action "${action}" at step #${i + 1}.`,
+              remainingSteps: lastRemainingSteps,
+            });
+            if (stopOnError) {
+              abortedEarly = true;
+              break;
+            }
+            continue;
+          }
+          lastActionName = action;
+          if (action === "screenshot") {
+            const rawStepDetail = asString(stepObj.detail);
+            const stepDetail =
+              rawStepDetail === "fast" ||
+              rawStepDetail === "standard" ||
+              rawStepDetail === "high"
+                ? rawStepDetail
+                : defaultDetail;
+            const shotRes = await cu.executeAction({
+              kind: "screenshot",
+              sessionId: callerSessionId,
+              windowTitle: asString(stepObj.windowTitle),
+              targetProcess: asString(stepObj.targetProcess),
+              detail: stepDetail,
+              annotate: stepObj.annotate === true,
+              maxMarks: asNumber(stepObj.maxMarks),
+            });
+            lastRemainingSteps = shotRes.check.remainingSteps;
+            batchStepLogs.push({
+              index: i + 1,
+              action,
+              ok: shotRes.ok,
+              code: shotRes.check.code,
+              message: shotRes.message,
+              remainingSteps: shotRes.check.remainingSteps,
+            });
+            if (shotRes.ok && shotRes.capturedDataUrl) {
+              lastShotResult = shotRes;
+              lastShotForceImage = stepObj.forceImage === true;
+              batchShots.push({
+                stepIndex: i + 1,
+                result: shotRes,
+                forceImage: lastShotForceImage,
+              });
+            } else {
+              anyFailed = true;
+              if (stopOnError) {
+                abortedEarly = true;
+                break;
+              }
+            }
+            continue;
+          }
+
+          const stepRes = await this.handleComputerUseToolCall(
+            mappedTool,
+            stepObj,
+            callerSessionId,
+          );
+          let parsedCode = stepRes.isError ? "ERROR" : "ALLOWED";
+          let parsedMsg = stepRes.content
+            .filter((c): c is { type: "text"; text: string } => c.type === "text")
+            .map((c) => c.text)
+            .join("\n");
+          try {
+            const parsed = JSON.parse(parsedMsg) as {
+              code?: string;
+              message?: string;
+              remainingSteps?: number;
+            };
+            if (typeof parsed.code === "string") parsedCode = parsed.code;
+            if (typeof parsed.message === "string") parsedMsg = parsed.message;
+            if (typeof parsed.remainingSteps === "number") {
+              lastRemainingSteps = parsed.remainingSteps;
+            }
+          } catch {
+            // Keep raw text message
+          }
+          const ok = !stepRes.isError;
+          batchStepLogs.push({
+            index: i + 1,
+            action,
+            ok,
+            code: parsedCode,
+            message: parsedMsg,
+            remainingSteps: lastRemainingSteps,
+          });
+          if (!ok) {
+            anyFailed = true;
+            if (stopOnError) {
+              abortedEarly = true;
+              break;
+            }
+          }
+        }
+
+        // Optional trailing screenshot so the model gets the final visual state in the same turn.
+        if (screenshotAfter && !abortedEarly && lastActionName !== "screenshot") {
+          const tailShot = await cu.executeAction({
+            kind: "screenshot",
+            sessionId: callerSessionId,
+            detail: defaultDetail,
+            annotate: args.annotate === true,
+            maxMarks: asNumber(args.maxMarks),
+          });
+          lastRemainingSteps = tailShot.check.remainingSteps;
+          batchStepLogs.push({
+            index: batchStepLogs.length + 1,
+            action: "screenshot",
+            ok: tailShot.ok,
+            code: tailShot.check.code,
+            message: tailShot.message,
+            remainingSteps: tailShot.check.remainingSteps,
+          });
+          if (tailShot.ok && tailShot.capturedDataUrl) {
+            lastShotResult = tailShot;
+            lastShotForceImage = false;
+            batchShots.push({
+              stepIndex: batchStepLogs.length,
+              result: tailShot,
+              forceImage: false,
+            });
+          } else {
+            anyFailed = true;
+          }
+        }
+
+        // Optional trailing plain-text UIA summary (zero image payload -> zero resource offload,
+        // allowing the model to act immediately on refIds/centers without an extra read_file turn).
+        const uiSummaryLines: string[] = [];
+        if (uiSummaryAfter && !abortedEarly && lastActionName !== "ui_tree") {
+          const tailUi = await cu.executeAction({
+            kind: "ui_tree",
+            sessionId: callerSessionId,
+            maxDepth: 6,
+            maxNodes: 60,
+          });
+          lastRemainingSteps = tailUi.check.remainingSteps;
+          batchStepLogs.push({
+            index: batchStepLogs.length + 1,
+            action: "ui_tree",
+            ok: tailUi.ok,
+            code: tailUi.check.code,
+            message: tailUi.message,
+            remainingSteps: tailUi.check.remainingSteps,
+          });
+          if (tailUi.ok && tailUi.uiTree) {
+            const win = tailUi.uiTree.window;
+            const visibleNodes = tailUi.uiTree.nodes
+              .filter(
+                (n) =>
+                  n.isEnabled &&
+                  !n.isOffscreen &&
+                  (n.patterns.length > 0 || Boolean(n.name?.trim())),
+              )
+              .slice(0, 40);
+            uiSummaryLines.push(
+              `UI Summary (${win.processName} | "${win.title}", ${visibleNodes.length}/${tailUi.uiTree.nodes.length} nodes; use refId with computer_ui_invoke / computer_ui_set_value):`,
+            );
+            for (const n of visibleNodes) {
+              const cx = Math.round(n.rect.left + n.rect.width / 2);
+              const cy = Math.round(n.rect.top + n.rect.height / 2);
+              const namePart = n.name ? ` "${n.name.slice(0, 80)}"` : "";
+              const patPart = n.patterns.length > 0 ? ` [${n.patterns.join(",")}]` : "";
+              uiSummaryLines.push(
+                `- ${n.refId} | ${n.controlType}${namePart} | screenCenter=(${cx},${cy})${patPart}`,
+              );
+            }
+          } else if (!tailUi.ok) {
+            anyFailed = true;
+          }
+        }
+
+        const completedOk = batchStepLogs.filter((s) => s.ok).length;
+        const summaryLines: string[] = [
+          `Executed computer_batch: ${completedOk}/${batchStepLogs.length} step(s) succeeded${abortedEarly ? " (stopped early on error)" : ""} (remainingSteps=${lastRemainingSteps})`,
+          ...batchStepLogs.map(
+            (s) =>
+              `${s.index}. [${s.ok ? "OK" : `FAIL:${s.code}`}] ${s.action}: ${s.message}`,
+          ),
+          ...uiSummaryLines,
+        ];
+
+        const content: Array<
+          { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
+        > = [];
+
+        // If 2..4 screenshots were taken inside one batch, persist every individual frame and
+        // compose a single numbered `#1..#4` contact sheet so earlier frames are never lost.
+        const sheetCandidates = batchShots.slice(-4);
+        const composedSheet =
+          enableContactSheet && sheetCandidates.length >= 2 && typeof cu.composeContactSheetDataUrl === "function"
+            ? cu.composeContactSheetDataUrl(
+                sheetCandidates.map((item, idx) => ({
+                  dataUrl: item.result.capturedDataUrl ?? "",
+                  label: `#${idx + 1}`,
+                })),
+              )
+            : null;
+
+        if (composedSheet) {
+          const sheetB64 = composedSheet.dataUrl.replace(/^data:image\/\w+;base64,/, "");
+          const sheetPath = this.persistScreenshot(sheetB64, composedSheet.mimeType);
+          const lastMeta = lastShotResult?.screenshotMeta;
+          const windowDecision = this.screenshotWindow.recordCapture({
+            sessionId: callerSessionId,
+            tool: "computer_screenshot",
+            sourceSignature: `contact_sheet|${composedSheet.frameCount}|${composedSheet.width}x${composedSheet.height}`,
+            label: `Contact Sheet (${composedSheet.frameCount} frames)`,
+            width: composedSheet.width,
+            height: composedSheet.height,
+            dataBase64: sheetB64,
+            savedPath: sheetPath,
+            forceImage: lastShotForceImage,
+          });
+          summaryLines.push(
+            `Contact sheet composed: ${composedSheet.frameCount} frames tiled into ${composedSheet.width}x${composedSheet.height} (${composedSheet.mimeType}).`,
+          );
+          if (lastMeta) summaryLines.push(...formatComputerScreenshotMetaLines(lastMeta));
+          summaryLines.push(...windowDecision.summaryLines);
+          if (sheetPath) {
+            summaryLines.push(`Saved file: ${sheetPath}`);
+            summaryLines.push(
+              `To display this screenshot inline, embed as Markdown: ![Desktop Contact Sheet](${sheetPath})`,
+            );
+          }
+          summaryLines.push(
+            "Note: The high-resolution contact sheet is attached directly to this tool result (if offloaded by the host, read only the session-local offloaded media file — do NOT call read_file on browser-screenshots/ paths, which are for Markdown display only).",
+          );
+          content.push({ type: "text", text: summaryLines.join("\n") });
+          if (windowDecision.includeInlineImage) {
+            content.push({ type: "image", data: sheetB64, mimeType: composedSheet.mimeType });
+          }
+        } else if (lastShotResult?.ok && lastShotResult.capturedDataUrl) {
+          const meta = lastShotResult.screenshotMeta;
+          const mimeType =
+            meta?.mimeType ??
+            (lastShotResult.capturedDataUrl.startsWith("data:image/jpeg")
+              ? "image/jpeg"
+              : "image/png");
+          const base64 = lastShotResult.capturedDataUrl.replace(/^data:image\/\w+;base64,/, "");
+          const savedPath = this.persistScreenshot(base64, mimeType);
+          const sourceSignature = [
+            meta?.sourceKind ?? "screen",
+            meta?.sourceName ?? "",
+            meta?.region
+              ? `${meta.region.left},${meta.region.top},${meta.region.width}x${meta.region.height}`
+              : "unmapped",
+            meta?.annotated ? "som" : "raw",
+          ].join("|");
+          const windowDecision = this.screenshotWindow.recordCapture({
+            sessionId: callerSessionId,
+            tool: "computer_screenshot",
+            sourceSignature,
+            label: meta?.sourceName ?? lastShotResult.message,
+            width: meta?.imageWidth ?? 0,
+            height: meta?.imageHeight ?? 0,
+            dataBase64: base64,
+            savedPath,
+            forceImage: lastShotForceImage,
+          });
+          if (meta) summaryLines.push(...formatComputerScreenshotMetaLines(meta));
+          summaryLines.push(...windowDecision.summaryLines);
+          if (savedPath) {
+            summaryLines.push(`Saved file: ${savedPath}`);
+            summaryLines.push(
+              `To display this screenshot inline, embed as Markdown: ![Desktop Screenshot](${savedPath})`,
+            );
+            summaryLines.push(
+              "Note: Do NOT call read_file on browser-screenshots/ paths (they are outside the workspace and only for Markdown display); inspect the attached image (or its session-local offloaded media file) directly.",
+            );
+          }
+          content.push({ type: "text", text: summaryLines.join("\n") });
+          if (windowDecision.includeInlineImage) {
+            content.push({ type: "image", data: base64, mimeType });
+          }
+        } else {
+          content.push({ type: "text", text: summaryLines.join("\n") });
+        }
+
+        return {
+          content,
+          ...(anyFailed ? { isError: true } : {}),
+        };
+      }
       return {
         content: [{ type: "text", text: `Unknown Computer Use tool: ${name}` }],
         isError: true,
@@ -2576,6 +3456,7 @@ export class BuiltInBrowserMcpServer {
   private async handleToolCall(
     name: string,
     args: Record<string, unknown>,
+    callerSessionId: string | null = null,
   ): Promise<{
     content: Array<
       { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
@@ -2711,8 +3592,20 @@ export class BuiltInBrowserMcpServer {
           await this.revealAndWaitIfNeeded();
           const shot = await this.browser.screenshot({ tabId: asString(args.tabId) });
           const savedPath = this.persistScreenshot(shot.dataBase64);
+          const windowDecision = this.screenshotWindow.recordCapture({
+            sessionId: callerSessionId,
+            tool: "browser_screenshot",
+            sourceSignature: `${shot.tabId}|${shot.url}|${shot.width}x${shot.height}`,
+            label: `${shot.title} (${shot.url})`,
+            width: shot.width,
+            height: shot.height,
+            dataBase64: shot.dataBase64,
+            savedPath,
+            forceImage: asBoolean(args.forceImage),
+          });
           const captionLines = [
             `Captured ${shot.width}x${shot.height} screenshot of "${shot.title}" (${shot.url}) [tabId=${shot.tabId}]`,
+            ...windowDecision.summaryLines,
           ];
           if (savedPath) {
             captionLines.push(`Saved file: ${savedPath}`);
@@ -2720,19 +3613,22 @@ export class BuiltInBrowserMcpServer {
               `To display this screenshot inline to the user, embed it as Markdown: ![Screenshot](${savedPath})`,
             );
           }
-          return {
-            content: [
-              {
-                type: "text",
-                text: captionLines.join("\n"),
-              },
-              {
-                type: "image",
-                data: shot.dataBase64,
-                mimeType: shot.mimeType,
-              },
-            ],
-          };
+          const content: Array<
+            { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
+          > = [
+            {
+              type: "text",
+              text: captionLines.join("\n"),
+            },
+          ];
+          if (windowDecision.includeInlineImage) {
+            content.push({
+              type: "image",
+              data: shot.dataBase64,
+              mimeType: shot.mimeType,
+            });
+          }
+          return { content };
         }
         case "browser_evaluate": {
           const expression = asString(args.expression);

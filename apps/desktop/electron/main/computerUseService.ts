@@ -5,17 +5,39 @@ import type {
   ComputerActionInput,
   ComputerActionResult,
   ComputerCaptureSource,
+  ComputerCdpLaunchResult,
+  ComputerCdpStatus,
   ComputerCoordinateSpace,
   ComputerDisplayMetrics,
   ComputerGrantNeededEvent,
   ComputerPolicyChangedEvent,
   ComputerRect,
   ComputerScreenshotMeta,
+  ComputerSomMark,
+  ComputerUiTreeSnapshot,
+  ComputerUseCheckResult,
   ComputerUseGrant,
   ComputerUsePolicyState,
+  HostRpcMethods,
 } from "@agy-desktop/shared";
-import { desktopCapturer, globalShortcut, screen, shell } from "electron";
+import { desktopCapturer, globalShortcut, nativeImage, screen, shell } from "electron";
 import { ComputerUseOverlayHud } from "./computerUseOverlay.ts";
+import {
+  type ContactSheetFrameInput,
+  composeBgraContactSheet,
+} from "./computerUseContactSheet.ts";
+import {
+  buildSomMarksFromUiTree,
+  DEFAULT_SOM_MAX_MARKS,
+  MAX_SOM_MAX_MARKS,
+  renderSomOverlayOnBgraBitmap,
+} from "./computerUseSom.ts";
+import {
+  buildCdpLaunchCommand,
+  discoverChromeCdpEndpoint,
+  launchExternalCdpBrowser,
+  listChromeCdpTabs,
+} from "./externalChromeCdp.ts";
 import type { RustHostClient } from "./hostClient.ts";
 
 interface PersistedComputerUseSettings {
@@ -23,10 +45,36 @@ interface PersistedComputerUseSettings {
   defaultMaxSteps: number;
   defaultTtlSeconds: number;
   customBlockedProcesses: string[];
+  cdpEnabled?: boolean;
+  cdpPort?: number;
+}
+
+const DEFAULT_CDP_PORT = 9222;
+function clampCdpPort(raw?: number): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const rounded = Math.round(raw);
+    if (rounded >= 1024 && rounded <= 65535) return rounded;
+  }
+  return DEFAULT_CDP_PORT;
 }
 
 const DEFAULT_EMERGENCY_SHORTCUTS = ["CommandOrControl+Shift+F12", "Alt+Shift+Escape"] as const;
 const MAX_SCREENSHOT_EDGE = 1440;
+const SCREENSHOT_JPEG_QUALITY = 80;
+
+export function resolveScreenshotDetailProfile(detail?: "fast" | "standard" | "high"): {
+  detail: "fast" | "standard" | "high";
+  maxEdge: number;
+  jpegQuality: number;
+} {
+  if (detail === "fast") {
+    return { detail: "fast", maxEdge: 1024, jpegQuality: 65 };
+  }
+  if (detail === "high") {
+    return { detail: "high", maxEdge: 1600, jpegQuality: 88 };
+  }
+  return { detail: "standard", maxEdge: MAX_SCREENSHOT_EDGE, jpegQuality: SCREENSHOT_JPEG_QUALITY };
+}
 
 const GRANT_NEEDED_CODES = new Set([
   "NO_ACTIVE_GRANT",
@@ -167,7 +215,11 @@ export function mapCoordinatesToPhysicalScreen(
     return clampToVirtual(point.x, point.y);
   }
 
-  const refRect = lastScreenshot?.region ?? fallbackRect;
+  const mappedScreenshot =
+    lastScreenshot && lastScreenshot.sourceKind === "screen" && lastScreenshot.region
+      ? lastScreenshot
+      : null;
+  const refRect = mappedScreenshot?.region ?? fallbackRect;
 
   if (space === "normalized_1000") {
     const nx = Math.max(0, Math.min(1000, point.x)) / 1000;
@@ -175,15 +227,64 @@ export function mapCoordinatesToPhysicalScreen(
     return clampToVirtual(refRect.left + nx * refRect.width, refRect.top + ny * refRect.height);
   }
 
-  // Default: "screenshot" pixel space relative to the most recent screenshot's dimensions
-  if (lastScreenshot && lastScreenshot.imageWidth > 0 && lastScreenshot.imageHeight > 0) {
-    const rx = Math.max(0, Math.min(lastScreenshot.imageWidth, point.x)) / lastScreenshot.imageWidth;
+  // Default: "screenshot" pixel space relative to the most recent screen capture's dimensions
+  if (mappedScreenshot && mappedScreenshot.imageWidth > 0 && mappedScreenshot.imageHeight > 0) {
+    const rx =
+      Math.max(0, Math.min(mappedScreenshot.imageWidth, point.x)) / mappedScreenshot.imageWidth;
     const ry =
-      Math.max(0, Math.min(lastScreenshot.imageHeight, point.y)) / lastScreenshot.imageHeight;
+      Math.max(0, Math.min(mappedScreenshot.imageHeight, point.y)) / mappedScreenshot.imageHeight;
     return clampToVirtual(refRect.left + rx * refRect.width, refRect.top + ry * refRect.height);
   }
 
   return clampToVirtual(point.x, point.y);
+}
+
+/**
+ * Formats screenshot metadata lines returned to the LLM via MCP.
+ * Keeps `sourceKind === "window"` captures explicitly read-only so models never feed
+ * unmapped window-local pixel coordinates into screen-space `computer_click` / `region` calls.
+ */
+export function formatComputerScreenshotMetaLines(meta: ComputerScreenshotMeta): string[] {
+  const foregroundLine = meta.foregroundWindow
+    ? [
+        `Foreground window: ${meta.foregroundWindow.processName} | "${meta.foregroundWindow.title}" (pid=${meta.foregroundWindow.pid})`,
+      ]
+    : [];
+
+  const somLines: string[] = [];
+  if (meta.annotated && meta.somMarks && meta.somMarks.length > 0) {
+    somLines.push(
+      `SoM annotations (${meta.somMarks.length} marks drawn; refIds ready for computer_ui_invoke / computer_ui_set_value):`,
+    );
+    for (const m of meta.somMarks) {
+      const labelPart = m.name ? ` "${m.name}"` : "";
+      const patPart = m.patterns.length > 0 ? ` [${m.patterns.join(",")}]` : "";
+      somLines.push(
+        `- ${m.refId} | ${m.controlType}${labelPart} | center=(${m.center.x},${m.center.y})${patPart}`,
+      );
+    }
+    somLines.push(
+      "Tip: SoM refIds & pixel centers are already inline above — invoke computer_ui_invoke / computer_click directly without an extra read_file unless visual inspection is required.",
+    );
+  } else if (meta.somSkippedReason) {
+    somLines.push(`SoM annotations skipped: ${meta.somSkippedReason}`);
+  }
+
+  if (meta.sourceKind === "screen" && meta.region) {
+    return [
+      `Coordinate metadata: image=${meta.imageWidth}x${meta.imageHeight}, physicalRegion=(${meta.region.left},${meta.region.top},${meta.region.width}x${meta.region.height}), scaleFactor=${meta.scaleFactor}, cursor=(${meta.cursorX},${meta.cursorY})`,
+      ...foregroundLine,
+      `Pass screenshot pixel coordinates (0..${meta.imageWidth}, 0..${meta.imageHeight}) directly to computer_click / computer_move / computer_drag / computer_scroll (or pass region to zoom).`,
+      ...somLines,
+    ];
+  }
+
+  return [
+    `Window capture metadata: sourceKind=window, image=${meta.imageWidth}x${meta.imageHeight}, scaleFactor=${meta.scaleFactor}, cursor=(${meta.cursorX},${meta.cursorY}) (visual inspection only; screen click coordinate space was NOT updated)`,
+    ...foregroundLine,
+    "Note: Single-window screenshots do not update screen click coordinates and do not support region zoom. Use computer_ui_tree (pointerless) or capture the full screen before calling computer_click / computer_move / computer_drag / region zoom.",
+    ...somLines,
+  ];
 }
 
 function focusWindowDarwinFallback(input: {
@@ -270,6 +371,8 @@ function formatActionLabel(input: ComputerActionInput): string {
       return "Open External URL";
     case "wait":
       return `Wait ${Math.round(input.durationMs ?? 500)}ms`;
+    case "wait_for_settle":
+      return `Wait Settle (<=${Math.round(input.maxWaitMs ?? 5000)}ms)`;
     case "ui_tree":
       return `UIA Tree (${input.targetProcess || input.windowTitle || "Active Window"})`;
     case "ui_invoke":
@@ -289,17 +392,21 @@ export class ComputerUseService {
     selfPid?: number;
   }) => Promise<{ ok: boolean; message: string }>;
   private readonly enableRuntimeOverlays: boolean;
+  private readonly enableNativeFastCapture: boolean;
   private readonly onPolicyChangedListeners = new Set<(event: ComputerPolicyChangedEvent) => void>();
   private readonly onGrantNeededListeners = new Set<(event: ComputerGrantNeededEvent) => void>();
   private readonly lastScreenshotBySession = new Map<string, ComputerScreenshotMeta>();
   private overlayHud: ComputerUseOverlayHud | null = null;
   private registeredShortcut: string | null = null;
   private leaseExpiryTimer: NodeJS.Timeout | null = null;
+  private cdpEnabled = true;
+  private cdpPort = DEFAULT_CDP_PORT;
 
   constructor(deps: {
     host: RustHostClient;
     settingsFilePath?: string;
     enableRuntimeOverlays?: boolean;
+    enableNativeFastCapture?: boolean;
     focusWindow?: (input: {
       windowTitle?: string;
       targetProcess?: string;
@@ -311,6 +418,7 @@ export class ComputerUseService {
     this.settingsFilePath = deps.settingsFilePath;
     this.focusWindowImpl = deps.focusWindow;
     this.enableRuntimeOverlays = deps.enableRuntimeOverlays ?? false;
+    this.enableNativeFastCapture = deps.enableNativeFastCapture ?? true;
   }
 
   onPolicyChanged(listener: (event: ComputerPolicyChangedEvent) => void): () => void {
@@ -467,13 +575,107 @@ export class ComputerUseService {
     this.registeredShortcut = null;
   }
 
+  private withCdpSettings(state: ComputerUsePolicyState): ComputerUsePolicyState {
+    return {
+      ...state,
+      cdpEnabled: this.cdpEnabled,
+      cdpPort: this.cdpPort,
+    };
+  }
+
+  getCdpSettings(): { cdpEnabled: boolean; cdpPort: number } {
+    return {
+      cdpEnabled: this.cdpEnabled,
+      cdpPort: this.cdpPort,
+    };
+  }
+
+  async getCdpStatus(requestedPort?: number): Promise<ComputerCdpStatus> {
+    const port =
+      typeof requestedPort === "number" && Number.isFinite(requestedPort)
+        ? clampCdpPort(requestedPort)
+        : this.cdpPort;
+    const launchCommand = buildCdpLaunchCommand(port);
+    if (!this.cdpEnabled) {
+      return {
+        cdpEnabled: false,
+        configuredPort: this.cdpPort,
+        connected: false,
+        port,
+        tabCount: 0,
+        tabs: [],
+        hint: "External Chrome CDP is disabled in Settings → Computer Use.",
+        launchCommand,
+      };
+    }
+    const endpoint = await discoverChromeCdpEndpoint(port);
+    if (!endpoint.connected) {
+      return {
+        cdpEnabled: true,
+        configuredPort: this.cdpPort,
+        connected: false,
+        port: endpoint.port,
+        tabCount: 0,
+        tabs: [],
+        hint: endpoint.hint,
+        launchCommand,
+      };
+    }
+    const { tabs } = await listChromeCdpTabs(endpoint.port).catch(() => ({
+      port: endpoint.port,
+      tabs: [],
+    }));
+    return {
+      cdpEnabled: true,
+      configuredPort: this.cdpPort,
+      connected: true,
+      port: endpoint.port,
+      browser: endpoint.browser,
+      protocolVersion: endpoint.protocolVersion,
+      tabCount: tabs.length,
+      tabs: tabs.slice(0, 12).map((t) => ({ id: t.id, title: t.title, url: t.url })),
+      launchCommand,
+    };
+  }
+
+  async launchCdpBrowser(requestedPort?: number): Promise<ComputerCdpLaunchResult> {
+    const port =
+      typeof requestedPort === "number" && Number.isFinite(requestedPort)
+        ? clampCdpPort(requestedPort)
+        : this.cdpPort;
+    if (!this.cdpEnabled) {
+      this.cdpEnabled = true;
+      const latest = await this.getPolicyState().catch(() => null);
+      if (latest) {
+        this.persistSettings(latest);
+        this.emitPolicyChanged(latest, { reason: "settings_updated" });
+      }
+    }
+    const res = await launchExternalCdpBrowser(port);
+    const status = await this.getCdpStatus(port);
+    return {
+      ok: res.ok,
+      port: res.port,
+      browserName: res.browserName,
+      execPath: res.execPath,
+      message: res.message,
+      status,
+    };
+  }
+
   async hydratePersistedSettings(): Promise<ComputerUsePolicyState> {
     if (this.settingsFilePath && fs.existsSync(this.settingsFilePath)) {
       try {
         const parsed = JSON.parse(
           fs.readFileSync(this.settingsFilePath, "utf8"),
         ) as Partial<PersistedComputerUseSettings>;
-        const state = await this.host.call("computer.updateSettings", {
+        if (typeof parsed.cdpEnabled === "boolean") {
+          this.cdpEnabled = parsed.cdpEnabled;
+        }
+        if (typeof parsed.cdpPort === "number") {
+          this.cdpPort = clampCdpPort(parsed.cdpPort);
+        }
+        const rawState = await this.host.call("computer.updateSettings", {
           enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : undefined,
           defaultMaxSteps:
             typeof parsed.defaultMaxSteps === "number" ? parsed.defaultMaxSteps : undefined,
@@ -483,6 +685,7 @@ export class ComputerUseService {
             ? parsed.customBlockedProcesses.filter((x): x is string => typeof x === "string")
             : undefined,
         });
+        const state = this.withCdpSettings(rawState);
         this.emitPolicyChanged(state, { reason: "hydrated" });
         return state;
       } catch {
@@ -501,6 +704,8 @@ export class ComputerUseService {
         defaultMaxSteps: state.defaultMaxSteps,
         defaultTtlSeconds: state.defaultTtlSeconds,
         customBlockedProcesses: state.customBlockedProcesses,
+        cdpEnabled: this.cdpEnabled,
+        cdpPort: this.cdpPort,
       };
       fs.writeFileSync(this.settingsFilePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
     } catch {
@@ -508,8 +713,9 @@ export class ComputerUseService {
     }
   }
 
-  getPolicyState(): Promise<ComputerUsePolicyState> {
-    return this.host.call("computer.getPolicyState", {});
+  async getPolicyState(): Promise<ComputerUsePolicyState> {
+    const raw = await this.host.call("computer.getPolicyState", {});
+    return this.withCdpSettings(raw);
   }
 
   async getDisplayMetrics(): Promise<ComputerDisplayMetrics> {
@@ -521,20 +727,36 @@ export class ComputerUseService {
     defaultMaxSteps?: number;
     defaultTtlSeconds?: number;
     customBlockedProcesses?: string[];
+    cdpEnabled?: boolean;
+    cdpPort?: number;
   }): Promise<ComputerUsePolicyState> {
-    const state = await this.host.call("computer.updateSettings", input);
+    if (typeof input.cdpEnabled === "boolean") {
+      this.cdpEnabled = input.cdpEnabled;
+    }
+    if (typeof input.cdpPort === "number") {
+      this.cdpPort = clampCdpPort(input.cdpPort);
+    }
+    const rawState = await this.host.call("computer.updateSettings", {
+      enabled: input.enabled,
+      defaultMaxSteps: input.defaultMaxSteps,
+      defaultTtlSeconds: input.defaultTtlSeconds,
+      customBlockedProcesses: input.customBlockedProcesses,
+    });
+    const state = this.withCdpSettings(rawState);
     this.persistSettings(state);
     this.emitPolicyChanged(state, { reason: "settings_updated" });
     await this.host
       .call("audit.record", {
         category: "computer_use",
         action: "computer.update_settings",
-        summary: `Updated Computer Use settings (enabled=${state.enabled}, maxSteps=${state.defaultMaxSteps}, ttl=${state.defaultTtlSeconds}s)`,
+        summary: `Updated Computer Use settings (enabled=${state.enabled}, maxSteps=${state.defaultMaxSteps}, ttl=${state.defaultTtlSeconds}s, cdp=${this.cdpEnabled ? this.cdpPort : "off"})`,
         detail: {
           enabled: state.enabled,
           defaultMaxSteps: state.defaultMaxSteps,
           defaultTtlSeconds: state.defaultTtlSeconds,
           customBlockedCount: state.customBlockedProcesses.length,
+          cdpEnabled: this.cdpEnabled,
+          cdpPort: this.cdpPort,
         },
         severity: state.enabled ? "warn" : "info",
       })
@@ -578,7 +800,7 @@ export class ComputerUseService {
 
   async emergencyStop(reason = "user_emergency_stop"): Promise<ComputerUsePolicyState> {
     this.lastScreenshotBySession.clear();
-    const state = await this.host.call("computer.emergencyStop", {});
+    const state = this.withCdpSettings(await this.host.call("computer.emergencyStop", {}));
     this.emitPolicyChanged(state, {
       lastActionLabel: null,
       reason,
@@ -647,13 +869,16 @@ export class ComputerUseService {
         timestamp: Date.now(),
       });
     }
-    const policy = await this.getPolicyState().catch(() => null);
-    if (policy) {
-      this.emitPolicyChanged(policy, {
-        lastActionLabel: result.ok ? actionLabel : null,
-        reason: result.ok ? "action_executed" : result.check.code,
-      });
-    }
+    // Non-blocking HUD / renderer policy sync so action tool calls return immediately.
+    void this.getPolicyState()
+      .then((policy) => {
+        if (!policy) return;
+        this.emitPolicyChanged(policy, {
+          lastActionLabel: result.ok ? actionLabel : null,
+          reason: result.ok ? "action_executed" : result.check.code,
+        });
+      })
+      .catch(() => {});
   }
 
   async executeAction(input: ComputerActionInput): Promise<ComputerActionResult> {
@@ -670,6 +895,7 @@ export class ComputerUseService {
       "type_text",
       "press_key",
       "wait",
+      "wait_for_settle",
       "ui_tree",
       "ui_invoke",
       "ui_set_value",
@@ -699,6 +925,7 @@ export class ComputerUseService {
       input.kind === "scroll" ||
       input.kind === "type_text" ||
       input.kind === "press_key" ||
+      input.kind === "wait_for_settle" ||
       input.kind === "ui_tree" ||
       input.kind === "ui_invoke" ||
       input.kind === "ui_set_value"
@@ -786,6 +1013,19 @@ export class ComputerUseService {
       return done;
     }
 
+    // Snapshot current policy state so pre-validation errors report accurate remainingSteps
+    // and never burn lease budget on invalid inputs or missing capture targets.
+    const policySnapshot = await this.getPolicyState().catch(() => null);
+    const activeGrant = policySnapshot?.activeGrant ?? null;
+    const currentRemainingSteps =
+      activeGrant && !activeGrant.revoked
+        ? Math.max(0, activeGrant.maxSteps - activeGrant.stepsUsed)
+        : 0;
+    const allBlocked = [
+      ...(policySnapshot?.hardBlockedProcesses ?? []),
+      ...(policySnapshot?.customBlockedProcesses ?? []),
+    ];
+
     // 4. Pre-validate open_url before consuming a lease step
     let parsedOpenUrl: URL | null = null;
     if (input.kind === "open_url") {
@@ -799,7 +1039,7 @@ export class ComputerUseService {
             allowed: false,
             code: "invalid_url",
             reason: "Invalid URL for open_url action",
-            remainingSteps: 0,
+            remainingSteps: currentRemainingSteps,
           },
           message: "Invalid URL for open_url action",
         };
@@ -811,19 +1051,28 @@ export class ComputerUseService {
             allowed: false,
             code: "invalid_url",
             reason: "Only http(s) URLs are allowed",
-            remainingSteps: 0,
+            remainingSteps: currentRemainingSteps,
           },
           message: "Only http(s) URLs are allowed",
         };
       }
     }
 
+    if (input.kind === "screenshot" && input.region && (input.windowTitle ?? "").trim()) {
+      const msg = "Region zoom is only supported for screen captures, not single-window captures.";
+      return {
+        ok: false,
+        check: {
+          allowed: false,
+          code: "invalid_input",
+          reason: msg,
+          remainingSteps: currentRemainingSteps,
+        },
+        message: msg,
+      };
+    }
+
     // Normalize targetProcess so `.exe`-omitted variants cannot bypass Rust's exact blocklist
-    const policySnapshot = await this.getPolicyState().catch(() => null);
-    const allBlocked = [
-      ...(policySnapshot?.hardBlockedProcesses ?? []),
-      ...(policySnapshot?.customBlockedProcesses ?? []),
-    ];
     const normalizedTargetProc = normalizeProcessToken(input.targetProcess ?? "");
     const matchedBlockedProc =
       normalizedTargetProc &&
@@ -837,6 +1086,27 @@ export class ComputerUseService {
       selfPid: process.pid,
       sessionId: input.sessionId ?? null,
     };
+
+    const hasLikelyActiveLease = Boolean(
+      policySnapshot?.enabled &&
+        activeGrant &&
+        !activeGrant.revoked &&
+        currentRemainingSteps > 0 &&
+        Date.now() < activeGrant.expiresAt &&
+        (!activeGrant.sessionId || activeGrant.sessionId === (input.sessionId ?? null)),
+    );
+
+    if (input.kind === "screenshot" && hasLikelyActiveLease) {
+      const out = await this.captureGuardedScreenshot(
+        input,
+        allBlocked,
+        currentRemainingSteps,
+        () => this.host.call("computer.checkAction", checkParams),
+      );
+      await this.syncPolicyAfterAction(actionLabel, out, input.sessionId, toolName);
+      return out;
+    }
+
     const check = await this.host.call("computer.checkAction", checkParams);
 
     if (!check.allowed) {
@@ -883,7 +1153,12 @@ export class ComputerUseService {
     }
 
     if (input.kind === "screenshot") {
-      const out = await this.captureGuardedScreenshot(input, check, allBlocked);
+      const out = await this.captureGuardedScreenshot(
+        input,
+        allBlocked,
+        check.remainingSteps,
+        async () => check,
+      );
       await this.syncPolicyAfterAction(actionLabel, out, input.sessionId, toolName);
       return out;
     }
@@ -950,6 +1225,25 @@ export class ComputerUseService {
         message: res.message,
         targetWindow: res.targetWindow,
         uiTree: res.uiTree,
+      };
+    }
+
+    if (input.kind === "wait_for_settle") {
+      const res = await this.host.call("computer.nativeExecute", {
+        actionKind: "wait_for_settle",
+        sessionId: input.sessionId ?? null,
+        selfPid: process.pid,
+        maxWaitMs: input.maxWaitMs,
+        settleMs: input.settleMs,
+        minWaitMs: input.minWaitMs,
+        pollIntervalMs: input.pollIntervalMs,
+        expectTitleChange: Boolean(input.expectTitleChange),
+      });
+      return {
+        ok: res.ok,
+        check: res.check,
+        message: res.message,
+        settle: res.settle,
       };
     }
 
@@ -1166,11 +1460,283 @@ export class ComputerUseService {
     };
   }
 
+  private async detectBlockedVisibleWindow(
+    sessionId: string | null | undefined,
+    allBlocked: string[],
+  ): Promise<string | null> {
+    if (process.platform === "win32") {
+      try {
+        const res = await this.host.call("computer.nativeExecute", {
+          actionKind: "check_sensitive_windows",
+          sessionId: sessionId ?? null,
+          selfPid: process.pid,
+        });
+        if (res.ok) {
+          return res.blockedWindow ?? null;
+        }
+      } catch {
+        // Fall through to 1x1 thumbnail window-title check if native RPC fails
+      }
+    }
+    try {
+      const winSources = await desktopCapturer.getSources({
+        types: ["window"],
+        thumbnailSize: { width: 1, height: 1 },
+        fetchWindowIcons: false,
+      });
+      const hit = winSources.find(
+        (s) => !s.id.startsWith("screen:") && matchesBlockedProcessOrWindow(s.name, allBlocked),
+      );
+      return hit?.name ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Sub-50ms Win32 native GDI screen capture (`BitBlt` / `StretchBlt(HALFTONE)` via Rust host-core).
+   * Returns `null` only when native capture is unavailable/unsupported so the caller can gracefully
+   * fall back to Electron's `desktopCapturer`; policy rejections are always returned directly.
+   */
+  private async tryCaptureNativeFastScreen(
+    input: ComputerActionInput,
+    scaleFactor: number,
+    primaryPhysW: number,
+    primaryPhysH: number,
+    metrics: ComputerDisplayMetrics | null,
+  ): Promise<ComputerActionResult | null> {
+    if (
+      !this.enableNativeFastCapture ||
+      process.platform !== "win32" ||
+      typeof nativeImage?.createFromBitmap !== "function"
+    ) {
+      return null;
+    }
+
+    const wantedTitle = (input.windowTitle ?? "").trim();
+    const isWindowCapture = Boolean(wantedTitle);
+    let srcRect: ComputerRect | undefined;
+    let dstWidth: number | undefined;
+    let dstHeight: number | undefined;
+    const detailProfile = resolveScreenshotDetailProfile(input.detail);
+
+    if (!isWindowCapture) {
+      if (input.region) {
+        const prevMeta = this.getSessionScreenshotMeta(input.sessionId);
+        const topLeft = mapCoordinatesToPhysicalScreen(
+          { x: input.region.x, y: input.region.y },
+          input.coordinateSpace,
+          prevMeta,
+          metrics,
+        );
+        const bottomRight = mapCoordinatesToPhysicalScreen(
+          { x: input.region.x + input.region.width, y: input.region.y + input.region.height },
+          input.coordinateSpace,
+          prevMeta,
+          metrics,
+        );
+        const cropW = Math.max(16, Math.min(3840, Math.round(bottomRight.x - topLeft.x)));
+        const cropH = Math.max(16, Math.min(2160, Math.round(bottomRight.y - topLeft.y)));
+        srcRect = {
+          left: Math.round(topLeft.x),
+          top: Math.round(topLeft.y),
+          width: cropW,
+          height: cropH,
+        };
+        dstWidth = cropW;
+        dstHeight = cropH;
+      } else {
+        const scaled = computeScaledCaptureSize(primaryPhysW, primaryPhysH, detailProfile.maxEdge);
+        dstWidth = scaled.width;
+        dstHeight = scaled.height;
+      }
+    }
+
+    const requestedMaxMarks = Math.max(
+      1,
+      Math.min(MAX_SOM_MAX_MARKS, Math.round(input.maxMarks ?? DEFAULT_SOM_MAX_MARKS)),
+    );
+
+    let res: HostRpcMethods["computer.nativeExecute"]["result"] | null = null;
+    try {
+      res = await this.host.call("computer.nativeExecute", {
+        actionKind: "capture_screen_fast",
+        sessionId: input.sessionId ?? null,
+        selfPid: process.pid,
+        ...(isWindowCapture
+          ? {
+              windowTitle: wantedTitle,
+              targetProcess: input.targetProcess,
+              maxEdge: detailProfile.maxEdge,
+            }
+          : {
+              srcRect,
+              dstWidth,
+              dstHeight,
+            }),
+        annotate: Boolean(input.annotate),
+        maxDepth: 8,
+        maxNodes: Math.min(200, Math.max(80, requestedMaxMarks * 3)),
+      });
+    } catch {
+      return null;
+    }
+
+    if (!res || typeof res !== "object" || typeof res.ok !== "boolean" || !res.check) {
+      return null;
+    }
+
+    if (!res.ok) {
+      // Only fall back to Electron desktopCapturer on low-level GDI failure; never bypass policy rejections.
+      if (res.check.code === "NATIVE_CAPTURE_FAILED") {
+        return null;
+      }
+      return {
+        ok: false,
+        check: res.check,
+        message: res.message || res.check.reason,
+      };
+    }
+
+    const nativeCapture = res.nativeCapture;
+    if (!nativeCapture?.bgraPath) {
+      return null;
+    }
+
+    let bgraBuffer: Buffer;
+    try {
+      bgraBuffer = fs.readFileSync(nativeCapture.bgraPath);
+    } catch {
+      return null;
+    } finally {
+      try {
+        fs.rmSync(nativeCapture.bgraPath, { force: true });
+      } catch {
+        // Ignore best-effort temp frame cleanup failure
+      }
+    }
+
+    const outWidth = nativeCapture.width;
+    const outHeight = nativeCapture.height;
+    const regionRect = nativeCapture.region;
+    if (bgraBuffer.length < outWidth * outHeight * 4) {
+      return null;
+    }
+
+    let somMarks: ComputerSomMark[] | undefined;
+    let annotated = false;
+    let somSkippedReason = res.somSkippedReason ?? undefined;
+
+    if (input.annotate && res.uiTree) {
+      const computed = buildSomMarksFromUiTree({
+        uiTree: res.uiTree,
+        imageWidth: outWidth,
+        imageHeight: outHeight,
+        referencePhysicalRect: regionRect,
+        maxMarks: input.maxMarks,
+      });
+      if (computed.length > 0) {
+        somMarks = computed;
+        bgraBuffer = renderSomOverlayOnBgraBitmap(bgraBuffer, outWidth, outHeight, computed);
+        annotated = true;
+      } else {
+        somSkippedReason = "No interactive UIA controls fell within the captured frame.";
+      }
+    }
+
+    const img = nativeImage.createFromBitmap(bgraBuffer, { width: outWidth, height: outHeight });
+    let mimeType: "image/jpeg" | "image/png" = "image/png";
+    let capturedDataUrl: string;
+    if (typeof img.toJPEG === "function") {
+      const jpegBuf = img.toJPEG(detailProfile.jpegQuality);
+      if (jpegBuf && jpegBuf.length > 0) {
+        mimeType = "image/jpeg";
+        capturedDataUrl = `data:image/jpeg;base64,${jpegBuf.toString("base64")}`;
+      } else {
+        capturedDataUrl = img.toDataURL();
+      }
+    } else {
+      capturedDataUrl = img.toDataURL();
+    }
+
+    const nativeBackendTag =
+      nativeCapture.backend === "wgc"
+        ? "nativeWgc"
+        : nativeCapture.backend === "dxgi"
+          ? "nativeDxgi"
+          : "nativeGdi";
+    const dxgiExtra =
+      nativeCapture.backend === "wgc" || nativeCapture.backend === "dxgi"
+        ? `${nativeCapture.reusedCachedFrame ? ", cached" : ""}${typeof nativeCapture.dirtyRects === "number" ? `, dirty=${nativeCapture.dirtyRects}` : ""}`
+        : "";
+
+    const finalMetrics = res.displayMetrics ?? metrics;
+    const sourceName = isWindowCapture
+      ? res.targetWindow?.title || wantedTitle
+      : "整个屏幕";
+    const screenshotMeta: ComputerScreenshotMeta = {
+      imageWidth: outWidth,
+      imageHeight: outHeight,
+      sourceKind: isWindowCapture ? "window" : "screen",
+      sourceName,
+      region: isWindowCapture ? null : regionRect,
+      scaleFactor,
+      virtualScreen: finalMetrics?.virtualScreen ?? {
+        left: 0,
+        top: 0,
+        width: primaryPhysW,
+        height: primaryPhysH,
+      },
+      cursorX: finalMetrics?.cursorX ?? 0,
+      cursorY: finalMetrics?.cursorY ?? 0,
+      foregroundWindow: finalMetrics?.foregroundWindow ?? null,
+      mimeType,
+      ...(input.annotate
+        ? {
+            annotated,
+            ...(somMarks ? { somMarks } : {}),
+            ...(somSkippedReason ? { somSkippedReason } : {}),
+          }
+        : {}),
+    };
+
+    if (!isWindowCapture) {
+      this.setSessionScreenshotMeta(input.sessionId, screenshotMeta);
+    }
+    void this.recordAllowedAudit(
+      input,
+      res.check.remainingSteps,
+      `Captured ${nativeBackendTag} ${isWindowCapture ? "window " : ""}${detailProfile.detail} ${input.region ? "zoom " : ""}${annotated ? `SoM(${somMarks?.length ?? 0}) ` : ""}screenshot from ${sourceName} (${outWidth}x${outHeight}, ${nativeCapture.elapsedMs}ms, ${mimeType})`,
+    );
+
+    return {
+      ok: true,
+      check: res.check,
+      message: `Captured "${sourceName}" (${outWidth}x${outHeight}, scale=${scaleFactor}x, detail=${detailProfile.detail}, ${nativeBackendTag}=${nativeCapture.elapsedMs}ms${dxgiExtra}${annotated ? `, somMarks=${somMarks?.length ?? 0}` : ""})`,
+      capturedDataUrl,
+      screenshotMeta,
+      displayMetrics: finalMetrics ?? undefined,
+      ...(res.targetWindow ? { targetWindow: res.targetWindow } : {}),
+    };
+  }
+
   private async captureGuardedScreenshot(
     input: ComputerActionInput,
-    check: ComputerActionResult["check"],
     allBlocked: string[],
+    preflightRemainingSteps: number,
+    consumeStep: () => Promise<ComputerActionResult["check"]>,
   ): Promise<ComputerActionResult> {
+    const rejectBeforeBudget = (code: string, message: string): ComputerActionResult => ({
+      ok: false,
+      check: {
+        allowed: false,
+        code,
+        reason: message,
+        remainingSteps: preflightRemainingSteps,
+      },
+      message,
+    });
+
     const metrics = await this.getDisplayMetrics().catch(() => null);
     let scaleFactor = 1;
     let primaryPhysW = metrics?.primaryWidth || 1920;
@@ -1186,82 +1752,147 @@ export class ComputerUseService {
       // Fallback in non-Electron unit test environments
     }
 
+    const wantedTitle = (input.windowTitle ?? "").trim().toLowerCase();
+
+    // Ultra-fast native WGC/DXGI/GDI path (~15-30ms vs ~3000-4000ms Electron desktopCapturer)
+    // for full-screen, region zoom, AND occluded background single-window captures.
+    const nativeResult = await this.tryCaptureNativeFastScreen(
+      input,
+      scaleFactor,
+      primaryPhysW,
+      primaryPhysH,
+      metrics,
+    );
+    if (nativeResult) {
+      return nativeResult;
+    }
+
+    const detailProfile = resolveScreenshotDetailProfile(input.detail);
+
     // If user requests a zoomed region, capture at full native resolution before cropping for crisp small-text legibility.
     const captureSize = input.region
       ? { width: Math.min(3840, primaryPhysW), height: Math.min(2160, primaryPhysH) }
-      : computeScaledCaptureSize(primaryPhysW, primaryPhysH, MAX_SCREENSHOT_EDGE);
+      : computeScaledCaptureSize(primaryPhysW, primaryPhysH, detailProfile.maxEdge);
 
-    const sources = await desktopCapturer.getSources({
-      types: ["screen", "window"],
-      thumbnailSize: captureSize,
-      fetchWindowIcons: false,
-    });
-    const wantedTitle = (input.windowTitle ?? "").trim().toLowerCase();
-    let matched: (typeof sources)[number] | undefined;
+    let matched:
+      | Awaited<ReturnType<typeof desktopCapturer.getSources>>[number]
+      | undefined;
+
     if (wantedTitle) {
-      matched = sources.find(
+      const windowSources = await desktopCapturer.getSources({
+        types: ["window"],
+        thumbnailSize: captureSize,
+        fetchWindowIcons: false,
+      });
+      matched = windowSources.find(
         (s) => !s.id.startsWith("screen:") && s.name.toLowerCase().includes(wantedTitle),
       );
       if (!matched) {
-        return {
-          ok: false,
-          check,
-          message: `Requested window "${input.windowTitle?.trim()}" was not found; refusing to fall back to full-screen capture.`,
-        };
+        return rejectBeforeBudget(
+          "WINDOW_NOT_FOUND",
+          `Requested window "${input.windowTitle?.trim()}" was not found; refusing to fall back to full-screen capture.`,
+        );
       }
     } else {
-      matched = sources.find((s) => s.id.startsWith("screen:")) ?? sources[0];
+      // Fast path: capture ONLY the screen source (skipping expensive thumbnail rendering of all background windows)
+      // while running <1ms native Win32 EnumWindows sensitive-window screening in parallel.
+      const [screenSources, sensitiveWindowName] = await Promise.all([
+        desktopCapturer.getSources({
+          types: ["screen"],
+          thumbnailSize: captureSize,
+          fetchWindowIcons: false,
+        }),
+        this.detectBlockedVisibleWindow(input.sessionId, allBlocked),
+      ]);
+      const sensitiveInSources = screenSources.find(
+        (s) => !s.id.startsWith("screen:") && matchesBlockedProcessOrWindow(s.name, allBlocked),
+      );
+      const blockedVisibleName = sensitiveWindowName ?? sensitiveInSources?.name ?? null;
+      if (blockedVisibleName) {
+        return rejectBeforeBudget(
+          "BLOCKED_CAPTURE_SOURCE",
+          `Full-screen screenshot refused: blocked window "${blockedVisibleName}" is visible`,
+        );
+      }
+      matched = screenSources.find((s) => s.id.startsWith("screen:")) ?? screenSources[0];
     }
 
     if (!matched) {
-      return {
-        ok: false,
-        check,
-        message: "No capture source available",
-      };
+      return rejectBeforeBudget("NO_CAPTURE_SOURCE", "No capture source available");
     }
 
     if (matchesBlockedProcessOrWindow(matched.name, allBlocked)) {
-      return {
-        ok: false,
-        check,
-        message: `Matched capture source "${matched.name}" is blocked by Computer Use policy`,
-      };
-    }
-    if (matched.id.startsWith("screen:")) {
-      const sensitiveWindow = sources.find((s) => {
-        if (s.id.startsWith("screen:")) return false;
-        return matchesBlockedProcessOrWindow(s.name, allBlocked);
-      });
-      if (sensitiveWindow) {
-        return {
-          ok: false,
-          check,
-          message: `Full-screen screenshot refused: blocked window "${sensitiveWindow.name}" is visible`,
-        };
-      }
+      return rejectBeforeBudget(
+        "BLOCKED_CAPTURE_SOURCE",
+        `Matched capture source "${matched.name}" is blocked by Computer Use policy`,
+      );
     }
 
     let img = matched.thumbnail;
     const rawSize = img.getSize();
-    let regionRect: ComputerRect = {
-      left: 0,
-      top: 0,
-      width: primaryPhysW,
-      height: primaryPhysH,
-    };
+    const isScreenSource = matched.id.startsWith("screen:");
+    let regionRect: ComputerRect | null = isScreenSource
+      ? {
+          left: 0,
+          top: 0,
+          width: primaryPhysW,
+          height: primaryPhysH,
+        }
+      : null;
 
-    if (input.region && !matched.id.startsWith("screen:")) {
+    if (input.region && !isScreenSource) {
+      return rejectBeforeBudget(
+        "invalid_input",
+        "Region zoom is only supported for screen captures, not single-window captures.",
+      );
+    }
+
+    // Optional Set-of-Marks (SoM) UIA capture before consuming the final lease step so even the last step succeeds.
+    let somUiTree: ComputerUiTreeSnapshot | null = null;
+    let somSkippedReason: string | undefined;
+    if (input.annotate) {
+      if (process.platform !== "win32") {
+        somSkippedReason = "Windows UI Automation SoM overlay is only supported on Windows.";
+      } else {
+        const requestedMaxMarks = Math.max(
+          1,
+          Math.min(MAX_SOM_MAX_MARKS, Math.round(input.maxMarks ?? DEFAULT_SOM_MAX_MARKS)),
+        );
+        try {
+          const uiaRes = await this.host.call("computer.nativeExecute", {
+            actionKind: "ui_tree_som",
+            sessionId: input.sessionId ?? null,
+            selfPid: process.pid,
+            windowTitle: isScreenSource ? undefined : input.windowTitle || matched.name,
+            targetProcess: input.targetProcess,
+            maxDepth: 8,
+            maxNodes: Math.min(200, Math.max(80, requestedMaxMarks * 3)),
+          });
+          if (uiaRes.ok && uiaRes.uiTree) {
+            somUiTree = uiaRes.uiTree;
+          } else {
+            somSkippedReason =
+              uiaRes.message || uiaRes.check?.reason || "No UIA tree available for target window.";
+          }
+        } catch (err) {
+          somSkippedReason = err instanceof Error ? err.message : String(err);
+        }
+      }
+    }
+
+    // Consume a lease step only after target resolution and policy checks pass.
+    const check = await consumeStep();
+    if (!check.allowed) {
       return {
         ok: false,
         check,
-        message: "Region zoom is only supported for screen captures, not single-window captures.",
+        message: check.reason,
       };
     }
 
     if (
       input.region &&
-      matched.id.startsWith("screen:") &&
+      isScreenSource &&
       rawSize.width > 0 &&
       rawSize.height > 0 &&
       typeof img.crop === "function"
@@ -1299,10 +1930,54 @@ export class ComputerUseService {
     }
 
     const finalSize = img.getSize();
+    const outWidth = finalSize.width || captureSize.width;
+    const outHeight = finalSize.height || captureSize.height;
+
+    let somMarks: ComputerSomMark[] | undefined;
+    let annotated = false;
+    if (input.annotate && somUiTree) {
+      const refRect = isScreenSource ? regionRect : somUiTree.window.rect;
+      if (refRect && refRect.width > 0 && refRect.height > 0) {
+        const computed = buildSomMarksFromUiTree({
+          uiTree: somUiTree,
+          imageWidth: outWidth,
+          imageHeight: outHeight,
+          referencePhysicalRect: refRect,
+          maxMarks: input.maxMarks,
+        });
+        if (computed.length > 0) {
+          somMarks = computed;
+          if (
+            typeof img.toBitmap === "function" &&
+            typeof nativeImage?.createFromBitmap === "function"
+          ) {
+            const rawBitmap = img.toBitmap();
+            if (rawBitmap.length >= outWidth * outHeight * 4) {
+              const overlaid = renderSomOverlayOnBgraBitmap(
+                rawBitmap,
+                outWidth,
+                outHeight,
+                computed,
+              );
+              img = nativeImage.createFromBitmap(overlaid, { width: outWidth, height: outHeight });
+              annotated = true;
+            }
+          }
+          if (!annotated) {
+            somSkippedReason = "Bitmap overlay encoder unavailable in current runtime.";
+          }
+        } else {
+          somSkippedReason = "No interactive UIA controls fell within the captured frame.";
+        }
+      } else {
+        somSkippedReason = "Target window physical bounds unavailable for SoM projection.";
+      }
+    }
+
     const screenshotMeta: ComputerScreenshotMeta = {
-      imageWidth: finalSize.width || captureSize.width,
-      imageHeight: finalSize.height || captureSize.height,
-      sourceKind: matched.id.startsWith("screen:") ? "screen" : "window",
+      imageWidth: outWidth,
+      imageHeight: outHeight,
+      sourceKind: isScreenSource ? "screen" : "window",
       sourceName: matched.name,
       region: regionRect,
       scaleFactor,
@@ -1315,27 +1990,175 @@ export class ComputerUseService {
       cursorX: metrics?.cursorX ?? 0,
       cursorY: metrics?.cursorY ?? 0,
       foregroundWindow: metrics?.foregroundWindow ?? null,
+      ...(input.annotate
+        ? {
+            annotated,
+            ...(somMarks ? { somMarks } : {}),
+            ...(somSkippedReason ? { somSkippedReason } : {}),
+          }
+        : {}),
     };
+
+    // Encode as JPEG using detailProfile quality to shrink payload ~85% and accelerate transport;
+    // falls back cleanly to PNG data URL in unit test mocks or unsupported runtimes.
+    let mimeType: "image/jpeg" | "image/png" = "image/png";
+    let capturedDataUrl: string;
+    if (typeof img.toJPEG === "function") {
+      const jpegBuf = img.toJPEG(detailProfile.jpegQuality);
+      if (jpegBuf && jpegBuf.length > 0) {
+        mimeType = "image/jpeg";
+        capturedDataUrl = `data:image/jpeg;base64,${jpegBuf.toString("base64")}`;
+      } else {
+        capturedDataUrl = img.toDataURL();
+      }
+    } else {
+      capturedDataUrl = img.toDataURL();
+    }
+    screenshotMeta.mimeType = mimeType;
 
     // Only update coordinate-mapping context for screen captures so window-only crops don't skew screen clicks.
     if (screenshotMeta.sourceKind === "screen") {
       this.setSessionScreenshotMeta(input.sessionId, screenshotMeta);
     }
 
-    const capturedDataUrl = img.toDataURL();
-    await this.recordAllowedAudit(
+    void this.recordAllowedAudit(
       input,
       check.remainingSteps,
-      `Captured ${input.region ? "zoom " : ""}screenshot from ${matched.name} (${screenshotMeta.imageWidth}x${screenshotMeta.imageHeight})`,
+      `Captured ${input.region ? "zoom " : ""}${annotated ? `SoM(${somMarks?.length ?? 0}) ` : ""}screenshot from ${matched.name} (${screenshotMeta.imageWidth}x${screenshotMeta.imageHeight}, ${mimeType})`,
     );
     return {
       ok: true,
       check,
-      message: `Captured "${matched.name}" (${screenshotMeta.imageWidth}x${screenshotMeta.imageHeight}, scale=${scaleFactor}x)`,
+      message: `Captured "${matched.name}" (${screenshotMeta.imageWidth}x${screenshotMeta.imageHeight}, scale=${scaleFactor}x${annotated ? `, somMarks=${somMarks?.length ?? 0}` : ""})`,
       capturedDataUrl,
       screenshotMeta,
       displayMetrics: metrics ?? undefined,
     };
+  }
+
+  /**
+   * Composes 2..4 captured data URLs into a single compact JPEG contact sheet (`#1..#4`)
+   * using Electron `nativeImage` + pure BGRA tiling. Returns null if unavailable (e.g. unit mocks).
+   */
+  composeContactSheetDataUrl(
+    frames: ReadonlyArray<{ dataUrl: string; label?: string }>,
+    maxTotalWidth = 1920,
+  ): {
+    dataUrl: string;
+    mimeType: "image/jpeg" | "image/png";
+    width: number;
+    height: number;
+    frameCount: number;
+  } | null {
+    if (
+      frames.length < 2 ||
+      typeof nativeImage?.createFromDataURL !== "function" ||
+      typeof nativeImage?.createFromBitmap !== "function"
+    ) {
+      return null;
+    }
+    const decoded: ContactSheetFrameInput[] = [];
+    for (let i = 0; i < frames.length; i += 1) {
+      const item = frames[i];
+      if (!item?.dataUrl) continue;
+      try {
+        const img = nativeImage.createFromDataURL(item.dataUrl);
+        if (!img || img.isEmpty()) continue;
+        const size = img.getSize();
+        const bgra = img.toBitmap();
+        if (size.width > 0 && size.height > 0 && bgra.length >= size.width * size.height * 4) {
+          decoded.push({
+            bgra,
+            width: size.width,
+            height: size.height,
+            label: item.label ?? `#${i + 1}`,
+          });
+        }
+      } catch {
+        // Ignore undecodable mock frame
+      }
+    }
+    const composed = composeBgraContactSheet(decoded, maxTotalWidth);
+    if (!composed) return null;
+    const outImg = nativeImage.createFromBitmap(composed.bgra, {
+      width: composed.width,
+      height: composed.height,
+    });
+    if (typeof outImg.toJPEG === "function") {
+      const jpegBuf = outImg.toJPEG(82);
+      if (jpegBuf && jpegBuf.length > 0) {
+        return {
+          dataUrl: `data:image/jpeg;base64,${jpegBuf.toString("base64")}`,
+          mimeType: "image/jpeg",
+          width: composed.width,
+          height: composed.height,
+          frameCount: composed.frameCount,
+        };
+      }
+    }
+    return {
+      dataUrl: outImg.toDataURL(),
+      mimeType: "image/png",
+      width: composed.width,
+      height: composed.height,
+      frameCount: composed.frameCount,
+    };
+  }
+
+  /**
+   * Enforces the same Computer Use lease budget, emergency-stop state, and audit logging
+   * for external Chrome CDP bridge actions (`computer_cdp_*`).
+   */
+  async guardExternalCdpAction(params: {
+    sessionId?: string | null;
+    actionKind: string;
+    toolName: string;
+    summary: string;
+  }): Promise<ComputerUseCheckResult> {
+    if (!this.cdpEnabled) {
+      return {
+        allowed: false,
+        code: "CDP_DISABLED",
+        reason: "External Chrome CDP is disabled in Settings → Computer Use.",
+        remainingSteps: 0,
+      };
+    }
+    const check = await this.host.call("computer.checkAction", {
+      actionKind: params.actionKind,
+      targetProcess: "chrome.exe",
+      targetWindowTitle: "",
+      targetPid: null,
+      selfPid: process.pid,
+      sessionId: params.sessionId ?? null,
+    });
+    const fakeResult: ComputerActionResult = {
+      ok: check.allowed,
+      check,
+      message: check.allowed ? params.summary : check.reason,
+    };
+    await this.syncPolicyAfterAction(
+      params.summary,
+      fakeResult,
+      params.sessionId ?? null,
+      params.toolName,
+    );
+    void this.host
+      .call("audit.record", {
+        category: "computer_use",
+        action: check.allowed ? `computer.${params.actionKind}` : "computer.action_blocked",
+        sessionId: params.sessionId ?? null,
+        summary: check.allowed
+          ? params.summary
+          : `Blocked external CDP action "${params.actionKind}": ${check.code}`,
+        detail: {
+          toolName: params.toolName,
+          remainingSteps: check.remainingSteps,
+          code: check.code,
+        },
+        severity: check.allowed ? "info" : "warn",
+      })
+      .catch(() => {});
+    return check;
   }
 
   private async recordAllowedAudit(
@@ -1343,7 +2166,7 @@ export class ComputerUseService {
     remainingSteps: number,
     summary: string,
   ): Promise<void> {
-    await this.host
+    void this.host
       .call("audit.record", {
         category: "computer_use",
         action: `computer.${input.kind}`,

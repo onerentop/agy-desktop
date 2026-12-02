@@ -21,6 +21,8 @@ import type {
   ComputerActionInput,
   ComputerActionResult,
   ComputerCaptureSource,
+  ComputerCdpLaunchResult,
+  ComputerCdpStatus,
   ComputerDisplayMetrics,
   ComputerGrantNeededEvent,
   ComputerPolicyChangedEvent,
@@ -1127,7 +1129,11 @@ export interface AgyDesktopApi {
       defaultMaxSteps?: number;
       defaultTtlSeconds?: number;
       customBlockedProcesses?: string[];
+      cdpEnabled?: boolean;
+      cdpPort?: number;
     }) => Promise<ComputerUsePolicyState>;
+    getCdpStatus: (port?: number) => Promise<ComputerCdpStatus>;
+    launchCdpBrowser: (port?: number) => Promise<ComputerCdpLaunchResult>;
     requestGrant: (input?: {
       sessionId?: string | null;
       maxSteps?: number;

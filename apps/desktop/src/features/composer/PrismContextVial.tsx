@@ -52,12 +52,7 @@ export function PrismContextVial({
       data-running={isRunning ? "true" : "false"}
       className="prism-vial-btn prism-spring-btn inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
     >
-      <svg
-        className="h-4.5 w-3.5 shrink-0"
-        viewBox="0 0 18 24"
-        aria-hidden="true"
-        style={{ filter: "drop-shadow(0 0 4px var(--prism-glow))" }}
-      >
+      <svg className="h-4.5 w-3.5 shrink-0" viewBox="0 0 18 24" aria-hidden="true">
         <defs>
           <clipPath id={clipId}>
             <rect x="3" y="4.5" width="12" height="17" rx="5" />
