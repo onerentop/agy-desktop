@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Minimalist monochrome sparkle/orbit mark for Android status bar & Fluid Cloud chips -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2.2C12.75,6.85 17.15,11.25 21.8,12C17.15,12.75 12.75,17.15 12,21.8C11.25,17.15 6.85,12.75 2.2,12C6.85,11.25 11.25,6.85 12,2.2ZM12,8.4C10.9,10.2 10.2,10.9 8.4,12C10.2,13.1 10.9,13.8 12,15.6C13.1,13.8 13.8,13.1 15.6,12C13.8,10.9 13.1,10.2 12,8.4Z" />
+</vector>

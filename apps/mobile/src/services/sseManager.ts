@@ -37,6 +37,7 @@ export interface SseManagerOptions {
   livenessTimeoutMs?: number;
   backgroundGraceMs?: number;
   silentReconnectMs?: number;
+  shouldKeepAliveInBackground?: () => boolean;
 }
 
 export class SseManager {
@@ -48,6 +49,7 @@ export class SseManager {
   private readonly livenessTimeoutMs: number;
   private readonly backgroundGraceMs: number;
   private readonly silentReconnectMs: number;
+  private readonly shouldKeepAliveInBackground: () => boolean;
 
   private connectSeq = 0;
   private reconnectAttempt = 0;
@@ -58,6 +60,7 @@ export class SseManager {
   private activeHandle: SseSubscriptionHandle | null = null;
   private resumeUnsubscribe: (() => void) | null = null;
   private pauseUnsubscribe: (() => void) | null = null;
+  private inBackground = false;
   private pausedInBackground = false;
   private pendingResumeSync = false;
   private everConnected = false;
@@ -75,6 +78,7 @@ export class SseManager {
     this.livenessTimeoutMs = options.livenessTimeoutMs ?? DEFAULT_SSE_LIVENESS_TIMEOUT_MS;
     this.backgroundGraceMs = Math.max(0, options.backgroundGraceMs ?? 0);
     this.silentReconnectMs = Math.max(0, options.silentReconnectMs ?? 0);
+    this.shouldKeepAliveInBackground = options.shouldKeepAliveInBackground ?? (() => false);
   }
 
   getStatus(): ConnectionStatus {
@@ -85,43 +89,69 @@ export class SseManager {
     return this.reconnectAttempt;
   }
 
+  /**
+   * Called when background keep-alive eligibility changes (e.g. an AI turn finishes while
+   * the app is already backgrounded so we can release SSE after the grace period).
+   */
+  notifyBackgroundPolicyChanged(): void {
+    if (!this.running || !this.inBackground || this.pausedInBackground) return;
+    if (this.shouldKeepAliveInBackground()) {
+      this.clearPauseGraceTimer();
+      return;
+    }
+    this.scheduleBackgroundPause();
+  }
+
+  private enterBackgroundPause(): void {
+    if (!this.running || this.pausedInBackground) return;
+    if (this.shouldKeepAliveInBackground()) return;
+    this.pausedInBackground = true;
+    this.connectSeq += 1;
+    this.clearReconnectTimer();
+    this.clearLivenessTimer();
+    this.clearSilentStatusTimer();
+    const handle = this.activeHandle;
+    this.activeHandle = null;
+    if (handle) {
+      void handle.close().catch(() => {
+        // ignore
+      });
+    }
+  }
+
+  private scheduleBackgroundPause(): void {
+    if (!this.running || this.pausedInBackground) return;
+    if (this.shouldKeepAliveInBackground()) return;
+    if (this.backgroundGraceMs <= 0) {
+      this.enterBackgroundPause();
+      return;
+    }
+    this.clearPauseGraceTimer();
+    this.pauseGraceTimer = setTimeout(() => {
+      this.pauseGraceTimer = null;
+      this.enterBackgroundPause();
+    }, this.backgroundGraceMs);
+  }
+
   start(): void {
     this.stopInternal(false);
     this.running = true;
     this.reconnectAttempt = 0;
     this.everConnected = false;
 
-    const enterBackgroundPause = () => {
-      if (!this.running || this.pausedInBackground) return;
-      this.pausedInBackground = true;
-      this.connectSeq += 1;
-      this.clearReconnectTimer();
-      this.clearLivenessTimer();
-      this.clearSilentStatusTimer();
-      const handle = this.activeHandle;
-      this.activeHandle = null;
-      if (handle) {
-        void handle.close().catch(() => {
-          // ignore
-        });
-      }
-    };
-
     this.pauseUnsubscribe =
       this.bridge.onAppPause?.(() => {
+        this.inBackground = true;
         if (!this.running || this.pausedInBackground) return;
-        if (this.backgroundGraceMs <= 0) {
-          enterBackgroundPause();
+        if (this.shouldKeepAliveInBackground()) {
+          this.clearPauseGraceTimer();
           return;
         }
-        this.clearPauseGraceTimer();
-        this.pauseGraceTimer = setTimeout(() => {
-          this.pauseGraceTimer = null;
-          enterBackgroundPause();
-        }, this.backgroundGraceMs);
+        this.scheduleBackgroundPause();
       }) ?? null;
 
     this.resumeUnsubscribe = this.bridge.onAppResume(() => {
+      this.inBackground = false;
       if (!this.running) return;
       this.clearPauseGraceTimer();
       const wasPaused = this.pausedInBackground;
@@ -153,6 +183,7 @@ export class SseManager {
 
   private stopInternal(emitDisconnected: boolean): void {
     this.running = false;
+    this.inBackground = false;
     this.pausedInBackground = false;
     this.pendingResumeSync = false;
     this.connectSeq += 1;

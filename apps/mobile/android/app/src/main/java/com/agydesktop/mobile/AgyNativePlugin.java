@@ -24,6 +24,7 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -145,10 +146,12 @@ public class AgyNativePlugin extends Plugin {
     public void load() {
         super.load();
         ensureNotificationChannel();
+        AgyLiveUpdateService.ensureLiveChannel(getContext());
     }
 
     @Override
     protected void handleOnDestroy() {
+        AgyLiveUpdateService.dispatchDismiss(getContext());
         stopAudioCaptureInternal(true);
         destroySpeechRecognizerOnMain();
         ttsReady.set(false);
@@ -394,6 +397,184 @@ public class AgyNativePlugin extends Plugin {
         }
 
         call.resolve();
+    }
+
+    // ==================== Android 16 Live Updates (OPPO ColorOS 16 Fluid Cloud) ====================
+
+    @PluginMethod
+    public void updateLiveActivity(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("reason", "context_unavailable");
+            call.resolve(res);
+            return;
+        }
+
+        AgyLiveUpdateService.ensureLiveChannel(context);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            int granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+            );
+            if (granted != PackageManager.PERMISSION_GRANTED) {
+                boolean requestPerm = Boolean.TRUE.equals(call.getBoolean("requestPermission", false));
+                if (requestPerm && notificationPermissionRequested.compareAndSet(false, true)) {
+                    requestPermissionForAlias("notifications", call, "liveActivityPermissionCallback");
+                    return;
+                }
+                JSObject res = new JSObject();
+                res.put("ok", false);
+                res.put("reason", "notification_permission_denied");
+                res.put("promotedSupported", Build.VERSION.SDK_INT >= 36);
+                res.put("canPostPromoted", AgyLiveUpdateService.canPostPromotedNotifications(context));
+                call.resolve(res);
+                return;
+            }
+        }
+
+        dispatchLiveActivityCall(call, context);
+    }
+
+    @PermissionCallback
+    private void liveActivityPermissionCallback(PluginCall call) {
+        Context context = getContext();
+        if (context != null && getPermissionState("notifications") == PermissionState.GRANTED) {
+            dispatchLiveActivityCall(call, context);
+        } else {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("reason", "notification_permission_denied");
+            call.resolve(res);
+        }
+    }
+
+    private void dispatchLiveActivityCall(PluginCall call, Context context) {
+        AgyLiveUpdateService.LivePayload payload = new AgyLiveUpdateService.LivePayload();
+        payload.phase = call.getString("phase", "running");
+        payload.title = call.getString("title", "AGY Remote");
+        payload.subtitle = call.getString("subtitle", "AI 任务运行中");
+        payload.shortText = call.getString("shortText", "");
+        payload.sessionId = call.getString("sessionId");
+        payload.tab = call.getString("tab", "chat");
+
+        Integer progressVal = call.getInt("progress", 35);
+        payload.progress = progressVal != null ? Math.max(0, Math.min(100, progressVal)) : 35;
+        payload.indeterminate = Boolean.TRUE.equals(call.getBoolean("indeterminate", false));
+        payload.keepAlive = Boolean.TRUE.equals(call.getBoolean("keepAlive", true));
+
+        Long startedAtVal = call.getLong("startedAt");
+        payload.startedAtMs = startedAtVal != null && startedAtVal > 0L ? startedAtVal : 0L;
+
+        Long autoDismissVal = call.getLong("autoDismissMs");
+        payload.autoDismissMs = autoDismissVal != null && autoDismissVal > 0L ? autoDismissVal : 0L;
+
+        AgyLiveUpdateService.dispatchUpdate(context, payload);
+
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        res.put("apiLevel", Build.VERSION.SDK_INT);
+        res.put("promotedSupported", Build.VERSION.SDK_INT >= 36);
+        res.put("canPostPromoted", AgyLiveUpdateService.canPostPromotedNotifications(context));
+        res.put("foregroundActive", AgyLiveUpdateService.isServiceRunning());
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void dismissLiveActivity(PluginCall call) {
+        Context context = getContext();
+        if (context != null) {
+            AgyLiveUpdateService.dispatchDismiss(context);
+        }
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void getLiveActivityStatus(PluginCall call) {
+        Context context = getContext();
+        JSObject res = new JSObject();
+        int apiLevel = Build.VERSION.SDK_INT;
+        boolean notificationsAllowed = true;
+        if (context != null) {
+            if (apiLevel >= Build.VERSION_CODES.TIRAMISU) {
+                notificationsAllowed =
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                                == PackageManager.PERMISSION_GRANTED;
+            }
+            notificationsAllowed =
+                    notificationsAllowed && NotificationManagerCompat.from(context).areNotificationsEnabled();
+        }
+        boolean promotedSupported = apiLevel >= 36;
+        boolean canPostPromoted =
+                promotedSupported && context != null && AgyLiveUpdateService.canPostPromotedNotifications(context);
+
+        res.put("supported", true);
+        res.put("apiLevel", apiLevel);
+        res.put("promotedSupported", promotedSupported);
+        res.put("canPostNotifications", notificationsAllowed);
+        res.put("canPostPromoted", canPostPromoted);
+        res.put("active", AgyLiveUpdateService.isNotificationActive());
+        res.put("foregroundActive", AgyLiveUpdateService.isServiceRunning());
+        res.put("manufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "");
+        res.put("model", Build.MODEL != null ? Build.MODEL : "");
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void openLiveActivitySettings(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            JSObject res = new JSObject();
+            res.put("opened", false);
+            call.resolve(res);
+            return;
+        }
+        final String pkg = context.getPackageName();
+        mainHandler.post(() -> {
+            boolean opened = false;
+            if (Build.VERSION.SDK_INT >= 36) {
+                try {
+                    Intent promotedIntent = new Intent("android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS");
+                    promotedIntent.putExtra(Settings.EXTRA_APP_PACKAGE, pkg);
+                    promotedIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(promotedIntent);
+                    opened = true;
+                } catch (Exception err) {
+                    Log.d(TAG, "Promoted notifications settings intent unavailable, falling back", err);
+                }
+            }
+            if (!opened) {
+                try {
+                    Intent notifIntent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                    notifIntent.putExtra(Settings.EXTRA_APP_PACKAGE, pkg);
+                    notifIntent.putExtra("app_package", pkg);
+                    notifIntent.putExtra("app_uid", context.getApplicationInfo().uid);
+                    notifIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(notifIntent);
+                    opened = true;
+                } catch (Exception err) {
+                    Log.w(TAG, "ACTION_APP_NOTIFICATION_SETTINGS failed, trying app details", err);
+                }
+            }
+            if (!opened) {
+                try {
+                    Intent detailsIntent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    detailsIntent.setData(Uri.fromParts("package", pkg, null));
+                    detailsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(detailsIntent);
+                    opened = true;
+                } catch (Exception err) {
+                    Log.w(TAG, "Failed to open Android notification settings", err);
+                }
+            }
+            JSObject res = new JSObject();
+            res.put("opened", opened);
+            call.resolve(res);
+        });
     }
 
     @PluginMethod

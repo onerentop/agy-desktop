@@ -45,6 +45,7 @@ import { useMobileStore } from "../stores/mobileStore.ts";
 import type {
   HostConnectionKind,
   HostProfile,
+  LiveActivityStatusResult,
   VoiceLanguageCode,
 } from "../types/mobile.ts";
 import {
@@ -158,11 +159,41 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const [barkLoading, setBarkLoading] = useState(false);
   const [barkSaving, setBarkSaving] = useState(false);
   const [barkTesting, setBarkTesting] = useState(false);
+  const [liveActivityStatus, setLiveActivityStatus] = useState<LiveActivityStatusResult | null>(
+    null,
+  );
+  const [liveTesting, setLiveTesting] = useState(false);
   const [e2eeFingerprints, setE2eeFingerprints] = useState<Record<string, string>>({});
   const attemptedE2eeKeysRef = useRef<Set<string>>(new Set());
 
+  const mobileBridge = getMobileBridge();
+  const isAndroidNative = mobileBridge.mode === "native" && mobileBridge.platform === "android";
+
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? null;
   const canRemotePush = Boolean(capabilities.remotePush && activeHost?.token);
+
+  useEffect(() => {
+    if (!isAndroidNative || !mobileBridge.getLiveActivityStatus) return;
+    let cancelled = false;
+    const refreshStatus = () => {
+      void mobileBridge
+        .getLiveActivityStatus?.()
+        .then((status) => {
+          if (!cancelled && status) {
+            setLiveActivityStatus(status);
+          }
+        })
+        .catch(() => {
+          // ignore older native binary
+        });
+    };
+    refreshStatus();
+    const unsubResume = mobileBridge.onAppResume(refreshStatus);
+    return () => {
+      cancelled = true;
+      unsubResume();
+    };
+  }, [isAndroidNative, mobileBridge]);
 
   useEffect(() => {
     if (!isE2eeCryptoAvailable()) return;
@@ -657,13 +688,21 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                   label: "异常报错提醒",
                   desc: "任务执行失败或触发上游异常时及时通知",
                 },
+                {
+                  key: "liveActivity",
+                  label: "流体云 / 实况进度（Android）",
+                  desc: "运行或待审批时在 OPPO 流体云、状态栏与锁屏实时显示进度",
+                },
               ] as Array<{
                 key: keyof typeof notificationPrefs;
                 label: string;
                 desc: string;
               }>
             ).map((item) => {
-              const enabled = Boolean(notificationPrefs[item.key]);
+              const enabled =
+                item.key === "liveActivity"
+                  ? notificationPrefs.liveActivity !== false
+                  : Boolean(notificationPrefs[item.key]);
               return (
                 <div key={item.key} className="flex items-center justify-between gap-3 py-2 first:pt-1 last:pb-0.5">
                   <div className="min-w-0">
@@ -692,6 +731,125 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               );
             })}
           </div>
+
+          {isAndroidNative ? (
+            <div
+              data-testid="android-live-activity-panel"
+              className="mt-1 flex flex-col gap-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[12px] font-semibold text-[var(--text-primary)]">
+                    Android 16 实况通知 · OPPO 流体云
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {liveActivityStatus
+                      ? liveActivityStatus.promotedSupported
+                        ? liveActivityStatus.canPostNotifications &&
+                          liveActivityStatus.canPostPromoted
+                          ? `已就绪（Android API ${liveActivityStatus.apiLevel}，已允许实况胶囊）`
+                          : "请在系统设置中允许通知与「实时更新 / 流体云」权限"
+                        : `当前系统 API ${liveActivityStatus.apiLevel}，自动使用常驻进度通知兼容模式`
+                      : "任务运行时自动保持后台连接并推送实况进度"}
+                  </div>
+                </div>
+                <span
+                  className={`shrink-0 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                    liveActivityStatus?.promotedSupported &&
+                    liveActivityStatus.canPostNotifications &&
+                    liveActivityStatus.canPostPromoted
+                      ? "border-[var(--status-success-border)] bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+                      : liveActivityStatus?.promotedSupported
+                        ? "border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] text-[var(--status-warning-fg)]"
+                        : "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
+                  }`}
+                >
+                  {liveActivityStatus?.promotedSupported
+                    ? liveActivityStatus.canPostNotifications && liveActivityStatus.canPostPromoted
+                      ? "流体云就绪"
+                      : "待授权"
+                    : "兼容模式"}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={liveTesting || notificationPrefs.liveActivity === false}
+                  onClick={() => {
+                    if (!mobileBridge.updateLiveActivity) return;
+                    setLiveTesting(true);
+                    const now = Date.now();
+                    void mobileBridge
+                      .updateLiveActivity({
+                        phase: "running",
+                        title: "AGY Remote · 流体云测试",
+                        subtitle: "正在模拟 AI 调工具执行（约 12 秒后自动完成）",
+                        shortText: "测试中",
+                        tab: "hosts",
+                        progress: 58,
+                        indeterminate: false,
+                        keepAlive: true,
+                        startedAt: now,
+                        requestPermission: true,
+                      })
+                      .then((res) => {
+                        if (res.ok) {
+                          showToast("已发送流体云演示通知，请查看顶部状态栏或锁屏", "success");
+                          window.setTimeout(() => {
+                            void mobileBridge
+                              .updateLiveActivity?.({
+                                phase: "completed",
+                                title: "AGY Remote · 流体云测试",
+                                subtitle: "演示完成，实际任务运行时将自动实时更新进度",
+                                shortText: "已完成",
+                                tab: "hosts",
+                                progress: 100,
+                                indeterminate: false,
+                                keepAlive: false,
+                                startedAt: now,
+                                autoDismissMs: 20_000,
+                              })
+                              .catch(() => {});
+                          }, 12_000);
+                        } else {
+                          showToast(
+                            res.reason === "notification_permission_denied"
+                              ? "请先授予通知权限后再试"
+                              : `发送失败：${res.reason || "未知原因"}`,
+                            "error",
+                          );
+                        }
+                        return mobileBridge.getLiveActivityStatus?.();
+                      })
+                      .then((status) => {
+                        if (status) setLiveActivityStatus(status);
+                      })
+                      .finally(() => setLiveTesting(false));
+                  }}
+                  className="inline-flex h-7.5 items-center gap-1 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] active:scale-95 disabled:opacity-45"
+                >
+                  <Sparkles className="h-3 w-3 text-[var(--accent-brand)]" />
+                  <span>{liveTesting ? "发送中…" : "测试流体云"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void mobileBridge.openLiveActivitySettings?.().then((opened) => {
+                      if (!opened) {
+                        showToast("请手动在系统设置 → 通知与控制中心 → 流体云中开启");
+                      }
+                    });
+                  }}
+                  className="inline-flex h-7.5 items-center gap-1 rounded-[9px] border border-[var(--border-accent)] bg-[var(--accent-brand-soft)] px-2.5 text-[11px] font-medium text-[var(--accent-brand)] active:scale-95"
+                >
+                  <Bell className="h-3 w-3" />
+                  <span>去开启流体云权限</span>
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {canRemotePush ? (
             <div className="mt-1 space-y-2.5 border-t border-[var(--border-hairline)] pt-3">

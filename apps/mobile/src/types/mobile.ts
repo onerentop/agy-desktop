@@ -329,6 +329,45 @@ export interface NotificationPrefs {
   onApproval: boolean;
   onComplete: boolean;
   onError: boolean;
+  liveActivity?: boolean;
+}
+
+export type LiveActivityPhase = "thinking" | "running" | "approval" | "completed" | "error";
+
+export interface LiveActivityUpdateOptions {
+  phase: LiveActivityPhase;
+  title: string;
+  subtitle: string;
+  shortText: string;
+  sessionId?: string | null;
+  tab?: "chat" | "approvals" | "diff" | "hosts";
+  progress: number;
+  indeterminate?: boolean;
+  keepAlive: boolean;
+  startedAt?: number | null;
+  autoDismissMs?: number;
+  requestPermission?: boolean;
+}
+
+export interface LiveActivityUpdateResult {
+  ok: boolean;
+  reason?: string;
+  apiLevel?: number;
+  promotedSupported?: boolean;
+  canPostPromoted?: boolean;
+  foregroundActive?: boolean;
+}
+
+export interface LiveActivityStatusResult {
+  supported: boolean;
+  apiLevel: number;
+  promotedSupported: boolean;
+  canPostNotifications: boolean;
+  canPostPromoted: boolean;
+  active: boolean;
+  foregroundActive: boolean;
+  manufacturer: string;
+  model: string;
 }
 
 export interface SteerPromptResponse {

@@ -18,6 +18,11 @@ import {
 } from "@agy-desktop/shared";
 import { create } from "zustand";
 import { createApiClient, type MobileApiClient, MobileApiError } from "../services/apiClient.ts";
+import {
+  deriveLiveActivitySnapshot,
+  hasActiveKeepAliveWorkload,
+  LiveActivityDispatcher,
+} from "../services/liveActivityController.ts";
 import { getMobileBridge } from "../services/nativeBridge.ts";
 import {
   inferConnectionKind,
@@ -151,6 +156,7 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
   onApproval: true,
   onComplete: true,
   onError: true,
+  liveActivity: true,
 };
 
 function createDefaultSnippets(): MobileSnippetItem[] {
@@ -296,6 +302,7 @@ function loadPersistedNotificationPrefs(): NotificationPrefs {
       onApproval: typeof parsed.onApproval === "boolean" ? parsed.onApproval : true,
       onComplete: typeof parsed.onComplete === "boolean" ? parsed.onComplete : true,
       onError: typeof parsed.onError === "boolean" ? parsed.onError : true,
+      liveActivity: typeof parsed.liveActivity === "boolean" ? parsed.liveActivity : true,
     };
   } catch {
     return { ...DEFAULT_NOTIFICATION_PREFS };
@@ -1506,6 +1513,19 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         bridge,
         backgroundGraceMs: bridge.mode === "native" ? 15_000 : 0,
         silentReconnectMs: bridge.mode === "native" ? 2_500 : 2_000,
+        shouldKeepAliveInBackground: () => {
+          const st = get();
+          return hasActiveKeepAliveWorkload({
+            prefs: st.notificationPrefs,
+            connectionStatus: st.connectionStatus,
+            sessions: st.sessions,
+            transcriptRunning: st.transcript.isRunning,
+            liveStreamActive: st.liveStream.active,
+            pendingApprovalCount: st.pendingApprovalCount,
+            hasComputerGrantPrompt: Boolean(st.computerGrantPrompt),
+            bridge,
+          });
+        },
         callbacks: {
           onStatusChange: (status, detail) => {
             if (seq !== hostConnectSeq) return;
@@ -1542,6 +1562,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       clearOfflineReconnect();
       stopActiveSse();
       clearTranscriptReloadTimer();
+      latestLiveTerminalHint = null;
+      liveActivityDispatcher.dismiss(getMobileBridge());
       set({
         connectionStatus: "disconnected",
         computerPolicy: null,
@@ -2281,6 +2303,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       }
 
       if (event.type === "turn_started") {
+        latestLiveTerminalHint = null;
         if (sid === activeSid) {
           clearTranscriptReloadTimer();
           set((state) => ({
@@ -2327,6 +2350,13 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         const isForegroundSameSession = !isBackground && Boolean(sid && sid === activeSid);
 
         if (event.type === "error") {
+          latestLiveTerminalHint = {
+            phase: "error",
+            sessionId: sid,
+            title: sessTitle,
+            subtitle: event.message || "任务执行异常",
+            at: Date.now(),
+          };
           if (prefs.onError) {
             const errKey = `error:${sid ?? "global"}:${event.message.slice(0, 80)}`;
             if (markNotifiedOnce(notifiedLifecycleKeys, errKey)) {
@@ -2340,6 +2370,13 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
             }
           }
         } else if (event.status === "error") {
+          latestLiveTerminalHint = {
+            phase: "error",
+            sessionId: sid,
+            title: sessTitle,
+            subtitle: event.error || "任务执行出错",
+            at: Date.now(),
+          };
           if (prefs.onError) {
             const errKey = `turn_error:${event.turnId || sid || Date.now()}`;
             if (markNotifiedOnce(notifiedLifecycleKeys, errKey)) {
@@ -2353,6 +2390,13 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
             }
           }
         } else if (event.status === "completed") {
+          latestLiveTerminalHint = {
+            phase: "completed",
+            sessionId: sid,
+            title: sessTitle,
+            subtitle: `${sessTitle} 已完成本轮回复`,
+            at: Date.now(),
+          };
           if (prefs.onComplete && !isForegroundSameSession) {
             const doneKey = `turn_done:${event.turnId || sid || Date.now()}`;
             if (markNotifiedOnce(notifiedLifecycleKeys, doneKey)) {
@@ -3093,6 +3137,61 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
   };
 });
 
+const liveActivityDispatcher = new LiveActivityDispatcher();
+let latestLiveTerminalHint: {
+  phase: "completed" | "error";
+  sessionId: string | null;
+  title: string;
+  subtitle: string;
+  at: number;
+} | null = null;
+
+function syncLiveActivityFromState(state: MobileStoreState): void {
+  const bridge = getMobileBridge();
+  const liveEnabled = state.notificationPrefs.liveActivity !== false;
+  if (!liveEnabled) {
+    latestLiveTerminalHint = null;
+    liveActivityDispatcher.dismiss(bridge);
+    activeSseManager?.notifyBackgroundPolicyChanged();
+    return;
+  }
+
+  const snapshot = deriveLiveActivitySnapshot({
+    enabled: liveEnabled,
+    connectionStatus: state.connectionStatus,
+    sessions: state.sessions,
+    activeSessionId: state.activeSessionId,
+    transcript: state.transcript,
+    liveStream: state.liveStream,
+    approvals: state.approvals,
+    pendingApprovalCount: state.pendingApprovalCount,
+    computerGrantPrompt: state.computerGrantPrompt,
+    terminalHint: latestLiveTerminalHint,
+  });
+
+  liveActivityDispatcher.push(bridge, snapshot);
+  activeSseManager?.notifyBackgroundPolicyChanged();
+}
+
+useMobileStore.subscribe((state, prevState) => {
+  const liveChanged =
+    state.notificationPrefs.liveActivity !== prevState.notificationPrefs.liveActivity ||
+    state.connectionStatus !== prevState.connectionStatus ||
+    state.activeSessionId !== prevState.activeSessionId ||
+    state.transcript.isRunning !== prevState.transcript.isRunning ||
+    state.transcript.session !== prevState.transcript.session ||
+    state.liveStream !== prevState.liveStream ||
+    state.sessions !== prevState.sessions ||
+    state.approvals !== prevState.approvals ||
+    state.pendingApprovalCount !== prevState.pendingApprovalCount ||
+    state.computerGrantPrompt !== prevState.computerGrantPrompt;
+  if (!liveChanged) return;
+  if (state.liveStream.active || state.transcript.isRunning) {
+    latestLiveTerminalHint = null;
+  }
+  syncLiveActivityFromState(state);
+});
+
 /**
  * Resets store and runtime controllers between Vitest test cases.
  */
@@ -3103,6 +3202,8 @@ export function resetMobileStoreForTest(): void {
   clearOfflineReconnect();
   stopActiveSse();
   clearTranscriptReloadTimer();
+  latestLiveTerminalHint = null;
+  liveActivityDispatcher.reset();
   activeApiClient = null;
   notifiedApprovalIds.clear();
   notifiedLifecycleKeys.clear();

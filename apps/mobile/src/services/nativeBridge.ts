@@ -1,5 +1,10 @@
 import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor, type PluginListenerHandle, registerPlugin } from "@capacitor/core";
+import type {
+  LiveActivityStatusResult,
+  LiveActivityUpdateOptions,
+  LiveActivityUpdateResult,
+} from "../types/mobile.ts";
 import {
   MAX_VOICE_CAPTURE_MS,
   MobileWebPcmRecorder,
@@ -143,6 +148,10 @@ export interface AgyNativePlugin {
   startSse(options: NativeSseStartOptions): Promise<void>;
   stopSse(options: NativeSseStopOptions): Promise<void>;
   notifyApproval(options: NotifyApprovalOptions): Promise<void>;
+  updateLiveActivity(options: LiveActivityUpdateOptions): Promise<LiveActivityUpdateResult>;
+  dismissLiveActivity(): Promise<{ ok: boolean }>;
+  getLiveActivityStatus(): Promise<LiveActivityStatusResult>;
+  openLiveActivitySettings(): Promise<{ opened: boolean }>;
   haptic(options: HapticOptions): Promise<void>;
   scanQrCode(): Promise<ScanQrCodeResult>;
   startAudioCapture(options?: AudioCaptureStartOptions): Promise<void>;
@@ -210,6 +219,10 @@ export interface MobileBridge {
   fetch(request: NativeFetchRequest): Promise<NativeFetchResponse>;
   openSse(options: OpenSseOptions): Promise<SseSubscriptionHandle>;
   notifyApproval(options: NotifyApprovalOptions): Promise<void>;
+  updateLiveActivity?: (options: LiveActivityUpdateOptions) => Promise<LiveActivityUpdateResult>;
+  dismissLiveActivity?: () => Promise<void>;
+  getLiveActivityStatus?: () => Promise<LiveActivityStatusResult>;
+  openLiveActivitySettings?: () => Promise<boolean>;
   haptic(options: HapticOptions): Promise<void>;
   scanQrCode(): Promise<ScanQrCodeResult>;
   startAudioCapture?: (options?: {
@@ -661,6 +674,70 @@ function createNativeBridge(): MobileBridge {
       await AgyNative.notifyApproval(options).catch(() => {
         // Non-fatal if notification permission denied
       });
+    },
+
+    async updateLiveActivity(
+      options: LiveActivityUpdateOptions,
+    ): Promise<LiveActivityUpdateResult> {
+      if (platform !== "android") {
+        return { ok: false, reason: "unsupported_platform" };
+      }
+      try {
+        return await AgyNative.updateLiveActivity(options);
+      } catch (err) {
+        if (isPluginMethodUnimplemented(err)) {
+          return { ok: false, reason: "unimplemented" };
+        }
+        return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    async dismissLiveActivity(): Promise<void> {
+      if (platform !== "android") return;
+      await AgyNative.dismissLiveActivity().catch(() => {
+        // Non-fatal if unsupported on older native binary
+      });
+    },
+
+    async getLiveActivityStatus(): Promise<LiveActivityStatusResult> {
+      if (platform !== "android") {
+        return {
+          supported: false,
+          apiLevel: 0,
+          promotedSupported: false,
+          canPostNotifications: false,
+          canPostPromoted: false,
+          active: false,
+          foregroundActive: false,
+          manufacturer: "",
+          model: "",
+        };
+      }
+      try {
+        return await AgyNative.getLiveActivityStatus();
+      } catch {
+        return {
+          supported: false,
+          apiLevel: 0,
+          promotedSupported: false,
+          canPostNotifications: false,
+          canPostPromoted: false,
+          active: false,
+          foregroundActive: false,
+          manufacturer: "",
+          model: "",
+        };
+      }
+    },
+
+    async openLiveActivitySettings(): Promise<boolean> {
+      if (platform !== "android") return false;
+      try {
+        const res = await AgyNative.openLiveActivitySettings();
+        return Boolean(res?.opened);
+      } catch {
+        return false;
+      }
     },
 
     async haptic(options: HapticOptions): Promise<void> {
