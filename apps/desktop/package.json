@@ -42,7 +42,7 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "shiki": "^4.6.0",
-    "transcribe-cpp": "0.2.2",
+    "transcribe-cpp": "0.5.1",
     "zod": "^4.0.0",
     "zustand": "^5.1.0"
   },
