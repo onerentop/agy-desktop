@@ -16,10 +16,13 @@ vi.mock("electron", () => ({
 }));
 
 import {
+  cleanupStorageFragmentsAsync,
   computeStorageInfo,
+  computeStorageInfoAsync,
   DATA_DIR_POINTER_FILE,
   readEffectiveDataDir,
   relocateDataDir,
+  relocateDataDirAsync,
   resetDataDirToDefault,
   validateRelocationTarget,
 } from "../electron/main/dataRelocation.ts";
@@ -262,6 +265,113 @@ describe("Batch 8 — Data Directory Safe Relocation (B8-DATA-1)", () => {
 
     resetDataDirToDefault(defaultDir);
     expect(readEffectiveDataDir(defaultDir).isRelocated).toBe(false);
+  });
+
+  it("safely cleans expired step fragments, empty brain stubs, nested profiles, and old screenshots/logs while preserving DB & active sessions", async () => {
+    const baseDir = mkTempDir("agy-cleanup-");
+    const now = Date.now();
+    const oldMs = now - 30 * 24 * 3600 * 1000;
+    const oldDate = new Date(oldMs);
+
+    // Protected files: SQLite DB & conversations
+    const dbFile = path.join(baseDir, "data", "agy-desktop.sqlite");
+    fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+    fs.writeFileSync(dbFile, "SQLITE-IMPORTANT", "utf8");
+
+    const acpDir = path.join(baseDir, "profiles", "default", "antigravity-acp");
+    const convFile = path.join(acpDir, "conversations", "c1.pb");
+    fs.mkdirSync(path.dirname(convFile), { recursive: true });
+    fs.writeFileSync(convFile, "CONVERSATION-STATE", "utf8");
+
+    // 1. Legacy nested profile stub -> should be deleted
+    const nestedFile = path.join(baseDir, "profiles", "default", "profiles", "default", "dummy.txt");
+    fs.mkdirSync(path.dirname(nestedFile), { recursive: true });
+    fs.writeFileSync(nestedFile, "nested-remnant", "utf8");
+
+    // 2. Old session with real transcript + expired steps/ -> steps/ removed, transcript preserved
+    const oldConvDir = path.join(acpDir, "brain", "conv-old-real");
+    const oldStepsFile = path.join(oldConvDir, ".system_generated", "steps", "101", "output.txt");
+    const oldTranscript = path.join(oldConvDir, ".system_generated", "logs", "transcript.jsonl");
+    fs.mkdirSync(path.dirname(oldStepsFile), { recursive: true });
+    fs.mkdirSync(path.dirname(oldTranscript), { recursive: true });
+    fs.writeFileSync(oldStepsFile, "x".repeat(4096), "utf8");
+    fs.writeFileSync(oldTranscript, "y".repeat(1024), "utf8");
+    fs.utimesSync(oldStepsFile, oldDate, oldDate);
+    fs.utimesSync(path.dirname(oldStepsFile), oldDate, oldDate);
+    fs.utimesSync(path.join(oldConvDir, ".system_generated", "steps"), oldDate, oldDate);
+
+    // 3. Active protected session -> steps/ must NOT be removed even if old
+    const activeConvDir = path.join(acpDir, "brain", "conv-active");
+    const activeStepsFile = path.join(activeConvDir, ".system_generated", "steps", "1", "output.txt");
+    fs.mkdirSync(path.dirname(activeStepsFile), { recursive: true });
+    fs.writeFileSync(activeStepsFile, "active-step", "utf8");
+    fs.utimesSync(activeStepsFile, oldDate, oldDate);
+    fs.utimesSync(path.join(activeConvDir, ".system_generated", "steps"), oldDate, oldDate);
+
+    // 4. Abandoned old empty brain stub -> should be deleted
+    const emptyStubDir = path.join(acpDir, "brain", "conv-empty-stub");
+    const emptyStubFile = path.join(emptyStubDir, "meta.json");
+    fs.mkdirSync(emptyStubDir, { recursive: true });
+    fs.writeFileSync(emptyStubFile, "{}", "utf8");
+    fs.utimesSync(emptyStubFile, oldDate, oldDate);
+    fs.utimesSync(emptyStubDir, oldDate, oldDate);
+
+    // 5. Old & fresh screenshots
+    const oldShot = path.join(baseDir, "browser-screenshots", "old.png");
+    const freshShot = path.join(baseDir, "browser-screenshots", "fresh.png");
+    fs.mkdirSync(path.dirname(oldShot), { recursive: true });
+    fs.writeFileSync(oldShot, "old-png", "utf8");
+    fs.writeFileSync(freshShot, "fresh-png", "utf8");
+    fs.utimesSync(oldShot, oldDate, oldDate);
+
+    // 6. Old crash log
+    const oldCrash = path.join(acpDir, "crashes", "crash.dmp");
+    fs.mkdirSync(path.dirname(oldCrash), { recursive: true });
+    fs.writeFileSync(oldCrash, "dump", "utf8");
+    fs.utimesSync(oldCrash, oldDate, oldDate);
+
+    const beforeInfo = await computeStorageInfoAsync(baseDir, baseDir, { force: true });
+    const res = await cleanupStorageFragmentsAsync(baseDir, {
+      protectSessionIds: ["conv-active"],
+      nowMs: now,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.freedBytes).toBeGreaterThan(4000);
+    expect(res.details.nestedProfileDirs).toBe(1);
+    expect(res.details.stepFragmentsDirs).toBeGreaterThanOrEqual(2);
+    expect(res.details.emptyBrainSessions).toBe(1);
+    expect(res.details.oldScreenshots).toBe(1);
+    expect(res.details.oldCrashLogs).toBe(1);
+
+    // Removals verified
+    expect(fs.existsSync(path.join(baseDir, "profiles", "default", "profiles"))).toBe(false);
+    expect(fs.existsSync(path.join(oldConvDir, ".system_generated", "steps"))).toBe(false);
+    expect(fs.existsSync(emptyStubDir)).toBe(false);
+    expect(fs.existsSync(oldShot)).toBe(false);
+    expect(fs.existsSync(oldCrash)).toBe(false);
+
+    // Safety invariants verified
+    expect(fs.existsSync(dbFile)).toBe(true);
+    expect(fs.existsSync(convFile)).toBe(true);
+    expect(fs.existsSync(oldTranscript)).toBe(true);
+    expect(fs.existsSync(activeStepsFile)).toBe(true);
+    expect(fs.existsSync(freshShot)).toBe(true);
+
+    const afterInfo = await computeStorageInfoAsync(baseDir, baseDir);
+    expect(afterInfo.totalSizeBytes).toBeLessThan(beforeInfo.totalSizeBytes);
+
+    // Async relocation smoke test
+    const asyncTarget = path.join(mkTempDir("agy-async-reloc-"), "moved");
+    const moved = await relocateDataDirAsync({
+      defaultDataDir: baseDir,
+      currentDataDir: baseDir,
+      targetDir: asyncTarget,
+    });
+    expect(moved.ok).toBe(true);
+    expect(fs.readFileSync(path.join(asyncTarget, "data", "agy-desktop.sqlite"), "utf8")).toBe(
+      "SQLITE-IMPORTANT",
+    );
   });
 });
 

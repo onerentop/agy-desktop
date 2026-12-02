@@ -1573,6 +1573,13 @@ const resources = {
       storageChooseAndMigrate: "选择新目录并迁移…",
       storageResetDefault: "恢复默认目录",
       storageRelaunchBtn: "立即重启应用生效",
+      storageCleanupTitle: "碎片与缓存清理",
+      storageCleanupDesc:
+        "安全清理历史工具步骤碎片（steps/）、废弃空会话、残留嵌套目录及过期日志/截图，保留数据库、密钥与对话记录。",
+      storageCleanupBtn: "一键清理碎片",
+      storageCleanupRunning: "清理中…",
+      storageCleanupDoneToast: "已清理 {{dirs}} 个目录、{{files}} 个文件，释放 {{size}}",
+      storageCleanupAlreadyCleanToast: "当前目录已很干净，没有可清理的冗余碎片",
       storageMigratedToast: "数据已安全复制至新目录（原目录已保留备份），请重启应用生效",
       storageResetToast: "已重置为默认数据目录指针，请重启应用生效",
 
@@ -3479,6 +3486,13 @@ const resources = {
       storageChooseAndMigrate: "Choose Folder & Migrate…",
       storageResetDefault: "Reset to Default",
       storageRelaunchBtn: "Restart App Now",
+      storageCleanupTitle: "Fragments & Cache Cleanup",
+      storageCleanupDesc:
+        "Safely removes expired tool step fragments (steps/), abandoned empty sessions, legacy nested profile stubs, and expired logs/screenshots while preserving your database, secrets, and conversations.",
+      storageCleanupBtn: "Clean Up Fragments",
+      storageCleanupRunning: "Cleaning…",
+      storageCleanupDoneToast: "Removed {{dirs}} folders & {{files}} files, freed {{size}}",
+      storageCleanupAlreadyCleanToast: "Storage is already clean — no removable fragments found",
       storageMigratedToast:
         "Data safely copied to new directory (source kept as backup). Restart app to switch.",
       storageResetToast: "Reset data directory pointer to default. Restart app to switch.",

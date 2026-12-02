@@ -1983,6 +1983,20 @@ export interface StorageRelocateResult {
   requiresRestart: boolean;
 }
 
+export interface StorageCleanupResult {
+  ok: boolean;
+  freedBytes: number;
+  removedFiles: number;
+  removedDirs: number;
+  details: {
+    stepFragmentsDirs: number;
+    emptyBrainSessions: number;
+    nestedProfileDirs: number;
+    oldScreenshots: number;
+    oldCrashLogs: number;
+  };
+}
+
 export type AuditSeverity = "info" | "warn" | "error";
 
 export interface AuditLogEntry {

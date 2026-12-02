@@ -52,7 +52,13 @@ import { buildRichClipboardHtml } from "../../src/lib/richClipboard.ts";
 import type { AgentBridge } from "./agentBridge.ts";
 import { BotGatewayService } from "./botGatewayService.ts";
 import type { ComputerUseService } from "./computerUseService.ts";
-import { computeStorageInfo, relocateDataDir, resetDataDirToDefault } from "./dataRelocation.ts";
+import {
+  cleanupStorageFragmentsAsync,
+  computeStorageInfoAsync,
+  invalidateStorageInfoCache,
+  relocateDataDirAsync,
+  resetDataDirToDefault,
+} from "./dataRelocation.ts";
 import { type DiagnosticsLogger, scanCrashDumps } from "./diagnosticsLogger.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
 import { cloneGitRepository } from "./gitClone.ts";
@@ -3463,7 +3469,9 @@ export function registerIpcHandlers(deps: {
   });
 
   // --- Batch 8: Storage & Data Directory Relocation (B8-DATA-1) ---
-  handleTrusted("storage:getInfo", () => computeStorageInfo(defaultDataDir, activeDataDir));
+  handleTrusted("storage:getInfo", (_ev, options?: { force?: boolean }) =>
+    computeStorageInfoAsync(defaultDataDir, activeDataDir, options),
+  );
   handleTrusted("storage:pickTargetDir", () =>
     pickFolderDialog("Select New Application Data Folder"),
   );
@@ -3483,7 +3491,7 @@ export function registerIpcHandlers(deps: {
       })
       .catch(() => {});
     await host.call("db.checkpoint", {}).catch(() => {});
-    const res = relocateDataDir({
+    const res = await relocateDataDirAsync({
       defaultDataDir,
       currentDataDir: activeDataDir,
       targetDir,
@@ -3496,9 +3504,34 @@ export function registerIpcHandlers(deps: {
       throw new Error("Cannot reset data location while one or more agent sessions are running.");
     }
     const res = resetDataDirToDefault(defaultDataDir);
+    invalidateStorageInfoCache();
     recordAudit("storage", "storage.reset", "Reset application data directory pointer to default", {
       defaultDataDir,
     });
+    return res;
+  });
+  handleTrusted("storage:cleanupFragments", async (ev) => {
+    assertTrustedIpcSender(ev);
+    const activeIds = agent.listActiveSessionIds();
+    const res = await cleanupStorageFragmentsAsync(activeDataDir, {
+      protectSessionIds: activeIds,
+    });
+    recordAudit(
+      "storage",
+      "storage.cleanup_fragments",
+      `Cleaned storage fragments: dirs=${res.removedDirs}, files=${res.removedFiles}, freedBytes=${res.freedBytes}`,
+      {
+        freedBytes: res.freedBytes,
+        removedFiles: res.removedFiles,
+        removedDirs: res.removedDirs,
+        ...res.details,
+      },
+    );
+    diagnosticsLogger.log(
+      "main",
+      "info",
+      `Storage cleanup freed ${res.freedBytes} bytes (${res.removedDirs} dirs, ${res.removedFiles} files)`,
+    );
     return res;
   });
   handleTrusted("storage:openDataDir", async () => {
@@ -3575,7 +3608,7 @@ export function registerIpcHandlers(deps: {
       host.call("host.ping", {}).catch(() => null),
       agent.getConfig().catch(() => null),
     ]);
-    const storageInfo = computeStorageInfo(defaultDataDir, activeDataDir);
+    const storageInfo = await computeStorageInfoAsync(defaultDataDir, activeDataDir);
     const bundle = diagnosticsLogger.buildRedactedBundle(
       {
         appVersion: app.getVersion(),

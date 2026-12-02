@@ -370,10 +370,11 @@ const agyDesktop: AgyDesktopApi = {
     pullS3: (passphrase) => ipcRenderer.invoke("vaultSync:pullS3", passphrase),
   },
   storage: {
-    getInfo: () => ipcRenderer.invoke("storage:getInfo"),
+    getInfo: (options) => ipcRenderer.invoke("storage:getInfo", options),
     pickTargetDir: () => ipcRenderer.invoke("storage:pickTargetDir"),
     relocate: (targetDir) => ipcRenderer.invoke("storage:relocate", targetDir),
     resetToDefault: () => ipcRenderer.invoke("storage:resetToDefault"),
+    cleanupFragments: () => ipcRenderer.invoke("storage:cleanupFragments"),
     openDataDir: () => ipcRenderer.invoke("storage:openDataDir"),
     relaunch: () => ipcRenderer.invoke("storage:relaunch"),
   },

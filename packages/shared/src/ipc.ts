@@ -95,6 +95,7 @@ import type {
   SessionTodo,
   SkillEntry,
   SlashCommand,
+  StorageCleanupResult,
   StorageInfo,
   StorageRelocateResult,
   ThemeMode,
@@ -1008,10 +1009,11 @@ export interface AgyDesktopApi {
     pullS3: (passphrase: string) => Promise<{ ok: boolean; preview: VaultPreviewSummary }>;
   };
   storage: {
-    getInfo: () => Promise<StorageInfo>;
+    getInfo: (options?: { force?: boolean }) => Promise<StorageInfo>;
     pickTargetDir: () => Promise<string | null>;
     relocate: (targetDir: string) => Promise<StorageRelocateResult>;
     resetToDefault: () => Promise<StorageRelocateResult>;
+    cleanupFragments: () => Promise<StorageCleanupResult>;
     openDataDir: () => Promise<void>;
     relaunch: () => Promise<void>;
   };

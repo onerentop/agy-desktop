@@ -1,6 +1,14 @@
-import type { StorageInfo } from "@agy-desktop/shared";
-import { FolderInput, FolderOpen, HardDrive, Loader2, RefreshCw, RotateCcw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import type { StorageCleanupResult, StorageInfo } from "@agy-desktop/shared";
+import {
+  FolderInput,
+  FolderOpen,
+  HardDrive,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 
@@ -16,18 +24,38 @@ export function StorageSection() {
   const showToast = useAppStore((s) => s.showToast);
 
   const [info, setInfo] = useState<StorageInfo | null>(null);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
+  const [lastCleanup, setLastCleanup] = useState<StorageCleanupResult | null>(null);
   const [pendingRestartReason, setPendingRestartReason] = useState<"migrated" | "reset" | null>(
     null,
   );
+  const mountedRef = useRef(true);
 
-  const load = useCallback(async () => {
-    const res = await window.agyDesktop.storage.getInfo().catch(() => null);
-    setInfo(res);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const load = useCallback(async (force = false) => {
+    setLoading(true);
+    try {
+      const res = await window.agyDesktop.storage.getInfo(force ? { force: true } : undefined).catch(() => null);
+      if (mountedRef.current) {
+        setInfo(res);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false);
+      }
+    }
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load]);
 
   const handleMigrate = async () => {
@@ -40,7 +68,7 @@ export function StorageSection() {
         setPendingRestartReason("migrated");
       }
       showToast(t("storageMigratedToast"), "success");
-      await load();
+      await load(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
@@ -56,11 +84,40 @@ export function StorageSection() {
         setPendingRestartReason("reset");
       }
       showToast(t("storageResetToast"), "info");
-      await load();
+      await load(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleCleanup = async () => {
+    setCleaning(true);
+    try {
+      const res = await window.agyDesktop.storage.cleanupFragments();
+      if (mountedRef.current) {
+        setLastCleanup(res);
+      }
+      if (res.removedDirs > 0 || res.removedFiles > 0) {
+        showToast(
+          t("storageCleanupDoneToast", {
+            dirs: res.removedDirs,
+            files: res.removedFiles,
+            size: formatBytes(res.freedBytes),
+          }),
+          "success",
+        );
+      } else {
+        showToast(t("storageCleanupAlreadyCleanToast"), "info");
+      }
+      await load(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      if (mountedRef.current) {
+        setCleaning(false);
+      }
     }
   };
 
@@ -76,10 +133,11 @@ export function StorageSection() {
         </div>
         <button
           type="button"
-          onClick={() => void load()}
-          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2.5 py-1 text-xs text-[var(--text-primary)] hover:bg-[var(--ds-tile-hover)]"
+          disabled={loading}
+          onClick={() => void load(true)}
+          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-2.5 py-1 text-xs text-[var(--text-primary)] hover:bg-[var(--ds-tile-hover)] disabled:opacity-60"
         >
-          <RefreshCw className="h-3 w-3" />
+          <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
           <span>{t("refresh")}</span>
         </button>
       </div>
@@ -95,7 +153,7 @@ export function StorageSection() {
           )}
         </div>
         <div className="selectable-content break-all rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[11px] text-[var(--text-primary)]">
-          {info?.dataDir ?? "—"}
+          {info?.dataDir ?? (loading ? "…" : "—")}
         </div>
         {info?.isRelocated && (
           <div className="text-[11px] text-[var(--text-muted)]">
@@ -119,11 +177,53 @@ export function StorageSection() {
             className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-3"
           >
             <div className="text-[10.5px] text-[var(--text-muted)]">{t(labelKey)}</div>
-            <div className="mt-1 font-mono text-sm font-semibold text-[var(--text-primary)]">
-              {formatBytes(bytes)}
-            </div>
+            {loading && !info ? (
+              <div className="mt-2 h-4 w-16 animate-pulse rounded bg-[var(--bg-active)]" />
+            ) : (
+              <div className="mt-1 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                {formatBytes(bytes)}
+              </div>
+            )}
           </div>
         ))}
+      </div>
+
+      {/* Fragments & Cache Cleanup Card */}
+      <div className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="font-medium text-[var(--text-primary)]">
+              {t("storageCleanupTitle")}
+            </div>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+              {t("storageCleanupDesc")}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={cleaning || busy}
+            onClick={() => void handleCleanup()}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+          >
+            {cleaning ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5 text-[var(--status-success)]" />
+            )}
+            <span>{cleaning ? t("storageCleanupRunning") : t("storageCleanupBtn")}</span>
+          </button>
+        </div>
+        {lastCleanup && (
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+            {lastCleanup.removedDirs > 0 || lastCleanup.removedFiles > 0
+              ? t("storageCleanupDoneToast", {
+                  dirs: lastCleanup.removedDirs,
+                  files: lastCleanup.removedFiles,
+                  size: formatBytes(lastCleanup.freedBytes),
+                })
+              : t("storageCleanupAlreadyCleanToast")}
+          </div>
+        )}
       </div>
 
       {/* Actions */}
