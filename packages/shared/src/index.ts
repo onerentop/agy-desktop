@@ -3,6 +3,7 @@ export * from "./askOptionUtils.ts";
 export * from "./domain.ts";
 export * from "./e2ee.ts";
 export * from "./ipc.ts";
+export * from "./planTimeline.ts";
 export * from "./rpc.ts";
 export * from "./sessionContextRef.ts";
 export * from "./teamBoard.ts";

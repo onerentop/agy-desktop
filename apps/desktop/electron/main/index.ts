@@ -773,6 +773,7 @@ app
           pendingPermissions: activeAgent.getPendingPermissionsForSession(sessionId),
           pendingAsks: activeAgent.getPendingAsksForSession(sessionId),
           pendingPlans: allPlans.filter((p) => p.status === "pending"),
+          plans: allPlans,
           queuedPrompts: activeAgent.getQueuedPromptsForSession(sessionId),
           todos,
           isRunning: activeIds.has(sessionId),

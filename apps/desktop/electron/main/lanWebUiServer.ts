@@ -144,6 +144,7 @@ export interface LanWebUiDelegate {
     pendingPermissions: PendingPermissionRequest[];
     pendingAsks: PendingAskRequest[];
     pendingPlans?: PlanApproval[];
+    plans?: PlanApproval[];
     queuedPrompts?: QueuedPromptItem[];
     todos?: SessionTodo[];
     isRunning: boolean;
@@ -3280,6 +3281,7 @@ export class LanWebUiServer {
           sendJson(res, 200, {
             ...data,
             pendingPlans: data.pendingPlans ?? [],
+            plans: data.plans ?? data.pendingPlans ?? [],
             ...(data.queuedPrompts !== undefined ? { queuedPrompts: data.queuedPrompts } : {}),
             ...(data.todos !== undefined ? { todos: data.todos } : {}),
           });

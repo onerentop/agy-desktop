@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Circle,
   ExternalLink,
+  FileText,
   ListChecks,
   Loader2,
   Play,
@@ -23,6 +24,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
+import { PlanHistoryPanel } from "../approvals/ApprovalCards.tsx";
 import { buildUnifiedBackgroundTasks, type UnifiedBackgroundTask } from "./backgroundTaskModel.ts";
 
 const EMPTY_TODOS: SessionTodo[] = [];
@@ -47,6 +49,7 @@ export function TaskDock({
   const streamingTools =
     useAppStore((s) => s.streamingToolsBySession[sessionId]) ?? EMPTY_STREAMING_TOOLS;
   const workers = useAppStore((s) => s.workersByParent[sessionId]) ?? EMPTY_WORKERS;
+  const planApprovals = useAppStore((s) => s.planApprovals);
   const runningSessions = useAppStore((s) => s.runningSessions);
   const isSessionRunning = Boolean(runningSessions[sessionId]);
   const refreshTodos = useAppStore((s) => s.refreshTodos);
@@ -55,7 +58,7 @@ export function TaskDock({
   const showToast = useAppStore((s) => s.showToast);
 
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<"todos" | "bg">("todos");
+  const [tab, setTab] = useState<"todos" | "bg" | "plans">("todos");
   const [newTodoText, setNewTodoText] = useState("");
   const [newCmd, setNewCmd] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -67,6 +70,8 @@ export function TaskDock({
     if (sessionId) {
       setSelectedTaskId(null);
       setManualTaskOutput(null);
+      setOpen(false);
+      setTab("todos");
     }
   }, [sessionId]);
 
@@ -255,6 +260,21 @@ export function TaskDock({
         style={{ maxWidth }}
         className="mx-auto mb-1.5 flex w-full items-center justify-end gap-1.5 px-1 text-[11px] text-[var(--text-muted)]"
       >
+        {planApprovals.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setTab("plans");
+              setOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-0.5 transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <FileText className="h-3 w-3 opacity-80" />
+            <span className="tabular-nums">
+              {t("planHistoryTitle", { count: planApprovals.length })}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -350,6 +370,25 @@ export function TaskDock({
         </button>
 
         <div className="flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/80 p-0.5">
+          {planApprovals.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setTab("plans");
+                setOpen(true);
+              }}
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-colors ${
+                open && tab === "plans"
+                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <FileText className="h-3 w-3" />
+              <span className="tabular-nums">
+                {t("planHistoryTitle", { count: planApprovals.length })}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -606,6 +645,11 @@ export function TaskDock({
               )}
             </div>
           )}
+        </div>
+      )}
+      {open && tab === "plans" && planApprovals.length > 0 && (
+        <div className="border-t border-[var(--border-subtle)] px-3 py-2.5">
+          <PlanHistoryPanel approvals={planApprovals} />
         </div>
       )}
     </div>

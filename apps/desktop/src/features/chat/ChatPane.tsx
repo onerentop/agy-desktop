@@ -31,7 +31,7 @@ import {
   Star,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   computeTranscriptWindow,
@@ -41,12 +41,8 @@ import {
 import { stripProtocolMarkers } from "../../lib/protocolMarkers.ts";
 import { type LiveProcessItem, useAppStore } from "../../stores/appStore.ts";
 import { ComputerUseInlineBar } from "./ComputerUseInlineBar.tsx";
-import {
-  AskToolCard,
-  PermissionCard,
-  PlanApprovalBar,
-  PlanHistoryDrawer,
-} from "../approvals/ApprovalCards.tsx";
+import { AskToolCard, PermissionCard, PlanApprovalBar } from "../approvals/ApprovalCards.tsx";
+import { anchorResolvedPlansToBlocks } from "../approvals/planTimeline.ts";
 import { Composer } from "../composer/Composer.tsx";
 import { TaskDock } from "../composer/TaskDock.tsx";
 import { ModeRunStatusBar } from "../modes/ModeRunStatusBar.tsx";
@@ -444,7 +440,14 @@ export function ChatPane() {
   const [expandedCompactions, setExpandedCompactions] = useState<Record<string, boolean>>({});
 
   const pendingPlans = planApprovals.filter((p) => p.status === "pending");
-  const resolvedPlans = planApprovals.filter((p) => p.status !== "pending");
+  const resolvedPlans = useMemo(
+    () => planApprovals.filter((p) => p.status !== "pending"),
+    [planApprovals],
+  );
+  const anchoredResolvedPlans = useMemo(
+    () => anchorResolvedPlansToBlocks(resolvedPlans, blocks),
+    [resolvedPlans, blocks],
+  );
   const hasPendingPlan = pendingPlans.length > 0;
   const hasBlockingInteraction = permissionQueue.length > 0 || askQueue.length > 0;
 
@@ -1376,6 +1379,15 @@ export function ChatPane() {
                     );
                   })()}
                 {transcriptWindow.visibleSegments.map((segment) => {
+                  const anchorBlockId =
+                    segment.type === "process"
+                      ? segment.lastBlockId
+                      : segment.type === "visual_render"
+                        ? segment.blockId
+                        : segment.block.id;
+                  const anchoredPlansHere =
+                    anchoredResolvedPlans.byAnchorBlockId.get(anchorBlockId);
+                  const segmentNode = (() => {
                   if (segment.type === "process") {
                     if (
                       showBookmarksOnly &&
@@ -2021,10 +2033,28 @@ export function ChatPane() {
                   }
 
                   return null;
+                  })();
+                  if (!segmentNode) return null;
+                  if (!anchoredPlansHere || anchoredPlansHere.length === 0) {
+                    return segmentNode;
+                  }
+                  return (
+                    <Fragment key={`seg-plans-${anchorBlockId}`}>
+                      {segmentNode}
+                      {anchoredPlansHere.map((approval) => (
+                        <PlanApprovalBar
+                          key={approval.id}
+                          approval={approval}
+                          defaultPermissionMode={activeSession.permissionMode}
+                          onResolve={(id, decision, perm) => void resolvePlan(id, decision, perm)}
+                        />
+                      ))}
+                    </Fragment>
+                  );
                 })}
 
-                {/* Resolved Plan History Pills + Versioned Plan History Drawer */}
-                {resolvedPlans.map((approval) => (
+                {/* Unanchored resolved plans only when transcript has no blocks at all */}
+                {anchoredResolvedPlans.unanchored.map((approval) => (
                   <PlanApprovalBar
                     key={approval.id}
                     approval={approval}
@@ -2032,7 +2062,6 @@ export function ChatPane() {
                     onResolve={(id, decision, perm) => void resolvePlan(id, decision, perm)}
                   />
                 ))}
-                <PlanHistoryDrawer approvals={planApprovals} />
 
                 {/* Live Streaming Output (held seamlessly across turn_completed until persisted blocks swap in) */}
                 {showLiveOutput && (
