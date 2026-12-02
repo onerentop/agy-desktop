@@ -566,6 +566,11 @@ export class MobileApiClient {
       pendingPermissions: Array.isArray(res?.pendingPermissions) ? res.pendingPermissions : [],
       pendingAsks: Array.isArray(res?.pendingAsks) ? res.pendingAsks : [],
       pendingPlans: Array.isArray(res?.pendingPlans) ? res.pendingPlans : [],
+      plans: Array.isArray(res?.plans)
+        ? res.plans
+        : Array.isArray(res?.pendingPlans)
+          ? res.pendingPlans
+          : [],
       queuedPrompts: Array.isArray(res?.queuedPrompts) ? res.queuedPrompts : [],
       todos: Array.isArray(res?.todos) ? res.todos : [],
       isRunning: Boolean(res?.isRunning),

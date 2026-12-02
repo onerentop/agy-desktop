@@ -67,6 +67,7 @@ export interface MobileProcessSegment {
   type: "process";
   key: string;
   turnId: string | null;
+  lastBlockId: string;
   entries: MobileProcessEntry[];
   summary: MobileProcessSummary;
   isRunning: boolean;
@@ -838,6 +839,7 @@ export function projectMobileTranscriptSegments(
         type: "process",
         key: `proc-${rawGroup[0]?.id ?? i}`,
         turnId,
+        lastBlockId: rawGroup[rawGroup.length - 1]?.id ?? rawGroup[0]?.id ?? "",
         entries,
         summary: buildProcessSummary(entries),
         isRunning,

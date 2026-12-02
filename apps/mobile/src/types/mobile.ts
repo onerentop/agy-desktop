@@ -295,6 +295,7 @@ export interface SessionTranscriptResponse {
   pendingPermissions: PendingPermissionRequest[];
   pendingAsks: PendingAskRequest[];
   pendingPlans: PlanApproval[];
+  plans?: PlanApproval[];
   queuedPrompts?: QueuedPromptItem[];
   todos?: SessionTodo[];
   isRunning: boolean;
@@ -469,6 +470,7 @@ export interface TranscriptViewState {
   pendingPermissions: PendingPermissionRequest[];
   pendingAsks: PendingAskRequest[];
   pendingPlans: PlanApproval[];
+  plans?: PlanApproval[];
   queuedPrompts?: QueuedPromptItem[];
   todos?: SessionTodo[];
   isRunning: boolean;

@@ -515,3 +515,83 @@ export function AskApprovalCard({
     </div>
   );
 }
+
+/**
+ * Compact collapsible historical Plan pill anchored directly under the turn that produced it,
+ * keeping mobile chat timeline clean while letting users inspect the full plan Markdown on tap.
+ */
+export function ResolvedPlanPill({ plan }: { plan: PlanApproval }) {
+  const [expanded, setExpanded] = useState(false);
+
+  const statusLabel =
+    plan.status === "approved"
+      ? "已批准"
+      : plan.status === "rejected"
+        ? "已拒绝"
+        : plan.status === "pending"
+          ? "待批准"
+          : "已中断";
+  const statusClass =
+    plan.status === "approved"
+      ? "bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+      : plan.status === "rejected"
+        ? "bg-[var(--status-error-soft)] text-[var(--status-error-fg)]"
+        : plan.status === "pending"
+          ? "bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
+          : "bg-[var(--bg-subtle)] text-[var(--text-muted)]";
+
+  const execLabel =
+    plan.executionState === "completed"
+      ? "执行完成"
+      : plan.executionState === "running"
+        ? "执行中"
+        : plan.executionState === "queued"
+          ? "排队中"
+          : plan.executionState === "interrupted"
+            ? "已中断"
+            : null;
+
+  return (
+    <div className="overflow-hidden rounded-[13px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12px]">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition active:opacity-85"
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <ChevronDown
+            className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+              expanded ? "rotate-0" : "-rotate-90"
+            }`}
+          />
+          <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-primary)]">
+            v{plan.version ?? 1}
+          </span>
+          <span className="truncate font-medium text-[var(--text-primary)]">
+            Plan: {plan.title}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {execLabel ? (
+            <span className="rounded-full bg-[var(--status-success-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--status-success-fg)]">
+              {execLabel}
+            </span>
+          ) : null}
+          <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${statusClass}`}>
+            {statusLabel}
+          </span>
+        </div>
+      </button>
+      {expanded ? (
+        <div className="hairline-t max-h-64 overflow-y-auto bg-[var(--bg-subtle)]/40 px-3 py-2.5">
+          {plan.artifactSha256 ? (
+            <div className="mb-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+              校验 {plan.artifactSha256.slice(0, 10)}
+            </div>
+          ) : null}
+          <MarkdownView text={plan.planMarkdown} className="text-[13px]" />
+        </div>
+      ) : null}
+    </div>
+  );
+}

@@ -1,4 +1,5 @@
 import {
+  anchorResolvedPlansToBlocks,
   buildSelectableModelCatalog,
   type PermissionMode,
   type SessionMode,
@@ -37,6 +38,7 @@ import {
 } from "lucide-react";
 import {
   type ChangeEvent,
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -44,6 +46,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { ResolvedPlanPill } from "../components/ApprovalCards.tsx";
 import { ApprovalDock } from "../components/ApprovalDock.tsx";
 import {
   ComposerAssistOverlay,
@@ -561,6 +564,24 @@ export function ChatScreen({
     liveVisualRenders.length,
     liveStream.text,
   ]);
+
+  const sessionPlans = useMemo(
+    () => (Array.isArray(transcript.plans) ? transcript.plans : transcript.pendingPlans),
+    [transcript.plans, transcript.pendingPlans],
+  );
+  const resolvedPlans = useMemo(
+    () => sessionPlans.filter((p) => p.status !== "pending"),
+    [sessionPlans],
+  );
+  const anchoredResolvedPlans = useMemo(
+    () => anchorResolvedPlansToBlocks(resolvedPlans, transcript.blocks),
+    [resolvedPlans, transcript.blocks],
+  );
+  const [planHistoryOpen, setPlanHistoryOpen] = useState(false);
+
+  useEffect(() => {
+    setPlanHistoryOpen(false);
+  }, [activeSessionId]);
 
   const otherSessionApprovalIds = useMemo(() => {
     const ids: string[] = [];
@@ -1247,34 +1268,59 @@ export function ChatScreen({
               </div>
             ) : (
               <>
-                {visibleSegments.map((segment) =>
-                  segment.type === "process" ? (
-                    <MobileProcessDisclosure
-                      key={segment.key}
-                      entries={segment.entries}
-                      summary={segment.summary}
-                      isRunning={segment.isRunning}
-                      hasAnswerText={!segment.isRunning}
-                      durationMs={segment.durationMs}
-                      sessionId={activeSessionId}
-                      onSelectSession={onJumpToSession}
-                    />
-                  ) : segment.type === "visual_render" ? (
-                    <VisualRenderCard
-                      key={segment.key}
-                      reference={segment.reference}
-                      status={segment.status}
-                    />
-                  ) : (
-                    <TranscriptBlockView
-                      key={segment.key}
-                      block={segment.block}
-                      onQuote={handleQuoteBlock}
-                      searchMatched={matchedBlockIdSet.has(segment.block.id)}
-                      searchCurrent={activeSearchBlockId === segment.block.id}
-                    />
-                  ),
-                )}
+                {visibleSegments.map((segment) => {
+                  const anchorBlockId =
+                    segment.type === "process"
+                      ? segment.lastBlockId
+                      : segment.type === "visual_render"
+                        ? segment.blockId
+                        : segment.block.id;
+                  const anchoredPlansHere =
+                    anchoredResolvedPlans.byAnchorBlockId.get(anchorBlockId);
+                  const node =
+                    segment.type === "process" ? (
+                      <MobileProcessDisclosure
+                        key={segment.key}
+                        entries={segment.entries}
+                        summary={segment.summary}
+                        isRunning={segment.isRunning}
+                        hasAnswerText={!segment.isRunning}
+                        durationMs={segment.durationMs}
+                        sessionId={activeSessionId}
+                        onSelectSession={onJumpToSession}
+                      />
+                    ) : segment.type === "visual_render" ? (
+                      <VisualRenderCard
+                        key={segment.key}
+                        reference={segment.reference}
+                        status={segment.status}
+                      />
+                    ) : (
+                      <TranscriptBlockView
+                        key={segment.key}
+                        block={segment.block}
+                        onQuote={handleQuoteBlock}
+                        searchMatched={matchedBlockIdSet.has(segment.block.id)}
+                        searchCurrent={activeSearchBlockId === segment.block.id}
+                      />
+                    );
+
+                  if (!anchoredPlansHere || anchoredPlansHere.length === 0) {
+                    return node;
+                  }
+                  return (
+                    <Fragment key={`seg-plans-${anchorBlockId}`}>
+                      {node}
+                      {anchoredPlansHere.map((plan) => (
+                        <ResolvedPlanPill key={plan.id} plan={plan} />
+                      ))}
+                    </Fragment>
+                  );
+                })}
+
+                {anchoredResolvedPlans.unanchored.map((plan) => (
+                  <ResolvedPlanPill key={plan.id} plan={plan} />
+                ))}
 
                 {/* Zero-flicker Live Stream Area (matches Desktop chronological timeline) */}
                 {showLiveArea ? (
@@ -1347,6 +1393,31 @@ export function ChatScreen({
 
       {/* Modern Two-Tier Mobile Composer Card + Queue Bar + Assist Overlay + Voice Tray */}
       <div className="shrink-0 bg-[var(--bg-canvas)] px-3 pb-2.5 pt-1.5">
+        {sessionPlans.length > 0 ? (
+          <div className="mb-1.5 flex flex-col gap-1.5">
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setPlanHistoryOpen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] active:scale-95"
+              >
+                <FileText className="h-3 w-3 text-[var(--accent-brand)]" />
+                <span>方案历史 ({sessionPlans.length})</span>
+                <ChevronDown
+                  className={`h-3 w-3 transition-transform ${planHistoryOpen ? "rotate-180" : ""}`}
+                />
+              </button>
+            </div>
+            {planHistoryOpen ? (
+              <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto rounded-[14px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 p-2">
+                {sessionPlans.map((plan) => (
+                  <ResolvedPlanPill key={`hist-${plan.id}`} plan={plan} />
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         <PromptQueueBar />
 
         <ComposerAssistOverlay
