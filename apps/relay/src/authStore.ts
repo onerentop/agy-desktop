@@ -16,6 +16,7 @@ export interface RelayHostRecord {
   name: string;
   platform: string;
   desktopVersion: string;
+  e2eePublicKey?: string;
   createdAt: number;
   lastSeenAt: number;
 }
@@ -277,18 +278,24 @@ export class RelayAuthStore {
     name: string;
     platform: string;
     desktopVersion: string;
+    e2eePublicKey?: string;
   }): RelayHostRecord {
     const existing = this.hostsById.get(input.hostId);
     if (existing && existing.userId !== input.userId) {
       throw new Error("Host ID is already registered to another user");
     }
     const now = Date.now();
+    const cleanedPubKey =
+      typeof input.e2eePublicKey === "string" && /^[A-Za-z0-9_-]{40,260}$/.test(input.e2eePublicKey.trim())
+        ? input.e2eePublicKey.trim()
+        : existing?.e2eePublicKey;
     const record: RelayHostRecord = {
       hostId: input.hostId,
       userId: input.userId,
       name: input.name.trim().slice(0, 64) || "AGY Desktop",
       platform: input.platform.trim().slice(0, 32) || "desktop",
       desktopVersion: input.desktopVersion.trim().slice(0, 32) || "0.1.0",
+      ...(cleanedPubKey ? { e2eePublicKey: cleanedPubKey } : {}),
       createdAt: existing?.createdAt ?? now,
       lastSeenAt: now,
     };

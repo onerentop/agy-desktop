@@ -39,6 +39,7 @@ interface ActiveAgentSession {
   name: string;
   platform: string;
   desktopVersion: string;
+  e2eePublicKey?: string;
   connectedAt: number;
   lastHeartbeatAt: number;
   lastPongAt: number;
@@ -143,7 +144,7 @@ function setCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS");
   res.setHeader(
     "Access-Control-Allow-Headers",
-    "Authorization, Content-Type, X-AGY-Remote, X-AGY-Device-Id, X-AGY-Device-Name",
+    "Authorization, Content-Type, X-AGY-Remote, X-AGY-Device-Id, X-AGY-Device-Name, X-AGY-E2EE, X-AGY-Client-PubKey",
   );
   res.setHeader("Access-Control-Max-Age", "600");
 }
@@ -446,14 +447,12 @@ export class AgyRelayServer {
 
       if (type === "register") {
         clearTimeout(authTimeout);
-        if (boundAgent) {
-          this.cleanupAgent(boundAgent);
-          boundAgent = null;
-        }
         const hostId = sanitizeHostId(msg.hostId) || `host_${crypto.randomBytes(6).toString("hex")}`;
         const name = String(msg.name ?? "AGY Desktop").trim() || "AGY Desktop";
         const platform = String(msg.platform ?? "desktop").trim() || "desktop";
         const desktopVersion = String(msg.desktopVersion ?? "0.1.0").trim() || "0.1.0";
+        const rawE2eePub = typeof msg.e2eePublicKey === "string" ? msg.e2eePublicKey.trim() : "";
+        const e2eePublicKey = /^[A-Za-z0-9_-]{40,260}$/.test(rawE2eePub) ? rawE2eePub : undefined;
 
         let hostRecord;
         try {
@@ -463,6 +462,7 @@ export class AgyRelayServer {
             name,
             platform,
             desktopVersion,
+            ...(e2eePublicKey ? { e2eePublicKey } : {}),
           });
         } catch (err) {
           ws.sendText(
@@ -475,28 +475,47 @@ export class AgyRelayServer {
           return;
         }
 
-        const existing = this.agentsByHostId.get(hostId);
-        if (existing && existing.ws !== ws) {
-          existing.ws.close(4000, "Replaced by newer connection");
-          this.cleanupAgent(existing);
-        }
-
         const now = Date.now();
-        boundAgent = {
-          hostId: hostRecord.hostId,
-          userId: verified.userId,
-          username: verified.username,
-          name: hostRecord.name,
-          platform: hostRecord.platform,
-          desktopVersion: hostRecord.desktopVersion,
-          connectedAt: now,
-          lastHeartbeatAt: now,
-          lastPongAt: now,
-          ws,
-          pendingHttp: new Map(),
-          activeSse: new Map(),
-        };
-        this.agentsByHostId.set(hostId, boundAgent);
+        // In-place refresh when the same socket re-registers the same hostId (e.g. E2EE key rotation)
+        // so in-flight HTTP requests and active SSE streams stay alive instead of getting torn down.
+        if (boundAgent && boundAgent.hostId === hostRecord.hostId) {
+          boundAgent.name = hostRecord.name;
+          boundAgent.platform = hostRecord.platform;
+          boundAgent.desktopVersion = hostRecord.desktopVersion;
+          if (hostRecord.e2eePublicKey) {
+            boundAgent.e2eePublicKey = hostRecord.e2eePublicKey;
+          } else {
+            delete boundAgent.e2eePublicKey;
+          }
+          boundAgent.lastHeartbeatAt = now;
+        } else {
+          if (boundAgent) {
+            this.cleanupAgent(boundAgent);
+            boundAgent = null;
+          }
+          const existing = this.agentsByHostId.get(hostId);
+          if (existing && existing.ws !== ws) {
+            existing.ws.close(4000, "Replaced by newer connection");
+            this.cleanupAgent(existing);
+          }
+
+          boundAgent = {
+            hostId: hostRecord.hostId,
+            userId: verified.userId,
+            username: verified.username,
+            name: hostRecord.name,
+            platform: hostRecord.platform,
+            desktopVersion: hostRecord.desktopVersion,
+            ...(hostRecord.e2eePublicKey ? { e2eePublicKey: hostRecord.e2eePublicKey } : {}),
+            connectedAt: now,
+            lastHeartbeatAt: now,
+            lastPongAt: now,
+            ws,
+            pendingHttp: new Map(),
+            activeSse: new Map(),
+          };
+          this.agentsByHostId.set(hostId, boundAgent);
+        }
 
         ws.sendText(
           JSON.stringify({
@@ -767,6 +786,7 @@ export class AgyRelayServer {
             connectedAt: live?.connectedAt ?? null,
             lastSeenAt: live?.lastHeartbeatAt ?? rec.lastSeenAt,
             proxyBaseUrl: `${origin}/t/${encodeURIComponent(rec.hostId)}`,
+            e2eePublicKey: live?.e2eePublicKey ?? rec.e2eePublicKey ?? null,
           };
         });
         sendJson(res, 200, { hosts });

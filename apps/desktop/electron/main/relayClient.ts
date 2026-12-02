@@ -3,14 +3,27 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import type {
-  RelayClientState,
-  RelayConnectionStatus,
-  RelayLoginInput,
+import {
+  computeE2eeKeyFingerprint,
+  decryptE2eeJson,
+  deriveE2eeSharedKey,
+  type E2eeCryptoKey,
+  type E2eeRpcRequestPayload,
+  type E2eeRpcResponsePayload,
+  encryptE2eeJson,
+  encryptE2eeText,
+  generateE2eeKeyPair,
+  isE2eeCryptoAvailable,
+  isE2eeEnvelope,
+  isValidE2eePublicKey,
+  type RelayClientState,
+  type RelayConnectionStatus,
+  type RelayLoginInput,
 } from "@agy-desktop/shared";
 import type { SecretStore } from "./secrets.ts";
 
 const RELAY_AUTH_TOKEN_SECRET = "relay-tunnel-auth-token";
+const RELAY_E2EE_PRIVATE_KEY_SECRET = "relay-e2ee-private-key";
 
 interface PersistedRelayConfig {
   relayUrl: string;
@@ -19,6 +32,9 @@ interface PersistedRelayConfig {
   hostId: string;
   hostName: string;
   autoConnect: boolean;
+  e2eePublicKey?: string;
+  e2eePrivateKey?: string;
+  requireE2ee?: boolean;
 }
 
 export interface RelayTunnelClientOptions {
@@ -59,6 +75,52 @@ function toWebSocketUrl(httpBaseUrl: string, token: string): string {
   return parsed.toString();
 }
 
+export function sanitizeDecryptedE2eeApiPath(rawPath: unknown): string | null {
+  if (typeof rawPath !== "string") return null;
+  const trimmed = rawPath.trim();
+  if (
+    !trimmed ||
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed, "http://127.0.0.1");
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== "http://127.0.0.1" || parsed.username || parsed.password) {
+    return null;
+  }
+  if (!parsed.pathname.startsWith("/api/")) {
+    return null;
+  }
+  const rawPathOnly = trimmed.split(/[?#]/, 1)[0] ?? "";
+  for (const rawSeg of rawPathOnly.split("/")) {
+    if (!rawSeg) continue;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rawSeg);
+    } catch {
+      return null;
+    }
+    if (
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      /[\u0000-\u001f\u007f]/.test(decoded)
+    ) {
+      return null;
+    }
+  }
+  return `${parsed.pathname}${parsed.search}`;
+}
+
 export class RelayTunnelClient {
   private readonly stateFilePath: string | null;
   private readonly secrets?: SecretStore;
@@ -77,6 +139,10 @@ export class RelayTunnelClient {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private readonly activeSseRequests = new Map<string, http.ClientRequest>();
+  private e2eeFingerprint: string | null = null;
+  private e2eeKeyInitPromise: Promise<{ publicKey: string; privateKey: string } | null> | null =
+    null;
+  private readonly derivedKeyCache = new Map<string, E2eeCryptoKey>();
 
   constructor(options: RelayTunnelClientOptions) {
     this.stateFilePath = options.stateFilePath ?? null;
@@ -85,6 +151,89 @@ export class RelayTunnelClient {
     this.ensureLocalBackend = options.ensureLocalBackend;
     this.onLog = options.onLog;
     this.config = this.loadConfig();
+    void this.ensureE2eeKeyPair().catch(() => {
+      // Non-fatal: falls back to transport TLS if WebCrypto is unavailable
+    });
+  }
+
+  async ensureE2eeKeyPair(): Promise<{ publicKey: string; privateKey: string } | null> {
+    if (!isE2eeCryptoAvailable()) return null;
+    if (this.config.e2eePublicKey && this.config.e2eePrivateKey) {
+      if (!this.e2eeFingerprint) {
+        this.e2eeFingerprint = await computeE2eeKeyFingerprint(this.config.e2eePublicKey).catch(
+          () => null,
+        );
+      }
+      return {
+        publicKey: this.config.e2eePublicKey,
+        privateKey: this.config.e2eePrivateKey,
+      };
+    }
+    if (!this.e2eeKeyInitPromise) {
+      this.e2eeKeyInitPromise = (async () => {
+        const pair = await generateE2eeKeyPair();
+        this.config.e2eePublicKey = pair.publicKey;
+        this.config.e2eePrivateKey = pair.privateKey;
+        this.e2eeFingerprint = await computeE2eeKeyFingerprint(pair.publicKey);
+        this.saveConfig();
+        return pair;
+      })().finally(() => {
+        this.e2eeKeyInitPromise = null;
+      });
+    }
+    return this.e2eeKeyInitPromise;
+  }
+
+  async rotateE2eeKeyPair(): Promise<RelayClientState> {
+    if (!isE2eeCryptoAvailable()) {
+      throw new Error("当前运行环境不支持 WebCrypto E2EE 密钥生成");
+    }
+    const pair = await generateE2eeKeyPair();
+    this.config.e2eePublicKey = pair.publicKey;
+    this.config.e2eePrivateKey = pair.privateKey;
+    this.e2eeFingerprint = await computeE2eeKeyFingerprint(pair.publicKey);
+    this.derivedKeyCache.clear();
+    this.saveConfig();
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({
+          type: "register",
+          hostId: this.config.hostId,
+          name: this.config.hostName,
+          platform: process.platform,
+          desktopVersion: this.desktopVersion,
+          e2eePublicKey: pair.publicKey,
+        }),
+      );
+    }
+    return this.getStatus();
+  }
+
+  setRequireE2ee(requireE2ee: boolean): RelayClientState {
+    this.config.requireE2ee = Boolean(requireE2ee);
+    this.saveConfig();
+    return this.getStatus();
+  }
+
+  private async getDerivedKeyForPeer(peerPublicKey: string): Promise<E2eeCryptoKey> {
+    const keyPair = await this.ensureE2eeKeyPair();
+    if (!keyPair) {
+      throw new Error("Host E2EE keypair is not initialized");
+    }
+    const cacheKey = `${this.config.hostId}:${peerPublicKey}`;
+    const cached = this.derivedKeyCache.get(cacheKey);
+    if (cached) return cached;
+    const derived = await deriveE2eeSharedKey(
+      keyPair.privateKey,
+      peerPublicKey,
+      this.config.hostId,
+    );
+    if (this.derivedKeyCache.size >= 64) {
+      const oldest = this.derivedKeyCache.keys().next().value;
+      if (oldest) this.derivedKeyCache.delete(oldest);
+    }
+    this.derivedKeyCache.set(cacheKey, derived);
+    return derived;
   }
 
   getStatus(): RelayClientState {
@@ -98,6 +247,9 @@ export class RelayTunnelClient {
       autoConnect: this.config.autoConnect,
       connectedAt: this.connectedAt,
       lastError: this.lastError,
+      e2eePublicKey: this.config.e2eePublicKey ?? null,
+      e2eeFingerprint: this.e2eeFingerprint,
+      requireE2ee: Boolean(this.config.requireE2ee),
     };
   }
 
@@ -149,6 +301,7 @@ export class RelayTunnelClient {
     }
 
     this.config = {
+      ...this.config,
       relayUrl,
       username: parsed.user?.username || username,
       token: parsed.token,
@@ -200,6 +353,7 @@ export class RelayTunnelClient {
   async logout(): Promise<RelayClientState> {
     await this.disconnect();
     this.config = {
+      ...this.config,
       relayUrl: this.config.relayUrl,
       username: "",
       token: "",
@@ -241,15 +395,20 @@ export class RelayTunnelClient {
       connectTimeout.unref?.();
 
       socket.addEventListener("open", () => {
-        socket.send(
-          JSON.stringify({
-            type: "register",
-            hostId: this.config.hostId,
-            name: this.config.hostName,
-            platform: process.platform,
-            desktopVersion: this.desktopVersion,
-          }),
-        );
+        void (async () => {
+          const e2eePair = await this.ensureE2eeKeyPair().catch(() => null);
+          if (socket.readyState !== WebSocket.OPEN) return;
+          socket.send(
+            JSON.stringify({
+              type: "register",
+              hostId: this.config.hostId,
+              name: this.config.hostName,
+              platform: process.platform,
+              desktopVersion: this.desktopVersion,
+              ...(e2eePair?.publicKey ? { e2eePublicKey: e2eePair.publicKey } : {}),
+            }),
+          );
+        })();
       });
 
       socket.addEventListener("message", (ev) => {
@@ -352,10 +511,10 @@ export class RelayTunnelClient {
     msg: Record<string, unknown>,
   ): Promise<void> {
     const reqId = String(msg.reqId ?? "");
-    const method = String(msg.method ?? "GET").toUpperCase();
-    const rawPath = String(msg.path ?? "/api/status");
-    const body = typeof msg.body === "string" ? msg.body : undefined;
-    const incomingHeaders =
+    let method = String(msg.method ?? "GET").toUpperCase();
+    let rawPath = String(msg.path ?? "/api/status");
+    let body = typeof msg.body === "string" ? msg.body : undefined;
+    let incomingHeaders =
       msg.headers && typeof msg.headers === "object"
         ? (msg.headers as Record<string, string>)
         : {};
@@ -367,6 +526,102 @@ export class RelayTunnelClient {
     };
 
     try {
+      const normalizedIncomingPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+      const isE2eeRpc =
+        method === "POST" &&
+        (normalizedIncomingPath === "/api/e2ee/rpc" ||
+          normalizedIncomingPath.startsWith("/api/e2ee/rpc?"));
+
+      let e2eeSharedKey: E2eeCryptoKey | null = null;
+      let hostPubKeyForReply: string | null = null;
+
+      if (isE2eeRpc) {
+        const keyPair = await this.ensureE2eeKeyPair();
+        if (!keyPair) {
+          safeSend({
+            type: "http_res",
+            reqId,
+            status: 501,
+            headers: { "content-type": "application/json; charset=utf-8" },
+            body: JSON.stringify({ error: "Host E2EE is unavailable" }),
+          });
+          return;
+        }
+        let envelope: unknown;
+        try {
+          envelope = JSON.parse(body ?? "");
+        } catch {
+          safeSend({
+            type: "http_res",
+            reqId,
+            status: 400,
+            headers: { "content-type": "application/json; charset=utf-8" },
+            body: JSON.stringify({ error: "Invalid E2EE envelope JSON" }),
+          });
+          return;
+        }
+        if (!isE2eeEnvelope(envelope) || !isValidE2eePublicKey(envelope.senderPubKey)) {
+          safeSend({
+            type: "http_res",
+            reqId,
+            status: 400,
+            headers: { "content-type": "application/json; charset=utf-8" },
+            body: JSON.stringify({ error: "Malformed E2EE envelope" }),
+          });
+          return;
+        }
+        e2eeSharedKey = await this.getDerivedKeyForPeer(envelope.senderPubKey);
+        hostPubKeyForReply = keyPair.publicKey;
+        let innerReq: E2eeRpcRequestPayload;
+        try {
+          innerReq = await decryptE2eeJson<E2eeRpcRequestPayload>(
+            e2eeSharedKey,
+            envelope,
+            `req:${this.config.hostId}`,
+          );
+        } catch {
+          safeSend({
+            type: "http_res",
+            reqId,
+            status: 403,
+            headers: { "content-type": "application/json; charset=utf-8" },
+            body: JSON.stringify({ error: "E2EE decryption failed (key mismatch or tampered)" }),
+          });
+          return;
+        }
+        const innerPath = sanitizeDecryptedE2eeApiPath(innerReq.path);
+        if (!innerPath) {
+          safeSend({
+            type: "http_res",
+            reqId,
+            status: 400,
+            headers: { "content-type": "application/json; charset=utf-8" },
+            body: JSON.stringify({ error: "Invalid decrypted API path" }),
+          });
+          return;
+        }
+        method = String(innerReq.method ?? "GET").toUpperCase();
+        rawPath = innerPath;
+        body = typeof innerReq.body === "string" ? innerReq.body : undefined;
+        incomingHeaders = {
+          ...incomingHeaders,
+          ...(innerReq.headers && typeof innerReq.headers === "object" ? innerReq.headers : {}),
+        };
+      } else if (
+        this.config.requireE2ee &&
+        !normalizedIncomingPath.startsWith("/api/preview/proxy/") &&
+        !normalizedIncomingPath.startsWith("/api/events")
+      ) {
+        safeSend({
+          type: "http_res",
+          reqId,
+          status: 426,
+          headers: { "content-type": "application/json; charset=utf-8" },
+          body: JSON.stringify({ error: "End-to-end encryption (E2EE) is required by this host" }),
+        });
+        return;
+      }
+
       const local = await this.ensureLocalBackend();
       const strippedForwardHeaders = new Set([
         "origin",
@@ -375,6 +630,8 @@ export class RelayTunnelClient {
         "authorization",
         "cookie",
         "content-length",
+        "x-agy-e2ee",
+        "x-agy-client-pubkey",
       ]);
       const headers: Record<string, string> = {};
       for (const [rawKey, rawVal] of Object.entries(incomingHeaders)) {
@@ -437,6 +694,32 @@ export class RelayTunnelClient {
         req.end();
       });
 
+      if (isE2eeRpc && e2eeSharedKey && hostPubKeyForReply) {
+        const responsePayload: E2eeRpcResponsePayload = {
+          status: result.status,
+          headers: result.headers,
+          body: result.body,
+          bodyEncoding: "utf8",
+        };
+        const encryptedReply = await encryptE2eeJson(
+          e2eeSharedKey,
+          hostPubKeyForReply,
+          responsePayload,
+          `res:${this.config.hostId}`,
+        );
+        safeSend({
+          type: "http_res",
+          reqId,
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "x-agy-e2ee": "1",
+          },
+          body: JSON.stringify(encryptedReply),
+        });
+        return;
+      }
+
       safeSend({
         type: "http_res",
         reqId,
@@ -469,6 +752,7 @@ export class RelayTunnelClient {
     try {
       const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
       let safeSsePath = "";
+      let ssePeerPubKey: string | null = null;
       try {
         const parsedSseUrl = new URL(normalizedPath, "http://127.0.0.1");
         if (
@@ -476,6 +760,11 @@ export class RelayTunnelClient {
           normalizedPath.startsWith("/api/events") &&
           parsedSseUrl.pathname === "/api/events"
         ) {
+          const rawPub = parsedSseUrl.searchParams.get("e2eePub");
+          if (rawPub && isValidE2eePublicKey(rawPub)) {
+            ssePeerPubKey = rawPub.trim();
+            parsedSseUrl.searchParams.delete("e2eePub");
+          }
           safeSsePath = `${parsedSseUrl.pathname}${parsedSseUrl.search}`;
         }
       } catch {
@@ -489,6 +778,16 @@ export class RelayTunnelClient {
           error: "Invalid SSE path: must start with /api/events",
         });
         return;
+      }
+
+      let sseSharedKey: E2eeCryptoKey | null = null;
+      let sseHostPubKey: string | null = null;
+      if (ssePeerPubKey) {
+        const keyPair = await this.ensureE2eeKeyPair();
+        if (keyPair) {
+          sseSharedKey = await this.getDerivedKeyForPeer(ssePeerPubKey);
+          sseHostPubKey = keyPair.publicKey;
+        }
       }
 
       const local = await this.ensureLocalBackend();
@@ -520,9 +819,51 @@ export class RelayTunnelClient {
 
           safeSend({ type: "sse_open_ack", streamId, status: 200 });
           res.setEncoding("utf8");
-          res.on("data", (chunk: string) => {
-            safeSend({ type: "sse_chunk", streamId, chunk });
-          });
+          if (!sseSharedKey || !sseHostPubKey) {
+            res.on("data", (chunk: string) => {
+              safeSend({ type: "sse_chunk", streamId, chunk });
+            });
+          } else {
+            const activeKey = sseSharedKey;
+            const activePub = sseHostPubKey;
+            let sseBuf = "";
+            let sendChain = Promise.resolve();
+            const enqueueFrame = (frameText: string) => {
+              sendChain = sendChain
+                .then(async () => {
+                  const trimmed = frameText.trim();
+                  if (!trimmed) return;
+                  if (trimmed.startsWith(":")) {
+                    safeSend({ type: "sse_chunk", streamId, chunk: `${frameText}\n\n` });
+                    return;
+                  }
+                  const env = await encryptE2eeText(
+                    activeKey,
+                    activePub,
+                    frameText,
+                    `sse:${this.config.hostId}`,
+                  );
+                  safeSend({
+                    type: "sse_chunk",
+                    streamId,
+                    chunk: `event: e2ee\ndata: ${JSON.stringify(env)}\n\n`,
+                  });
+                })
+                .catch(() => {
+                  // Ignore closed stream encryption failure
+                });
+            };
+            res.on("data", (chunk: string) => {
+              sseBuf += chunk.replace(/\r\n/g, "\n");
+              let sepIdx = sseBuf.indexOf("\n\n");
+              while (sepIdx !== -1) {
+                const frame = sseBuf.slice(0, sepIdx);
+                sseBuf = sseBuf.slice(sepIdx + 2);
+                enqueueFrame(frame);
+                sepIdx = sseBuf.indexOf("\n\n");
+              }
+            });
+          }
           res.on("end", () => {
             this.activeSseRequests.delete(streamId);
             safeSend({ type: "sse_end", streamId, status: 200 });
@@ -630,6 +971,13 @@ export class RelayTunnelClient {
               ? parsed.hostName.trim()
               : defaults.hostName,
           autoConnect: typeof parsed.autoConnect === "boolean" ? parsed.autoConnect : true,
+          ...(typeof parsed.e2eePublicKey === "string" && isValidE2eePublicKey(parsed.e2eePublicKey)
+            ? { e2eePublicKey: parsed.e2eePublicKey.trim() }
+            : {}),
+          ...(typeof parsed.e2eePrivateKey === "string" && parsed.e2eePrivateKey.trim()
+            ? { e2eePrivateKey: parsed.e2eePrivateKey.trim() }
+            : {}),
+          requireE2ee: parsed.requireE2ee === true,
         };
       } catch {
         loaded = defaults;
@@ -654,6 +1002,17 @@ export class RelayTunnelClient {
           // Keep in-memory token even if secret migration fails
         }
       }
+
+      const secretPrivKey = this.secrets.get(RELAY_E2EE_PRIVATE_KEY_SECRET);
+      if (secretPrivKey && secretPrivKey.length > 0) {
+        loaded.e2eePrivateKey = secretPrivKey;
+      } else if (loaded.e2eePrivateKey && loaded.e2eePrivateKey.trim().length > 0) {
+        try {
+          this.secrets.set(RELAY_E2EE_PRIVATE_KEY_SECRET, loaded.e2eePrivateKey.trim());
+        } catch {
+          // Keep in-memory key
+        }
+      }
     }
 
     return loaded;
@@ -661,6 +1020,7 @@ export class RelayTunnelClient {
 
   private saveConfig(): void {
     let tokenStoredInSecrets = false;
+    let e2eeKeyStoredInSecrets = false;
     if (this.secrets) {
       try {
         const trimmedToken = this.config.token.trim();
@@ -673,11 +1033,21 @@ export class RelayTunnelClient {
       } catch {
         tokenStoredInSecrets = false;
       }
+      try {
+        const trimmedPriv = this.config.e2eePrivateKey?.trim() ?? "";
+        if (trimmedPriv) {
+          this.secrets.set(RELAY_E2EE_PRIVATE_KEY_SECRET, trimmedPriv);
+          e2eeKeyStoredInSecrets = true;
+        }
+      } catch {
+        e2eeKeyStoredInSecrets = false;
+      }
     }
     if (!this.stateFilePath) return;
     const diskConfig: PersistedRelayConfig = {
       ...this.config,
       token: tokenStoredInSecrets ? "" : this.config.token,
+      ...(e2eeKeyStoredInSecrets ? { e2eePrivateKey: undefined } : {}),
     };
     fs.mkdirSync(path.dirname(this.stateFilePath), { recursive: true });
     const tmp = `${this.stateFilePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
