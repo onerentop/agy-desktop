@@ -21,6 +21,7 @@ mod win_wgc {
     use super::WgcCaptureOutput;
     use crate::computer_dxgi::{crop_and_scale_bgra, sample_luma_thumb_from_bgra};
     use crate::computer_native::ComputerRect;
+    use std::cell::Cell;
     use std::sync::{Mutex, Once, OnceLock};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -49,11 +50,21 @@ mod win_wgc {
     use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
     use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow};
 
-    static WINRT_INIT: Once = Once::new();
+    thread_local! {
+        static WINRT_THREAD_INIT: Cell<bool> = const { Cell::new(false) };
+    }
 
+    /// Initializes WinRT MTA on the *current* thread. `RoInitialize` is per-thread on Windows;
+    /// using a process-global `Once` leaves other worker threads (including the idle reaper
+    /// thread that drops WinRT WGC handles) uninitialized and causes STATUS_ACCESS_VIOLATION.
     fn ensure_winrt_mta() {
-        WINRT_INIT.call_once(|| unsafe {
-            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        WINRT_THREAD_INIT.with(|init| {
+            if !init.get() {
+                unsafe {
+                    let _ = RoInitialize(RO_INIT_MULTITHREADED);
+                }
+                init.set(true);
+            }
         });
     }
 
@@ -71,24 +82,27 @@ mod win_wgc {
         WGC_REAPER_INIT.call_once(|| {
             let _ = thread::Builder::new()
                 .name("wgc-idle-reaper".to_string())
-                .spawn(|| loop {
-                    thread::sleep(Duration::from_secs(4));
-                    let now = Instant::now();
-                    if let Some(mutex) = WGC_STATE.get() {
-                        let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.session.is_some()
-                            && now.saturating_duration_since(guard.last_used) >= WGC_IDLE_TTL
-                        {
-                            // Dropping WgcMonitorSession closes GraphicsCaptureSession & FramePool,
-                            // immediately returning DWM/GPU overhead to 0% during idle periods.
-                            guard.session = None;
+                .spawn(|| {
+                    ensure_winrt_mta();
+                    loop {
+                        thread::sleep(Duration::from_secs(4));
+                        let now = Instant::now();
+                        if let Some(mutex) = WGC_STATE.get() {
+                            let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+                            if guard.session.is_some()
+                                && now.saturating_duration_since(guard.last_used) >= WGC_IDLE_TTL
+                            {
+                                // Dropping WgcMonitorSession closes GraphicsCaptureSession & FramePool,
+                                // immediately returning DWM/GPU overhead to 0% during idle periods.
+                                guard.session = None;
+                            }
                         }
-                    }
-                    if let Some(cache) = WGC_WINDOW_CACHE.get() {
-                        let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
-                        entries.retain(|entry| {
-                            now.saturating_duration_since(entry.last_used) < WGC_IDLE_TTL
-                        });
+                        if let Some(cache) = WGC_WINDOW_CACHE.get() {
+                            let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+                            entries.retain(|entry| {
+                                now.saturating_duration_since(entry.last_used) < WGC_IDLE_TTL
+                            });
+                        }
                     }
                 });
         });
@@ -97,6 +111,7 @@ mod win_wgc {
     /// Immediately closes and frees all active WGC monitor and window capture sessions
     /// (called on Emergency Stop or corner abort so DWM/GPU overhead drops to 0% instantly).
     pub fn release_all_wgc_sessions() {
+        ensure_winrt_mta();
         if let Some(mutex) = WGC_STATE.get() {
             let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
             guard.session = None;
@@ -123,6 +138,7 @@ mod win_wgc {
 
     impl Drop for WgcMonitorSession {
         fn drop(&mut self) {
+            ensure_winrt_mta();
             let _ = self.session.Close();
             let _ = self.frame_pool.Close();
         }
@@ -428,6 +444,7 @@ mod win_wgc {
         dst_w: i32,
         dst_h: i32,
     ) -> anyhow::Result<WgcCaptureOutput> {
+        ensure_winrt_mta();
         let dw = dst_w.clamp(1, 3840) as usize;
         let dh = dst_h.clamp(1, 2160) as usize;
         with_wgc_frame(20, |frame, w, h, reused_cached_frame| {
@@ -455,6 +472,7 @@ mod win_wgc {
     }
 
     pub fn sample_primary_luma_thumb_wgc(thumb_w: usize, thumb_h: usize) -> anyhow::Result<Vec<u8>> {
+        ensure_winrt_mta();
         with_wgc_frame(12, |frame, w, h, _reused| {
             Ok(sample_luma_thumb_from_bgra(frame, w, h, thumb_w, thumb_h))
         })
@@ -551,6 +569,7 @@ mod win_wgc {
         hwnd_raw: isize,
         max_edge: i32,
     ) -> anyhow::Result<WgcCaptureOutput> {
+        ensure_winrt_mta();
         if hwnd_raw == 0 {
             anyhow::bail!("Invalid null HWND.");
         }

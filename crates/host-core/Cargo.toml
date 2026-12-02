@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 description = "AGY Desktop Rust host core (SQLite, permissions, workspace files, Git review, native Computer Use)"
 repository = "https://github.com/onerentop/agy-desktop"
-homepage = "https://github.com/onerentop/agy-desktop"
 
 [[bin]]
 name = "agy-desktop-host-core"

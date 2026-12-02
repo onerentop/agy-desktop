@@ -1806,5 +1806,6 @@ mod tests {
             "[BENCH] native GDI 1:1 crop 320x180 elapsed_ms={}ms",
             crop_cap.elapsed_ms
         );
+        crate::computer_wgc::release_all_wgc_sessions();
     }
 }
