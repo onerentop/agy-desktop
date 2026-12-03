@@ -708,7 +708,15 @@ public class AgyNativePlugin extends Plugin {
                     }
 
                     if (line.startsWith(":")) {
-                        // Heartbeat comment frame (e.g. ": ping")
+                        // Forward SSE comment keep-alive frames (e.g. ": ping", ": relay-connected")
+                        // so JS SseManager resets its liveness watchdog.
+                        if (!session.closed.get()) {
+                            JSObject heartbeatPayload = new JSObject();
+                            heartbeatPayload.put("id", session.id);
+                            heartbeatPayload.put("event", "heartbeat");
+                            heartbeatPayload.put("data", line.substring(1).trim());
+                            notifyListeners("sseEvent", heartbeatPayload);
+                        }
                         continue;
                     }
 

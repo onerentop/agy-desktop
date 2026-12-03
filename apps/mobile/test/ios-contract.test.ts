@@ -227,4 +227,26 @@ describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
     expect(html).toContain("iOS 原生桥");
     expect(html).toContain("AGY iPhone");
   });
+
+  it("preserves SSE comment heartbeats, avoids 15s URLRequest idle timeout override, and omits HTTP/2-forbidden Connection header", () => {
+    const swiftSource = fs.readFileSync(path.join(iosRoot, "App/AgyNativePlugin.swift"), "utf8");
+    const javaPath = path.resolve(
+      __dirname,
+      "../android/app/src/main/java/com/agydesktop/mobile/AgyNativePlugin.java",
+    );
+    const javaSource = fs.readFileSync(javaPath, "utf8");
+
+    // iOS must not override 70s idle read timeout with 15s connectTimeout on URLRequest
+    expect(swiftSource).toContain("private static let idleReadTimeoutSeconds: TimeInterval = 70.0");
+    expect(swiftSource).toContain("timeoutInterval: idleTimeout");
+    expect(swiftSource).not.toContain("timeoutInterval: connectTimeout");
+
+    // iOS must not send HTTP/2-forbidden "Connection: keep-alive" header on SSE requests
+    expect(swiftSource).not.toContain('forHTTPHeaderField: "Connection"');
+    expect(swiftSource).toContain('k.lowercased() == "connection"');
+
+    // Both iOS and Android native SSE parsers must forward ":" comment keep-alives as heartbeat events
+    expect(swiftSource).toContain('onEvent(id, "heartbeat", comment)');
+    expect(javaSource).toContain('heartbeatPayload.put("event", "heartbeat")');
+  });
 });

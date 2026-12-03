@@ -923,10 +923,14 @@ private final class AgySseStream: NSObject, URLSessionDataDelegate {
     private let onEvent: (String, String, String) -> Void
     private let onError: (String, String, Int?) -> Void
 
+    private static let idleReadTimeoutSeconds: TimeInterval = 70.0
+
     private let lock = NSLock()
     private var closed = false
+    private var responseReceived = false
     private var session: URLSession?
     private var task: URLSessionDataTask?
+    private var connectTimer: DispatchSourceTimer?
     private var statusCode: Int = 0
     private var errorBodyBuffer = Data()
     private var lineBuffer = Data()
@@ -960,17 +964,24 @@ private final class AgySseStream: NSObject, URLSessionDataDelegate {
     }
 
     func start() {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: connectTimeout)
+        // IMPORTANT: URLRequest.timeoutInterval overrides URLSessionConfiguration.timeoutIntervalForRequest
+        // on iOS. Never pass the 15s connectTimeout here, otherwise idle SSE streams get killed every
+        // 15s before the 20s server heartbeat arrives. Use a dedicated pre-response connect timer instead.
+        let idleTimeout = max(connectTimeout, Self.idleReadTimeoutSeconds)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: idleTimeout)
         request.httpMethod = "GET"
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        request.setValue("keep-alive", forHTTPHeaderField: "Connection")
         for (k, v) in headers {
+            // RFC 9113 §8.2.2 forbids hop-by-hop "Connection" headers on HTTP/2 requests.
+            if k.lowercased() == "connection" {
+                continue
+            }
             request.setValue(v, forHTTPHeaderField: k)
         }
 
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 70.0
+        config.timeoutIntervalForRequest = idleTimeout
         config.timeoutIntervalForResource = resourceTimeout
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
 
@@ -979,16 +990,31 @@ private final class AgySseStream: NSObject, URLSessionDataDelegate {
         let urlSession = URLSession(configuration: config, delegate: self, delegateQueue: queue)
         let dataTask = urlSession.dataTask(with: request)
 
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + max(1.0, connectTimeout))
+        timer.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            self.lock.lock()
+            let shouldTimeout = !self.closed && !self.responseReceived
+            self.lock.unlock()
+            if shouldTimeout {
+                self.emitError("SSE connect timeout", status: nil)
+            }
+        }
+
         lock.lock()
         if closed {
             lock.unlock()
+            timer.cancel()
             urlSession.invalidateAndCancel()
             return
         }
         self.session = urlSession
         self.task = dataTask
+        self.connectTimer = timer
         lock.unlock()
 
+        timer.resume()
         dataTask.resume()
     }
 
@@ -1001,10 +1027,13 @@ private final class AgySseStream: NSObject, URLSessionDataDelegate {
         closed = true
         let currentTask = task
         let currentSession = session
+        let currentTimer = connectTimer
         task = nil
         session = nil
+        connectTimer = nil
         lock.unlock()
 
+        currentTimer?.cancel()
         currentTask?.cancel()
         currentSession?.invalidateAndCancel()
     }
@@ -1015,7 +1044,15 @@ private final class AgySseStream: NSObject, URLSessionDataDelegate {
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        guard !isClosed else {
+        lock.lock()
+        responseReceived = true
+        let currentTimer = connectTimer
+        connectTimer = nil
+        let isAlreadyClosed = closed
+        lock.unlock()
+        currentTimer?.cancel()
+
+        guard !isAlreadyClosed else {
             completionHandler(.cancel)
             return
         }
@@ -1093,6 +1130,12 @@ private final class AgySseStream: NSObject, URLSessionDataDelegate {
         }
 
         if line.hasPrefix(":") {
+            // Forward SSE comment keep-alive frames (e.g. ": ping", ": relay-connected") as
+            // heartbeat events so JS SseManager resets its liveness watchdog.
+            if !isClosed {
+                let comment = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
+                onEvent(id, "heartbeat", comment)
+            }
             return
         }
 
@@ -1124,10 +1167,13 @@ private final class AgySseStream: NSObject, URLSessionDataDelegate {
         }
         closed = true
         let currentSession = session
+        let currentTimer = connectTimer
         session = nil
         task = nil
+        connectTimer = nil
         lock.unlock()
 
+        currentTimer?.cancel()
         currentSession?.invalidateAndCancel()
         onError(id, message, status)
     }
