@@ -9,8 +9,8 @@ import {
   isCloudOrchestratorModel,
   isCustomOrchestratorModel,
   type PermissionMode,
-  type QueuedPromptItem,
   parseSessionContextRefs,
+  type QueuedPromptItem,
   resolveEffectiveOrchestratorPair,
   type Session,
   type SessionMode,
@@ -20,12 +20,14 @@ import {
   ArrowUp,
   ChevronDown,
   ClipboardList,
+  Cpu,
   FileText,
   Folder,
   Link2,
   MessageSquare,
   Mic,
   Paperclip,
+  Plus,
   Search,
   Settings,
   Shield,
@@ -46,8 +48,8 @@ import { ImageAttachmentThumb } from "../chat/ImageAttachmentThumb.tsx";
 import { PrismComposerMascots } from "../prism/PrismMascot.tsx";
 import { VoiceOverlay } from "../voice/VoiceOverlay.tsx";
 import { ContextUsagePopover } from "./ContextUsagePopover.tsx";
-import { PromptCachePill } from "./PromptCachePill.tsx";
 import { ImageGenPopover } from "./ImageGenPopover.tsx";
+import { PromptCachePill } from "./PromptCachePill.tsx";
 
 const BUILTIN_SLASH_COMMANDS: Array<{ name: string; description: string }> = [
   { name: "new", description: "Start a new session" },
@@ -63,7 +65,15 @@ const BUILTIN_SLASH_COMMANDS: Array<{ name: string; description: string }> = [
   { name: "clear", description: "Start a fresh session context" },
 ];
 
-type OpenPopover = null | "mode" | "perm" | "model" | "context" | "clipboard" | "imageGen";
+type OpenPopover =
+  | null
+  | "mode"
+  | "perm"
+  | "model"
+  | "context"
+  | "clipboard"
+  | "imageGen"
+  | "backend";
 
 interface LargeTextChip {
   id: string;
@@ -97,6 +107,7 @@ export function Composer({
   const { t } = useTranslation();
   const config = useAppStore((s) => s.config);
   const models = useAppStore((s) => s.models);
+  const backends = useAppStore((s) => s.backends);
   const sessions = useAppStore((s) => s.sessions);
   const jumpToSessionBlock = useAppStore((s) => s.jumpToSessionBlock);
   const availableCommands = useAppStore((s) => s.availableCommands);
@@ -125,12 +136,25 @@ export function Composer({
   const updateConfig = useAppStore((s) => s.updateConfig);
   const recordClipboardEntry = useAppStore((s) => s.recordClipboardEntry);
   const createSession = useAppStore((s) => s.createSession);
+  const switchSessionBackend = useAppStore((s) => s.switchSessionBackend);
   const openSettings = useAppStore((s) => s.openSettings);
   const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
   const showToast = useAppStore((s) => s.showToast);
   const blocks = useAppStore((s) => s.blocks);
   const compactSession = useAppStore((s) => s.compactSession);
   const isCompacting = useAppStore((s) => s.compactingSessions[session.id] === true);
+
+  const effectiveBackendId = session.backendId ?? config.defaultBackendId ?? "antigravity";
+  const availableBackends = useMemo(
+    () => backends.filter((b) => b.enabled && b.available),
+    [backends],
+  );
+  const activeBackend = useMemo(
+    () => backends.find((b) => b.id === effectiveBackendId) ?? null,
+    [backends, effectiveBackendId],
+  );
+  const showBackendChip = effectiveBackendId !== "antigravity" || availableBackends.length > 1;
+  const isBlankSession = blocks.length === 0 && !isRunning;
   const [largeTexts, setLargeTexts] = useState<LargeTextChip[]>([]);
   const [sessionChips, setSessionChips] = useState<SessionContextChip[]>([]);
   const [clipboardQuery, setClipboardQuery] = useState("");
@@ -223,8 +247,12 @@ export function Composer({
     return effort ? `${shortName} · ${effort}` : shortName;
   }, [effectiveOrchPair, t]);
   const plannerOverrideOptions = useMemo(() => {
-    const opts: Array<{ key: string; modelId: string; thoughtLevel: string | null; label: string }> =
-      [];
+    const opts: Array<{
+      key: string;
+      modelId: string;
+      thoughtLevel: string | null;
+      label: string;
+    }> = [];
     for (const m of models) {
       if (isAnyOrchestratorModel(m)) continue;
       const efforts = getSupportedEffortsForModel(m, config.cachedCliModelLabels);
@@ -1695,6 +1723,138 @@ export function Composer({
                 </div>
               )}
             </div>
+
+            {/* Multi-ACP Backend Badge & Switcher */}
+            {showBackendChip && (
+              <div className="relative shrink-0" data-composer-popover>
+                <button
+                  type="button"
+                  disabled={lockedByPendingPlan}
+                  title={
+                    isBlankSession
+                      ? `当前 ACP 后端：${activeBackend?.label ?? effectiveBackendId}（点击切换）`
+                      : `当前会话 ACP 后端：${activeBackend?.label ?? effectiveBackendId}（支持会话内无缝切换）`
+                  }
+                  onClick={() => setOpenPopover(openPopover === "backend" ? null : "backend")}
+                  className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
+                    openPopover === "backend"
+                      ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                      : effectiveBackendId !== "antigravity"
+                        ? "border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Cpu className="h-3 w-3 shrink-0 opacity-75" />
+                  <span className="max-w-[96px] truncate">
+                    {activeBackend?.label ?? effectiveBackendId}
+                  </span>
+                  <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+                </button>
+                {openPopover === "backend" && (
+                  <div
+                    role="menu"
+                    className="absolute bottom-full left-0 z-40 mb-2 w-64 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1.5 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                  >
+                    <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      {isBlankSession ? "选择本次会话 ACP 后端" : "切换当前会话 ACP 后端"}
+                    </div>
+                    {(availableBackends.length > 0 ? availableBackends : backends).map((b) => {
+                      const isCurrent = b.id === effectiveBackendId;
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          role="menuitem"
+                          disabled={!b.available || (!isCurrent && isRunning)}
+                          onClick={async () => {
+                            setOpenPopover(null);
+                            if (isCurrent) return;
+                            if (isRunning) {
+                              showToast("当前会话正在运行中，请先停止当前轮次再切换后端", "error");
+                              return;
+                            }
+                            try {
+                              await switchSessionBackend(session.id, b.id);
+                              showToast(
+                                isBlankSession
+                                  ? `已切换至 ${b.label}`
+                                  : `已将当前会话切换至 ${b.label}，下一轮将自动携带历史上下文续跑`,
+                                "info",
+                              );
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : String(err), "error");
+                            }
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors disabled:opacity-40 ${
+                            isCurrent
+                              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                b.available
+                                  ? "bg-[var(--status-success)]"
+                                  : "bg-[var(--text-muted)]"
+                              }`}
+                            />
+                            <span className="truncate">{b.label}</span>
+                          </span>
+                          <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                            {isCurrent ? "当前" : b.kind}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {!isBlankSession && (
+                      <>
+                        <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={async () => {
+                            setOpenPopover(null);
+                            const nextBackend =
+                              availableBackends.find((b) => b.id !== effectiveBackendId) ??
+                              activeBackend;
+                            try {
+                              await createSession(session.projectId, {
+                                reuseEmpty: false,
+                                backendId: nextBackend?.id ?? effectiveBackendId,
+                              });
+                              showToast(
+                                `已使用 ${nextBackend?.label ?? effectiveBackendId} 新建空白会话`,
+                                "info",
+                              );
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : String(err), "error");
+                            }
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>用其他后端新建空白会话</span>
+                        </button>
+                      </>
+                    )}
+                    <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenPopover(null);
+                        openSettings("models-auth");
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <Settings className="h-3 w-3" />
+                      <span>管理 ACP 运行时后端...</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex min-w-0 shrink items-center gap-1">

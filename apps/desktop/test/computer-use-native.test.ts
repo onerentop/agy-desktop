@@ -45,6 +45,7 @@ import {
   computeSafeCropRect,
   computeScaledCaptureSize,
   formatComputerScreenshotMetaLines,
+  isNativeComputerUseSupported,
   mapCoordinatesToPhysicalScreen,
 } from "../electron/main/computerUseService.ts";
 import {
@@ -752,6 +753,172 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
       expect(blocked.ok).toBe(false);
       expect(blocked.check.code).toBe("BLOCKED_CAPTURE_SOURCE");
       expect(getSourcesMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it("supports win32 and darwin native computer use and preserves MACOS_PERMISSION_REQUIRED guidance", async () => {
+    expect(isNativeComputerUseSupported("win32")).toBe(true);
+    expect(isNativeComputerUseSupported("darwin")).toBe(true);
+    expect(isNativeComputerUseSupported("linux")).toBe(false);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cu-darwin-"));
+    tempDirs.push(tmpDir);
+    const bgraPath = path.join(tmpDir, "darwin-frame.bgra");
+    fs.writeFileSync(bgraPath, Buffer.alloc(64 * 36 * 4, 255));
+
+    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const getSourcesMock = vi.mocked(desktopCapturer.getSources);
+    getSourcesMock.mockClear();
+
+    try {
+      const mockHost = {
+        call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+          if (method === "computer.getPolicyState") {
+            return {
+              enabled: true,
+              defaultMaxSteps: 20,
+              defaultTtlSeconds: 300,
+              hardBlockedProcesses: ["1Password"],
+              customBlockedProcesses: [],
+              activeGrant: {
+                id: "g-darwin",
+                sessionId: "sess-darwin",
+                grantedAt: Date.now() - 1000,
+                expiresAt: Date.now() + 60_000,
+                maxSteps: 20,
+                stepsUsed: 0,
+                revoked: false,
+              },
+            };
+          }
+          if (method === "computer.nativeInfo") {
+            return {
+              virtualScreen: { left: 0, top: 0, width: 2560, height: 1600 },
+              primaryWidth: 2560,
+              primaryHeight: 1600,
+              cursorX: 120,
+              cursorY: 120,
+              foregroundWindow: null,
+              platform: "darwin",
+              nativeControlSupported: true,
+            };
+          }
+          if (method === "computer.nativeExecute" && params?.actionKind === "capture_screen_fast") {
+            return {
+              ok: true,
+              check: { allowed: true, code: "ALLOWED", reason: "ok", remainingSteps: 19 },
+              message: "Captured native macOS screen",
+              nativeCapture: {
+                bgraPath,
+                width: 64,
+                height: 36,
+                region: { left: 0, top: 0, width: 2560, height: 1600 },
+                elapsedMs: 14,
+              },
+            };
+          }
+          if (method === "computer.nativeExecute" && params?.actionKind === "focus_hint") {
+            if (params.windowTitle === "NeedsAccessibility") {
+              return {
+                ok: false,
+                check: {
+                  allowed: false,
+                  code: "MACOS_PERMISSION_REQUIRED",
+                  reason:
+                    "MACOS_PERMISSION_REQUIRED: Grant Accessibility permission in System Settings -> Privacy & Security -> Accessibility.",
+                  remainingSteps: 19,
+                },
+                message:
+                  "MACOS_PERMISSION_REQUIRED: Grant Accessibility permission in System Settings -> Privacy & Security -> Accessibility.",
+              };
+            }
+            return {
+              ok: true,
+              check: { allowed: true, code: "ALLOWED", reason: "ok", remainingSteps: 18 },
+              message: "Focused Safari via native macOS API",
+              targetWindow: {
+                pid: 4242,
+                processName: "Safari",
+                title: "Safari",
+                rect: { left: 0, top: 0, width: 1200, height: 800 },
+              },
+            };
+          }
+          if (method === "computer.nativeExecute" && params?.actionKind === "click") {
+            throw new Error(
+              "MACOS_PERMISSION_REQUIRED: Enable Accessibility for AGY Desktop to send mouse events.",
+            );
+          }
+          return {};
+        }),
+      };
+
+      const cu = new ComputerUseService({
+        host: mockHost as never,
+        enableNativeFastCapture: true,
+      });
+
+      // 1. Darwin uses native fast screen capture without falling back to desktopCapturer
+      const shotRes = await cu.executeAction({
+        kind: "screenshot",
+        sessionId: "sess-darwin",
+      });
+      expect(shotRes.ok).toBe(true);
+      expect(getSourcesMock).not.toHaveBeenCalled();
+      expect(fs.existsSync(bgraPath)).toBe(false);
+
+      // 2. Darwin focus_hint prefers Rust nativeExecute
+      const focusRes = await cu.executeAction({
+        kind: "focus_hint",
+        windowTitle: "Safari",
+        sessionId: "sess-darwin",
+      });
+      expect(focusRes.ok).toBe(true);
+      expect(focusRes.message).toContain("native macOS API");
+
+      // 3. MACOS_PERMISSION_REQUIRED returned in check is preserved verbatim (never falls back)
+      const permFocusRes = await cu.executeAction({
+        kind: "focus_hint",
+        windowTitle: "NeedsAccessibility",
+        sessionId: "sess-darwin",
+      });
+      expect(permFocusRes.ok).toBe(false);
+      expect(permFocusRes.check.code).toBe("MACOS_PERMISSION_REQUIRED");
+      expect(permFocusRes.message).toContain(
+        "System Settings -> Privacy & Security -> Accessibility",
+      );
+
+      // 4. MACOS_PERMISSION_REQUIRED thrown by native RPC is preserved verbatim
+      const permClickRes = await cu.executeAction({
+        kind: "click",
+        x: 100,
+        y: 100,
+        sessionId: "sess-darwin",
+      });
+      expect(permClickRes.ok).toBe(false);
+      expect(permClickRes.check.code).toBe("MACOS_PERMISSION_REQUIRED");
+      expect(permClickRes.message).toContain("Enable Accessibility for AGY Desktop");
+
+      // 5. Non-throwing native RPC error carrying MACOS_PERMISSION_REQUIRED in message/reason is normalized
+      mockHost.call.mockImplementationOnce(async () => ({
+        ok: false,
+        check: {
+          allowed: false,
+          code: "NATIVE_EXECUTION_FAILED",
+          reason: "MACOS_PERMISSION_REQUIRED: Accessibility permission denied",
+          remainingSteps: 19,
+        },
+        message: "MACOS_PERMISSION_REQUIRED: Accessibility permission denied",
+      }));
+      const normalizedRes = await cu.executeAction({
+        kind: "type_text",
+        text: "hello",
+        sessionId: "sess-darwin",
+      });
+      expect(normalizedRes.ok).toBe(false);
+      expect(normalizedRes.check.code).toBe("MACOS_PERMISSION_REQUIRED");
+    } finally {
+      platformSpy.mockRestore();
     }
   });
 });

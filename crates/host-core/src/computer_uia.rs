@@ -813,7 +813,14 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod platform {
+    pub use crate::computer_macos::native::{
+        capture_window_ui_tree, invoke_ui_target, is_valid_window_handle, set_ui_target_value,
+    };
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::{CachedUiTarget, ComputerUiTreeSnapshot, UiInvokeAction};
     use crate::computer_native::ComputerWindowInfo;
@@ -829,18 +836,18 @@ mod platform {
         _max_nodes: usize,
         _query: Option<&str>,
     ) -> anyhow::Result<(ComputerUiTreeSnapshot, Vec<CachedUiTarget>)> {
-        anyhow::bail!("Windows UI Automation is only supported on Windows.")
+        anyhow::bail!("Native UI Automation / Accessibility is only supported on Windows and macOS.")
     }
 
     pub fn invoke_ui_target(
         _target: &CachedUiTarget,
         _action: UiInvokeAction,
     ) -> anyhow::Result<String> {
-        anyhow::bail!("Windows UI Automation is only supported on Windows.")
+        anyhow::bail!("Native UI Automation / Accessibility is only supported on Windows and macOS.")
     }
 
     pub fn set_ui_target_value(_target: &CachedUiTarget, _value: &str) -> anyhow::Result<String> {
-        anyhow::bail!("Windows UI Automation is only supported on Windows.")
+        anyhow::bail!("Native UI Automation / Accessibility is only supported on Windows and macOS.")
     }
 }
 

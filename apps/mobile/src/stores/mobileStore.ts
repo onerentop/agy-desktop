@@ -53,6 +53,7 @@ import {
   type ApprovalsSnapshot,
   type BgOutputResponse,
   type ConnectionStatus,
+  type CreateRemoteTerminalInput,
   type CreateSessionPayload,
   DEFAULT_REMOTE_CAPABILITIES,
   type GitCommitResponse,
@@ -73,6 +74,7 @@ import {
   type RemotePreviewTarget,
   type RemoteServerCapabilities,
   type RemoteSkillSummary,
+  type RemoteTerminalOutputResponse,
   type RemoteTerminalSummary,
   type ResolvePlanPayload,
   type RespondAskPayload,
@@ -795,8 +797,9 @@ export interface MobileStoreState {
   autoSpeakApprovals: boolean;
   handsFreeApproval: boolean;
 
-  // Interactive remote terminal live buffers
+  // Interactive remote terminal live buffers & monotonic sequence cursors
   terminalBuffers: Record<string, string>;
+  terminalSeqs: Record<string, number>;
 
   // Persisted quick prompt snippets & lifecycle notification preferences
   snippets: MobileSnippetItem[];
@@ -949,14 +952,13 @@ export interface MobileStoreState {
   fetchPreviewContent: (port: number, path?: string) => Promise<PreviewContentResponse>;
   getVisualRender: (visualId: string) => Promise<VisualRenderContentResponse>;
   listTerminals: () => Promise<{ terminals: RemoteTerminalSummary[]; allowWrite: boolean }>;
-  createTerminal: (cwd?: string) => Promise<RemoteTerminalSummary>;
-  getTerminalOutput: (id: string) => Promise<{
-    id: string;
-    output: string;
-    running: boolean;
-    cwd: string | null;
-  }>;
+  createTerminal: (input?: CreateRemoteTerminalInput) => Promise<RemoteTerminalSummary>;
+  getTerminalOutput: (
+    id: string,
+    options?: { incremental?: boolean },
+  ) => Promise<RemoteTerminalOutputResponse>;
   writeTerminal: (id: string, data: string) => Promise<void>;
+  writeTerminalRaw: (id: string, data: string) => Promise<void>;
   interruptTerminal: (id: string) => Promise<void>;
   clearTerminalBuffer: (id: string) => Promise<void>;
   closeTerminal: (id: string) => Promise<void>;
@@ -1245,6 +1247,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     autoSpeakApprovals: false,
     handsFreeApproval: false,
     terminalBuffers: {},
+    terminalSeqs: {},
 
     snippets: initialSnippets,
     notificationPrefs: { ...initialNotificationPrefs },
@@ -2517,10 +2520,17 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     handleAgyEvent(event: MobileSseEvent) {
       if (event.type === "terminal_data") {
         set((state) => {
+          const hasSeq = typeof event.seq === "number" && Number.isFinite(event.seq);
+          if (hasSeq && (event.seq as number) <= (state.terminalSeqs[event.id] ?? 0)) {
+            return state;
+          }
           const prev = state.terminalBuffers[event.id] ?? "";
           const next = (prev + event.chunk).slice(-60_000);
           return {
             terminalBuffers: { ...state.terminalBuffers, [event.id]: next },
+            ...(hasSeq
+              ? { terminalSeqs: { ...state.terminalSeqs, [event.id]: event.seq as number } }
+              : {}),
           };
         });
         return;
@@ -3487,23 +3497,44 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       return client.listTerminals();
     },
 
-    async createTerminal(cwd) {
+    async createTerminal(input) {
       const client = ensureClientForActiveHost();
-      return client.createTerminal(cwd);
+      return client.createTerminal(input);
     },
 
-    async getTerminalOutput(id) {
+    async getTerminalOutput(id, options) {
       const client = ensureClientForActiveHost();
-      const res = await client.getTerminalOutput(id);
-      set((state) => ({
-        terminalBuffers: { ...state.terminalBuffers, [id]: res.output },
-      }));
+      const knownSeq = get().terminalSeqs[id];
+      const hasKnownSeq = typeof knownSeq === "number" && Number.isFinite(knownSeq);
+      const res = await client.getTerminalOutput(
+        id,
+        options?.incremental && hasKnownSeq ? { sinceSeq: knownSeq } : undefined,
+      );
+      set((state) => {
+        const prev = state.terminalBuffers[id] ?? "";
+        const nextBuffer =
+          res.reset === false && typeof res.delta === "string"
+            ? (prev + res.delta).slice(-60_000)
+            : (res.output ?? "").slice(-60_000);
+        const hasResSeq = typeof res.seq === "number" && Number.isFinite(res.seq);
+        return {
+          terminalBuffers: { ...state.terminalBuffers, [id]: nextBuffer },
+          ...(hasResSeq
+            ? { terminalSeqs: { ...state.terminalSeqs, [id]: res.seq as number } }
+            : {}),
+        };
+      });
       return res;
     },
 
     async writeTerminal(id, data) {
       const client = ensureClientForActiveHost();
       await client.writeTerminal(id, data);
+    },
+
+    async writeTerminalRaw(id, data) {
+      const client = ensureClientForActiveHost();
+      await client.writeTerminal(id, data, { raw: true });
     },
 
     async interruptTerminal(id) {
@@ -3514,18 +3545,28 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     async clearTerminalBuffer(id) {
       const client = ensureClientForActiveHost();
       await client.clearTerminalBuffer(id);
-      set((state) => ({
-        terminalBuffers: { ...state.terminalBuffers, [id]: "" },
-      }));
+      set((state) => {
+        const nextSeqs = { ...state.terminalSeqs };
+        delete nextSeqs[id];
+        return {
+          terminalBuffers: { ...state.terminalBuffers, [id]: "" },
+          terminalSeqs: nextSeqs,
+        };
+      });
     },
 
     async closeTerminal(id) {
       const client = ensureClientForActiveHost();
       await client.closeTerminal(id);
       set((state) => {
-        const next = { ...state.terminalBuffers };
-        delete next[id];
-        return { terminalBuffers: next };
+        const nextBuffers = { ...state.terminalBuffers };
+        const nextSeqs = { ...state.terminalSeqs };
+        delete nextBuffers[id];
+        delete nextSeqs[id];
+        return {
+          terminalBuffers: nextBuffers,
+          terminalSeqs: nextSeqs,
+        };
       });
     },
   };
@@ -3647,6 +3688,10 @@ export function resetMobileStoreForTest(): void {
     voiceTtsRate: DEFAULT_VOICE_PREFS.voiceTtsRate,
     voiceTtsVoice: DEFAULT_VOICE_PREFS.voiceTtsVoice,
     speakingBlockId: null,
+    autoSpeakApprovals: false,
+    handsFreeApproval: false,
+    terminalBuffers: {},
+    terminalSeqs: {},
     snippets: createDefaultSnippets(),
     notificationPrefs: { ...DEFAULT_NOTIFICATION_PREFS },
     syncing: false,

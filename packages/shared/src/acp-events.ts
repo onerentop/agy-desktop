@@ -115,6 +115,9 @@ export type AcpNormalizedEvent =
       contextWindow?: number;
       costAmount?: number;
       costCurrency?: string;
+      ttftMs?: number | null;
+      activeDecodeMs?: number;
+      isSteerDelta?: boolean;
     }
   | {
       type: "turn_completed";
@@ -123,6 +126,8 @@ export type AcpNormalizedEvent =
       stopReason: string;
       status: "completed" | "cancelled" | "error";
       error?: string;
+      ttftMs?: number | null;
+      activeDecodeMs?: number;
     }
   | { type: "queue_updated"; sessionId: string; queue: QueuedPromptItem[] }
   | { type: "scheduled_updated"; taskId?: string }

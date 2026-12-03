@@ -5,6 +5,8 @@ import type {
   QueuedPromptItem,
 } from "./acp-events.ts";
 import type {
+  AgentBackendConfig,
+  AgentBackendStatus,
   AppConfig,
   AppNotification,
   AttachmentInput,
@@ -46,14 +48,15 @@ import type {
   InstalledPlugin,
   InstructionsSnapshot,
   IssueTrackerProvider,
+  IssueTrigger,
+  IssueTriggerRun,
   LanWebUiStatus,
-  LifecycleHookConfigFile,
-  RelayClientState,
-  RelayLoginInput,
   LauncherAction,
   LauncherStatus,
+  LifecycleHookConfigFile,
   LocalAppInfo,
   LogChannel,
+  ManagedTerminalSummary,
   McpScope,
   McpServer,
   McpServerSecurityStatus,
@@ -78,10 +81,13 @@ import type {
   ProxyTestResult,
   ProxyValidationResult,
   QuotaStatus,
+  RelayClientState,
+  RelayLoginInput,
   RemoteDirEntry,
   RemoteHost,
   RemoteHostAuthKind,
   RemoteProbeResult,
+  ReviewQueueItem,
   ReviewSnapshot,
   S3SyncConfig,
   ScannedExternalSession,
@@ -289,7 +295,11 @@ export interface AgyDesktopApi {
     pickCredentialsFile: () => Promise<string | null>;
     logout: () => Promise<{ ok: true }>;
     refreshModels: () => Promise<{ models: ModelOption[]; commands: SlashCommand[] }>;
-    probeSystemKeychain: () => Promise<{ available: boolean; email: string | null; expired: boolean }>;
+    probeSystemKeychain: () => Promise<{
+      available: boolean;
+      email: string | null;
+      expired: boolean;
+    }>;
     importSystemKeychain: (options?: {
       createProfileName?: string | null;
     }) => Promise<{ ok: boolean; email: string | null; profileId?: string; error?: string }>;
@@ -519,6 +529,7 @@ export interface AgyDesktopApi {
     create: (input: {
       projectId: string | null;
       title?: string;
+      backendId?: string | null;
       mode?: SessionMode;
       permissionMode?: PermissionMode;
       modelId?: string | null;
@@ -537,6 +548,7 @@ export interface AgyDesktopApi {
       titleSource?: "auto" | "user";
       customModeId?: string | null;
     }) => Promise<Session>;
+    switchBackend: (input: { sessionId: string; backendId: string }) => Promise<Session>;
     delete: (id: string) => Promise<void>;
     fork: (id: string, title?: string) => Promise<Session>;
     forkAtTurn: (input: {
@@ -880,10 +892,7 @@ export interface AgyDesktopApi {
     reload: (tabId?: string) => Promise<void>;
     openExternal: (url: string) => Promise<void>;
     setElementPicker: (enabled: boolean, tabId?: string) => Promise<{ active: boolean }>;
-    setViewportPreset: (
-      preset: PreviewViewportPreset,
-      tabId?: string,
-    ) => Promise<PreviewTabsState>;
+    setViewportPreset: (preset: PreviewViewportPreset, tabId?: string) => Promise<PreviewTabsState>;
     getConsoleEntries: (tabId?: string) => Promise<PreviewConsoleEntry[]>;
     clearConsoleEntries: (tabId?: string) => Promise<void>;
     onStateChange: (listener: (state: PreviewTabsState) => void) => () => void;
@@ -1078,11 +1087,7 @@ export interface AgyDesktopApi {
       mimeType: string;
       language?: string;
     }) => Promise<{ text: string; provider: string }>;
-    synthesizeSpeech: (input: {
-      text: string;
-      voice?: string;
-      rate?: number;
-    }) => Promise<{
+    synthesizeSpeech: (input: { text: string; voice?: string; rate?: number }) => Promise<{
       ok: boolean;
       audioBase64?: string;
       mimeType?: string;
@@ -1166,31 +1171,40 @@ export interface AgyDesktopApi {
     revoke: (input: { projectPath: string; fileRelPath?: string }) => Promise<{ ok: true }>;
   };
   terminal: {
-    list: () => Promise<
-      Array<{
-        id: string;
-        cwd: string;
-        shell: string;
-        running: boolean;
-        startedAt: number;
-      }>
-    >;
+    list: () => Promise<ManagedTerminalSummary[]>;
     listDetectedPorts: () => Promise<DetectedTerminalPort[]>;
-    create: (cwd?: string | null) => Promise<{
-      id: string;
-      cwd: string;
-      shell: string;
-      running: boolean;
-      startedAt: number;
-    }>;
+    create: (
+      input?:
+        | string
+        | null
+        | {
+            cwd?: string | null;
+            title?: string | null;
+            projectId?: string | null;
+            sessionId?: string | null;
+          },
+    ) => Promise<ManagedTerminalSummary>;
     write: (id: string, input: string) => Promise<{ ok: boolean; error?: string }>;
+    writeRaw?: (id: string, data: string) => Promise<{ ok: boolean; error?: string }>;
+    rename?: (id: string, title: string) => Promise<{ ok: boolean }>;
     interrupt: (id: string) => Promise<{ ok: boolean }>;
     getBuffer: (
       id: string,
-    ) => Promise<{ ok: boolean; buffer: string; running: boolean; cwd?: string }>;
+      options?: { sinceSeq?: number | null },
+    ) => Promise<{
+      ok: boolean;
+      buffer: string;
+      delta?: string;
+      reset?: boolean;
+      seq?: number;
+      running: boolean;
+      exitCode?: number | null;
+      cwd?: string;
+      detectedPorts?: number[];
+    }>;
     clearBuffer: (id: string) => Promise<void>;
     close: (id: string) => Promise<void>;
-    onData: (listener: (event: { id: string; chunk: string }) => void) => () => void;
+    onData: (listener: (event: { id: string; chunk: string; seq?: number }) => void) => () => void;
     onExit: (listener: (event: { id: string; exitCode: number | null }) => void) => () => void;
     onPortDetected: (listener: (event: DetectedTerminalPort) => void) => () => void;
   };
@@ -1364,5 +1378,96 @@ export interface AgyDesktopApi {
       enabled: boolean;
       headless?: boolean;
     }) => Promise<import("./domain.ts").AutostartStatus>;
+  };
+  backends: {
+    list: () => Promise<AgentBackendStatus[]>;
+    probe: (id?: string) => Promise<AgentBackendStatus[]>;
+    save: (config: AgentBackendConfig) => Promise<AgentBackendStatus>;
+    remove: (id: string) => Promise<{ ok: boolean }>;
+    setDefault: (id: string) => Promise<AppConfig>;
+    openAuthTerminal: (backendId: string) => Promise<{
+      ok: boolean;
+      terminalId?: string;
+      cwd?: string;
+      commandHint?: string;
+      error?: string;
+    }>;
+  };
+  issueTriggers: {
+    list: (projectId?: string | null) => Promise<IssueTrigger[]>;
+    create: (input: {
+      projectId: string;
+      name: string;
+      provider: IssueTrackerProvider;
+      enabled?: boolean;
+      labelFilter?: string[];
+      assigneeFilter?: string | null;
+      stateFilter?: "open" | "closed" | "all";
+      pollIntervalSeconds?: number;
+      maxConcurrentRuns?: number;
+      backendId?: string | null;
+      modelId?: string | null;
+      autoRunChecks?: boolean;
+      autoCreateDraftPr?: boolean;
+      promptTemplate?: string | null;
+    }) => Promise<IssueTrigger>;
+    update: (input: {
+      id: string;
+      name?: string;
+      enabled?: boolean;
+      labelFilter?: string[];
+      assigneeFilter?: string | null;
+      stateFilter?: "open" | "closed" | "all";
+      pollIntervalSeconds?: number;
+      maxConcurrentRuns?: number;
+      backendId?: string | null;
+      modelId?: string | null;
+      autoRunChecks?: boolean;
+      autoCreateDraftPr?: boolean;
+      promptTemplate?: string | null;
+    }) => Promise<IssueTrigger>;
+    remove: (id: string) => Promise<{ ok: boolean }>;
+    pollNow: (triggerId: string) => Promise<{
+      ok: boolean;
+      triggeredCount: number;
+      runs: IssueTriggerRun[];
+      error?: string;
+    }>;
+    listRuns: (triggerId?: string | null, limit?: number) => Promise<IssueTriggerRun[]>;
+    retryRun: (runId: string) => Promise<{
+      ok: boolean;
+      run?: IssueTriggerRun | null;
+      error?: string;
+    }>;
+  };
+  reviewQueue: {
+    count: (projectId?: string | null) => Promise<{ count: number }>;
+    list: (options?: {
+      projectId?: string | null;
+      includeDismissed?: boolean;
+    }) => Promise<ReviewQueueItem[]>;
+    runChecks: (itemId: string) => Promise<{
+      ok: boolean;
+      result?: WorkspaceChecksRunResult;
+      error?: string;
+    }>;
+    createPr: (input: {
+      itemId: string;
+      title?: string;
+      body?: string;
+      base?: string | null;
+      draft?: boolean;
+    }) => Promise<GitCreatePrResult>;
+    mergeWorktree: (input: {
+      itemId: string;
+      previewOnly?: boolean;
+    }) => Promise<WorktreeMergeResult>;
+    fixChecksWithAi: (itemId: string) => Promise<{
+      ok: boolean;
+      sessionId?: string;
+      turnId?: string;
+      error?: string;
+    }>;
+    dismiss: (itemId: string) => Promise<{ ok: boolean }>;
   };
 }

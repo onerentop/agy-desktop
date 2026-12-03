@@ -35,6 +35,8 @@ pub struct ComputerDisplayMetrics {
     pub foreground_window: Option<ComputerWindowInfo>,
     pub platform: String,
     pub native_control_supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<crate::computer_macos::MacOsPermissionStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,8 +191,55 @@ fn parse_main_key_vk(token: &str) -> Option<(u16, String)> {
     None
 }
 
+/// Checks whether a parsed key combination is an OS security-critical shortcut that must be
+/// blocked on the given platform.
+/// - Windows (`is_macos == false`): blocks `Ctrl+Alt+Delete`, `Ctrl+Shift+Escape`, `Win+L`.
+/// - macOS (`is_macos == true`): allows `Cmd+L` (address bar), blocks `Ctrl+Cmd+Q` (Lock Screen),
+///   `Cmd+Option+Escape` (Force Quit), `Shift+Cmd+Q` (Log Out).
+pub fn is_blocked_system_combo_for_platform(
+    key_vk: u16,
+    modifiers: &[u16],
+    is_macos: bool,
+) -> Option<&'static str> {
+    let has_ctrl = modifiers.contains(&VK_CONTROL_CODE);
+    let has_alt = modifiers.contains(&VK_MENU_CODE);
+    let has_shift = modifiers.contains(&VK_SHIFT_CODE);
+    let has_win = modifiers.contains(&VK_LWIN_CODE);
+
+    if is_macos {
+        if has_ctrl && has_win && key_vk == ('Q' as u16) {
+            return Some(
+                "Shortcut 'Ctrl+Cmd+Q' (Lock Screen) is blocked by Computer Use safety policy.",
+            );
+        }
+        if has_win && has_alt && key_vk == VK_ESCAPE_CODE {
+            return Some(
+                "Shortcut 'Cmd+Option+Escape' (Force Quit) is blocked by Computer Use safety policy.",
+            );
+        }
+        if has_shift && has_win && key_vk == ('Q' as u16) {
+            return Some(
+                "Shortcut 'Shift+Cmd+Q' (Log Out) is blocked by Computer Use safety policy.",
+            );
+        }
+    } else {
+        if has_ctrl && has_alt && key_vk == VK_DELETE_CODE {
+            return Some("Shortcut 'Ctrl+Alt+Delete' is blocked by Computer Use safety policy.");
+        }
+        if has_ctrl && has_shift && key_vk == VK_ESCAPE_CODE {
+            return Some(
+                "Shortcut 'Ctrl+Shift+Escape' (Task Manager) is blocked by Computer Use safety policy.",
+            );
+        }
+        if has_win && key_vk == ('L' as u16) {
+            return Some("Shortcut 'Win+L' (Lock Screen) is blocked by Computer Use safety policy.");
+        }
+    }
+    None
+}
+
 /// Parses a key or shortcut combo (e.g. `"Enter"`, `"Ctrl+Shift+S"`, `"Alt+Tab"`).
-/// Blocks OS security-critical combos (`Ctrl+Alt+Delete`, `Ctrl+Shift+Escape`, `Win+L`).
+/// Blocks OS security-critical combos according to the current target platform.
 pub fn parse_key_combo(combo: &str) -> anyhow::Result<ParsedKeyCombo> {
     let trimmed = combo.trim();
     if trimmed.is_empty() {
@@ -239,20 +288,10 @@ pub fn parse_key_combo(combo: &str) -> anyhow::Result<ParsedKeyCombo> {
         anyhow::bail!("Unsupported key '{last}' in key combination '{combo}'.");
     };
 
-    let has_ctrl = modifiers.contains(&VK_CONTROL_CODE);
-    let has_alt = modifiers.contains(&VK_MENU_CODE);
-    let has_shift = modifiers.contains(&VK_SHIFT_CODE);
-    let has_win = modifiers.contains(&VK_LWIN_CODE);
-
-    // Block OS security / lock-screen / Task Manager shortcut triggers.
-    if has_ctrl && has_alt && key == VK_DELETE_CODE {
-        anyhow::bail!("Shortcut 'Ctrl+Alt+Delete' is blocked by Computer Use safety policy.");
-    }
-    if has_ctrl && has_shift && key == VK_ESCAPE_CODE {
-        anyhow::bail!("Shortcut 'Ctrl+Shift+Escape' (Task Manager) is blocked by Computer Use safety policy.");
-    }
-    if has_win && key == ('L' as u16) {
-        anyhow::bail!("Shortcut 'Win+L' (Lock Screen) is blocked by Computer Use safety policy.");
+    if let Some(reason) =
+        is_blocked_system_combo_for_platform(key, &modifiers, cfg!(target_os = "macos"))
+    {
+        anyhow::bail!("{reason}");
     }
 
     let mut canonical_parts: Vec<String> = mod_labels.into_iter().map(ToOwned::to_owned).collect();
@@ -584,6 +623,7 @@ mod platform {
                 foreground_window: fg,
                 platform: "win32".to_string(),
                 native_control_supported: true,
+                permissions: None,
             }
         }
     }
@@ -873,7 +913,7 @@ mod platform {
         ensure_dpi_aware();
         let mut count = 0usize;
         for ch in text.chars() {
-            if count % 32 == 0 && should_abort() {
+            if count.is_multiple_of(32) && should_abort() {
                 anyhow::bail!("Typing aborted due to emergency stop or corner failsafe.");
             }
             count += 1;
@@ -899,7 +939,7 @@ mod platform {
                     ])?;
                 }
             }
-            if count % 8 == 0 {
+            if count.is_multiple_of(8) {
                 thread::sleep(Duration::from_millis(6));
             }
         }
@@ -1527,7 +1567,19 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod platform {
+    pub use crate::computer_macos::native::{
+        bring_hwnd_to_foreground, capture_screen_bgra_to_file, capture_window_bgra_to_file,
+        find_window_by_hint, get_display_metrics, inspect_foreground_hwnd_raw,
+        inspect_foreground_window, inspect_hwnd_raw, inspect_window_at_point,
+        is_cursor_in_abort_corner, list_visible_windows, send_key_combo, send_mouse_click,
+        send_mouse_drag, send_mouse_move, send_mouse_scroll, send_unicode_text,
+        wait_for_screen_settle,
+    };
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::{
         ComputerDisplayMetrics, ComputerRect, ComputerWindowInfo, MouseButton, NativeFastCapture,
@@ -1549,6 +1601,7 @@ mod platform {
             foreground_window: None,
             platform: std::env::consts::OS.to_string(),
             native_control_supported: false,
+            permissions: None,
         }
     }
 
@@ -1565,7 +1618,7 @@ mod platform {
     }
 
     pub fn send_mouse_move(_x: i32, _y: i32) -> anyhow::Result<()> {
-        anyhow::bail!("Native mouse control is currently supported on Windows.")
+        anyhow::bail!("Native mouse control is currently supported on Windows and macOS.")
     }
 
     pub fn send_mouse_click(
@@ -1575,7 +1628,7 @@ mod platform {
         _clicks: u32,
         _modifiers: &[u16],
     ) -> anyhow::Result<()> {
-        anyhow::bail!("Native mouse control is currently supported on Windows.")
+        anyhow::bail!("Native mouse control is currently supported on Windows and macOS.")
     }
 
     pub fn send_mouse_drag<F>(
@@ -1589,11 +1642,11 @@ mod platform {
     where
         F: FnMut() -> bool,
     {
-        anyhow::bail!("Native mouse drag is currently supported on Windows.")
+        anyhow::bail!("Native mouse drag is currently supported on Windows and macOS.")
     }
 
     pub fn send_mouse_scroll(_x: i32, _y: i32, _delta_x: i32, _delta_y: i32) -> anyhow::Result<()> {
-        anyhow::bail!("Native mouse scroll is currently supported on Windows.")
+        anyhow::bail!("Native mouse scroll is currently supported on Windows and macOS.")
     }
 
     pub fn send_unicode_text<F>(
@@ -1604,11 +1657,11 @@ mod platform {
     where
         F: FnMut() -> bool,
     {
-        anyhow::bail!("Native keyboard typing is currently supported on Windows.")
+        anyhow::bail!("Native keyboard typing is currently supported on Windows and macOS.")
     }
 
     pub fn send_key_combo(_parsed: &ParsedKeyCombo) -> anyhow::Result<()> {
-        anyhow::bail!("Native keyboard shortcuts are currently supported on Windows.")
+        anyhow::bail!("Native keyboard shortcuts are currently supported on Windows and macOS.")
     }
 
     pub fn list_visible_windows() -> Vec<ComputerWindowInfo> {
@@ -1620,7 +1673,7 @@ mod platform {
         _dst_width: i32,
         _dst_height: i32,
     ) -> anyhow::Result<NativeFastCapture> {
-        anyhow::bail!("Native fast GDI screen capture is currently supported on Windows.")
+        anyhow::bail!("Native fast screen capture is currently supported on Windows and macOS.")
     }
 
     pub fn wait_for_screen_settle<F>(
@@ -1634,7 +1687,7 @@ mod platform {
     where
         F: FnMut() -> bool,
     {
-        anyhow::bail!("Native wait_for_settle is currently supported on Windows.")
+        anyhow::bail!("Native wait_for_settle is currently supported on Windows and macOS.")
     }
 }
 
@@ -1645,7 +1698,7 @@ pub use platform::{
     wait_for_screen_settle,
 };
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub use platform::{
     bring_hwnd_to_foreground, capture_window_bgra_to_file, find_window_by_hint,
     inspect_foreground_hwnd_raw, inspect_hwnd_raw,
@@ -1700,10 +1753,53 @@ mod tests {
         assert_eq!(f5.modifiers, vec![VK_MENU_CODE]);
         assert_eq!(f5.key, VK_F1_CODE + 4);
 
-        // Dangerous OS shortcuts must be rejected
-        assert!(parse_key_combo("Ctrl+Alt+Delete").is_err());
-        assert!(parse_key_combo("Ctrl+Shift+Escape").is_err());
-        assert!(parse_key_combo("Win+L").is_err());
+        // Platform-aware dangerous shortcut checks (Windows vs macOS)
+        assert!(is_blocked_system_combo_for_platform(
+            VK_DELETE_CODE,
+            &[VK_CONTROL_CODE, VK_MENU_CODE],
+            false
+        )
+        .is_some());
+        assert!(is_blocked_system_combo_for_platform(
+            VK_ESCAPE_CODE,
+            &[VK_CONTROL_CODE, VK_SHIFT_CODE],
+            false
+        )
+        .is_some());
+        assert!(is_blocked_system_combo_for_platform('L' as u16, &[VK_LWIN_CODE], false).is_some());
+
+        // macOS allows Cmd+L (browser address bar) but blocks Ctrl+Cmd+Q, Cmd+Option+Escape, Shift+Cmd+Q
+        assert!(is_blocked_system_combo_for_platform('L' as u16, &[VK_LWIN_CODE], true).is_none());
+        assert!(is_blocked_system_combo_for_platform(
+            'Q' as u16,
+            &[VK_CONTROL_CODE, VK_LWIN_CODE],
+            true
+        )
+        .is_some());
+        assert!(is_blocked_system_combo_for_platform(
+            VK_ESCAPE_CODE,
+            &[VK_LWIN_CODE, VK_MENU_CODE],
+            true
+        )
+        .is_some());
+        assert!(is_blocked_system_combo_for_platform(
+            'Q' as u16,
+            &[VK_SHIFT_CODE, VK_LWIN_CODE],
+            true
+        )
+        .is_some());
+
+        // Host platform parse_key_combo validation
+        if cfg!(target_os = "macos") {
+            assert!(parse_key_combo("Cmd+L").is_ok());
+            assert!(parse_key_combo("Ctrl+Cmd+Q").is_err());
+            assert!(parse_key_combo("Cmd+Option+Escape").is_err());
+            assert!(parse_key_combo("Shift+Cmd+Q").is_err());
+        } else {
+            assert!(parse_key_combo("Ctrl+Alt+Delete").is_err());
+            assert!(parse_key_combo("Ctrl+Shift+Escape").is_err());
+            assert!(parse_key_combo("Win+L").is_err());
+        }
         assert!(parse_key_combo("").is_err());
         assert!(parse_key_combo("InvalidKeyName").is_err());
     }

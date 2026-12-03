@@ -139,6 +139,7 @@ const agyDesktop: AgyDesktopApi = {
       ipcRenderer.invoke("sessions:list", projectId, includeArchived),
     create: (input) => ipcRenderer.invoke("sessions:create", input),
     update: (input) => ipcRenderer.invoke("sessions:update", input),
+    switchBackend: (input) => ipcRenderer.invoke("sessions:switchBackend", input),
     delete: (id) => ipcRenderer.invoke("sessions:delete", id),
     fork: (id, title) => ipcRenderer.invoke("sessions:fork", id, title),
     forkAtTurn: (input) => ipcRenderer.invoke("sessions:forkAtTurn", input),
@@ -475,15 +476,19 @@ const agyDesktop: AgyDesktopApi = {
   terminal: {
     list: () => ipcRenderer.invoke("terminal:list"),
     listDetectedPorts: () => ipcRenderer.invoke("terminal:listDetectedPorts"),
-    create: (cwd) => ipcRenderer.invoke("terminal:create", cwd ?? null),
+    create: (input) => ipcRenderer.invoke("terminal:create", input ?? null),
     write: (id, input) => ipcRenderer.invoke("terminal:write", id, input),
+    writeRaw: (id, data) => ipcRenderer.invoke("terminal:writeRaw", id, data),
+    rename: (id, title) => ipcRenderer.invoke("terminal:rename", id, title),
     interrupt: (id) => ipcRenderer.invoke("terminal:interrupt", id),
-    getBuffer: (id) => ipcRenderer.invoke("terminal:getBuffer", id),
+    getBuffer: (id, options) => ipcRenderer.invoke("terminal:getBuffer", id, options),
     clearBuffer: (id) => ipcRenderer.invoke("terminal:clearBuffer", id),
     close: (id) => ipcRenderer.invoke("terminal:close", id),
     onData: (listener) => {
-      const wrapped = (_ev: Electron.IpcRendererEvent, data: { id: string; chunk: string }) =>
-        listener(data);
+      const wrapped = (
+        _ev: Electron.IpcRendererEvent,
+        data: { id: string; chunk: string; seq?: number },
+      ) => listener(data);
       ipcRenderer.on("terminal:data", wrapped);
       return () => ipcRenderer.removeListener("terminal:data", wrapped);
     },
@@ -574,6 +579,33 @@ const agyDesktop: AgyDesktopApi = {
     enterDaemonMode: () => ipcRenderer.invoke("daemon:enterDaemonMode"),
     getAutostart: () => ipcRenderer.invoke("daemon:getAutostart"),
     setAutostart: (input) => ipcRenderer.invoke("daemon:setAutostart", input),
+  },
+  backends: {
+    list: () => ipcRenderer.invoke("backends:list"),
+    probe: (id) => ipcRenderer.invoke("backends:probe", id),
+    save: (config) => ipcRenderer.invoke("backends:save", config),
+    remove: (id) => ipcRenderer.invoke("backends:remove", id),
+    setDefault: (id) => ipcRenderer.invoke("backends:setDefault", id),
+    openAuthTerminal: (backendId) => ipcRenderer.invoke("backends:openAuthTerminal", backendId),
+  },
+  issueTriggers: {
+    list: (projectId) => ipcRenderer.invoke("issueTriggers:list", projectId ?? null),
+    create: (input) => ipcRenderer.invoke("issueTriggers:create", input),
+    update: (input) => ipcRenderer.invoke("issueTriggers:update", input),
+    remove: (id) => ipcRenderer.invoke("issueTriggers:remove", id),
+    pollNow: (triggerId) => ipcRenderer.invoke("issueTriggers:pollNow", triggerId),
+    listRuns: (triggerId, limit) =>
+      ipcRenderer.invoke("issueTriggers:listRuns", triggerId ?? null, limit),
+    retryRun: (runId) => ipcRenderer.invoke("issueTriggers:retryRun", runId),
+  },
+  reviewQueue: {
+    count: (projectId) => ipcRenderer.invoke("reviewQueue:count", projectId ?? null),
+    list: (options) => ipcRenderer.invoke("reviewQueue:list", options),
+    runChecks: (itemId) => ipcRenderer.invoke("reviewQueue:runChecks", itemId),
+    createPr: (input) => ipcRenderer.invoke("reviewQueue:createPr", input),
+    mergeWorktree: (input) => ipcRenderer.invoke("reviewQueue:mergeWorktree", input),
+    fixChecksWithAi: (itemId) => ipcRenderer.invoke("reviewQueue:fixChecksWithAi", itemId),
+    dismiss: (itemId) => ipcRenderer.invoke("reviewQueue:dismiss", itemId),
   },
 };
 

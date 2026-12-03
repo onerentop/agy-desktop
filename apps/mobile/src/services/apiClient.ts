@@ -25,6 +25,7 @@ import {
 import type {
   ApprovalsSnapshot,
   BgOutputResponse,
+  CreateRemoteTerminalInput,
   CreateSessionPayload,
   DirectBootstrapResponse,
   GitCommitResponse,
@@ -37,6 +38,7 @@ import type {
   RemotePreviewTarget,
   RemoteSkillSummary,
   RemoteStatusResponse,
+  RemoteTerminalOutputResponse,
   RemoteTerminalSummary,
   ResolvePlanPayload,
   RespondAskPayload,
@@ -968,25 +970,49 @@ export class MobileApiClient {
     };
   }
 
-  async createTerminal(cwd?: string): Promise<RemoteTerminalSummary> {
+  async createTerminal(input?: CreateRemoteTerminalInput): Promise<RemoteTerminalSummary> {
+    const body: Record<string, string> = {};
+    if (typeof input === "string") {
+      if (input.trim()) body.cwd = input.trim();
+    } else if (input && typeof input === "object") {
+      if (typeof input.cwd === "string" && input.cwd.trim()) body.cwd = input.cwd.trim();
+      if (typeof input.title === "string" && input.title.trim()) body.title = input.title.trim();
+      if (typeof input.projectId === "string" && input.projectId.trim()) {
+        body.projectId = input.projectId.trim();
+      }
+      if (typeof input.sessionId === "string" && input.sessionId.trim()) {
+        body.sessionId = input.sessionId.trim();
+      }
+    }
     const res = await this.request<{ terminal: RemoteTerminalSummary }>("POST", "/api/terminals", {
-      body: cwd ? { cwd } : {},
+      body,
     });
     return res.terminal;
   }
 
-  async getTerminalOutput(id: string): Promise<{
-    id: string;
-    output: string;
-    running: boolean;
-    cwd: string | null;
-  }> {
-    return this.request("GET", `/api/terminals/${encodeURIComponent(id)}/output`);
+  async getTerminalOutput(
+    id: string,
+    options?: { sinceSeq?: number | null },
+  ): Promise<RemoteTerminalOutputResponse> {
+    const qs = new URLSearchParams();
+    if (
+      typeof options?.sinceSeq === "number" &&
+      Number.isFinite(options.sinceSeq) &&
+      options.sinceSeq >= 0
+    ) {
+      qs.set("sinceSeq", String(Math.floor(options.sinceSeq)));
+    }
+    const query = qs.toString();
+    const suffix = query ? `?${query}` : "";
+    return this.request<RemoteTerminalOutputResponse>(
+      "GET",
+      `/api/terminals/${encodeURIComponent(id)}/output${suffix}`,
+    );
   }
 
-  async writeTerminal(id: string, data: string): Promise<void> {
+  async writeTerminal(id: string, data: string, options?: { raw?: boolean }): Promise<void> {
     await this.request("POST", `/api/terminals/${encodeURIComponent(id)}/write`, {
-      body: { data },
+      body: options?.raw ? { data, raw: true } : { data },
     });
   }
 

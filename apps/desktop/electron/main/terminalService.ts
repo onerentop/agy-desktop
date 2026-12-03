@@ -3,9 +3,13 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { DetectedTerminalPort } from "@agy-desktop/shared";
+import type { DetectedTerminalPort, ManagedTerminalSummary } from "@agy-desktop/shared";
 
 const MAX_BUFFER_CHARS = 120_000;
+const STRIPPED_TERMINAL_ENV_KEYS = new Set([
+  "ELECTRON_RUN_AS_NODE",
+  "CHROME_CRASHPAD_PIPE_NAME",
+]);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI escape codes for port scanning
 const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const LOCAL_DEV_URL_RE =
@@ -37,22 +41,59 @@ export function extractLocalDevServerUrls(
   return found;
 }
 
-export interface TerminalSessionSummary {
+export interface CreateTerminalOptions {
+  cwd?: string | null;
+  title?: string | null;
+  projectId?: string | null;
+  sessionId?: string | null;
+  env?: Record<string, string>;
+  initialCommand?: string | null;
+}
+
+export interface TerminalSessionSummary extends ManagedTerminalSummary {
   id: string;
   cwd: string;
   shell: string;
   running: boolean;
   startedAt: number;
+  title: string | null;
+  projectId: string | null;
+  sessionId: string | null;
+  exitCode: number | null;
+  seq: number;
+  baseSeq?: number;
+  chunks?: Array<{ seq: number; data: string }>;
+  detectedPorts: number[];
 }
 
 interface ManagedTerminal {
   id: string;
   cwd: string;
   shell: string;
+  title: string | null;
+  projectId: string | null;
+  sessionId: string | null;
   child: ChildProcessWithoutNullStreams;
   running: boolean;
+  exitCode: number | null;
   startedAt: number;
   buffer: string;
+  seq: number;
+  baseSeq: number;
+  chunks: Array<{ seq: number; data: string }>;
+  chunksChars: number;
+}
+
+export interface TerminalBufferSnapshot {
+  ok: boolean;
+  buffer: string;
+  delta: string;
+  reset: boolean;
+  seq: number;
+  running: boolean;
+  exitCode: number | null;
+  cwd?: string;
+  detectedPorts?: number[];
 }
 
 /**
@@ -64,12 +105,12 @@ interface ManagedTerminal {
 export class InteractiveTerminalService {
   private readonly terminals = new Map<string, ManagedTerminal>();
   private readonly detectedPorts = new Map<string, DetectedTerminalPort>();
-  private readonly onDataCallback: (event: { id: string; chunk: string }) => void;
+  private readonly onDataCallback: (event: { id: string; chunk: string; seq: number }) => void;
   private readonly onExitCallback: (event: { id: string; exitCode: number | null }) => void;
   private readonly onPortDetectedCallback?: (event: DetectedTerminalPort) => void;
 
   constructor(callbacks: {
-    onData: (event: { id: string; chunk: string }) => void;
+    onData: (event: { id: string; chunk: string; seq: number }) => void;
     onExit: (event: { id: string; exitCode: number | null }) => void;
     onPortDetected?: (event: DetectedTerminalPort) => void;
   }) {
@@ -78,14 +119,38 @@ export class InteractiveTerminalService {
     this.onPortDetectedCallback = callbacks.onPortDetected;
   }
 
-  list(): TerminalSessionSummary[] {
-    return [...this.terminals.values()].map((t) => ({
+  private listDetectedPortsForTerminal(terminalId: string): number[] {
+    const term = this.terminals.get(terminalId);
+    if (!term?.running) {
+      return [];
+    }
+    const ports = new Set<number>();
+    for (const item of this.detectedPorts.values()) {
+      if (item.terminalId === terminalId) {
+        ports.add(item.port);
+      }
+    }
+    return [...ports];
+  }
+
+  private toSummary(t: ManagedTerminal): TerminalSessionSummary {
+    return {
       id: t.id,
       cwd: t.cwd,
       shell: t.shell,
       running: t.running,
       startedAt: t.startedAt,
-    }));
+      title: t.title,
+      projectId: t.projectId,
+      sessionId: t.sessionId,
+      exitCode: t.exitCode,
+      seq: t.seq,
+      detectedPorts: this.listDetectedPortsForTerminal(t.id),
+    };
+  }
+
+  list(): TerminalSessionSummary[] {
+    return [...this.terminals.values()].map((t) => this.toSummary(t));
   }
 
   listDetectedPorts(): DetectedTerminalPort[] {
@@ -147,41 +212,97 @@ export class InteractiveTerminalService {
     return { command: sh, args: ["-i"], label: path.basename(sh) };
   }
 
-  create(cwd?: string | null): TerminalSessionSummary {
+  private appendChunkAndEmit(entry: ManagedTerminal, chunk: string): void {
+    if (!chunk) return;
+    entry.seq += 1;
+    if (chunk.length > MAX_BUFFER_CHARS) {
+      const sliced = chunk.slice(-MAX_BUFFER_CHARS);
+      entry.buffer = sliced;
+      entry.chunks = [{ seq: entry.seq, data: sliced }];
+      entry.chunksChars = sliced.length;
+      entry.baseSeq = entry.seq;
+    } else {
+      entry.buffer = (entry.buffer + chunk).slice(-MAX_BUFFER_CHARS);
+      entry.chunks.push({ seq: entry.seq, data: chunk });
+      entry.chunksChars += chunk.length;
+      while (entry.chunksChars > MAX_BUFFER_CHARS && entry.chunks.length > 0) {
+        const evicted = entry.chunks.shift();
+        if (!evicted) break;
+        entry.chunksChars -= evicted.data.length;
+        const firstRemaining = entry.chunks[0];
+        entry.baseSeq = firstRemaining ? firstRemaining.seq - 1 : evicted.seq;
+      }
+    }
+    this.onDataCallback({ id: entry.id, chunk, seq: entry.seq });
+  }
+
+  create(input?: string | null | CreateTerminalOptions): TerminalSessionSummary {
+    const opts: CreateTerminalOptions =
+      typeof input === "string" || input == null ? { cwd: input ?? null } : input;
+    const rawCwd = typeof opts.cwd === "string" ? opts.cwd.trim() : "";
     const resolvedCwd =
-      cwd && fs.existsSync(cwd) && fs.statSync(cwd).isDirectory()
-        ? path.resolve(cwd)
+      rawCwd && fs.existsSync(rawCwd) && fs.statSync(rawCwd).isDirectory()
+        ? path.resolve(rawCwd)
         : os.homedir();
+    const resolvedTitle =
+      typeof opts.title === "string" && opts.title.trim() ? opts.title.trim() : null;
+    const resolvedProjectId =
+      typeof opts.projectId === "string" && opts.projectId.trim() ? opts.projectId.trim() : null;
+    const resolvedSessionId =
+      typeof opts.sessionId === "string" && opts.sessionId.trim() ? opts.sessionId.trim() : null;
+
     const { command, args, label } = this.resolveShell();
     const id = `term-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
 
+    const spawnEnv: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value === undefined) continue;
+      if (STRIPPED_TERMINAL_ENV_KEYS.has(key.toUpperCase())) continue;
+      spawnEnv[key] = value;
+    }
+    spawnEnv.TERM = "xterm-256color";
+    spawnEnv.FORCE_COLOR = "1";
+    if (opts.env && typeof opts.env === "object") {
+      for (const [rawKey, rawVal] of Object.entries(opts.env)) {
+        if (typeof rawVal !== "string") continue;
+        const key = rawKey.trim();
+        if (!key || /[\0\r\n=]/.test(key) || /[\0]/.test(rawVal)) continue;
+        if (STRIPPED_TERMINAL_ENV_KEYS.has(key.toUpperCase())) continue;
+        spawnEnv[key] = rawVal;
+      }
+    }
+
     const child = spawn(command, args, {
       cwd: resolvedCwd,
-      env: {
-        ...process.env,
-        TERM: "xterm-256color",
-        FORCE_COLOR: "1",
-      },
+      env: spawnEnv,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
 
+    const initialBanner = `[${label}] ${resolvedCwd}\n`;
     const entry: ManagedTerminal = {
       id,
       cwd: resolvedCwd,
       shell: label,
+      title: resolvedTitle,
+      projectId: resolvedProjectId,
+      sessionId: resolvedSessionId,
       child,
       running: true,
+      exitCode: null,
       startedAt: Date.now(),
-      buffer: `[${label}] ${resolvedCwd}\n`,
+      buffer: initialBanner,
+      seq: 1,
+      baseSeq: 0,
+      chunks: [{ seq: 1, data: initialBanner }],
+      chunksChars: initialBanner.length,
     };
     this.terminals.set(id, entry);
 
     const pushChunk = (raw: Buffer) => {
       const chunk = raw.toString("utf8");
       if (!chunk) return;
-      entry.buffer = (entry.buffer + chunk).slice(-MAX_BUFFER_CHARS);
-      this.onDataCallback({ id, chunk });
+      this.appendChunkAndEmit(entry, chunk);
       const urls = extractLocalDevServerUrls(chunk);
       for (const found of urls) {
         const key = `${id}:${found.port}`;
@@ -205,27 +326,30 @@ export class InteractiveTerminalService {
     child.stderr.on("data", pushChunk);
     child.once("close", (code) => {
       entry.running = false;
+      entry.exitCode = code;
       this.clearDetectedPortsForTerminal(id);
       const footer = `\n[Process exited with code ${String(code ?? 0)}]\n`;
-      entry.buffer = (entry.buffer + footer).slice(-MAX_BUFFER_CHARS);
-      this.onDataCallback({ id, chunk: footer });
+      this.appendChunkAndEmit(entry, footer);
       this.onExitCallback({ id, exitCode: code });
     });
     child.once("error", (err) => {
       entry.running = false;
+      entry.exitCode = -1;
       const msg = `\n[Terminal error: ${err.message}]\n`;
-      entry.buffer = (entry.buffer + msg).slice(-MAX_BUFFER_CHARS);
-      this.onDataCallback({ id, chunk: msg });
+      this.appendChunkAndEmit(entry, msg);
       this.onExitCallback({ id, exitCode: -1 });
     });
 
-    return {
-      id: entry.id,
-      cwd: entry.cwd,
-      shell: entry.shell,
-      running: entry.running,
-      startedAt: entry.startedAt,
-    };
+    if (typeof opts.initialCommand === "string" && opts.initialCommand.trim()) {
+      if (!child.stdin.destroyed) {
+        const initLine = opts.initialCommand.endsWith("\n")
+          ? opts.initialCommand
+          : `${opts.initialCommand}\n`;
+        child.stdin.write(initLine, "utf8");
+      }
+    }
+
+    return this.toSummary(entry);
   }
 
   write(id: string, input: string): { ok: boolean; error?: string } {
@@ -235,9 +359,28 @@ export class InteractiveTerminalService {
     }
     const line = input.endsWith("\n") ? input : `${input}\n`;
     const echo = `$ ${input.replace(/\r?\n$/, "")}\n`;
-    entry.buffer = (entry.buffer + echo).slice(-MAX_BUFFER_CHARS);
-    this.onDataCallback({ id, chunk: echo });
+    this.appendChunkAndEmit(entry, echo);
     entry.child.stdin.write(line, "utf8");
+    return { ok: true };
+  }
+
+  writeRaw(id: string, rawData: string): { ok: boolean; error?: string } {
+    const entry = this.terminals.get(id);
+    if (!entry?.running || entry.child.stdin.destroyed) {
+      return { ok: false, error: "Terminal is not running." };
+    }
+    if (typeof rawData !== "string" || rawData.length === 0) {
+      return { ok: false, error: "Terminal input cannot be empty." };
+    }
+    entry.child.stdin.write(rawData, "utf8");
+    return { ok: true };
+  }
+
+  rename(id: string, title: string): { ok: boolean } {
+    const entry = this.terminals.get(id);
+    if (!entry) return { ok: false };
+    const trimmed = typeof title === "string" ? title.trim() : "";
+    entry.title = trimmed || null;
     return { ok: true };
   }
 
@@ -257,15 +400,53 @@ export class InteractiveTerminalService {
     return { ok: true };
   }
 
-  getBuffer(id: string): { ok: boolean; buffer: string; running: boolean; cwd?: string } {
+  getBuffer(id: string, options?: { sinceSeq?: number | null }): TerminalBufferSnapshot {
     const entry = this.terminals.get(id);
-    if (!entry) return { ok: false, buffer: "", running: false };
-    return { ok: true, buffer: entry.buffer, running: entry.running, cwd: entry.cwd };
+    if (!entry) {
+      return {
+        ok: false,
+        buffer: "",
+        delta: "",
+        reset: true,
+        seq: 0,
+        running: false,
+        exitCode: null,
+      };
+    }
+    const sinceSeq = options?.sinceSeq;
+    let delta: string;
+    let reset: boolean;
+    if (typeof sinceSeq === "number" && Number.isFinite(sinceSeq) && sinceSeq >= entry.baseSeq) {
+      delta = entry.chunks
+        .filter((c) => c.seq > sinceSeq)
+        .map((c) => c.data)
+        .join("");
+      reset = false;
+    } else {
+      delta = entry.buffer;
+      reset = true;
+    }
+    return {
+      ok: true,
+      buffer: entry.buffer,
+      delta,
+      reset,
+      seq: entry.seq,
+      running: entry.running,
+      exitCode: entry.exitCode,
+      cwd: entry.cwd,
+      detectedPorts: this.listDetectedPortsForTerminal(id),
+    };
   }
 
   clearBuffer(id: string): void {
     const entry = this.terminals.get(id);
-    if (entry) entry.buffer = "";
+    if (!entry) return;
+    entry.buffer = "";
+    entry.chunks = [];
+    entry.chunksChars = 0;
+    entry.seq += 1;
+    entry.baseSeq = entry.seq;
   }
 
   close(id: string): void {
@@ -296,6 +477,7 @@ export class InteractiveTerminalService {
     try {
       if (process.platform === "win32" && child.pid) {
         spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+        child.kill();
       } else {
         child.kill("SIGKILL");
       }

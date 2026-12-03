@@ -29,6 +29,7 @@ import {
   Square,
   UploadCloud,
   XCircle,
+  Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -74,6 +75,21 @@ export function buildPrFeedbackFixPrompt(prStatus: GitPrStatusResult): string {
     }
   }
   return lines.join("\n").trim();
+}
+
+function openExternalUrlSafely(
+  url: string | null | undefined,
+  showToast: (message: string, kind?: "info" | "success" | "error") => void,
+) {
+  const trimmed = url?.trim() ?? "";
+  if (!trimmed) return;
+  if (!/^https?:\/\//i.test(trimmed)) {
+    showToast("仅支持打开 http:// 或 https:// 外部链接", "error");
+    return;
+  }
+  void window.agyDesktop.gitDelivery.openExternalUrl(trimmed).catch((err) => {
+    showToast(err instanceof Error ? err.message : String(err), "error");
+  });
 }
 
 function formatDurationMs(ms: number): string {
@@ -126,17 +142,29 @@ export function GitBranchSwitcherBar({
     setLoading(true);
     try {
       const res = await window.agyDesktop.gitDelivery.listBranches(targetProj);
-      if (!mountedRef.current || seq !== reqSeqRef.current || projectPathRef.current !== targetProj) {
+      if (
+        !mountedRef.current ||
+        seq !== reqSeqRef.current ||
+        projectPathRef.current !== targetProj
+      ) {
         return;
       }
       setInfo(res);
     } catch {
-      if (!mountedRef.current || seq !== reqSeqRef.current || projectPathRef.current !== targetProj) {
+      if (
+        !mountedRef.current ||
+        seq !== reqSeqRef.current ||
+        projectPathRef.current !== targetProj
+      ) {
         return;
       }
       setInfo(null);
     } finally {
-      if (mountedRef.current && seq === reqSeqRef.current && projectPathRef.current === targetProj) {
+      if (
+        mountedRef.current &&
+        seq === reqSeqRef.current &&
+        projectPathRef.current === targetProj
+      ) {
         setLoading(false);
       }
     }
@@ -151,10 +179,7 @@ export function GitBranchSwitcherBar({
     void loadBranches();
   }, [loadBranches]);
 
-  const currentEntry = useMemo(
-    () => info?.branches.find((b) => b.isCurrent) ?? null,
-    [info],
-  );
+  const currentEntry = useMemo(() => info?.branches.find((b) => b.isCurrent) ?? null, [info]);
 
   const handleCheckout = async (branch: string, create: boolean) => {
     const trimmed = branch.trim();
@@ -346,17 +371,29 @@ export function MergeReadinessChecksStrip({
     setExpandedId(null);
     try {
       const list = await window.agyDesktop.gitDelivery.detectChecks(targetProj);
-      if (!mountedRef.current || seq !== detectSeqRef.current || projectPathRef.current !== targetProj) {
+      if (
+        !mountedRef.current ||
+        seq !== detectSeqRef.current ||
+        projectPathRef.current !== targetProj
+      ) {
         return;
       }
       setChecks(list);
     } catch {
-      if (!mountedRef.current || seq !== detectSeqRef.current || projectPathRef.current !== targetProj) {
+      if (
+        !mountedRef.current ||
+        seq !== detectSeqRef.current ||
+        projectPathRef.current !== targetProj
+      ) {
         return;
       }
       setChecks([]);
     } finally {
-      if (mountedRef.current && seq === detectSeqRef.current && projectPathRef.current === targetProj) {
+      if (
+        mountedRef.current &&
+        seq === detectSeqRef.current &&
+        projectPathRef.current === targetProj
+      ) {
         setDetecting(false);
       }
     }
@@ -373,7 +410,11 @@ export function MergeReadinessChecksStrip({
     setRunning(true);
     try {
       const res = await window.agyDesktop.gitDelivery.runChecks(targetProj, checkIds ?? null);
-      if (!mountedRef.current || seq !== runSeqRef.current || projectPathRef.current !== targetProj) {
+      if (
+        !mountedRef.current ||
+        seq !== runSeqRef.current ||
+        projectPathRef.current !== targetProj
+      ) {
         return;
       }
       setRunResult((prev) => {
@@ -397,12 +438,20 @@ export function MergeReadinessChecksStrip({
         showToast(t("gitChecksSomeFailedToast"), "error");
       }
     } catch (err) {
-      if (!mountedRef.current || seq !== runSeqRef.current || projectPathRef.current !== targetProj) {
+      if (
+        !mountedRef.current ||
+        seq !== runSeqRef.current ||
+        projectPathRef.current !== targetProj
+      ) {
         return;
       }
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
-      if (mountedRef.current && seq === runSeqRef.current && projectPathRef.current === targetProj) {
+      if (
+        mountedRef.current &&
+        seq === runSeqRef.current &&
+        projectPathRef.current === targetProj
+      ) {
         setRunning(false);
       }
     }
@@ -478,7 +527,9 @@ export function MergeReadinessChecksStrip({
           <span>{t("loading")}</span>
         </div>
       ) : checks.length === 0 ? (
-        <div className="mt-2 text-[11px] text-[var(--text-muted)]">{t("gitChecksNoneDetected")}</div>
+        <div className="mt-2 text-[11px] text-[var(--text-muted)]">
+          {t("gitChecksNoneDetected")}
+        </div>
       ) : (
         <div className="mt-2 flex flex-col gap-1.5">
           {checks.map((chk) => {
@@ -603,16 +654,21 @@ export function GitDeliveryView({
     const targetProj = projectPath;
     setLoadingPr(true);
     try {
-      const res = await window.agyDesktop.gitDelivery.getPrStatus(
-        targetProj,
-        baseBranch ?? null,
-      );
-      if (!mountedRef.current || seq !== prSeqRef.current || projectPathRef.current !== targetProj) {
+      const res = await window.agyDesktop.gitDelivery.getPrStatus(targetProj, baseBranch ?? null);
+      if (
+        !mountedRef.current ||
+        seq !== prSeqRef.current ||
+        projectPathRef.current !== targetProj
+      ) {
         return;
       }
       setPrStatus(res);
     } catch (err) {
-      if (!mountedRef.current || seq !== prSeqRef.current || projectPathRef.current !== targetProj) {
+      if (
+        !mountedRef.current ||
+        seq !== prSeqRef.current ||
+        projectPathRef.current !== targetProj
+      ) {
         return;
       }
       showToast(err instanceof Error ? err.message : String(err), "error");
@@ -689,13 +745,8 @@ export function GitDeliveryView({
     }
   };
 
-  const handleOpenExternal = async (url: string | null | undefined) => {
-    if (!url) return;
-    try {
-      await window.agyDesktop.gitDelivery.openExternalUrl(url);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "error");
-    }
+  const handleOpenExternal = (url: string | null | undefined) => {
+    openExternalUrlSafely(url, showToast);
   };
 
   const handleCreatePr = async () => {
@@ -845,8 +896,7 @@ export function GitDeliveryView({
                   {prStatus.pr.checks.map((c, i) => {
                     const conc = (c.conclusion ?? c.status).toUpperCase();
                     const passed = conc === "SUCCESS" || conc === "NEUTRAL" || conc === "SKIPPED";
-                    const failed =
-                      conc === "FAILURE" || conc === "ERROR" || conc === "TIMED_OUT";
+                    const failed = conc === "FAILURE" || conc === "ERROR" || conc === "TIMED_OUT";
                     return (
                       <span
                         key={`${c.name}-${i}`}
@@ -1006,6 +1056,7 @@ export function IssueTrackerView({
 }) {
   const showToast = useAppStore((s) => s.showToast);
   const refreshProjectsAndSessions = useAppStore((s) => s.refreshProjectsAndSessions);
+  const openReviewQueue = useAppStore((s) => s.openReviewQueue);
   const [provider, setProvider] = useState<IssueTrackerProvider>("github");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
@@ -1111,15 +1162,25 @@ export function IssueTrackerView({
           </button>
         </div>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => void loadIssues()}
-          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
-        >
-          <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-          <span>刷新</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openReviewQueue("triggers")}
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          >
+            <Zap className="h-3 w-3 text-[var(--status-warning)]" />
+            <span>自动触发器</span>
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadIssues()}
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          >
+            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+            <span>刷新</span>
+          </button>
+        </div>
       </div>
 
       {provider === "linear" && (
@@ -1129,7 +1190,9 @@ export function IssueTrackerView({
             value={linearKeyInput}
             onChange={(e) => setLinearKeyInput(e.target.value)}
             placeholder={
-              hasLinearKey ? "已配置 Linear API Key（输入新 Key 可覆盖）" : "输入 Linear API Key (lin_api_...)"
+              hasLinearKey
+                ? "已配置 Linear API Key（输入新 Key 可覆盖）"
+                : "输入 Linear API Key (lin_api_...)"
             }
             className="min-w-0 flex-1 bg-transparent font-mono text-[11px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
           />
@@ -1204,8 +1267,9 @@ export function IssueTrackerView({
                 {issue.url && (
                   <button
                     type="button"
-                    onClick={() => void window.agyDesktop.gitDelivery.openExternalUrl(issue.url)}
+                    onClick={() => openExternalUrlSafely(issue.url, showToast)}
                     title="在浏览器中查看工单"
+                    aria-label="在浏览器中查看工单"
                     className="shrink-0 rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />

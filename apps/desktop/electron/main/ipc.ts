@@ -12,18 +12,21 @@ import {
   scanLocalAntigravityUsage,
 } from "@agy-desktop/antigravity-acp";
 import type {
+  AgentBackendConfig,
   AppConfig,
   AttachmentInput,
   AuthMethod,
   CloseBehavior,
   ComputerActionInput,
   ImportSourceKind,
+  IssueTrackerProvider,
   LauncherAction,
   LifecycleHookConfigFile,
   LogChannel,
   McpScope,
   McpTransport,
   NetworkProxyConfig,
+  NotificationKind,
   PermissionDryRunInput,
   PermissionMode,
   PermissionRuleUpsertInput,
@@ -62,8 +65,6 @@ import {
 import { type DiagnosticsLogger, scanCrashDumps } from "./diagnosticsLogger.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
 import { cloneGitRepository } from "./gitClone.ts";
-import { McpRugPullGuard } from "./mcpRugPullGuard.ts";
-import { PrAutoFixService } from "./prAutoFixService.ts";
 import {
   assertAllowedWorkspaceRoot,
   cancelAllWorkspaceChecks,
@@ -75,6 +76,12 @@ import {
   runWorkspaceChecks,
 } from "./gitDeliveryService.ts";
 import type { RustHostClient } from "./hostClient.ts";
+import {
+  buildIssueBootstrapPrompt,
+  buildIssueBranchSlug,
+  IssueTrackerService,
+} from "./issueTrackerService.ts";
+import { buildTriggeredIssuePrompt, IssueTriggerService } from "./issueTriggerService.ts";
 import type { LanWebUiServer } from "./lanWebUiServer.ts";
 import type { LauncherService } from "./launcherService.ts";
 import {
@@ -84,6 +91,7 @@ import {
   trustProjectLifecycleHooks,
 } from "./lifecycleHooksService.ts";
 import type { LocalAppsService } from "./localApps.ts";
+import { McpRugPullGuard } from "./mcpRugPullGuard.ts";
 import { applyElectronProxy, testProxyConnectivity } from "./networkProxy.ts";
 import {
   renderPresentationPreviewHtml,
@@ -92,6 +100,7 @@ import {
 } from "./officePreviewHtml.ts";
 import { checkConcurrencyBudget, type OrchestratorService } from "./orchestratorService.ts";
 import type { PowerService } from "./powerService.ts";
+import { PrAutoFixService } from "./prAutoFixService.ts";
 import {
   isPathWithinAllowedRoot,
   normalizeLocalPreviewFilePath,
@@ -100,6 +109,7 @@ import {
 import type { PreviewViewManager } from "./previewView.ts";
 import type { RelayTunnelClient } from "./relayClient.ts";
 import type { RemoteSshService } from "./remoteSshService.ts";
+import { ReviewQueueService } from "./reviewQueueService.ts";
 import type { SchedulerService } from "./schedulerService.ts";
 import type { SecretStore } from "./secrets.ts";
 import { isAppRendererOrigin } from "./security.ts";
@@ -128,11 +138,6 @@ import {
   revokeWorkspaceScriptTrust,
   trustWorkspaceScript,
 } from "./workspaceTrustService.ts";
-import {
-  buildIssueBootstrapPrompt,
-  buildIssueBranchSlug,
-  IssueTrackerService,
-} from "./issueTrackerService.ts";
 import { runWorktreeSetup, runWorktreeTeardown } from "./worktreeSetupService.ts";
 
 const MAX_INLINE_IMAGE_BYTES = 15 * 1024 * 1024;
@@ -450,7 +455,10 @@ function runGitApplyWithStdin(
   });
 }
 
-function extractPatchHeaderTargetPath(rawTarget: string, expectedPrefix: "a/" | "b/"): string | null {
+function extractPatchHeaderTargetPath(
+  rawTarget: string,
+  expectedPrefix: "a/" | "b/",
+): string | null {
   // Strip optional unified diff timestamp suffix separated by tab
   const withoutTab = rawTarget.split("\t")[0]?.trim() ?? "";
   if (!withoutTab) return null;
@@ -549,7 +557,6 @@ function validateSingleFilePatchHeaders(
         };
       }
       if (target === expectedRelPath) matchedRelPathCount += 1;
-      continue;
     }
   }
 
@@ -613,7 +620,14 @@ export async function revertSingleGitHunk(input: {
     };
   }
 
-  const applyArgs = ["apply", "--reverse", "--unidiff-zero", "--whitespace=nowarn", includeArg, "-"];
+  const applyArgs = [
+    "apply",
+    "--reverse",
+    "--unidiff-zero",
+    "--whitespace=nowarn",
+    includeArg,
+    "-",
+  ];
   const applyRes = await runGitApplyWithStdin(projectPath, applyArgs, normalizedPatch);
   if (!applyRes.ok) {
     return {
@@ -679,7 +693,14 @@ export function registerIpcHandlers(deps: {
   }) => Promise<void>;
   onRefreshTray: () => Promise<void>;
   onSyncTaskbarBadge: () => Promise<void>;
-}): void {
+  onNotify?: (input: {
+    kind: NotificationKind;
+    title: string;
+    body: string;
+    sessionId?: string | null;
+    alwaysRecord?: boolean;
+  }) => void;
+}): { startIssueTriggers: () => void; stopIssueTriggers: () => void } {
   const {
     getWindow,
     host,
@@ -706,6 +727,7 @@ export function registerIpcHandlers(deps: {
     onRespondCloseRequest,
     onRefreshTray,
     onSyncTaskbarBadge,
+    onNotify,
   } = deps;
 
   const mcpRugPullGuard = new McpRugPullGuard(activeDataDir);
@@ -1562,6 +1584,7 @@ export function registerIpcHandlers(deps: {
       input: {
         projectId: string | null;
         title?: string;
+        backendId?: string | null;
         mode?: SessionMode;
         permissionMode?: PermissionMode;
         modelId?: string | null;
@@ -1596,6 +1619,25 @@ export function registerIpcHandlers(deps: {
           ? { ...input, titleSource: "user" as const }
           : input;
       const updated = await host.call("session.update", normalized);
+      void onRefreshTray();
+      return updated;
+    },
+  );
+  handleTrusted(
+    "sessions:switchBackend",
+    async (_ev, input: { sessionId: string; backendId: string }) => {
+      const updated = await agent.switchSessionBackend(input);
+      recordAudit(
+        "sessions",
+        "session.switch_backend",
+        `Switched session backend to ${updated.backendId ?? input.backendId}`,
+        {
+          sessionId: input.sessionId,
+          backendId: updated.backendId ?? input.backendId,
+        },
+        "info",
+        input.sessionId,
+      );
       void onRefreshTray();
       return updated;
     },
@@ -2864,9 +2906,7 @@ export function registerIpcHandlers(deps: {
     await host.call("modes.delete", { id });
   });
 
-  handleTrusted("modeRun:get", (_ev, sessionId: string) =>
-    host.call("modeRun.get", { sessionId }),
-  );
+  handleTrusted("modeRun:get", (_ev, sessionId: string) => host.call("modeRun.get", { sessionId }));
   handleTrusted(
     "modeRun:start",
     (
@@ -3092,10 +3132,8 @@ export function registerIpcHandlers(deps: {
   handleTrusted("preview:setElementPicker", (_ev, enabled: boolean, tabId?: string) =>
     preview.setElementPicker(Boolean(enabled), tabId),
   );
-  handleTrusted(
-    "preview:setViewportPreset",
-    (_ev, preset: PreviewViewportPreset, tabId?: string) =>
-      preview.setViewportPreset(preset, tabId),
+  handleTrusted("preview:setViewportPreset", (_ev, preset: PreviewViewportPreset, tabId?: string) =>
+    preview.setViewportPreset(preset, tabId),
   );
   handleTrusted("preview:getConsoleEntries", (_ev, tabId?: string) =>
     preview.getConsoleEntries(tabId),
@@ -3186,6 +3224,7 @@ export function registerIpcHandlers(deps: {
         projectPath: string;
         sessionTitle?: string;
         baseBranch?: string | null;
+        backendId?: string | null;
         mode?: SessionMode;
         permissionMode?: PermissionMode;
         modelId?: string | null;
@@ -4052,12 +4091,23 @@ export function registerIpcHandlers(deps: {
         if (win && !win.isDestroyed()) {
           win.webContents.send("terminal:data", payload);
         }
+        lanWebUi?.broadcastTerminalEvent({
+          type: "terminal_data",
+          id: payload.id,
+          chunk: payload.chunk,
+          seq: payload.seq,
+        });
       },
       onExit: (payload) => {
         const win = getWindow();
         if (win && !win.isDestroyed()) {
           win.webContents.send("terminal:exit", payload);
         }
+        lanWebUi?.broadcastTerminalEvent({
+          type: "terminal_exit",
+          id: payload.id,
+          exitCode: payload.exitCode,
+        });
       },
       onPortDetected: (payload) => {
         const win = getWindow();
@@ -4157,22 +4207,83 @@ export function registerIpcHandlers(deps: {
     assertTrustedIpcSender(ev);
     return terminalService.listDetectedPorts();
   });
-  handleTrusted("terminal:create", (ev, cwd?: string | null) => {
-    assertTrustedIpcSender(ev);
-    return terminalService.create(cwd);
-  });
+  handleTrusted(
+    "terminal:create",
+    async (
+      ev,
+      input?:
+        | string
+        | null
+        | {
+            cwd?: string | null;
+            title?: string | null;
+            projectId?: string | null;
+            sessionId?: string | null;
+          },
+    ) => {
+      assertTrustedIpcSender(ev);
+      if (typeof input === "string" || input == null) {
+        return terminalService.create(input);
+      }
+      let resolvedCwd = typeof input.cwd === "string" && input.cwd.trim() ? input.cwd.trim() : null;
+      let resolvedProjectId =
+        typeof input.projectId === "string" && input.projectId.trim()
+          ? input.projectId.trim()
+          : null;
+      const resolvedSessionId =
+        typeof input.sessionId === "string" && input.sessionId.trim()
+          ? input.sessionId.trim()
+          : null;
+      if (!resolvedCwd && resolvedSessionId) {
+        const sess = await host.call("session.get", { id: resolvedSessionId }).catch(() => null);
+        if (sess) {
+          if (!resolvedProjectId && sess.projectId) {
+            resolvedProjectId = sess.projectId;
+          }
+          if (sess.worktreePath?.trim()) {
+            resolvedCwd = sess.worktreePath.trim();
+          } else if (sess.projectId) {
+            const projects = await host
+              .call("project.list", { includeArchived: true })
+              .catch(() => []);
+            resolvedCwd = projects.find((p) => p.id === sess.projectId)?.rootPath ?? null;
+          }
+        }
+      } else if (!resolvedCwd && resolvedProjectId) {
+        const projects = await host.call("project.list", { includeArchived: true }).catch(() => []);
+        resolvedCwd = projects.find((p) => p.id === resolvedProjectId)?.rootPath ?? null;
+      }
+      return terminalService.create({
+        cwd: resolvedCwd,
+        title: typeof input.title === "string" ? input.title : null,
+        projectId: resolvedProjectId,
+        sessionId: resolvedSessionId,
+      });
+    },
+  );
   handleTrusted("terminal:write", (ev, id: string, input: string) => {
     assertTrustedIpcSender(ev);
     return terminalService.write(id, input);
+  });
+  handleTrusted("terminal:writeRaw", (ev, id: string, data: string) => {
+    assertTrustedIpcSender(ev);
+    return terminalService.writeRaw(id, data);
+  });
+  handleTrusted("terminal:rename", (ev, id: string, title: string) => {
+    assertTrustedIpcSender(ev);
+    return terminalService.rename(id, title);
   });
   handleTrusted("terminal:interrupt", (ev, id: string) => {
     assertTrustedIpcSender(ev);
     return terminalService.interrupt(id);
   });
-  handleTrusted("terminal:getBuffer", (ev, id: string) => {
-    assertTrustedIpcSender(ev);
-    return terminalService.getBuffer(id);
-  });
+  handleTrusted(
+    "terminal:getBuffer",
+    (ev, id: string, options?: { sinceSeq?: number | null }) => {
+      assertTrustedIpcSender(ev);
+      return terminalService.getBuffer(id, options);
+    },
+  );
   handleTrusted("terminal:clearBuffer", (ev, id: string) => {
     assertTrustedIpcSender(ev);
     terminalService.clearBuffer(id);
@@ -4450,8 +4561,7 @@ export function registerIpcHandlers(deps: {
         {
           scope: input.scope,
           projectPath: snapshot.projectPath,
-          targetPath:
-            input.scope === "global" ? snapshot.globalPath : snapshot.projectHooksPath,
+          targetPath: input.scope === "global" ? snapshot.globalPath : snapshot.projectHooksPath,
           count: input.config?.hooks?.length ?? 0,
         },
         "warn",
@@ -4517,7 +4627,12 @@ export function registerIpcHandlers(deps: {
         "worktree",
         "git_delivery.checkout_branch",
         `${input.create ? "Created & checked out" : "Checked out"} branch '${input.branch}'`,
-        { projectPath: verifiedPath, branch: input.branch, create: Boolean(input.create), ok: res.ok },
+        {
+          projectPath: verifiedPath,
+          branch: input.branch,
+          create: Boolean(input.create),
+          ok: res.ok,
+        },
         res.ok ? "info" : "warn",
       );
       return res;
@@ -4578,7 +4693,11 @@ export function registerIpcHandlers(deps: {
         {
           projectPath: res.projectPath,
           allPassed: res.allPassed,
-          checks: res.results.map((r) => ({ id: r.id, status: r.status, durationMs: r.durationMs })),
+          checks: res.results.map((r) => ({
+            id: r.id,
+            status: r.status,
+            durationMs: r.durationMs,
+          })),
         },
         res.allPassed ? "info" : "warn",
       );
@@ -4723,6 +4842,100 @@ export function registerIpcHandlers(deps: {
     assertTrustedIpcSender(ev);
     return { hasKey: issueTracker.hasLinearApiKey() };
   });
+  const startIssueWorktreeSession = async (input: {
+    projectId: string;
+    projectPath: string;
+    issue: import("@agy-desktop/shared").TrackedIssueItem;
+    backendId?: string | null;
+    modelId?: string | null;
+    promptTemplate?: string | null;
+    createWorktree?: boolean;
+    autoSendPrompt?: boolean;
+  }): Promise<{
+    session: import("@agy-desktop/shared").Session;
+    worktreeCreated: boolean;
+    promptText: string;
+    warning?: string;
+  }> => {
+    const allowedRoots = await collectAllowedHookProjectRoots();
+    const verifiedPath = assertAllowedWorkspaceRoot(input.projectPath, allowedRoots);
+    const sessionTitle = `${input.issue.key} ${input.issue.title}`.trim().slice(0, 80);
+    let createdSession: import("@agy-desktop/shared").Session;
+    let worktreeCreated = false;
+    let warning: string | undefined;
+
+    if (input.createWorktree !== false) {
+      try {
+        const wtRes = await host.call("worktree.create", {
+          projectId: input.projectId,
+          projectPath: verifiedPath,
+          sessionTitle,
+          branchName: buildIssueBranchSlug(input.issue),
+          ...(input.backendId !== undefined ? { backendId: input.backendId } : {}),
+          ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
+        });
+        createdSession = wtRes.session;
+        worktreeCreated = Boolean(wtRes.session.worktreePath);
+        if (wtRes.session.worktreePath) {
+          void runWorktreeSetup({
+            projectPath: verifiedPath,
+            worktreePath: wtRes.session.worktreePath,
+            branch: wtRes.session.worktreeBranch,
+            onLog: (level, msg) => diagnosticsLogger?.log("main", level, msg),
+          }).catch(() => {});
+        }
+      } catch (err) {
+        warning = `创建隔离 Worktree 失败，已回退为普通会话：${err instanceof Error ? err.message : String(err)}`;
+        createdSession = await host.call("session.create", {
+          projectId: input.projectId,
+          title: sessionTitle,
+          ...(input.backendId !== undefined ? { backendId: input.backendId } : {}),
+          ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
+        });
+      }
+    } else {
+      createdSession = await host.call("session.create", {
+        projectId: input.projectId,
+        title: sessionTitle,
+        ...(input.backendId !== undefined ? { backendId: input.backendId } : {}),
+        ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
+      });
+    }
+
+    const issueRef = {
+      provider: input.issue.provider,
+      id: input.issue.id,
+      ...(typeof input.issue.number === "number" ? { number: input.issue.number } : {}),
+      key: input.issue.key,
+      title: input.issue.title,
+      url: input.issue.url,
+    };
+    createdSession = await host.call("session.setIssueRef", {
+      id: createdSession.id,
+      issueRef,
+    });
+
+    const promptText = input.promptTemplate?.trim()
+      ? buildTriggeredIssuePrompt(input.issue, input.promptTemplate)
+      : buildIssueBootstrapPrompt(input.issue);
+    if (input.autoSendPrompt !== false) {
+      void agent.sendPrompt({ sessionId: createdSession.id, text: promptText }).catch((err) => {
+        diagnosticsLogger?.log(
+          "main",
+          "warn",
+          `Issue auto-send prompt failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+    }
+    void onRefreshTray();
+    return {
+      session: createdSession,
+      worktreeCreated,
+      promptText,
+      ...(warning ? { warning } : {}),
+    };
+  };
+
   handleTrusted(
     "issues:startWorktreeSession",
     async (
@@ -4731,82 +4944,274 @@ export function registerIpcHandlers(deps: {
         projectId: string;
         projectPath: string;
         issue: import("@agy-desktop/shared").TrackedIssueItem;
+        backendId?: string | null;
+        modelId?: string | null;
+        promptTemplate?: string | null;
         createWorktree?: boolean;
         autoSendPrompt?: boolean;
       },
     ) => {
       assertTrustedIpcSender(ev);
-      const allowedRoots = await collectAllowedHookProjectRoots();
-      const verifiedPath = assertAllowedWorkspaceRoot(input.projectPath, allowedRoots);
-      const sessionTitle = `${input.issue.key} ${input.issue.title}`.trim().slice(0, 80);
-      let createdSession: import("@agy-desktop/shared").Session;
-      let worktreeCreated = false;
-      let warning: string | undefined;
-
-      if (input.createWorktree !== false) {
-        try {
-          const wtRes = await host.call("worktree.create", {
-            projectId: input.projectId,
-            projectPath: verifiedPath,
-            sessionTitle,
-            branchName: buildIssueBranchSlug(input.issue),
-          });
-          createdSession = wtRes.session;
-          worktreeCreated = Boolean(wtRes.session.worktreePath);
-          if (wtRes.session.worktreePath) {
-            void runWorktreeSetup({
-              projectPath: verifiedPath,
-              worktreePath: wtRes.session.worktreePath,
-              branch: wtRes.session.worktreeBranch,
-              onLog: (level, msg) => diagnosticsLogger?.log("main", level, msg),
-            }).catch(() => {});
-          }
-        } catch (err) {
-          warning = `创建隔离 Worktree 失败，已回退为普通会话：${err instanceof Error ? err.message : String(err)}`;
-          createdSession = await host.call("session.create", {
-            projectId: input.projectId,
-            title: sessionTitle,
-          });
-        }
-      } else {
-        createdSession = await host.call("session.create", {
-          projectId: input.projectId,
-          title: sessionTitle,
-        });
-      }
-
-      const issueRef = {
-        provider: input.issue.provider,
-        id: input.issue.id,
-        ...(typeof input.issue.number === "number" ? { number: input.issue.number } : {}),
-        key: input.issue.key,
-        title: input.issue.title,
-        url: input.issue.url,
-      };
-      createdSession = await host.call("session.setIssueRef", {
-        id: createdSession.id,
-        issueRef,
-      });
-
-      const promptText = buildIssueBootstrapPrompt(input.issue);
-      if (input.autoSendPrompt !== false) {
-        void agent.sendPrompt({ sessionId: createdSession.id, text: promptText }).catch((err) => {
-          diagnosticsLogger?.log(
-            "main",
-            "warn",
-            `Issue auto-send prompt failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        });
-      }
-      void onRefreshTray();
-      return {
-        session: createdSession,
-        worktreeCreated,
-        promptText,
-        ...(warning ? { warning } : {}),
-      };
+      return await startIssueWorktreeSession(input);
     },
   );
+
+  // --- Multi-Agent ACP Backends ---
+  handleTrusted("backends:list", (ev) => {
+    assertTrustedIpcSender(ev);
+    return agent.listBackends();
+  });
+  handleTrusted("backends:probe", (ev, id?: string) => {
+    assertTrustedIpcSender(ev);
+    return agent.probeBackends(id);
+  });
+  handleTrusted("backends:save", async (ev, config: AgentBackendConfig) => {
+    assertTrustedIpcSender(ev);
+    const saved = await agent.saveBackend(config);
+    recordAudit("backends", "backend.save", `Saved ACP backend: ${saved.id}`, {
+      backendId: saved.id,
+      kind: saved.kind,
+      enabled: saved.enabled,
+    });
+    return saved;
+  });
+  handleTrusted("backends:remove", async (ev, id: string) => {
+    assertTrustedIpcSender(ev);
+    const res = await agent.removeBackend(id);
+    recordAudit("backends", "backend.remove", `Removed ACP backend: ${id}`, {
+      backendId: id,
+    });
+    return res;
+  });
+  handleTrusted("backends:setDefault", async (ev, id: string) => {
+    assertTrustedIpcSender(ev);
+    const cfg = await agent.setDefaultBackend(id);
+    recordAudit("backends", "backend.set_default", `Set default ACP backend: ${id}`, {
+      backendId: id,
+    });
+    return cfg;
+  });
+  handleTrusted("backends:openAuthTerminal", async (ev, backendId: string) => {
+    assertTrustedIpcSender(ev);
+    try {
+      const info = await agent.prepareBackendAuthEnv(backendId);
+      const term = terminalService.create({
+        cwd: info.cwd,
+        title: `Auth: ${info.label}`,
+        env: info.envOverrides,
+      });
+      recordAudit(
+        "backends",
+        "backend.auth_terminal",
+        `Opened isolated auth terminal for ACP backend: ${backendId}`,
+        {
+          backendId,
+          terminalId: term.id,
+          cwd: term.cwd,
+          commandHint: info.commandHint,
+        },
+      );
+      return {
+        ok: true,
+        terminalId: term.id,
+        cwd: term.cwd,
+        commandHint: info.commandHint,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+
+  // --- Issue Triggers & Auto Review Queue ---
+  const issueTriggerService = new IssueTriggerService({
+    host,
+    issueTracker,
+    startIssueWorktreeSession,
+    sendPromptToSession: (sessionId, prompt) => agent.sendPrompt({ sessionId, text: prompt }),
+    runWorkspaceChecks,
+    createPullRequest: createGitPullRequest,
+    onNotify: (note) => {
+      const mappedKind: NotificationKind =
+        note.kind === "warning" || note.kind === "error"
+          ? "turn_error"
+          : note.kind === "success"
+            ? "turn_completed"
+            : "info";
+      onNotify?.({
+        kind: mappedKind,
+        title: note.title,
+        body: note.body,
+        sessionId: note.sessionId ?? null,
+        alwaysRecord: true,
+      });
+    },
+    logger: diagnosticsLogger,
+  });
+
+  const unsubIssueTriggerTurnFinished = agent.onTurnFinished((ev) => {
+    void issueTriggerService.handleSessionTurnFinished(ev).catch((err) => {
+      diagnosticsLogger?.log(
+        "issue-trigger",
+        "error",
+        `handleSessionTurnFinished failed for session=${ev.sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  });
+
+  const reviewQueueService = new ReviewQueueService({
+    host,
+    runWorkspaceChecks,
+    createPullRequest: createGitPullRequest,
+    getPrStatus: getGitPrStatus,
+    sendPromptToSession: (sessionId, prompt) => agent.sendPrompt({ sessionId, text: prompt }),
+    hasPendingApprovals: (sessionId) =>
+      agent.getPendingPermissionsForSession(sessionId).length > 0 ||
+      agent.getPendingAsksForSession(sessionId).length > 0,
+    logger: diagnosticsLogger,
+  });
+
+  handleTrusted("issueTriggers:list", (ev, projectId?: string | null) => {
+    assertTrustedIpcSender(ev);
+    return issueTriggerService.listTriggers(projectId);
+  });
+  handleTrusted(
+    "issueTriggers:create",
+    (
+      ev,
+      input: {
+        projectId: string;
+        name: string;
+        provider: IssueTrackerProvider;
+        enabled?: boolean;
+        labelFilter?: string[];
+        assigneeFilter?: string | null;
+        stateFilter?: "open" | "closed" | "all";
+        pollIntervalSeconds?: number;
+        maxConcurrentRuns?: number;
+        backendId?: string | null;
+        modelId?: string | null;
+        autoRunChecks?: boolean;
+        autoCreateDraftPr?: boolean;
+        promptTemplate?: string | null;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      if (!input || typeof input.projectId !== "string" || !input.projectId.trim()) {
+        throw new Error("projectId is required.");
+      }
+      if (typeof input.name !== "string" || !input.name.trim()) {
+        throw new Error("name is required.");
+      }
+      if (input.provider !== "github" && input.provider !== "linear") {
+        throw new Error(`Unsupported issue provider: ${String(input.provider)}`);
+      }
+      return issueTriggerService.createTrigger({
+        ...input,
+        projectId: input.projectId.trim(),
+        name: input.name.trim(),
+      });
+    },
+  );
+  handleTrusted(
+    "issueTriggers:update",
+    (
+      ev,
+      input: {
+        id: string;
+        name?: string;
+        enabled?: boolean;
+        labelFilter?: string[];
+        assigneeFilter?: string | null;
+        stateFilter?: "open" | "closed" | "all";
+        pollIntervalSeconds?: number;
+        maxConcurrentRuns?: number;
+        backendId?: string | null;
+        modelId?: string | null;
+        autoRunChecks?: boolean;
+        autoCreateDraftPr?: boolean;
+        promptTemplate?: string | null;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      if (!input || typeof input.id !== "string" || !input.id.trim()) {
+        throw new Error("Trigger id is required.");
+      }
+      if (input.name !== undefined && (typeof input.name !== "string" || !input.name.trim())) {
+        throw new Error("Trigger name cannot be empty.");
+      }
+      return issueTriggerService.updateTrigger({
+        ...input,
+        id: input.id.trim(),
+        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+      });
+    },
+  );
+  handleTrusted("issueTriggers:remove", (ev, id: string) => {
+    assertTrustedIpcSender(ev);
+    return issueTriggerService.removeTrigger(id);
+  });
+  handleTrusted("issueTriggers:pollNow", (ev, triggerId: string) => {
+    assertTrustedIpcSender(ev);
+    return issueTriggerService.pollTriggerNow(triggerId);
+  });
+  handleTrusted("issueTriggers:listRuns", (ev, triggerId?: string | null, limit?: number) => {
+    assertTrustedIpcSender(ev);
+    return issueTriggerService.listRuns(triggerId, limit);
+  });
+  handleTrusted("issueTriggers:retryRun", (ev, runId: string) => {
+    assertTrustedIpcSender(ev);
+    return issueTriggerService.retryRun(runId);
+  });
+
+  handleTrusted("reviewQueue:count", (ev, projectId?: string | null) => {
+    assertTrustedIpcSender(ev);
+    return reviewQueueService.count(projectId);
+  });
+  handleTrusted(
+    "reviewQueue:list",
+    (ev, options?: { projectId?: string | null; includeDismissed?: boolean }) => {
+      assertTrustedIpcSender(ev);
+      return reviewQueueService.list(options);
+    },
+  );
+  handleTrusted("reviewQueue:runChecks", (ev, itemId: string) => {
+    assertTrustedIpcSender(ev);
+    return reviewQueueService.runChecks(itemId);
+  });
+  handleTrusted(
+    "reviewQueue:createPr",
+    (
+      ev,
+      input: {
+        itemId: string;
+        title?: string;
+        body?: string;
+        base?: string | null;
+        draft?: boolean;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      return reviewQueueService.createPr(input);
+    },
+  );
+  handleTrusted(
+    "reviewQueue:mergeWorktree",
+    (ev, input: { itemId: string; previewOnly?: boolean }) => {
+      assertTrustedIpcSender(ev);
+      return reviewQueueService.mergeWorktree(input);
+    },
+  );
+  handleTrusted("reviewQueue:fixChecksWithAi", (ev, itemId: string) => {
+    assertTrustedIpcSender(ev);
+    return reviewQueueService.fixChecksWithAi(itemId);
+  });
+  handleTrusted("reviewQueue:dismiss", (ev, itemId: string) => {
+    assertTrustedIpcSender(ev);
+    return reviewQueueService.dismiss(itemId);
+  });
 
   // --- Headless Daemon & OS Autostart (Phase 4 / #2) ---
   handleTrusted("daemon:getStatus", (ev) => {
@@ -4832,14 +5237,21 @@ export function registerIpcHandlers(deps: {
     }
     return deps.autostartService.getStatus();
   });
-  handleTrusted(
-    "daemon:setAutostart",
-    (ev, input: { enabled: boolean; headless?: boolean }) => {
-      assertTrustedIpcSender(ev);
-      if (!deps.autostartService) {
-        throw new Error("Autostart service is not initialized");
-      }
-      return deps.autostartService.setConfig(input);
+  handleTrusted("daemon:setAutostart", (ev, input: { enabled: boolean; headless?: boolean }) => {
+    assertTrustedIpcSender(ev);
+    if (!deps.autostartService) {
+      throw new Error("Autostart service is not initialized");
+    }
+    return deps.autostartService.setConfig(input);
+  });
+
+  return {
+    startIssueTriggers: () => {
+      issueTriggerService.start();
     },
-  );
+    stopIssueTriggers: () => {
+      unsubIssueTriggerTurnFinished();
+      issueTriggerService.stop();
+    },
+  };
 }

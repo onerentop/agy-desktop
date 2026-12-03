@@ -41,6 +41,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 import { OfficialQuotaBars } from "../quota/OfficialQuotaBars.tsx";
+import { AgentBackendsPanel } from "./AgentBackendsPanel.tsx";
 
 const AUTH_METHODS: Array<{ id: AuthMethod; labelKey: string }> = [
   { id: "oauth-personal", labelKey: "authMethodPersonal" },
@@ -216,10 +217,7 @@ export function AuthModelsSection({
     [models, config.orchestratorSettings, config.cachedCliModelLabels],
   );
 
-  const standardModels = useMemo(
-    () => models.filter((m) => !isAnyOrchestratorModel(m)),
-    [models],
-  );
+  const standardModels = useMemo(() => models.filter((m) => !isAnyOrchestratorModel(m)), [models]);
 
   const effectivePair = useMemo(
     () =>
@@ -248,7 +246,8 @@ export function AuthModelsSection({
     const currentThought =
       role === "planner"
         ? (config.orchestratorSettings.plannerThoughtLevel ?? effectivePair?.planner.thoughtLevel)
-        : (config.orchestratorSettings.executorThoughtLevel ?? effectivePair?.executor.thoughtLevel);
+        : (config.orchestratorSettings.executorThoughtLevel ??
+          effectivePair?.executor.thoughtLevel);
     const fallbackDefault = role === "planner" ? "high" : "medium";
     const resolvedThought = thoughtLevel
       ? thoughtLevel
@@ -1023,7 +1022,10 @@ export function AuthModelsSection({
                   <button
                     type="button"
                     onClick={() =>
-                      orchSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+                      orchSectionRef.current?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "nearest",
+                      })
                     }
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-neutral)] hover:underline"
                   >
@@ -1704,6 +1706,9 @@ export function AuthModelsSection({
           </>
         )}
       </section>
+
+      {/* Multi-Agent ACP Runtime Backends */}
+      <AgentBackendsPanel />
     </div>
   );
 }

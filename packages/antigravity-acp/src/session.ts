@@ -4,11 +4,12 @@ import path from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import {
   type AcpNormalizedEvent,
+  type AgentBackendKind,
   type AttachmentInput,
   type AuthMethod,
   isCloudOrchestratorModel,
-  mergeNormalizedModelCatalog,
   type ModelOption,
+  mergeNormalizedModelCatalog,
   type NetworkProxyConfig,
   type OfficialQuotaBucket,
   type OfficialQuotaGroup,
@@ -19,7 +20,12 @@ import {
   type SlashCommand,
 } from "@agy-desktop/shared";
 import { buildPromptContentBlocks } from "./attachments.ts";
-import { AcpProcessHost, type AcpRuntimeRetryNotice, type AcpSessionSlot } from "./processHost.ts";
+import {
+  AcpProcessHost,
+  type AcpRuntimeRetryNotice,
+  type AcpSessionSlot,
+  type AcpSpawnOverride,
+} from "./processHost.ts";
 import type { AgyProfile } from "./profile.ts";
 import {
   createReadCompletionRepair,
@@ -41,6 +47,7 @@ import {
   inspectNativeTurnOutcome,
   readLastNativeStepIndex,
 } from "./turn-outcome.ts";
+import { TurnStreamTimer, UsageLedgerNormalizer } from "./usage-telemetry.ts";
 
 export interface AcpHostCallbacks {
   onEvent: (event: AcpNormalizedEvent) => void;
@@ -114,6 +121,9 @@ export interface AcpSessionRuntimeOptions {
   binaryPath: string;
   profile: AgyProfile;
   authMethod: AuthMethod;
+  backendId?: string;
+  backendKind?: AgentBackendKind;
+  spawnOverride?: AcpSpawnOverride;
   apiKey?: string | null;
   vertexProject?: string | null;
   vertexLocation?: string | null;
@@ -435,6 +445,8 @@ export class AcpSessionRuntime {
   private closed = false;
   private readonly activePromptAborters = new Set<(err: Error) => void>();
   private readonly readRepair = createReadCompletionRepair();
+  private readonly streamTimer = new TurnStreamTimer();
+  private readonly usageLedger = new UsageLedgerNormalizer();
   private readonly options: AcpSessionRuntimeOptions;
 
   constructor(options: AcpSessionRuntimeOptions) {
@@ -584,6 +596,9 @@ export class AcpSessionRuntime {
         binaryPath: this.options.binaryPath,
         profile: this.options.profile,
         authMethod: this.options.authMethod,
+        backendId: this.options.backendId,
+        backendKind: this.options.backendKind,
+        spawnOverride: this.options.spawnOverride,
         apiKey: this.options.apiKey,
         vertexProject: this.options.vertexProject,
         vertexLocation: this.options.vertexLocation,
@@ -637,6 +652,8 @@ export class AcpSessionRuntime {
       host.unregisterSession(this.acpSessionId);
       this.acpSessionId = null;
     }
+    this.streamTimer.reset();
+    this.usageLedger.resetSession();
 
     let sessionResp: {
       sessionId: string;
@@ -800,7 +817,8 @@ export class AcpSessionRuntime {
     if (parsed.models.length > 0) {
       this.models = mergeNormalizedModelCatalog(parsed.models, this.models);
       this.currentModelId = parsed.currentModelId ?? modelId;
-      const activeObj = this.models.find((m) => m.id === this.currentModelId) ?? this.currentModelId;
+      const activeObj =
+        this.models.find((m) => m.id === this.currentModelId) ?? this.currentModelId;
       this.currentThoughtLevel = isCloudOrchestratorModel(activeObj)
         ? null
         : parsed.currentThoughtLevel;
@@ -831,8 +849,7 @@ export class AcpSessionRuntime {
     if (parsed.models.length > 0) {
       this.models = mergeNormalizedModelCatalog(parsed.models, this.models);
     }
-    const activeObj =
-      this.models.find((m) => m.id === this.currentModelId) ?? this.currentModelId;
+    const activeObj = this.models.find((m) => m.id === this.currentModelId) ?? this.currentModelId;
     this.currentThoughtLevel = isCloudOrchestratorModel(activeObj)
       ? null
       : (parsed.currentThoughtLevel ?? thoughtLevel);
@@ -847,7 +864,11 @@ export class AcpSessionRuntime {
     }
   }
 
-  private emitPromptResponseUsage(turnId: string, result: unknown): void {
+  private emitPromptResponseUsage(
+    turnId: string,
+    result: unknown,
+    options?: { isSteerDelta?: boolean },
+  ): void {
     const usageObj = (result as { usage?: Record<string, unknown> | null } | null)?.usage;
     if (!usageObj || typeof usageObj !== "object") return;
     const inputTokens = typeof usageObj.inputTokens === "number" ? usageObj.inputTokens : 0;
@@ -878,6 +899,7 @@ export class AcpSessionRuntime {
       (cachedReadTokens ?? 0) > 0 ||
       (totalTokens ?? 0) > 0
     ) {
+      const timing = this.streamTimer.snapshot();
       // PromptResponse.usage aggregates cumulative tokens across all multi-step tool calls
       // in the turn (so cachedReadTokens/totalTokens can exceed contextWindow). Never write
       // it into `contextUsed`, which represents single-request context window occupancy
@@ -892,6 +914,9 @@ export class AcpSessionRuntime {
         cachedReadTokens,
         cachedWriteTokens,
         turnTotalTokens: totalTokens,
+        ttftMs: timing.ttftMs,
+        activeDecodeMs: timing.activeDecodeMs,
+        ...(options?.isSteerDelta ? { isSteerDelta: true } : {}),
       });
     }
   }
@@ -960,14 +985,17 @@ export class AcpSessionRuntime {
           contentBlocks,
         );
         const stopReason = result.stopReason ?? "end_turn";
-        this.emitPromptResponseUsage(effectiveTurnId, result);
+        this.emitPromptResponseUsage(effectiveTurnId, result, { isSteerDelta: true });
         if (this.inFlightPromptCount <= 1) {
+          const finalTiming = this.streamTimer.finishTurn();
           this.boundCallbacks.onEvent({
             type: "turn_completed",
             sessionId: this.boundSessionId,
             turnId: effectiveTurnId,
             stopReason,
             status: stopReason === "cancelled" ? "cancelled" : "completed",
+            ttftMs: finalTiming.ttftMs,
+            activeDecodeMs: finalTiming.activeDecodeMs,
           });
         }
         return { stopReason };
@@ -984,13 +1012,21 @@ export class AcpSessionRuntime {
     }
 
     this.activeTurnId = turnId;
+    if (this.inFlightPromptCount === 0) {
+      this.streamTimer.startTurn(turnId);
+      this.usageLedger.startTurn();
+    }
     this.inFlightPromptCount += 1;
     this.turnEmittedText = false;
     this.readRepair.reset();
+    const isGenericBackend =
+      Boolean(this.options.spawnOverride) ||
+      (this.options.backendKind !== undefined && this.options.backendKind !== "antigravity");
     // Kick off step-index baseline read concurrently WITHOUT blocking `session/prompt` dispatch.
-    const beforeStepIdxPromise = this.options.customArgs
-      ? Promise.resolve(-1)
-      : readLastNativeStepIndex(this.options.profile, this.acpSessionId).catch(() => -1);
+    const beforeStepIdxPromise =
+      this.options.customArgs || isGenericBackend
+        ? Promise.resolve(-1)
+        : readLastNativeStepIndex(this.options.profile, this.acpSessionId).catch(() => -1);
     this.host?.notifyTurnStateChanged();
     try {
       if (this.closed || !this.connection || !this.acpSessionId) {
@@ -1006,7 +1042,12 @@ export class AcpSessionRuntime {
       // Only open the native conversation SQLite file to probe for silent errors when the turn
       // ended without emitting any assistant text (saves 2 sync SQLite file opens per normal turn).
       let turnFailure: AntigravityTurnFailure | null = null;
-      if (!this.options.customArgs && stopReason === "end_turn" && !this.turnEmittedText) {
+      if (
+        !this.options.customArgs &&
+        !isGenericBackend &&
+        stopReason === "end_turn" &&
+        !this.turnEmittedText
+      ) {
         const beforeStepIdx = await beforeStepIdxPromise;
         turnFailure = await inspectNativeTurnOutcome(
           this.options.profile,
@@ -1015,18 +1056,22 @@ export class AcpSessionRuntime {
         );
       }
       if (this.inFlightPromptCount <= 1) {
+        const finalTiming = this.streamTimer.finishTurn();
         this.boundCallbacks.onEvent({
           type: "turn_completed",
           sessionId: this.boundSessionId,
           turnId,
           stopReason,
           status: stopReason === "cancelled" ? "cancelled" : "completed",
+          ttftMs: finalTiming.ttftMs,
+          activeDecodeMs: finalTiming.activeDecodeMs,
         });
       }
       return { stopReason, ...(turnFailure ? { turnFailure } : {}) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (this.inFlightPromptCount <= 1) {
+        const finalTiming = this.streamTimer.finishTurn();
         this.boundCallbacks.onEvent({
           type: "turn_completed",
           sessionId: this.boundSessionId,
@@ -1034,6 +1079,8 @@ export class AcpSessionRuntime {
           stopReason: "error",
           status: "error",
           error: message,
+          ttftMs: finalTiming.ttftMs,
+          activeDecodeMs: finalTiming.activeDecodeMs,
         });
       }
       throw err;
@@ -1135,6 +1182,9 @@ export class AcpSessionRuntime {
       case "agent_message_chunk": {
         const content = update.content as Record<string, unknown> | undefined;
         if (content?.type === "text" && typeof content.text === "string") {
+          if (content.text.length > 0) {
+            this.streamTimer.onContentChunk(content.text);
+          }
           if (content.text.trim().length > 0) {
             this.turnEmittedText = true;
           }
@@ -1150,6 +1200,9 @@ export class AcpSessionRuntime {
       case "agent_thought_chunk": {
         const content = update.content as Record<string, unknown> | undefined;
         if (content?.type === "text" && typeof content.text === "string") {
+          if (content.text.length > 0) {
+            this.streamTimer.onContentChunk(content.text);
+          }
           callbacks.onEvent({
             type: "thinking_delta",
             sessionId,
@@ -1189,6 +1242,7 @@ export class AcpSessionRuntime {
             : "in_progress";
 
         const changedPaths = extractChangedPaths(rawInput, update.locations);
+        this.streamTimer.onToolCall(toolCallId, status);
         this.readRepair.trackToolCall({
           toolCallId,
           title,
@@ -1273,39 +1327,23 @@ export class AcpSessionRuntime {
         const meta = update._meta as Record<string, unknown> | undefined;
         // Never treat ACP `usage_update.used` (total active context occupancy, mostly cached reads)
         // as uncached `inputTokens`, otherwise turn billing & SQLite persistence get inflated.
-        const inputTokens = typeof meta?.inputTokens === "number" ? meta.inputTokens : 0;
-        const outputTokens = typeof meta?.outputTokens === "number" ? meta.outputTokens : 0;
-        const thinkingTokens =
-          typeof meta?.thoughtTokens === "number"
-            ? meta.thoughtTokens
-            : typeof meta?.thinkingTokens === "number"
-              ? meta.thinkingTokens
-              : 0;
-        const cachedReadTokens =
-          typeof meta?.cachedReadTokens === "number"
-            ? meta.cachedReadTokens
-            : typeof meta?.cacheReadTokens === "number"
-              ? meta.cacheReadTokens
-              : undefined;
-        const cachedWriteTokens =
-          typeof meta?.cachedWriteTokens === "number"
-            ? meta.cachedWriteTokens
-            : typeof meta?.cacheWriteTokens === "number"
-              ? meta.cacheWriteTokens
-              : undefined;
+        const normalizedMeta = this.usageLedger.normalizeMetaUsage(meta);
+        const timing = this.streamTimer.snapshot();
         callbacks.onEvent({
           type: "usage_updated",
           sessionId,
           turnId,
-          inputTokens,
-          outputTokens,
-          thinkingTokens,
-          cachedReadTokens,
-          cachedWriteTokens,
+          inputTokens: normalizedMeta.inputTokens,
+          outputTokens: normalizedMeta.outputTokens,
+          thinkingTokens: normalizedMeta.thinkingTokens,
+          cachedReadTokens: normalizedMeta.cachedReadTokens,
+          cachedWriteTokens: normalizedMeta.cachedWriteTokens,
           contextUsed: used,
           contextWindow: size,
           costAmount,
           costCurrency,
+          ttftMs: timing.ttftMs,
+          activeDecodeMs: timing.activeDecodeMs,
         });
         break;
       }
@@ -1340,7 +1378,11 @@ export class AcpSessionRuntime {
         createdAt: Date.now(),
       };
       callbacks.onEvent({ type: "ask_question", request });
-      const answer = await callbacks.awaitUserAsk(request);
+      const waitKey = `ask:${request.requestId}`;
+      this.streamTimer.beginWait(waitKey);
+      const answer = await callbacks.awaitUserAsk(request).finally(() => {
+        this.streamTimer.endWait(waitKey);
+      });
       const selected = answer.optionIds[0];
       if (!selected) {
         return { outcome: { outcome: "cancelled" } };
@@ -1395,7 +1437,11 @@ export class AcpSessionRuntime {
     };
     callbacks.onEvent({ type: "permission_request", request });
 
-    const userResponse = await callbacks.awaitUserPermission(request);
+    const waitKey = `perm:${request.requestId}`;
+    this.streamTimer.beginWait(waitKey);
+    const userResponse = await callbacks.awaitUserPermission(request).finally(() => {
+      this.streamTimer.endWait(waitKey);
+    });
     const chosenId =
       userResponse.optionId ?? selectPermissionOptionId(options, userResponse.decision);
     if (!chosenId) {
@@ -1447,7 +1493,11 @@ export class AcpSessionRuntime {
         createdAt: Date.now(),
       };
       callbacks.onEvent({ type: "ask_question", request });
-      const answer = await callbacks.awaitUserAsk(request);
+      const waitKey = `ask:${request.requestId}`;
+      this.streamTimer.beginWait(waitKey);
+      const answer = await callbacks.awaitUserAsk(request).finally(() => {
+        this.streamTimer.endWait(waitKey);
+      });
       const trimmedCustom = answer.customAnswer?.trim();
 
       if (answer.optionIds.length === 0 && !trimmedCustom) {

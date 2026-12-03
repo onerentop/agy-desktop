@@ -183,6 +183,42 @@ export function calculateTokensPerSecond(outputTokens: number, durationMs: numbe
 }
 
 /**
+ * Computes pure decode throughput (`tok/s`) from a settled Turn's `activeDecodeMs` with
+ * anti-spike guards (`activeDecodeMs >= 150` ms and `generatedTokens >= 10`) so single-packet
+ * bursts never render inflated rates.
+ */
+export function computeTurnTokensPerSecond(
+  turn: {
+    outputTokens: number;
+    thinkingTokens: number;
+    activeDecodeMs?: number | null;
+  },
+  options?: { thinkingIncludedInOutput?: boolean },
+): number | null {
+  const decodeMs = turn.activeDecodeMs;
+  if (typeof decodeMs !== "number" || !Number.isFinite(decodeMs) || decodeMs < 150) {
+    return null;
+  }
+  const genTokens = computeGeneratedTokens(
+    turn.outputTokens,
+    turn.thinkingTokens,
+    Boolean(options?.thinkingIncludedInOutput),
+  );
+  if (genTokens < 10) {
+    return null;
+  }
+  const rate = genTokens / (decodeMs / 1000);
+  if (!Number.isFinite(rate) || rate <= 0) return null;
+  return Math.round(rate);
+}
+
+export function formatTtftCompact(ttftMs: number | null | undefined): string | null {
+  if (typeof ttftMs !== "number" || !Number.isFinite(ttftMs) || ttftMs < 0) return null;
+  if (ttftMs < 1000) return `${Math.round(ttftMs)}ms`;
+  return `${(ttftMs / 1000).toFixed(1)}s`;
+}
+
+/**
  * Computes total generated output tokens (visible + reasoning) without double-counting
  * when the provider already folds `thinkingTokens` into `outputTokens`.
  */
@@ -356,8 +392,17 @@ export function settleCompletedTurnTelemetry(input: {
     title?: string;
     rawInput?: Record<string, unknown>;
   }>;
+  protocolActiveDecodeMs?: number;
 }): SessionTelemetry {
-  const { prevTel, turnStart, nowMs, liveText, liveThinking, liveTools } = input;
+  const {
+    prevTel,
+    turnStart,
+    nowMs,
+    liveText,
+    liveThinking,
+    liveTools,
+    protocolActiveDecodeMs,
+  } = input;
   const effectiveStart = prevTel.activeTurnStartedAt ?? turnStart;
   const turnElapsed = effectiveStart ? Math.max(0, nowMs - effectiveStart) : 0;
 
@@ -429,13 +474,22 @@ export function settleCompletedTurnTelemetry(input: {
     estimateTextTokens(liveThinking) +
     estimateToolCallArgsTokens(liveTools);
   const measuredGen = reportedGen > 0 ? reportedGen : estGen;
+  const protocolDecodeMs =
+    typeof protocolActiveDecodeMs === "number" &&
+    Number.isFinite(protocolActiveDecodeMs) &&
+    protocolActiveDecodeMs >= 150
+      ? Math.round(protocolActiveDecodeMs)
+      : 0;
   const measuredWindowMs =
-    turnModelMs >= 200
-      ? turnModelMs
-      : effectiveStart
-        ? Math.max(0, turnElapsed - turnToolMs - turnNetworkMs)
-        : 0;
-  const hasValidMeasurement = measuredGen > 0 && measuredWindowMs >= 200;
+    protocolDecodeMs > 0
+      ? protocolDecodeMs
+      : turnModelMs >= 200
+        ? turnModelMs
+        : effectiveStart
+          ? Math.max(0, turnElapsed - turnToolMs - turnNetworkMs)
+          : 0;
+  const hasValidMeasurement =
+    measuredGen > 0 && (protocolDecodeMs >= 150 ? measuredGen >= 10 : measuredWindowMs >= 200);
 
   return {
     ...prevTel,
@@ -1159,6 +1213,21 @@ export function finalizeContextInspectorView(
           ? Math.max(0, activeLastTok - activeFirstTok - activeToolMs - activePostToolNetworkMs)
           : Math.max(0, activeTurnElapsed - activeToolMs - activeNetworkMs);
     tokensPerSec = calculateTokensPerSecond(genTokens, streamingWindowMs);
+  } else if (
+    staticSnap.referenceTurn?.activeDecodeMs &&
+    staticSnap.referenceTurn.activeDecodeMs >= 150
+  ) {
+    const histThinkingIncluded =
+      staticSnap.thinkingIncludedInOutput &&
+      staticSnap.referenceTurn.thinkingTokens > 0 &&
+      staticSnap.referenceTurn.outputTokens >= staticSnap.referenceTurn.thinkingTokens;
+    const protocolTps = computeTurnTokensPerSecond(staticSnap.referenceTurn, {
+      thinkingIncludedInOutput: histThinkingIncluded,
+    });
+    if (protocolTps !== null) {
+      tokensPerSec = protocolTps;
+      tokensPerSecEstimated = false;
+    }
   } else if (telemetry && telemetry.lastTurnResponseMs > 0) {
     tokensPerSec = calculateTokensPerSecond(
       telemetry.lastTurnOutputTokensMeasured,

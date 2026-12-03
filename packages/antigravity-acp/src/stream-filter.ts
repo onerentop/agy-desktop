@@ -87,10 +87,13 @@ export function validateLoginResponse(
 /**
  * Line-based Web TransformStream placed in front of `@agentclientprotocol/sdk`'s `ndJsonStream`.
  * Strips non-JSON `Open the following link...` auth prompts printed to stdout by `agy acp` and
- * enforces a 16 MiB single-line memory guard.
+ * enforces a 16 MiB single-line memory guard. When `dropNonJsonLines` is enabled (e.g. for
+ * third-party ACP CLIs), non-JSON startup banners/noise lines are also dropped before reaching
+ * the JSON-RPC parser.
  */
 export function createAntigravityStdoutFilter(options: {
   onAuthorizationUrl?: (parsed: ParsedAuthorizationUrl) => void;
+  dropNonJsonLines?: boolean;
 }): TransformStream<Uint8Array, Uint8Array> {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
@@ -115,6 +118,16 @@ export function createAntigravityStdoutFilter(options: {
         options.onAuthorizationUrl(parsed);
       }
       return;
+    }
+
+    if (options.dropNonJsonLines) {
+      const trimmed = decoder
+        .decode(line)
+        .replace(/^\uFEFF/, "")
+        .trim();
+      if (!trimmed || !trimmed.startsWith("{")) {
+        return;
+      }
     }
 
     controller.enqueue(line);

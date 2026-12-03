@@ -153,12 +153,40 @@ export interface RemoteTerminalSummary {
   shell: string;
   running: boolean;
   startedAt: number;
+  title?: string | null;
+  projectId?: string | null;
+  sessionId?: string | null;
+  exitCode?: number | null;
+  seq?: number;
+  detectedPorts?: number[];
+}
+
+export type CreateRemoteTerminalInput =
+  | string
+  | {
+      cwd?: string | null;
+      title?: string | null;
+      projectId?: string | null;
+      sessionId?: string | null;
+    };
+
+export interface RemoteTerminalOutputResponse {
+  id: string;
+  output: string;
+  delta?: string;
+  reset?: boolean;
+  seq?: number;
+  running: boolean;
+  exitCode?: number | null;
+  cwd: string | null;
+  detectedPorts?: number[];
 }
 
 export interface MobileTerminalDataSseEvent {
   type: "terminal_data";
   id: string;
   chunk: string;
+  seq?: number;
 }
 
 export interface MobileTerminalExitSseEvent {

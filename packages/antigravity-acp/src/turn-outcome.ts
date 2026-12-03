@@ -241,7 +241,7 @@ export function parseNativeErrorStepPayload(
 type NodeSqliteModule = {
   DatabaseSync: new (
     path: string,
-    options?: { readOnly?: boolean },
+    options?: { readOnly?: boolean; timeout?: number },
   ) => {
     exec: (sql: string) => void;
     prepare: (sql: string) => {
@@ -282,8 +282,12 @@ export async function readLastNativeStepIndex(
   if (!sqlite) return -1;
   let db: InstanceType<NodeSqliteModule["DatabaseSync"]> | null = null;
   try {
-    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-    db.exec("PRAGMA busy_timeout = 100");
+    db = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
+    try {
+      db.exec("PRAGMA busy_timeout = 1000");
+    } catch {
+      // Read-only SQLite handles may reject PRAGMA writes on locked WAL files; constructor timeout still applies.
+    }
     const hasSteps = db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'")
       .get();
@@ -313,8 +317,12 @@ export async function inspectNativeTurnOutcome(
   if (!sqlite) return null;
   let db: InstanceType<NodeSqliteModule["DatabaseSync"]> | null = null;
   try {
-    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-    db.exec("PRAGMA busy_timeout = 100");
+    db = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
+    try {
+      db.exec("PRAGMA busy_timeout = 1000");
+    } catch {
+      // Read-only SQLite handles may reject PRAGMA writes on locked WAL files; constructor timeout still applies.
+    }
     const hasSteps = db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'")
       .get();

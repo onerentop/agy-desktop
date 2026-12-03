@@ -34,6 +34,11 @@ import {
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  calculateCacheHitRate,
+  computeTurnTokensPerSecond,
+  formatTtftCompact,
+} from "../../lib/contextUsageMetrics.ts";
+import {
   computeTranscriptWindow,
   DEFAULT_VISIBLE_TRANSCRIPT_SEGMENTS,
   TRANSCRIPT_WINDOW_STEP,
@@ -2167,6 +2172,9 @@ function TurnMetaFooter({
   const { t } = useTranslation();
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const duration = formatDuration(turn.startedAt, turn.endedAt);
+  const ttftLabel = formatTtftCompact(turn.ttftMs);
+  const tokensPerSec = computeTurnTokensPerSecond(turn);
+  const cacheHitPct = calculateCacheHitRate(turn.inputTokens, turn.cachedReadTokens);
   const hasTokens = turn.inputTokens > 0 || turn.outputTokens > 0 || turn.thinkingTokens > 0;
 
   useEffect(() => {
@@ -2299,9 +2307,13 @@ function TurnMetaFooter({
           </button>
         )}
       </div>
-      {(duration || hasTokens) && (
-        <div className="ml-auto flex items-center gap-2 tabular-nums text-[10.5px] text-[var(--text-muted)]">
+      {(duration || ttftLabel || tokensPerSec !== null || hasTokens) && (
+        <div className="ml-auto flex flex-wrap items-center gap-2 tabular-nums text-[10.5px] text-[var(--text-muted)]">
           {duration && <span>{duration}</span>}
+          {ttftLabel && <span>{t("ttftSummary", { ttft: ttftLabel })}</span>}
+          {tokensPerSec !== null && (
+            <span className="font-mono">{t("tpsSummary", { tps: tokensPerSec })}</span>
+          )}
           {hasTokens && (
             <span className="font-mono">
               {t("tokensSummary", { input: turn.inputTokens, output: turn.outputTokens })}
@@ -2309,6 +2321,9 @@ function TurnMetaFooter({
                 ? ` · ${t("thinkingTokensSummary", { thinking: turn.thinkingTokens })}`
                 : ""}
             </span>
+          )}
+          {cacheHitPct !== null && cacheHitPct > 0 && (
+            <span>{t("cacheHitSummary", { pct: cacheHitPct })}</span>
           )}
         </div>
       )}

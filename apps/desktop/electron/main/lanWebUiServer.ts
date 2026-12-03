@@ -16,6 +16,7 @@ import {
   isValidVisualRenderId,
   type LanPairedDevice,
   type LanWebUiStatus,
+  type ManagedTerminalSummary,
   type ModelOption,
   type OrchestratorSettings,
   type PendingAskRequest,
@@ -326,27 +327,52 @@ export interface LanWebUiDelegate {
   getComputerEmergencyShortcut?: () => string;
   onPushConfigChanged?: (push: RemotePushConfig) => void | Promise<void>;
   // Interactive terminal remote bridge
-  listTerminals?: () => Array<{
-    id: string;
-    cwd: string;
-    shell: string;
-    running: boolean;
-    startedAt: number;
-  }>;
-  createTerminal?: (cwd?: string) => {
-    id: string;
-    cwd: string;
-    shell: string;
-    running: boolean;
-    startedAt: number;
-  };
-  getTerminalOutput?: (id: string) => {
+  listTerminals?: () => ManagedTerminalSummary[];
+  createTerminal?: (
+    input?:
+      | string
+      | {
+          cwd?: string | null;
+          title?: string | null;
+          projectId?: string | null;
+          sessionId?: string | null;
+        },
+  ) => ManagedTerminalSummary;
+  getTerminalBuffer?: (
+    id: string,
+    options?: { sinceSeq?: number | null },
+  ) => {
     ok: boolean;
     buffer: string;
+    delta?: string;
+    reset?: boolean;
+    seq?: number;
     running: boolean;
+    exitCode?: number | null;
     cwd?: string;
+    detectedPorts?: number[];
   };
-  writeTerminal?: (id: string, input: string) => { ok: boolean; error?: string };
+  getTerminalOutput?: (
+    id: string,
+    options?: { sinceSeq?: number | null },
+  ) => {
+    ok: boolean;
+    buffer: string;
+    delta?: string;
+    reset?: boolean;
+    seq?: number;
+    running: boolean;
+    exitCode?: number | null;
+    cwd?: string;
+    detectedPorts?: number[];
+  };
+  writeTerminal?: (
+    id: string,
+    input: string,
+    options?: { raw?: boolean },
+  ) => { ok: boolean; error?: string };
+  writeRawTerminal?: (id: string, rawData: string) => { ok: boolean; error?: string };
+  renameTerminal?: (id: string, title: string) => { ok: boolean };
   interruptTerminal?: (id: string) => { ok: boolean };
   clearTerminalBuffer?: (id: string) => void;
   closeTerminal?: (id: string) => void;
@@ -1598,7 +1624,7 @@ export class LanWebUiServer {
 
   broadcastTerminalEvent(
     ev:
-      | { type: "terminal_data"; id: string; chunk: string }
+      | { type: "terminal_data"; id: string; chunk: string; seq?: number }
       | { type: "terminal_exit"; id: string; exitCode: number | null },
   ): void {
     if (this.sseClients.size === 0) return;
@@ -4075,9 +4101,64 @@ export class LanWebUiServer {
             return;
           }
           const body = await readJsonBody(req);
+          const explicitCwd =
+            typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : undefined;
+          const title =
+            typeof body.title === "string" && body.title.trim()
+              ? body.title.trim().slice(0, 120)
+              : null;
+          let projectId =
+            typeof body.projectId === "string" && body.projectId.trim()
+              ? body.projectId.trim()
+              : null;
+          const sessionId =
+            typeof body.sessionId === "string" && body.sessionId.trim()
+              ? body.sessionId.trim()
+              : null;
+
+          let candidateCwd = explicitCwd;
+          if (!candidateCwd && sessionId) {
+            const tr = await this.delegate.getSessionTranscript(sessionId).catch(() => null);
+            let matchedSession =
+              tr?.session && tr.session.id === sessionId ? tr.session : null;
+            if (!matchedSession) {
+              const allSessions = await this.delegate
+                .listSessions({ includeArchived: true })
+                .catch(() => []);
+              matchedSession = allSessions.find((s) => s.id === sessionId) ?? null;
+            }
+            if (matchedSession) {
+              if (!projectId && matchedSession.projectId) {
+                projectId = matchedSession.projectId;
+              }
+              if (matchedSession.worktreePath?.trim()) {
+                candidateCwd = matchedSession.worktreePath.trim();
+              } else if (matchedSession.projectId && this.delegate.listProjects) {
+                const projects = await this.delegate.listProjects().catch(() => []);
+                const proj = projects.find((p) => p.id === matchedSession.projectId);
+                if (proj?.rootPath?.trim()) {
+                  candidateCwd = proj.rootPath.trim();
+                }
+              }
+            }
+          } else if (!candidateCwd && projectId && this.delegate.listProjects) {
+            const projects = await this.delegate.listProjects().catch(() => []);
+            const proj = projects.find((p) => p.id === projectId);
+            if (proj?.rootPath?.trim()) {
+              candidateCwd = proj.rootPath.trim();
+            }
+          }
+
           let safeCwd: string | undefined;
-          if (typeof body.cwd === "string" && body.cwd.trim()) {
-            const resolved = path.resolve(body.cwd.trim());
+          if (candidateCwd) {
+            // biome-ignore lint/suspicious/noControlCharactersInRegex: reject ASCII control characters in terminal cwd
+            if (/[\x00-\x1f\x7f]/.test(candidateCwd) || /^(\\\\|\/\/)/.test(candidateCwd)) {
+              sendJson(res, 400, {
+                error: "Invalid terminal cwd: UNC paths and control characters are not allowed",
+              });
+              return;
+            }
+            const resolved = path.resolve(candidateCwd);
             let isDir = false;
             try {
               isDir = fs.statSync(resolved).isDirectory();
@@ -4090,11 +4171,20 @@ export class LanWebUiServer {
             }
             safeCwd = resolved;
           }
-          const created = this.delegate.createTerminal(safeCwd);
+          const hasMeta = title !== null || projectId !== null || sessionId !== null;
+          const created = this.delegate.createTerminal(
+            hasMeta ? { cwd: safeCwd ?? null, title, projectId, sessionId } : safeCwd,
+          );
           this.delegate.onAudit?.(
             "lan.terminal_create",
             `Remote device "${authed.label}" opened terminal ${created.id}`,
-            { deviceId: authed.id, terminalId: created.id, cwd: created.cwd },
+            {
+              deviceId: authed.id,
+              terminalId: created.id,
+              cwd: created.cwd,
+              ...(sessionId ? { sessionId } : {}),
+              ...(projectId ? { projectId } : {}),
+            },
             "warn",
           );
           sendJson(res, 201, { ok: true, terminal: created });
@@ -4103,12 +4193,24 @@ export class LanWebUiServer {
 
         const termOutputMatch = pathname.match(/^\/api\/terminals\/([^/]+)\/output$/);
         if (method === "GET" && termOutputMatch?.[1]) {
-          if (!this.delegate.getTerminalOutput) {
+          const readBuffer = this.delegate.getTerminalBuffer ?? this.delegate.getTerminalOutput;
+          if (!readBuffer) {
             sendJson(res, 501, { error: "Interactive terminal endpoint is not configured" });
             return;
           }
           const termId = safeDecodePathParam(termOutputMatch[1]);
-          const out = this.delegate.getTerminalOutput(termId);
+          const rawSinceSeq = url.searchParams.get("sinceSeq");
+          let sinceSeq: number | null = null;
+          if (rawSinceSeq !== null) {
+            const trimmedSeq = rawSinceSeq.trim();
+            if (/^\d+$/.test(trimmedSeq)) {
+              const parsedSeq = Number.parseInt(trimmedSeq, 10);
+              if (Number.isSafeInteger(parsedSeq) && parsedSeq >= 0) {
+                sinceSeq = parsedSeq;
+              }
+            }
+          }
+          const out = readBuffer(termId, { sinceSeq });
           if (!out.ok) {
             sendJson(res, 404, { error: "Terminal not found" });
             return;
@@ -4117,15 +4219,24 @@ export class LanWebUiServer {
             ok: true,
             id: termId,
             output: out.buffer,
+            delta: out.delta ?? out.buffer,
+            reset: out.reset ?? true,
+            seq: out.seq ?? 0,
             running: out.running,
+            exitCode: out.exitCode ?? null,
             cwd: out.cwd ?? null,
+            detectedPorts: out.detectedPorts ?? [],
           });
           return;
         }
 
         const termWriteMatch = pathname.match(/^\/api\/terminals\/([^/]+)\/write$/);
         if (method === "POST" && termWriteMatch?.[1]) {
-          if (!this.delegate.writeTerminal) {
+          if (
+            !this.delegate.writeTerminal &&
+            !this.delegate.writeRawTerminal &&
+            !this.delegate.renameTerminal
+          ) {
             sendJson(res, 501, { error: "Interactive terminal endpoint is not configured" });
             return;
           }
@@ -4134,6 +4245,29 @@ export class LanWebUiServer {
           }
           const termId = safeDecodePathParam(termWriteMatch[1]);
           const body = await readJsonBody(req);
+          const hasTitle = typeof body.title === "string";
+          const hasAction =
+            body.interrupt === true ||
+            body.clear === true ||
+            (typeof body.data === "string" && body.data.length > 0);
+          if (hasTitle) {
+            const trimmedTitle = (body.title as string).slice(0, 120);
+            const renamed = this.delegate.renameTerminal?.(termId, trimmedTitle) ?? { ok: false };
+            if (!hasAction) {
+              if (!renamed.ok) {
+                sendJson(res, 404, { error: "Terminal not found" });
+                return;
+              }
+              this.delegate.onAudit?.(
+                "lan.terminal_rename",
+                `Remote device "${authed.label}" renamed terminal ${termId}`,
+                { deviceId: authed.id, terminalId: termId, title: trimmedTitle.trim() || null },
+                "info",
+              );
+              sendJson(res, 200, { ok: true });
+              return;
+            }
+          }
           if (body.interrupt === true) {
             const ok = this.delegate.interruptTerminal?.(termId)?.ok ?? false;
             if (ok) {
@@ -4163,15 +4297,34 @@ export class LanWebUiServer {
             sendJson(res, 400, { error: "Invalid terminal input (1..4096 chars required)" });
             return;
           }
-          const result = this.delegate.writeTerminal(termId, data);
+          const isRaw = body.raw === true;
+          let result: { ok: boolean; error?: string } | undefined;
+          if (isRaw) {
+            if (this.delegate.writeRawTerminal) {
+              result = this.delegate.writeRawTerminal(termId, data);
+            } else if (this.delegate.writeTerminal) {
+              result = this.delegate.writeTerminal(termId, data, { raw: true });
+            }
+          } else if (this.delegate.writeTerminal) {
+            result = this.delegate.writeTerminal(termId, data);
+          }
+          if (!result) {
+            sendJson(res, 501, { error: "Interactive terminal write is not configured" });
+            return;
+          }
           if (!result.ok) {
             sendJson(res, 400, { error: result.error || "Failed to write terminal" });
             return;
           }
           this.delegate.onAudit?.(
             "lan.terminal_write",
-            `Remote device "${authed.label}" sent command to terminal ${termId}`,
-            { deviceId: authed.id, terminalId: termId, preview: data.slice(0, 120) },
+            `Remote device "${authed.label}" sent ${isRaw ? "raw input" : "command"} to terminal ${termId}`,
+            {
+              deviceId: authed.id,
+              terminalId: termId,
+              raw: isRaw,
+              preview: data.slice(0, 120),
+            },
             "warn",
           );
           sendJson(res, 200, { ok: true });

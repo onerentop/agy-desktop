@@ -1,6 +1,12 @@
-import type { ComputerCaptureSource, ComputerCdpStatus } from "@agy-desktop/shared";
+import type {
+  ComputerCaptureSource,
+  ComputerCdpStatus,
+  ComputerDisplayMetrics,
+} from "@agy-desktop/shared";
 import {
+  AlertTriangle,
   Camera,
+  CheckCircle2,
   Copy,
   Globe,
   Monitor,
@@ -29,7 +35,24 @@ export function ComputerUseSection() {
   const [cdpBusy, setCdpBusy] = useState(false);
   const [sources, setSources] = useState<ComputerCaptureSource[]>([]);
   const [capturedPreview, setCapturedPreview] = useState<string | null>(null);
+  const [nativeInfo, setNativeInfo] = useState<ComputerDisplayMetrics | null>(null);
+  const [permissionsBusy, setPermissionsBusy] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const isMac = window.agyDesktop.platform === "darwin";
+
+  const refreshNativeInfo = useCallback(async () => {
+    if (!isMac) return;
+    setPermissionsBusy(true);
+    try {
+      const info = await window.agyDesktop.computer.getDisplayMetrics();
+      setNativeInfo(info);
+    } catch {
+      // Ignore probe error in non-electron/fallback environments
+    } finally {
+      setPermissionsBusy(false);
+    }
+  }, [isMac]);
 
   const refreshCdpStatus = useCallback(async (port?: number) => {
     try {
@@ -43,7 +66,8 @@ export function ComputerUseSection() {
   const syncFromPolicy = useCallback(async () => {
     await refreshComputerPolicy();
     await refreshCdpStatus();
-  }, [refreshComputerPolicy, refreshCdpStatus]);
+    await refreshNativeInfo();
+  }, [refreshComputerPolicy, refreshCdpStatus, refreshNativeInfo]);
 
   useEffect(() => {
     void syncFromPolicy();
@@ -69,6 +93,8 @@ export function ComputerUseSection() {
     try {
       await window.agyDesktop.computer.updateSettings({ enabled: !computerPolicy.enabled });
       await refreshComputerPolicy();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setBusy(false);
     }
@@ -263,6 +289,7 @@ export function ComputerUseSection() {
           type="button"
           role="switch"
           disabled={busy || !computerPolicy}
+          aria-label={t("computerEnableLabel")}
           aria-checked={Boolean(computerPolicy?.enabled)}
           onClick={() => void handleToggleEnabled()}
           className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
@@ -270,12 +297,73 @@ export function ComputerUseSection() {
           }`}
         >
           <span
-            className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+            className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-[var(--status-contrast)] transition-transform ${
               computerPolicy?.enabled ? "translate-x-4" : "translate-x-0"
             }`}
           />
         </button>
       </div>
+
+      {/* macOS Computer Use Permissions Guidance */}
+      {isMac && (
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+              <ShieldAlert className="h-4 w-4 text-[var(--status-warning)]" />
+              <span>macOS 桌面控制权限状态</span>
+            </div>
+            <button
+              type="button"
+              disabled={permissionsBusy}
+              onClick={() => void refreshNativeInfo()}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <RefreshCw className={`h-3 w-3 ${permissionsBusy ? "animate-spin" : ""}`} />
+              <span>重新检测</span>
+            </button>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+              <span className="text-[var(--text-primary)]">屏幕录制 (Screen Recording)</span>
+              {nativeInfo?.permissions?.screenRecording ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-success)]/15 px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-success)]">
+                  <CheckCircle2 className="h-3 w-3" />
+                  <span>已授权</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-warning)]/15 px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-warning)]">
+                  <AlertTriangle className="h-3 w-3" />
+                  <span>未授权</span>
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+              <span className="text-[var(--text-primary)]">辅助功能 (Accessibility)</span>
+              {nativeInfo?.permissions?.accessibility ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-success)]/15 px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-success)]">
+                  <CheckCircle2 className="h-3 w-3" />
+                  <span>已授权</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-warning)]/15 px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-warning)]">
+                  <AlertTriangle className="h-3 w-3" />
+                  <span>未授权</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <p className="mt-2.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            请前往{" "}
+            <span className="font-medium text-[var(--text-primary)]">
+              系统设置 → 隐私与安全性 → 屏幕录制 / 辅助功能
+            </span>{" "}
+            勾选本应用以启用截图与键鼠操控；修改权限后若未生效请重启应用。
+          </p>
+        </div>
+      )}
 
       {/* Active Lease Grant & Emergency Stop */}
       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
@@ -311,7 +399,7 @@ export function ComputerUseSection() {
               type="button"
               disabled={busy}
               onClick={() => void handleEmergencyStop()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--status-error)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--status-error)] px-3 py-1.5 text-xs font-semibold text-[var(--status-contrast)] hover:opacity-90 disabled:opacity-40"
             >
               <OctagonAlert className="h-3.5 w-3.5" />
               <span>{t("computerEmergencyStopBtn")}</span>
@@ -364,6 +452,7 @@ export function ComputerUseSection() {
             type="button"
             role="switch"
             disabled={cdpBusy || !computerPolicy}
+            aria-label={t("computerCdpTitle")}
             aria-checked={cdpEnabled}
             onClick={() => void handleToggleCdpEnabled()}
             className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors ${
@@ -371,7 +460,7 @@ export function ComputerUseSection() {
             }`}
           >
             <span
-              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-[var(--status-contrast)] transition-transform ${
                 cdpEnabled ? "translate-x-4" : "translate-x-0"
               }`}
             />
@@ -436,10 +525,7 @@ export function ComputerUseSection() {
             </div>
             <div className="mt-1.5 flex flex-col gap-1">
               {cdpStatus.tabs.slice(0, 4).map((tab) => (
-                <div
-                  key={tab.id}
-                  className="flex items-center justify-between gap-2 text-[11px]"
-                >
+                <div key={tab.id} className="flex items-center justify-between gap-2 text-[11px]">
                   <span className="truncate text-[var(--text-primary)]">
                     {tab.title || tab.url}
                   </span>

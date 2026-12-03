@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { CrashDumpInfo, LogChannel } from "@agy-desktop/shared";
+import type { CrashDumpInfo, LogChannel as SharedLogChannel } from "@agy-desktop/shared";
+
+export type LogChannel = SharedLogChannel | "issue-trigger" | "review-queue";
 
 const DEFAULT_MAX_LOG_BYTES = 2 * 1024 * 1024; // 2 MB
 
@@ -164,7 +166,14 @@ export class DiagnosticsLogger {
   }
 
   buildRedactedBundle(meta: Record<string, unknown>, crashDirs: string[]): Record<string, unknown> {
-    const channels: LogChannel[] = ["main", "host", "acp", "scheduler"];
+    const channels: LogChannel[] = [
+      "main",
+      "host",
+      "acp",
+      "scheduler",
+      "issue-trigger",
+      "review-queue",
+    ];
     const logs: Record<string, string> = {};
     for (const ch of channels) {
       logs[ch] = redactLogLine(this.readChannel(ch, 500));

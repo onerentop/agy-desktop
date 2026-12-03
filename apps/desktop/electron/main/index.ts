@@ -27,6 +27,7 @@ import { RustHostClient } from "./hostClient.ts";
 import { registerIpcHandlers, resolveLocalImageToDataUrl } from "./ipc.ts";
 import { LanWebUiServer, type RemotePreviewTarget } from "./lanWebUiServer.ts";
 import { LauncherService } from "./launcherService.ts";
+import { configureGlobalHooksDir } from "./lifecycleHooksService.ts";
 import { LocalAppsService } from "./localApps.ts";
 import { applyElectronProxy } from "./networkProxy.ts";
 import { NotificationService } from "./notificationService.ts";
@@ -49,7 +50,6 @@ import { VaultSyncService } from "./vaultSyncService.ts";
 import { VisualRenderStore } from "./visualRenderStore.ts";
 import { VoiceService } from "./voiceService.ts";
 import { createMainWindow } from "./window.ts";
-import { configureGlobalHooksDir } from "./lifecycleHooksService.ts";
 import { configureWorkspaceTrustStore } from "./workspaceTrustService.ts";
 import { runWorktreeSetup } from "./worktreeSetupService.ts";
 
@@ -86,6 +86,7 @@ let mainWindow: BrowserWindow | null = null;
 let hostClient: RustHostClient | null = null;
 let agentBridge: AgentBridge | null = null;
 let schedulerService: SchedulerService | null = null;
+let stopIssueTriggerService: (() => void) | null = null;
 let previewManager: PreviewViewManager | null = null;
 let builtInBrowserMcp: BuiltInBrowserMcpServer | null = null;
 let trayService: TrayService | null = null;
@@ -716,6 +717,7 @@ app
           type: "terminal_data",
           id: payload.id,
           chunk: payload.chunk,
+          seq: payload.seq,
         });
       },
       onExit: (payload) => {
@@ -742,7 +744,7 @@ app
         await activeAgent.updateConfig({
           lanWebUi: {
             enabled: curCfg.lanWebUi?.enabled ?? Boolean(lanWebUiServer?.getStatus().running),
-            port: curCfg.lanWebUi?.port ?? (lanWebUiServer?.getStatus().port ?? 39393),
+            port: curCfg.lanWebUi?.port ?? lanWebUiServer?.getStatus().port ?? 39393,
             allowRemoteFullAccess: curCfg.lanWebUi?.allowRemoteFullAccess ?? false,
             push,
           },
@@ -792,7 +794,10 @@ app
         void pruneRemoteAttachmentsDir(remoteAttachmentsDir).catch(() => {});
         const dir = remoteAttachmentsDir;
         await fs.promises.mkdir(dir, { recursive: true });
-        const extFromName = path.extname(name).replace(/[^a-zA-Z0-9.]/g, "").slice(0, 12);
+        const extFromName = path
+          .extname(name)
+          .replace(/[^a-zA-Z0-9.]/g, "")
+          .slice(0, 12);
         const ext =
           extFromName ||
           (mimeType.includes("png")
@@ -804,11 +809,15 @@ app
                 : mimeType.includes("pdf")
                   ? ".pdf"
                   : ".txt");
-        const base = path
-          .basename(name, path.extname(name))
-          .replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "_")
-          .slice(0, 40) || "attachment";
-        const filePath = path.join(dir, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${base}${ext}`);
+        const base =
+          path
+            .basename(name, path.extname(name))
+            .replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "_")
+            .slice(0, 40) || "attachment";
+        const filePath = path.join(
+          dir,
+          `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${base}${ext}`,
+        );
         await fs.promises.writeFile(filePath, bytes);
         return {
           name: `${base}${ext}`,
@@ -1244,16 +1253,45 @@ app
       emergencyStopComputer: () => computerUse.emergencyStop("remote_emergency_stop"),
       getComputerEmergencyShortcut: () => computerUse.getEmergencyShortcutLabel(),
       listTerminals: () => terminalServiceInstance?.list() ?? [],
-      createTerminal: (cwd) => {
+      createTerminal: (input) => {
         if (!terminalServiceInstance) {
           throw new Error("Terminal service not ready");
         }
-        return terminalServiceInstance.create(cwd || os.homedir());
+        return terminalServiceInstance.create(input ?? os.homedir());
       },
-      getTerminalOutput: (id) =>
-        terminalServiceInstance?.getBuffer(id) ?? { ok: false, buffer: "", running: false },
-      writeTerminal: (id, input) =>
-        terminalServiceInstance?.write(id, input) ?? { ok: false, error: "Terminal service not ready" },
+      getTerminalBuffer: (id, options) =>
+        terminalServiceInstance?.getBuffer(id, options) ?? {
+          ok: false,
+          buffer: "",
+          delta: "",
+          reset: true,
+          seq: 0,
+          running: false,
+          exitCode: null,
+        },
+      getTerminalOutput: (id, options) =>
+        terminalServiceInstance?.getBuffer(id, options) ?? {
+          ok: false,
+          buffer: "",
+          delta: "",
+          reset: true,
+          seq: 0,
+          running: false,
+          exitCode: null,
+        },
+      writeTerminal: (id, input, options) =>
+        (options?.raw
+          ? terminalServiceInstance?.writeRaw(id, input)
+          : terminalServiceInstance?.write(id, input)) ?? {
+          ok: false,
+          error: "Terminal service not ready",
+        },
+      writeRawTerminal: (id, rawData) =>
+        terminalServiceInstance?.writeRaw(id, rawData) ?? {
+          ok: false,
+          error: "Terminal service not ready",
+        },
+      renameTerminal: (id, title) => terminalServiceInstance?.rename(id, title) ?? { ok: false },
       interruptTerminal: (id) => terminalServiceInstance?.interrupt(id) ?? { ok: false },
       clearTerminalBuffer: (id) => {
         terminalServiceInstance?.clearBuffer(id);
@@ -1403,7 +1441,7 @@ app
       },
     });
 
-    registerIpcHandlers({
+    const ipcHandles = registerIpcHandlers({
       getWindow: () => mainWindow,
       host: hostClient,
       agent: agentBridge,
@@ -1452,7 +1490,11 @@ app
       onRespondCloseRequest,
       onRefreshTray: refreshTray,
       onSyncTaskbarBadge: syncTaskbarBadge,
+      onNotify: (input) => {
+        void notificationService.notify(input);
+      },
     });
+    stopIssueTriggerService = ipcHandles.stopIssueTriggers;
 
     // Wait only for config + MCP port binding in parallel before proxy/prewarm & window creation
     const [cfg] = await Promise.all([agentBridge.getConfig().catch(() => null), mcpStartPromise]);
@@ -1482,6 +1524,7 @@ app
         deferredBootFallback = null;
       }
       schedulerService?.start();
+      ipcHandles.startIssueTriggers();
       trayService?.init(cfg?.locale ?? "zh-CN");
       void refreshTray();
       void syncTaskbarBadge();
@@ -1571,6 +1614,7 @@ app.on("before-quit", (event) => {
     };
     try {
       await safeRun(() => schedulerService?.stop());
+      await safeRun(() => stopIssueTriggerService?.());
       // Shut down agentBridge BEFORE HTTP servers so agy acp keep-alive sockets close first
       await safeRun(() => agentBridge?.shutdown());
       await safeRun(() => builtInBrowserMcp?.stop());

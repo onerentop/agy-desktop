@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
-import type { AuthMethod, NetworkProxyConfig } from "@agy-desktop/shared";
+import type { AgentBackendKind, AuthMethod, NetworkProxyConfig } from "@agy-desktop/shared";
 import { killProcessTree } from "./auth.ts";
+import { buildGenericAcpEnv } from "./backends.ts";
 import {
   isCompatibleAntigravityVersion,
   recordObservedAntigravityVersion,
@@ -47,10 +48,22 @@ export function parseAcpRuntimeRetryLine(line: string): AcpRuntimeRetryNotice | 
   return { attempt, isRateLimit, retrySeconds, summary };
 }
 
+export interface AcpSpawnOverride {
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  useStdoutFilter?: boolean;
+  enableAgyLogPoll?: boolean;
+  skipVersionCheck?: boolean;
+}
+
 export interface AcpProcessHostOptions {
   binaryPath: string;
   profile: AgyProfile;
   authMethod: AuthMethod;
+  backendId?: string;
+  backendKind?: AgentBackendKind;
+  spawnOverride?: AcpSpawnOverride;
   apiKey?: string | null;
   vertexProject?: string | null;
   vertexLocation?: string | null;
@@ -221,35 +234,63 @@ export class AcpProcessHost {
   }
 
   private async startInternal(): Promise<void> {
-    const { binaryPath, profile, authMethod, apiKey } = this.options;
+    const { binaryPath, profile, authMethod, apiKey, spawnOverride, backendKind, backendId } =
+      this.options;
+    const isGenericBackend =
+      Boolean(spawnOverride) || (backendKind !== undefined && backendKind !== "antigravity");
+    const backendLabel = isGenericBackend ? (backendId ?? backendKind ?? "ACP") : "Antigravity";
 
     const tempDir = createProcessTempDir();
     this.tempDir = tempDir;
-    const logFilePath = this.options.customArgs ? null : path.join(tempDir, "acp-runtime.log");
+
+    const enableAgyLogPoll = spawnOverride
+      ? spawnOverride.enableAgyLogPoll === true
+      : !isGenericBackend && !this.options.customArgs;
+    const skipVersionCheck = spawnOverride
+      ? (spawnOverride.skipVersionCheck ?? true)
+      : isGenericBackend;
+    const useStdoutFilter = spawnOverride ? (spawnOverride.useStdoutFilter ?? true) : true;
+
+    const logFilePath = enableAgyLogPoll ? path.join(tempDir, "acp-runtime.log") : null;
     this.logFilePath = logFilePath;
     this.logFileOffset = 0;
 
-    const args =
-      this.options.customArgs ??
-      buildAgyArgs(profile, [], this.options.additionalDirs ?? [], {
-        includeDefaultCustomizations: this.options.includeDefaultCustomizations,
-        agentName: this.options.agentName,
-        logFilePath,
-      });
-    const env = this.options.customArgs
-      ? { ...process.env }
-      : buildAgyEnv({
-          profile,
-          tempDir,
-          authMethod,
-          apiKey,
-          vertexProject: this.options.vertexProject,
-          vertexLocation: this.options.vertexLocation,
-          vertexCredentialsPath: this.options.vertexCredentialsPath,
-          networkProxy: this.options.networkProxy,
-        });
+    let spec: { command: string; args: string[] };
+    let env: NodeJS.ProcessEnv;
 
-    const spec = resolveAgySpawnSpec(binaryPath, args);
+    if (spawnOverride) {
+      spec = resolveAgySpawnSpec(spawnOverride.command, spawnOverride.args);
+      env = spawnOverride.env;
+    } else if (isGenericBackend) {
+      const genericArgs = this.options.customArgs ?? [];
+      spec = resolveAgySpawnSpec(binaryPath, genericArgs);
+      env = buildGenericAcpEnv({
+        networkProxy: this.options.networkProxy,
+        tempDir,
+      });
+    } else {
+      const args =
+        this.options.customArgs ??
+        buildAgyArgs(profile, [], this.options.additionalDirs ?? [], {
+          includeDefaultCustomizations: this.options.includeDefaultCustomizations,
+          agentName: this.options.agentName,
+          logFilePath,
+        });
+      env = this.options.customArgs
+        ? { ...process.env }
+        : buildAgyEnv({
+            profile,
+            tempDir,
+            authMethod,
+            apiKey,
+            vertexProject: this.options.vertexProject,
+            vertexLocation: this.options.vertexLocation,
+            vertexCredentialsPath: this.options.vertexCredentialsPath,
+            networkProxy: this.options.networkProxy,
+          });
+      spec = resolveAgySpawnSpec(binaryPath, args);
+    }
+
     const child = spawn(spec.command, spec.args, {
       cwd: this.options.cwd ?? os.tmpdir(),
       stdio: ["pipe", "pipe", "pipe"],
@@ -287,7 +328,7 @@ export class AcpProcessHost {
       }
       this.ready = false;
       spawnErrReject?.(err);
-      notifyUnexpectedExit(`Antigravity ACP 进程启动失败: ${err.message}`);
+      notifyUnexpectedExit(`${backendLabel} ACP 进程启动失败: ${err.message}`);
     });
 
     let stderrTail = "";
@@ -301,22 +342,24 @@ export class AcpProcessHost {
       }
       this.ready = false;
       notifyUnexpectedExit(
-        `Antigravity ACP 进程意外退出 (code=${String(code)}, signal=${String(signal)}): ${stderrTail.trim()}`,
+        `${backendLabel} ACP 进程意外退出 (code=${String(code)}, signal=${String(signal)}): ${stderrTail.trim()}`,
       );
     });
 
-    const stdoutFilter = createAntigravityStdoutFilter({
-      onAuthorizationUrl: (parsed) => {
-        this.options.onAuthorizationUrl?.(parsed.authorizationUrl);
-        for (const slot of this.slots.values()) {
-          slot.onAuthorizationUrl?.(parsed.authorizationUrl);
-        }
-      },
-    });
-
-    const webStdout = (Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>).pipeThrough(
-      stdoutFilter,
-    );
+    const rawWebStdout = Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>;
+    const webStdout = useStdoutFilter
+      ? rawWebStdout.pipeThrough(
+          createAntigravityStdoutFilter({
+            dropNonJsonLines: isGenericBackend,
+            onAuthorizationUrl: (parsed) => {
+              this.options.onAuthorizationUrl?.(parsed.authorizationUrl);
+              for (const slot of this.slots.values()) {
+                slot.onAuthorizationUrl?.(parsed.authorizationUrl);
+              }
+            },
+          }),
+        )
+      : rawWebStdout;
     const webStdin = Writable.toWeb(child.stdin) as WritableStream<Uint8Array>;
     const stream = acp.ndJsonStream(webStdin, webStdout);
 
@@ -361,11 +404,16 @@ export class AcpProcessHost {
     ]);
 
     this._agentVersion = initResult.agentInfo?.version ?? null;
-    if (!this.options.customArgs) {
-      recordObservedAntigravityVersion(binaryPath, this._agentVersion);
+    if (skipVersionCheck) {
+      this._compatibleVersion = true;
+      this._steersWithPrompt = false;
+    } else {
+      if (!this.options.customArgs) {
+        recordObservedAntigravityVersion(binaryPath, this._agentVersion);
+      }
+      this._compatibleVersion = isCompatibleAntigravityVersion(this._agentVersion);
+      this._steersWithPrompt = supportsPromptSteering(this._agentVersion);
     }
-    this._compatibleVersion = isCompatibleAntigravityVersion(this._agentVersion);
-    this._steersWithPrompt = supportsPromptSteering(this._agentVersion);
     const agentCaps = initResult.agentCapabilities as Record<string, unknown> | undefined;
     const sessionCaps =
       (agentCaps?.sessionCapabilities as Record<string, unknown> | undefined) ??

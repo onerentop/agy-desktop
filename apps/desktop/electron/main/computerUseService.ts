@@ -21,11 +21,8 @@ import type {
   HostRpcMethods,
 } from "@agy-desktop/shared";
 import { desktopCapturer, globalShortcut, nativeImage, screen, shell } from "electron";
+import { type ContactSheetFrameInput, composeBgraContactSheet } from "./computerUseContactSheet.ts";
 import { ComputerUseOverlayHud } from "./computerUseOverlay.ts";
-import {
-  type ContactSheetFrameInput,
-  composeBgraContactSheet,
-} from "./computerUseContactSheet.ts";
 import {
   buildSomMarksFromUiTree,
   DEFAULT_SOM_MAX_MARKS,
@@ -61,6 +58,50 @@ function clampCdpPort(raw?: number): number {
 const DEFAULT_EMERGENCY_SHORTCUTS = ["CommandOrControl+Shift+F12", "Alt+Shift+Escape"] as const;
 const MAX_SCREENSHOT_EDGE = 1440;
 const SCREENSHOT_JPEG_QUALITY = 80;
+
+export function isNativeComputerUseSupported(
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === "win32" || platform === "darwin";
+}
+
+function isMacosPermissionErrorText(text: string | null | undefined): boolean {
+  return Boolean(text?.includes("MACOS_PERMISSION_REQUIRED"));
+}
+
+function isMacosPermissionCheck(
+  check?: { code?: string; reason?: string } | null,
+  message?: string | null,
+): boolean {
+  return (
+    check?.code === "MACOS_PERMISSION_REQUIRED" ||
+    isMacosPermissionErrorText(check?.reason) ||
+    isMacosPermissionErrorText(message)
+  );
+}
+
+function buildMacosPermissionErrorResult(err: unknown): ComputerActionResult | null {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  if (!isMacosPermissionErrorText(msg)) return null;
+  return {
+    ok: false,
+    check: {
+      allowed: false,
+      code: "MACOS_PERMISSION_REQUIRED",
+      reason: msg,
+      remainingSteps: 0,
+    },
+    message: msg,
+  };
+}
+
+const DARWIN_NATIVE_FOCUS_FALLBACK_CODES = new Set([
+  "UNSUPPORTED_PLATFORM",
+  "NATIVE_UNAVAILABLE",
+  "NATIVE_FOCUS_UNAVAILABLE",
+  "NATIVE_FOCUS_FAILED",
+  "NOT_IMPLEMENTED",
+]);
 
 export function resolveScreenshotDetailProfile(detail?: "fast" | "standard" | "high"): {
   detail: "fast" | "standard" | "high";
@@ -117,7 +158,10 @@ export function matchesBlockedProcessOrWindow(
     if (tok.length >= 4) {
       if (lower.includes(tok)) return true;
     } else {
-      const boundaryRe = new RegExp(`(?:^|[^a-z0-9])${escapeRegExpLiteral(tok)}(?:$|[^a-z0-9])`, "i");
+      const boundaryRe = new RegExp(
+        `(?:^|[^a-z0-9])${escapeRegExpLiteral(tok)}(?:$|[^a-z0-9])`,
+        "i",
+      );
       if (boundaryRe.test(raw)) return true;
     }
   }
@@ -393,7 +437,9 @@ export class ComputerUseService {
   }) => Promise<{ ok: boolean; message: string }>;
   private readonly enableRuntimeOverlays: boolean;
   private readonly enableNativeFastCapture: boolean;
-  private readonly onPolicyChangedListeners = new Set<(event: ComputerPolicyChangedEvent) => void>();
+  private readonly onPolicyChangedListeners = new Set<
+    (event: ComputerPolicyChangedEvent) => void
+  >();
   private readonly onGrantNeededListeners = new Set<(event: ComputerGrantNeededEvent) => void>();
   private readonly lastScreenshotBySession = new Map<string, ComputerScreenshotMeta>();
   private overlayHud: ComputerUseOverlayHud | null = null;
@@ -823,7 +869,8 @@ export class ComputerUseService {
       fetchWindowIcons: false,
     });
     const hasBlockedWindowVisible = sources.some(
-      (src) => !src.id.startsWith("screen:") && matchesBlockedProcessOrWindow(src.name, blockedList),
+      (src) =>
+        !src.id.startsWith("screen:") && matchesBlockedProcessOrWindow(src.name, blockedList),
     );
     const filtered: ComputerCaptureSource[] = [];
     for (const src of sources) {
@@ -930,12 +977,27 @@ export class ComputerUseService {
       input.kind === "ui_invoke" ||
       input.kind === "ui_set_value"
     ) {
-      const result = await this.executeNativeAction(input);
+      const rawResult = await this.executeNativeAction(input).catch((err) => {
+        const permErr = buildMacosPermissionErrorResult(err);
+        if (permErr) return permErr;
+        throw err;
+      });
+      const result: ComputerActionResult =
+        !rawResult.ok && isMacosPermissionCheck(rawResult.check, rawResult.message)
+          ? {
+              ...rawResult,
+              check: {
+                ...rawResult.check,
+                code: "MACOS_PERMISSION_REQUIRED",
+                reason: rawResult.check.reason || rawResult.message,
+              },
+            }
+          : rawResult;
       await this.syncPolicyAfterAction(actionLabel, result, input.sessionId, toolName);
       return result;
     }
 
-    // 2. Native Windows fast window focus (falls back to injected mock or macOS AppleScript)
+    // 2. Native Windows/macOS fast window focus (falls back to injected mock or macOS AppleScript)
     if (input.kind === "focus_hint") {
       if (!(input.windowTitle ?? "").trim() && !(input.targetProcess ?? "").trim()) {
         return {
@@ -949,22 +1011,57 @@ export class ComputerUseService {
           message: "Provide windowTitle or targetProcess to focus a window.",
         };
       }
-      if (!this.focusWindowImpl && process.platform === "win32") {
-        const res = await this.host.call("computer.nativeExecute", {
-          actionKind: "focus_hint",
-          sessionId: input.sessionId ?? null,
-          selfPid: process.pid,
-          windowTitle: input.windowTitle,
-          targetProcess: input.targetProcess,
-        });
-        const out: ComputerActionResult = {
-          ok: res.ok,
-          check: res.check,
-          message: res.message,
-          targetWindow: res.targetWindow,
-        };
-        await this.syncPolicyAfterAction(actionLabel, out, input.sessionId, "computer_focus_window");
-        return out;
+      if (!this.focusWindowImpl && isNativeComputerUseSupported()) {
+        try {
+          const res = await this.host.call("computer.nativeExecute", {
+            actionKind: "focus_hint",
+            sessionId: input.sessionId ?? null,
+            selfPid: process.pid,
+            windowTitle: input.windowTitle,
+            targetProcess: input.targetProcess,
+          });
+          const canFallbackDarwin =
+            process.platform === "darwin" &&
+            !res.ok &&
+            !isMacosPermissionCheck(res.check, res.message) &&
+            DARWIN_NATIVE_FOCUS_FALLBACK_CODES.has(res.check?.code ?? "");
+          if (!canFallbackDarwin) {
+            const out: ComputerActionResult = {
+              ok: res.ok,
+              check: isMacosPermissionCheck(res.check, res.message)
+                ? {
+                    ...res.check,
+                    code: "MACOS_PERMISSION_REQUIRED",
+                    reason: res.check.reason || res.message,
+                  }
+                : res.check,
+              message: res.message,
+              targetWindow: res.targetWindow,
+            };
+            await this.syncPolicyAfterAction(
+              actionLabel,
+              out,
+              input.sessionId,
+              "computer_focus_window",
+            );
+            return out;
+          }
+        } catch (err) {
+          const permErr = buildMacosPermissionErrorResult(err);
+          if (permErr) {
+            await this.syncPolicyAfterAction(
+              actionLabel,
+              permErr,
+              input.sessionId,
+              "computer_focus_window",
+            );
+            return permErr;
+          }
+          if (process.platform !== "darwin") {
+            throw err;
+          }
+          // Fall through on darwin to the blocklist-checked osascript fallback
+        }
       }
     }
 
@@ -1287,10 +1384,12 @@ export class ComputerUseService {
           check: {
             allowed: false,
             code: "invalid_input",
-            reason: "ui_set_value requires a non-empty 'refId' and a string 'value' (<= 2000 chars).",
+            reason:
+              "ui_set_value requires a non-empty 'refId' and a string 'value' (<= 2000 chars).",
             remainingSteps: 0,
           },
-          message: "ui_set_value requires a non-empty 'refId' and a string 'value' (<= 2000 chars).",
+          message:
+            "ui_set_value requires a non-empty 'refId' and a string 'value' (<= 2000 chars).",
         };
       }
       const res = await this.host.call("computer.nativeExecute", {
@@ -1464,7 +1563,7 @@ export class ComputerUseService {
     sessionId: string | null | undefined,
     allBlocked: string[],
   ): Promise<string | null> {
-    if (process.platform === "win32") {
+    if (isNativeComputerUseSupported()) {
       try {
         const res = await this.host.call("computer.nativeExecute", {
           actionKind: "check_sensitive_windows",
@@ -1507,7 +1606,7 @@ export class ComputerUseService {
   ): Promise<ComputerActionResult | null> {
     if (
       !this.enableNativeFastCapture ||
-      process.platform !== "win32" ||
+      !isNativeComputerUseSupported() ||
       typeof nativeImage?.createFromBitmap !== "function"
     ) {
       return null;
@@ -1578,7 +1677,11 @@ export class ComputerUseService {
         maxDepth: 8,
         maxNodes: Math.min(200, Math.max(80, requestedMaxMarks * 3)),
       });
-    } catch {
+    } catch (err) {
+      const permErr = buildMacosPermissionErrorResult(err);
+      if (permErr) {
+        return permErr;
+      }
       return null;
     }
 
@@ -1587,7 +1690,18 @@ export class ComputerUseService {
     }
 
     if (!res.ok) {
-      // Only fall back to Electron desktopCapturer on low-level GDI failure; never bypass policy rejections.
+      if (isMacosPermissionCheck(res.check, res.message)) {
+        return {
+          ok: false,
+          check: {
+            ...res.check,
+            code: "MACOS_PERMISSION_REQUIRED",
+            reason: res.check.reason || res.message,
+          },
+          message: res.message || res.check.reason,
+        };
+      }
+      // Only fall back to Electron desktopCapturer on low-level GDI/native capture failure; never bypass policy rejections.
       if (res.check.code === "NATIVE_CAPTURE_FAILED") {
         return null;
       }
@@ -1671,9 +1785,7 @@ export class ComputerUseService {
         : "";
 
     const finalMetrics = res.displayMetrics ?? metrics;
-    const sourceName = isWindowCapture
-      ? res.targetWindow?.title || wantedTitle
-      : "整个屏幕";
+    const sourceName = isWindowCapture ? res.targetWindow?.title || wantedTitle : "整个屏幕";
     const screenshotMeta: ComputerScreenshotMeta = {
       imageWidth: outWidth,
       imageHeight: outHeight,
@@ -1774,9 +1886,7 @@ export class ComputerUseService {
       ? { width: Math.min(3840, primaryPhysW), height: Math.min(2160, primaryPhysH) }
       : computeScaledCaptureSize(primaryPhysW, primaryPhysH, detailProfile.maxEdge);
 
-    let matched:
-      | Awaited<ReturnType<typeof desktopCapturer.getSources>>[number]
-      | undefined;
+    let matched: Awaited<ReturnType<typeof desktopCapturer.getSources>>[number] | undefined;
 
     if (wantedTitle) {
       const windowSources = await desktopCapturer.getSources({
@@ -1851,8 +1961,9 @@ export class ComputerUseService {
     let somUiTree: ComputerUiTreeSnapshot | null = null;
     let somSkippedReason: string | undefined;
     if (input.annotate) {
-      if (process.platform !== "win32") {
-        somSkippedReason = "Windows UI Automation SoM overlay is only supported on Windows.";
+      if (!isNativeComputerUseSupported()) {
+        somSkippedReason =
+          "Native UI Automation / Accessibility SoM overlay is only supported on Windows and macOS.";
       } else {
         const requestedMaxMarks = Math.max(
           1,

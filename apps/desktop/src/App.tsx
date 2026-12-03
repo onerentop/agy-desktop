@@ -60,6 +60,11 @@ const SplitChatPane = lazy(() =>
 const ScheduledPage = lazy(() =>
   import("./features/scheduled/ScheduledPage.tsx").then((m) => ({ default: m.ScheduledPage })),
 );
+const ReviewQueuePage = lazy(() =>
+  import("./features/review-queue/ReviewQueuePage.tsx").then((m) => ({
+    default: m.ReviewQueuePage,
+  })),
+);
 const SettingsDialog = lazy(() =>
   import("./features/settings/SettingsDialog.tsx").then((m) => ({ default: m.SettingsDialog })),
 );
@@ -86,6 +91,8 @@ export function App() {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const handleAgentEvent = useAppStore((s) => s.handleAgentEvent);
   const syncSystemTheme = useAppStore((s) => s.syncSystemTheme);
+  const loadBackends = useAppStore((s) => s.loadBackends);
+  const refreshReviewQueueCount = useAppStore((s) => s.refreshReviewQueueCount);
   const mainView = useAppStore((s) => s.mainView);
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
   const workPanelTab = useAppStore((s) => s.workPanelTab);
@@ -140,11 +147,23 @@ export function App() {
 
   useEffect(() => {
     void bootstrap();
+    void loadBackends();
+    void refreshReviewQueueCount();
     const unsub = window.agyDesktop.agent.onEvent(handleAgentEvent);
+    const timer = window.setInterval(() => {
+      void refreshReviewQueueCount();
+    }, 30_000);
     return () => {
       unsub();
+      window.clearInterval(timer);
     };
-  }, [bootstrap, handleAgentEvent]);
+  }, [bootstrap, handleAgentEvent, loadBackends, refreshReviewQueueCount]);
+
+  useEffect(() => {
+    if (mainView === "chat") {
+      void refreshReviewQueueCount();
+    }
+  }, [mainView, refreshReviewQueueCount]);
 
   // Listen to OS prefers-color-scheme changes when theme === "system"
   useEffect(() => {
@@ -356,6 +375,10 @@ export function App() {
                 <AppErrorBoundary variant="panel" label="Scheduled Tasks" resetKey={mainView}>
                   <ScheduledPage />
                 </AppErrorBoundary>
+              ) : mainView === "review-queue" ? (
+                <AppErrorBoundary variant="panel" label="Review Queue" resetKey={mainView}>
+                  <ReviewQueuePage />
+                </AppErrorBoundary>
               ) : mainView === "projects" ? (
                 <AppErrorBoundary variant="panel" label="Projects" resetKey={mainView}>
                   <ProjectsPage />
@@ -398,10 +421,7 @@ export function App() {
                               "mouseup",
                               splitDragListenersRef.current.onUp,
                             );
-                            window.removeEventListener(
-                              "blur",
-                              splitDragListenersRef.current.onUp,
-                            );
+                            window.removeEventListener("blur", splitDragListenersRef.current.onUp);
                             splitDragListenersRef.current = null;
                           }
                           const rect = container.getBoundingClientRect();

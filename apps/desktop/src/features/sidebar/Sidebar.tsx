@@ -26,6 +26,7 @@ import {
   GitFork,
   GitMerge,
   Image as ImageIcon,
+  Inbox,
   Link2,
   MoreHorizontal,
   PanelLeftClose,
@@ -120,6 +121,9 @@ export function Sidebar() {
   const remoteHosts = useAppStore((s) => s.remoteHosts);
   const openScheduled = useAppStore((s) => s.openScheduled);
   const closeScheduled = useAppStore((s) => s.closeScheduled);
+  const openReviewQueue = useAppStore((s) => s.openReviewQueue);
+  const closeReviewQueue = useAppStore((s) => s.closeReviewQueue);
+  const reviewQueueCount = useAppStore((s) => s.reviewQueueCount);
   const openBoard = useAppStore((s) => s.openBoard);
   const closeBoard = useAppStore((s) => s.closeBoard);
   const boardBadgeCount = useMemo(() => {
@@ -452,6 +456,26 @@ export function Sidebar() {
               <CalendarClock className="h-4 w-4" />
             </button>
           )}
+          <button
+            type="button"
+            onClick={() =>
+              mainView === "review-queue" ? closeReviewQueue() : openReviewQueue("queue")
+            }
+            title={i18n.language.startsWith("zh") ? "审阅队列" : "Review Queue"}
+            aria-label={i18n.language.startsWith("zh") ? "审阅队列" : "Review Queue"}
+            className={`relative flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+              mainView === "review-queue"
+                ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Inbox className="h-4 w-4" />
+            {reviewQueueCount > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-warning)] px-1 text-[9px] font-semibold text-[var(--status-contrast)]">
+                {reviewQueueCount > 9 ? "9+" : reviewQueueCount}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             onClick={() => (mainView === "extensions" ? closeExtensions() : openExtensions())}
@@ -1701,6 +1725,29 @@ export function Sidebar() {
             <span className="truncate">{t("scheduled")}</span>
           </button>
         )}
+        <button
+          type="button"
+          onClick={() =>
+            mainView === "review-queue" ? closeReviewQueue() : openReviewQueue("queue")
+          }
+          className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[12.5px] transition-colors ${
+            mainView === "review-queue"
+              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Inbox className="h-3.5 w-3.5 shrink-0 opacity-80" />
+            <span className="truncate">
+              {i18n.language.startsWith("zh") ? "审阅队列" : "Review Queue"}
+            </span>
+          </span>
+          {reviewQueueCount > 0 && (
+            <span className="rounded-full bg-[var(--status-warning)]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-warning)]">
+              {reviewQueueCount}
+            </span>
+          )}
+        </button>
         <button
           type="button"
           onClick={() => (mainView === "extensions" ? closeExtensions() : openExtensions())}

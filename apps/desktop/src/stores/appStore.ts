@@ -1,5 +1,7 @@
 import {
   type AcpNormalizedEvent,
+  type AgentBackendConfig,
+  type AgentBackendStatus,
   type AgyBinaryStatus,
   type AppConfig,
   type AppNotification,
@@ -15,9 +17,9 @@ import {
   type LauncherAction,
   type LocalAppInfo,
   type McpServer,
-  mergeNormalizedModelCatalog,
   type ModelOption,
   type ModeRun,
+  mergeNormalizedModelCatalog,
   type OfficialQuotaSnapshot,
   type PendingAskRequest,
   type PendingPermissionRequest,
@@ -65,7 +67,8 @@ export type WorkPanelTab =
   | "workers"
   | "side-chat"
   | `plugin:${string}`;
-export type MainView = "chat" | "projects" | "extensions" | "scheduled" | "board";
+export type MainView = "chat" | "projects" | "extensions" | "scheduled" | "board" | "review-queue";
+export type ReviewQueueTab = "queue" | "triggers";
 export type ExtensionsTab = "mcp" | "skills" | "subagents" | "plugins";
 export type SessionSortMode = "recent" | "created" | "oldest" | "name";
 export type SettingsSectionId =
@@ -277,6 +280,11 @@ interface AppState {
   liveVoiceOpen: boolean;
   releaseNotesOpen: boolean;
 
+  // Multi-ACP Backends & Review Queue
+  backends: AgentBackendStatus[];
+  reviewQueueCount: number;
+  reviewQueueTab: ReviewQueueTab;
+
   // UI shell
   mainView: MainView;
   boardTab: "activity" | "usage" | "autofix";
@@ -322,6 +330,16 @@ interface AppState {
   openBoard: (tab?: "activity" | "usage" | "autofix") => void;
   closeBoard: () => void;
   setBoardTab: (tab: "activity" | "usage" | "autofix") => void;
+  openReviewQueue: (tab?: ReviewQueueTab) => void;
+  closeReviewQueue: () => void;
+  setReviewQueueTab: (tab: ReviewQueueTab) => void;
+  loadBackends: () => Promise<void>;
+  probeBackends: (id?: string) => Promise<boolean>;
+  saveBackend: (cfg: AgentBackendConfig) => Promise<void>;
+  removeBackend: (id: string) => Promise<void>;
+  setDefaultBackend: (id: string) => Promise<void>;
+  switchSessionBackend: (sessionId: string, backendId: string) => Promise<Session>;
+  refreshReviewQueueCount: () => Promise<void>;
   openSplitSession: (sessionId: string) => void;
   closeSplitSession: () => void;
   swapSplitSession: () => void;
@@ -401,7 +419,10 @@ interface AppState {
   openInstructionsModal: (projectId: string | null | undefined) => void;
   openMemoryModal: (projectId: string | null) => void;
   selectSession: (sessionId: string, options?: { pushHistory?: boolean }) => Promise<void>;
-  createSession: (projectId: string | null, options?: { reuseEmpty?: boolean }) => Promise<Session>;
+  createSession: (
+    projectId: string | null,
+    options?: { reuseEmpty?: boolean; backendId?: string | null },
+  ) => Promise<Session>;
   deleteSession: (sessionId: string) => Promise<void>;
   forkSession: (sessionId: string) => Promise<Session | null>;
   updateSession: (patch: {
@@ -515,6 +536,8 @@ const DEFAULT_CONFIG: AppConfig = {
   locale: "zh-CN",
   defaultPermissionMode: "ask",
   defaultSessionMode: "agent",
+  defaultBackendId: "antigravity",
+  agentBackends: [],
   agyBinaryOverride: "",
   authMethod: "oauth-personal",
   cachedModels: [],
@@ -917,6 +940,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   liveVoiceOpen: false,
   releaseNotesOpen: false,
 
+  backends: [],
+  reviewQueueCount: 0,
+  reviewQueueTab: "queue",
+
   mainView: "chat",
   boardTab: "activity",
   splitSessionId: null,
@@ -1002,6 +1029,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshLocalApps();
       void get().refreshRemoteHosts();
       void get().refreshComputerPolicy();
+      void get().loadBackends();
+      void get().refreshReviewQueueCount();
 
       // Probe binary lazily in background after initial paint
       void window.agyDesktop.auth
@@ -1135,6 +1164,88 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeBoard: () => set({ mainView: "chat" }),
 
   setBoardTab: (tab) => set({ boardTab: tab }),
+
+  openReviewQueue: (tab) => {
+    set((s) => ({
+      mainView: "review-queue",
+      reviewQueueTab: tab ?? s.reviewQueueTab,
+    }));
+    void get().refreshReviewQueueCount();
+  },
+
+  closeReviewQueue: () => set({ mainView: "chat" }),
+
+  setReviewQueueTab: (tab) => set({ reviewQueueTab: tab }),
+
+  loadBackends: async () => {
+    try {
+      const backends = await window.agyDesktop.backends.list();
+      set({ backends });
+    } catch {
+      // Ignore if backend IPC is not available
+    }
+  },
+
+  probeBackends: async (id) => {
+    try {
+      const backends = await window.agyDesktop.backends.probe(id);
+      set({ backends });
+      return true;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err), "error");
+      return false;
+    }
+  },
+
+  saveBackend: async (cfg) => {
+    await window.agyDesktop.backends.save(cfg);
+    const [backends, config] = await Promise.all([
+      window.agyDesktop.backends.list().catch(() => get().backends),
+      window.agyDesktop.config.get().catch(() => get().config),
+    ]);
+    set({ backends, config });
+  },
+
+  removeBackend: async (id) => {
+    await window.agyDesktop.backends.remove(id);
+    const [backends, config] = await Promise.all([
+      window.agyDesktop.backends.list().catch(() => get().backends),
+      window.agyDesktop.config.get().catch(() => get().config),
+    ]);
+    set({ backends, config });
+  },
+
+  setDefaultBackend: async (id) => {
+    const config = await window.agyDesktop.backends.setDefault(id);
+    set({ config });
+    await get().loadBackends();
+  },
+
+  switchSessionBackend: async (sessionId, backendId) => {
+    const updated = await window.agyDesktop.sessions.switchBackend({ sessionId, backendId });
+    set((s) => ({
+      sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item)),
+    }));
+    return updated;
+  },
+
+  refreshReviewQueueCount: async () => {
+    try {
+      const reviewQueueApi = window.agyDesktop.reviewQueue;
+      if (typeof reviewQueueApi.count === "function") {
+        const res = await reviewQueueApi.count();
+        set({ reviewQueueCount: res.count });
+        return;
+      }
+      const list = await reviewQueueApi.list();
+      const count = list.filter(
+        (item) => item.status === "ready_for_review" || item.status === "checks_failed",
+      ).length;
+      set({ reviewQueueCount: count });
+    } catch {
+      // Ignore if review queue IPC is not available
+    }
+  },
 
   openSplitSession: (sessionId) =>
     set((s) => {
@@ -1337,14 +1448,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!proj) return null;
     try {
       const cfg = state.config;
-      const res = await window.agyDesktop.worktree.create({
+      const createPayload = {
         projectId: proj.id,
         projectPath: proj.rootPath,
+        backendId: cfg.defaultBackendId ?? "antigravity",
         mode: cfg.defaultSessionMode,
         permissionMode: cfg.defaultPermissionMode,
         modelId: cfg.defaultModelId,
         thoughtLevel: cfg.defaultThoughtLevel,
-      });
+      };
+      const res = await window.agyDesktop.worktree.create(createPayload);
       await get().refreshProjectsAndSessions();
       await get().selectSession(res.session.id);
       void get().refreshWorktreeStatus(res.session.id);
@@ -1826,6 +1939,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   createSession: async (projectId, options) => {
     const reuseEmpty = options?.reuseEmpty ?? true;
+    const resolvedBackendId = options?.backendId ?? get().config.defaultBackendId ?? "antigravity";
     if (reuseEmpty) {
       const candidates = get()
         .sessions.filter(
@@ -1836,7 +1950,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             !s.worktreePath &&
             s.projectId === projectId &&
             s.title === "New Session" &&
-            !get().runningSessions[s.id],
+            !get().runningSessions[s.id] &&
+            (s.backendId ?? get().config.defaultBackendId ?? "antigravity") === resolvedBackendId,
         )
         .sort((a, b) => b.updatedAt - a.updatedAt);
 
@@ -1859,6 +1974,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       permissionMode: cfg.defaultPermissionMode,
       modelId: cfg.defaultModelId,
       thoughtLevel: cfg.defaultThoughtLevel,
+      backendId: resolvedBackendId,
     });
     await get().refreshProjectsAndSessions();
     await get().selectSession(created.id);
@@ -3120,6 +3236,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             liveText,
             liveThinking,
             liveTools,
+            protocolActiveDecodeMs: event.activeDecodeMs,
           });
 
           return {

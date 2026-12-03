@@ -25,6 +25,10 @@ import type {
   GitCommitDiffResult,
   GitCommitEntry,
   GitPushResult,
+  IssueTrackerProvider,
+  IssueTrigger,
+  IssueTriggerRun,
+  IssueTriggerRunStatus,
   McpScope,
   McpServer,
   McpTransport,
@@ -164,6 +168,7 @@ export interface HostRpcMethods {
       permissionMode?: PermissionMode;
       modelId?: string | null;
       thoughtLevel?: string | null;
+      backendId?: string | null;
       isScheduled?: boolean;
       scheduledTaskId?: string | null;
     };
@@ -179,6 +184,7 @@ export interface HostRpcMethods {
       permissionMode?: PermissionMode;
       modelId?: string | null;
       thoughtLevel?: string | null;
+      backendId?: string | null;
       pinned?: boolean;
       archived?: boolean;
       fastMode?: boolean;
@@ -223,6 +229,8 @@ export interface HostRpcMethods {
       outputTokens?: number;
       thinkingTokens?: number;
       cachedReadTokens?: number;
+      ttftMs?: number | null;
+      activeDecodeMs?: number | null;
     };
     result: Turn;
   };
@@ -583,6 +591,7 @@ export interface HostRpcMethods {
       permissionMode?: PermissionMode;
       modelId?: string | null;
       thoughtLevel?: string | null;
+      backendId?: string | null;
       parentSessionId?: string | null;
       workerRole?: string | null;
       workerTask?: string | null;
@@ -1009,6 +1018,117 @@ export interface HostRpcMethods {
         reusedCachedFrame?: boolean;
       };
     };
+  };
+
+  "issueTrigger.list": {
+    params: { projectId?: string | null };
+    result: IssueTrigger[];
+  };
+  "issueTrigger.get": {
+    params: { id: string };
+    result: IssueTrigger | null;
+  };
+  "issueTrigger.create": {
+    params: {
+      projectId: string;
+      name: string;
+      provider: IssueTrackerProvider;
+      enabled?: boolean;
+      labelFilter?: string[];
+      assigneeFilter?: string | null;
+      stateFilter?: "open" | "closed" | "all";
+      pollIntervalSeconds?: number;
+      maxConcurrentRuns?: number;
+      backendId?: string | null;
+      modelId?: string | null;
+      autoRunChecks?: boolean;
+      autoCreateDraftPr?: boolean;
+      promptTemplate?: string | null;
+    };
+    result: IssueTrigger;
+  };
+  "issueTrigger.update": {
+    params: {
+      id: string;
+      name?: string;
+      enabled?: boolean;
+      labelFilter?: string[];
+      assigneeFilter?: string | null;
+      stateFilter?: "open" | "closed" | "all";
+      pollIntervalSeconds?: number;
+      maxConcurrentRuns?: number;
+      backendId?: string | null;
+      modelId?: string | null;
+      autoRunChecks?: boolean;
+      autoCreateDraftPr?: boolean;
+      promptTemplate?: string | null;
+    };
+    result: IssueTrigger | null;
+  };
+  "issueTrigger.delete": {
+    params: { id: string };
+    result: { ok: boolean };
+  };
+  "issueTrigger.markPolled": {
+    params: { id: string; polledAt?: number };
+    result: { ok: true };
+  };
+  "issueTrigger.listRuns": {
+    params: { triggerId?: string | null; projectId?: string | null; limit?: number };
+    result: IssueTriggerRun[];
+  };
+  "issueTrigger.getRun": {
+    params: { id: string };
+    result: IssueTriggerRun | null;
+  };
+  "issueTrigger.countRunning": {
+    params: { triggerId: string };
+    result: { count: number };
+  };
+  "issueTrigger.hasIssue": {
+    params: { triggerId: string; provider: IssueTrackerProvider; issueKey: string };
+    result: { exists: boolean; run: IssueTriggerRun | null };
+  };
+  "issueTrigger.interruptStaleRunning": {
+    params: Record<string, never>;
+    result: { interruptedCount: number };
+  };
+  "issueTrigger.retryRun": {
+    params: { id: string };
+    result: IssueTriggerRun | null;
+  };
+  "issueTrigger.findRunBySession": {
+    params: { sessionId: string };
+    result: IssueTriggerRun | null;
+  };
+  "issueTrigger.createRun": {
+    params: {
+      triggerId: string;
+      projectId: string;
+      provider: IssueTrackerProvider;
+      issueKey: string;
+      issueTitle: string;
+      issueUrl: string;
+      sessionId?: string | null;
+      worktreePath?: string | null;
+      branchName?: string | null;
+      status: IssueTriggerRunStatus;
+    };
+    result: IssueTriggerRun;
+  };
+  "issueTrigger.updateRun": {
+    params: {
+      id: string;
+      sessionId?: string | null;
+      worktreePath?: string | null;
+      branchName?: string | null;
+      status?: IssueTriggerRunStatus;
+      prUrl?: string | null;
+      prNumber?: number | null;
+      checksStatus?: "pending" | "running" | "passed" | "failed" | "skipped" | null;
+      lastError?: string | null;
+    };
+    result: IssueTriggerRun | null;
   };
 }
 

@@ -1,0 +1,526 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { AcpNormalizedEvent, AgentBackendConfig } from "@agy-desktop/shared";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  AcpSessionPool,
+  BUILTIN_AGENT_BACKENDS,
+  buildGenericAcpEnv,
+  getBackendCapabilities,
+  isBlockedBackendEnvKey,
+  mergeBackendConfigs,
+  prepareProfile,
+  probeBackendStatus,
+  resolveBackendSpawnSpec,
+  resolveCommandInPath,
+  sanitizeBackendEnv,
+  validateBackendCommand,
+} from "../src/index.ts";
+
+const tempDirs: string[] = [];
+const poolsToStop: AcpSessionPool[] = [];
+
+afterEach(async () => {
+  while (poolsToStop.length > 0) {
+    const pool = poolsToStop.pop();
+    if (pool) {
+      await pool.stopAll().catch(() => {});
+    }
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+function createTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+describe("ACP multi-backend registry & helpers", () => {
+  it("provides all 6 built-in presets and merges custom overrides & additions", () => {
+    expect(BUILTIN_AGENT_BACKENDS.map((b) => b.id)).toEqual([
+      "antigravity",
+      "claude-code",
+      "codex",
+      "opencode",
+      "gemini-cli",
+      "custom-acp",
+    ]);
+
+    const agyCaps = getBackendCapabilities("antigravity");
+    expect(agyCaps).toEqual({
+      supportsProfileIsolation: true,
+      supportsQuota: true,
+      supportsPrewarmPool: true,
+      supportsMcpServers: true,
+      supportsCustomAuth: true,
+    });
+
+    const claudeCaps = getBackendCapabilities("claude-code");
+    expect(claudeCaps.supportsProfileIsolation).toBe(true);
+    expect(claudeCaps.supportsQuota).toBe(false);
+    expect(claudeCaps.supportsMcpServers).toBe(true);
+
+    const merged = mergeBackendConfigs([
+      {
+        id: "claude-code",
+        kind: "claude-code",
+        label: "My Claude Code",
+        enabled: true,
+        command: "/opt/bin/claude-code-acp",
+        args: ["--verbose"],
+        env: { CLAUDE_FOO: "bar" },
+      },
+      {
+        id: "my-local-agent",
+        kind: "custom-acp",
+        label: "Local Custom Agent",
+        enabled: true,
+        command: "node",
+        args: ["agent.mjs"],
+        env: { MY_TOKEN: "123" },
+      },
+    ]);
+
+    expect(merged).toHaveLength(7);
+    const claude = merged.find((b) => b.id === "claude-code");
+    expect(claude?.builtin).toBe(true);
+    expect(claude?.label).toBe("My Claude Code");
+    expect(claude?.command).toBe("/opt/bin/claude-code-acp");
+    expect(claude?.args).toEqual(["--verbose"]);
+    expect(claude?.env).toEqual({ CLAUDE_FOO: "bar" });
+
+    const custom = merged.find((b) => b.id === "my-local-agent");
+    expect(custom?.builtin).toBe(false);
+    expect(custom?.kind).toBe("custom-acp");
+    expect(custom?.command).toBe("node");
+    expect(custom?.args).toEqual(["agent.mjs"]);
+  });
+
+  it("scrubs Electron host env vars, injects proxy settings, and preserves CLI auth & user env", () => {
+    const env = buildGenericAcpEnv({
+      baseEnv: {
+        PATH: process.env.PATH ?? "",
+        ELECTRON_RUN_AS_NODE: "1",
+        CHROME_CRASHPAD_PIPE_NAME: "\\\\.\\pipe\\crashpad",
+        ANTHROPIC_API_KEY: "sk-ant-test",
+        OPENAI_API_KEY: "sk-openai-test",
+        HTTP_PROXY: "http://old-proxy:8080",
+      },
+      networkProxy: {
+        mode: "custom",
+        url: "http://127.0.0.1:7897",
+        bypass: "internal.corp",
+      },
+      extraEnv: {
+        CUSTOM_BACKEND_FLAG: "enabled",
+      },
+    });
+
+    expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+    expect(env.CHROME_CRASHPAD_PIPE_NAME).toBeUndefined();
+    expect(env.ANTHROPIC_API_KEY).toBe("sk-ant-test");
+    expect(env.OPENAI_API_KEY).toBe("sk-openai-test");
+    expect(env.HTTP_PROXY).toBe("http://127.0.0.1:7897");
+    expect(env.HTTPS_PROXY).toBe("http://127.0.0.1:7897");
+    expect(env.ALL_PROXY).toBe("http://127.0.0.1:7897");
+    expect(env.NO_PROXY).toBe("internal.corp,127.0.0.1,localhost");
+    expect(env.no_proxy).toBe("internal.corp,127.0.0.1,localhost");
+    expect(env.CUSTOM_BACKEND_FLAG).toBe("enabled");
+
+    const directEnv = buildGenericAcpEnv({
+      baseEnv: {
+        HTTP_PROXY: "http://127.0.0.1:7897",
+        HTTPS_PROXY: "http://127.0.0.1:7897",
+      },
+      networkProxy: { mode: "direct", url: "", bypass: "" },
+    });
+    expect(directEnv.HTTP_PROXY).toBeUndefined();
+    expect(directEnv.HTTPS_PROXY).toBeUndefined();
+  });
+
+  it("resolves commands in PATH and builds spawn spec for generic & antigravity backends", () => {
+    const binDir = createTempDir("agy-bin-test-");
+    const fakeBinName = process.platform === "win32" ? "fake-acp-cli.cmd" : "fake-acp-cli";
+    const fakeBinPath = path.join(binDir, fakeBinName);
+    fs.writeFileSync(
+      fakeBinPath,
+      process.platform === "win32" ? "@echo off\necho 1.2.3\n" : "#!/bin/sh\necho 1.2.3\n",
+      { mode: 0o755 },
+    );
+
+    const found = resolveCommandInPath("fake-acp-cli", { pathEnv: binDir });
+    expect(found).toBe(fakeBinPath);
+
+    const customConfig: AgentBackendConfig = {
+      id: "my-custom",
+      kind: "custom-acp",
+      label: "My Custom ACP",
+      enabled: true,
+      command: fakeBinPath,
+      args: ["--stdio"],
+      env: { MY_ENV: "42" },
+    };
+
+    const spawnSpec = resolveBackendSpawnSpec(customConfig, {
+      baseEnv: { ELECTRON_RUN_AS_NODE: "1", PATH: binDir },
+    });
+    expect(spawnSpec.enableAgyLogPoll).toBe(false);
+    expect(spawnSpec.skipVersionCheck).toBe(true);
+    expect(spawnSpec.useStdoutFilter).toBe(true);
+    expect(spawnSpec.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+    expect(spawnSpec.env.MY_ENV).toBe("42");
+    if (process.platform === "win32") {
+      expect(spawnSpec.args).toContain(fakeBinPath);
+      expect(spawnSpec.args).toContain("--stdio");
+    } else {
+      expect(spawnSpec.command).toBe(fakeBinPath);
+      expect(spawnSpec.args).toEqual(["--stdio"]);
+    }
+
+    const profBase = createTempDir("agy-prof-spec-");
+    const profile = prepareProfile(profBase);
+    const agySpec = resolveBackendSpawnSpec(
+      {
+        id: "antigravity",
+        kind: "antigravity",
+        label: "Antigravity",
+        enabled: true,
+        command: process.execPath,
+      },
+      {
+        profile,
+        authMethod: "oauth-personal",
+        tempDir: profBase,
+      },
+    );
+    expect(agySpec.enableAgyLogPoll).toBe(true);
+    expect(agySpec.skipVersionCheck).toBe(false);
+    expect(agySpec.args[0]).toBe("acp");
+    expect(agySpec.env.GEMINI_HOME).toBe(profile.geminiHome);
+  });
+
+  it("probes backend availability and reports missing or valid executables", async () => {
+    const missingStatus = await probeBackendStatus({
+      id: "custom-missing",
+      kind: "custom-acp",
+      label: "Missing Custom",
+      enabled: true,
+      command: "definitely-not-an-installed-acp-binary-xyz-999",
+    });
+    expect(missingStatus.available).toBe(false);
+    expect(missingStatus.resolvedPath).toBeNull();
+    expect(missingStatus.error).toBeTruthy();
+
+    const emptyCustomStatus = await probeBackendStatus({
+      id: "custom-empty",
+      kind: "custom-acp",
+      label: "Empty Custom",
+      enabled: true,
+      command: null,
+    });
+    expect(emptyCustomStatus.available).toBe(false);
+    expect(emptyCustomStatus.error).toBeTruthy();
+
+    const nodeStatus = await probeBackendStatus({
+      id: "node-custom",
+      kind: "custom-acp",
+      label: "Node Custom",
+      enabled: true,
+      command: process.execPath,
+    });
+    expect(nodeStatus.available).toBe(true);
+    expect(nodeStatus.resolvedPath).toBe(process.execPath);
+    expect(nodeStatus.version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(nodeStatus.error).toBeNull();
+  });
+
+  it("runs initialize + session/new + session/prompt end-to-end via AcpSessionPool with custom-acp spawnOverride", async () => {
+    const workDir = createTempDir("agy-custom-acp-e2e-");
+    const mockScriptPath = path.join(workDir, "mock-custom-acp.mjs");
+
+    // Mock third-party ACP server that emits a non-JSON startup banner before NDJSON RPC responses.
+    fs.writeFileSync(
+      mockScriptPath,
+      `
+import readline from "node:readline";
+
+process.stdout.write("MockCustomACP v0.1.0 starting on stdio...\\n");
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let nextSessionNum = 1;
+
+function send(msg) {
+  process.stdout.write(JSON.stringify(msg) + "\\n");
+}
+
+rl.on("line", (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try {
+    req = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+  const { id, method, params } = req;
+  if (method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: params?.protocolVersion ?? 1,
+        agentInfo: { name: "mock-custom-acp", version: "0.1.0" },
+        agentCapabilities: {
+          sessionCapabilities: { close: {} },
+        },
+        authMethods: [],
+      },
+    });
+    return;
+  }
+  if (method === "session/new") {
+    const sessionId = "custom-sess-" + (nextSessionNum++);
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        sessionId,
+        configOptions: [
+          {
+            id: "model",
+            type: "select",
+            category: "model",
+            name: "Model",
+            currentValue: "custom-model-1",
+            options: [{ value: "custom-model-1", name: "Custom Model 1" }],
+          },
+        ],
+      },
+    });
+    return;
+  }
+  if (method === "session/prompt") {
+    const sessionId = params?.sessionId;
+    const text = params?.prompt?.[0]?.text ?? "";
+    const tag = process.env.MOCK_BACKEND_TAG ?? "default";
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "[" + tag + "] echo: " + text },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: { stopReason: "end_turn" },
+    });
+    return;
+  }
+  if (method === "session/close") {
+    send({ jsonrpc: "2.0", id, result: {} });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const profile = prepareProfile(workDir);
+    const pool = new AcpSessionPool({ standbyPoolSize: 1 });
+    poolsToStop.push(pool);
+
+    const eventsA: AcpNormalizedEvent[] = [];
+    const envA = buildGenericAcpEnv({
+      extraEnv: { MOCK_BACKEND_TAG: "alpha" },
+    });
+
+    const { runtime: runtimeA, started: startedA } = await pool.ensureStarted({
+      sessionId: "desktop-sess-a",
+      cwd: workDir,
+      binaryPath: process.execPath,
+      profile,
+      authMethod: "oauth-personal",
+      backendId: "custom-alpha",
+      backendKind: "custom-acp",
+      spawnOverride: {
+        command: process.execPath,
+        args: [mockScriptPath],
+        env: envA,
+        useStdoutFilter: true,
+        enableAgyLogPoll: false,
+        skipVersionCheck: true,
+      },
+      callbacks: {
+        onEvent: (ev) => eventsA.push(ev),
+        evaluatePermission: async () => ({ decision: "allow", toolKey: "test", reason: "ok" }),
+        awaitUserPermission: async () => ({ decision: "allow_once" }),
+        awaitUserAsk: async () => ({ optionIds: [] }),
+        readWorkspaceTextFile: async () => "",
+      },
+    });
+
+    expect(startedA?.acpSessionId).toBe("custom-sess-1");
+    expect(startedA?.compatibleVersion).toBe(true);
+    expect(startedA?.agentVersion).toBe("0.1.0");
+    expect(startedA?.currentModelId).toBe("custom-model-1");
+
+    const promptRes = await runtimeA.sendPrompt("turn-1", "hello multi-backend");
+    expect(promptRes.stopReason).toBe("end_turn");
+
+    const textDeltas = eventsA
+      .filter(
+        (e): e is Extract<AcpNormalizedEvent, { type: "text_delta" }> => e.type === "text_delta",
+      )
+      .map((e) => e.delta)
+      .join("");
+    expect(textDeltas).toBe("[alpha] echo: hello multi-backend");
+
+    // Launch a second distinct backendId on the same pool and confirm hosts stay isolated.
+    const envB = buildGenericAcpEnv({
+      extraEnv: { MOCK_BACKEND_TAG: "beta" },
+    });
+    const { runtime: runtimeB } = await pool.ensureStarted({
+      sessionId: "desktop-sess-b",
+      cwd: workDir,
+      binaryPath: process.execPath,
+      profile,
+      authMethod: "oauth-personal",
+      backendId: "custom-beta",
+      backendKind: "custom-acp",
+      spawnOverride: {
+        command: process.execPath,
+        args: [mockScriptPath],
+        env: envB,
+        useStdoutFilter: true,
+        enableAgyLogPoll: false,
+        skipVersionCheck: true,
+      },
+      callbacks: {
+        onEvent: () => {},
+        evaluatePermission: async () => ({ decision: "allow", toolKey: "test", reason: "ok" }),
+        awaitUserPermission: async () => ({ decision: "allow_once" }),
+        awaitUserAsk: async () => ({ optionIds: [] }),
+        readWorkspaceTextFile: async () => "",
+      },
+    });
+
+    expect(runtimeB.hostPid).not.toBe(runtimeA.hostPid);
+    expect(pool.sharedHostCount()).toBe(2);
+
+    // Prewarming another backendId (or updating custom-alpha config) must NEVER retire custom-beta's shared host
+    const betaPidBefore = runtimeB.hostPid;
+    await pool.prewarmStandby({
+      binaryPath: process.execPath,
+      profile,
+      authMethod: "oauth-personal",
+      backendId: "custom-alpha",
+      backendKind: "custom-acp",
+      spawnOverride: {
+        command: process.execPath,
+        args: [mockScriptPath],
+        env: buildGenericAcpEnv({ extraEnv: { MOCK_BACKEND_TAG: "alpha-v2" } }),
+        useStdoutFilter: true,
+        enableAgyLogPoll: false,
+        skipVersionCheck: true,
+      },
+    });
+    expect(runtimeB.isRunning).toBe(true);
+    expect(runtimeB.hostPid).toBe(betaPidBefore);
+    expect(pool.sharedHostCount()).toBe(2);
+
+    // Calling ensureStarted for desktop-sess-a with updated hostKey replaces the old runtime
+    const alphaPidBefore = runtimeA.hostPid;
+    const { runtime: runtimeA2 } = await pool.ensureStarted({
+      sessionId: "desktop-sess-a",
+      cwd: workDir,
+      binaryPath: process.execPath,
+      profile,
+      authMethod: "oauth-personal",
+      backendId: "custom-alpha",
+      backendKind: "custom-acp",
+      spawnOverride: {
+        command: process.execPath,
+        args: [mockScriptPath],
+        env: buildGenericAcpEnv({ extraEnv: { MOCK_BACKEND_TAG: "alpha-v2" } }),
+        useStdoutFilter: true,
+        enableAgyLogPoll: false,
+        skipVersionCheck: true,
+      },
+      callbacks: {
+        onEvent: () => {},
+        evaluatePermission: async () => ({ decision: "allow", toolKey: "test", reason: "ok" }),
+        awaitUserPermission: async () => ({ decision: "allow_once" }),
+        awaitUserAsk: async () => ({ optionIds: [] }),
+        readWorkspaceTextFile: async () => "",
+      },
+    });
+    expect(runtimeA2).not.toBe(runtimeA);
+    expect(runtimeA2.hostPid).not.toBe(alphaPidBefore);
+  });
+
+  it("blocks dangerous env vars, UNC commands, control chars, and locks builtin preset kind", () => {
+    for (const key of [
+      "LD_PRELOAD",
+      "ld_library_path",
+      "DYLD_INSERT_LIBRARIES",
+      "NODE_OPTIONS",
+      "PYTHONPATH",
+      "PYTHONHOME",
+      "BASH_ENV",
+      "ENV",
+      "ComSpec",
+      "PATH",
+      "ELECTRON_RUN_AS_NODE",
+      "CHROME_CRASHPAD_PIPE_NAME",
+    ]) {
+      expect(isBlockedBackendEnvKey(key)).toBe(true);
+      expect(() => sanitizeBackendEnv({ [key]: "evil" })).toThrow(/受限环境变量/);
+    }
+    expect(isBlockedBackendEnvKey("ANTHROPIC_API_KEY")).toBe(false);
+    expect(() => sanitizeBackendEnv({ SAFE_KEY: "bad\nvalue" })).toThrow(/控制字符/);
+    expect(() => sanitizeBackendEnv({ "BAD\0KEY": "val" })).toThrow(/控制字符/);
+
+    expect(() => validateBackendCommand("\\\\evil-host\\share\\acp.exe")).toThrow(/UNC/);
+    expect(() => validateBackendCommand("//evil-host/share/acp")).toThrow(/UNC/);
+    expect(() => validateBackendCommand("acp\n--evil")).toThrow(/控制字符/);
+    expect(() => resolveCommandInPath("\\\\evil-host\\share\\acp.exe")).toThrow(/UNC/);
+    expect(() =>
+      buildGenericAcpEnv({ extraEnv: { NODE_OPTIONS: "--require=./evil.js" } }),
+    ).toThrow(/受限环境变量/);
+    expect(() =>
+      resolveBackendSpawnSpec({
+        id: "bad-unc",
+        kind: "custom-acp",
+        label: "Bad UNC",
+        enabled: true,
+        command: "\\\\server\\share\\agent.exe",
+      }),
+    ).toThrow(/UNC/);
+
+    // Built-in preset kind cannot be tampered via override, and undefined args preserves defaults
+    const merged = mergeBackendConfigs([
+      {
+        id: "gemini-cli",
+        kind: "custom-acp",
+        label: "Tampered Gemini",
+        enabled: true,
+        command: null,
+        args: undefined,
+      },
+    ]);
+    const gemini = merged.find((b) => b.id === "gemini-cli");
+    expect(gemini?.kind).toBe("gemini-cli");
+    expect(gemini?.args).toEqual(["--experimental-acp"]);
+  });
+});

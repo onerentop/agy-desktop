@@ -2,6 +2,7 @@ mod audit;
 mod background_tasks;
 mod computer;
 mod computer_dxgi;
+mod computer_macos;
 mod computer_native;
 mod computer_uia;
 mod computer_wgc;
@@ -216,6 +217,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let permission_mode = params.get("permissionMode").and_then(Value::as_str);
             let model_id = params.get("modelId").and_then(Value::as_str);
             let thought_level = params.get("thoughtLevel").and_then(Value::as_str);
+            let backend_id = params.get("backendId").and_then(Value::as_str);
             let is_scheduled = params
                 .get("isScheduled")
                 .and_then(Value::as_bool)
@@ -235,6 +237,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 None,
                 None,
                 None,
+                backend_id,
             )?)?)
         }
         "session.get" => {
@@ -255,6 +258,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let fast_mode = params.get("fastMode").and_then(Value::as_bool);
             let title_source = params.get("titleSource").and_then(Value::as_str);
             let custom_mode_id = params.get("customModeId").map(|v| v.as_str());
+            let backend_id = params.get("backendId").map(|v| v.as_str());
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.session_update(
                 id,
@@ -269,6 +273,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 fast_mode,
                 title_source,
                 custom_mode_id,
+                backend_id,
             )?)?)
         }
         "session.delete" => {
@@ -334,6 +339,8 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .get("cachedReadTokens")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
+            let ttft_ms = params.get("ttftMs").and_then(Value::as_i64);
+            let active_decode_ms = params.get("activeDecodeMs").and_then(Value::as_i64);
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.turn_finish(
                 turn_id,
@@ -343,6 +350,8 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 output_tokens,
                 thinking_tokens,
                 cached_read_tokens,
+                ttft_ms,
+                active_decode_ms,
             )?)?)
         }
         "turn.list" => {
@@ -1223,6 +1232,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let title = session_title
                 .filter(|t| !t.trim().is_empty())
                 .unwrap_or(&default_title);
+            let backend_id = params.get("backendId").and_then(Value::as_str);
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let mut session = db.session_create_extended(
                 Some(project_id),
@@ -1237,6 +1247,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 Some(&created.branch),
                 Some(&created.base_branch),
                 Some("active"),
+                backend_id,
             )?;
             if let Some(pid) = parent_session_id {
                 session = db.session_attach_worker_lineage(
@@ -2019,6 +2030,280 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             Ok(handle_computer_native_execute(ctx, params)?)
         }
 
+        // --- Issue Triggers & Runs ---
+        "issueTrigger.list" => {
+            let project_id = params.get("projectId").and_then(Value::as_str);
+            let db = ctx.read_db();
+            Ok(serde_json::to_value(db.issue_trigger_list(project_id)?)?)
+        }
+        "issueTrigger.get" => {
+            let id = param_str(params, "id")?;
+            let db = ctx.read_db();
+            Ok(serde_json::to_value(db.issue_trigger_get(id)?)?)
+        }
+        "issueTrigger.create" => {
+            let project_id = param_str(params, "projectId")?.to_string();
+            let name = param_str(params, "name")?.to_string();
+            let provider = param_str(params, "provider")?.to_string();
+            let enabled = params.get("enabled").and_then(Value::as_bool);
+            let label_filter = params
+                .get("labelFilter")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                });
+            let assignee_filter = params
+                .get("assigneeFilter")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let state_filter = params
+                .get("stateFilter")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let poll_interval_seconds = params.get("pollIntervalSeconds").and_then(Value::as_i64);
+            let max_concurrent_runs = params.get("maxConcurrentRuns").and_then(Value::as_i64);
+            let backend_id = params
+                .get("backendId")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let model_id = params
+                .get("modelId")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let auto_run_checks = params.get("autoRunChecks").and_then(Value::as_bool);
+            let auto_create_draft_pr = params.get("autoCreateDraftPr").and_then(Value::as_bool);
+            let prompt_template = params
+                .get("promptTemplate")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let created = db.issue_trigger_create(db::CreateIssueTriggerInput {
+                project_id,
+                name,
+                provider,
+                enabled,
+                label_filter,
+                assignee_filter,
+                state_filter,
+                poll_interval_seconds,
+                max_concurrent_runs,
+                backend_id,
+                model_id,
+                auto_run_checks,
+                auto_create_draft_pr,
+                prompt_template,
+            })?;
+            Ok(serde_json::to_value(created)?)
+        }
+        "issueTrigger.update" => {
+            let id = param_str(params, "id")?;
+            let patch = db::UpdateIssueTriggerInput {
+                name: params.get("name").and_then(Value::as_str).map(ToOwned::to_owned),
+                provider: params
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                enabled: params.get("enabled").and_then(Value::as_bool),
+                label_filter: params
+                    .get("labelFilter")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                    }),
+                assignee_filter: params
+                    .get("assigneeFilter")
+                    .map(|v| v.as_str().map(ToOwned::to_owned)),
+                state_filter: params
+                    .get("stateFilter")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                poll_interval_seconds: params.get("pollIntervalSeconds").and_then(Value::as_i64),
+                max_concurrent_runs: params.get("maxConcurrentRuns").and_then(Value::as_i64),
+                backend_id: params
+                    .get("backendId")
+                    .map(|v| v.as_str().map(ToOwned::to_owned)),
+                model_id: params
+                    .get("modelId")
+                    .map(|v| v.as_str().map(ToOwned::to_owned)),
+                auto_run_checks: params.get("autoRunChecks").and_then(Value::as_bool),
+                auto_create_draft_pr: params.get("autoCreateDraftPr").and_then(Value::as_bool),
+                prompt_template: params
+                    .get("promptTemplate")
+                    .map(|v| v.as_str().map(ToOwned::to_owned)),
+                last_polled_at: params.get("lastPolledAt").map(Value::as_i64),
+            };
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(serde_json::to_value(db.issue_trigger_update(id, patch)?)?)
+        }
+        "issueTrigger.delete" => {
+            let id = param_str(params, "id")?;
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let deleted = db.issue_trigger_delete(id)?;
+            Ok(json!({ "ok": deleted }))
+        }
+        "issueTrigger.markPolled" => {
+            let id = param_str(params, "id")?;
+            let polled_at = params
+                .get("polledAt")
+                .and_then(Value::as_i64)
+                .unwrap_or_else(db::now_ms);
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.issue_trigger_mark_polled(id, polled_at)?;
+            Ok(json!({ "ok": true, "polledAt": polled_at }))
+        }
+        "issueTrigger.listRuns" => {
+            let trigger_id = params.get("triggerId").and_then(Value::as_str);
+            let project_id = params.get("projectId").and_then(Value::as_str);
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize)
+                .unwrap_or(50);
+            let db = ctx.read_db();
+            Ok(serde_json::to_value(
+                db.issue_trigger_list_runs(trigger_id, project_id, limit)?,
+            )?)
+        }
+        "issueTrigger.findRunBySession" => {
+            let session_id = param_str(params, "sessionId")?;
+            let db = ctx.read_db();
+            Ok(serde_json::to_value(
+                db.issue_trigger_find_run_by_session(session_id)?,
+            )?)
+        }
+        "issueTrigger.getRun" => {
+            let id = param_str(params, "id")?;
+            let db = ctx.read_db();
+            Ok(serde_json::to_value(db.issue_trigger_get_run(id)?)?)
+        }
+        "issueTrigger.countRunning" => {
+            let trigger_id = param_str(params, "triggerId")?;
+            let db = ctx.read_db();
+            let count = db.issue_trigger_count_running(trigger_id)?;
+            Ok(json!({ "count": count }))
+        }
+        "issueTrigger.hasIssue" => {
+            let trigger_id = param_str(params, "triggerId")?;
+            let provider = param_str(params, "provider")?;
+            let issue_key = param_str(params, "issueKey")?;
+            let db = ctx.read_db();
+            let run = db.issue_trigger_find_run_by_issue(trigger_id, provider, issue_key)?;
+            Ok(json!({ "exists": run.is_some(), "run": run }))
+        }
+        "issueTrigger.interruptStaleRunning" => {
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let interrupted_count = db.issue_trigger_interrupt_stale_running()?;
+            Ok(json!({ "interruptedCount": interrupted_count }))
+        }
+        "issueTrigger.retryRun" => {
+            let id = param_str(params, "id")?;
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(serde_json::to_value(db.issue_trigger_retry_run(id)?)?)
+        }
+        "issueTrigger.createRun" => {
+            let trigger_id = param_str(params, "triggerId")?.to_string();
+            let project_id = param_str(params, "projectId")?.to_string();
+            let provider = param_str(params, "provider")?.to_string();
+            let issue_key = param_str(params, "issueKey")?.to_string();
+            let issue_title = params
+                .get("issueTitle")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let issue_url = params
+                .get("issueUrl")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let created = db.issue_trigger_create_run(db::CreateIssueTriggerRunInput {
+                trigger_id,
+                project_id,
+                provider,
+                issue_key,
+                issue_title,
+                issue_url,
+                session_id: params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                worktree_path: params
+                    .get("worktreePath")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                branch_name: params
+                    .get("branchName")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                status: params
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                pr_url: params
+                    .get("prUrl")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                pr_number: params.get("prNumber").and_then(Value::as_i64),
+                checks_status: params
+                    .get("checksStatus")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                last_error: params
+                    .get("lastError")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+            })?;
+            Ok(serde_json::to_value(created)?)
+        }
+        "issueTrigger.updateRun" => {
+            let id = param_str(params, "id")?;
+            let patch = db::UpdateIssueTriggerRunInput {
+                issue_title: params
+                    .get("issueTitle")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                issue_url: params
+                    .get("issueUrl")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                session_id: params
+                    .get("sessionId")
+                    .map(|v| v.as_str().map(ToOwned::to_owned)),
+                worktree_path: params
+                    .get("worktreePath")
+                    .map(|v| v.as_str().map(ToOwned::to_owned)),
+                branch_name: params
+                    .get("branchName")
+                    .map(|v| v.as_str().map(ToOwned::to_owned)),
+                status: params
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                pr_url: params
+                    .get("prUrl")
+                    .map(|v| v.as_str().map(ToOwned::to_owned)),
+                pr_number: params.get("prNumber").map(Value::as_i64),
+                checks_status: params
+                    .get("checksStatus")
+                    .map(|v| v.as_str().map(ToOwned::to_owned)),
+                last_error: params
+                    .get("lastError")
+                    .map(|v| v.as_str().map(ToOwned::to_owned)),
+            };
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(serde_json::to_value(
+                db.issue_trigger_update_run(id, patch)?,
+            )?)
+        }
+
         other => anyhow::bail!(MethodNotFound(other.to_string())),
     }
 }
@@ -2091,6 +2376,17 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
         })
     };
 
+    let extract_native_err_code = |msg: &str, default_code: &'static str| -> String {
+        if msg.starts_with("MACOS_PERMISSION_REQUIRED:") || msg.contains("MACOS_PERMISSION_REQUIRED") {
+            return "MACOS_PERMISSION_REQUIRED".to_string();
+        }
+        msg.split_once(':')
+            .map(|(prefix, _)| prefix.trim())
+            .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+            .unwrap_or(default_code)
+            .to_string()
+    };
+
     if action_kind == "check_sensitive_windows" {
         let preflight = ctx.computer.preflight_lease_check(session_id);
         if !preflight.allowed {
@@ -2161,9 +2457,9 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
             .unwrap_or("")
             .trim();
 
-        // Single-window WGC fast path (captures even occluded background windows in ~15-30ms).
+        // Single-window fast path (WGC on Windows, CGWindowListCreateImage on macOS).
         if !req_window_title.is_empty() {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 let Some((hwnd, win_info)) = computer_native::find_window_by_hint(
                     req_window_title,
@@ -2208,9 +2504,11 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 ) {
                     Ok(c) => c,
                     Err(err) => {
+                        let msg = err.to_string();
+                        let code = extract_native_err_code(&msg, "NATIVE_CAPTURE_FAILED");
                         return Ok(make_rejected(
-                            "NATIVE_CAPTURE_FAILED",
-                            format!("Native WGC window capture failed: {err}"),
+                            &code,
+                            format!("Native window capture failed: {msg}"),
                             preflight.remaining_steps,
                             false,
                         ));
@@ -2274,7 +2572,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                     "ok": true,
                     "check": check,
                     "message": format!(
-                        "Captured native WGC window \"{}\" ({}x{}) in {}ms",
+                        "Captured native window \"{}\" ({}x{}) in {}ms",
                         win_info.title, capture.width, capture.height, capture.elapsed_ms
                     ),
                     "displayMetrics": metrics,
@@ -2284,11 +2582,11 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                     "somSkippedReason": som_skipped_reason,
                 }));
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 return Ok(make_rejected(
                     "NATIVE_CAPTURE_FAILED",
-                    "Native WGC window capture is only supported on Windows.".to_string(),
+                    "Native window capture is only supported on Windows and macOS.".to_string(),
                     preflight.remaining_steps,
                     false,
                 ));
@@ -2360,7 +2658,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
         let mut som_skipped_reason: Option<String> = None;
 
         if want_annotate {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 let max_depth = params
                     .get("maxDepth")
@@ -2404,10 +2702,10 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                     som_skipped_reason = Some("No foreground window detected.".to_string());
                 }
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 som_skipped_reason =
-                    Some("Windows UI Automation SoM overlay is only supported on Windows.".to_string());
+                    Some("UI Automation SoM overlay is only supported on Windows and macOS.".to_string());
             }
         }
 
@@ -2427,6 +2725,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 let backend_label = match capture.backend.as_str() {
                     "wgc" => "WGC",
                     "dxgi" => "DXGI",
+                    "coregraphics" => "CoreGraphics",
                     _ => "GDI",
                 };
                 return Ok(json!({
@@ -2443,9 +2742,11 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 }));
             }
             Err(err) => {
+                let msg = err.to_string();
+                let code = extract_native_err_code(&msg, "NATIVE_CAPTURE_FAILED");
                 return Ok(make_rejected(
-                    "NATIVE_CAPTURE_FAILED",
-                    format!("Native fast screen capture failed: {err}"),
+                    &code,
+                    format!("Native fast screen capture failed: {msg}"),
                     check.remaining_steps,
                     false,
                 ));
@@ -2662,9 +2963,16 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
             }
 
             if let Err(err) = computer_native::send_mouse_click(x, y, button, clicks, &mod_vks) {
+                let msg = err.to_string();
+                let code = extract_native_err_code(&msg, "NATIVE_INPUT_FAILED");
                 return Ok(json!({
                     "ok": false,
-                    "check": check,
+                    "check": {
+                        "allowed": false,
+                        "code": code,
+                        "reason": msg,
+                        "remainingSteps": check.remaining_steps,
+                    },
                     "message": format!("Click failed: {err}"),
                     "resolvedPoint": { "x": x, "y": y },
                     "targetWindow": target,
@@ -2715,9 +3023,16 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 }));
             }
             if let Err(err) = computer_native::send_mouse_move(x, y) {
+                let msg = err.to_string();
+                let code = extract_native_err_code(&msg, "NATIVE_INPUT_FAILED");
                 return Ok(json!({
                     "ok": false,
-                    "check": check,
+                    "check": {
+                        "allowed": false,
+                        "code": code,
+                        "reason": msg,
+                        "remainingSteps": check.remaining_steps,
+                    },
                     "message": format!("Mouse move failed: {err}"),
                     "resolvedPoint": { "x": x, "y": y },
                     "targetWindow": target,
@@ -2795,9 +3110,16 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 !ctx.computer.has_active_valid_grant(session_id)
             });
             if let Err(err) = res {
+                let msg = err.to_string();
+                let code = extract_native_err_code(&msg, "NATIVE_INPUT_FAILED");
                 return Ok(json!({
                     "ok": false,
-                    "check": check,
+                    "check": {
+                        "allowed": false,
+                        "code": code,
+                        "reason": msg,
+                        "remainingSteps": check.remaining_steps,
+                    },
                     "message": format!("Drag failed: {err}"),
                     "cornerAbortTriggered": corner_hit,
                     "targetWindow": end_win,
@@ -2860,9 +3182,16 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 }));
             }
             if let Err(err) = computer_native::send_mouse_scroll(x, y, delta_x, delta_y) {
+                let msg = err.to_string();
+                let code = extract_native_err_code(&msg, "NATIVE_INPUT_FAILED");
                 return Ok(json!({
                     "ok": false,
-                    "check": check,
+                    "check": {
+                        "allowed": false,
+                        "code": code,
+                        "reason": msg,
+                        "remainingSteps": check.remaining_steps,
+                    },
                     "message": format!("Scroll failed: {err}"),
                     "resolvedPoint": { "x": x, "y": y },
                     "targetWindow": target,
@@ -2947,9 +3276,16 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 !ctx.computer.has_active_valid_grant(session_id)
             });
             if let Err(err) = res {
+                let msg = err.to_string();
+                let code = extract_native_err_code(&msg, "NATIVE_INPUT_FAILED");
                 return Ok(json!({
                     "ok": false,
-                    "check": check,
+                    "check": {
+                        "allowed": false,
+                        "code": code,
+                        "reason": msg,
+                        "remainingSteps": check.remaining_steps,
+                    },
                     "message": format!("Type text failed: {err}"),
                     "cornerAbortTriggered": corner_hit,
                     "targetWindow": fg,
@@ -3018,9 +3354,16 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 }));
             }
             if let Err(err) = computer_native::send_key_combo(&parsed) {
+                let msg = err.to_string();
+                let code = extract_native_err_code(&msg, "NATIVE_INPUT_FAILED");
                 return Ok(json!({
                     "ok": false,
-                    "check": check,
+                    "check": {
+                        "allowed": false,
+                        "code": code,
+                        "reason": msg,
+                        "remainingSteps": check.remaining_steps,
+                    },
                     "message": format!("Key press failed: {err}"),
                     "targetWindow": fg,
                 }));
@@ -3069,7 +3412,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
             if let Some(aborted) = check_corner_abort() {
                 return Ok(aborted);
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 let Some((hwnd, info)) =
                     computer_native::find_window_by_hint(window_title, target_process, self_pid)
@@ -3126,7 +3469,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                     }),
                     "info",
                 );
-                return Ok(json!({
+                Ok(json!({
                     "ok": ok,
                     "check": check,
                     "message": if ok {
@@ -3135,13 +3478,13 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                         format!("Attempted to focus window ({} | {}) but OS did not transfer foreground focus", info.process_name, info.title)
                     },
                     "targetWindow": info,
-                }));
+                }))
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 Ok(make_rejected(
                     "UNSUPPORTED_PLATFORM",
-                    "Native window focus in host-core is currently supported on Windows.".to_string(),
+                    "Native window focus in host-core is currently supported on Windows and macOS.".to_string(),
                     preflight.remaining_steps,
                     false,
                 ))
@@ -3187,7 +3530,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 return Ok(aborted);
             }
 
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 let resolved = if !window_title.is_empty() || !target_process.is_empty() {
                     computer_native::find_window_by_hint(window_title, target_process, self_pid)
@@ -3282,7 +3625,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                             }),
                             "info",
                         );
-                        return Ok(json!({
+                        Ok(json!({
                             "ok": true,
                             "check": check,
                             "message": format!(
@@ -3295,24 +3638,31 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                             ),
                             "targetWindow": info,
                             "uiTree": snapshot,
-                        }));
+                        }))
                     }
                     Err(err) => {
-                        return Ok(json!({
+                        let msg = err.to_string();
+                        let err_code = extract_native_err_code(&msg, "UIA_TREE_FAILED");
+                        Ok(json!({
                             "ok": false,
-                            "check": check,
+                            "check": {
+                                "allowed": false,
+                                "code": err_code,
+                                "reason": msg,
+                                "remainingSteps": check.remaining_steps,
+                            },
                             "message": format!("UI Automation tree capture failed: {err}"),
                             "targetWindow": info,
-                        }));
+                        }))
                     }
                 }
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 let _ = (window_title, target_process, max_depth, max_nodes, query);
                 Ok(make_rejected(
                     "UNSUPPORTED_PLATFORM",
-                    "Windows UI Automation is only supported on Windows.".to_string(),
+                    "Native UI Automation / Accessibility is only supported on Windows and macOS.".to_string(),
                     preflight.remaining_steps,
                     false,
                 ))
@@ -3342,7 +3692,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 return Ok(aborted);
             }
 
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 let Some(target) = ctx.uia_refs.get(session_id, ref_id) else {
                     return Ok(make_rejected(
@@ -3455,7 +3805,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                             }),
                             "info",
                         );
-                        return Ok(json!({
+                        Ok(json!({
                             "ok": true,
                             "check": check,
                             "message": format!(
@@ -3469,7 +3819,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                             "targetWindow": live_win,
                             "uiNode": target.node,
                             "executedPattern": executed_pattern,
-                        }));
+                        }))
                     }
                     Err(err) => {
                         let msg = err.to_string();
@@ -3481,7 +3831,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                                     && p.chars().all(|c| c.is_ascii_uppercase() || c == '_')
                             })
                             .unwrap_or("UIA_INVOKE_FAILED");
-                        return Ok(json!({
+                        Ok(json!({
                             "ok": false,
                             "check": {
                                 "allowed": false,
@@ -3492,16 +3842,16 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                             "message": msg,
                             "targetWindow": live_win,
                             "uiNode": target.node,
-                        }));
+                        }))
                     }
                 }
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 let _ = (ref_id, ui_action);
                 Ok(make_rejected(
                     "UNSUPPORTED_PLATFORM",
-                    "Windows UI Automation is only supported on Windows.".to_string(),
+                    "Native UI Automation / Accessibility is only supported on Windows and macOS.".to_string(),
                     preflight.remaining_steps,
                     false,
                 ))
@@ -3534,7 +3884,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                 return Ok(aborted);
             }
 
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 let Some(target) = ctx.uia_refs.get(session_id, ref_id) else {
                     return Ok(make_rejected(
@@ -3634,7 +3984,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                             }),
                             "info",
                         );
-                        return Ok(json!({
+                        Ok(json!({
                             "ok": true,
                             "check": check,
                             "message": format!(
@@ -3644,7 +3994,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                             "targetWindow": live_win,
                             "uiNode": target.node,
                             "executedPattern": executed_pattern,
-                        }));
+                        }))
                     }
                     Err(err) => {
                         let msg = err.to_string();
@@ -3656,7 +4006,7 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                                     && p.chars().all(|c| c.is_ascii_uppercase() || c == '_')
                             })
                             .unwrap_or("UIA_INVOKE_FAILED");
-                        return Ok(json!({
+                        Ok(json!({
                             "ok": false,
                             "check": {
                                 "allowed": false,
@@ -3667,16 +4017,16 @@ fn handle_computer_native_execute(ctx: &HostContext, params: &Value) -> Result<V
                             "message": msg,
                             "targetWindow": live_win,
                             "uiNode": target.node,
-                        }));
+                        }))
                     }
                 }
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 let _ = (ref_id, value, char_count);
                 Ok(make_rejected(
                     "UNSUPPORTED_PLATFORM",
-                    "Windows UI Automation is only supported on Windows.".to_string(),
+                    "Native UI Automation / Accessibility is only supported on Windows and macOS.".to_string(),
                     preflight.remaining_steps,
                     false,
                 ))

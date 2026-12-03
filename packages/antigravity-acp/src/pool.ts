@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import os from "node:os";
-import { isCloudOrchestratorModel } from "@agy-desktop/shared";
-import { AcpProcessHost } from "./processHost.ts";
+import { type AgentBackendKind, isCloudOrchestratorModel } from "@agy-desktop/shared";
+import { AcpProcessHost, type AcpSpawnOverride } from "./processHost.ts";
 import { type AgyProfile, removeNativeSessionFiles } from "./profile.ts";
 import {
   type AcpHostCallbacks,
@@ -57,6 +57,7 @@ export interface AcpSessionPoolOptions {
 
 interface SharedHostEntry {
   key: string;
+  backendId: string;
   host: AcpProcessHost;
   readyPromise: Promise<void>;
   settled: boolean;
@@ -85,10 +86,34 @@ const NOOP_CALLBACKS: AcpHostCallbacks = {
   readWorkspaceTextFile: async () => "",
 };
 
+function hashSpawnOverride(spawnOverride?: AcpSpawnOverride): string {
+  if (!spawnOverride) return "";
+  const sortedEnvEntries = Object.entries(spawnOverride.env ?? {})
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        cmd: spawnOverride.command,
+        args: spawnOverride.args,
+        env: sortedEnvEntries,
+        filter: spawnOverride.useStdoutFilter ?? true,
+        logPoll: spawnOverride.enableAgyLogPoll ?? false,
+        skipVer: spawnOverride.skipVersionCheck ?? true,
+      }),
+    )
+    .digest("hex")
+    .slice(0, 16);
+}
+
 function computeHostKey(options: {
   binaryPath: string;
   profile: { geminiHome: string };
   authMethod: string;
+  backendId?: string;
+  backendKind?: AgentBackendKind;
+  spawnOverride?: AcpSpawnOverride;
   apiKey?: string | null;
   vertexProject?: string | null;
   vertexLocation?: string | null;
@@ -107,6 +132,9 @@ function computeHostKey(options: {
     .filter(Boolean)
     .sort();
   return JSON.stringify({
+    bid: options.backendId ?? "antigravity",
+    bkind: options.backendKind ?? "antigravity",
+    spov: hashSpawnOverride(options.spawnOverride),
     bin: options.binaryPath,
     home: options.profile.geminiHome,
     auth: options.authMethod,
@@ -135,6 +163,7 @@ function computeHostKey(options: {
 export class AcpSessionPool {
   private readonly prewarmEnabled: boolean;
   private readonly runtimes = new Map<string, AcpSessionRuntime>();
+  private readonly runtimeHostKeys = new Map<string, string>();
   private readonly lastUsedAt = new Map<string, number>();
   private readonly startingBySession = new Map<
     string,
@@ -261,10 +290,14 @@ export class AcpSessionPool {
     void removeNativeSessionFiles(entry.profile, nativeId).catch(() => {});
   }
 
-  private async stopAndClearProjectStandby(keepStandbyKey?: string): Promise<void> {
+  private async stopAndClearProjectStandby(
+    keepStandbyKey?: string,
+    onlyStandbyKeys?: ReadonlySet<string>,
+  ): Promise<void> {
     const toDispose: ProjectStandbyEntry[] = [];
     for (const [slotKey, entry] of this.projectStandbys.entries()) {
       if (keepStandbyKey !== undefined && entry.standbyKey === keepStandbyKey) continue;
+      if (onlyStandbyKeys !== undefined && !onlyStandbyKeys.has(entry.standbyKey)) continue;
       this.projectStandbys.delete(slotKey);
       toDispose.push(entry);
     }
@@ -282,6 +315,7 @@ export class AcpSessionPool {
       additionalDirs: [],
     };
     const key = computeHostKey(genericOptions);
+    const backendId = genericOptions.backendId ?? "antigravity";
     this.pruneDeadEntries();
 
     const existing = this.sharedHosts.get(key);
@@ -294,6 +328,9 @@ export class AcpSessionPool {
       binaryPath: genericOptions.binaryPath,
       profile: genericOptions.profile,
       authMethod: genericOptions.authMethod,
+      backendId: genericOptions.backendId,
+      backendKind: genericOptions.backendKind,
+      spawnOverride: genericOptions.spawnOverride,
       apiKey: genericOptions.apiKey,
       vertexProject: genericOptions.vertexProject,
       vertexLocation: genericOptions.vertexLocation,
@@ -302,7 +339,7 @@ export class AcpSessionPool {
       includeDefaultCustomizations: genericOptions.includeDefaultCustomizations,
       agentName: genericOptions.agentName,
       customArgs: genericOptions.customArgs,
-      cwd: genericOptions.cwd ?? os.tmpdir(),
+      cwd: os.tmpdir(),
       onUnexpectedExit: (exitedHost) => {
         if (this.sharedHosts.get(key)?.host === exitedHost) {
           this.sharedHosts.delete(key);
@@ -313,6 +350,7 @@ export class AcpSessionPool {
 
     const entry: SharedHostEntry = {
       key,
+      backendId,
       host,
       readyPromise: Promise.resolve(),
       settled: false,
@@ -355,12 +393,13 @@ export class AcpSessionPool {
     if (!this.prewarmEnabled || targetCount <= 0) return;
 
     const key = computeHostKey({ ...options, additionalDirs: [] });
+    const targetBackendId = options.backendId ?? "antigravity";
     this.pruneDeadEntries();
 
-    // Retire any shared hosts belonging to a stale profile/proxy configuration
+    // Retire only shared hosts belonging to the SAME backendId whose config changed
     const staleKeys: string[] = [];
     for (const [existingKey, existingEntry] of this.sharedHosts.entries()) {
-      if (existingKey !== key) {
+      if (existingEntry.backendId === targetBackendId && existingKey !== key) {
         staleKeys.push(existingKey);
         existingEntry.retired = true;
         this.retiredHosts.add(existingEntry.host);
@@ -370,7 +409,7 @@ export class AcpSessionPool {
       this.sharedHosts.delete(staleKey);
     }
     if (staleKeys.length > 0) {
-      await this.stopAndClearProjectStandby(key);
+      await this.stopAndClearProjectStandby(key, new Set(staleKeys));
       await this.cleanupRetiredHostsIfIdle();
     }
 
@@ -557,14 +596,17 @@ export class AcpSessionPool {
     fromStandby?: boolean;
     fromProjectStandby?: boolean;
   }> {
+    const requestedHostKey = computeHostKey(options);
     const existing = this.runtimes.get(options.sessionId);
-    if (existing?.isRunning) {
+    const existingHostKey = this.runtimeHostKeys.get(options.sessionId);
+    if (existing?.isRunning && existingHostKey === requestedHostKey) {
       this.lastUsedAt.set(options.sessionId, Date.now());
       return { runtime: existing, fromStandby: false };
     }
     if (existing) {
       await existing.stop().catch(() => {});
       this.runtimes.delete(options.sessionId);
+      this.runtimeHostKeys.delete(options.sessionId);
       this.lastUsedAt.delete(options.sessionId);
     }
 
@@ -578,6 +620,7 @@ export class AcpSessionPool {
         await claimedProject.readyPromise;
         if (claimedProject.runtime.isSessionAttached) {
           this.runtimes.set(options.sessionId, claimedProject.runtime);
+          this.runtimeHostKeys.set(options.sessionId, requestedHostKey);
           this.lastUsedAt.set(options.sessionId, Date.now());
           try {
             options.onRebindPrewarmSession?.(claimedProject.prewarmSessionId, options.sessionId);
@@ -593,6 +636,7 @@ export class AcpSessionPool {
             };
           } catch (err) {
             this.runtimes.delete(options.sessionId);
+            this.runtimeHostKeys.delete(options.sessionId);
             this.lastUsedAt.delete(options.sessionId);
             claimedProject.onRelease?.(claimedProject.prewarmSessionId);
             await claimedProject.runtime.stop().catch(() => {});
@@ -618,6 +662,7 @@ export class AcpSessionPool {
         sharedHost: sharedEntry.host,
       });
       this.runtimes.set(options.sessionId, runtime);
+      this.runtimeHostKeys.set(options.sessionId, requestedHostKey);
       this.lastUsedAt.set(options.sessionId, Date.now());
       try {
         const started = await runtime.attachSession({
@@ -632,6 +677,7 @@ export class AcpSessionPool {
         return { runtime, started, fromStandby: existed };
       } catch (err) {
         this.runtimes.delete(options.sessionId);
+        this.runtimeHostKeys.delete(options.sessionId);
         this.lastUsedAt.delete(options.sessionId);
         await runtime.stop().catch(() => {});
         throw err;
@@ -641,12 +687,14 @@ export class AcpSessionPool {
     // Dedicated fallback for legacy `agy` binaries that lack `additionalDirectories` capability
     const runtime = new AcpSessionRuntime(options);
     this.runtimes.set(options.sessionId, runtime);
+    this.runtimeHostKeys.set(options.sessionId, requestedHostKey);
     this.lastUsedAt.set(options.sessionId, Date.now());
     try {
       const started = await runtime.start();
       return { runtime, started, fromStandby: false };
     } catch (err) {
       this.runtimes.delete(options.sessionId);
+      this.runtimeHostKeys.delete(options.sessionId);
       this.lastUsedAt.delete(options.sessionId);
       await runtime.stop().catch(() => {});
       throw err;
@@ -681,6 +729,7 @@ export class AcpSessionPool {
   async closeSession(sessionId: string): Promise<void> {
     const runtime = this.runtimes.get(sessionId);
     this.lastUsedAt.delete(sessionId);
+    this.runtimeHostKeys.delete(sessionId);
     if (runtime) {
       this.runtimes.delete(sessionId);
       await runtime.stop().catch(() => {});
@@ -696,11 +745,9 @@ export class AcpSessionPool {
       prevProject.onRelease?.(prevProject.prewarmSessionId);
     }
 
-    const activeRuntimes = [
-      ...this.runtimes.values(),
-      ...prevProjects.map((p) => p.runtime),
-    ];
+    const activeRuntimes = [...this.runtimes.values(), ...prevProjects.map((p) => p.runtime)];
     this.runtimes.clear();
+    this.runtimeHostKeys.clear();
     this.lastUsedAt.clear();
     await Promise.allSettled(activeRuntimes.map((rt) => rt.stop()));
 

@@ -19,6 +19,21 @@ pub const HARD_BLOCKED_PROCESSES: &[&str] = &[
     "keychain access",
     "keychainaccess",
     "secd",
+    "securityagent",
+    "coreautha",
+    "systemsettings",
+    "system settings",
+    "system preferences",
+    "passwords",
+    "loginwindow",
+    "authorizationhost",
+    "com.apple.systempreferences",
+    "com.apple.keychainaccess",
+    "com.apple.passwords",
+    "com.apple.securityagent",
+    "1password",
+    "bitwarden",
+    "keepassxc",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,10 +109,33 @@ fn strip_process_ext(name: &str) -> &str {
         .trim_end_matches('.')
 }
 
+fn fold_process_separators(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_ascii_whitespace() && *c != '-' && *c != '_')
+        .collect()
+}
+
 fn process_matches(candidate: &str, blocked: &str) -> bool {
     let c = strip_process_ext(candidate);
     let b = strip_process_ext(blocked);
-    !c.is_empty() && c == b
+    if c.is_empty() || b.is_empty() {
+        return false;
+    }
+    if c == b {
+        return true;
+    }
+    let cf = fold_process_separators(c);
+    let bf = fold_process_separators(b);
+    !cf.is_empty() && cf == bf
+}
+
+/// Returns true if a raw process name or macOS Bundle ID matches the non-bypassable hard blacklist.
+pub fn is_hard_blocked_process(raw: &str) -> bool {
+    let norm = normalize_process_name(raw);
+    !norm.is_empty()
+        && HARD_BLOCKED_PROCESSES
+            .iter()
+            .any(|blocked| process_matches(&norm, blocked))
 }
 
 fn allows_empty_target_process(action_kind: &str) -> bool {
@@ -1039,5 +1077,47 @@ mod tests {
             engine.find_blocked_visible_window(&[("vaultapp.exe".into(), "Secrets".into())]),
             Some("Secrets".to_string())
         );
+    }
+
+    #[test]
+    fn macos_hard_blacklist_blocks_sensitive_os_and_password_processes() {
+        let engine = ComputerUseEngine::new();
+        engine.update_settings(Some(true), Some(20), Some(120), None);
+        engine.request_grant(Some("sess-mac"), Some(20), Some(120)).expect("grant");
+
+        for proc_name in [
+            "SecurityAgent",
+            "CoreAuthA",
+            "SystemSettings.app",
+            "System Settings",
+            "System-Settings",
+            "System Preferences",
+            "Passwords",
+            "Passwords.app",
+            "loginwindow",
+            "AuthorizationHost",
+            "com.apple.systempreferences",
+            "com.apple.keychainaccess",
+            "com.apple.passwords",
+            "com.apple.securityagent",
+            "1Password.app",
+            "Bitwarden",
+            "KeePassXC.app",
+            "/System/Library/Frameworks/Security.framework/SecurityAgent",
+        ] {
+            let res = engine.check_action(
+                proc_name,
+                "Sensitive Window",
+                Some(4321),
+                Some(9999),
+                "click",
+                Some("sess-mac"),
+            );
+            assert!(
+                !res.allowed && res.code == "HARD_BLACKLIST_BLOCKED",
+                "expected '{proc_name}' to be hard-blocked, got {:?}",
+                res
+            );
+        }
     }
 }

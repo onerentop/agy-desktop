@@ -1,5 +1,6 @@
 export * from "./attachments.ts";
 export * from "./auth.ts";
+export * from "./backends.ts";
 export * from "./binary.ts";
 export * from "./keychainImport.ts";
 export * from "./localUsageScanner.ts";
@@ -9,5 +10,7 @@ export * from "./processHost.ts";
 export * from "./profile.ts";
 export * from "./protocol.ts";
 export * from "./session.ts";
+export * from "./shadowHome.ts";
 export * from "./stream-filter.ts";
 export * from "./turn-outcome.ts";
+export * from "./usage-telemetry.ts";

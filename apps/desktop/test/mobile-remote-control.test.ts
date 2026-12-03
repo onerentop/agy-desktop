@@ -30,6 +30,7 @@ import {
   isLanIpv4,
   isTailscaleIpv4,
 } from "../electron/main/remoteNetwork.ts";
+import { InteractiveTerminalService } from "../electron/main/terminalService.ts";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   const now = Date.now();
@@ -2918,6 +2919,323 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("supports /api/terminals sessionId worktree cwd resolution, raw stdin input, SSE seq, and sinceSeq incremental cursor with overflow/clear reset", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-remote-term-"));
+    const projectRoot = path.join(tmpRoot, "repo-main");
+    const worktreeRoot = path.join(tmpRoot, "repo-wt-feat");
+    fs.mkdirSync(projectRoot, { recursive: true });
+    fs.mkdirSync(worktreeRoot, { recursive: true });
+
+    const dataEvents: Array<{ id: string; chunk: string; seq: number }> = [];
+    let serverRef: LanWebUiServer | null = null;
+    const termSvc = new InteractiveTerminalService({
+      onData: (ev) => {
+        dataEvents.push(ev);
+        serverRef?.broadcastTerminalEvent({
+          type: "terminal_data",
+          id: ev.id,
+          chunk: ev.chunk,
+          seq: ev.seq,
+        });
+      },
+      onExit: (ev) => {
+        serverRef?.broadcastTerminalEvent({
+          type: "terminal_exit",
+          id: ev.id,
+          exitCode: ev.exitCode,
+        });
+      },
+    });
+
+    try {
+      const project = makeProject({ id: "proj-term-1", rootPath: projectRoot });
+      const wtSession = makeSession({
+        id: "sess-wt-1",
+        projectId: project.id,
+        worktreePath: worktreeRoot,
+      });
+      const mainSession = makeSession({
+        id: "sess-main-1",
+        projectId: project.id,
+        worktreePath: null,
+      });
+      const sessionsById = new Map<string, Session>([
+        [wtSession.id, wtSession],
+        [mainSession.id, mainSession],
+      ]);
+
+      const server = new LanWebUiServer({
+        allowRemoteFullAccess: true,
+        listProjects: async () => [project],
+        listSessions: async () => [wtSession, mainSession],
+        getSessionTranscript: async (sid) => ({
+          session: sessionsById.get(sid) ?? null,
+          blocks: [],
+          pendingPermissions: [],
+          pendingAsks: [],
+          pendingPlans: [],
+          isRunning: false,
+        }),
+        sendPrompt: async () => ({ turnId: "t1" }),
+        cancelTurn: async () => {},
+        respondPermission: async () => {},
+        respondAsk: async () => {},
+        listTerminals: () => termSvc.list(),
+        createTerminal: (input) => termSvc.create(input),
+        getTerminalBuffer: (id, opts) => termSvc.getBuffer(id, opts),
+        writeTerminal: (id, input, opts) =>
+          opts?.raw ? termSvc.writeRaw(id, input) : termSvc.write(id, input),
+        writeRawTerminal: (id, raw) => termSvc.writeRaw(id, raw),
+        renameTerminal: (id, title) => termSvc.rename(id, title),
+        interruptTerminal: (id) => termSvc.interrupt(id),
+        clearTerminalBuffer: (id) => termSvc.clearBuffer(id),
+        closeTerminal: (id) => termSvc.close(id),
+      });
+      serverRef = server;
+      activeServers.push(server);
+
+      const st = await server.start(0);
+      const base = `http://127.0.0.1:${st.port}`;
+      const pairRes = await fetch(`${base}/api/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: st.pairingCode, label: "iPhone Terminal" }),
+      });
+      const { token } = (await pairRes.json()) as { token: string };
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        "X-AGY-Remote": "1",
+      };
+
+      // 1. POST /api/terminals with sessionId resolves session.worktreePath automatically
+      const createWtRes = await fetch(`${base}/api/terminals`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ sessionId: wtSession.id, title: "WT Shell" }),
+      });
+      expect(createWtRes.status).toBe(201);
+      const createdWtJson = (await createWtRes.json()) as {
+        ok: boolean;
+        terminal: {
+          id: string;
+          cwd: string;
+          title: string | null;
+          projectId: string | null;
+          sessionId: string | null;
+          seq: number;
+          detectedPorts: number[];
+        };
+      };
+      expect(createdWtJson.terminal.cwd).toBe(path.resolve(worktreeRoot));
+      expect(createdWtJson.terminal.title).toBe("WT Shell");
+      expect(createdWtJson.terminal.sessionId).toBe(wtSession.id);
+      expect(createdWtJson.terminal.projectId).toBe(project.id);
+      expect(Array.isArray(createdWtJson.terminal.detectedPorts)).toBe(true);
+
+      // Session without worktreePath falls back to project.rootPath
+      const createMainRes = await fetch(`${base}/api/terminals`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ sessionId: mainSession.id }),
+      });
+      expect(createMainRes.status).toBe(201);
+      const createdMainJson = (await createMainRes.json()) as {
+        terminal: { id: string; cwd: string };
+      };
+      expect(createdMainJson.terminal.cwd).toBe(path.resolve(projectRoot));
+
+      // Reject UNC cwd
+      const badUncRes = await fetch(`${base}/api/terminals`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ cwd: "\\\\evil-host\\share" }),
+      });
+      expect(badUncRes.status).toBe(400);
+
+      const termId = createdWtJson.terminal.id;
+
+      // 2. Initial output snapshot without sinceSeq returns reset=true and cursor seq
+      const initOutRes = await fetch(`${base}/api/terminals/${encodeURIComponent(termId)}/output`, {
+        headers,
+      });
+      expect(initOutRes.status).toBe(200);
+      const initOut = (await initOutRes.json()) as {
+        id: string;
+        output: string;
+        delta: string;
+        reset: boolean;
+        seq: number;
+        running: boolean;
+        exitCode: number | null;
+      };
+      expect(initOut.reset).toBe(true);
+      expect(initOut.seq).toBeGreaterThanOrEqual(1);
+      expect(initOut.delta).toBe(initOut.output);
+      expect(initOut.running).toBe(true);
+      expect(initOut.exitCode).toBeNull();
+
+      // Catch-up with current seq returns empty delta and reset=false
+      const caughtUpRes = await fetch(
+        `${base}/api/terminals/${encodeURIComponent(termId)}/output?sinceSeq=${initOut.seq}`,
+        { headers },
+      );
+      const caughtUp = (await caughtUpRes.json()) as {
+        delta: string;
+        reset: boolean;
+        seq: number;
+      };
+      expect(caughtUp.reset).toBe(false);
+      expect(caughtUp.delta).toBe("");
+
+      // 3. Line-mode write appends "$ <cmd>" echo and advances seq incrementally
+      const writeLineRes = await fetch(
+        `${base}/api/terminals/${encodeURIComponent(termId)}/write`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ data: "echo cursor-delta-marker" }),
+        },
+      );
+      expect(writeLineRes.status).toBe(200);
+
+      await vi.waitFor(
+        async () => {
+          const res = await fetch(
+            `${base}/api/terminals/${encodeURIComponent(termId)}/output?sinceSeq=${caughtUp.seq}`,
+            { headers },
+          );
+          const body = (await res.json()) as { delta: string; reset: boolean; seq: number };
+          expect(body.reset).toBe(false);
+          expect(body.delta).toContain("$ echo cursor-delta-marker");
+          // Wait until both the "$ echo ..." line and actual shell stdout output have arrived
+          expect(body.delta.split("cursor-delta-marker").length - 1).toBeGreaterThanOrEqual(2);
+        },
+        { timeout: 5_000 },
+      );
+
+      const afterLineOut = (await (
+        await fetch(
+          `${base}/api/terminals/${encodeURIComponent(termId)}/output?sinceSeq=${caughtUp.seq}`,
+          { headers },
+        )
+      ).json()) as { delta: string; reset: boolean; seq: number; output: string };
+      expect(afterLineOut.reset).toBe(false);
+      expect(afterLineOut.seq).toBeGreaterThan(caughtUp.seq);
+      expect(dataEvents.some((e) => e.id === termId && typeof e.seq === "number" && e.seq > 1)).toBe(
+        true,
+      );
+
+      // 4. Raw stdin write (`raw: true`) writes directly to child.stdin without "$ " echo, plus title rename
+      const beforeRawSeq = afterLineOut.seq;
+      const writeRawRes = await fetch(`${base}/api/terminals/${encodeURIComponent(termId)}/write`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          data: "echo raw-direct-marker\n",
+          raw: true,
+          title: "Renamed WT Shell",
+        }),
+      });
+      expect(writeRawRes.status).toBe(200);
+
+      await vi.waitFor(
+        async () => {
+          const res = await fetch(
+            `${base}/api/terminals/${encodeURIComponent(termId)}/output?sinceSeq=${beforeRawSeq}`,
+            { headers },
+          );
+          const body = (await res.json()) as { delta: string; reset: boolean };
+          expect(body.reset).toBe(false);
+          expect(body.delta).toContain("raw-direct-marker");
+          expect(body.delta).not.toContain("$ echo raw-direct-marker");
+        },
+        { timeout: 5_000 },
+      );
+
+      const listRes = await fetch(`${base}/api/terminals`, { headers });
+      const listJson = (await listRes.json()) as {
+        terminals: Array<{ id: string; title: string | null }>;
+      };
+      expect(listJson.terminals.find((t) => t.id === termId)?.title).toBe("Renamed WT Shell");
+
+      // 5. Clearing buffer advances baseSeq so stale sinceSeq triggers reset=true
+      const preClearSnap = (await (
+        await fetch(`${base}/api/terminals/${encodeURIComponent(termId)}/output`, { headers })
+      ).json()) as { seq: number };
+      const clearRes = await fetch(`${base}/api/terminals/${encodeURIComponent(termId)}/write`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ clear: true }),
+      });
+      expect(clearRes.status).toBe(200);
+
+      const afterClear = (await (
+        await fetch(
+          `${base}/api/terminals/${encodeURIComponent(termId)}/output?sinceSeq=${preClearSnap.seq}`,
+          { headers },
+        )
+      ).json()) as { output: string; delta: string; reset: boolean; seq: number };
+      expect(afterClear.reset).toBe(true);
+      expect(afterClear.output).toBe("");
+      expect(afterClear.delta).toBe("");
+
+      // Catching up with post-clear seq returns reset=false
+      const postClearCatchup = (await (
+        await fetch(
+          `${base}/api/terminals/${encodeURIComponent(termId)}/output?sinceSeq=${afterClear.seq}`,
+          { headers },
+        )
+      ).json()) as { reset: boolean; delta: string };
+      expect(postClearCatchup.reset).toBe(false);
+      expect(postClearCatchup.delta).toBe("");
+
+      // 6. Buffer ring overflow (> 120,000 chars) evicts old chunks and triggers reset=true for evicted cursor
+      const internalMap = (
+        termSvc as unknown as {
+          terminals: Map<string, { child: { stdout: EventEmitter } }>;
+        }
+      ).terminals;
+      const managedEntry = internalMap.get(termId)!;
+      managedEntry.child.stdout.emit("data", Buffer.from("FIRST_CHUNK\n", "utf8"));
+      const beforeOverflow = (await (
+        await fetch(
+          `${base}/api/terminals/${encodeURIComponent(termId)}/output?sinceSeq=${afterClear.seq}`,
+          { headers },
+        )
+      ).json()) as { seq: number; delta: string; reset: boolean };
+      expect(beforeOverflow.reset).toBe(false);
+      expect(beforeOverflow.delta).toBe("FIRST_CHUNK\n");
+
+      // Emit 2 chunks of 70,000 chars (140,000 > MAX_BUFFER_CHARS=120,000) to evict FIRST_CHUNK
+      managedEntry.child.stdout.emit("data", Buffer.alloc(70_000, "X"));
+      managedEntry.child.stdout.emit("data", Buffer.alloc(70_000, "Y"));
+
+      const staleOverflowOut = (await (
+        await fetch(
+          `${base}/api/terminals/${encodeURIComponent(termId)}/output?sinceSeq=${afterClear.seq}`,
+          { headers },
+        )
+      ).json()) as { output: string; delta: string; reset: boolean; seq: number };
+      expect(staleOverflowOut.reset).toBe(true);
+      expect(staleOverflowOut.output.length).toBe(120_000);
+      expect(staleOverflowOut.delta.length).toBe(120_000);
+
+      const caughtUpAfterOverflow = (await (
+        await fetch(
+          `${base}/api/terminals/${encodeURIComponent(termId)}/output?sinceSeq=${staleOverflowOut.seq}`,
+          { headers },
+        )
+      ).json()) as { reset: boolean; delta: string };
+      expect(caughtUpAfterOverflow.reset).toBe(false);
+      expect(caughtUpAfterOverflow.delta).toBe("");
+    } finally {
+      termSvc.disposeAll();
+      await new Promise((r) => setTimeout(r, 80));
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 });

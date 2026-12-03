@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use uuid::Uuid;
 
-const CURRENT_SCHEMA_VERSION: i32 = 13;
+const CURRENT_SCHEMA_VERSION: i32 = 15;
 
 fn table_exists(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<bool> {
     let exists: bool = tx.query_row(
@@ -221,8 +221,123 @@ pub struct SessionRow {
     pub forked_from_turn_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue_ref: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueTriggerRow {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub provider: String,
+    pub enabled: bool,
+    pub label_filter: Vec<String>,
+    pub assignee_filter: Option<String>,
+    pub state_filter: String,
+    pub poll_interval_seconds: i64,
+    pub max_concurrent_runs: i64,
+    pub backend_id: Option<String>,
+    pub model_id: Option<String>,
+    pub auto_run_checks: bool,
+    pub auto_create_draft_pr: bool,
+    pub prompt_template: Option<String>,
+    pub last_polled_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueTriggerRunRow {
+    pub id: String,
+    pub trigger_id: String,
+    pub project_id: String,
+    pub provider: String,
+    pub issue_key: String,
+    pub issue_title: String,
+    pub issue_url: String,
+    pub session_id: Option<String>,
+    pub worktree_path: Option<String>,
+    pub branch_name: Option<String>,
+    pub status: String,
+    pub pr_url: Option<String>,
+    pub pr_number: Option<i64>,
+    pub checks_status: Option<String>,
+    pub last_error: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CreateIssueTriggerInput {
+    pub project_id: String,
+    pub name: String,
+    pub provider: String,
+    pub enabled: Option<bool>,
+    pub label_filter: Option<Vec<String>>,
+    pub assignee_filter: Option<String>,
+    pub state_filter: Option<String>,
+    pub poll_interval_seconds: Option<i64>,
+    pub max_concurrent_runs: Option<i64>,
+    pub backend_id: Option<String>,
+    pub model_id: Option<String>,
+    pub auto_run_checks: Option<bool>,
+    pub auto_create_draft_pr: Option<bool>,
+    pub prompt_template: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateIssueTriggerInput {
+    pub name: Option<String>,
+    pub provider: Option<String>,
+    pub enabled: Option<bool>,
+    pub label_filter: Option<Vec<String>>,
+    pub assignee_filter: Option<Option<String>>,
+    pub state_filter: Option<String>,
+    pub poll_interval_seconds: Option<i64>,
+    pub max_concurrent_runs: Option<i64>,
+    pub backend_id: Option<Option<String>>,
+    pub model_id: Option<Option<String>>,
+    pub auto_run_checks: Option<bool>,
+    pub auto_create_draft_pr: Option<bool>,
+    pub prompt_template: Option<Option<String>>,
+    pub last_polled_at: Option<Option<i64>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CreateIssueTriggerRunInput {
+    pub trigger_id: String,
+    pub project_id: String,
+    pub provider: String,
+    pub issue_key: String,
+    pub issue_title: String,
+    pub issue_url: String,
+    pub session_id: Option<String>,
+    pub worktree_path: Option<String>,
+    pub branch_name: Option<String>,
+    pub status: Option<String>,
+    pub pr_url: Option<String>,
+    pub pr_number: Option<i64>,
+    pub checks_status: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateIssueTriggerRunInput {
+    pub issue_title: Option<String>,
+    pub issue_url: Option<String>,
+    pub session_id: Option<Option<String>>,
+    pub worktree_path: Option<Option<String>>,
+    pub branch_name: Option<Option<String>>,
+    pub status: Option<String>,
+    pub pr_url: Option<Option<String>>,
+    pub pr_number: Option<Option<i64>>,
+    pub checks_status: Option<Option<String>>,
+    pub last_error: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -431,6 +546,10 @@ pub struct TurnRow {
     pub output_tokens: i64,
     pub thinking_tokens: i64,
     pub cached_read_tokens: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_decode_ms: Option<i64>,
     pub started_at: i64,
     pub ended_at: Option<i64>,
 }
@@ -677,6 +796,11 @@ impl Database {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version >= CURRENT_SCHEMA_VERSION {
+            // Idempotently backfill indexes added to v14 for databases already upgraded to v14.
+            self.conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_issue_trigger_runs_trigger_updated
+                    ON issue_trigger_runs(trigger_id, updated_at DESC);",
+            )?;
             return Ok(());
         }
 
@@ -1295,6 +1419,84 @@ impl Database {
             )?;
             tx.execute_batch("PRAGMA user_version = 13;")?;
         }
+        if version < 14 {
+            add_column_if_missing(
+                &tx,
+                "sessions",
+                "backend_id",
+                "ALTER TABLE sessions ADD COLUMN backend_id TEXT NULL",
+            )?;
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS issue_triggers (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    label_filter_json TEXT NOT NULL DEFAULT '[]',
+                    assignee_filter TEXT NULL,
+                    state_filter TEXT NOT NULL DEFAULT 'open',
+                    poll_interval_seconds INTEGER NOT NULL DEFAULT 300,
+                    max_concurrent_runs INTEGER NOT NULL DEFAULT 2,
+                    backend_id TEXT NULL,
+                    model_id TEXT NULL,
+                    auto_run_checks INTEGER NOT NULL DEFAULT 1,
+                    auto_create_draft_pr INTEGER NOT NULL DEFAULT 0,
+                    prompt_template TEXT NULL,
+                    last_polled_at INTEGER NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_issue_triggers_project
+                    ON issue_triggers(project_id, enabled);
+
+                CREATE TABLE IF NOT EXISTS issue_trigger_runs (
+                    id TEXT PRIMARY KEY,
+                    trigger_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    issue_key TEXT NOT NULL,
+                    issue_title TEXT NOT NULL,
+                    issue_url TEXT NOT NULL,
+                    session_id TEXT NULL,
+                    worktree_path TEXT NULL,
+                    branch_name TEXT NULL,
+                    status TEXT NOT NULL,
+                    pr_url TEXT NULL,
+                    pr_number INTEGER NULL,
+                    checks_status TEXT NULL,
+                    last_error TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(trigger_id, provider, issue_key)
+                );
+                CREATE INDEX IF NOT EXISTS idx_issue_trigger_runs_project_status
+                    ON issue_trigger_runs(project_id, status, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_issue_trigger_runs_trigger_updated
+                    ON issue_trigger_runs(trigger_id, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_issue_trigger_runs_session
+                    ON issue_trigger_runs(session_id);
+
+                PRAGMA user_version = 14;
+                ",
+            )?;
+        }
+        if version < 15 {
+            add_column_if_missing(
+                &tx,
+                "turns",
+                "ttft_ms",
+                "ALTER TABLE turns ADD COLUMN ttft_ms INTEGER NULL",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "turns",
+                "active_decode_ms",
+                "ALTER TABLE turns ADD COLUMN active_decode_ms INTEGER NULL",
+            )?;
+            tx.execute_batch("PRAGMA user_version = 15;")?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1635,13 +1837,25 @@ impl Database {
     }
 
     pub fn project_delete(&self, id: &str) -> Result<()> {
-        let changed = self
-            .conn
-            .execute("DELETE FROM projects WHERE id = ?1", params![id])?;
-        if changed == 0 {
-            anyhow::bail!("project not found: {id}");
-        }
-        Ok(())
+        self.with_savepoint("sp_project_delete", || {
+            let changed = self
+                .conn
+                .execute("DELETE FROM projects WHERE id = ?1", params![id])?;
+            if changed == 0 {
+                anyhow::bail!("project not found: {id}");
+            }
+            self.conn.execute(
+                "DELETE FROM issue_trigger_runs
+                 WHERE project_id = ?1
+                    OR trigger_id IN (SELECT id FROM issue_triggers WHERE project_id = ?1)",
+                params![id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM issue_triggers WHERE project_id = ?1",
+                params![id],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn plugin_review_list(&self) -> Result<Vec<PluginReviewRow>> {
@@ -1700,7 +1914,7 @@ impl Database {
             "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                     is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                     parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, created_at, updated_at
+                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at
              FROM sessions WHERE 1=1",
         );
         if !include_archived {
@@ -1759,6 +1973,7 @@ impl Database {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -1777,6 +1992,7 @@ impl Database {
         worktree_branch: Option<&str>,
         worktree_base_branch: Option<&str>,
         worktree_status: Option<&str>,
+        backend_id: Option<&str>,
     ) -> Result<SessionRow> {
         let id = Uuid::new_v4().to_string();
         let ts = now_ms();
@@ -1785,15 +2001,16 @@ impl Database {
             .unwrap_or("New Session");
         let mode_val = mode.unwrap_or("agent");
         let perm_val = permission_mode.unwrap_or("ask");
+        let backend_val = backend_id.map(str::trim).filter(|s| !s.is_empty());
 
         self.conn.execute(
             "INSERT INTO sessions(
                 id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level,
                 pinned, archived, is_scheduled, scheduled_task_id,
                 worktree_path, worktree_branch, worktree_base_branch, worktree_status,
-                created_at, updated_at
+                backend_id, created_at, updated_at
              )
-             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
             params![
                 id,
                 project_id,
@@ -1808,6 +2025,7 @@ impl Database {
                 worktree_branch,
                 worktree_base_branch,
                 worktree_status,
+                backend_val,
                 ts
             ],
         )?;
@@ -1849,7 +2067,7 @@ impl Database {
                 "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                         is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                         parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                        import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, created_at, updated_at
+                        import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at
                  FROM sessions WHERE id = ?1",
                 params![id],
                 map_session_row,
@@ -1873,6 +2091,7 @@ impl Database {
         fast_mode: Option<bool>,
         title_source: Option<&str>,
         custom_mode_id: Option<Option<&str>>,
+        backend_id: Option<Option<&str>>,
     ) -> Result<SessionRow> {
         let current = self.session_get(id)?.context("session not found")?;
         let new_title = title.unwrap_or(&current.title);
@@ -1898,14 +2117,21 @@ impl Database {
             Some(v) => v.map(ToOwned::to_owned),
             None => current.custom_mode_id,
         };
+        let new_backend_id = match backend_id {
+            Some(v) => v
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            None => current.backend_id,
+        };
         let ts = now_ms();
 
         self.conn.execute(
             "UPDATE sessions
              SET title = ?1, acp_session_id = ?2, mode = ?3, permission_mode = ?4,
                  model_id = ?5, thought_level = ?6, pinned = ?7, archived = ?8,
-                 fast_mode = ?9, title_source = ?10, custom_mode_id = ?11, updated_at = ?12
-             WHERE id = ?13",
+                 fast_mode = ?9, title_source = ?10, custom_mode_id = ?11, backend_id = ?12, updated_at = ?13
+             WHERE id = ?14",
             params![
                 new_title,
                 new_acp,
@@ -1918,6 +2144,7 @@ impl Database {
                 i32::from(new_fast),
                 new_title_source,
                 new_custom_mode,
+                new_backend_id,
                 ts,
                 id
             ],
@@ -1963,8 +2190,8 @@ impl Database {
             .unwrap_or_else(|| format!("{} (Branch)", source.title));
 
         self.conn.execute(
-            "INSERT INTO sessions(id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived, created_at, updated_at)
-             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, ?8, ?8)",
+            "INSERT INTO sessions(id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived, backend_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9, ?9)",
             params![
                 new_id,
                 source.project_id,
@@ -1973,6 +2200,7 @@ impl Database {
                 source.permission_mode,
                 source.model_id,
                 source.thought_level,
+                source.backend_id,
                 ts
             ],
         )?;
@@ -1987,8 +2215,8 @@ impl Database {
                 turn.status.as_str()
             };
             self.conn.execute(
-                "INSERT INTO turns(id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at)
-                 VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO turns(id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, ttft_ms, active_decode_ms, started_at, ended_at)
+                 VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     forked_turn_id,
                     new_id,
@@ -1998,6 +2226,8 @@ impl Database {
                     turn.output_tokens,
                     turn.thinking_tokens,
                     turn.cached_read_tokens,
+                    turn.ttft_ms,
+                    turn.active_decode_ms,
                     turn.started_at,
                     turn.ended_at
                 ],
@@ -2085,9 +2315,9 @@ impl Database {
                     id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level,
                     pinned, archived, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                     fast_mode, title_source, custom_mode_id,
-                    forked_from_session_id, forked_from_turn_id, issue_ref_json, created_at, updated_at
+                    forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at
                  )
-                 VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9, ?10, ?11, ?12, 'user', ?13, ?14, ?15, ?16, ?17, ?17)",
+                 VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9, ?10, ?11, ?12, 'user', ?13, ?14, ?15, ?16, ?17, ?18, ?18)",
                 params![
                     new_id,
                     source.project_id,
@@ -2105,6 +2335,7 @@ impl Database {
                     source_id,
                     turn_id,
                     issue_ref_json,
+                    source.backend_id,
                     ts
                 ],
             )?;
@@ -2123,8 +2354,8 @@ impl Database {
                     turn.status.as_str()
                 };
                 self.conn.execute(
-                    "INSERT INTO turns(id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    "INSERT INTO turns(id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, ttft_ms, active_decode_ms, started_at, ended_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                     params![
                         forked_turn_id,
                         new_id,
@@ -2136,6 +2367,8 @@ impl Database {
                         turn.output_tokens,
                         turn.thinking_tokens,
                         turn.cached_read_tokens,
+                        turn.ttft_ms,
+                        turn.active_decode_ms,
                         turn.started_at,
                         turn.ended_at
                     ],
@@ -2538,14 +2771,21 @@ impl Database {
         output_tokens: i64,
         thinking_tokens: i64,
         cached_read_tokens: i64,
+        ttft_ms: Option<i64>,
+        active_decode_ms: Option<i64>,
     ) -> Result<TurnRow> {
         let ts = now_ms();
+        let normalized_ttft = ttft_ms.filter(|&v| v >= 0);
+        let normalized_decode = active_decode_ms.filter(|&v| v >= 0);
         self.conn.execute(
             "UPDATE turns
              SET status = ?1, post_tree_oid = COALESCE(?2, post_tree_oid),
                  input_tokens = ?3, output_tokens = ?4, thinking_tokens = ?5,
-                 cached_read_tokens = ?6, ended_at = ?7
-             WHERE id = ?8",
+                 cached_read_tokens = ?6,
+                 ttft_ms = COALESCE(?7, ttft_ms),
+                 active_decode_ms = COALESCE(?8, active_decode_ms),
+                 ended_at = ?9
+             WHERE id = ?10",
             params![
                 status,
                 post_tree_oid,
@@ -2553,6 +2793,8 @@ impl Database {
                 output_tokens,
                 thinking_tokens,
                 cached_read_tokens.max(0),
+                normalized_ttft,
+                normalized_decode,
                 ts,
                 turn_id
             ],
@@ -2564,7 +2806,7 @@ impl Database {
         let row = self
             .conn
             .query_row(
-                "SELECT id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at
+                "SELECT id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at, ttft_ms, active_decode_ms
                  FROM turns WHERE id = ?1",
                 params![turn_id],
                 map_turn_row,
@@ -2575,7 +2817,7 @@ impl Database {
 
     pub fn turn_list(&self, session_id: &str) -> Result<Vec<TurnRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at
+            "SELECT id, session_id, seq, status, pre_tree_oid, post_tree_oid, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at, ttft_ms, active_decode_ms
              FROM turns WHERE session_id = ?1 ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map(params![session_id], map_turn_row)?;
@@ -4037,7 +4279,7 @@ impl Database {
             "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                     is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                     parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, created_at, updated_at
+                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at
              FROM sessions
              WHERE parent_session_id = ?1
              ORDER BY created_at ASC",
@@ -4084,9 +4326,9 @@ impl Database {
                 pinned, archived, is_scheduled, scheduled_task_id,
                 worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                 parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                created_at, updated_at
+                backend_id, created_at, updated_at
              )
-             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, 0, NULL, ?8, ?9, ?10, ?11, ?12, ?13, 'idle', ?14, NULL, ?15, ?15)",
+             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, 0, NULL, ?8, ?9, ?10, ?11, ?12, ?13, 'idle', ?14, NULL, ?15, ?16, ?16)",
             params![
                 id,
                 parent.project_id,
@@ -4102,6 +4344,7 @@ impl Database {
                 parent_session_id,
                 role_val,
                 task,
+                parent.backend_id,
                 ts
             ],
         )?;
@@ -6108,9 +6351,655 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
         issue_ref: row
             .get::<_, Option<String>>(28)?
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
-        created_at: row.get(29)?,
-        updated_at: row.get(30)?,
+        backend_id: row.get(29)?,
+        created_at: row.get(30)?,
+        updated_at: row.get(31)?,
     })
+}
+
+fn map_issue_trigger_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueTriggerRow> {
+    let labels_raw: String = row.get(5)?;
+    let label_filter: Vec<String> = serde_json::from_str(&labels_raw).unwrap_or_default();
+    Ok(IssueTriggerRow {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        name: row.get(2)?,
+        provider: row.get(3)?,
+        enabled: row.get::<_, i32>(4)? != 0,
+        label_filter,
+        assignee_filter: row.get(6)?,
+        state_filter: row.get(7)?,
+        poll_interval_seconds: row.get(8)?,
+        max_concurrent_runs: row.get(9)?,
+        backend_id: row.get(10)?,
+        model_id: row.get(11)?,
+        auto_run_checks: row.get::<_, i32>(12)? != 0,
+        auto_create_draft_pr: row.get::<_, i32>(13)? != 0,
+        prompt_template: row.get(14)?,
+        last_polled_at: row.get(15)?,
+        created_at: row.get(16)?,
+        updated_at: row.get(17)?,
+    })
+}
+
+fn map_issue_trigger_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueTriggerRunRow> {
+    Ok(IssueTriggerRunRow {
+        id: row.get(0)?,
+        trigger_id: row.get(1)?,
+        project_id: row.get(2)?,
+        provider: row.get(3)?,
+        issue_key: row.get(4)?,
+        issue_title: row.get(5)?,
+        issue_url: row.get(6)?,
+        session_id: row.get(7)?,
+        worktree_path: row.get(8)?,
+        branch_name: row.get(9)?,
+        status: row.get(10)?,
+        pr_url: row.get(11)?,
+        pr_number: row.get(12)?,
+        checks_status: row.get(13)?,
+        last_error: row.get(14)?,
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
+    })
+}
+
+impl Database {
+    // --- Issue Triggers & Runs ---
+
+    pub fn issue_trigger_list(&self, project_id: Option<&str>) -> Result<Vec<IssueTriggerRow>> {
+        let mut out = Vec::new();
+        if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, project_id, name, provider, enabled, label_filter_json, assignee_filter,
+                        state_filter, poll_interval_seconds, max_concurrent_runs, backend_id, model_id,
+                        auto_run_checks, auto_create_draft_pr, prompt_template, last_polled_at, created_at, updated_at
+                 FROM issue_triggers
+                 WHERE project_id = ?1
+                 ORDER BY updated_at DESC, created_at DESC",
+            )?;
+            let rows = stmt.query_map(params![pid], map_issue_trigger_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, project_id, name, provider, enabled, label_filter_json, assignee_filter,
+                        state_filter, poll_interval_seconds, max_concurrent_runs, backend_id, model_id,
+                        auto_run_checks, auto_create_draft_pr, prompt_template, last_polled_at, created_at, updated_at
+                 FROM issue_triggers
+                 ORDER BY updated_at DESC, created_at DESC",
+            )?;
+            let rows = stmt.query_map([], map_issue_trigger_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn issue_trigger_get(&self, id: &str) -> Result<Option<IssueTriggerRow>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, project_id, name, provider, enabled, label_filter_json, assignee_filter,
+                        state_filter, poll_interval_seconds, max_concurrent_runs, backend_id, model_id,
+                        auto_run_checks, auto_create_draft_pr, prompt_template, last_polled_at, created_at, updated_at
+                 FROM issue_triggers
+                 WHERE id = ?1",
+                params![id],
+                map_issue_trigger_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn issue_trigger_create(&self, input: CreateIssueTriggerInput) -> Result<IssueTriggerRow> {
+        let project_id = input.project_id.trim();
+        if project_id.is_empty() {
+            anyhow::bail!("projectId is required");
+        }
+        let name = input.name.trim();
+        if name.is_empty() {
+            anyhow::bail!("name is required");
+        }
+        let provider = input.provider.trim();
+        if provider.is_empty() {
+            anyhow::bail!("provider is required");
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let ts = now_ms();
+        let enabled = input.enabled.unwrap_or(true);
+        let labels = input.label_filter.unwrap_or_default();
+        let label_filter_json = serde_json::to_string(&labels)?;
+        let assignee_filter = input
+            .assignee_filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let state_filter = input
+            .state_filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("open");
+        let poll_interval_seconds = input.poll_interval_seconds.unwrap_or(300).clamp(15, 86_400);
+        let max_concurrent_runs = input.max_concurrent_runs.unwrap_or(2).clamp(1, 20);
+        let backend_id = input
+            .backend_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let model_id = input
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let auto_run_checks = input.auto_run_checks.unwrap_or(true);
+        let auto_create_draft_pr = input.auto_create_draft_pr.unwrap_or(false);
+        let prompt_template = input
+            .prompt_template
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        self.conn.execute(
+            "INSERT INTO issue_triggers(
+                id, project_id, name, provider, enabled, label_filter_json, assignee_filter,
+                state_filter, poll_interval_seconds, max_concurrent_runs, backend_id, model_id,
+                auto_run_checks, auto_create_draft_pr, prompt_template, last_polled_at, created_at, updated_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, NULL, ?16, ?16)",
+            params![
+                id,
+                project_id,
+                name,
+                provider,
+                i32::from(enabled),
+                label_filter_json,
+                assignee_filter,
+                state_filter,
+                poll_interval_seconds,
+                max_concurrent_runs,
+                backend_id,
+                model_id,
+                i32::from(auto_run_checks),
+                i32::from(auto_create_draft_pr),
+                prompt_template,
+                ts,
+            ],
+        )?;
+
+        self.issue_trigger_get(&id)?
+            .context("issue trigger creation failed")
+    }
+
+    pub fn issue_trigger_update(
+        &self,
+        id: &str,
+        patch: UpdateIssueTriggerInput,
+    ) -> Result<Option<IssueTriggerRow>> {
+        let Some(current) = self.issue_trigger_get(id)? else {
+            return Ok(None);
+        };
+        let new_name = patch
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&current.name)
+            .to_string();
+        let new_provider = patch
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&current.provider)
+            .to_string();
+        let new_enabled = patch.enabled.unwrap_or(current.enabled);
+        let new_labels = patch.label_filter.unwrap_or(current.label_filter);
+        let new_labels_json = serde_json::to_string(&new_labels)?;
+        let new_assignee = match patch.assignee_filter {
+            Some(v) => v
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            None => current.assignee_filter,
+        };
+        let new_state_filter = patch
+            .state_filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&current.state_filter)
+            .to_string();
+        let new_poll = patch
+            .poll_interval_seconds
+            .unwrap_or(current.poll_interval_seconds)
+            .clamp(15, 86_400);
+        let new_max_concurrent = patch
+            .max_concurrent_runs
+            .unwrap_or(current.max_concurrent_runs)
+            .clamp(1, 20);
+        let new_backend_id = match patch.backend_id {
+            Some(v) => v
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            None => current.backend_id,
+        };
+        let new_model_id = match patch.model_id {
+            Some(v) => v
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            None => current.model_id,
+        };
+        let new_auto_checks = patch.auto_run_checks.unwrap_or(current.auto_run_checks);
+        let new_auto_pr = patch
+            .auto_create_draft_pr
+            .unwrap_or(current.auto_create_draft_pr);
+        let new_prompt_template = match patch.prompt_template {
+            Some(v) => v
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            None => current.prompt_template,
+        };
+        let new_last_polled_at = match patch.last_polled_at {
+            Some(v) => v,
+            None => current.last_polled_at,
+        };
+        let ts = now_ms();
+
+        self.conn.execute(
+            "UPDATE issue_triggers
+             SET name = ?1, provider = ?2, enabled = ?3, label_filter_json = ?4,
+                 assignee_filter = ?5, state_filter = ?6, poll_interval_seconds = ?7,
+                 max_concurrent_runs = ?8, backend_id = ?9, model_id = ?10,
+                 auto_run_checks = ?11, auto_create_draft_pr = ?12, prompt_template = ?13,
+                 last_polled_at = ?14, updated_at = ?15
+             WHERE id = ?16",
+            params![
+                new_name,
+                new_provider,
+                i32::from(new_enabled),
+                new_labels_json,
+                new_assignee,
+                new_state_filter,
+                new_poll,
+                new_max_concurrent,
+                new_backend_id,
+                new_model_id,
+                i32::from(new_auto_checks),
+                i32::from(new_auto_pr),
+                new_prompt_template,
+                new_last_polled_at,
+                ts,
+                id,
+            ],
+        )?;
+        self.issue_trigger_get(id)
+    }
+
+    pub fn issue_trigger_delete(&self, id: &str) -> Result<bool> {
+        self.with_savepoint("sp_issue_trigger_delete", || {
+            self.conn.execute(
+                "DELETE FROM issue_trigger_runs WHERE trigger_id = ?1",
+                params![id],
+            )?;
+            let affected = self
+                .conn
+                .execute("DELETE FROM issue_triggers WHERE id = ?1", params![id])?;
+            Ok(affected > 0)
+        })
+    }
+
+    pub fn issue_trigger_mark_polled(&self, id: &str, polled_at: i64) -> Result<()> {
+        let ts = now_ms();
+        self.conn.execute(
+            "UPDATE issue_triggers SET last_polled_at = ?1, updated_at = ?2 WHERE id = ?3",
+            params![polled_at, ts, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn issue_trigger_list_runs(
+        &self,
+        trigger_id: Option<&str>,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<IssueTriggerRunRow>> {
+        let clamped_limit = limit.clamp(1, 500) as i64;
+        let tid = trigger_id.map(str::trim).filter(|s| !s.is_empty());
+        let pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+        let mut out = Vec::new();
+        match (tid, pid) {
+            (Some(t), Some(p)) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, trigger_id, project_id, provider, issue_key, issue_title, issue_url,
+                            session_id, worktree_path, branch_name, status, pr_url, pr_number,
+                            checks_status, last_error, created_at, updated_at
+                     FROM issue_trigger_runs
+                     WHERE trigger_id = ?1 AND project_id = ?2
+                     ORDER BY updated_at DESC, created_at DESC
+                     LIMIT ?3",
+                )?;
+                let rows = stmt.query_map(params![t, p, clamped_limit], map_issue_trigger_run_row)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            (Some(t), None) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, trigger_id, project_id, provider, issue_key, issue_title, issue_url,
+                            session_id, worktree_path, branch_name, status, pr_url, pr_number,
+                            checks_status, last_error, created_at, updated_at
+                     FROM issue_trigger_runs
+                     WHERE trigger_id = ?1
+                     ORDER BY updated_at DESC, created_at DESC
+                     LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![t, clamped_limit], map_issue_trigger_run_row)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            (None, Some(p)) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, trigger_id, project_id, provider, issue_key, issue_title, issue_url,
+                            session_id, worktree_path, branch_name, status, pr_url, pr_number,
+                            checks_status, last_error, created_at, updated_at
+                     FROM issue_trigger_runs
+                     WHERE project_id = ?1
+                     ORDER BY updated_at DESC, created_at DESC
+                     LIMIT ?2",
+                )?;
+                let rows = stmt.query_map(params![p, clamped_limit], map_issue_trigger_run_row)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            (None, None) => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT id, trigger_id, project_id, provider, issue_key, issue_title, issue_url,
+                            session_id, worktree_path, branch_name, status, pr_url, pr_number,
+                            checks_status, last_error, created_at, updated_at
+                     FROM issue_trigger_runs
+                     ORDER BY updated_at DESC, created_at DESC
+                     LIMIT ?1",
+                )?;
+                let rows = stmt.query_map(params![clamped_limit], map_issue_trigger_run_row)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn issue_trigger_find_run_by_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<IssueTriggerRunRow>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, trigger_id, project_id, provider, issue_key, issue_title, issue_url,
+                        session_id, worktree_path, branch_name, status, pr_url, pr_number,
+                        checks_status, last_error, created_at, updated_at
+                 FROM issue_trigger_runs
+                 WHERE session_id = ?1
+                 ORDER BY updated_at DESC
+                 LIMIT 1",
+                params![session_id],
+                map_issue_trigger_run_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn issue_trigger_get_run(&self, id: &str) -> Result<Option<IssueTriggerRunRow>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, trigger_id, project_id, provider, issue_key, issue_title, issue_url,
+                        session_id, worktree_path, branch_name, status, pr_url, pr_number,
+                        checks_status, last_error, created_at, updated_at
+                 FROM issue_trigger_runs
+                 WHERE id = ?1",
+                params![id],
+                map_issue_trigger_run_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn issue_trigger_create_run(
+        &self,
+        input: CreateIssueTriggerRunInput,
+    ) -> Result<IssueTriggerRunRow> {
+        let trigger_id = input.trigger_id.trim();
+        let project_id = input.project_id.trim();
+        let provider = input.provider.trim();
+        let issue_key = input.issue_key.trim();
+        let issue_title = input.issue_title.trim();
+        let issue_url = input.issue_url.trim();
+        if trigger_id.is_empty()
+            || project_id.is_empty()
+            || provider.is_empty()
+            || issue_key.is_empty()
+        {
+            anyhow::bail!("triggerId, projectId, provider, and issueKey are required");
+        }
+        let status = input
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("queued");
+        let id = Uuid::new_v4().to_string();
+        let ts = now_ms();
+
+        if let Err(err) = self.conn.execute(
+            "INSERT INTO issue_trigger_runs(
+                id, trigger_id, project_id, provider, issue_key, issue_title, issue_url,
+                session_id, worktree_path, branch_name, status, pr_url, pr_number,
+                checks_status, last_error, created_at, updated_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
+            params![
+                id,
+                trigger_id,
+                project_id,
+                provider,
+                issue_key,
+                issue_title,
+                issue_url,
+                input.session_id,
+                input.worktree_path,
+                input.branch_name,
+                status,
+                input.pr_url,
+                input.pr_number,
+                input.checks_status,
+                input.last_error,
+                ts,
+            ],
+        ) {
+            let is_unique_violation = matches!(
+                &err,
+                rusqlite::Error::SqliteFailure(sqlite_err, _)
+                    if sqlite_err.code == rusqlite::ErrorCode::ConstraintViolation
+                        && (sqlite_err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                            || sqlite_err.extended_code
+                                == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY)
+            ) || err.to_string().contains("UNIQUE constraint failed");
+            if is_unique_violation {
+                anyhow::bail!(
+                    "ISSUE_TRIGGER_RUN_DUPLICATE: run already exists for trigger '{trigger_id}', provider '{provider}', issue '{issue_key}'"
+                );
+            }
+            return Err(err.into());
+        }
+
+        self.issue_trigger_get_run(&id)?
+            .context("issue trigger run creation failed")
+    }
+
+    pub fn issue_trigger_count_running(&self, trigger_id: &str) -> Result<i64> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM issue_trigger_runs WHERE trigger_id = ?1 AND status = 'running'",
+            params![trigger_id],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    pub fn issue_trigger_find_run_by_issue(
+        &self,
+        trigger_id: &str,
+        provider: &str,
+        issue_key: &str,
+    ) -> Result<Option<IssueTriggerRunRow>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, trigger_id, project_id, provider, issue_key, issue_title, issue_url,
+                        session_id, worktree_path, branch_name, status, pr_url, pr_number,
+                        checks_status, last_error, created_at, updated_at
+                 FROM issue_trigger_runs
+                 WHERE trigger_id = ?1 AND provider = ?2 AND issue_key = ?3
+                 LIMIT 1",
+                params![trigger_id, provider, issue_key],
+                map_issue_trigger_run_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn issue_trigger_interrupt_stale_running(&self) -> Result<usize> {
+        let ts = now_ms();
+        let affected = self.conn.execute(
+            "UPDATE issue_trigger_runs
+             SET status = 'failed',
+                 last_error = 'Interrupted by application restart',
+                 updated_at = ?1
+             WHERE status = 'running'",
+            params![ts],
+        )?;
+        Ok(affected)
+    }
+
+    pub fn issue_trigger_retry_run(&self, id: &str) -> Result<Option<IssueTriggerRunRow>> {
+        let Some(current) = self.issue_trigger_get_run(id)? else {
+            return Ok(None);
+        };
+        if current.status != "failed" {
+            anyhow::bail!(
+                "ISSUE_TRIGGER_RUN_NOT_RETRYABLE: run '{}' has status '{}' (only 'failed' runs can be retried)",
+                id,
+                current.status
+            );
+        }
+        let ts = now_ms();
+        let affected = self.conn.execute(
+            "UPDATE issue_trigger_runs
+             SET status = 'running',
+                 last_error = NULL,
+                 session_id = NULL,
+                 worktree_path = NULL,
+                 branch_name = NULL,
+                 updated_at = ?1
+             WHERE id = ?2 AND status = 'failed'",
+            params![ts, id],
+        )?;
+        if affected == 0 {
+            return Ok(None);
+        }
+        self.issue_trigger_get_run(id)
+    }
+
+    pub fn issue_trigger_update_run(
+        &self,
+        id: &str,
+        patch: UpdateIssueTriggerRunInput,
+    ) -> Result<Option<IssueTriggerRunRow>> {
+        let Some(current) = self.issue_trigger_get_run(id)? else {
+            return Ok(None);
+        };
+        let new_issue_title = patch.issue_title.unwrap_or(current.issue_title);
+        let new_issue_url = patch.issue_url.unwrap_or(current.issue_url);
+        let new_session_id = match patch.session_id {
+            Some(v) => v,
+            None => current.session_id,
+        };
+        let new_worktree_path = match patch.worktree_path {
+            Some(v) => v,
+            None => current.worktree_path,
+        };
+        let new_branch_name = match patch.branch_name {
+            Some(v) => v,
+            None => current.branch_name,
+        };
+        let new_status = patch
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&current.status)
+            .to_string();
+        let new_pr_url = match patch.pr_url {
+            Some(v) => v,
+            None => current.pr_url,
+        };
+        let new_pr_number = match patch.pr_number {
+            Some(v) => v,
+            None => current.pr_number,
+        };
+        let new_checks_status = match patch.checks_status {
+            Some(v) => v,
+            None => current.checks_status,
+        };
+        let new_last_error = match patch.last_error {
+            Some(v) => v,
+            None => current.last_error,
+        };
+        let ts = now_ms();
+
+        self.conn.execute(
+            "UPDATE issue_trigger_runs
+             SET issue_title = ?1, issue_url = ?2, session_id = ?3, worktree_path = ?4,
+                 branch_name = ?5, status = ?6, pr_url = ?7, pr_number = ?8,
+                 checks_status = ?9, last_error = ?10, updated_at = ?11
+             WHERE id = ?12",
+            params![
+                new_issue_title,
+                new_issue_url,
+                new_session_id,
+                new_worktree_path,
+                new_branch_name,
+                new_status,
+                new_pr_url,
+                new_pr_number,
+                new_checks_status,
+                new_last_error,
+                ts,
+                id,
+            ],
+        )?;
+
+        self.issue_trigger_get_run(id)
+    }
 }
 
 fn map_notification_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NotificationRow> {
@@ -6208,6 +7097,8 @@ fn map_turn_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRow> {
         cached_read_tokens: row.get(9)?,
         started_at: row.get(10)?,
         ended_at: row.get(11)?,
+        ttft_ms: row.get(12)?,
+        active_decode_ms: row.get(13)?,
     })
 }
 
@@ -6743,6 +7634,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .expect("sched session");
         assert!(sched_sess.is_scheduled);
@@ -6917,7 +7809,7 @@ mod tests {
 
         // 4. Token usage stats aggregation
         let t1 = db.turn_start("s1", None).expect("start turn");
-        db.turn_finish(&t1.id, "completed", None, 10000, 2000, 1000, 50000)
+        db.turn_finish(&t1.id, "completed", None, 10000, 2000, 1000, 50000, None, None)
             .expect("finish turn");
         let stats = db.stats_token_usage(30, None).expect("token stats");
         assert_eq!(stats.total_turns, 1);
@@ -7014,7 +7906,7 @@ mod tests {
             .expect("b3");
         db.transcript_append_block("s1", Some(&t2.id), "assistant", "text", &json!({ "text": "Second answer original" }))
             .expect("b4");
-        db.turn_finish(&t2.id, "completed", None, 5, 5, 0, 0).expect("finish t2");
+        db.turn_finish(&t2.id, "completed", None, 5, 5, 0, 0, None, None).expect("finish t2");
 
         let (updated, branch) = db
             .session_branch_and_truncate("s1", Some(&b3.id), None, Some("Alpha Chat (Before edit)"))
@@ -7121,6 +8013,7 @@ mod tests {
                 Some(true),
                 Some("user"),
                 Some(Some(&mode.id)),
+                None,
             )
             .expect("update session");
         assert!(updated_sess.fast_mode);
@@ -7339,7 +8232,7 @@ mod tests {
 
         let now = now_ms();
         let t1 = db.turn_start(&s_gem.id, None).expect("t1");
-        db.turn_finish(&t1.id, "completed", None, 1_000, 500, 200, 0).expect("f1");
+        db.turn_finish(&t1.id, "completed", None, 1_000, 500, 200, 0, None, None).expect("f1");
         // t1: 1 hour ago -> inside 5h, 24h, 7d
         db.conn
             .execute(
@@ -7349,7 +8242,7 @@ mod tests {
             .expect("backdate t1");
 
         let t2 = db.turn_start(&s_claude.id, None).expect("t2");
-        db.turn_finish(&t2.id, "completed", None, 2_000, 1_000, 0, 0).expect("f2");
+        db.turn_finish(&t2.id, "completed", None, 2_000, 1_000, 0, 0, None, None).expect("f2");
         // t2: 10 hours ago -> outside 5h, inside 24h & 7d
         db.conn
             .execute(
@@ -7359,7 +8252,7 @@ mod tests {
             .expect("backdate t2");
 
         let t3 = db.turn_start(&s_gpt.id, None).expect("t3");
-        db.turn_finish(&t3.id, "completed", None, 4_000, 1_000, 0, 0).expect("f3");
+        db.turn_finish(&t3.id, "completed", None, 4_000, 1_000, 0, 0, None, None).expect("f3");
         // t3: 3 days ago -> outside 5h & 24h, inside 7d
         db.conn
             .execute(
@@ -7369,7 +8262,7 @@ mod tests {
             .expect("backdate t3");
 
         let t4 = db.turn_start(&s_gem.id, None).expect("t4");
-        db.turn_finish(&t4.id, "completed", None, 9_999, 1, 0, 0).expect("f4");
+        db.turn_finish(&t4.id, "completed", None, 9_999, 1, 0, 0, None, None).expect("f4");
         // t4: 10 days ago -> outside 7d completely
         db.conn
             .execute(
@@ -7768,7 +8661,7 @@ mod tests {
             .expect("bind acp_session_id");
         let t1 = db.turn_start(&sess.id, None).expect("start turn");
         let finished = db
-            .turn_finish(&t1.id, "completed", None, 10_000, 1_000, 500, 250_000)
+            .turn_finish(&t1.id, "completed", None, 10_000, 1_000, 500, 250_000, None, None)
             .expect("finish turn");
         assert_eq!(finished.cached_read_tokens, 250_000);
 
@@ -7835,7 +8728,7 @@ mod tests {
             .expect("b1");
         db.transcript_append_block(&sess.id, Some(&t1.id), "assistant", "text", &json!({ "text": "Done 1" }))
             .expect("b2");
-        db.turn_finish(&t1.id, "completed", Some("bbbbbbb"), 100, 50, 0, 200)
+        db.turn_finish(&t1.id, "completed", Some("bbbbbbb"), 100, 50, 0, 200, None, None)
             .expect("finish t1");
 
         let t2 = db.turn_start(&sess.id, Some("bbbbbbb")).expect("t2");
@@ -7843,7 +8736,7 @@ mod tests {
             .expect("b3");
         db.transcript_append_block(&sess.id, Some(&t2.id), "assistant", "text", &json!({ "text": "Done 2" }))
             .expect("b4");
-        db.turn_finish(&t2.id, "completed", Some("ccccccc"), 120, 60, 0, 300)
+        db.turn_finish(&t2.id, "completed", Some("ccccccc"), 120, 60, 0, 300, None, None)
             .expect("finish t2");
 
         let forked = db
@@ -7877,5 +8770,444 @@ mod tests {
         // Source session remains completely untouched
         assert_eq!(db.turn_list(&sess.id).expect("orig turns").len(), 2);
         assert_eq!(db.transcript_list(&sess.id).expect("orig blocks").len(), 4);
+    }
+
+    #[test]
+    fn v14_migration_backend_id_and_issue_triggers_crud_and_dedupe() {
+        let db = Database::open_in_memory().expect("db");
+        let version: i32 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+
+        // 1. sessions.backend_id create/read/update & camelCase serialization
+        let sess = db
+            .session_create_extended(
+                None,
+                Some("Backend Session"),
+                Some("agent"),
+                Some("auto"),
+                Some("claude-sonnet-4"),
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("claude-code"),
+            )
+            .expect("create session with backend_id");
+        assert_eq!(sess.backend_id.as_deref(), Some("claude-code"));
+        let sess_json = serde_json::to_value(&sess).expect("serialize session");
+        assert_eq!(
+            sess_json.get("backendId").and_then(Value::as_str),
+            Some("claude-code")
+        );
+
+        let updated_sess = db
+            .session_update(
+                &sess.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(Some("codex-cli")),
+            )
+            .expect("update backend_id");
+        assert_eq!(updated_sess.backend_id.as_deref(), Some("codex-cli"));
+
+        // 2. issue_triggers CRUD & mark_polled
+        let trig = db
+            .issue_trigger_create(CreateIssueTriggerInput {
+                project_id: "proj-1".to_string(),
+                name: "Auto Fix Bugs".to_string(),
+                provider: "github".to_string(),
+                enabled: Some(true),
+                label_filter: Some(vec!["bug".to_string(), "auto-fix".to_string()]),
+                assignee_filter: Some("alice".to_string()),
+                state_filter: Some("open".to_string()),
+                poll_interval_seconds: Some(180),
+                max_concurrent_runs: Some(3),
+                backend_id: Some("agy-acp".to_string()),
+                model_id: Some("gemini-2.5-pro".to_string()),
+                auto_run_checks: Some(true),
+                auto_create_draft_pr: Some(true),
+                prompt_template: Some("Fix issue {{issue_key}}".to_string()),
+            })
+            .expect("create trigger");
+        assert_eq!(trig.name, "Auto Fix Bugs");
+        assert_eq!(trig.label_filter, vec!["bug", "auto-fix"]);
+        assert_eq!(trig.poll_interval_seconds, 180);
+        assert_eq!(trig.max_concurrent_runs, 3);
+        assert!(trig.auto_create_draft_pr);
+        assert_eq!(trig.last_polled_at, None);
+
+        let listed = db.issue_trigger_list(Some("proj-1")).expect("list triggers");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, trig.id);
+
+        db.issue_trigger_mark_polled(&trig.id, 1_700_000_000_000)
+            .expect("mark polled");
+        let after_poll = db
+            .issue_trigger_get(&trig.id)
+            .expect("get trigger")
+            .expect("trigger exists");
+        assert_eq!(after_poll.last_polled_at, Some(1_700_000_000_000));
+
+        let patched = db
+            .issue_trigger_update(
+                &trig.id,
+                UpdateIssueTriggerInput {
+                    enabled: Some(false),
+                    assignee_filter: Some(None),
+                    max_concurrent_runs: Some(4),
+                    ..Default::default()
+                },
+            )
+            .expect("update trigger")
+            .expect("updated trigger");
+        assert!(!patched.enabled);
+        assert_eq!(patched.assignee_filter, None);
+        assert_eq!(patched.max_concurrent_runs, 4);
+
+        // 3. issue_trigger_runs CRUD, UNIQUE(trigger_id, provider, issue_key) dedupe, find_run_by_session
+        let run = db
+            .issue_trigger_create_run(CreateIssueTriggerRunInput {
+                trigger_id: trig.id.clone(),
+                project_id: "proj-1".to_string(),
+                provider: "github".to_string(),
+                issue_key: "org/repo#101".to_string(),
+                issue_title: "Crash on startup".to_string(),
+                issue_url: "https://github.com/org/repo/issues/101".to_string(),
+                session_id: Some(sess.id.clone()),
+                worktree_path: Some("D:/wt/issue-101".to_string()),
+                branch_name: Some("fix/issue-101".to_string()),
+                status: Some("running".to_string()),
+                ..Default::default()
+            })
+            .expect("create run");
+        assert_eq!(run.status, "running");
+        assert_eq!(run.session_id.as_deref(), Some(sess.id.as_str()));
+
+        // Duplicate (trigger_id, provider, issue_key) must be rejected with ISSUE_TRIGGER_RUN_DUPLICATE prefix
+        let dup = db.issue_trigger_create_run(CreateIssueTriggerRunInput {
+            trigger_id: trig.id.clone(),
+            project_id: "proj-1".to_string(),
+            provider: "github".to_string(),
+            issue_key: "org/repo#101".to_string(),
+            issue_title: "Duplicate".to_string(),
+            issue_url: "https://github.com/org/repo/issues/101".to_string(),
+            ..Default::default()
+        });
+        let dup_err = dup.expect_err("duplicate issue run must fail UNIQUE constraint");
+        assert!(
+            dup_err.to_string().starts_with("ISSUE_TRIGGER_RUN_DUPLICATE: "),
+            "unexpected duplicate error: {dup_err}"
+        );
+
+        let found_by_sess = db
+            .issue_trigger_find_run_by_session(&sess.id)
+            .expect("find by session")
+            .expect("run found");
+        assert_eq!(found_by_sess.id, run.id);
+
+        // count_running & find_run_by_issue
+        assert_eq!(db.issue_trigger_count_running(&trig.id).expect("count running"), 1);
+        let found_by_issue = db
+            .issue_trigger_find_run_by_issue(&trig.id, "github", "org/repo#101")
+            .expect("find by issue")
+            .expect("issue run exists");
+        assert_eq!(found_by_issue.id, run.id);
+        assert!(db
+            .issue_trigger_find_run_by_issue(&trig.id, "github", "org/repo#999")
+            .expect("missing issue")
+            .is_none());
+
+        // interrupt_stale_running marks running runs as failed and retry_run resets failed -> running
+        assert_eq!(
+            db.issue_trigger_interrupt_stale_running()
+                .expect("interrupt stale"),
+            1
+        );
+        assert_eq!(db.issue_trigger_count_running(&trig.id).expect("count after interrupt"), 0);
+        let interrupted = db
+            .issue_trigger_get_run(&run.id)
+            .expect("get interrupted")
+            .expect("exists");
+        assert_eq!(interrupted.status, "failed");
+        assert_eq!(
+            interrupted.last_error.as_deref(),
+            Some("Interrupted by application restart")
+        );
+
+        let retried = db
+            .issue_trigger_retry_run(&run.id)
+            .expect("retry failed run")
+            .expect("retried run");
+        assert_eq!(retried.status, "running");
+        assert_eq!(retried.last_error, None);
+        assert_eq!(retried.session_id, None);
+        assert_eq!(retried.worktree_path, None);
+        assert_eq!(retried.branch_name, None);
+        assert!(
+            db.issue_trigger_retry_run(&run.id).is_err(),
+            "retrying a running run must fail"
+        );
+        assert!(db
+            .issue_trigger_retry_run("non-existent-run")
+            .expect("retry missing")
+            .is_none());
+
+        let updated_run = db
+            .issue_trigger_update_run(
+                &run.id,
+                UpdateIssueTriggerRunInput {
+                    status: Some("pr_opened".to_string()),
+                    pr_url: Some(Some("https://github.com/org/repo/pull/202".to_string())),
+                    pr_number: Some(Some(202)),
+                    checks_status: Some(Some("passed".to_string())),
+                    ..Default::default()
+                },
+            )
+            .expect("update run")
+            .expect("updated run");
+        assert_eq!(updated_run.status, "pr_opened");
+        assert_eq!(updated_run.pr_number, Some(202));
+        assert_eq!(updated_run.checks_status.as_deref(), Some("passed"));
+
+        let runs = db
+            .issue_trigger_list_runs(Some(&trig.id), Some("proj-1"), 20)
+            .expect("list runs");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].id, run.id);
+
+        assert!(db.issue_trigger_delete(&trig.id).expect("delete trigger"));
+        assert!(db.issue_trigger_get(&trig.id).expect("get after delete").is_none());
+        assert!(db
+            .issue_trigger_list_runs(Some(&trig.id), None, 20)
+            .expect("runs after delete")
+            .is_empty());
+
+        // 4. project_delete cascades issue_triggers and issue_trigger_runs
+        let proj = db
+            .project_open_or_create("D:/cascade-proj", Some("Cascade Proj"))
+            .expect("create project");
+        let cascade_trig = db
+            .issue_trigger_create(CreateIssueTriggerInput {
+                project_id: proj.id.clone(),
+                name: "Cascade Trigger".to_string(),
+                provider: "github".to_string(),
+                ..Default::default()
+            })
+            .expect("create cascade trigger");
+        let _cascade_run = db
+            .issue_trigger_create_run(CreateIssueTriggerRunInput {
+                trigger_id: cascade_trig.id.clone(),
+                project_id: proj.id.clone(),
+                provider: "github".to_string(),
+                issue_key: "org/repo#777".to_string(),
+                issue_title: "Cleanup test".to_string(),
+                issue_url: "https://github.com/org/repo/issues/777".to_string(),
+                ..Default::default()
+            })
+            .expect("create cascade run");
+        db.project_delete(&proj.id).expect("delete project");
+        assert!(db
+            .issue_trigger_list(Some(&proj.id))
+            .expect("list after project delete")
+            .is_empty());
+        assert!(db
+            .issue_trigger_list_runs(Some(&cascade_trig.id), None, 20)
+            .expect("runs after project delete")
+            .is_empty());
+    }
+
+    #[test]
+    fn v13_to_v14_file_migration_and_reopen_idempotency() {
+        let dir = std::env::temp_dir().join(format!("agy-db-v13-v14-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join("test.sqlite");
+
+        // 1. Create a real v13 SQLite database on disk (without backend_id or issue_triggers tables)
+        {
+            let conn = Connection::open(&db_path).expect("open raw v13");
+            conn.execute_batch(
+                "
+                CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NULL,
+                    title TEXT NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'agent',
+                    permission_mode TEXT NOT NULL DEFAULT 'auto',
+                    model_id TEXT NULL,
+                    cwd TEXT NULL,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    worktree_path TEXT NULL,
+                    branch_name TEXT NULL,
+                    acp_session_id TEXT NULL,
+                    issue_ref_json TEXT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO sessions(id, title, created_at, updated_at)
+                VALUES ('sess-v13', 'Legacy v13 Session', 1000, 1000);
+                PRAGMA user_version = 13;
+                ",
+            )
+            .expect("seed v13 schema");
+        }
+
+        // 2. Open with Database::open -> migrates v13 -> v14 cleanly
+        {
+            let db = Database::open(&db_path).expect("migrate v13 -> v14");
+            let ver: i32 = db
+                .conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("user_version");
+            assert_eq!(ver, CURRENT_SCHEMA_VERSION);
+
+            // sessions.backend_id column added while preserving legacy row
+            let backend_id: Option<String> = db
+                .conn
+                .query_row(
+                    "SELECT backend_id FROM sessions WHERE id = 'sess-v13'",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("select backend_id");
+            assert_eq!(backend_id, None);
+
+            // Verify idx_issue_trigger_runs_trigger_updated exists
+            let idx_count: i64 = db
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_issue_trigger_runs_trigger_updated'",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("check index");
+            assert_eq!(idx_count, 1);
+
+            // Drop the new index to simulate an older v14 DB, then verify reopen backfills it
+            db.conn
+                .execute("DROP INDEX idx_issue_trigger_runs_trigger_updated", [])
+                .expect("drop index");
+        }
+
+        // 3. Reopen the v14 file DB -> idempotent migration + index backfill
+        {
+            let db = Database::open(&db_path).expect("reopen v14 idempotently");
+            let ver: i32 = db
+                .conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("user_version on reopen");
+            assert_eq!(ver, CURRENT_SCHEMA_VERSION);
+            let idx_count: i64 = db
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_issue_trigger_runs_trigger_updated'",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("check backfilled index");
+            assert_eq!(idx_count, 1);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v14_to_v15_turn_telemetry_migration_and_persistence() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("v14_telemetry.sqlite");
+
+        // 1. Seed an authentic v14 schema (all tables initialized, turns without ttft_ms/active_decode_ms)
+        {
+            let db = Database::open(&db_path).expect("init base db");
+            db.conn
+                .execute_batch(
+                    "
+                    ALTER TABLE turns DROP COLUMN ttft_ms;
+                    ALTER TABLE turns DROP COLUMN active_decode_ms;
+                    INSERT INTO sessions(id, title, created_at, updated_at)
+                    VALUES ('s-v14', 'V14 Telemetry', 1000, 1000);
+                    INSERT INTO turns(id, session_id, seq, status, input_tokens, output_tokens, thinking_tokens, cached_read_tokens, started_at, ended_at)
+                    VALUES ('t-v14', 's-v14', 1, 'completed', 500, 120, 30, 200, 1000, 2000);
+                    PRAGMA user_version = 14;
+                    ",
+                )
+                .expect("downgrade turns to v14");
+        }
+
+        // 2. Open with Database::open -> migrates v14 -> v15 cleanly and idempotently
+        {
+            let db = Database::open(&db_path).expect("migrate v14 -> v15");
+            let ver: i32 = db
+                .conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("user_version");
+            assert_eq!(ver, CURRENT_SCHEMA_VERSION);
+
+            let legacy = db
+                .turn_get("t-v14")
+                .expect("get legacy turn")
+                .expect("legacy turn present");
+            assert_eq!(legacy.ttft_ms, None);
+            assert_eq!(legacy.active_decode_ms, None);
+        }
+
+        // 3. Reopen idempotently + persist ttft_ms and active_decode_ms + preserve on fork
+        {
+            let db = Database::open(&db_path).expect("reopen v15");
+            let t2 = db.turn_start("s-v14", None).expect("start t2");
+            let finished = db
+                .turn_finish(
+                    &t2.id,
+                    "completed",
+                    None,
+                    1200,
+                    480,
+                    120,
+                    900,
+                    Some(412),
+                    Some(3200),
+                )
+                .expect("finish t2");
+            assert_eq!(finished.ttft_ms, Some(412));
+            assert_eq!(finished.active_decode_ms, Some(3200));
+
+            let turns = db.turn_list("s-v14").expect("turn list");
+            assert_eq!(turns.len(), 2);
+            assert_eq!(turns[1].ttft_ms, Some(412));
+            assert_eq!(turns[1].active_decode_ms, Some(3200));
+
+            let forked = db
+                .session_fork("s-v14", Some("Forked v15"))
+                .expect("fork v15");
+            let forked_turns = db.turn_list(&forked.id).expect("forked turns");
+            assert_eq!(forked_turns.len(), 2);
+            assert_eq!(forked_turns[1].ttft_ms, Some(412));
+            assert_eq!(forked_turns[1].active_decode_ms, Some(3200));
+
+            let forked_at = db
+                .session_fork_at_turn("s-v14", &t2.id, Some("Forked at t2"), None, None, None)
+                .expect("fork at turn v15");
+            let forked_at_turns = db.turn_list(&forked_at.id).expect("forked at turns");
+            assert_eq!(forked_at_turns.len(), 2);
+            assert_eq!(forked_at_turns[1].ttft_ms, Some(412));
+            assert_eq!(forked_at_turns[1].active_decode_ms, Some(3200));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

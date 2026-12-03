@@ -454,15 +454,89 @@ export interface TrackedIssueItem {
   state: string;
   url: string;
   labels: string[];
+  assignees?: string[];
   author: string | null;
   updatedAt: string | null;
 }
+
+export const AgentBackendKindSchema = z.enum([
+  "antigravity",
+  "claude-code",
+  "codex",
+  "opencode",
+  "gemini-cli",
+  "custom-acp",
+]);
+export type AgentBackendKind = z.infer<typeof AgentBackendKindSchema>;
+
+export const AgentBackendCapabilitiesSchema = z.object({
+  supportsProfileIsolation: z.boolean(),
+  supportsQuota: z.boolean(),
+  supportsPrewarmPool: z.boolean(),
+  supportsMcpServers: z.boolean(),
+  supportsCustomAuth: z.boolean(),
+});
+export type AgentBackendCapabilities = z.infer<typeof AgentBackendCapabilitiesSchema>;
+
+export const BackendIsolationModeSchema = z.enum(["inherit", "shadow"]);
+export type BackendIsolationMode = z.infer<typeof BackendIsolationModeSchema>;
+
+export const AgentBackendConfigSchema = z.object({
+  id: z.string().min(1),
+  kind: AgentBackendKindSchema,
+  label: z.string().min(1),
+  enabled: z.boolean().default(true),
+  command: z.string().nullable().optional(),
+  args: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  builtin: z.boolean().optional(),
+  isolationMode: BackendIsolationModeSchema.optional(),
+  shadowHomeDir: z.string().nullable().optional(),
+  mirrorSharedConfig: z.boolean().optional(),
+});
+export type AgentBackendConfig = z.infer<typeof AgentBackendConfigSchema>;
+
+export const AgentBackendStatusSchema = z.object({
+  id: z.string(),
+  kind: AgentBackendKindSchema,
+  label: z.string(),
+  enabled: z.boolean(),
+  builtin: z.boolean(),
+  available: z.boolean(),
+  resolvedPath: z.string().nullable(),
+  version: z.string().nullable(),
+  error: z.string().nullable(),
+  capabilities: AgentBackendCapabilitiesSchema,
+  command: z.string().nullable().optional(),
+  args: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  isolationMode: BackendIsolationModeSchema.optional(),
+  shadowHomeDir: z.string().nullable().optional(),
+  mirrorSharedConfig: z.boolean().optional(),
+});
+export type AgentBackendStatus = z.infer<typeof AgentBackendStatusSchema>;
+
+export const ManagedTerminalSummarySchema = z.object({
+  id: z.string(),
+  cwd: z.string(),
+  shell: z.string(),
+  running: z.boolean(),
+  startedAt: z.number().int(),
+  title: z.string().nullable().optional(),
+  projectId: z.string().nullable().optional(),
+  sessionId: z.string().nullable().optional(),
+  exitCode: z.number().int().nullable().optional(),
+  seq: z.number().int().optional(),
+  detectedPorts: z.array(z.number().int()).optional(),
+});
+export type ManagedTerminalSummary = z.infer<typeof ManagedTerminalSummarySchema>;
 
 export const SessionSchema = z.object({
   id: z.string(),
   projectId: z.string().nullable(),
   title: z.string(),
   acpSessionId: z.string().nullable(),
+  backendId: z.string().nullable().optional(),
   mode: SessionModeSchema,
   permissionMode: PermissionModeSchema,
   modelId: z.string().nullable(),
@@ -1113,6 +1187,8 @@ export const TurnSchema = z.object({
   outputTokens: z.number().int(),
   thinkingTokens: z.number().int(),
   cachedReadTokens: z.number().int().optional(),
+  ttftMs: z.number().int().nullable().optional(),
+  activeDecodeMs: z.number().int().nullable().optional(),
   startedAt: z.number().int(),
   endedAt: z.number().int().nullable(),
 });
@@ -1728,7 +1804,11 @@ export function resolveEffectiveOrchestratorPair(input: {
     return standardModels[0]!;
   };
 
-  const defaultPlannerModel = findPreferred(["gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5"]);
+  const defaultPlannerModel = findPreferred([
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "claude-opus-5-5",
+  ]);
   const defaultExecutorModel = findPreferred(["gemini-4-hydrogen", "claude-sonnet-5-5"]);
 
   const overridePlannerModel = input.sessionOverride?.plannerModelId
@@ -1766,7 +1846,11 @@ export function resolveEffectiveOrchestratorPair(input: {
     ? input.sessionOverride?.plannerThoughtLevel
     : input.settings?.plannerThoughtLevel;
   const plannerThoughtLevel = pickEffort(plannerModel, rawPlannerEffort, "high");
-  const executorThoughtLevel = pickEffort(executorModel, input.settings?.executorThoughtLevel, "medium");
+  const executorThoughtLevel = pickEffort(
+    executorModel,
+    input.settings?.executorThoughtLevel,
+    "medium",
+  );
 
   const plannerLabel = plannerThoughtLevel
     ? `${plannerModel.name} (${formatAgyEffortLabel(plannerThoughtLevel)})`
@@ -2526,6 +2610,12 @@ export interface ComputerWindowInfo {
   rect: ComputerRect;
 }
 
+export const ComputerUseMacPermissionsSchema = z.object({
+  screenRecording: z.boolean(),
+  accessibility: z.boolean(),
+});
+export type ComputerUseMacPermissions = z.infer<typeof ComputerUseMacPermissionsSchema>;
+
 export interface ComputerDisplayMetrics {
   virtualScreen: ComputerRect;
   primaryWidth: number;
@@ -2535,6 +2625,11 @@ export interface ComputerDisplayMetrics {
   foregroundWindow: ComputerWindowInfo | null;
   platform: string;
   nativeControlSupported: boolean;
+  permissions?: ComputerUseMacPermissions | null;
+}
+
+export interface ComputerUseNativeInfo extends ComputerDisplayMetrics {
+  permissions?: ComputerUseMacPermissions | null;
 }
 
 export interface ComputerSomMark {
@@ -2749,11 +2844,107 @@ export const SystemPromptPolicySchema = z.object({
 });
 export type SystemPromptPolicy = z.infer<typeof SystemPromptPolicySchema>;
 
+export const IssueTriggerRunStatusSchema = z.enum([
+  "queued",
+  "running",
+  "ready_for_review",
+  "pr_created",
+  "merged",
+  "failed",
+  "dismissed",
+]);
+export type IssueTriggerRunStatus = z.infer<typeof IssueTriggerRunStatusSchema>;
+
+export const IssueTriggerSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  name: z.string(),
+  provider: z.enum(["github", "linear"]),
+  enabled: z.boolean(),
+  labelFilter: z.array(z.string()).default([]),
+  assigneeFilter: z.string().nullable().default(null),
+  stateFilter: z.enum(["open", "closed", "all"]).default("open"),
+  pollIntervalSeconds: z.number().int().min(30).default(300),
+  maxConcurrentRuns: z.number().int().min(1).max(10).default(2),
+  backendId: z.string().nullable().default(null),
+  modelId: z.string().nullable().default(null),
+  autoRunChecks: z.boolean().default(true),
+  autoCreateDraftPr: z.boolean().default(false),
+  promptTemplate: z.string().nullable().default(null),
+  lastPolledAt: z.number().int().nullable().default(null),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type IssueTrigger = z.infer<typeof IssueTriggerSchema>;
+
+export const IssueTriggerRunSchema = z.object({
+  id: z.string(),
+  triggerId: z.string(),
+  projectId: z.string(),
+  provider: z.enum(["github", "linear"]),
+  issueKey: z.string(),
+  issueTitle: z.string(),
+  issueUrl: z.string(),
+  sessionId: z.string().nullable(),
+  worktreePath: z.string().nullable(),
+  branchName: z.string().nullable(),
+  status: IssueTriggerRunStatusSchema,
+  prUrl: z.string().nullable(),
+  prNumber: z.number().int().nullable(),
+  checksStatus: z.enum(["pending", "running", "passed", "failed", "skipped"]).nullable(),
+  lastError: z.string().nullable(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type IssueTriggerRun = z.infer<typeof IssueTriggerRunSchema>;
+
+export const ReviewQueueSourceSchema = z.enum(["issue_trigger", "scheduled", "worktree"]);
+export type ReviewQueueSource = z.infer<typeof ReviewQueueSourceSchema>;
+
+export const ReviewQueueStatusSchema = z.enum([
+  "running",
+  "ready_for_review",
+  "pr_created",
+  "checks_failed",
+  "failed",
+  "merged",
+  "dismissed",
+]);
+export type ReviewQueueStatus = z.infer<typeof ReviewQueueStatusSchema>;
+
+export const ReviewQueueItemSchema = z.object({
+  id: z.string(),
+  source: ReviewQueueSourceSchema,
+  sessionId: z.string(),
+  projectId: z.string().nullable(),
+  projectName: z.string().nullable(),
+  title: z.string(),
+  backendId: z.string().nullable().optional(),
+  status: ReviewQueueStatusSchema,
+  triggerId: z.string().nullable().optional(),
+  triggerRunId: z.string().nullable().optional(),
+  issueRef: SessionIssueRefSchema.nullable().optional(),
+  branchName: z.string().nullable().optional(),
+  worktreePath: z.string().nullable().optional(),
+  prUrl: z.string().nullable().optional(),
+  prNumber: z.number().int().nullable().optional(),
+  checksStatus: z.enum(["pending", "running", "passed", "failed", "skipped"]).nullable().optional(),
+  changedFilesCount: z.number().int().default(0),
+  insertions: z.number().int().default(0),
+  deletions: z.number().int().default(0),
+  hasPendingApprovals: z.boolean().default(false),
+  lastError: z.string().nullable().optional(),
+  updatedAt: z.number().int(),
+});
+export type ReviewQueueItem = z.infer<typeof ReviewQueueItemSchema>;
+
 export const AppConfigSchema = z.object({
   theme: ThemeModeSchema.default("dark"),
   locale: z.enum(["zh-CN", "en-US"]).default("zh-CN"),
   defaultPermissionMode: PermissionModeSchema.default("ask"),
   defaultSessionMode: SessionModeSchema.default("agent"),
+  defaultBackendId: z.string().default("antigravity"),
+  agentBackends: z.array(AgentBackendConfigSchema).default([]),
   agyBinaryOverride: z.string().default(""),
   authMethod: AuthMethodSchema.default("oauth-personal"),
   cachedModels: z.array(ModelOptionSchema).default([]),
@@ -2777,9 +2968,7 @@ export const AppConfigSchema = z.object({
     executorModelId: null,
     executorThoughtLevel: null,
   }),
-  sessionOrchestratorOverrides: z
-    .record(z.string(), SessionOrchestratorOverrideSchema)
-    .default({}),
+  sessionOrchestratorOverrides: z.record(z.string(), SessionOrchestratorOverrideSchema).default({}),
   cachedCliModelLabels: z.array(CliModelLabelSchema).default([]),
   fontScale: z.number().min(0.8).max(1.5).default(1),
   showThinking: z.boolean().default(true),

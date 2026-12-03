@@ -1088,10 +1088,10 @@ fn is_safe_readonly_git_subcommand(args: &[String]) -> bool {
                     .iter()
                     .any(|a| matches!(a.as_str(), "-l" | "--list"))
         }
-        "remote" => match rest.first().map(|s| s.to_lowercase()).as_deref() {
-            None | Some("-v") | Some("--verbose") | Some("show") | Some("get-url") => true,
-            _ => false,
-        },
+        "remote" => matches!(
+            rest.first().map(|s| s.to_lowercase()).as_deref(),
+            None | Some("-v") | Some("--verbose") | Some("show") | Some("get-url")
+        ),
         _ => false,
     }
 }
@@ -1208,6 +1208,7 @@ fn is_plan_blocked_tool(kind: &str, tool_key: &str, raw_input: Option<&Value>) -
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_core(
     db: &Database,
     session_id: Option<&str>,
@@ -1470,6 +1471,7 @@ mod tests {
             None,
             None,
             Some("accept-edits"),
+            None,
             None,
             None,
             None,
@@ -1871,6 +1873,7 @@ mod tests {
             None,
             None,
             Some(true),
+            None,
             None,
             None,
             None,
