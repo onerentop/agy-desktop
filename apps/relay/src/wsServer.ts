@@ -23,6 +23,17 @@ export class SimpleWebSocket extends EventEmitter {
     super();
     this.socket = socket;
 
+    const tcpSocket = socket as Duplex & {
+      setNoDelay?: (noDelay?: boolean) => unknown;
+      setKeepAlive?: (enable?: boolean, initialDelay?: number) => unknown;
+    };
+    try {
+      tcpSocket.setNoDelay?.(true);
+      tcpSocket.setKeepAlive?.(true, 15_000);
+    } catch {
+      // Ignore on non-TCP Duplex streams
+    }
+
     socket.on("data", (chunk: Buffer) => {
       if (this.closed || chunk.length === 0) return;
       this.rxBytes += chunk.length;
