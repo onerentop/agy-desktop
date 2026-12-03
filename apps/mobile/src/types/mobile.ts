@@ -51,6 +51,10 @@ export interface HostProfile {
   deviceLabel: string | null;
   relayHostId?: string | null;
   e2eePublicKey?: string | null;
+  directUrls?: string[];
+  directToken?: string | null;
+  directDeviceId?: string | null;
+  preferDirectLan?: boolean;
   lastConnectedAt: number | null;
   latencyMs: number | null;
   createdAt: number;
@@ -108,6 +112,7 @@ export interface RemoteServerCapabilities {
   orchestratorSettings?: boolean;
   toolImages?: boolean;
   remotePush?: boolean;
+  directBootstrap?: boolean;
 }
 
 export const DEFAULT_REMOTE_CAPABILITIES: RemoteServerCapabilities = {
@@ -256,7 +261,16 @@ export interface RemoteStatusResponse {
   label: string;
   pairedAt: number;
   allowRemoteFullAccess: boolean;
+  directUrls?: string[];
   capabilities: RemoteServerCapabilities;
+}
+
+export interface DirectBootstrapResponse {
+  ok: boolean;
+  directUrls: string[];
+  reuseCurrentToken: boolean;
+  directToken?: string;
+  deviceId?: string;
 }
 
 export interface PairResponse {

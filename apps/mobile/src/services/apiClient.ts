@@ -26,6 +26,7 @@ import type {
   ApprovalsSnapshot,
   BgOutputResponse,
   CreateSessionPayload,
+  DirectBootstrapResponse,
   GitCommitResponse,
   MobileApiErrorCode,
   MobileComputerStatusResponse,
@@ -469,6 +470,13 @@ export class MobileApiClient {
 
   async getStatus(): Promise<RemoteStatusResponse> {
     return this.request<RemoteStatusResponse>("GET", "/api/status");
+  }
+
+  async bootstrapDirectAccess(label?: string): Promise<DirectBootstrapResponse> {
+    return this.request<DirectBootstrapResponse>("POST", "/api/direct-bootstrap", {
+      body: label?.trim() ? { label: label.trim() } : {},
+      timeoutMs: 6_000,
+    });
   }
 
   async getPushSettings(): Promise<{ ok: boolean; push: RemotePushConfig }> {

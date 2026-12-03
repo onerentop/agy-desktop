@@ -19,6 +19,11 @@ import {
 import { create } from "zustand";
 import { createApiClient, type MobileApiClient, MobileApiError } from "../services/apiClient.ts";
 import {
+  canProbeDirectLan,
+  probeFastestDirectRoute,
+  sanitizeDirectUrls,
+} from "../services/directRouteResolver.ts";
+import {
   deriveLiveActivitySnapshot,
   hasActiveKeepAliveWorkload,
   LiveActivityDispatcher,
@@ -739,6 +744,9 @@ export interface MobileStoreState {
   // Connection & server metadata
   connectionStatus: ConnectionStatus;
   connectionError: string | null;
+  activeRouteUrl: string | null;
+  activeRouteKind: HostConnectionKind | null;
+  activeRouteUpgraded: boolean;
   capabilities: RemoteServerCapabilities;
   allowRemoteFullAccess: boolean;
   deviceId: string | null;
@@ -801,6 +809,7 @@ export interface MobileStoreState {
   removeHost: (hostId: string) => void;
   selectHost: (hostId: string | null, options?: { autoConnect?: boolean }) => Promise<void>;
   probeHostLatency: (hostId?: string) => Promise<number | null>;
+  setHostPreferDirectLan: (hostId: string, enabled: boolean) => void;
 
   // Actions: Auth & Connection
   loginRelay: (input: {
@@ -819,7 +828,7 @@ export interface MobileStoreState {
     deviceLabel?: string;
     connectionKind?: HostConnectionKind;
   }) => Promise<HostProfile>;
-  connectActiveHost: () => Promise<boolean>;
+  connectActiveHost: (options?: { forcePrimary?: boolean }) => Promise<boolean>;
   disconnectHost: () => void;
   logoutActiveHost: (revoke?: boolean) => Promise<void>;
   reconnectSse: () => void;
@@ -1057,6 +1066,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
     connectionStatus: "disconnected",
     connectionError: null,
+    activeRouteUrl: null,
+    activeRouteKind: null,
+    activeRouteUpgraded: false,
     capabilities: { ...DEFAULT_REMOTE_CAPABILITIES },
     allowRemoteFullAccess: false,
     deviceId: null,
@@ -1313,6 +1325,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         activeHostId: nextActiveId,
         connectionStatus: "disconnected",
         connectionError: null,
+        activeRouteUrl: null,
+        activeRouteKind: null,
+        activeRouteUpgraded: false,
         capabilities: { ...DEFAULT_REMOTE_CAPABILITIES },
         allowRemoteFullAccess: false,
         deviceId: target?.deviceId ?? null,
@@ -1351,17 +1366,70 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       if (!targetId) return null;
       const host = get().hosts.find((h) => h.id === targetId);
       if (!host) return null;
+      const bridge = getMobileBridge();
+      const isCurrentActive = targetId === get().activeHostId;
+      const currentDirectUrl = isCurrentActive && get().activeRouteUpgraded ? get().activeRouteUrl : null;
+      const directToken = host.directToken || (!host.relayHostId ? host.token : null);
       try {
+        // If already on an upgraded direct LAN/Tailscale route, probe that fast path first
+        if (currentDirectUrl && directToken) {
+          const directClient = createApiClient({
+            baseUrl: currentDirectUrl,
+            token: directToken,
+            bridge,
+            defaultTimeoutMs: 2_500,
+          });
+          try {
+            const latencyMs = await directClient.pingLatency();
+            updateHostRecord(host.id, { latencyMs });
+            return latencyMs;
+          } catch {
+            // Left the LAN/Tailscale network: fall back cleanly to primary host route
+            void get().connectActiveHost({ forcePrimary: true });
+          }
+        }
+
+        // If on a public tunnel/relay host and direct LAN is preferred, opportunistically probe direct LAN
+        if (
+          isCurrentActive &&
+          host.connectionKind === "tunnel" &&
+          host.preferDirectLan !== false &&
+          host.directUrls?.length &&
+          directToken &&
+          canProbeDirectLan(bridge)
+        ) {
+          const match = await probeFastestDirectRoute({
+            directUrls: host.directUrls,
+            token: directToken,
+            expectedDeviceId: host.directDeviceId ?? (!host.relayHostId ? host.deviceId : null),
+            bridge,
+          });
+          if (match && get().activeHostId === host.id) {
+            updateHostRecord(host.id, { latencyMs: match.latencyMs });
+            void get().connectActiveHost();
+            return match.latencyMs;
+          }
+        }
+
         const client = createApiClient({
           baseUrl: host.baseUrl,
           token: host.token,
-          bridge: getMobileBridge(),
+          bridge,
+          e2eeHostPublicKey: host.e2eePublicKey ?? null,
+          relayHostId: host.relayHostId ?? null,
         });
         const latencyMs = await client.pingLatency();
         updateHostRecord(host.id, { latencyMs });
         return latencyMs;
       } catch {
         return null;
+      }
+    },
+
+    setHostPreferDirectLan(hostId: string, enabled: boolean) {
+      updateHostRecord(hostId, { preferDirectLan: Boolean(enabled) });
+      if (get().activeHostId === hostId && get().hosts.find((h) => h.id === hostId)?.token) {
+        void get().connectActiveHost({ forcePrimary: !enabled });
       }
     },
 
@@ -1401,7 +1469,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       }
     },
 
-    async connectActiveHost(): Promise<boolean> {
+    async connectActiveHost(options?: { forcePrimary?: boolean }): Promise<boolean> {
       const host = getActiveHost();
       if (!host?.token) {
         set({
@@ -1416,48 +1484,168 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       stopActiveSse();
       clearTranscriptReloadTimer();
 
-      const client = createApiClient({
-        baseUrl: host.baseUrl,
-        token: host.token,
-        bridge: getMobileBridge(),
-        e2eeHostPublicKey: host.e2eePublicKey ?? null,
-        relayHostId: host.relayHostId ?? null,
+      const bridge = getMobileBridge();
+      const canPreferDirect =
+        !options?.forcePrimary &&
+        host.connectionKind === "tunnel" &&
+        host.preferDirectLan !== false &&
+        canProbeDirectLan(bridge);
+
+      const startSseForClient = (
+        targetClient: MobileApiClient,
+        upgradedDirect: boolean,
+      ): void => {
+        stopActiveSse();
+        let fallbackTriggered = false;
+        const sse = new SseManager({
+          apiClient: targetClient,
+          bridge,
+          backgroundGraceMs: bridge.mode === "native" ? 15_000 : 0,
+          silentReconnectMs: bridge.mode === "native" ? 2_500 : 2_000,
+          shouldKeepAliveInBackground: () => {
+            const st = get();
+            return hasActiveKeepAliveWorkload({
+              prefs: st.notificationPrefs,
+              connectionStatus: st.connectionStatus,
+              sessions: st.sessions,
+              transcriptRunning: st.transcript.isRunning,
+              liveStreamActive: st.liveStream.active,
+              pendingApprovalCount: st.pendingApprovalCount,
+              hasComputerGrantPrompt: Boolean(st.computerGrantPrompt),
+              bridge,
+            });
+          },
+          callbacks: {
+            onStatusChange: (status, detail) => {
+              if (seq !== hostConnectSeq) return;
+              if (
+                upgradedDirect &&
+                !fallbackTriggered &&
+                status === "reconnecting" &&
+                sse.getReconnectAttempt() >= 2
+              ) {
+                fallbackTriggered = true;
+                void get().connectActiveHost({ forcePrimary: true });
+                return;
+              }
+              set({
+                connectionStatus: status,
+                ...(detail !== undefined
+                  ? { connectionError: detail }
+                  : status === "live"
+                    ? { connectionError: null }
+                    : {}),
+              });
+            },
+            onEvent: (event) => {
+              if (seq !== hostConnectSeq) return;
+              get().handleAgyEvent(event);
+            },
+            onReconnectSync: () => {
+              if (seq !== hostConnectSeq) return;
+              void get().syncAll();
+            },
+            onUnauthorized: (msg) => {
+              if (seq !== hostConnectSeq) return;
+              if (upgradedDirect && !fallbackTriggered) {
+                fallbackTriggered = true;
+                updateHostRecord(host.id, { directToken: null, directDeviceId: null });
+                void get().connectActiveHost({ forcePrimary: true });
+                return;
+              }
+              handleUnauthorizedError(msg);
+            },
+          },
+        });
+        activeSseManager = sse;
+        sse.start();
+      };
+
+      set({
+        connectionStatus: "connecting",
+        connectionError: null,
+        lastError: null,
+        activeRouteUrl: host.baseUrl,
+        activeRouteKind: host.connectionKind,
+        activeRouteUpgraded: false,
       });
-      activeApiClient = client;
 
-      set({ connectionStatus: "connecting", connectionError: null, lastError: null });
+      let client: MobileApiClient | null = null;
+      let statusRes: Awaited<ReturnType<MobileApiClient["getStatus"]>> | null = null;
+      let latencyMs = 1;
+      let activeRouteUrl = host.baseUrl;
+      let activeRouteKind: HostConnectionKind = host.connectionKind;
+      let activeRouteUpgraded = false;
 
-      const startedAt = Date.now();
-      let statusRes: Awaited<ReturnType<MobileApiClient["getStatus"]>>;
-      try {
-        statusRes = await client.getStatus();
-      } catch (err) {
+      // Fast path: if we already have cached LAN/Tailscale direct URLs + direct token, race them first
+      const cachedDirectToken = host.directToken || (!host.relayHostId ? host.token : null);
+      if (canPreferDirect && host.directUrls?.length && cachedDirectToken) {
+        const directMatch = await probeFastestDirectRoute({
+          directUrls: host.directUrls,
+          token: cachedDirectToken,
+          expectedDeviceId: host.directDeviceId ?? (!host.relayHostId ? host.deviceId : null),
+          bridge,
+        });
         if (seq !== hostConnectSeq) return false;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (err instanceof MobileApiError && err.code === "unauthorized") {
-          handleUnauthorizedError(msg);
+        if (directMatch) {
+          client = createApiClient({
+            baseUrl: directMatch.url,
+            token: cachedDirectToken,
+            bridge,
+            e2eeHostPublicKey: null,
+            relayHostId: null,
+          });
+          statusRes = directMatch.status;
+          latencyMs = directMatch.latencyMs;
+          activeRouteUrl = directMatch.url;
+          activeRouteKind = directMatch.kind;
+          activeRouteUpgraded = true;
+        }
+      }
+
+      if (!client || !statusRes) {
+        client = createApiClient({
+          baseUrl: host.baseUrl,
+          token: host.token,
+          bridge,
+          e2eeHostPublicKey: host.e2eePublicKey ?? null,
+          relayHostId: host.relayHostId ?? null,
+        });
+        const startedAt = Date.now();
+        try {
+          statusRes = await client.getStatus();
+          latencyMs = Math.max(1, Date.now() - startedAt);
+        } catch (err) {
+          if (seq !== hostConnectSeq) return false;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (err instanceof MobileApiError && err.code === "unauthorized") {
+            handleUnauthorizedError(msg);
+            return false;
+          }
+          set({
+            connectionStatus: "offline",
+            connectionError: msg,
+            lastError: msg,
+          });
+          scheduleOfflineReconnect(seq);
           return false;
         }
-        set({
-          connectionStatus: "offline",
-          connectionError: msg,
-          lastError: msg,
-        });
-        scheduleOfflineReconnect(seq);
-        return false;
       }
 
       if (seq !== hostConnectSeq) return false;
+      activeApiClient = client;
       clearOfflineReconnect();
-      const latencyMs = Math.max(1, Date.now() - startedAt);
       const capabilities: RemoteServerCapabilities = {
         ...DEFAULT_REMOTE_CAPABILITIES,
         ...statusRes.capabilities,
       };
+      const advertisedDirectUrls = sanitizeDirectUrls(statusRes.directUrls);
 
       updateHostRecord(host.id, {
-        deviceId: statusRes.deviceId,
+        deviceId: activeRouteUpgraded ? (host.deviceId ?? statusRes.deviceId) : statusRes.deviceId,
         deviceLabel: statusRes.label,
+        ...(advertisedDirectUrls.length > 0 ? { directUrls: advertisedDirectUrls } : {}),
+        ...(activeRouteUpgraded ? { directDeviceId: statusRes.deviceId } : {}),
         lastConnectedAt: Date.now(),
         latencyMs,
       });
@@ -1467,6 +1655,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         allowRemoteFullAccess: Boolean(statusRes.allowRemoteFullAccess),
         deviceId: statusRes.deviceId,
         deviceLabel: statusRes.label,
+        activeRouteUrl,
+        activeRouteKind,
+        activeRouteUpgraded,
         connectionError: null,
       });
 
@@ -1507,53 +1698,79 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       await get().syncAll();
       if (seq !== hostConnectSeq) return false;
 
-      const bridge = getMobileBridge();
-      const sse = new SseManager({
-        apiClient: client,
-        bridge,
-        backgroundGraceMs: bridge.mode === "native" ? 15_000 : 0,
-        silentReconnectMs: bridge.mode === "native" ? 2_500 : 2_000,
-        shouldKeepAliveInBackground: () => {
-          const st = get();
-          return hasActiveKeepAliveWorkload({
-            prefs: st.notificationPrefs,
-            connectionStatus: st.connectionStatus,
-            sessions: st.sessions,
-            transcriptRunning: st.transcript.isRunning,
-            liveStreamActive: st.liveStream.active,
-            pendingApprovalCount: st.pendingApprovalCount,
-            hasComputerGrantPrompt: Boolean(st.computerGrantPrompt),
-            bridge,
-          });
-        },
-        callbacks: {
-          onStatusChange: (status, detail) => {
-            if (seq !== hostConnectSeq) return;
-            set({
-              connectionStatus: status,
-              ...(detail !== undefined
-                ? { connectionError: detail }
-                : status === "live"
-                  ? { connectionError: null }
-                  : {}),
+      startSseForClient(client, activeRouteUpgraded);
+
+      // Background opportunistic upgrade: if we connected via public relay/tunnel and desktop
+      // advertised LAN/Tailscale URLs, bootstrap a direct token if needed and hot-switch to LAN.
+      if (!activeRouteUpgraded && canPreferDirect && advertisedDirectUrls.length > 0) {
+        const primaryClient = client;
+        void (async () => {
+          try {
+            let directToken = host.directToken || (!host.relayHostId ? host.token : null);
+            let directDeviceId = host.directDeviceId ?? (!host.relayHostId ? statusRes.deviceId : null);
+            let candidateUrls = advertisedDirectUrls;
+
+            if (!directToken && capabilities.directBootstrap) {
+              const boot = await primaryClient.bootstrapDirectAccess(
+                host.deviceLabel ?? getDefaultDeviceLabel(),
+              );
+              if (seq !== hostConnectSeq) return;
+              if (boot?.ok) {
+                const bootUrls = sanitizeDirectUrls(boot.directUrls);
+                if (bootUrls.length > 0) {
+                  candidateUrls = bootUrls;
+                }
+                if (boot.reuseCurrentToken) {
+                  directToken = host.token;
+                  directDeviceId = boot.deviceId ?? statusRes.deviceId;
+                } else if (boot.directToken) {
+                  directToken = boot.directToken;
+                  directDeviceId = boot.deviceId ?? null;
+                }
+                updateHostRecord(host.id, {
+                  directUrls: candidateUrls,
+                  ...(boot.directToken ? { directToken: boot.directToken } : {}),
+                  ...(directDeviceId ? { directDeviceId } : {}),
+                });
+              }
+            }
+
+            if (!directToken || seq !== hostConnectSeq) return;
+            const match = await probeFastestDirectRoute({
+              directUrls: candidateUrls,
+              token: directToken,
+              expectedDeviceId: directDeviceId,
+              bridge,
             });
-          },
-          onEvent: (event) => {
-            if (seq !== hostConnectSeq) return;
-            get().handleAgyEvent(event);
-          },
-          onReconnectSync: () => {
-            if (seq !== hostConnectSeq) return;
-            void get().syncAll();
-          },
-          onUnauthorized: (msg) => {
-            if (seq !== hostConnectSeq) return;
-            handleUnauthorizedError(msg);
-          },
-        },
-      });
-      activeSseManager = sse;
-      sse.start();
+            if (!match || seq !== hostConnectSeq) return;
+
+            const upgradedClient = createApiClient({
+              baseUrl: match.url,
+              token: directToken,
+              bridge,
+              e2eeHostPublicKey: null,
+              relayHostId: null,
+            });
+            activeApiClient = upgradedClient;
+            updateHostRecord(host.id, {
+              directUrls: sanitizeDirectUrls(match.status.directUrls).length
+                ? sanitizeDirectUrls(match.status.directUrls)
+                : candidateUrls,
+              directDeviceId: match.status.deviceId,
+              latencyMs: match.latencyMs,
+            });
+            set({
+              activeRouteUrl: match.url,
+              activeRouteKind: match.kind,
+              activeRouteUpgraded: true,
+            });
+            startSseForClient(upgradedClient, true);
+          } catch {
+            // Non-fatal: stay smoothly on the working primary relay/tunnel connection
+          }
+        })();
+      }
+
       return true;
     },
 
@@ -1566,6 +1783,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       liveActivityDispatcher.dismiss(getMobileBridge());
       set({
         connectionStatus: "disconnected",
+        activeRouteUrl: null,
+        activeRouteKind: null,
+        activeRouteUpgraded: false,
         computerPolicy: null,
         computerGrantPrompt: null,
         computerLastAction: null,
@@ -1582,7 +1802,12 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         } catch {
           // Proceed with local cleanup even if server already revoked token
         }
-        updateHostRecord(host.id, { token: null, deviceId: null });
+        updateHostRecord(host.id, {
+          token: null,
+          deviceId: null,
+          directToken: null,
+          directDeviceId: null,
+        });
       }
       hostConnectSeq += 1;
       clearOfflineReconnect();
@@ -1598,6 +1823,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       set({
         connectionStatus: "disconnected",
         connectionError: null,
+        activeRouteUrl: null,
+        activeRouteKind: null,
+        activeRouteUpgraded: false,
         capabilities: { ...DEFAULT_REMOTE_CAPABILITIES },
         allowRemoteFullAccess: false,
         deviceId: null,
@@ -3219,6 +3447,9 @@ export function resetMobileStoreForTest(): void {
     relayError: null,
     connectionStatus: "disconnected",
     connectionError: null,
+    activeRouteUrl: null,
+    activeRouteKind: null,
+    activeRouteUpgraded: false,
     capabilities: { ...DEFAULT_REMOTE_CAPABILITIES },
     allowRemoteFullAccess: false,
     deviceId: null,

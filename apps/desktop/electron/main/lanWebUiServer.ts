@@ -1073,6 +1073,33 @@ export class LanWebUiServer {
     return this.getStatus();
   }
 
+  private listDirectAccessUrls(): string[] {
+    if (!this.server?.listening) {
+      return [];
+    }
+    const classified = classifyNetworkAddresses();
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const pushUrl = (ip: string | null | undefined) => {
+      const trimmed = typeof ip === "string" ? ip.trim() : "";
+      if (!trimmed) return;
+      const url = `http://${trimmed}:${this.boundPort}`;
+      if (seen.has(url)) return;
+      seen.add(url);
+      out.push(url);
+    };
+    for (const ip of classified.lanIps) {
+      pushUrl(ip);
+    }
+    for (const ip of classified.tailscaleIps) {
+      pushUrl(ip);
+    }
+    if (this.tailscaleStatus.connected && this.tailscaleStatus.ip) {
+      pushUrl(this.tailscaleStatus.ip);
+    }
+    return out.slice(0, 6);
+  }
+
   getStatus(): LanWebUiStatus {
     const running = Boolean(this.server?.listening);
     if (running && (!this.pairingCode || (this.pairingExpiresAt ?? 0) <= Date.now())) {
@@ -2368,6 +2395,7 @@ export class LanWebUiServer {
             label: authed.label,
             pairedAt: authed.pairedAt,
             allowRemoteFullAccess: this.isRemoteFullAccessAllowed(),
+            directUrls: this.listDirectAccessUrls(),
             capabilities: {
               projects: Boolean(this.delegate.listProjects),
               models: Boolean(this.delegate.listModels),
@@ -2417,7 +2445,56 @@ export class LanWebUiServer {
               ),
               terminals: Boolean(this.delegate.listTerminals),
               remotePush: true,
+              directBootstrap: true,
             },
+          });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/direct-bootstrap") {
+          const directUrls = this.listDirectAccessUrls();
+          if (this.devices.has(authed.id)) {
+            sendJson(res, 200, {
+              ok: true,
+              directUrls,
+              reuseCurrentToken: true,
+              deviceId: authed.id,
+            });
+            return;
+          }
+          const body = (await readJsonBody(req).catch(() => ({}))) as { label?: string };
+          const rawLabel =
+            typeof body.label === "string" && body.label.trim()
+              ? body.label.trim()
+              : authed.label || "AGY Mobile";
+          const safeLabel = rawLabel.slice(0, 48);
+          const directDeviceId = `direct-${authed.id}`;
+          const directToken = crypto.randomBytes(32).toString("hex");
+          const now = Date.now();
+          const existing = this.devices.get(directDeviceId);
+          const nextDevice: StoredDevice = {
+            id: directDeviceId,
+            label: `${safeLabel} (直连)`,
+            userAgent: String(req.headers["user-agent"] ?? authed.userAgent ?? "").slice(0, 120),
+            pairedAt: existing?.pairedAt ?? now,
+            lastSeenAt: now,
+            lastIp: remoteIp,
+            tokenHash: sha256Buf(directToken),
+          };
+          this.devices.set(directDeviceId, nextDevice);
+          this.persistDevices();
+          this.delegate.onAudit?.(
+            "lan.direct_bootstrap",
+            `Issued direct LAN access token for "${nextDevice.label}"`,
+            { sourceDeviceId: authed.id, directDeviceId, directUrlCount: directUrls.length },
+            "info",
+          );
+          sendJson(res, 200, {
+            ok: true,
+            directUrls,
+            reuseCurrentToken: false,
+            directToken,
+            deviceId: directDeviceId,
           });
           return;
         }

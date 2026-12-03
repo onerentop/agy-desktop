@@ -116,6 +116,9 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const logoutRelay = useMobileStore((s) => s.logoutRelay);
   const connectionStatus = useMobileStore((s) => s.connectionStatus);
   const connectionError = useMobileStore((s) => s.connectionError);
+  const activeRouteUrl = useMobileStore((s) => s.activeRouteUrl);
+  const activeRouteKind = useMobileStore((s) => s.activeRouteKind);
+  const activeRouteUpgraded = useMobileStore((s) => s.activeRouteUpgraded);
   const deviceLabel = useMobileStore((s) => s.deviceLabel);
   const capabilities = useMobileStore((s) => s.capabilities);
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
@@ -124,6 +127,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const selectHost = useMobileStore((s) => s.selectHost);
   const removeHost = useMobileStore((s) => s.removeHost);
   const probeHostLatency = useMobileStore((s) => s.probeHostLatency);
+  const setHostPreferDirectLan = useMobileStore((s) => s.setHostPreferDirectLan);
   const syncAll = useMobileStore((s) => s.syncAll);
   const reconnectSse = useMobileStore((s) => s.reconnectSse);
   const logoutActiveHost = useMobileStore((s) => s.logoutActiveHost);
@@ -1006,7 +1010,11 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                 {connMeta.label}
               </div>
               <div className="mt-1 truncate text-[11.5px] text-[var(--text-muted)]">
-                {activeHost ? getConnectionKindLabel(activeHost.connectionKind) : "未选择路由"}
+                {activeHost
+                  ? activeRouteUpgraded && activeRouteKind
+                    ? `${getConnectionKindLabel(activeRouteKind)} · 已自动提速`
+                    : getConnectionKindLabel(activeRouteKind ?? activeHost.connectionKind)
+                  : "未选择路由"}
               </div>
             </div>
           </div>
@@ -1328,10 +1336,53 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
             <div className="flex min-h-[44px] items-center justify-between gap-3 px-3.5 py-2.5">
               <span className="text-[12.5px] text-[var(--text-secondary)]">连接路由</span>
               <span className="truncate text-right text-[12.5px] font-medium text-[var(--text-primary)]">
-                {activeHost ? getConnectionKindLabel(activeHost.connectionKind) : "未选择"}
+                {activeHost
+                  ? activeRouteUpgraded && activeRouteKind
+                    ? `${getConnectionKindLabel(activeRouteKind)}（已从公网自动提速）`
+                    : getConnectionKindLabel(activeRouteKind ?? activeHost.connectionKind)
+                  : "未选择"}
                 <span className="text-[var(--text-muted)]"> · {bridgeLabel}</span>
               </span>
             </div>
+
+            {activeHost && activeHost.connectionKind === "tunnel" ? (
+              <div className="flex min-h-[44px] items-center justify-between gap-3 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-[12.5px] text-[var(--text-secondary)]">
+                    同 Wi-Fi 自动局域网直连
+                  </div>
+                  <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                    {activeRouteUpgraded && activeRouteUrl
+                      ? `当前直连：${activeRouteUrl}`
+                      : activeHost.directUrls?.length
+                        ? `已缓存 ${activeHost.directUrls.length} 个直连候选，出门自动回落公网`
+                        : "连接公网主机后自动探测局域网 / Tailscale 直连"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={activeHost.preferDirectLan !== false}
+                  aria-label="同 Wi-Fi 自动局域网直连"
+                  onClick={() =>
+                    setHostPreferDirectLan(activeHost.id, activeHost.preferDirectLan === false)
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                    activeHost.preferDirectLan !== false
+                      ? "bg-[var(--accent-brand)]"
+                      : "bg-[var(--bg-active)]"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
+                      activeHost.preferDirectLan !== false
+                        ? "translate-x-[22px]"
+                        : "translate-x-[3px]"
+                    }`}
+                  />
+                </button>
+              </div>
+            ) : null}
 
             <div className="flex min-h-[44px] items-center justify-between gap-3 px-3.5 py-2.5">
               <span className="text-[12.5px] text-[var(--text-secondary)]">本机标识</span>

@@ -37,6 +37,18 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
     private var backgroundGraceTimer: DispatchSourceTimer?
     private var lifecycleObservers: [NSObjectProtocol] = []
 
+    /// Shared ephemeral URLSession for nativeFetch so HTTP/2, HTTP/3, and TLS sessions
+    /// stay warm across requests instead of paying a fresh TCP + TLS handshake every call.
+    private lazy var httpSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpMaximumConnectionsPerHost = 6
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = Self.defaultFetchTimeoutSeconds
+        config.timeoutIntervalForResource = 60.0
+        return URLSession(configuration: config)
+    }()
+
     private var audioRecorder: AVAudioRecorder?
     private var audioCaptureFileUrl: URL?
     private var audioCaptureStartAt: Date?
@@ -105,6 +117,7 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
         for stream in active {
             stream.close()
         }
+        httpSession.invalidateAndCancel()
     }
 
     // MARK: - nativeFetch (CORS-free native HTTP via URLSession)
@@ -144,15 +157,7 @@ public class AgyNativePlugin: CAPPlugin, CAPBridgedPlugin, AVSpeechSynthesizerDe
             request.httpBody = body.data(using: .utf8)
         }
 
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = timeoutSec
-        config.timeoutIntervalForResource = timeoutSec
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        let session = URLSession(configuration: config)
-
-        let task = session.dataTask(with: request) { data, response, error in
-            defer { session.finishTasksAndInvalidate() }
-
+        let task = httpSession.dataTask(with: request) { data, response, error in
             if let error = error {
                 call.reject(error.localizedDescription)
                 return
