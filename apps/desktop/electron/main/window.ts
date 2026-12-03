@@ -1,6 +1,12 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { PrismPalette, ThemeMode, WindowBounds } from "@agy-desktop/shared";
+import {
+  isQuietLuxuryPalette,
+  type PrismPalette,
+  type QuietLuxuryPalette,
+  type ThemeMode,
+  type WindowBounds,
+} from "@agy-desktop/shared";
 import { BrowserWindow, Menu, nativeTheme, screen, shell } from "electron";
 import { APP_DISPLAY_NAME, loadAppIconImage } from "./appBranding.ts";
 import { isAppRendererOrigin } from "./security.ts";
@@ -9,14 +15,41 @@ function resolveAppIcon(): Electron.NativeImage | undefined {
   return loadAppIconImage();
 }
 
+type LegacyPrismPalette = "deep-obsidian" | "warm-charcoal" | "light-crystal" | "warm-alabaster";
+
 const PRISM_OVERLAY_COLORS: Record<
-  Exclude<PrismPalette, "default">,
+  LegacyPrismPalette,
   { color: string; symbolColor: string; backgroundColor: string }
 > = {
   "deep-obsidian": { color: "#0f121c", symbolColor: "#cbd5f5", backgroundColor: "#0d0f16" },
   "warm-charcoal": { color: "#181512", symbolColor: "#dfd2c3", backgroundColor: "#141210" },
   "light-crystal": { color: "#f2f6fc", symbolColor: "#1e293b", backgroundColor: "#eef3fa" },
   "warm-alabaster": { color: "#faf6ef", symbolColor: "#3d3124", backgroundColor: "#f7f3ec" },
+};
+
+const QUIET_LUXURY_OVERLAY_COLORS: Record<
+  QuietLuxuryPalette,
+  {
+    light: { color: string; symbolColor: string; backgroundColor: string };
+    dark: { color: string; symbolColor: string; backgroundColor: string };
+  }
+> = {
+  "porcelain-air": {
+    light: { color: "#f3f4f6", symbolColor: "#18181b", backgroundColor: "#fbfbfd" },
+    dark: { color: "#0e0e11", symbolColor: "#f4f4f6", backgroundColor: "#131316" },
+  },
+  "linen-ecru": {
+    light: { color: "#f0ede6", symbolColor: "#221f1b", backgroundColor: "#f8f6f2" },
+    dark: { color: "#100f0e", symbolColor: "#efece6", backgroundColor: "#151412" },
+  },
+  "celadon-sage": {
+    light: { color: "#edf1ef", symbolColor: "#16201c", backgroundColor: "#f6f8f7" },
+    dark: { color: "#0c100f", symbolColor: "#ecf2ef", backgroundColor: "#111614" },
+  },
+  "titanium-slate": {
+    light: { color: "#eef0f4", symbolColor: "#111318", backgroundColor: "#f7f8fa" },
+    dark: { color: "#0c0e12", symbolColor: "#eef0f6", backgroundColor: "#111318" },
+  },
 };
 
 export function resolveTitleBarOverlay(
@@ -27,15 +60,23 @@ export function resolveTitleBarOverlay(
   symbolColor: string;
   height: number;
 } {
-  if (prismPalette !== "default") {
-    const preset = PRISM_OVERLAY_COLORS[prismPalette];
+  const isDark = theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors);
+  if (isQuietLuxuryPalette(prismPalette)) {
+    const preset = QUIET_LUXURY_OVERLAY_COLORS[prismPalette][isDark ? "dark" : "light"];
     return {
       color: preset.color,
       symbolColor: preset.symbolColor,
       height: 46,
     };
   }
-  const isDark = theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors);
+  if (prismPalette !== "default") {
+    const preset = PRISM_OVERLAY_COLORS[prismPalette as LegacyPrismPalette];
+    return {
+      color: preset.color,
+      symbolColor: preset.symbolColor,
+      height: 46,
+    };
+  }
   return {
     color: isDark ? "#181818" : "#ffffff",
     symbolColor: isDark ? "#cccccc" : "#333333",
@@ -114,9 +155,10 @@ export function createMainWindow(
   const isMac = process.platform === "darwin";
   const isDark = theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors);
   const safeBounds = resolveSafeWindowBounds(opts?.savedBounds);
-  const initialBg =
-    prismPalette !== "default"
-      ? PRISM_OVERLAY_COLORS[prismPalette].backgroundColor
+  const initialBg = isQuietLuxuryPalette(prismPalette)
+    ? QUIET_LUXURY_OVERLAY_COLORS[prismPalette][isDark ? "dark" : "light"].backgroundColor
+    : prismPalette !== "default"
+      ? PRISM_OVERLAY_COLORS[prismPalette as LegacyPrismPalette].backgroundColor
       : isDark
         ? "#181818"
         : "#ffffff";
@@ -192,7 +234,10 @@ export function createMainWindow(
     Menu.setApplicationMenu(null);
     const onNativeThemeUpdated = () => {
       if (win.isDestroyed()) return;
-      if (activeThemeMode === "system" && activePrismPalette === "default") {
+      if (
+        activeThemeMode === "system" &&
+        (activePrismPalette === "default" || isQuietLuxuryPalette(activePrismPalette))
+      ) {
         try {
           win.setTitleBarOverlay(resolveTitleBarOverlay("system", activePrismPalette));
         } catch {

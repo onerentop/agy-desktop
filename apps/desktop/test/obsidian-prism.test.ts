@@ -1,4 +1,4 @@
-import { AppConfigSchema, PrismPaletteSchema } from "@agy-desktop/shared";
+import { AppConfigSchema, isQuietLuxuryPalette, PrismPaletteSchema } from "@agy-desktop/shared";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({
@@ -65,6 +65,41 @@ describe("Obsidian Prism configuration & titlebar overlay", () => {
     expect(resolveTitleBarOverlay("light", "warm-alabaster")).toEqual({
       color: "#faf6ef",
       symbolColor: "#3d3124",
+      height: 46,
+    });
+  });
+
+  it("validates Quiet Luxury dual-mode palettes and adapts titleBarOverlay to light/dark", () => {
+    for (const id of ["porcelain-air", "linen-ecru", "celadon-sage", "titanium-slate"] as const) {
+      expect(PrismPaletteSchema.parse(id)).toBe(id);
+      expect(isQuietLuxuryPalette(id)).toBe(true);
+    }
+    expect(isQuietLuxuryPalette("deep-obsidian")).toBe(false);
+    expect(isQuietLuxuryPalette("default")).toBe(false);
+
+    expect(resolveTitleBarOverlay("light", "porcelain-air")).toEqual({
+      color: "#f3f4f6",
+      symbolColor: "#18181b",
+      height: 46,
+    });
+    expect(resolveTitleBarOverlay("dark", "porcelain-air")).toEqual({
+      color: "#0e0e11",
+      symbolColor: "#f4f4f6",
+      height: 46,
+    });
+    expect(resolveTitleBarOverlay("light", "linen-ecru")).toEqual({
+      color: "#f0ede6",
+      symbolColor: "#221f1b",
+      height: 46,
+    });
+    expect(resolveTitleBarOverlay("dark", "celadon-sage")).toEqual({
+      color: "#0c100f",
+      symbolColor: "#ecf2ef",
+      height: 46,
+    });
+    expect(resolveTitleBarOverlay("dark", "titanium-slate")).toEqual({
+      color: "#0c0e12",
+      symbolColor: "#eef0f6",
       height: 46,
     });
   });

@@ -4,8 +4,8 @@ import {
   findPresetNeuralTtsVoice,
   isE2eeCryptoAvailable,
   PRESET_NEURAL_TTS_VOICES,
-  SYSTEM_DEFAULT_TTS_VOICE_ID,
   type RemotePushConfig,
+  SYSTEM_DEFAULT_TTS_VOICE_ID,
 } from "@agy-desktop/shared";
 import {
   ArrowRightLeft,
@@ -37,10 +37,7 @@ import { QuotaSummaryPanel } from "../components/QuotaSheet.tsx";
 import { showToast } from "../components/ToastHost.tsx";
 import { createApiClient } from "../services/apiClient.ts";
 import { getMobileBridge } from "../services/nativeBridge.ts";
-import {
-  getMobileVoiceSampleText,
-  shouldUseDesktopNeuralVoice,
-} from "../services/voiceService.ts";
+import { getMobileVoiceSampleText, shouldUseDesktopNeuralVoice } from "../services/voiceService.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import type {
   HostConnectionKind,
@@ -148,6 +145,8 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
 
   const theme = useThemeStore((s) => s.theme);
   const setTheme = useThemeStore((s) => s.setTheme);
+  const palette = useThemeStore((s) => s.palette);
+  const setPalette = useThemeStore((s) => s.setPalette);
 
   const [probingId, setProbingId] = useState<string | null>(null);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
@@ -372,38 +371,95 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
         ) : null}
 
         {/* Appearance Theme Switcher Card */}
-        <section className="porcelain-card flex items-center justify-between gap-3 rounded-[16px] px-3.5 py-3">
-          <div className="min-w-0">
-            <div className="text-[13px] font-semibold text-[var(--text-primary)]">外观主题</div>
-            <div className="text-[11px] text-[var(--text-muted)]">
-              晨雾瓷白浅色默认，支持一键切深夜
+        <section className="porcelain-card flex flex-col gap-3 rounded-[16px] px-3.5 py-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[13px] font-semibold text-[var(--text-primary)]">外观主题</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                微差极简表面 · 与桌面端同源
+              </div>
+            </div>
+            <div className="grid shrink-0 grid-cols-2 gap-1 rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
+              <button
+                type="button"
+                onClick={() => setTheme("light")}
+                className={`inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-semibold transition ${
+                  theme === "light"
+                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
+                    : "text-[var(--text-muted)]"
+                }`}
+              >
+                <Sun className="h-3.5 w-3.5" />
+                <span>浅色</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTheme("dark")}
+                className={`inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-semibold transition ${
+                  theme === "dark"
+                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
+                    : "text-[var(--text-muted)]"
+                }`}
+              >
+                <Moon className="h-3.5 w-3.5" />
+                <span>深色</span>
+              </button>
             </div>
           </div>
-          <div className="grid shrink-0 grid-cols-2 gap-1 rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
-            <button
-              type="button"
-              onClick={() => setTheme("light")}
-              className={`inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-semibold transition ${
-                theme === "light"
-                  ? "bg-[var(--bg-surface)] text-[var(--accent-brand)] shadow-[var(--shadow-card)]"
-                  : "text-[var(--text-muted)]"
-              }`}
-            >
-              <Sun className="h-3.5 w-3.5" />
-              <span>瓷白</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTheme("dark")}
-              className={`inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-semibold transition ${
-                theme === "dark"
-                  ? "bg-[var(--bg-surface)] text-[var(--accent-brand)] shadow-[var(--shadow-card)]"
-                  : "text-[var(--text-muted)]"
-              }`}
-            >
-              <Moon className="h-3.5 w-3.5" />
-              <span>深夜</span>
-            </button>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                {
+                  id: "porcelain-air",
+                  name: "01 · 晨雾白瓷",
+                  sub: "纯净骨瓷",
+                  swatch: "linear-gradient(135deg, #fbfbfd 50%, #18181b 50%)",
+                },
+                {
+                  id: "linen-ecru",
+                  name: "02 · 亚麻羊皮",
+                  sub: "温润纸本",
+                  swatch: "linear-gradient(135deg, #f8f6f2 50%, #b85d3b 50%)",
+                },
+                {
+                  id: "celadon-sage",
+                  name: "03 · 汝窑青瓷",
+                  sub: "自然松石",
+                  swatch: "linear-gradient(135deg, #f6f8f7 50%, #2f7a62 50%)",
+                },
+                {
+                  id: "titanium-slate",
+                  name: "04 · 雾银钛灰",
+                  sub: "冷静金属",
+                  swatch: "linear-gradient(135deg, #eef0f4 50%, #4f5bd5 50%)",
+                },
+              ] as const
+            ).map((item) => {
+              const active = palette === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setPalette(item.id)}
+                  className={`flex items-center gap-2.5 rounded-[11px] border px-2.5 py-2 text-left transition active:scale-[0.98] ${
+                    active
+                      ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  <span
+                    className="h-4 w-4 shrink-0 rounded-full border border-black/15 dark:border-white/25"
+                    style={{ background: item.swatch }}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[11.5px] font-semibold">{item.name}</span>
+                    <span className="block truncate text-[10px] text-[var(--text-muted)]">
+                      {item.sub}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </section>
 
@@ -708,7 +764,10 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                   ? notificationPrefs.liveActivity !== false
                   : Boolean(notificationPrefs[item.key]);
               return (
-                <div key={item.key} className="flex items-center justify-between gap-3 py-2 first:pt-1 last:pb-0.5">
+                <div
+                  key={item.key}
+                  className="flex items-center justify-between gap-3 py-2 first:pt-1 last:pb-0.5"
+                >
                   <div className="min-w-0">
                     <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
                       {item.label}

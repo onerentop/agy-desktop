@@ -23,6 +23,10 @@
   --prism-swatch-warm-charcoal: linear-gradient(135deg, #141210, #f59e0b, #fb7185);
   --prism-swatch-light-crystal: linear-gradient(135deg, #eef3fa, #38bdf8, #2563eb);
   --prism-swatch-warm-alabaster: linear-gradient(135deg, #f7f3ec, #f59e0b, #e11d48);
+  --prism-swatch-porcelain-air: linear-gradient(135deg, #fbfbfd 50%, #18181b 50%);
+  --prism-swatch-linen-ecru: linear-gradient(135deg, #f8f6f2 50%, #b85d3b 50%);
+  --prism-swatch-celadon-sage: linear-gradient(135deg, #f6f8f7 50%, #2f7a62 50%);
+  --prism-swatch-titanium-slate: linear-gradient(135deg, #eef0f4 50%, #4f5bd5 50%);
 }
 
 :root[data-theme="light"] {
@@ -208,6 +212,342 @@
   --prism-glass-sidebar: rgba(251, 247, 240, 0.8);
   --prism-glass-inner: rgba(255, 255, 255, 0.92);
   --prism-chip-bg: rgba(217, 119, 6, 0.1);
+}
+
+/* ==========================================================================
+ * Quiet Luxury Minimalist Palettes (静奢极简双端同源主题 · 浅色 / 深色双模)
+ * ========================================================================== */
+
+/* --------------------------------------------------------------------------
+ * 01. 晨雾白瓷 (Porcelain Air · Light & Dark)
+ * -------------------------------------------------------------------------- */
+:root[data-prism-palette="porcelain-air"] {
+  --bg-canvas: #fbfbfd;
+  --bg-sidebar: #f3f4f6;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f4f4f6;
+  --bg-hover: rgba(24, 24, 27, 0.04);
+  --bg-active: rgba(24, 24, 27, 0.075);
+  --border-subtle: rgba(24, 24, 27, 0.07);
+  --border-strong: rgba(24, 24, 27, 0.14);
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #63636b;
+  --accent-neutral: #18181b;
+  --accent-contrast: #ffffff;
+  --status-contrast: #ffffff;
+  --selection-bg: rgba(37, 99, 235, 0.16);
+
+  --ds-bg-canvas: #fbfbfd;
+  --ds-bg-sidebar: #f3f4f6;
+  --ds-bg-surface: #ffffff;
+  --ds-bg-popover: rgba(255, 255, 255, 0.96);
+  --ds-bg-composer: #ffffff;
+  --ds-shadow-composer: 0 8px 24px -4px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --ds-shadow-popover: 0 14px 36px -6px rgba(15, 23, 42, 0.1), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --ds-tile: #f4f4f6;
+  --ds-tile-hover: #ececef;
+  --ds-tile-deep: #e5e5ea;
+
+  --prism-1: #2563eb;
+  --prism-2: #3b82f6;
+  --prism-3: #1d4ed8;
+  --prism-glow: rgba(37, 99, 235, 0.14);
+  --prism-ambient-1: transparent;
+  --prism-ambient-2: transparent;
+  --prism-glass-bg: rgba(255, 255, 255, 0.84);
+  --prism-glass-sidebar: rgba(243, 244, 246, 0.82);
+  --prism-glass-inner: rgba(255, 255, 255, 0.9);
+  --prism-chip-bg: rgba(37, 99, 235, 0.08);
+}
+
+:root[data-theme="dark"][data-prism-palette="porcelain-air"] {
+  --bg-canvas: #131316;
+  --bg-sidebar: #0e0e11;
+  --bg-surface: #1b1b1f;
+  --bg-elevated: #232329;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(255, 255, 255, 0.09);
+  --border-subtle: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #f4f4f6;
+  --text-secondary: #a6a6b0;
+  --text-muted: #93939e;
+  --accent-neutral: #f4f4f6;
+  --accent-contrast: #131316;
+  --status-contrast: #131316;
+  --selection-bg: rgba(96, 165, 250, 0.22);
+
+  --ds-bg-canvas: #131316;
+  --ds-bg-sidebar: #0e0e11;
+  --ds-bg-surface: #1b1b1f;
+  --ds-bg-popover: rgba(27, 27, 31, 0.96);
+  --ds-bg-composer: #1b1b1f;
+  --ds-shadow-composer: 0 8px 26px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.22);
+  --ds-shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.3);
+  --ds-tile: #202026;
+  --ds-tile-hover: #282830;
+  --ds-tile-deep: #16161a;
+
+  --prism-1: #60a5fa;
+  --prism-2: #93c5fd;
+  --prism-3: #3b82f6;
+  --prism-glow: rgba(96, 165, 250, 0.2);
+  --prism-ambient-1: transparent;
+  --prism-ambient-2: transparent;
+  --prism-glass-bg: rgba(27, 27, 31, 0.84);
+  --prism-glass-sidebar: rgba(14, 14, 17, 0.84);
+  --prism-glass-inner: rgba(255, 255, 255, 0.06);
+  --prism-chip-bg: rgba(96, 165, 250, 0.14);
+}
+
+/* --------------------------------------------------------------------------
+ * 02. 亚麻羊皮 (Linen Ecru · Light & Dark)
+ * -------------------------------------------------------------------------- */
+:root[data-prism-palette="linen-ecru"] {
+  --bg-canvas: #f8f6f2;
+  --bg-sidebar: #f0ede6;
+  --bg-surface: #fffefc;
+  --bg-elevated: #f2efe9;
+  --bg-hover: rgba(34, 31, 27, 0.045);
+  --bg-active: rgba(34, 31, 27, 0.08);
+  --border-subtle: rgba(34, 31, 27, 0.08);
+  --border-strong: rgba(34, 31, 27, 0.15);
+  --text-primary: #221f1b;
+  --text-secondary: #575149;
+  --text-muted: #665f56;
+  --accent-neutral: #221f1b;
+  --accent-contrast: #fffefc;
+  --status-contrast: #ffffff;
+  --selection-bg: rgba(184, 93, 59, 0.18);
+
+  --ds-bg-canvas: #f8f6f2;
+  --ds-bg-sidebar: #f0ede6;
+  --ds-bg-surface: #fffefc;
+  --ds-bg-popover: rgba(255, 254, 252, 0.96);
+  --ds-bg-composer: #fffefc;
+  --ds-shadow-composer: 0 8px 24px -4px rgba(34, 31, 27, 0.065), 0 1px 3px rgba(34, 31, 27, 0.04);
+  --ds-shadow-popover: 0 14px 36px -6px rgba(34, 31, 27, 0.11), 0 2px 6px rgba(34, 31, 27, 0.05);
+  --ds-tile: #f3f0ea;
+  --ds-tile-hover: #ebe6dd;
+  --ds-tile-deep: #e3ddd2;
+
+  --prism-1: #b85d3b;
+  --prism-2: #c96442;
+  --prism-3: #9a4a2d;
+  --prism-glow: rgba(184, 93, 59, 0.15);
+  --prism-ambient-1: transparent;
+  --prism-ambient-2: transparent;
+  --prism-glass-bg: rgba(255, 254, 252, 0.85);
+  --prism-glass-sidebar: rgba(240, 237, 230, 0.84);
+  --prism-glass-inner: rgba(255, 255, 255, 0.88);
+  --prism-chip-bg: rgba(184, 93, 59, 0.09);
+}
+
+:root[data-theme="dark"][data-prism-palette="linen-ecru"] {
+  --bg-canvas: #151412;
+  --bg-sidebar: #100f0e;
+  --bg-surface: #1e1c19;
+  --bg-elevated: #262320;
+  --bg-hover: rgba(239, 236, 230, 0.05);
+  --bg-active: rgba(239, 236, 230, 0.09);
+  --border-subtle: rgba(239, 236, 230, 0.08);
+  --border-strong: rgba(239, 236, 230, 0.15);
+  --text-primary: #efece6;
+  --text-secondary: #b0a89d;
+  --text-muted: #9c9489;
+  --accent-neutral: #efece6;
+  --accent-contrast: #151412;
+  --status-contrast: #151412;
+  --selection-bg: rgba(217, 119, 87, 0.24);
+
+  --ds-bg-canvas: #151412;
+  --ds-bg-sidebar: #100f0e;
+  --ds-bg-surface: #1e1c19;
+  --ds-bg-popover: rgba(30, 28, 25, 0.96);
+  --ds-bg-composer: #1e1c19;
+  --ds-shadow-composer: 0 8px 26px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.24);
+  --ds-shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.54), 0 2px 8px rgba(0, 0, 0, 0.3);
+  --ds-tile: #23201d;
+  --ds-tile-hover: #2c2824;
+  --ds-tile-deep: #181614;
+
+  --prism-1: #d97757;
+  --prism-2: #e59378;
+  --prism-3: #c96442;
+  --prism-glow: rgba(217, 119, 87, 0.22);
+  --prism-ambient-1: transparent;
+  --prism-ambient-2: transparent;
+  --prism-glass-bg: rgba(30, 28, 25, 0.85);
+  --prism-glass-sidebar: rgba(16, 15, 14, 0.84);
+  --prism-glass-inner: rgba(255, 255, 255, 0.06);
+  --prism-chip-bg: rgba(217, 119, 87, 0.14);
+}
+
+/* --------------------------------------------------------------------------
+ * 03. 汝窑青瓷 (Celadon Sage · Light & Dark)
+ * -------------------------------------------------------------------------- */
+:root[data-prism-palette="celadon-sage"] {
+  --bg-canvas: #f6f8f7;
+  --bg-sidebar: #edf1ef;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eff3f1;
+  --bg-hover: rgba(22, 32, 28, 0.045);
+  --bg-active: rgba(22, 32, 28, 0.08);
+  --border-subtle: rgba(22, 32, 28, 0.075);
+  --border-strong: rgba(22, 32, 28, 0.145);
+  --text-primary: #16201c;
+  --text-secondary: #465650;
+  --text-muted: #55665f;
+  --accent-neutral: #16201c;
+  --accent-contrast: #ffffff;
+  --status-contrast: #ffffff;
+  --selection-bg: rgba(47, 122, 98, 0.18);
+
+  --ds-bg-canvas: #f6f8f7;
+  --ds-bg-sidebar: #edf1ef;
+  --ds-bg-surface: #ffffff;
+  --ds-bg-popover: rgba(255, 255, 255, 0.96);
+  --ds-bg-composer: #ffffff;
+  --ds-shadow-composer: 0 8px 24px -4px rgba(22, 32, 28, 0.06), 0 1px 3px rgba(22, 32, 28, 0.04);
+  --ds-shadow-popover: 0 14px 36px -6px rgba(22, 32, 28, 0.1), 0 2px 6px rgba(22, 32, 28, 0.04);
+  --ds-tile: #f0f4f2;
+  --ds-tile-hover: #e6ede9;
+  --ds-tile-deep: #dce5e0;
+
+  --prism-1: #2f7a62;
+  --prism-2: #3d8f74;
+  --prism-3: #23634e;
+  --prism-glow: rgba(47, 122, 98, 0.15);
+  --prism-ambient-1: transparent;
+  --prism-ambient-2: transparent;
+  --prism-glass-bg: rgba(255, 255, 255, 0.85);
+  --prism-glass-sidebar: rgba(237, 241, 239, 0.84);
+  --prism-glass-inner: rgba(255, 255, 255, 0.9);
+  --prism-chip-bg: rgba(47, 122, 98, 0.09);
+}
+
+:root[data-theme="dark"][data-prism-palette="celadon-sage"] {
+  --bg-canvas: #111614;
+  --bg-sidebar: #0c100f;
+  --bg-surface: #18201d;
+  --bg-elevated: #202a26;
+  --bg-hover: rgba(236, 242, 239, 0.05);
+  --bg-active: rgba(236, 242, 239, 0.09);
+  --border-subtle: rgba(236, 242, 239, 0.08);
+  --border-strong: rgba(236, 242, 239, 0.15);
+  --text-primary: #ecf2ef;
+  --text-secondary: #a2b6ae;
+  --text-muted: #8ea39b;
+  --accent-neutral: #ecf2ef;
+  --accent-contrast: #111614;
+  --status-contrast: #111614;
+  --selection-bg: rgba(82, 183, 149, 0.24);
+
+  --ds-bg-canvas: #111614;
+  --ds-bg-sidebar: #0c100f;
+  --ds-bg-surface: #18201d;
+  --ds-bg-popover: rgba(24, 32, 29, 0.96);
+  --ds-bg-composer: #18201d;
+  --ds-shadow-composer: 0 8px 26px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.24);
+  --ds-shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.54), 0 2px 8px rgba(0, 0, 0, 0.3);
+  --ds-tile: #1c2622;
+  --ds-tile-hover: #24302b;
+  --ds-tile-deep: #141a18;
+
+  --prism-1: #52b795;
+  --prism-2: #6ec9aa;
+  --prism-3: #3d9e7d;
+  --prism-glow: rgba(82, 183, 149, 0.2);
+  --prism-ambient-1: transparent;
+  --prism-ambient-2: transparent;
+  --prism-glass-bg: rgba(24, 32, 29, 0.85);
+  --prism-glass-sidebar: rgba(12, 16, 15, 0.84);
+  --prism-glass-inner: rgba(255, 255, 255, 0.06);
+  --prism-chip-bg: rgba(82, 183, 149, 0.14);
+}
+
+/* --------------------------------------------------------------------------
+ * 04. 雾银钛灰 (Titanium Slate · Light & Dark)
+ * -------------------------------------------------------------------------- */
+:root[data-prism-palette="titanium-slate"] {
+  --bg-canvas: #f7f8fa;
+  --bg-sidebar: #eef0f4;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f3f7;
+  --bg-hover: rgba(17, 19, 24, 0.045);
+  --bg-active: rgba(17, 19, 24, 0.08);
+  --border-subtle: rgba(17, 19, 24, 0.075);
+  --border-strong: rgba(17, 19, 24, 0.145);
+  --text-primary: #111318;
+  --text-secondary: #474e5e;
+  --text-muted: #586073;
+  --accent-neutral: #111318;
+  --accent-contrast: #ffffff;
+  --status-contrast: #ffffff;
+  --selection-bg: rgba(79, 91, 213, 0.18);
+
+  --ds-bg-canvas: #f7f8fa;
+  --ds-bg-sidebar: #eef0f4;
+  --ds-bg-surface: #ffffff;
+  --ds-bg-popover: rgba(255, 255, 255, 0.96);
+  --ds-bg-composer: #ffffff;
+  --ds-shadow-composer: 0 8px 24px -4px rgba(17, 19, 24, 0.06), 0 1px 3px rgba(17, 19, 24, 0.04);
+  --ds-shadow-popover: 0 14px 36px -6px rgba(17, 19, 24, 0.1), 0 2px 6px rgba(17, 19, 24, 0.04);
+  --ds-tile: #f1f3f7;
+  --ds-tile-hover: #e7eaf0;
+  --ds-tile-deep: #dde1ea;
+
+  --prism-1: #4f5bd5;
+  --prism-2: #6366f1;
+  --prism-3: #4338ca;
+  --prism-glow: rgba(79, 91, 213, 0.15);
+  --prism-ambient-1: transparent;
+  --prism-ambient-2: transparent;
+  --prism-glass-bg: rgba(255, 255, 255, 0.85);
+  --prism-glass-sidebar: rgba(238, 240, 244, 0.84);
+  --prism-glass-inner: rgba(255, 255, 255, 0.9);
+  --prism-chip-bg: rgba(79, 91, 213, 0.09);
+}
+
+:root[data-theme="dark"][data-prism-palette="titanium-slate"] {
+  --bg-canvas: #111318;
+  --bg-sidebar: #0c0e12;
+  --bg-surface: #181b22;
+  --bg-elevated: #20242e;
+  --bg-hover: rgba(238, 240, 246, 0.05);
+  --bg-active: rgba(238, 240, 246, 0.09);
+  --border-subtle: rgba(238, 240, 246, 0.08);
+  --border-strong: rgba(238, 240, 246, 0.15);
+  --text-primary: #eef0f6;
+  --text-secondary: #a5adbf;
+  --text-muted: #9098ad;
+  --accent-neutral: #eef0f6;
+  --accent-contrast: #111318;
+  --status-contrast: #111318;
+  --selection-bg: rgba(129, 140, 248, 0.24);
+
+  --ds-bg-canvas: #111318;
+  --ds-bg-sidebar: #0c0e12;
+  --ds-bg-surface: #181b22;
+  --ds-bg-popover: rgba(24, 27, 34, 0.96);
+  --ds-bg-composer: #181b22;
+  --ds-shadow-composer: 0 8px 26px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.24);
+  --ds-shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.54), 0 2px 8px rgba(0, 0, 0, 0.3);
+  --ds-tile: #1d212a;
+  --ds-tile-hover: #252a35;
+  --ds-tile-deep: #14171d;
+
+  --prism-1: #818cf8;
+  --prism-2: #a5b4fc;
+  --prism-3: #6366f1;
+  --prism-glow: rgba(129, 140, 248, 0.2);
+  --prism-ambient-1: transparent;
+  --prism-ambient-2: transparent;
+  --prism-glass-bg: rgba(24, 27, 34, 0.85);
+  --prism-glass-sidebar: rgba(12, 14, 18, 0.84);
+  --prism-glass-inner: rgba(255, 255, 255, 0.06);
+  --prism-chip-bg: rgba(129, 140, 248, 0.14);
 }
 
 /* ==========================================================================

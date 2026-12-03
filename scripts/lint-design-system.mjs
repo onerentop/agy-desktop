@@ -69,9 +69,7 @@ function checkContrastPairs(themeName, vars, pairs) {
       );
       contrastFailures += 1;
     } else {
-      console.log(
-        `[design-lint] OK (${themeName}) ${fg} vs ${bg}: ${ratio.toFixed(2)}:1`,
-      );
+      console.log(`[design-lint] OK (${themeName}) ${fg} vs ${bg}: ${ratio.toFixed(2)}:1`);
     }
   }
 }
@@ -120,6 +118,30 @@ if (fs.existsSync(prismCssPath)) {
       ["--text-muted", "--bg-canvas", 4.5],
       ["--text-muted", "--bg-surface", 4.5],
     ]);
+  }
+
+  const quietLuxuryPalettes = ["porcelain-air", "linen-ecru", "celadon-sage", "titanium-slate"];
+  for (const palette of quietLuxuryPalettes) {
+    for (const [modeName, selectorPrefix] of [
+      ["light", `:root\\[data-prism-palette="${palette}"\\]`],
+      ["dark", `:root\\[data-theme="dark"\\]\\[data-prism-palette="${palette}"\\]`],
+    ]) {
+      const re = new RegExp(`${selectorPrefix}\\s*\\{([\\s\\S]*?)\\r?\\n\\}`);
+      const match = prismCss.match(re);
+      if (!match) {
+        console.error(`[design-lint] Missing quiet-luxury block: ${palette} (${modeName})`);
+        contrastFailures += 1;
+        continue;
+      }
+      const vars = extractThemeVars(match[1]);
+      checkContrastPairs(`quiet-luxury:${palette}:${modeName}`, vars, [
+        ["--text-primary", "--bg-canvas", 4.5],
+        ["--text-primary", "--bg-surface", 4.5],
+        ["--text-secondary", "--bg-canvas", 4.5],
+        ["--text-muted", "--bg-canvas", 4.5],
+        ["--text-muted", "--bg-surface", 4.5],
+      ]);
+    }
   }
 }
 

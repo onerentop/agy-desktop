@@ -1,7 +1,8 @@
 @import "tailwindcss";
 
 /* =========================================================
-   Scheme D: Apple Daylight Porcelain (晨雾瓷白通透风 · 默认)
+   Quiet Luxury Minimalist Suite (静奢极简双端同源主题)
+   01. Porcelain Air (晨雾白瓷 · 默认)
    All colors use explicit hex/RGBA for full Android WebView compatibility
    ========================================================= */
 :root,
@@ -9,85 +10,85 @@
   color-scheme: light;
 
   /* Porcelain Canvas & Crisp White Elevation */
-  --bg-canvas: #f6f7f9;
+  --bg-canvas: #fbfbfd;
   --bg-surface: #ffffff;
-  --bg-sidebar: #ffffff;
+  --bg-sidebar: #f3f4f6;
   --bg-elevated: #ffffff;
-  --bg-subtle: #f1f3f6;
-  --bg-active: #e8ecf2;
-  --bg-code: #f8fafc;
-  --bg-hover: rgba(15, 23, 42, 0.04);
-  --bg-glass: rgba(246, 247, 249, 0.88);
-  --bg-glass-nav: rgba(255, 255, 255, 0.94);
+  --bg-subtle: #f3f4f6;
+  --bg-active: #e9eaee;
+  --bg-code: #f6f7f9;
+  --bg-hover: rgba(24, 24, 27, 0.04);
+  --bg-glass: rgba(251, 251, 253, 0.86);
+  --bg-glass-nav: rgba(255, 255, 255, 0.92);
   --bg-glass-elevated: rgba(255, 255, 255, 0.96);
-  --bg-scrim: rgba(15, 23, 42, 0.32);
+  --bg-scrim: rgba(24, 24, 27, 0.28);
 
-  /* Soft Precision Borders */
-  --border-hairline: rgba(15, 23, 42, 0.07);
-  --border-subtle: rgba(15, 23, 42, 0.11);
-  --border-strong: rgba(15, 23, 42, 0.2);
-  --border-accent: rgba(37, 99, 235, 0.34);
+  /* 0.5px Hairline Precision Borders */
+  --border-hairline: rgba(24, 24, 27, 0.065);
+  --border-subtle: rgba(24, 24, 27, 0.1);
+  --border-strong: rgba(24, 24, 27, 0.18);
+  --border-accent: rgba(37, 99, 235, 0.3);
 
   /* Crisp Ink Typography */
-  --text-primary: #111827;
-  --text-secondary: #4b5563;
-  --text-muted: #6b7280;
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #63636b;
   --text-on-ink: #ffffff;
 
-  /* Apple Cobalt Accent & Primary CTA */
+  /* Quiet Cobalt Accent & Monochrome Pill CTA */
   --accent-brand: #2563eb;
   --accent-brand-bright: #1d4ed8;
-  --accent-brand-soft: #eff6ff;
+  --accent-brand-soft: rgba(37, 99, 235, 0.08);
   --accent-brand-text: #1e40af;
-  --accent-cta-bg: #2563eb;
+  --accent-cta-bg: #18181b;
   --accent-cta-fg: #ffffff;
-  --accent-neutral: #111827;
+  --accent-neutral: #18181b;
   --accent-contrast: #ffffff;
 
-  /* User Bubble & Thought Porcelain Tokens */
-  --user-bubble-bg: #111827;
-  --user-bubble-fg: #ffffff;
-  --thought-bg: #eff6ff;
-  --thought-border: rgba(37, 99, 235, 0.18);
+  /* Quiet Stone Bubble & Thought Tokens */
+  --user-bubble-bg: #eff0f3;
+  --user-bubble-fg: #18181b;
+  --thought-bg: #f6f8fc;
+  --thought-border: rgba(37, 99, 235, 0.16);
   --thought-accent: #2563eb;
   --thought-fg: #1e3a8a;
-  --thought-body-bg: rgba(255, 255, 255, 0.72);
-  --code-inline-bg: #eef2f7;
-  --code-inline-fg: #1e293b;
-  --code-block-fg: #0f172a;
+  --thought-body-bg: rgba(255, 255, 255, 0.78);
+  --code-inline-bg: #f1f2f5;
+  --code-inline-fg: #18181b;
+  --code-block-fg: #18181b;
 
   /* Semantic Status Indicators */
   --status-running: #16a34a;
   --status-success: #16a34a;
   --status-success-fg: #15803d;
-  --status-success-soft: rgba(22, 163, 74, 0.1);
-  --status-success-border: rgba(22, 163, 74, 0.24);
+  --status-success-soft: rgba(22, 163, 74, 0.09);
+  --status-success-border: rgba(22, 163, 74, 0.22);
   --status-warning: #d97706;
   --status-warning-fg: #b45309;
-  --status-warning-soft: rgba(217, 119, 6, 0.11);
-  --status-warning-border: rgba(217, 119, 6, 0.28);
+  --status-warning-soft: rgba(217, 119, 6, 0.1);
+  --status-warning-border: rgba(217, 119, 6, 0.25);
   --status-approval: #d97706;
   --status-error: #dc2626;
   --status-error-fg: #b91c1c;
   --status-error-soft: rgba(220, 38, 38, 0.08);
   --status-error-strong: rgba(220, 38, 38, 0.14);
-  --status-error-border: rgba(220, 38, 38, 0.24);
+  --status-error-border: rgba(220, 38, 38, 0.22);
 
   /* Editor-grade Diff Semantics (Daylight) */
-  --diff-add-bg: rgba(22, 163, 74, 0.1);
+  --diff-add-bg: rgba(22, 163, 74, 0.09);
   --diff-add-fg: #15803d;
-  --diff-add-gutter: rgba(22, 163, 74, 0.16);
-  --diff-del-bg: rgba(220, 38, 38, 0.08);
+  --diff-add-gutter: rgba(22, 163, 74, 0.15);
+  --diff-del-bg: rgba(220, 38, 38, 0.075);
   --diff-del-fg: #b91c1c;
-  --diff-del-gutter: rgba(220, 38, 38, 0.15);
+  --diff-del-gutter: rgba(220, 38, 38, 0.14);
   --diff-hunk-bg: #eff6ff;
   --diff-hunk-fg: #1d4ed8;
 
-  /* Soft Relief Shadows */
-  --shadow-card: 0 2px 10px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.03);
-  --shadow-float: 0 6px 22px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
-  --shadow-cta: 0 6px 18px rgba(37, 99, 235, 0.24);
-  --shadow-user: 0 4px 12px rgba(17, 24, 39, 0.13);
+  /* Tactile Two-Tier Airy Shadows */
+  --shadow-card: 0 1px 2px rgba(24, 24, 27, 0.03), 0 4px 12px rgba(24, 24, 27, 0.025);
+  --shadow-float: 0 8px 24px -4px rgba(24, 24, 27, 0.07), 0 1px 3px rgba(24, 24, 27, 0.04);
+  --shadow-cta: 0 2px 8px rgba(24, 24, 27, 0.14);
+  --shadow-user: 0 1px 2px rgba(24, 24, 27, 0.04);
 
   /* Safe Area Insets */
   --safe-top: env(safe-area-inset-top, 0px);
@@ -96,83 +97,314 @@
   --safe-left: env(safe-area-inset-left, 0px);
 }
 
-/* Optional Dark Counterpart (Deep Slate Cobalt · 一键深浅切换) */
+/* 01. Porcelain Air Dark Counterpart */
 .dark,
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-canvas: #0f141c;
-  --bg-surface: #171e29;
-  --bg-sidebar: #131923;
-  --bg-elevated: #1d2634;
-  --bg-subtle: #141a24;
-  --bg-active: #263244;
-  --bg-code: #0c1017;
+  --bg-canvas: #131316;
+  --bg-surface: #1b1b1f;
+  --bg-sidebar: #0e0e11;
+  --bg-elevated: #232329;
+  --bg-subtle: #18181c;
+  --bg-active: #27272e;
+  --bg-code: #0f0f12;
   --bg-hover: rgba(255, 255, 255, 0.05);
-  --bg-glass: rgba(15, 20, 28, 0.88);
-  --bg-glass-nav: rgba(18, 24, 34, 0.94);
-  --bg-glass-elevated: rgba(29, 38, 52, 0.94);
-  --bg-scrim: rgba(4, 7, 13, 0.68);
+  --bg-glass: rgba(19, 19, 22, 0.86);
+  --bg-glass-nav: rgba(24, 24, 28, 0.92);
+  --bg-glass-elevated: rgba(35, 35, 41, 0.94);
+  --bg-scrim: rgba(0, 0, 0, 0.65);
 
-  --border-hairline: rgba(255, 255, 255, 0.08);
-  --border-subtle: rgba(255, 255, 255, 0.12);
-  --border-strong: rgba(255, 255, 255, 0.2);
-  --border-accent: rgba(96, 165, 250, 0.42);
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --border-subtle: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --border-accent: rgba(96, 165, 250, 0.36);
 
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-primary: #f4f4f6;
+  --text-secondary: #a6a6b0;
+  --text-muted: #93939e;
   --text-on-ink: #ffffff;
 
   --accent-brand: #3b82f6;
   --accent-brand-bright: #60a5fa;
-  --accent-brand-soft: rgba(59, 130, 246, 0.16);
+  --accent-brand-soft: rgba(59, 130, 246, 0.14);
   --accent-brand-text: #93c5fd;
-  --accent-cta-bg: #2563eb;
-  --accent-cta-fg: #ffffff;
-  --accent-neutral: #f1f5f9;
-  --accent-contrast: #0f141c;
+  --accent-cta-bg: #f4f4f6;
+  --accent-cta-fg: #131316;
+  --accent-neutral: #f4f4f6;
+  --accent-contrast: #131316;
 
-  --user-bubble-bg: #2563eb;
-  --user-bubble-fg: #ffffff;
-  --thought-bg: rgba(59, 130, 246, 0.12);
-  --thought-border: rgba(96, 165, 250, 0.26);
+  --user-bubble-bg: #25252b;
+  --user-bubble-fg: #f4f4f6;
+  --thought-bg: rgba(59, 130, 246, 0.1);
+  --thought-border: rgba(96, 165, 250, 0.22);
   --thought-accent: #60a5fa;
   --thought-fg: #dbeafe;
-  --thought-body-bg: rgba(12, 16, 23, 0.52);
-  --code-inline-bg: rgba(148, 163, 184, 0.14);
-  --code-inline-fg: #e2e8f0;
-  --code-block-fg: #e2e8f0;
+  --thought-body-bg: rgba(15, 15, 18, 0.56);
+  --code-inline-bg: rgba(255, 255, 255, 0.09);
+  --code-inline-fg: #e4e4e7;
+  --code-block-fg: #e4e4e7;
 
   --status-running: #34d399;
   --status-success: #34d399;
   --status-success-fg: #6ee7b7;
-  --status-success-soft: rgba(52, 211, 153, 0.14);
-  --status-success-border: rgba(52, 211, 153, 0.3);
+  --status-success-soft: rgba(52, 211, 153, 0.12);
+  --status-success-border: rgba(52, 211, 153, 0.26);
   --status-warning: #fbbf24;
   --status-warning-fg: #fcd34d;
-  --status-warning-soft: rgba(251, 191, 36, 0.14);
-  --status-warning-border: rgba(251, 191, 36, 0.3);
+  --status-warning-soft: rgba(251, 191, 36, 0.12);
+  --status-warning-border: rgba(251, 191, 36, 0.26);
   --status-approval: #fbbf24;
   --status-error: #f87171;
   --status-error-fg: #fca5a5;
-  --status-error-soft: rgba(248, 113, 113, 0.13);
-  --status-error-strong: rgba(248, 113, 113, 0.22);
-  --status-error-border: rgba(248, 113, 113, 0.34);
+  --status-error-soft: rgba(248, 113, 113, 0.12);
+  --status-error-strong: rgba(248, 113, 113, 0.2);
+  --status-error-border: rgba(248, 113, 113, 0.3);
 
-  --diff-add-bg: rgba(52, 211, 153, 0.13);
+  --diff-add-bg: rgba(52, 211, 153, 0.12);
   --diff-add-fg: #6ee7b7;
-  --diff-add-gutter: rgba(52, 211, 153, 0.22);
-  --diff-del-bg: rgba(248, 113, 113, 0.13);
+  --diff-add-gutter: rgba(52, 211, 153, 0.2);
+  --diff-del-bg: rgba(248, 113, 113, 0.12);
   --diff-del-fg: #fca5a5;
-  --diff-del-gutter: rgba(248, 113, 113, 0.22);
-  --diff-hunk-bg: rgba(59, 130, 246, 0.14);
+  --diff-del-gutter: rgba(248, 113, 113, 0.2);
+  --diff-hunk-bg: rgba(59, 130, 246, 0.13);
   --diff-hunk-fg: #93c5fd;
 
   --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.24);
   --shadow-float: 0 8px 26px rgba(0, 0, 0, 0.42);
-  --shadow-cta: 0 6px 18px rgba(37, 99, 235, 0.32);
-  --shadow-user: 0 4px 14px rgba(37, 99, 235, 0.28);
+  --shadow-cta: 0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-user: 0 1px 3px rgba(0, 0, 0, 0.22);
+}
+
+/* 02. Linen Ecru (亚麻羊皮 · 浅色 / 深色) */
+:root[data-palette="linen-ecru"] {
+  --bg-canvas: #f8f6f2;
+  --bg-surface: #fffefc;
+  --bg-sidebar: #f0ede6;
+  --bg-elevated: #fffefc;
+  --bg-subtle: #f0ede6;
+  --bg-active: #e6e1d7;
+  --bg-code: #f5f2eb;
+  --bg-hover: rgba(34, 31, 27, 0.045);
+  --bg-glass: rgba(248, 246, 242, 0.88);
+  --bg-glass-nav: rgba(255, 254, 252, 0.93);
+  --bg-glass-elevated: rgba(255, 254, 252, 0.97);
+  --border-hairline: rgba(34, 31, 27, 0.075);
+  --border-subtle: rgba(34, 31, 27, 0.11);
+  --border-strong: rgba(34, 31, 27, 0.2);
+  --border-accent: rgba(184, 93, 59, 0.34);
+  --text-primary: #221f1b;
+  --text-secondary: #575149;
+  --text-muted: #665f56;
+  --accent-brand: #b85d3b;
+  --accent-brand-bright: #9a4a2d;
+  --accent-brand-soft: rgba(184, 93, 59, 0.1);
+  --accent-brand-text: #8c4126;
+  --accent-cta-bg: #221f1b;
+  --accent-cta-fg: #fffefc;
+  --accent-neutral: #221f1b;
+  --accent-contrast: #fffefc;
+  --user-bubble-bg: #ece8df;
+  --user-bubble-fg: #221f1b;
+  --thought-bg: #f6efe9;
+  --thought-border: rgba(184, 93, 59, 0.2);
+  --thought-accent: #b85d3b;
+  --thought-fg: #6b311c;
+  --code-inline-bg: #eeeae1;
+  --code-inline-fg: #221f1b;
+  --code-block-fg: #221f1b;
+}
+
+:root[data-theme="dark"][data-palette="linen-ecru"] {
+  --bg-canvas: #151412;
+  --bg-surface: #1e1c19;
+  --bg-sidebar: #100f0e;
+  --bg-elevated: #262320;
+  --bg-subtle: #1b1916;
+  --bg-active: #2c2824;
+  --bg-code: #11100e;
+  --bg-hover: rgba(239, 236, 230, 0.05);
+  --bg-glass: rgba(21, 20, 18, 0.88);
+  --bg-glass-nav: rgba(30, 28, 25, 0.93);
+  --bg-glass-elevated: rgba(38, 35, 32, 0.95);
+  --border-hairline: rgba(239, 236, 230, 0.08);
+  --border-subtle: rgba(239, 236, 230, 0.12);
+  --border-strong: rgba(239, 236, 230, 0.2);
+  --border-accent: rgba(217, 119, 87, 0.4);
+  --text-primary: #efece6;
+  --text-secondary: #b0a89d;
+  --text-muted: #9c9489;
+  --accent-brand: #c96442;
+  --accent-brand-bright: #d97757;
+  --accent-brand-soft: rgba(217, 119, 87, 0.15);
+  --accent-brand-text: #f3b099;
+  --accent-cta-bg: #efece6;
+  --accent-cta-fg: #151412;
+  --accent-neutral: #efece6;
+  --accent-contrast: #151412;
+  --user-bubble-bg: #292622;
+  --user-bubble-fg: #efece6;
+  --thought-bg: rgba(217, 119, 87, 0.11);
+  --thought-border: rgba(217, 119, 87, 0.24);
+  --thought-accent: #d97757;
+  --thought-fg: #f6d5c9;
+  --code-inline-bg: rgba(239, 236, 230, 0.09);
+  --code-inline-fg: #efece6;
+  --code-block-fg: #efece6;
+}
+
+/* 03. Celadon Sage (汝窑青瓷 · 浅色 / 深色) */
+:root[data-palette="celadon-sage"] {
+  --bg-canvas: #f6f8f7;
+  --bg-surface: #ffffff;
+  --bg-sidebar: #edf1ef;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #edf1ef;
+  --bg-active: #e2e9e5;
+  --bg-code: #f2f5f3;
+  --bg-hover: rgba(22, 32, 28, 0.045);
+  --bg-glass: rgba(246, 248, 247, 0.88);
+  --bg-glass-nav: rgba(255, 255, 255, 0.93);
+  --bg-glass-elevated: rgba(255, 255, 255, 0.97);
+  --border-hairline: rgba(22, 32, 28, 0.07);
+  --border-subtle: rgba(22, 32, 28, 0.105);
+  --border-strong: rgba(22, 32, 28, 0.19);
+  --border-accent: rgba(47, 122, 98, 0.34);
+  --text-primary: #16201c;
+  --text-secondary: #465650;
+  --text-muted: #55665f;
+  --accent-brand: #2f7a62;
+  --accent-brand-bright: #23634e;
+  --accent-brand-soft: rgba(47, 122, 98, 0.1);
+  --accent-brand-text: #1b4d3d;
+  --accent-cta-bg: #16201c;
+  --accent-cta-fg: #ffffff;
+  --accent-neutral: #16201c;
+  --accent-contrast: #ffffff;
+  --user-bubble-bg: #e7ece9;
+  --user-bubble-fg: #16201c;
+  --thought-bg: #eef5f2;
+  --thought-border: rgba(47, 122, 98, 0.2);
+  --thought-accent: #2f7a62;
+  --thought-fg: #184234;
+  --code-inline-bg: #eaeff0;
+  --code-inline-fg: #16201c;
+  --code-block-fg: #16201c;
+}
+
+:root[data-theme="dark"][data-palette="celadon-sage"] {
+  --bg-canvas: #111614;
+  --bg-surface: #18201d;
+  --bg-sidebar: #0c100f;
+  --bg-elevated: #202a26;
+  --bg-subtle: #151c19;
+  --bg-active: #24302b;
+  --bg-code: #0d1210;
+  --bg-hover: rgba(236, 242, 239, 0.05);
+  --bg-glass: rgba(17, 22, 20, 0.88);
+  --bg-glass-nav: rgba(24, 32, 29, 0.93);
+  --bg-glass-elevated: rgba(32, 42, 38, 0.95);
+  --border-hairline: rgba(236, 242, 239, 0.08);
+  --border-subtle: rgba(236, 242, 239, 0.12);
+  --border-strong: rgba(236, 242, 239, 0.2);
+  --border-accent: rgba(82, 183, 149, 0.38);
+  --text-primary: #ecf2ef;
+  --text-secondary: #a2b6ae;
+  --text-muted: #8ea39b;
+  --accent-brand: #2f7a62;
+  --accent-brand-bright: #52b795;
+  --accent-brand-soft: rgba(82, 183, 149, 0.14);
+  --accent-brand-text: #86dec0;
+  --accent-cta-bg: #ecf2ef;
+  --accent-cta-fg: #111614;
+  --accent-neutral: #ecf2ef;
+  --accent-contrast: #111614;
+  --user-bubble-bg: #222d29;
+  --user-bubble-fg: #ecf2ef;
+  --thought-bg: rgba(82, 183, 149, 0.11);
+  --thought-border: rgba(82, 183, 149, 0.24);
+  --thought-accent: #52b795;
+  --thought-fg: #cdeee2;
+  --code-inline-bg: rgba(236, 242, 239, 0.09);
+  --code-inline-fg: #ecf2ef;
+  --code-block-fg: #ecf2ef;
+}
+
+/* 04. Titanium Slate (雾银钛灰 · 浅色 / 深色) */
+:root[data-palette="titanium-slate"] {
+  --bg-canvas: #f7f8fa;
+  --bg-surface: #ffffff;
+  --bg-sidebar: #eef0f4;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #eef0f4;
+  --bg-active: #e3e6ed;
+  --bg-code: #f3f5f8;
+  --bg-hover: rgba(17, 19, 24, 0.045);
+  --bg-glass: rgba(247, 248, 250, 0.88);
+  --bg-glass-nav: rgba(255, 255, 255, 0.93);
+  --bg-glass-elevated: rgba(255, 255, 255, 0.97);
+  --border-hairline: rgba(17, 19, 24, 0.07);
+  --border-subtle: rgba(17, 19, 24, 0.105);
+  --border-strong: rgba(17, 19, 24, 0.19);
+  --border-accent: rgba(79, 91, 213, 0.34);
+  --text-primary: #111318;
+  --text-secondary: #474e5e;
+  --text-muted: #586073;
+  --accent-brand: #4f5bd5;
+  --accent-brand-bright: #4338ca;
+  --accent-brand-soft: rgba(79, 91, 213, 0.09);
+  --accent-brand-text: #3730a3;
+  --accent-cta-bg: #111318;
+  --accent-cta-fg: #ffffff;
+  --accent-neutral: #111318;
+  --accent-contrast: #ffffff;
+  --user-bubble-bg: #e9ecf2;
+  --user-bubble-fg: #111318;
+  --thought-bg: #f1f3fb;
+  --thought-border: rgba(79, 91, 213, 0.2);
+  --thought-accent: #4f5bd5;
+  --thought-fg: #2b337d;
+  --code-inline-bg: #eceff4;
+  --code-inline-fg: #111318;
+  --code-block-fg: #111318;
+}
+
+:root[data-theme="dark"][data-palette="titanium-slate"] {
+  --bg-canvas: #111318;
+  --bg-surface: #181b22;
+  --bg-sidebar: #0c0e12;
+  --bg-elevated: #20242e;
+  --bg-subtle: #15181f;
+  --bg-active: #252a35;
+  --bg-code: #0e1015;
+  --bg-hover: rgba(238, 240, 246, 0.05);
+  --bg-glass: rgba(17, 19, 24, 0.88);
+  --bg-glass-nav: rgba(24, 27, 34, 0.93);
+  --bg-glass-elevated: rgba(32, 36, 46, 0.95);
+  --border-hairline: rgba(238, 240, 246, 0.08);
+  --border-subtle: rgba(238, 240, 246, 0.12);
+  --border-strong: rgba(238, 240, 246, 0.2);
+  --border-accent: rgba(129, 140, 248, 0.4);
+  --text-primary: #eef0f6;
+  --text-secondary: #a5adbf;
+  --text-muted: #9098ad;
+  --accent-brand: #4f5bd5;
+  --accent-brand-bright: #818cf8;
+  --accent-brand-soft: rgba(129, 140, 248, 0.15);
+  --accent-brand-text: #c7d2fe;
+  --accent-cta-bg: #eef0f6;
+  --accent-cta-fg: #111318;
+  --accent-neutral: #eef0f6;
+  --accent-contrast: #111318;
+  --user-bubble-bg: #232833;
+  --user-bubble-fg: #eef0f6;
+  --thought-bg: rgba(129, 140, 248, 0.11);
+  --thought-border: rgba(129, 140, 248, 0.24);
+  --thought-accent: #818cf8;
+  --thought-fg: #dde2ff;
+  --code-inline-bg: rgba(238, 240, 246, 0.09);
+  --code-inline-fg: #eef0f6;
+  --code-block-fg: #eef0f6;
 }
 
 * {

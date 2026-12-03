@@ -2232,18 +2232,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   setTheme: async (theme) => {
     // Clear any active plugin theme inline token overrides so Light/Dark/System always applies cleanly
     const hadPluginTheme = Boolean(get().config.activePluginThemeId);
-    const hadPrismPalette = get().config.prismPalette !== "default";
+    const currentPalette = get().config.prismPalette;
+    const isFixedPolarityPrism = resolvePrismDark(currentPalette) !== null;
+    const effectivePalette: PrismPalette = isFixedPolarityPrism ? "default" : currentPalette;
     applyPluginThemeTokens([], null);
-    const resolvedIsDark = applyDocumentTheme(theme, "default");
-    if (hadPrismPalette) {
+    const resolvedIsDark = applyDocumentTheme(theme, effectivePalette);
+    if (isFixedPolarityPrism) {
       applyPrismAppearance("default", get().config.prismEffects);
     }
     await window.agyDesktop.config.setTheme(theme);
-    if (hadPluginTheme || hadPrismPalette) {
+    if (hadPluginTheme || isFixedPolarityPrism) {
       await window.agyDesktop.config
         .update({
           ...(hadPluginTheme ? { activePluginThemeId: null } : {}),
-          ...(hadPrismPalette ? { prismPalette: "default" } : {}),
+          ...(isFixedPolarityPrism ? { prismPalette: "default" } : {}),
         })
         .catch(() => {});
     }
@@ -2252,7 +2254,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...s.config,
         theme,
         activePluginThemeId: null,
-        ...(hadPrismPalette ? { prismPalette: "default" } : {}),
+        ...(isFixedPolarityPrism ? { prismPalette: "default" } : {}),
       },
       resolvedIsDark,
     }));
@@ -2260,8 +2262,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   syncSystemTheme: () => {
     const cfg = get().config;
-    if (cfg.theme === "system" && cfg.prismPalette === "default") {
-      const resolvedIsDark = applyDocumentTheme("system", "default");
+    if (cfg.theme === "system" && resolvePrismDark(cfg.prismPalette) === null) {
+      const resolvedIsDark = applyDocumentTheme("system", cfg.prismPalette);
       set({ resolvedIsDark });
     }
   },

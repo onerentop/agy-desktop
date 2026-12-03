@@ -4,17 +4,7 @@ import {
   getVisualThemeVariables,
   type VisualRenderReference,
 } from "@agy-desktop/shared";
-import {
-  Check,
-  Code2,
-  Copy,
-  Eye,
-  Loader2,
-  Maximize2,
-  RotateCw,
-  Sparkles,
-  X,
-} from "lucide-react";
+import { Check, Code2, Copy, Eye, Loader2, Maximize2, RotateCw, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getMobileBridge } from "../services/nativeBridge.ts";
@@ -128,7 +118,15 @@ export function VisualRenderCard(props: VisualRenderCardProps) {
     return () => {
       cancelled = true;
     };
-  }, [isInlineMode, props.inlineCode, refInlineHtml, visualId, activeHostId, reloadNonce, getVisualRender]);
+  }, [
+    isInlineMode,
+    props.inlineCode,
+    refInlineHtml,
+    visualId,
+    activeHostId,
+    reloadNonce,
+    getVisualRender,
+  ]);
 
   // Build srcDoc once per HTML payload / preview mount so theme switches update live via postMessage without reload
   const srcDoc = useMemo(() => {
@@ -355,7 +353,7 @@ export function VisualRenderCard(props: VisualRenderCardProps) {
             role="dialog"
             aria-modal="true"
             aria-label={displayTitle}
-            className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-canvas)]"
+            className="fixed inset-0 z-[110] flex flex-col bg-[var(--bg-canvas)]"
             style={{
               paddingTop: "env(safe-area-inset-top)",
               paddingBottom: "env(safe-area-inset-bottom)",
@@ -374,9 +372,10 @@ export function VisualRenderCard(props: VisualRenderCardProps) {
                 type="button"
                 onClick={() => setFullscreen(false)}
                 aria-label="关闭全屏图表"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-primary)]"
+                className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 text-[12.5px] font-semibold text-[var(--text-primary)] transition active:scale-95"
               >
                 <X className="h-4 w-4" />
+                <span>关闭</span>
               </button>
             </div>
             <iframe
@@ -388,6 +387,19 @@ export function VisualRenderCard(props: VisualRenderCardProps) {
               onLoad={() => postThemeToFrame(fullscreenIframeRef.current, fullscreenFrameId)}
               className="min-h-0 w-full flex-1 border-0 bg-transparent"
             />
+            <div
+              className="hairline-t flex shrink-0 items-center justify-center bg-[var(--bg-surface)] px-4 pt-2"
+              style={{ paddingBottom: "max(10px, env(safe-area-inset-bottom, 0px))" }}
+            >
+              <button
+                type="button"
+                onClick={() => setFullscreen(false)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--accent-cta-bg)] px-5 text-[12.5px] font-semibold text-[var(--accent-cta-fg)] shadow-[var(--shadow-cta)] transition active:scale-95"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>关闭全屏预览</span>
+              </button>
+            </div>
           </div>,
           document.body,
         )}

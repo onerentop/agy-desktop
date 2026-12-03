@@ -1,6 +1,7 @@
 import type { ToolViewedImage } from "@agy-desktop/shared";
 import { ChevronLeft, ChevronRight, ImageOff, RefreshCw, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useMobileStore } from "../stores/mobileStore.ts";
 
 const MAX_MOBILE_TOOL_IMAGE_CACHE = 48;
@@ -14,7 +15,10 @@ function getCachedMobileToolImage(key: string) {
   return hit;
 }
 
-function setCachedMobileToolImage(key: string, value: { dataUrl: string; fileName: string }) {
+export function setCachedMobileToolImage(
+  key: string,
+  value: { dataUrl: string; fileName: string },
+) {
   if (mobileToolImageCache.has(key)) {
     mobileToolImageCache.delete(key);
   } else if (mobileToolImageCache.size >= MAX_MOBILE_TOOL_IMAGE_CACHE) {
@@ -29,11 +33,13 @@ export function MobileToolImageGallery({
   sessionId,
   align = "start",
   showFailedFallback = false,
+  initialLightboxIndex = null,
 }: {
   images: ReadonlyArray<ToolViewedImage>;
   sessionId: string | null;
   align?: "start" | "end";
   showFailedFallback?: boolean;
+  initialLightboxIndex?: number | null;
 }) {
   const supportsToolImages = useMobileStore((s) => Boolean(s.capabilities.toolImages));
   const readSessionImage = useMobileStore((s) => s.readSessionImage);
@@ -45,7 +51,9 @@ export function MobileToolImageGallery({
   const [retryTick, setRetryTick] = useState(0);
   const inFlightKeysRef = useRef(new Set<string>());
   const failedKeysRef = useRef(new Set<string>());
-  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(initialLightboxIndex);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
 
   const handleRetry = useCallback((cacheKey: string) => {
     failedKeysRef.current.delete(cacheKey);
@@ -167,12 +175,21 @@ export function MobileToolImageGallery({
     return { renderItems: items, lightboxItems: lbItems };
   }, [supportsToolImages, sessionId, images, loadedMap, failedMap, showFailedFallback]);
 
+  const closeLightbox = useCallback(() => {
+    touchStartRef.current = null;
+    setDragOffsetY(0);
+    setLightboxIndex(null);
+  }, []);
+
   useEffect(() => {
-    if (lightboxIndex === null || lightboxItems.length === 0) return;
+    if (lightboxIndex === null || lightboxItems.length === 0) {
+      setDragOffsetY(0);
+      return;
+    }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setLightboxIndex(null);
+        closeLightbox();
       } else if (event.key === "ArrowLeft" && lightboxItems.length > 1) {
         event.preventDefault();
         setLightboxIndex((prev) =>
@@ -187,7 +204,56 @@ export function MobileToolImageGallery({
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [lightboxIndex, lightboxItems.length]);
+  }, [lightboxIndex, lightboxItems.length, closeLightbox]);
+
+  const handleTouchStart = useCallback((e: TouchEvent<HTMLDivElement>) => {
+    const touch = e.touches[0];
+    if (e.touches.length === 1 && touch) {
+      touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    } else {
+      touchStartRef.current = null;
+    }
+  }, []);
+
+  const handleTouchMove = useCallback((e: TouchEvent<HTMLDivElement>) => {
+    const touch = e.touches[0];
+    if (!touchStartRef.current || e.touches.length !== 1 || !touch) return;
+    const dx = touch.clientX - touchStartRef.current.x;
+    const dy = touch.clientY - touchStartRef.current.y;
+    if (dy > 0 && dy > Math.abs(dx)) {
+      setDragOffsetY(Math.min(180, dy));
+    }
+  }, []);
+
+  const handleTouchEnd = useCallback(
+    (e: TouchEvent<HTMLDivElement>) => {
+      const start = touchStartRef.current;
+      touchStartRef.current = null;
+      const touch = e.changedTouches[0];
+      if (!start || !touch) {
+        setDragOffsetY(0);
+        return;
+      }
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      setDragOffsetY(0);
+      if (dy > 65 && dy > Math.abs(dx) * 1.15) {
+        closeLightbox();
+      } else if (
+        lightboxItems.length > 1 &&
+        Math.abs(dx) > 55 &&
+        Math.abs(dx) > Math.abs(dy) * 1.2
+      ) {
+        setLightboxIndex((prev) => {
+          if (prev === null) return null;
+          return dx < 0
+            ? (prev + 1) % lightboxItems.length
+            : (prev - 1 + lightboxItems.length) % lightboxItems.length;
+        });
+      }
+    },
+    [closeLightbox, lightboxItems.length],
+  );
 
   if (renderItems.length === 0) return null;
 
@@ -288,69 +354,146 @@ export function MobileToolImageGallery({
         )}
       </div>
 
-      {activeLightboxItem ? (
-        <div
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/90 p-4 backdrop-blur-sm"
-          onClick={() => setLightboxIndex(null)}
-        >
-          <div
-            className="absolute inset-x-4 top-4 flex items-center justify-between gap-3 text-slate-100"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <span className="min-w-0 truncate font-mono text-[12px]">
-              {activeLightboxItem.label}
-              {lightboxItems.length > 1 && lightboxIndex !== null
-                ? ` (${lightboxIndex + 1}/${lightboxItems.length})`
-                : ""}
-            </span>
-            <button
-              type="button"
-              aria-label="关闭预览"
-              onClick={() => setLightboxIndex(null)}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/20 bg-slate-900/80 text-slate-100"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div
-            className="relative flex max-h-[82vh] max-w-[94vw] items-center justify-center"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {lightboxItems.length > 1 && lightboxIndex !== null ? (
-              <button
-                type="button"
-                aria-label="上一张"
-                onClick={() =>
-                  setLightboxIndex(
-                    (lightboxIndex - 1 + lightboxItems.length) % lightboxItems.length,
-                  )
-                }
-                className="absolute left-2 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-slate-900/75 text-white"
+      {activeLightboxItem
+        ? (() => {
+            const lightboxNode = (
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="图片预览"
+                tabIndex={-1}
+                className="fixed inset-0 z-[120] flex flex-col justify-between bg-black/92 backdrop-blur-md select-none"
+                onClick={(e) => {
+                  if ((e.target as HTMLElement | null)?.closest("button")) return;
+                  closeLightbox();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    closeLightbox();
+                  }
+                }}
+                onTouchStart={handleTouchStart}
+                onTouchMove={handleTouchMove}
+                onTouchEnd={handleTouchEnd}
               >
-                <ChevronLeft className="h-5 w-5" />
-              </button>
-            ) : null}
+                {/* Top Header (Safe-Area Aware) */}
+                <div
+                  className="flex shrink-0 items-center justify-between gap-3 px-4 pb-2 text-slate-100"
+                  style={{ paddingTop: "calc(env(safe-area-inset-top, 0px) + 12px)" }}
+                >
+                  <span className="min-w-0 truncate font-mono text-[12px]">
+                    {activeLightboxItem.label}
+                    {lightboxItems.length > 1 && lightboxIndex !== null
+                      ? ` (${lightboxIndex + 1}/${lightboxItems.length})`
+                      : ""}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="关闭预览"
+                    onClick={closeLightbox}
+                    className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-white/25 bg-white/15 px-3.5 text-[13px] font-semibold text-white transition active:scale-95"
+                  >
+                    <X className="h-4 w-4" />
+                    <span>关闭</span>
+                  </button>
+                </div>
 
-            <img
-              src={activeLightboxItem.dataUrl}
-              alt={activeLightboxItem.label}
-              className="block max-h-[80vh] max-w-[92vw] rounded-lg object-contain shadow-2xl"
-            />
+                {/* Center Stage (Tap anywhere on backdrop or image to dismiss) */}
+                <div className="relative flex min-h-0 flex-1 items-center justify-center px-3">
+                  {lightboxItems.length > 1 && lightboxIndex !== null ? (
+                    <button
+                      type="button"
+                      aria-label="上一张"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setLightboxIndex(
+                          (lightboxIndex - 1 + lightboxItems.length) % lightboxItems.length,
+                        );
+                      }}
+                      className="absolute left-3 z-10 inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/25 bg-black/60 text-white active:scale-95"
+                    >
+                      <ChevronLeft className="h-5 w-5" />
+                    </button>
+                  ) : null}
 
-            {lightboxItems.length > 1 && lightboxIndex !== null ? (
-              <button
-                type="button"
-                aria-label="下一张"
-                onClick={() => setLightboxIndex((lightboxIndex + 1) % lightboxItems.length)}
-                className="absolute right-2 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-slate-900/75 text-white"
-              >
-                <ChevronRight className="h-5 w-5" />
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
+                  <img
+                    src={activeLightboxItem.dataUrl}
+                    alt={activeLightboxItem.label}
+                    style={{
+                      maxHeight:
+                        "calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 152px)",
+                      transform:
+                        dragOffsetY > 0
+                          ? `translateY(${dragOffsetY}px) scale(${Math.max(0.9, 1 - dragOffsetY / 900)})`
+                          : undefined,
+                    }}
+                    className="block max-w-[90vw] cursor-zoom-out rounded-xl object-contain shadow-2xl transition-transform duration-75"
+                  />
+
+                  {lightboxItems.length > 1 && lightboxIndex !== null ? (
+                    <button
+                      type="button"
+                      aria-label="下一张"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setLightboxIndex((lightboxIndex + 1) % lightboxItems.length);
+                      }}
+                      className="absolute right-3 z-10 inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/25 bg-black/60 text-white active:scale-95"
+                    >
+                      <ChevronRight className="h-5 w-5" />
+                    </button>
+                  ) : null}
+                </div>
+
+                {/* Bottom Thumb-Zone Dock */}
+                <div
+                  className="flex shrink-0 items-center justify-center gap-3 px-4 pt-2"
+                  style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 18px)" }}
+                >
+                  {lightboxItems.length > 1 && lightboxIndex !== null ? (
+                    <button
+                      type="button"
+                      aria-label="上一张"
+                      onClick={() =>
+                        setLightboxIndex(
+                          (lightboxIndex - 1 + lightboxItems.length) % lightboxItems.length,
+                        )
+                      }
+                      className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white active:scale-95"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    data-testid="lightbox-bottom-close"
+                    onClick={closeLightbox}
+                    className="inline-flex h-11 items-center gap-1.5 rounded-full bg-white px-6 text-[13.5px] font-semibold text-zinc-950 shadow-lg transition active:scale-95"
+                  >
+                    <X className="h-4 w-4" />
+                    <span>关闭预览</span>
+                  </button>
+
+                  {lightboxItems.length > 1 && lightboxIndex !== null ? (
+                    <button
+                      type="button"
+                      aria-label="下一张"
+                      onClick={() => setLightboxIndex((lightboxIndex + 1) % lightboxItems.length)}
+                      className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-white/10 text-white active:scale-95"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            );
+            return typeof document !== "undefined"
+              ? createPortal(lightboxNode, document.body)
+              : lightboxNode;
+          })()
+        : null}
     </>
   );
 }

@@ -143,6 +143,206 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     --shadow-cta: 0 6px 18px rgba(37, 99, 235, 0.32);
     --shadow-user: 0 4px 14px rgba(37, 99, 235, 0.28);
   }
+  :root[data-palette="porcelain-air"] {
+    --bg: #fbfbfd;
+    --surface: #ffffff;
+    --subtle: #f3f4f6;
+    --elevated: #ffffff;
+    --active: #e9eaee;
+    --code-bg: #f6f7f9;
+    --glass: rgba(251, 251, 253, 0.86);
+    --glass-nav: rgba(255, 255, 255, 0.92);
+    --border: rgba(24, 24, 27, 0.065);
+    --border-strong: rgba(24, 24, 27, 0.14);
+    --border-accent: rgba(37, 99, 235, 0.3);
+    --fg: #18181b;
+    --fg-sec: #52525b;
+    --muted: #63636b;
+    --accent: #2563eb;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(37, 99, 235, 0.08);
+    --accent-text: #1e40af;
+    --user-bg: #eff0f3;
+    --user-fg: #18181b;
+    --thought-bg: #f6f8fc;
+    --thought-fg: #1e3a8a;
+    --thought-body-bg: rgba(255, 255, 255, 0.78);
+  }
+  :root[data-theme="dark"][data-palette="porcelain-air"] {
+    --bg: #131316;
+    --surface: #1b1b1f;
+    --subtle: #18181c;
+    --elevated: #232329;
+    --active: #27272e;
+    --code-bg: #0f0f12;
+    --glass: rgba(19, 19, 22, 0.86);
+    --glass-nav: rgba(24, 24, 28, 0.92);
+    --border: rgba(255, 255, 255, 0.075);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --border-accent: rgba(96, 165, 250, 0.36);
+    --fg: #f4f4f6;
+    --fg-sec: #a6a6b0;
+    --muted: #93939e;
+    --accent: #3b82f6;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(59, 130, 246, 0.14);
+    --accent-text: #93c5fd;
+    --user-bg: #25252b;
+    --user-fg: #f4f4f6;
+    --thought-bg: rgba(59, 130, 246, 0.1);
+    --thought-fg: #dbeafe;
+    --thought-body-bg: rgba(15, 15, 18, 0.56);
+  }
+  :root[data-palette="linen-ecru"] {
+    --bg: #f8f6f2;
+    --surface: #fffefc;
+    --subtle: #f0ede6;
+    --elevated: #fffefc;
+    --active: #e6e1d7;
+    --code-bg: #f5f2eb;
+    --glass: rgba(248, 246, 242, 0.88);
+    --glass-nav: rgba(255, 254, 252, 0.93);
+    --border: rgba(34, 31, 27, 0.075);
+    --border-strong: rgba(34, 31, 27, 0.15);
+    --border-accent: rgba(184, 93, 59, 0.34);
+    --fg: #221f1b;
+    --fg-sec: #575149;
+    --muted: #665f56;
+    --accent: #b85d3b;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(184, 93, 59, 0.1);
+    --accent-text: #8c4126;
+    --user-bg: #ece8df;
+    --user-fg: #221f1b;
+    --thought-bg: #f6efe9;
+    --thought-fg: #6b311c;
+    --thought-body-bg: rgba(255, 254, 252, 0.78);
+  }
+  :root[data-theme="dark"][data-palette="linen-ecru"] {
+    --bg: #151412;
+    --surface: #1e1c19;
+    --subtle: #1b1916;
+    --elevated: #262320;
+    --active: #2c2824;
+    --code-bg: #11100e;
+    --glass: rgba(21, 20, 18, 0.88);
+    --glass-nav: rgba(30, 28, 25, 0.93);
+    --border: rgba(239, 236, 230, 0.08);
+    --border-strong: rgba(239, 236, 230, 0.15);
+    --border-accent: rgba(217, 119, 87, 0.4);
+    --fg: #efece6;
+    --fg-sec: #b0a89d;
+    --muted: #9c9489;
+    --accent: #c96442;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(217, 119, 87, 0.15);
+    --accent-text: #f3b099;
+    --user-bg: #292622;
+    --user-fg: #efece6;
+    --thought-bg: rgba(217, 119, 87, 0.11);
+    --thought-fg: #f6d5c9;
+    --thought-body-bg: rgba(17, 16, 14, 0.56);
+  }
+  :root[data-palette="celadon-sage"] {
+    --bg: #f6f8f7;
+    --surface: #ffffff;
+    --subtle: #edf1ef;
+    --elevated: #ffffff;
+    --active: #e2e9e5;
+    --code-bg: #f2f5f3;
+    --glass: rgba(246, 248, 247, 0.88);
+    --glass-nav: rgba(255, 255, 255, 0.93);
+    --border: rgba(22, 32, 28, 0.075);
+    --border-strong: rgba(22, 32, 28, 0.145);
+    --border-accent: rgba(47, 122, 98, 0.34);
+    --fg: #16201c;
+    --fg-sec: #465650;
+    --muted: #55665f;
+    --accent: #2f7a62;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(47, 122, 98, 0.1);
+    --accent-text: #1b4d3d;
+    --user-bg: #e7ece9;
+    --user-fg: #16201c;
+    --thought-bg: #eef5f2;
+    --thought-fg: #184234;
+    --thought-body-bg: rgba(255, 255, 255, 0.78);
+  }
+  :root[data-theme="dark"][data-palette="celadon-sage"] {
+    --bg: #111614;
+    --surface: #18201d;
+    --subtle: #151c19;
+    --elevated: #202a26;
+    --active: #24302b;
+    --code-bg: #0d1210;
+    --glass: rgba(17, 22, 20, 0.88);
+    --glass-nav: rgba(24, 32, 29, 0.93);
+    --border: rgba(236, 242, 239, 0.08);
+    --border-strong: rgba(236, 242, 239, 0.15);
+    --border-accent: rgba(82, 183, 149, 0.38);
+    --fg: #ecf2ef;
+    --fg-sec: #a2b6ae;
+    --muted: #8ea39b;
+    --accent: #2f7a62;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(82, 183, 149, 0.14);
+    --accent-text: #86dec0;
+    --user-bg: #222d29;
+    --user-fg: #ecf2ef;
+    --thought-bg: rgba(82, 183, 149, 0.11);
+    --thought-fg: #cdeee2;
+    --thought-body-bg: rgba(13, 18, 16, 0.56);
+  }
+  :root[data-palette="titanium-slate"] {
+    --bg: #f7f8fa;
+    --surface: #ffffff;
+    --subtle: #eef0f4;
+    --elevated: #ffffff;
+    --active: #e3e6ed;
+    --code-bg: #f3f5f8;
+    --glass: rgba(247, 248, 250, 0.88);
+    --glass-nav: rgba(255, 255, 255, 0.93);
+    --border: rgba(17, 19, 24, 0.075);
+    --border-strong: rgba(17, 19, 24, 0.145);
+    --border-accent: rgba(79, 91, 213, 0.34);
+    --fg: #111318;
+    --fg-sec: #474e5e;
+    --muted: #586073;
+    --accent: #4f5bd5;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(79, 91, 213, 0.09);
+    --accent-text: #3730a3;
+    --user-bg: #e9ecf2;
+    --user-fg: #111318;
+    --thought-bg: #f1f3fb;
+    --thought-fg: #2b337d;
+    --thought-body-bg: rgba(255, 255, 255, 0.78);
+  }
+  :root[data-theme="dark"][data-palette="titanium-slate"] {
+    --bg: #111318;
+    --surface: #181b22;
+    --subtle: #15181f;
+    --elevated: #20242e;
+    --active: #252a35;
+    --code-bg: #0e1015;
+    --glass: rgba(17, 19, 24, 0.88);
+    --glass-nav: rgba(24, 27, 34, 0.93);
+    --border: rgba(238, 240, 246, 0.08);
+    --border-strong: rgba(238, 240, 246, 0.15);
+    --border-accent: rgba(129, 140, 248, 0.4);
+    --fg: #eef0f6;
+    --fg-sec: #a5adbf;
+    --muted: #9098ad;
+    --accent: #4f5bd5;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(129, 140, 248, 0.15);
+    --accent-text: #c7d2fe;
+    --user-bg: #232833;
+    --user-fg: #eef0f6;
+    --thought-bg: rgba(129, 140, 248, 0.11);
+    --thought-fg: #dde2ff;
+    --thought-body-bg: rgba(14, 16, 21, 0.56);
+  }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
     margin: 0;
@@ -946,20 +1146,19 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     position: fixed;
     inset: 0;
     z-index: 120;
-    background: rgba(2, 6, 23, 0.88);
-    backdrop-filter: blur(4px);
+    background: rgba(2, 6, 23, 0.9);
+    backdrop-filter: blur(8px);
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
-    padding: 16px;
+    justify-content: space-between;
+    padding: calc(env(safe-area-inset-top, 0px) + 12px) 16px calc(env(safe-area-inset-bottom, 0px) + 18px);
     box-sizing: border-box;
+    user-select: none;
   }
   .tool-img-lightbox-top {
-    position: absolute;
-    top: 12px;
-    left: 16px;
-    right: 16px;
+    position: relative;
+    width: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -967,6 +1166,7 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     color: #e2e8f0;
     font-size: 12.5px;
     z-index: 2;
+    flex-shrink: 0;
   }
   .tool-img-lightbox-name {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -981,15 +1181,38 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     align-items: center;
     justify-content: center;
     max-width: 94vw;
-    max-height: 82vh;
+    flex: 1;
+    min-height: 0;
   }
   .tool-img-lightbox-stage img {
     display: block;
-    max-width: 92vw;
-    max-height: 80vh;
+    max-width: 90vw;
+    max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 152px);
     object-fit: contain;
     border-radius: 10px;
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+    cursor: zoom-out;
+  }
+  .tool-img-lightbox-bottom {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    width: 100%;
+    flex-shrink: 0;
+    z-index: 2;
+  }
+  .tool-img-lightbox-close-pill {
+    height: 42px;
+    padding: 0 22px;
+    border-radius: 999px;
+    border: none;
+    background: #ffffff;
+    color: #09090b;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   }
   .tool-img-lightbox-nav {
     position: absolute;
@@ -2730,27 +2953,47 @@ export const REMOTE_SPA_HTML = `<!doctype html>
 (() => {
   const root = document.getElementById("root");
   const THEME_KEY = "agy.lan.theme.v1";
+  const PALETTE_KEY = "agy.lan.palette.v1";
+  const PALETTE_CANVAS = {
+    "porcelain-air": { light: "#fbfbfd", dark: "#131316", label: "晨雾白瓷", dot: "linear-gradient(135deg,#fbfbfd 50%,#18181b 50%)" },
+    "linen-ecru": { light: "#f8f6f2", dark: "#151412", label: "亚麻羊皮", dot: "linear-gradient(135deg,#f8f6f2 50%,#b85d3b 50%)" },
+    "celadon-sage": { light: "#f6f8f7", dark: "#111614", label: "汝窑青瓷", dot: "linear-gradient(135deg,#f6f8f7 50%,#2f7a62 50%)" },
+    "titanium-slate": { light: "#f7f8fa", dark: "#111318", label: "雾银钛灰", dot: "linear-gradient(135deg,#eef0f4 50%,#4f5bd5 50%)" }
+  };
   let currentTheme = "light";
+  let currentPalette = "porcelain-air";
   try {
     const saved = localStorage.getItem(THEME_KEY);
     if (saved === "dark" || saved === "light") currentTheme = saved;
+    const savedPalette = localStorage.getItem(PALETTE_KEY);
+    if (savedPalette && PALETTE_CANVAS[savedPalette]) currentPalette = savedPalette;
   } catch {}
+
+  function applyPalette(next) {
+    currentPalette = PALETTE_CANVAS[next] ? next : "porcelain-air";
+    document.documentElement.setAttribute("data-palette", currentPalette);
+    try { localStorage.setItem(PALETTE_KEY, currentPalette); } catch {}
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", PALETTE_CANVAS[currentPalette][currentTheme]);
+  }
 
   function applyTheme(next) {
     currentTheme = next === "dark" ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", currentTheme);
+    document.documentElement.setAttribute("data-palette", currentPalette);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", currentTheme === "dark" ? "#0f141c" : "#f6f7f9");
+    if (meta) meta.setAttribute("content", PALETTE_CANVAS[currentPalette][currentTheme]);
     try { localStorage.setItem(THEME_KEY, currentTheme); } catch {}
     const btn = document.getElementById("themeToggleBtn");
     if (btn) {
       btn.textContent = currentTheme === "dark" ? "☀" : "☾";
-      btn.title = currentTheme === "dark" ? "切换晨雾瓷白" : "切换深夜模式";
+      btn.title = currentTheme === "dark" ? "切换浅色模式" : "切换深夜模式";
     }
     if (typeof broadcastVisualTheme === "function") {
       broadcastVisualTheme(currentTheme === "dark");
     }
   }
+  applyPalette(currentPalette);
   applyTheme(currentTheme);
 
   function createEmptyLiveStream() {
@@ -3291,23 +3534,55 @@ export const REMOTE_SPA_HTML = `<!doctype html>
       overlay.innerHTML =
         '<div class="tool-img-lightbox-top">' +
           '<span class="tool-img-lightbox-name">' + escapeHtml((cur.label || "image") + countText) + '</span>' +
-          '<button type="button" class="compact" id="toolImgLbClose" style="background:rgba(15,23,42,0.85);color:#f8fafc;border-color:rgba(255,255,255,0.22)">关闭</button>' +
+          '<button type="button" class="compact" id="toolImgLbClose" style="height:36px;padding:0 14px;border-radius:999px;background:rgba(255,255,255,0.16);color:#f8fafc;border-color:rgba(255,255,255,0.28);font-weight:600">✕ 关闭</button>' +
         '</div>' +
         '<div class="tool-img-lightbox-stage">' +
           (items.length > 1 ? '<button type="button" class="tool-img-lightbox-nav prev" id="toolImgLbPrev">‹</button>' : "") +
-          '<img src="' + escapeHtml(cur.dataUrl) + '" alt="' + escapeHtml(cur.label || "image") + '" />' +
+          '<img src="' + escapeHtml(cur.dataUrl) + '" alt="' + escapeHtml(cur.label || "image") + '" id="toolImgLbImg" />' +
           (items.length > 1 ? '<button type="button" class="tool-img-lightbox-nav next" id="toolImgLbNext">›</button>' : "") +
+        '</div>' +
+        '<div class="tool-img-lightbox-bottom">' +
+          '<button type="button" class="tool-img-lightbox-close-pill" id="toolImgLbCloseBottom">✕ 关闭预览</button>' +
         '</div>';
       const closeBtn = overlay.querySelector("#toolImgLbClose");
-      if (closeBtn) closeBtn.onclick = close;
+      if (closeBtn) closeBtn.onclick = (e) => { e.stopPropagation(); close(); };
+      const closeBottomBtn = overlay.querySelector("#toolImgLbCloseBottom");
+      if (closeBottomBtn) closeBottomBtn.onclick = (e) => { e.stopPropagation(); close(); };
+      const imgEl = overlay.querySelector("#toolImgLbImg");
+      if (imgEl) imgEl.onclick = close;
       const prevBtn = overlay.querySelector("#toolImgLbPrev");
       if (prevBtn) prevBtn.onclick = (e) => { e.stopPropagation(); idx = (idx - 1 + items.length) % items.length; renderStage(); };
       const nextBtn = overlay.querySelector("#toolImgLbNext");
       if (nextBtn) nextBtn.onclick = (e) => { e.stopPropagation(); idx = (idx + 1) % items.length; renderStage(); };
     };
 
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchActive = false;
+    overlay.addEventListener("touchstart", (ev) => {
+      if (ev.touches && ev.touches.length === 1) {
+        touchStartX = ev.touches[0].clientX;
+        touchStartY = ev.touches[0].clientY;
+        touchActive = true;
+      } else {
+        touchActive = false;
+      }
+    }, { passive: true });
+    overlay.addEventListener("touchend", (ev) => {
+      if (!touchActive || !ev.changedTouches || ev.changedTouches.length === 0) return;
+      touchActive = false;
+      const dx = ev.changedTouches[0].clientX - touchStartX;
+      const dy = ev.changedTouches[0].clientY - touchStartY;
+      if (dy > 65 && dy > Math.abs(dx) * 1.15) {
+        close();
+      } else if (items.length > 1 && Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        idx = dx < 0 ? (idx + 1) % items.length : (idx - 1 + items.length) % items.length;
+        renderStage();
+      }
+    }, { passive: true });
+
     overlay.onclick = (ev) => {
-      if (ev.target === overlay) close();
+      if (ev.target === overlay || ev.target === overlay.querySelector(".tool-img-lightbox-stage")) close();
     };
     renderStage();
     document.body.appendChild(overlay);
@@ -7063,6 +7338,30 @@ export const REMOTE_SPA_HTML = `<!doctype html>
     }
     const thoughtSel = document.getElementById("ctrlThoughtSelect");
     if (thoughtSel) thoughtSel.onchange = () => void patchActiveSession({ thoughtLevel: thoughtSel.value || null });
+
+    const paletteRow = el("div", {
+      style: "display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;margin-top:8px;border-top:1px solid var(--border);font-size:11px;color:var(--muted)"
+    }, [
+      el("span", { textContent: "外观色系" }),
+      el("div", { style: "display:flex;align-items:center;gap:6px" },
+        Object.keys(PALETTE_CANVAS).map((pid) => {
+          const item = PALETTE_CANVAS[pid];
+          const isAct = currentPalette === pid;
+          return el("button", {
+            type: "button",
+            title: item.label,
+            "aria-label": item.label,
+            style: "width:20px;height:20px;border-radius:50%;padding:0;cursor:pointer;background:" + item.dot + ";border:" + (isAct ? "2px solid var(--accent)" : "1px solid var(--border-strong)"),
+            onclick: () => {
+              applyPalette(pid);
+              renderControlsStrip();
+              showToast("已切换至 " + item.label);
+            }
+          });
+        })
+      )
+    ]);
+    strip.appendChild(paletteRow);
 
     if (
       state.capabilities.computerUse &&

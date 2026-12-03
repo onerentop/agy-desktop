@@ -17,12 +17,25 @@ export type AuthMethod = z.infer<typeof AuthMethodSchema>;
 export const ThemeModeSchema = z.enum(["dark", "light", "system"]);
 export type ThemeMode = z.infer<typeof ThemeModeSchema>;
 
+export const QUIET_LUXURY_PALETTES = [
+  "porcelain-air",
+  "linen-ecru",
+  "celadon-sage",
+  "titanium-slate",
+] as const;
+export type QuietLuxuryPalette = (typeof QUIET_LUXURY_PALETTES)[number];
+
+export function isQuietLuxuryPalette(palette: string): palette is QuietLuxuryPalette {
+  return (QUIET_LUXURY_PALETTES as readonly string[]).includes(palette);
+}
+
 export const PrismPaletteSchema = z.enum([
   "default",
   "deep-obsidian",
   "warm-charcoal",
   "light-crystal",
   "warm-alabaster",
+  ...QUIET_LUXURY_PALETTES,
 ]);
 export type PrismPalette = z.infer<typeof PrismPaletteSchema>;
 

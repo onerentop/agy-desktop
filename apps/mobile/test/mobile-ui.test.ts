@@ -20,7 +20,10 @@ import {
   SnippetsSheet,
 } from "../src/components/ComposerAssistOverlay.tsx";
 import { MarkdownView } from "../src/components/MarkdownView.tsx";
-import { MobileToolImageGallery } from "../src/components/MobileToolImageGallery.tsx";
+import {
+  MobileToolImageGallery,
+  setCachedMobileToolImage,
+} from "../src/components/MobileToolImageGallery.tsx";
 import { SessionTopologySheet } from "../src/components/MobileTopologyGraph.tsx";
 import { NewSessionModal } from "../src/components/NewSessionModal.tsx";
 import { PromptQueueBar } from "../src/components/PromptQueueBar.tsx";
@@ -43,6 +46,7 @@ import {
 import { resetMobileStoreForTest, useMobileStore } from "../src/stores/mobileStore.ts";
 import { formatRelativeTime, parseUnifiedDiffLines } from "../src/utils/format.ts";
 import { parseSafeMarkdown, sanitizeExternalUrl } from "../src/utils/markdown.ts";
+import { useThemeStore } from "../src/utils/theme.ts";
 import {
   buildSessionFamilyTree,
   computeDelegationFlowLayout,
@@ -1201,8 +1205,20 @@ describe("Mobile UI Screens & Components", () => {
 
     const flowLayout = computeDelegationFlowLayout({
       workers: [
-        { id: "w1", childSessionId: childA.id, title: "前端目录结构分析", role: "前端分析", status: "completed" },
-        { id: "w2", childSessionId: childB.id, title: "后端接口审计", role: "后端审计", status: "running" },
+        {
+          id: "w1",
+          childSessionId: childA.id,
+          title: "前端目录结构分析",
+          role: "前端分析",
+          status: "completed",
+        },
+        {
+          id: "w2",
+          childSessionId: childB.id,
+          title: "后端接口审计",
+          role: "后端审计",
+          status: "running",
+        },
       ],
     });
     expect(flowLayout.workerBoxes).toHaveLength(2);
@@ -1918,9 +1934,7 @@ describe("Mobile UI Screens & Components", () => {
     expect(previewSheetHtml).toContain("未发现活跃的本地 Dev Server");
 
     // 2. DiffScreen exposes snapshots rollback, git commit & file/line annotation buttons
-    const diffHtml = renderToStaticMarkup(
-      createElement(DiffScreen, { onJumpToChat: () => {} }),
-    );
+    const diffHtml = renderToStaticMarkup(createElement(DiffScreen, { onJumpToChat: () => {} }));
     expect(diffHtml).toContain("回滚快照");
     expect(diffHtml).toContain("提交变更");
     expect(diffHtml).toContain("批注文件 apps/mobile/src/App.tsx");
@@ -1952,9 +1966,7 @@ describe("Mobile UI Screens & Components", () => {
     expect(modalHtml).toContain("Claude Sonnet 4");
 
     // 4. HostsScreen renders Notification Prefs card & all new capability tags
-    const hostsHtml = renderToStaticMarkup(
-      createElement(HostsScreen, { onOpenPairNew: () => {} }),
-    );
+    const hostsHtml = renderToStaticMarkup(createElement(HostsScreen, { onOpenPairNew: () => {} }));
     expect(hostsHtml).toContain("notification-prefs-card");
     expect(hostsHtml).toContain("推送通知设置");
     expect(hostsHtml).toContain("待审批提醒");
@@ -2387,5 +2399,43 @@ describe("Mobile UI Screens & Components", () => {
     );
     expect(fallbackChatHtml).toContain("photo.jpg");
     expect(fallbackChatHtml).toContain("screen.png");
+  });
+
+  it("supports Quiet Luxury 4-palette switching in useThemeStore and HostsScreen", () => {
+    expect(useThemeStore.getState().palette).toBe("porcelain-air");
+    useThemeStore.getState().setPalette("linen-ecru");
+    expect(useThemeStore.getState().palette).toBe("linen-ecru");
+    useThemeStore.getState().setPalette("porcelain-air");
+
+    resetMobileStoreForTest();
+    const html = renderToStaticMarkup(createElement(HostsScreen, { onOpenPairNew: () => {} }));
+    expect(html).toContain("01 · 晨雾白瓷");
+    expect(html).toContain("02 · 亚麻羊皮");
+    expect(html).toContain("03 · 汝窑青瓷");
+    expect(html).toContain("04 · 雾银钛灰");
+  });
+
+  it("renders MobileToolImageGallery lightbox with safe-area padding and bottom close pill", () => {
+    useMobileStore.setState({
+      capabilities: {
+        ...useMobileStore.getState().capabilities,
+        toolImages: true,
+      },
+    });
+    setCachedMobileToolImage("sess-lb|/tmp/preview-check.png", {
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      fileName: "preview-check.png",
+    });
+    const html = renderToStaticMarkup(
+      createElement(MobileToolImageGallery, {
+        sessionId: "sess-lb",
+        initialLightboxIndex: 0,
+        images: [{ path: "/tmp/preview-check.png", label: "preview-check.png", pending: false }],
+      }),
+    );
+    expect(html).toContain("safe-area-inset-top");
+    expect(html).toContain("safe-area-inset-bottom");
+    expect(html).toContain('data-testid="lightbox-bottom-close"');
+    expect(html).toContain("关闭预览");
   });
 });

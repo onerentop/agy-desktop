@@ -1,10 +1,11 @@
-import type {
-  CloseBehavior,
-  HostPingResult,
-  PermissionMode,
-  PrismPalette,
-  SessionMode,
-  ThemeMode,
+import {
+  type CloseBehavior,
+  type HostPingResult,
+  isQuietLuxuryPalette,
+  type PermissionMode,
+  type PrismPalette,
+  type SessionMode,
+  type ThemeMode,
 } from "@agy-desktop/shared";
 import {
   Archive,
@@ -542,7 +543,10 @@ export function SettingsDialog() {
                         type="button"
                         onClick={() => void setTheme(mode)}
                         className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
-                          config.prismPalette === "default" && config.theme === mode
+                          (
+                            config.prismPalette === "default" ||
+                              isQuietLuxuryPalette(config.prismPalette)
+                          ) && config.theme === mode
                             ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
                         }`}
@@ -550,6 +554,84 @@ export function SettingsDialog() {
                         {t(key)}
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                {/* Quiet Luxury Minimalist Dual-Mode Palettes (Synced with Mobile) */}
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+                  <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                    <Palette className="h-3.5 w-3.5 text-[var(--prism-1)]" />
+                    <span>{t("quietLuxurySuiteTitle")}</span>
+                  </div>
+                  <p className="mb-3 text-[11px] text-[var(--text-muted)]">
+                    {t("quietLuxurySuiteDesc")}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        {
+                          id: "porcelain-air",
+                          labelKey: "palettePorcelainAir",
+                          subKey: "palettePorcelainAirSub",
+                          swatch: "var(--prism-swatch-porcelain-air)",
+                        },
+                        {
+                          id: "linen-ecru",
+                          labelKey: "paletteLinenEcru",
+                          subKey: "paletteLinenEcruSub",
+                          swatch: "var(--prism-swatch-linen-ecru)",
+                        },
+                        {
+                          id: "celadon-sage",
+                          labelKey: "paletteCeladonSage",
+                          subKey: "paletteCeladonSageSub",
+                          swatch: "var(--prism-swatch-celadon-sage)",
+                        },
+                        {
+                          id: "titanium-slate",
+                          labelKey: "paletteTitaniumSlate",
+                          subKey: "paletteTitaniumSlateSub",
+                          swatch: "var(--prism-swatch-titanium-slate)",
+                        },
+                      ] as Array<{
+                        id: PrismPalette;
+                        labelKey: string;
+                        subKey: string;
+                        swatch: string;
+                      }>
+                    ).map((preset) => {
+                      const active = config.prismPalette === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            void updateConfig({
+                              prismPalette: active ? "default" : preset.id,
+                              activePluginThemeId: null,
+                            });
+                          }}
+                          className={`prism-spring-btn flex items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                            active
+                              ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                          }`}
+                        >
+                          <span
+                            className="h-4 w-4 shrink-0 rounded-full border border-white/25 shadow-xs"
+                            style={{ background: preset.swatch }}
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-medium">
+                              {t(preset.labelKey)}
+                            </span>
+                            <span className="block truncate text-[10px] text-[var(--text-muted)]">
+                              {t(preset.subKey)}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
