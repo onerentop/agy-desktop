@@ -19,6 +19,9 @@ const CLOUDFLARED_PROBE_TIMEOUT_MS = 2_000;
 const CLOUDFLARED_START_TIMEOUT_MS = 20_000;
 const TRY_CLOUDFLARE_URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
 
+const VIRTUAL_INTERFACE_NAME_RE =
+  /(?:vmware|vmnet|vethernet|hyper-?v|default\s*switch|\bwsl\b|virtualbox|vboxnet|docker|podman|virbr|\bveth\b|^br-|cni\d*|mihomo|clash|sing-?box|flclash|metacube|wintun|v2ray|xray|nekoray|parallels|npcap|loopback|teredo|isatap|bluetooth|蓝牙)/i;
+
 /**
  * Checks whether an IPv4 address belongs to RFC1918 private LAN space:
  * 10.0.0.0/8, 172.16.0.0/12, or 192.168.0.0/16.
@@ -43,6 +46,25 @@ export function isTailscaleIpv4(addr: string): boolean {
   return second >= 64 && second <= 127 && third <= 255 && fourth <= 255;
 }
 
+/**
+ * Checks whether an IPv4 address belongs to RFC2544 benchmark space (198.18.0.0/15),
+ * widely used by Clash / Mihomo / sing-box TUN Fake-IP adapters and never reachable from LAN peers.
+ */
+export function isFakeIpOrBenchmarkIpv4(addr: string): boolean {
+  return /^198\.(18|19)\./.test(addr);
+}
+
+/**
+ * Identifies virtual / container / proxy-TUN network adapter names whose local subnets
+ * (e.g., VMware VMnet, Hyper-V vEthernet, WSL, Docker, VirtualBox, Mihomo/Clash) are
+ * host-only and unreachable from phones on the physical Wi-Fi/LAN.
+ */
+export function isVirtualInterfaceName(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  return VIRTUAL_INTERFACE_NAME_RE.test(trimmed);
+}
+
 export function classifyNetworkAddresses(
   interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces(),
 ): ClassifiedNetworkAddresses {
@@ -50,16 +72,22 @@ export function classifyNetworkAddresses(
   const tailscaleIps: string[] = [];
   const otherIps: string[] = [];
 
-  for (const entries of Object.values(interfaces)) {
+  for (const [ifaceName, entries] of Object.entries(interfaces)) {
     if (!entries) continue;
+    const isVirtualIface = isVirtualInterfaceName(ifaceName);
     for (const info of entries) {
       if (info.family !== "IPv4" || info.internal) continue;
       const addr = info.address.trim();
       if (!addr || addr.startsWith("169.254.")) continue;
+      if (isTailscaleIpv4(addr)) {
+        tailscaleIps.push(addr);
+        continue;
+      }
+      if (isVirtualIface || isFakeIpOrBenchmarkIpv4(addr)) {
+        continue;
+      }
       if (isLanIpv4(addr)) {
         lanIps.push(addr);
-      } else if (isTailscaleIpv4(addr)) {
-        tailscaleIps.push(addr);
       } else {
         otherIps.push(addr);
       }

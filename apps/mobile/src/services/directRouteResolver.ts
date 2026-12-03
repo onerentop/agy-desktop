@@ -10,7 +10,7 @@ export interface DirectRouteMatch {
   status: RemoteStatusResponse;
 }
 
-const DEFAULT_DIRECT_PROBE_TIMEOUT_MS = 1_200;
+export const DEFAULT_DIRECT_PROBE_TIMEOUT_MS = 600;
 
 /**
  * Filters and ranks candidate direct URLs advertised by desktop `/api/status`.

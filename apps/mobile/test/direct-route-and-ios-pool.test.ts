@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  DEFAULT_DIRECT_PROBE_TIMEOUT_MS,
   probeFastestDirectRoute,
   sanitizeDirectUrls,
 } from "../src/services/directRouteResolver.ts";
@@ -213,6 +214,110 @@ describe("Direct LAN auto-upgrade & iOS URLSession connection pooling", () => {
     expect(updatedHost?.directUrls).toContain("http://192.168.124.26:39393");
     expect(sseUrls.some((u) => u.startsWith("http://192.168.124.26:39393/api/events"))).toBe(true);
     expect(requestedUrls).toContain("POST https://agy.topren.top/t/host-1/api/direct-bootstrap");
+
+    // Subsequent API calls via ensureClientForActiveHost must stay on the upgraded LAN route
+    requestedUrls.length = 0;
+    await useMobileStore.getState().syncAll();
+    expect(requestedUrls.some((u) => u.includes("http://192.168.124.26:39393/api/sessions"))).toBe(true);
+    expect(requestedUrls.some((u) => u.includes("https://agy.topren.top/t/host-1/api/sessions"))).toBe(false);
+  });
+
+  it("never blocks connectActiveHost or probeHostLatency when LAN direct route hangs (away from home / no Local Network permission)", async () => {
+    expect(DEFAULT_DIRECT_PROBE_TIMEOUT_MS).toBe(600);
+    const seenDirectTimeouts: number[] = [];
+
+    const bridge: MobileBridge = {
+      mode: "native",
+      platform: "ios",
+      async fetch(req: NativeFetchRequest) {
+        if (req.url.startsWith("http://192.168.124.26:39393")) {
+          if (typeof req.timeoutMs === "number") {
+            seenDirectTimeouts.push(req.timeoutMs);
+          }
+          // Simulate an unreachable / iOS Local-Network-blocked LAN endpoint that hangs until timeout
+          await new Promise((r) => setTimeout(r, req.timeoutMs ?? 600));
+          throw new Error("LAN timeout");
+        }
+        if (req.url === "https://agy.topren.top/t/host-away/api/status") {
+          await new Promise((r) => setTimeout(r, 15));
+          return makeJsonResponse({
+            ok: true,
+            deviceId: "relay-dev-away",
+            label: "AGY iPhone",
+            pairedAt: 1,
+            allowRemoteFullAccess: false,
+            directUrls: ["http://192.168.124.26:39393"],
+            capabilities: {
+              projects: false,
+              models: false,
+              createSession: true,
+              updateSession: true,
+              diff: false,
+              plans: false,
+              approvals: false,
+              directBootstrap: true,
+            },
+          });
+        }
+        if (req.url.endsWith("/api/sessions")) {
+          return makeJsonResponse([]);
+        }
+        if (req.url.endsWith("/api/events/ticket")) {
+          return makeJsonResponse({ ticket: "tk-away", expiresInMs: 60_000 });
+        }
+        return makeJsonResponse({ ok: true });
+      },
+      async openSse(options) {
+        queueMicrotask(() => options.onOpen());
+        return { close: async () => {} };
+      },
+      async notifyApproval() {},
+      async haptic() {},
+      async scanQrCode() {
+        return { cancelled: true };
+      },
+      onAppResume() {
+        return () => {};
+      },
+    };
+
+    setMobileBridgeForTest(bridge);
+    const store = useMobileStore.getState();
+    const host = store.addOrUpdateHost({
+      name: "renwanga",
+      baseUrl: "https://agy.topren.top/t/host-away",
+      connectionKind: "tunnel",
+      token: "relay-jwt-token",
+      relayHostId: "host-away",
+    });
+    useMobileStore.setState((state) => ({
+      activeHostId: host.id,
+      hosts: state.hosts.map((h) =>
+        h.id === host.id
+          ? {
+              ...h,
+              directUrls: ["http://192.168.124.26:39393"],
+              directToken: "cached-lan-token",
+              directDeviceId: "direct-dev-away",
+            }
+          : h,
+      ),
+    }));
+
+    const connectStart = Date.now();
+    const ok = await useMobileStore.getState().connectActiveHost();
+    const connectElapsed = Date.now() - connectStart;
+    expect(ok).toBe(true);
+    expect(connectElapsed).toBeLessThan(350);
+    expect(useMobileStore.getState().activeRouteUpgraded).toBe(false);
+
+    const probeStart = Date.now();
+    const latencyMs = await useMobileStore.getState().probeHostLatency(host.id);
+    const probeElapsed = Date.now() - probeStart;
+    expect(latencyMs).not.toBeNull();
+    expect(probeElapsed).toBeLessThan(350);
+    expect(seenDirectTimeouts.length).toBeGreaterThanOrEqual(1);
+    expect(seenDirectTimeouts.every((t) => t === 600)).toBe(true);
   });
 
   it("verifies iOS AgyNativePlugin reuses a shared URLSession for HTTP/2 + TLS keep-alive", () => {

@@ -626,6 +626,76 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
           cidr: "100.88.12.9/10",
         },
       ],
+      "VMware Network Adapter VMnet1": [
+        {
+          address: "192.168.146.1",
+          netmask: "255.255.255.0",
+          family: "IPv4",
+          mac: "00:50:56:c0:00:01",
+          internal: false,
+          cidr: "192.168.146.1/24",
+        },
+      ],
+      "VMware Network Adapter VMnet8": [
+        {
+          address: "192.168.64.1",
+          netmask: "255.255.255.0",
+          family: "IPv4",
+          mac: "00:50:56:c0:00:08",
+          internal: false,
+          cidr: "192.168.64.1/24",
+        },
+      ],
+      "vEthernet (Default Switch)": [
+        {
+          address: "172.17.160.1",
+          netmask: "255.255.240.0",
+          family: "IPv4",
+          mac: "00:15:5d:01:02:03",
+          internal: false,
+          cidr: "172.17.160.1/20",
+        },
+      ],
+      "vEthernet (WSL)": [
+        {
+          address: "172.26.0.1",
+          netmask: "255.255.240.0",
+          family: "IPv4",
+          mac: "00:15:5d:01:02:04",
+          internal: false,
+          cidr: "172.26.0.1/20",
+        },
+      ],
+      vboxnet0: [
+        {
+          address: "192.168.56.1",
+          netmask: "255.255.255.0",
+          family: "IPv4",
+          mac: "0a:00:27:00:00:00",
+          internal: false,
+          cidr: "192.168.56.1/24",
+        },
+      ],
+      docker0: [
+        {
+          address: "172.17.0.1",
+          netmask: "255.255.0.0",
+          family: "IPv4",
+          mac: "02:42:ac:11:00:01",
+          internal: false,
+          cidr: "172.17.0.1/16",
+        },
+      ],
+      Mihomo: [
+        {
+          address: "198.18.0.1",
+          netmask: "255.255.0.0",
+          family: "IPv4",
+          mac: "00:00:00:00:00:00",
+          internal: false,
+          cidr: "198.18.0.1/16",
+        },
+      ],
     };
 
     const classified = classifyNetworkAddresses(fakeIfaces);
