@@ -5,6 +5,7 @@ import {
   postPinnedHttpsJson,
   type PinnedHttpsWebhookTarget,
 } from "./botGatewayService.ts";
+import { proxyFetch } from "./networkProxy.ts";
 
 export const DEFAULT_REMOTE_PUSH_CONFIG: RemotePushConfig = {
   barkEnabled: false,
@@ -167,7 +168,7 @@ export class RemotePushService {
     pinnedPostImpl?: typeof postPinnedHttpsJson;
   }) {
     this.hasCustomFetch = Boolean(options?.fetchImpl);
-    this.fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+    this.fetchImpl = options?.fetchImpl ?? proxyFetch;
     this.validateWebhookUrl = options?.validateWebhookUrl ?? assertSafeHttpsWebhookUrl;
     this.pinnedPostImpl = options?.pinnedPostImpl ?? postPinnedHttpsJson;
   }

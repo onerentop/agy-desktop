@@ -1,7 +1,28 @@
 import net from "node:net";
 import type { NetworkProxyConfig, ProxyTestResult } from "@agy-desktop/shared";
-import { session } from "electron";
+import { app, net as electronNet, session } from "electron";
 import { PREVIEW_SESSION_PARTITION } from "./security.ts";
+
+/**
+ * Outbound fetch wrapper for Electron main process services.
+ * Routes through Chromium's network stack (`electron.net.fetch`) once the app is ready so
+ * `session.defaultSession.setProxy(...)` rules (`direct` / `system` / `fixed_servers` +
+ * `proxyBypassRules`) are respected automatically; safely falls back to `globalThis.fetch`
+ * in Node/Vitest environments or before `app.isReady()`.
+ */
+export function proxyFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  if (
+    typeof electronNet?.fetch === "function" &&
+    typeof app?.isReady === "function" &&
+    app.isReady()
+  ) {
+    return electronNet.fetch(
+      input as Parameters<typeof electronNet.fetch>[0],
+      init as Parameters<typeof electronNet.fetch>[1],
+    );
+  }
+  return globalThis.fetch(input, init);
+}
 
 /**
  * Applies the active NetworkProxyConfig to both Electron's defaultSession
@@ -64,11 +85,11 @@ export async function testProxyConnectivity(proxy: NetworkProxyConfig): Promise<
       };
     }
 
-    // For system/direct mode, probe well-known HTTPS endpoint reachability via fetch HEAD
+    // For system/direct mode, probe well-known HTTPS endpoint reachability via proxyFetch HEAD
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
     try {
-      const res = await fetch("https://generativelanguage.googleapis.com/", {
+      const res = await proxyFetch("https://generativelanguage.googleapis.com/", {
         method: "HEAD",
         signal: ctrl.signal,
       });

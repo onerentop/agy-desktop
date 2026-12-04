@@ -55,10 +55,18 @@ afterEach(() => {
 
 describe("P0-2 Git Delivery Loop, Merge Readiness Checks & Security", () => {
   it("guards every gitDelivery:* IPC handler with assertTrustedIpcSender and restricts external PR URL protocols", () => {
-    const ipcSource = fs.readFileSync(
+    const ipcDir = path.resolve(process.cwd(), "electron/main/ipc");
+    const ipcContextSource = fs.readFileSync(path.join(ipcDir, "context.ts"), "utf8");
+    expect(ipcContextSource).toContain("assertTrustedIpcSender(ev)");
+
+    const ipcFiles = [
       path.resolve(process.cwd(), "electron/main/ipc.ts"),
-      "utf8",
-    );
+      ...fs
+        .readdirSync(ipcDir)
+        .filter((f) => f.endsWith(".ts"))
+        .map((f) => path.join(ipcDir, f)),
+    ];
+    const ipcSource = ipcFiles.map((f) => fs.readFileSync(f, "utf8")).join("\n");
     const requiredChannels = [
       "gitDelivery:listBranches",
       "gitDelivery:checkoutBranch",
@@ -75,11 +83,14 @@ describe("P0-2 Git Delivery Loop, Merge Readiness Checks & Security", () => {
     for (const channel of requiredChannels) {
       const idx = ipcSource.indexOf(`"${channel}"`);
       expect(idx, `Missing IPC channel registration: ${channel}`).toBeGreaterThan(-1);
-      const snippet = ipcSource.slice(idx, idx + 450);
+      const before = ipcSource.slice(Math.max(0, idx - 32), idx);
+      const after = ipcSource.slice(idx, idx + 450);
+      const usesTrustedHelper = /handleTrusted\s*\(\s*$/.test(before);
+      const callsGuardDirectly = after.includes("assertTrustedIpcSender(ev)");
       expect(
-        snippet,
-        `IPC channel '${channel}' must call assertTrustedIpcSender(ev)`,
-      ).toContain("assertTrustedIpcSender(ev)");
+        usesTrustedHelper || callsGuardDirectly,
+        `IPC channel '${channel}' must be registered via handleTrusted(...) or call assertTrustedIpcSender(ev)`,
+      ).toBe(true);
     }
 
     // URL protocol guardrail

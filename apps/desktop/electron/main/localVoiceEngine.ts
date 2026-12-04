@@ -9,6 +9,7 @@ import type {
   VoiceLocalModelState,
   VoiceModelProgressEvent,
 } from "@agy-desktop/shared";
+import { proxyFetch } from "./networkProxy.ts";
 
 const MODEL_IDLE_UNLOAD_MS = 10 * 60 * 1000;
 const MODEL_DOWNLOAD_OVERHEAD_BYTES = 4 * 1024 * 1024;
@@ -59,7 +60,7 @@ async function fetchModelWithSafeRedirects(
 ): Promise<Response> {
   let currentUrl = validateVoiceModelDownloadUrl(initialUrl).toString();
   for (let hop = 0; hop <= MODEL_MAX_REDIRECTS; hop += 1) {
-    const res = await fetch(currentUrl, {
+    const res = await proxyFetch(currentUrl, {
       redirect: "manual",
       signal,
       headers: { "User-Agent": "AGY-Desktop/0.1.0" },

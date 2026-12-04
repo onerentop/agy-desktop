@@ -20,6 +20,7 @@ import {
   type RelayConnectionStatus,
   type RelayLoginInput,
 } from "@agy-desktop/shared";
+import { proxyFetch } from "./networkProxy.ts";
 import type { SecretStore } from "./secrets.ts";
 
 const RELAY_AUTH_TOKEN_SECRET = "relay-tunnel-auth-token";
@@ -277,7 +278,7 @@ export class RelayTunnelClient {
     const endpoint = input.register ? `${relayUrl}/relay/auth/register` : `${relayUrl}/relay/auth/login`;
     let response: Response;
     try {
-      response = await fetch(endpoint, {
+      response = await proxyFetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password }),

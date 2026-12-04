@@ -207,6 +207,17 @@ export class AcpSessionPool {
     return [...this.runtimes.keys()];
   }
 
+  getSessionBackendId(sessionId: string): string | undefined {
+    const direct = this.runtimeBackendIds.get(sessionId);
+    if (direct) return direct;
+    const orchIdx = sessionId.indexOf("::orch::");
+    if (orchIdx >= 0) {
+      const parsed = sessionId.slice(orchIdx + "::orch::".length).trim();
+      if (parsed) return parsed;
+    }
+    return undefined;
+  }
+
   hasWarmStandby(): boolean {
     this.pruneDeadEntries();
     for (const entry of this.sharedHosts.values()) {
@@ -789,18 +800,33 @@ export class AcpSessionPool {
   /**
    * Stops and removes only runtimes and shared hosts belonging to `backendId`,
    * leaving all other ProviderInstance runtimes and active sessions untouched.
+   * When `options.isBusy` is provided, busy session slots are preserved until their
+   * active turn finishes (notifying `options.onDeferred`) and matching shared hosts
+   * are retired rather than force-stopped while still referenced.
    */
-  async closeBackendRuntimes(backendId: string): Promise<void> {
+  async closeBackendRuntimes(
+    backendId: string,
+    options?: {
+      isBusy?: (slotId: string) => boolean;
+      onDeferred?: (slotId: string) => void;
+    },
+  ): Promise<void> {
     const targetId = backendId.trim();
     if (!targetId) return;
 
+    const preserveBusy = typeof options?.isBusy === "function";
     const matchingHostKeys = new Set<string>();
     const hostsToStop: AcpProcessHost[] = [];
     for (const [key, entry] of this.sharedHosts.entries()) {
       if (entry.backendId === targetId) {
         matchingHostKeys.add(key);
         this.sharedHosts.delete(key);
-        hostsToStop.push(entry.host);
+        if (preserveBusy) {
+          entry.retired = true;
+          this.retiredHosts.add(entry.host);
+        } else {
+          hostsToStop.push(entry.host);
+        }
       }
     }
 
@@ -830,11 +856,23 @@ export class AcpSessionPool {
       }
     }
 
+    const slotsToClose: string[] = [];
+    for (const slotId of matchingSlotIds) {
+      if (preserveBusy && (options.isBusy?.(slotId) || this.runtimes.get(slotId)?.isTurnActive)) {
+        options.onDeferred?.(slotId);
+      } else {
+        slotsToClose.push(slotId);
+      }
+    }
+
     await Promise.allSettled([
       ...standbysToDispose.map((entry) => this.disposeProjectStandbyEntry(entry)),
-      ...[...matchingSlotIds].map((slotId) => this.closeSession(slotId)),
+      ...slotsToClose.map((slotId) => this.closeSession(slotId)),
       ...hostsToStop.map((host) => host.stop()),
     ]);
+    if (preserveBusy) {
+      await this.cleanupRetiredHostsIfIdle();
+    }
   }
 
   async stopAll(): Promise<void> {

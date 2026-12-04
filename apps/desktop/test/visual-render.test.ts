@@ -576,10 +576,7 @@ describe("Visual Replies Stage 1 — shared visualRender, VisualRenderStore, MCP
     expect(genDoc).toContain(GENUI_SANDBOX_CSP);
     expect(enforceHtmlCsp("<head></head><body>hi</body>")).toContain(GENUI_SANDBOX_CSP);
 
-    for (const rel of [
-      "src/features/chat/VisualRenderCard.tsx",
-      "src/features/chat/GenUiCard.tsx",
-    ]) {
+    for (const rel of ["src/features/chat/VisualRenderCard.tsx", "src/components/GenUiCard.tsx"]) {
       const src = fs.readFileSync(path.resolve(process.cwd(), rel), "utf8");
       expect(src, `${rel} must never use allow-same-origin`).not.toContain("allow-same-origin");
       const sandboxes = [...src.matchAll(/sandbox="([^"]*)"/g)].map((m) => m[1]);
@@ -721,7 +718,11 @@ describe("Visual Replies Stage 1 — shared visualRender, VisualRenderStore, MCP
         "Created At: 2026-11-30T03:21:13-08:00\nCompleted At: 2026-11-30T03:21:15-08:00\n" +
         JSON.stringify({
           ok: true,
-          visualRender: { visualId: "vis_a7ab4ee459dd9508bef0de13", title: "验收图表", height: 640 },
+          visualRender: {
+            visualId: "vis_a7ab4ee459dd9508bef0de13",
+            title: "验收图表",
+            height: 640,
+          },
         }),
     });
     expect(prefixed).toEqual({

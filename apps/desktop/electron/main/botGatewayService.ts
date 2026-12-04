@@ -15,6 +15,7 @@ import type {
 } from "@agy-desktop/shared";
 import type { AgentBridge } from "./agentBridge.ts";
 import type { RustHostClient } from "./hostClient.ts";
+import { proxyFetch } from "./networkProxy.ts";
 import type { SecretStore } from "./secrets.ts";
 
 export interface BotApprovalAction {
@@ -548,7 +549,7 @@ class TelegramBotAdapter implements BotChannelAdapter {
     const token = this.getCfg().botToken.trim();
     if (!token) return;
     try {
-      await fetch(`https://api.telegram.org/bot${token}/deleteWebhook?drop_pending_updates=false`, {
+      await proxyFetch(`https://api.telegram.org/bot${token}/deleteWebhook?drop_pending_updates=false`, {
         method: "POST",
         signal: signal ?? AbortSignal.timeout(8_000),
       });
@@ -561,7 +562,7 @@ class TelegramBotAdapter implements BotChannelAdapter {
     const token = this.getCfg().botToken.trim();
     if (!token || !callbackId) return;
     try {
-      await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+      await proxyFetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -586,7 +587,7 @@ class TelegramBotAdapter implements BotChannelAdapter {
       `工具: ${req.toolTitle}`,
       ...(req.reason ? [`说明: ${req.reason.slice(0, 300)}`] : []),
     ].join("\n");
-    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    const res = await proxyFetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -612,7 +613,7 @@ class TelegramBotAdapter implements BotChannelAdapter {
     if (!token) return { ok: false, error: "Telegram botToken is empty" };
     const chunks = splitBotMessageChunks(text, 3500);
     for (const chunk of chunks) {
-      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      const res = await proxyFetch(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ chat_id: chatId, text: chunk }),
@@ -631,7 +632,7 @@ class TelegramBotAdapter implements BotChannelAdapter {
       return { ok: false, channel: "telegram", message: "Missing Telegram Bot Token" };
     }
     try {
-      const res = await fetch(`https://api.telegram.org/bot${token}/getMe`, {
+      const res = await proxyFetch(`https://api.telegram.org/bot${token}/getMe`, {
         signal: AbortSignal.timeout(8000),
       });
       const json = (await res.json()) as { ok?: boolean; result?: { username?: string }; description?: string };
@@ -819,7 +820,7 @@ class FeishuBotAdapter implements BotChannelAdapter {
     const appSecret = cfg.appSecret.trim();
     if (appId && appSecret) {
       try {
-        const resp = await fetch(
+        const resp = await proxyFetch(
           "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
           {
             method: "POST",
@@ -1302,7 +1303,7 @@ export class BotGatewayService {
         await this.telegramAdapter.deleteWebhook(controller.signal);
         this.telegramWebhookCleared = true;
       }
-      const res = await fetch(
+      const res = await proxyFetch(
         `https://api.telegram.org/bot${cfg.botToken.trim()}/getUpdates?timeout=0&offset=${this.telegramOffset}`,
         { signal: controller.signal },
       );

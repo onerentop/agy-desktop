@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { proxyFetch } from "./networkProxy.ts";
 
 const MAX_CACHE_ENTRIES = 800;
 const TRANSLATE_TIMEOUT_MS = 5_000;
@@ -151,7 +152,7 @@ async function defaultFetch(
     signal: AbortSignal;
   },
 ): Promise<{ ok: boolean; status?: number; json: () => Promise<unknown> }> {
-  return await globalThis.fetch(url, init);
+  return await proxyFetch(url, init);
 }
 
 class HttpStatusError extends Error {

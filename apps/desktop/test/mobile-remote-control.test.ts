@@ -1977,6 +1977,7 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
         },
       });
       activeServers.push(srv);
+      srv.setAllowRemoteFullAccess(true);
       const st = await srv.start(0);
       const base = `http://127.0.0.1:${st.port}`;
 
@@ -2396,6 +2397,7 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
               ],
       });
       activeServers.push(srv);
+      srv.setAllowRemoteFullAccess(true);
       const st = await srv.start(0);
       serverBoundPort = st.port;
       const base = `http://127.0.0.1:${st.port}`;
@@ -2768,6 +2770,7 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
       onPushConfigChanged: onPushChanged,
       pushFetchImpl: mockFetch,
     });
+    server.setAllowRemoteFullAccess(true);
     const status = await server.start(0);
     try {
       const base = `http://127.0.0.1:${status.port}`;
@@ -3296,6 +3299,7 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
         };
       },
     });
+    srv.setAllowRemoteFullAccess(true);
     const st = await srv.start(0);
     try {
       const base = `http://127.0.0.1:${st.port}`;
@@ -3343,5 +3347,177 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
     } finally {
       await srv.stop();
     }
+  });
+
+  it("blocks /api/computer/grant, snapshot rollback, and git commit with 403 when allowRemoteFullAccess is disabled", async () => {
+    const sess = makeSession({ id: "sess-gate-1", title: "Gate Test" });
+    const grantSpy = vi.fn(async () => ({
+      enabled: true,
+      sessionId: sess.id,
+      leaseRemainingSteps: 10,
+      leaseExpiresAt: Date.now() + 60_000,
+    }));
+    const rollbackSpy = vi.fn(async () => ({ ok: true, rolledBackPaths: ["src/a.ts"] }));
+    const commitSpy = vi.fn(async () => ({ ok: true, commitHash: "deadbeef" }));
+    const pushChangedSpy = vi.fn();
+    const orchestratorSpy = vi.fn(async () => ({
+      orchestratorSettings: {
+        plannerBackendId: "claude-code",
+        plannerModelId: null,
+        plannerThoughtLevel: null,
+        executorBackendId: "codex",
+        executorModelId: null,
+        executorThoughtLevel: null,
+      },
+      sessionOrchestratorOverrides: {},
+    }));
+    const audits: Array<{ action: string; detail?: Record<string, unknown> }> = [];
+
+    const srv = new LanWebUiServer({
+      listSessions: async () => [sess],
+      getSessionTranscript: async () => ({
+        session: sess,
+        blocks: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+        isRunning: false,
+      }),
+      sendPrompt: async () => ({ turnId: "t1" }),
+      cancelTurn: async () => {},
+      respondPermission: async () => {},
+      respondAsk: async () => {},
+      grantComputerLease: grantSpy,
+      listSessionSnapshots: async () => [
+        {
+          id: "snap-1",
+          sessionId: sess.id,
+          turnId: "turn-1",
+          relPath: "src/a.ts",
+          op: "modified",
+          preHash: "h1",
+          postHash: "h2",
+          preBlobOid: "b1",
+          diffHunks: [],
+          rolledBack: false,
+          createdAt: Date.now(),
+        },
+      ],
+      rollbackSessionTurn: rollbackSpy,
+      commitSessionChanges: commitSpy,
+      onPushConfigChanged: pushChangedSpy,
+      updateOrchestratorSettings: orchestratorSpy,
+      onAudit: (action, _summary, detail) => {
+        audits.push({ action, detail });
+      },
+    });
+    activeServers.push(srv);
+    const st = await srv.start(0);
+    const base = `http://127.0.0.1:${st.port}`;
+
+    const pairJson = (await (
+      await fetch(`${base}/api/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: st.pairingCode, label: "iPhone Gate" }),
+      })
+    ).json()) as { token: string };
+    const headers = {
+      Authorization: `Bearer ${pairJson.token}`,
+      "Content-Type": "application/json",
+    };
+
+    // Default allowRemoteFullAccess=false must reject all 3 high-risk write/control routes with 403
+    const grantBlocked = await fetch(`${base}/api/computer/grant`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sessionId: sess.id, maxSteps: 10, ttlSeconds: 60 }),
+    });
+    expect(grantBlocked.status).toBe(403);
+    expect(grantSpy).not.toHaveBeenCalled();
+
+    const rollbackBlocked = await fetch(
+      `${base}/api/sessions/${sess.id}/snapshots/turn-1/rollback`,
+      { method: "POST", headers },
+    );
+    expect(rollbackBlocked.status).toBe(403);
+    expect(rollbackSpy).not.toHaveBeenCalled();
+
+    const commitBlocked = await fetch(`${base}/api/sessions/${sess.id}/git/commit`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ message: "feat: blocked commit" }),
+    });
+    expect(commitBlocked.status).toBe(403);
+    expect(commitSpy).not.toHaveBeenCalled();
+
+    const pushBlocked = await fetch(`${base}/api/push-settings`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ barkEnabled: true, barkUrl: "https://api.day.app/blockedKey" }),
+    });
+    expect(pushBlocked.status).toBe(403);
+    expect(pushChangedSpy).not.toHaveBeenCalled();
+
+    const orchestratorBlocked = await fetch(`${base}/api/models/orchestrator`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ orchestratorSettings: { plannerBackendId: "claude-code" } }),
+    });
+    expect(orchestratorBlocked.status).toBe(403);
+    expect(orchestratorSpy).not.toHaveBeenCalled();
+
+    const blockedActions = audits
+      .filter((a) => a.action === "lan.permission_escalation_blocked")
+      .map((a) => String(a.detail?.action ?? ""));
+    expect(blockedActions).toEqual([
+      "POST /api/computer/grant",
+      `POST /api/sessions/${sess.id}/snapshots/turn-1/rollback`,
+      `POST /api/sessions/${sess.id}/git/commit`,
+      "PUT /api/push-settings",
+      "PATCH /api/models/orchestrator",
+    ]);
+
+    // Enabling allowRemoteFullAccess permits all 5 routes
+    srv.setAllowRemoteFullAccess(true);
+
+    const grantOk = await fetch(`${base}/api/computer/grant`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ sessionId: sess.id, maxSteps: 10, ttlSeconds: 60 }),
+    });
+    expect(grantOk.status).toBe(200);
+    expect(grantSpy).toHaveBeenCalledTimes(1);
+
+    const rollbackOk = await fetch(
+      `${base}/api/sessions/${sess.id}/snapshots/turn-1/rollback`,
+      { method: "POST", headers },
+    );
+    expect(rollbackOk.status).toBe(200);
+    expect(rollbackSpy).toHaveBeenCalledTimes(1);
+
+    const commitOk = await fetch(`${base}/api/sessions/${sess.id}/git/commit`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ message: "feat: allowed commit" }),
+    });
+    expect(commitOk.status).toBe(200);
+    expect(commitSpy).toHaveBeenCalledTimes(1);
+
+    const pushOk = await fetch(`${base}/api/push-settings`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ barkEnabled: true, barkUrl: "https://api.day.app/allowedKey" }),
+    });
+    expect(pushOk.status).toBe(200);
+    expect(pushChangedSpy).toHaveBeenCalledTimes(1);
+
+    const orchestratorOk = await fetch(`${base}/api/models/orchestrator`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ orchestratorSettings: { plannerBackendId: "claude-code" } }),
+    });
+    expect(orchestratorOk.status).toBe(200);
+    expect(orchestratorSpy).toHaveBeenCalledTimes(1);
   });
 });

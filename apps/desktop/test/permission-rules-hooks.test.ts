@@ -52,10 +52,18 @@ function resolveFreshHostCoreBinary(): string | undefined {
 
 describe("P0-1 Declarative Permission Rules & Lifecycle Hooks Security", () => {
   it("guards all newly registered permissions:* and hooks:* IPC handlers with assertTrustedIpcSender", () => {
-    const ipcSource = fs.readFileSync(
+    const ipcDir = path.resolve(process.cwd(), "electron/main/ipc");
+    const ipcContextSource = fs.readFileSync(path.join(ipcDir, "context.ts"), "utf8");
+    expect(ipcContextSource).toContain("assertTrustedIpcSender(ev)");
+
+    const ipcFiles = [
       path.resolve(process.cwd(), "electron/main/ipc.ts"),
-      "utf8",
-    );
+      ...fs
+        .readdirSync(ipcDir)
+        .filter((f) => f.endsWith(".ts"))
+        .map((f) => path.join(ipcDir, f)),
+    ];
+    const ipcSource = ipcFiles.map((f) => fs.readFileSync(f, "utf8")).join("\n");
     const requiredChannels = [
       "permissions:listRules",
       "permissions:upsertRule",
@@ -70,11 +78,14 @@ describe("P0-1 Declarative Permission Rules & Lifecycle Hooks Security", () => {
     for (const channel of requiredChannels) {
       const idx = ipcSource.indexOf(`"${channel}"`);
       expect(idx, `Missing IPC channel registration: ${channel}`).toBeGreaterThan(-1);
-      const snippet = ipcSource.slice(idx, idx + 450);
+      const before = ipcSource.slice(Math.max(0, idx - 32), idx);
+      const after = ipcSource.slice(idx, idx + 450);
+      const usesTrustedHelper = /handleTrusted\s*\(\s*$/.test(before);
+      const callsGuardDirectly = after.includes("assertTrustedIpcSender(ev)");
       expect(
-        snippet,
-        `IPC channel '${channel}' must call assertTrustedIpcSender(ev)`,
-      ).toContain("assertTrustedIpcSender(ev)");
+        usesTrustedHelper || callsGuardDirectly,
+        `IPC channel '${channel}' must be registered via handleTrusted(...) or call assertTrustedIpcSender(ev)`,
+      ).toBe(true);
     }
 
     // Fail-closed runtime verification on assertTrustedIpcSender

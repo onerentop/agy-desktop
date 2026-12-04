@@ -311,6 +311,7 @@ describe("Phase 3b — Multi-channel Webhook Push & DingTalk/Generic HMAC signin
     const pub = server.getPublicPushConfig();
     expect(pub.webhookSecret).toBe("");
     expect(pub.hasWebhookSecret).toBe(true);
+    server.setAllowRemoteFullAccess(true);
 
     // Simulate desktop server HTTP lifecycle and verify GET/PUT redaction
     const status = await server.start(0);

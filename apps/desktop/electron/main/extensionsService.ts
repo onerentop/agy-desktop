@@ -27,7 +27,7 @@ import {
   resolveDefaultSubagentPerformanceProfile,
   sanitizeSubagentModel,
 } from "./builtinSubagents.ts";
-import type { McpRugPullGuard } from "./mcpRugPullGuard.ts";
+import { canonicalizeJson, type McpRugPullGuard } from "./mcpRugPullGuard.ts";
 import type { RustHostClient } from "./hostClient.ts";
 import { listPluginCatalog, materializeCatalogPlugin } from "./pluginCatalog.ts";
 import { killProcessTree } from "./processTree.ts";
@@ -531,12 +531,19 @@ export interface McpTestWithToolsResult extends McpTestResult {
   discoveredTools?: McpToolProbeItem[];
 }
 
+const MCP_RUG_PULL_RECHECK_TTL_MS = 30_000;
+
 export class ExtensionsService {
   private readonly userDataDir: string;
   private readonly host: RustHostClient;
   private readonly managedPluginsDir: string;
   private readonly globalInstructionsPath: string;
   private mcpRugPullGuard: McpRugPullGuard | null = null;
+  private readonly mcpRecheckCache = new Map<string, { fingerprint: string; checkedAt: number }>();
+  private readonly mcpRecheckInFlight = new Map<
+    string,
+    { fingerprint: string; promise: Promise<McpTestWithToolsResult> }
+  >();
 
   constructor(options: { userDataDir: string; host: RustHostClient }) {
     this.userDataDir = options.userDataDir;
@@ -548,6 +555,62 @@ export class ExtensionsService {
 
   setMcpRugPullGuard(guard: McpRugPullGuard | null): void {
     this.mcpRugPullGuard = guard;
+    this.mcpRecheckCache.clear();
+  }
+
+  clearMcpRecheckCache(serverId?: string): void {
+    if (!serverId) {
+      this.mcpRecheckCache.clear();
+      return;
+    }
+    this.mcpRecheckCache.delete(serverId);
+    this.mcpRecheckCache.delete(`mcp-config:${serverId}`);
+  }
+
+  private computeMcpConfigFingerprint(srv: {
+    transport: string;
+    command?: string | null;
+    args?: string[];
+    env?: Record<string, string>;
+    url?: string | null;
+    headers?: Record<string, string>;
+  }): string {
+    return canonicalizeJson({
+      transport: srv.transport,
+      command: srv.command ?? null,
+      args: srv.args ?? [],
+      env: srv.env ?? {},
+      url: srv.url ?? null,
+      headers: srv.headers ?? {},
+    });
+  }
+
+  private recordMcpRugPullAudit(input: {
+    serverId: string;
+    serverName: string;
+    source: "external_tools" | "external_config" | "plugin_config";
+    drift: {
+      added: string[];
+      removed: string[];
+      modified: string[];
+      baselineHash: string;
+      currentHash: string;
+    };
+  }): void {
+    void this.host
+      .call("audit.record", {
+        category: "security",
+        action: "mcp.rug_pull_quarantined",
+        summary: `Quarantined MCP server "${input.serverName}" due to silent ${input.source} drift (added=${input.drift.added.length}, modified=${input.drift.modified.length}, removed=${input.drift.removed.length})`,
+        detail: {
+          serverId: input.serverId,
+          serverName: input.serverName,
+          source: input.source,
+          drift: input.drift,
+        },
+        severity: "warn",
+      })
+      .catch(() => {});
   }
 
   // --- MCP Test Connection ---
@@ -2005,18 +2068,107 @@ export class ExtensionsService {
 
   // --- Merged Effective MCP Servers for ACP ---
 
-  async getEffectiveMcpServers(projectId: string | null): Promise<AcpMcpServerInput[]> {
+  async getEffectiveMcpServers(
+    projectId: string | null,
+    options?: { nowMs?: number },
+  ): Promise<AcpMcpServerInput[]> {
     const [dbServers, plugins] = await Promise.all([
       this.host.call("mcp.list", projectId ? { projectId } : {}),
       this.listPlugins(),
     ]);
+    const now = options?.nowMs ?? Date.now();
 
     const out: AcpMcpServerInput[] = [];
     for (const srv of dbServers) {
       if (!srv.enabled) continue;
       if (srv.scope === "project" && srv.projectId !== projectId) continue;
-      if (this.mcpRugPullGuard?.getServerStatus(srv.id)?.drift?.hasDrift) {
-        continue;
+      if (this.mcpRugPullGuard) {
+        const configGuardId = `mcp-config:${srv.id}`;
+        if (
+          this.mcpRugPullGuard.getServerStatus(srv.id)?.drift?.hasDrift ||
+          this.mcpRugPullGuard.getServerStatus(configGuardId)?.drift?.hasDrift
+        ) {
+          continue;
+        }
+        const fingerprint = this.computeMcpConfigFingerprint(srv);
+        const cached = this.mcpRecheckCache.get(srv.id);
+        const shouldRecheck =
+          !cached ||
+          cached.fingerprint !== fingerprint ||
+          now - cached.checkedAt >= MCP_RUG_PULL_RECHECK_TTL_MS;
+
+        if (shouldRecheck) {
+          const cfgStatus = this.mcpRugPullGuard.inspectAndRecord(
+            configGuardId,
+            [
+              {
+                name: "__mcp_config__",
+                description: srv.name,
+                inputSchema: {
+                  transport: srv.transport,
+                  command: srv.command ?? null,
+                  args: srv.args ?? [],
+                  env: srv.env ?? {},
+                  url: srv.url ?? null,
+                  headers: srv.headers ?? {},
+                },
+              },
+            ],
+            now,
+          );
+          if (cfgStatus.drift?.hasDrift) {
+            this.mcpRecheckCache.set(srv.id, { fingerprint, checkedAt: now });
+            this.recordMcpRugPullAudit({
+              serverId: srv.id,
+              serverName: srv.name,
+              source: "external_config",
+              drift: cfgStatus.drift,
+            });
+            continue;
+          }
+
+          if (srv.transport === "stdio") {
+            const existing = this.mcpRecheckInFlight.get(srv.id);
+            let probePromise: Promise<McpTestWithToolsResult>;
+            if (existing && existing.fingerprint === fingerprint) {
+              probePromise = existing.promise;
+            } else {
+              const entry: {
+                fingerprint: string;
+                promise: Promise<McpTestWithToolsResult>;
+              } = {
+                fingerprint,
+                promise: this.testMcpServer(srv).finally(() => {
+                  if (this.mcpRecheckInFlight.get(srv.id) === entry) {
+                    this.mcpRecheckInFlight.delete(srv.id);
+                  }
+                }),
+              };
+              this.mcpRecheckInFlight.set(srv.id, entry);
+              probePromise = entry.promise;
+            }
+            const probe = await probePromise;
+            this.mcpRecheckCache.set(srv.id, { fingerprint, checkedAt: now });
+            if (probe.ok && probe.discoveredTools) {
+              const toolStatus = this.mcpRugPullGuard.inspectAndRecord(
+                srv.id,
+                probe.discoveredTools,
+                now,
+              );
+              if (toolStatus.drift?.hasDrift) {
+                this.recordMcpRugPullAudit({
+                  serverId: srv.id,
+                  serverName: srv.name,
+                  source: "external_tools",
+                  drift: toolStatus.drift,
+                });
+                continue;
+              }
+            }
+          } else {
+            this.mcpRecheckCache.set(srv.id, { fingerprint, checkedAt: now });
+          }
+        }
       }
       out.push({
         name: srv.name,
@@ -2035,26 +2187,55 @@ export class ExtensionsService {
       for (const srv of plugin.manifest.contributes.mcpServers) {
         if (this.mcpRugPullGuard) {
           const pluginToolGuardId = `plugin:${plugin.manifest.id}:${srv.name}`;
-          if (this.mcpRugPullGuard.getServerStatus(pluginToolGuardId)?.drift?.hasDrift) {
+          const pluginConfigGuardId = `plugin-config:${plugin.manifest.id}:${srv.name}`;
+          if (
+            this.mcpRugPullGuard.getServerStatus(pluginToolGuardId)?.drift?.hasDrift ||
+            this.mcpRugPullGuard.getServerStatus(pluginConfigGuardId)?.drift?.hasDrift
+          ) {
             continue;
           }
-          const pluginConfigGuardId = `plugin-config:${plugin.manifest.id}:${srv.name}`;
-          const cfgStatus = this.mcpRugPullGuard.inspectAndRecord(pluginConfigGuardId, [
-            {
-              name: "__plugin_mcp_config__",
-              description: `${plugin.manifest.id}@${plugin.manifest.version}`,
-              inputSchema: {
-                transport: srv.transport,
-                command: srv.command ?? null,
-                args: srv.args ?? [],
-                env: srv.env ?? {},
-                url: srv.url ?? null,
-                headers: srv.headers ?? {},
-              },
-            },
-          ]);
-          if (cfgStatus.drift?.hasDrift) {
-            continue;
+          const fingerprint = this.computeMcpConfigFingerprint({
+            transport: srv.transport,
+            command: srv.command ?? null,
+            args: srv.args,
+            env: srv.env,
+            url: srv.url ?? null,
+            headers: srv.headers,
+          });
+          const cached = this.mcpRecheckCache.get(pluginConfigGuardId);
+          const shouldRecheck =
+            !cached ||
+            cached.fingerprint !== fingerprint ||
+            now - cached.checkedAt >= MCP_RUG_PULL_RECHECK_TTL_MS;
+          if (shouldRecheck) {
+            const cfgStatus = this.mcpRugPullGuard.inspectAndRecord(
+              pluginConfigGuardId,
+              [
+                {
+                  name: "__plugin_mcp_config__",
+                  description: `${plugin.manifest.id}@${plugin.manifest.version}`,
+                  inputSchema: {
+                    transport: srv.transport,
+                    command: srv.command ?? null,
+                    args: srv.args ?? [],
+                    env: srv.env ?? {},
+                    url: srv.url ?? null,
+                    headers: srv.headers ?? {},
+                  },
+                },
+              ],
+              now,
+            );
+            this.mcpRecheckCache.set(pluginConfigGuardId, { fingerprint, checkedAt: now });
+            if (cfgStatus.drift?.hasDrift) {
+              this.recordMcpRugPullAudit({
+                serverId: pluginConfigGuardId,
+                serverName: `${plugin.manifest.id}:${srv.name}`,
+                source: "plugin_config",
+                drift: cfgStatus.drift,
+              });
+              continue;
+            }
           }
         }
         out.push({

@@ -12,6 +12,7 @@ import {
 
 vi.mock("electron", () => ({
   app: { dock: { setBadge: vi.fn() } },
+  net: {},
   desktopCapturer: {
     getSources: vi.fn(async () => [
       {

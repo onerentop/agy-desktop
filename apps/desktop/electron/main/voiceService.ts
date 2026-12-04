@@ -12,6 +12,7 @@ import {
   type VoiceSynthesizeResult,
 } from "@agy-desktop/shared";
 import { LocalVoiceEngine } from "./localVoiceEngine.ts";
+import { proxyFetch } from "./networkProxy.ts";
 import type { SecretStore } from "./secrets.ts";
 
 const VOICE_STT_API_KEY_SECRET = "voice-stt-api-key";
@@ -395,7 +396,7 @@ export class VoiceService {
       headers.Authorization = `Bearer ${apiKey}`;
     }
 
-    const response = await fetch(validation.normalizedUrl, {
+    const response = await proxyFetch(validation.normalizedUrl, {
       method: "POST",
       headers,
       body: form,
