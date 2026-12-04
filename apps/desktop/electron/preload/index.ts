@@ -22,7 +22,7 @@ const agyDesktop: AgyDesktopApi = {
   auth: {
     getBinaryStatus: () => ipcRenderer.invoke("auth:getBinaryStatus"),
     getStatus: () => ipcRenderer.invoke("auth:getStatus"),
-    getQuotaStatus: () => ipcRenderer.invoke("auth:getQuotaStatus"),
+    getQuotaStatus: (options) => ipcRenderer.invoke("auth:getQuotaStatus", options),
     fetchOfficialQuota: (options) => ipcRenderer.invoke("auth:fetchOfficialQuota", options),
     openCliUsage: () => ipcRenderer.invoke("auth:openCliUsage"),
     startOAuthLogin: (mode) => ipcRenderer.invoke("auth:startOAuthLogin", mode),
@@ -588,6 +588,22 @@ const agyDesktop: AgyDesktopApi = {
     setDefault: (id) => ipcRenderer.invoke("backends:setDefault", id),
     openAuthTerminal: (backendId) => ipcRenderer.invoke("backends:openAuthTerminal", backendId),
     installBridge: (backendId) => ipcRenderer.invoke("backends:installBridge", backendId),
+    refreshModels: (backendId) => ipcRenderer.invoke("backends:refreshModels", backendId),
+    searchRegistry: (query) => ipcRenderer.invoke("backends:searchRegistry", query),
+    installRegistryAgent: (input) =>
+      ipcRenderer.invoke("backends:installRegistryAgent", input),
+    uninstallRegistryAgent: (backendId) =>
+      ipcRenderer.invoke("backends:uninstallRegistryAgent", backendId),
+    startAuth: (input) => ipcRenderer.invoke("backends:startAuth", input),
+    respondUrlAuth: (input) => ipcRenderer.invoke("backends:respondUrlAuth", input),
+    submitAuthCode: (input) => ipcRenderer.invoke("backends:submitAuthCode", input),
+    saveAuthCredentials: (input) => ipcRenderer.invoke("backends:saveAuthCredentials", input),
+    verifyAuth: (backendId) => ipcRenderer.invoke("backends:verifyAuth", backendId),
+    cancelAuth: (backendId) => ipcRenderer.invoke("backends:cancelAuth", backendId),
+    logout: (backendId) => ipcRenderer.invoke("backends:logout", backendId),
+    listExternalSessions: (input) => ipcRenderer.invoke("backends:listExternalSessions", input),
+    importExternalSession: (input) => ipcRenderer.invoke("backends:importExternalSession", input),
+    deleteExternalSession: (input) => ipcRenderer.invoke("backends:deleteExternalSession", input),
   },
   issueTriggers: {
     list: (projectId) => ipcRenderer.invoke("issueTriggers:list", projectId ?? null),

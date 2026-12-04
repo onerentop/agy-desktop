@@ -1,6 +1,7 @@
 import type {
   AppNotification,
   AttachmentInput,
+  BackendAuthFlowState,
   LauncherAction,
   ModelOption,
   SlashCommand,
@@ -96,6 +97,7 @@ export type AcpNormalizedEvent =
   | {
       type: "config_options_updated";
       sessionId: string;
+      backendId?: string;
       models: ModelOption[];
       currentModelId: string | null;
       currentThoughtLevel: string | null;
@@ -142,4 +144,6 @@ export type AcpNormalizedEvent =
   | { type: "todos_updated"; sessionId: string }
   | { type: "artifacts_updated"; sessionId: string }
   | { type: "plan_updated"; sessionId: string }
+  | { type: "backend_auth_updated"; state: BackendAuthFlowState }
+  | { type: "backends_updated" }
   | { type: "error"; sessionId: string; message: string; code?: string };

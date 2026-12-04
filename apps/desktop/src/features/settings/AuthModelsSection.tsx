@@ -1,4 +1,5 @@
 import {
+  type AgentBackendStatus,
   type AuthMethod,
   type AuthProfile,
   buildSelectableModelCatalog,
@@ -7,7 +8,9 @@ import {
   getSupportedEffortsForModel,
   isAnyOrchestratorModel,
   isCloudOrchestratorModel,
+  isConfiguredProviderInstance,
   isCustomOrchestratorModel,
+  resolveBackendModelCatalog,
   resolveEffectiveOrchestratorPair,
   type TokenUsageStats,
 } from "@agy-desktop/shared";
@@ -41,7 +44,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 import { OfficialQuotaBars } from "../quota/OfficialQuotaBars.tsx";
-import { AgentBackendsPanel } from "./AgentBackendsPanel.tsx";
+import { AddProviderInstanceDialog } from "./providers/AddProviderInstanceDialog.tsx";
+import { ProviderInstanceDetail } from "./providers/ProviderInstanceDetail.tsx";
+import {
+  getProviderAccentCssVar,
+  getProviderShortBadge,
+} from "./providers/providerPresets.ts";
 
 const AUTH_METHODS: Array<{ id: AuthMethod; labelKey: string }> = [
   { id: "oauth-personal", labelKey: "authMethodPersonal" },
@@ -74,6 +82,8 @@ export function AuthModelsSection({
   const authProfiles = useAppStore((s) => s.authProfiles);
   const quotaStatus = useAppStore((s) => s.quotaStatus);
   const models = useAppStore((s) => s.models);
+  const backendModels = useAppStore((s) => s.backendModels);
+  const refreshBackendModels = useAppStore((s) => s.refreshBackendModels);
 
   const updateConfig = useAppStore((s) => s.updateConfig);
   const refreshAuthAndBinary = useAppStore((s) => s.refreshAuthAndBinary);
@@ -112,6 +122,62 @@ export function AuthModelsSection({
   const [usageStats, setUsageStats] = useState<TokenUsageStats | null>(null);
   const [fetchingOfficialQuota, setFetchingOfficialQuota] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  const [selectedProviderId, setSelectedProviderId] = useState<string>("antigravity");
+  const [addProviderOpen, setAddProviderOpen] = useState(false);
+  const [activatingId, setActivatingId] = useState<string | null>(null);
+  const saveBackend = useAppStore((s) => s.saveBackend);
+
+  useEffect(() => {
+    void loadBackends();
+  }, [loadBackends]);
+
+  const persistedBackendIds = useMemo(
+    () => new Set((config.agentBackends ?? []).map((b) => b.id)),
+    [config.agentBackends],
+  );
+  const configuredProviders = useMemo(() => {
+    const list = backends.filter((b) => isConfiguredProviderInstance(b, persistedBackendIds));
+    if (!list.some((b) => b.id === "antigravity")) {
+      return [
+        {
+          id: "antigravity",
+          kind: "antigravity" as const,
+          label: "Antigravity (Built-in)",
+          enabled: true,
+          builtin: true,
+          configured: true,
+          available: binaryStatus?.found ?? true,
+          resolvedPath: binaryStatus?.path ?? null,
+          version: binaryStatus?.version ?? null,
+          error: null,
+          capabilities: {
+            supportsProfileIsolation: true,
+            supportsQuota: true,
+            supportsPrewarmPool: true,
+            supportsMcpServers: true,
+            supportsCustomAuth: true,
+          },
+        } satisfies AgentBackendStatus,
+        ...list,
+      ];
+    }
+    return list;
+  }, [backends, persistedBackendIds, binaryStatus]);
+
+  const detectedUnconfigured = useMemo(
+    () =>
+      backends.filter(
+        (b) => !isConfiguredProviderInstance(b, persistedBackendIds) && b.available,
+      ),
+    [backends, persistedBackendIds],
+  );
+
+  const selectedProvider = useMemo(
+    () =>
+      configuredProviders.find((b) => b.id === selectedProviderId) ??
+      configuredProviders[0],
+    [configuredProviders, selectedProviderId],
+  );
 
   const loadUsage = useCallback(async (days: number) => {
     const res = await window.agyDesktop.stats.tokenUsage(days).catch(() => null);
@@ -174,6 +240,7 @@ export function AuthModelsSection({
 
   const [orchPopoverRole, setOrchPopoverRole] = useState<"planner" | "executor" | null>(null);
   const [orchCustomModelDraft, setOrchCustomModelDraft] = useState("");
+  const [orchSyncingBackend, setOrchSyncingBackend] = useState(false);
   const orchSectionRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -242,6 +309,21 @@ export function AuthModelsSection({
     [backends],
   );
 
+  const resolvedBackendModelsMap = useMemo(() => {
+    const map: Record<string, typeof models> = {};
+    for (const b of backends) {
+      map[b.id] = resolveBackendModelCatalog({
+        backendId: b.id,
+        backendKind: b.kind,
+        agyModels: models,
+        cachedBackendModels: backendModels,
+        customModels: b.customModels,
+        learnedOptions: config.learnedBackendModelOptions?.[b.id],
+      });
+    }
+    return map;
+  }, [backends, models, backendModels, config.learnedBackendModelOptions]);
+
   const effectivePair = useMemo(
     () =>
       resolveEffectiveOrchestratorPair({
@@ -249,8 +331,15 @@ export function AuthModelsSection({
         models,
         cliLabels: config.cachedCliModelLabels,
         backendLabels,
+        backendModels: resolvedBackendModelsMap,
       }),
-    [config.orchestratorSettings, models, config.cachedCliModelLabels, backendLabels],
+    [
+      config.orchestratorSettings,
+      models,
+      config.cachedCliModelLabels,
+      backendLabels,
+      resolvedBackendModelsMap,
+    ],
   );
 
   const selectedModelObj =
@@ -524,7 +613,137 @@ export function AuthModelsSection({
   const showInstallGuide = versionStatus === "missing" || versionStatus === "outdated";
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4 md:flex-row md:items-start">
+      {/* Master Sidebar: Configured Provider Instances */}
+      <aside className="w-full shrink-0 space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-2.5 md:sticky md:top-0 md:w-60">
+        <div className="flex items-center justify-between px-1.5 pt-0.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Providers ({configuredProviders.length})
+          </span>
+          <button
+            type="button"
+            onClick={() => setAddProviderOpen(true)}
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-2 py-1 text-[11px] font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90"
+          >
+            <Plus className="h-3 w-3" />
+            <span>添加</span>
+          </button>
+        </div>
+
+        <div className="space-y-1">
+          {configuredProviders.map((provider) => {
+            const active = selectedProvider?.id === provider.id;
+            const isDefault = (config.defaultBackendId ?? "antigravity") === provider.id;
+            const isReady =
+              provider.enabled && provider.available && provider.authState !== "auth_required";
+            const statusDotClass = !provider.enabled
+              ? "bg-[var(--text-muted)]"
+              : !provider.available
+                ? "bg-[var(--status-error)]"
+                : provider.authState === "auth_required"
+                  ? "bg-[var(--status-warning)]"
+                  : "bg-[var(--status-success)]";
+            return (
+              <button
+                key={provider.id}
+                type="button"
+                onClick={() => setSelectedProviderId(provider.id)}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                  active
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-mono text-[10px] font-semibold text-[var(--text-primary)]"
+                  style={{
+                    borderColor: active
+                      ? getProviderAccentCssVar(provider.accentColor)
+                      : undefined,
+                  }}
+                >
+                  {getProviderShortBadge(provider.kind, provider.label)}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-xs font-medium">{provider.label}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+                    <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass}`} />
+                    <span className="truncate">
+                      {!provider.enabled
+                        ? "已禁用"
+                        : isReady
+                          ? isDefault
+                            ? "默认 · 就绪"
+                            : "已就绪"
+                          : !provider.available
+                            ? "未就绪"
+                            : "需鉴权"}
+                    </span>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {detectedUnconfigured.length > 0 && (
+          <div className="border-t border-[var(--border-subtle)] pt-2">
+            <div className="mb-1.5 px-1.5 text-[10px] font-medium text-[var(--text-muted)]">
+              本机已检测到可用 CLI
+            </div>
+            <div className="space-y-1">
+              {detectedUnconfigured.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={activatingId === item.id}
+                  onClick={async () => {
+                    setActivatingId(item.id);
+                    try {
+                      await saveBackend({
+                        id: item.id,
+                        kind: item.kind,
+                        label: item.label,
+                        enabled: true,
+                        configured: true,
+                        command: item.command ?? null,
+                        args: item.args,
+                        env: item.env,
+                        source: "builtin",
+                      });
+                      setSelectedProviderId(item.id);
+                      showToast(`已添加 ${item.label}`, "success");
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : String(err), "error");
+                    } finally {
+                      setActivatingId(null);
+                    }
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-dashed border-[var(--border-subtle)] px-2.5 py-1.5 text-left text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                >
+                  <span className="truncate">{item.label}</span>
+                  <span className="shrink-0 text-[10px] text-[var(--accent-neutral)]">
+                    {activatingId === item.id ? "添加中..." : "+ 接入"}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </aside>
+
+      {/* Detail Pane */}
+      <div className="min-w-0 flex-1">
+        {selectedProvider && selectedProvider.id !== "antigravity" ? (
+          <ProviderInstanceDetail
+            status={selectedProvider}
+            onRemoved={() => setSelectedProviderId("antigravity")}
+            onSelectBackend={(id) => setSelectedProviderId(id)}
+          />
+        ) : (
+          <div className="flex flex-col gap-4">
       {/* 0. Active OAuth Code Paste Card — pinned at very top so users never miss Step 2/2 */}
       {oauthUrl && (
         <section
@@ -1293,51 +1512,199 @@ export function AuthModelsSection({
                             </div>
                           )}
 
-                          {isNonAgyBackend ? (
-                            <div className="space-y-2">
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  void handleSelectOrchRole(row.role, "", null);
-                                  setOrchPopoverRole(null);
-                                }}
-                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                                  !row.info.modelId
-                                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                }`}
-                              >
-                                <span>使用后端默认模型 (Default)</span>
-                                {!row.info.modelId && <Check className="h-3.5 w-3.5 shrink-0" />}
-                              </button>
-                              <div className="flex items-center gap-1.5 px-1">
-                                <input
-                                  type="text"
-                                  value={orchCustomModelDraft}
-                                  onChange={(ev) => setOrchCustomModelDraft(ev.target.value)}
-                                  onKeyDown={(ev) => {
-                                    if (ev.key === "Enter") {
-                                      ev.preventDefault();
-                                      void handleSelectOrchRole(row.role, orchCustomModelDraft, null);
-                                      setOrchPopoverRole(null);
-                                    }
-                                  }}
-                                  placeholder="可选模型 ID（如 gpt-5.4 / claude-opus-4-6）"
-                                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-neutral)]"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    void handleSelectOrchRole(row.role, orchCustomModelDraft, null);
-                                    setOrchPopoverRole(null);
-                                  }}
-                                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                                >
-                                  应用
-                                </button>
-                              </div>
-                            </div>
+                          {isNonAgyBackend && roleBackendId ? (
+                            (() => {
+                              const roleModels = resolvedBackendModelsMap[roleBackendId] ?? [];
+                              const selectedNonAgyModel = roleModels.find(
+                                (m) => m.id === row.info.modelId,
+                              );
+                              const nonAgyEfforts =
+                                selectedNonAgyModel?.thoughtLevels.length
+                                  ? selectedNonAgyModel.thoughtLevels
+                                  : (roleModels.find((m) => m.thoughtLevels.length > 0)
+                                      ?.thoughtLevels ?? []);
+                              return (
+                                <div className="space-y-2">
+                                  <div className="flex items-center justify-between gap-2 px-1">
+                                    <span className="truncate text-[10.5px] text-[var(--text-muted)]">
+                                      {roleBackendLabel}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={orchSyncingBackend}
+                                      onClick={() => {
+                                        setOrchSyncingBackend(true);
+                                        void refreshBackendModels(roleBackendId)
+                                          .then((res) => {
+                                            if (!res.ok) {
+                                              showToast(res.error ?? "同步模型失败", "error");
+                                            } else if (res.count > 0) {
+                                              showToast(
+                                                t("backendModelsSyncedToast", {
+                                                  backend: roleBackendLabel ?? roleBackendId,
+                                                  count: res.count,
+                                                }),
+                                                "success",
+                                              );
+                                            } else {
+                                              showToast(
+                                                t("backendModelsPresetToast", {
+                                                  backend: roleBackendLabel ?? roleBackendId,
+                                                }),
+                                                "info",
+                                              );
+                                            }
+                                          })
+                                          .finally(() => setOrchSyncingBackend(false));
+                                      }}
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                                    >
+                                      <RefreshCw
+                                        className={`h-3 w-3 ${orchSyncingBackend ? "animate-spin" : ""}`}
+                                      />
+                                      <span>
+                                        {orchSyncingBackend
+                                          ? t("syncingBackendModels")
+                                          : t("syncBackendModels")}
+                                      </span>
+                                    </button>
+                                  </div>
+                                  <div className="max-h-40 space-y-0.5 overflow-y-auto">
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        void handleSelectOrchRole(row.role, "", null);
+                                        setOrchPopoverRole(null);
+                                      }}
+                                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                        !row.info.modelId
+                                          ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                      }`}
+                                    >
+                                      <span>使用后端默认模型 (Default)</span>
+                                      {!row.info.modelId && <Check className="h-3.5 w-3.5 shrink-0" />}
+                                    </button>
+                                    {roleModels.map((m) => {
+                                      const picked = m.id === row.info.modelId;
+                                      return (
+                                        <button
+                                          key={m.id}
+                                          type="button"
+                                          role="menuitem"
+                                          onClick={() => {
+                                            const defaultEff =
+                                              m.thoughtLevels.length > 0
+                                                ? (m.thoughtLevels.find(
+                                                    (e) =>
+                                                      e.value ===
+                                                      (row.role === "planner" ? "high" : "medium"),
+                                                  )?.value ??
+                                                  m.thoughtLevels[0]?.value ??
+                                                  null)
+                                                : null;
+                                            void handleSelectOrchRole(row.role, m.id, defaultEff);
+                                          }}
+                                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                            picked
+                                              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                          }`}
+                                        >
+                                          <span className="truncate">{m.name}</span>
+                                          {picked && <Check className="h-3.5 w-3.5 shrink-0" />}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                  {nonAgyEfforts.length > 0 && (
+                                    <div className="border-t border-[var(--border-subtle)] pt-2">
+                                      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                        {t("reasoningLevel")}
+                                      </div>
+                                      <div className="flex flex-wrap gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            void handleSelectOrchRole(
+                                              row.role,
+                                              row.info.modelId,
+                                              null,
+                                            );
+                                          }}
+                                          className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                                            !row.info.thoughtLevel
+                                              ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                              : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                          }`}
+                                        >
+                                          {t("defaultEffortLabel")}
+                                        </button>
+                                        {nonAgyEfforts.map((eff) => {
+                                          const effSelected = row.info.thoughtLevel === eff.value;
+                                          return (
+                                            <button
+                                              key={eff.value}
+                                              type="button"
+                                              onClick={() => {
+                                                void handleSelectOrchRole(
+                                                  row.role,
+                                                  row.info.modelId,
+                                                  eff.value,
+                                                );
+                                                setOrchPopoverRole(null);
+                                              }}
+                                              className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                                                effSelected
+                                                  ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                                  : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                              }`}
+                                            >
+                                              {eff.label}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
+                                  <div className="flex items-center gap-1.5 border-t border-[var(--border-subtle)] px-1 pt-2">
+                                    <input
+                                      type="text"
+                                      value={orchCustomModelDraft}
+                                      onChange={(ev) => setOrchCustomModelDraft(ev.target.value)}
+                                      onKeyDown={(ev) => {
+                                        if (ev.key === "Enter") {
+                                          ev.preventDefault();
+                                          void handleSelectOrchRole(
+                                            row.role,
+                                            orchCustomModelDraft,
+                                            null,
+                                          );
+                                          setOrchPopoverRole(null);
+                                        }
+                                      }}
+                                      placeholder="可选模型 ID（如 gpt-5.4 / claude-opus-4-6）"
+                                      className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-neutral)]"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        void handleSelectOrchRole(
+                                          row.role,
+                                          orchCustomModelDraft,
+                                          null,
+                                        );
+                                        setOrchPopoverRole(null);
+                                      }}
+                                      className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                    >
+                                      应用
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })()
                           ) : (
                             <>
                               <div className="max-h-48 space-y-0.5 overflow-y-auto">
@@ -1857,9 +2224,15 @@ export function AuthModelsSection({
           </>
         )}
       </section>
+          </div>
+        )}
+      </div>
 
-      {/* Multi-Agent ACP Runtime Backends */}
-      <AgentBackendsPanel />
+      <AddProviderInstanceDialog
+        open={addProviderOpen}
+        onClose={() => setAddProviderOpen(false)}
+        onCreated={(newId) => setSelectedProviderId(newId)}
+      />
     </div>
   );
 }

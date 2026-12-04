@@ -491,6 +491,8 @@ pub struct QuotaSummaryStatsRow {
     pub window_24h: QuotaWindowSummaryRow,
     pub window_7d: QuotaWindowSummaryRow,
     pub by_model_group: Vec<QuotaModelGroupUsageRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scoped_backend_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4795,11 +4797,15 @@ impl Database {
         })
     }
 
-    pub fn stats_quota_summary(&self) -> Result<QuotaSummaryStatsRow> {
+    pub fn stats_quota_summary(&self, backend_id: Option<&str>) -> Result<QuotaSummaryStatsRow> {
         let now = now_ms();
         let cutoff_5h = now - 5 * 60 * 60 * 1000;
         let cutoff_24h = now - 24 * 60 * 60 * 1000;
         let cutoff_7d = now - 7 * 24 * 60 * 60 * 1000;
+        let normalized_backend = backend_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
 
         let mut stmt = self.conn.prepare(
             "SELECT t.started_at, t.input_tokens, t.output_tokens, t.thinking_tokens,
@@ -4808,6 +4814,7 @@ impl Database {
              FROM turns t
              INNER JOIN sessions s ON s.id = t.session_id
              WHERE t.started_at >= ?1
+               AND (?2 IS NULL OR COALESCE(NULLIF(TRIM(s.backend_id), ''), 'antigravity') = ?2)
              ORDER BY t.started_at ASC",
         )?;
 
@@ -4844,7 +4851,7 @@ impl Database {
 
         let mut group_map = std::collections::BTreeMap::<String, QuotaModelGroupUsageRow>::new();
 
-        let rows = stmt.query_map(params![cutoff_7d], |row| {
+        let rows = stmt.query_map(params![cutoff_7d, normalized_backend.as_deref()], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, i64>(1)?,
@@ -4938,6 +4945,7 @@ impl Database {
             window_24h: w24,
             window_7d: w7,
             by_model_group,
+            scoped_backend_id: normalized_backend,
         })
     }
 
@@ -8303,7 +8311,7 @@ mod tests {
             )
             .expect("backdate t4");
 
-        let summary = db.stats_quota_summary().expect("quota summary");
+        let summary = db.stats_quota_summary(None).expect("quota summary");
         assert_eq!(summary.window_5h.turns, 1);
         assert_eq!(summary.window_5h.total_tokens, 1_700);
         assert_eq!(summary.window_24h.turns, 2);

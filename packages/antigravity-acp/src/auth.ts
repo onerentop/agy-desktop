@@ -152,6 +152,7 @@ export class AntigravityAuthManager {
       stdio: ["pipe", "pipe", "pipe"],
       env,
       windowsHide: true,
+      windowsVerbatimArguments: Boolean(spec.windowsVerbatimArguments),
       detached: process.platform !== "win32",
     });
 

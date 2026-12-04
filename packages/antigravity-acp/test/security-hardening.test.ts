@@ -39,9 +39,11 @@ describe("antigravity-acp security hardening", () => {
     }
 
     if (process.platform === "win32") {
-      // Safe .cmd works
+      // Safe .cmd works with /d /s /c + verbatim quoting
       const safe = resolveAgySpawnSpec("C:\\tools\\agy.cmd", ["acp", "--disable-telemetry"]);
-      expect(safe.args.slice(0, 3)).toEqual(["/d", "/c", "C:\\tools\\agy.cmd"]);
+      expect(safe.windowsVerbatimArguments).toBe(true);
+      expect(safe.args.slice(0, 3)).toEqual(["/d", "/s", "/c"]);
+      expect(safe.args[3]).toBe('"C:\\tools\\agy.cmd acp --disable-telemetry"');
 
       // Metacharacters in binaryPath or args are rejected
       for (const badPath of [

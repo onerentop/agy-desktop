@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -6,22 +6,37 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type AcpAccountTier,
+  AcpAuthenticationRequiredError,
   type AcpMcpServerInput,
+  AcpProcessHost,
+  AcpRuntimeCoordinator,
   AcpSessionPool,
   type AcpSessionRuntime,
   type AgyProfile,
   AntigravityAuthManager,
   BUILTIN_AGENT_BACKENDS,
   buildAgyEnv,
+  buildTerminalAuthInvocation,
+  CLAUDE_QUOTA_CACHE_TTL_MS,
   cleanupCliQuotaHome,
   cleanupManagedAgentFiles,
+  cleanupTempDirWithRetry,
   clearAgyBinaryCache,
+  DEFAULT_PROVIDER_QUOTA_429_COOLDOWN_MS,
   enrichNodeStdioMcpServers,
   ensureLoopbackNoProxy,
+  fetchClaudeOAuthQuota,
+  fetchOfficialAcpRegistry,
+  fetchProviderOfficialQuota,
+  formatClaudeSubscriptionTierName,
   getBackendCapabilities,
+  hasBackendRuntimeConfigChanged,
   installManagedBackendBridge,
+  installRegistryAgentPackage,
   isAgyAuthRequiredOutput,
+  isOfficialAntigravityRegistryId,
   isOAuthPlanAuthMethod,
+  killProcessTree,
   materializeBackendShadowHome,
   mergeBackendConfigs,
   normalizeRelativeReadPath,
@@ -32,18 +47,30 @@ import {
   probeAllBackends,
   probeBackendStatus,
   probeCliModelLabels,
+  probeProviderOfficialQuotaCapability,
+  type ProviderQuotaFetchResult,
   probeSystemKeychainAgyAccount,
+  readInstalledRegistryReceipt,
   removeNativeSessionFiles,
   resolveAgyBinary,
+  resolveAgySpawnSpec,
   resolveBackendAuthCommandHint,
+  resolveBackendLogicalCommand,
   resolveBackendSpawnSpec,
+  resolveClaudeOAuthCredentials,
   sanitizeBackendEnv,
   snapshotKeychainTokenToProfile,
   sweepStaleTempDirsAsync,
+  toRegistryAgentSummary,
+  uninstallRegistryAgentFiles,
   validateBackendCommand,
+  validateElicitationUrl,
 } from "@agy-desktop/antigravity-acp";
 import {
+  type AcpAuthMethod,
+  type AcpDistributionPreference,
   type AcpNormalizedEvent,
+  type AcpRegistryAgentSummary,
   type AgentBackendConfig,
   AgentBackendConfigSchema,
   type AgentBackendKind,
@@ -54,6 +81,9 @@ import {
   type AttachmentInput,
   type AuthProfile,
   type AuthStatus,
+  type BackendAuthFlowState,
+  type BackendAuthState,
+  type BackendNativeSessionCaps,
   type CliModelLabel,
   type ContextCheckpoint,
   CUSTOM_ORCHESTRATOR_MODEL_ID,
@@ -61,6 +91,7 @@ import {
   type CustomSubagent,
   classifyModelGroup,
   type EffectiveOrchestratorPair,
+  type ExternalAcpSessionEntry,
   extractToolCallImagePaths,
   type InstructionsSnapshot,
   isAnyOrchestratorModel,
@@ -80,14 +111,19 @@ import {
   type Project,
   parseSessionContextRefs,
   type QueuedPromptItem,
+  type QuotaModelGroupUsage,
   type QuotaStatus,
+  type QuotaSummaryStats,
+  type QuotaWindowSummary,
   type RateLimitNotice,
   resolveAccountTierMultiple,
+  resolveBackendModelCatalog,
   resolveEffectiveOrchestratorPair,
   type SendPromptInput,
   type Session,
   type SessionTodo,
   type SlashCommand,
+  type ThoughtLevelOption,
   type TodoInput,
   type ToolImageSource,
   type TranscriptBlock,
@@ -787,6 +823,52 @@ export class AgentBridge {
   private readonly cleanedManagedProfiles = new Set<string>();
   private readonly notifiedUntrustedHooks = new Set<string>();
   private readonly approvedToolImagePaths = new Set<string>();
+  private readonly runtimeCoordinator = new AcpRuntimeCoordinator();
+  private readonly backendAuthMeta = new Map<
+    string,
+    {
+      authState: BackendAuthState;
+      authMethods: AcpAuthMethod[];
+      canLogout: boolean;
+      agentVersion: string | null;
+      nativeSessions?: BackendNativeSessionCaps;
+    }
+  >();
+  private readonly authFlowsByBackend = new Map<
+    string,
+    {
+      attemptId: string;
+      state: BackendAuthFlowState;
+      host?: AcpProcessHost;
+      pendingUrlPrompt?: {
+        flowId: string;
+        authUrl: string;
+        resolve: (res: { action: "accept" | "decline" }) => void;
+      };
+      authChild?: ChildProcess;
+      unsubTerminalExit?: () => void;
+    }
+  >();
+  private authTerminalLauncher: {
+    create: (opts: {
+      cwd: string;
+      title: string;
+      env: Record<string, string>;
+    }) => { id: string; cwd: string };
+    onExit: (cb: (ev: { id: string; exitCode: number | null }) => void) => () => void;
+  } | null = null;
+  private readonly probeGraceWaiters = new Map<string, () => void>();
+
+  setAuthTerminalLauncher(launcher: {
+    create: (opts: {
+      cwd: string;
+      title: string;
+      env: Record<string, string>;
+    }) => { id: string; cwd: string };
+    onExit: (cb: (ev: { id: string; exitCode: number | null }) => void) => () => void;
+  }): void {
+    this.authTerminalLauncher = launcher;
+  }
 
   getApprovedToolImagePaths(): ReadonlySet<string> {
     return this.approvedToolImagePaths;
@@ -887,12 +969,16 @@ export class AgentBridge {
   }
   private readonly accountTierByProfile = new Map<string, AcpAccountTier>();
   private readonly officialQuotaByProfile = new Map<string, OfficialQuotaSnapshot>();
+  private readonly officialQuotaByBackend = new Map<string, OfficialQuotaSnapshot>();
+  private readonly claudeQuotaCooldownByBackend = new Map<string, number>();
+  private readonly claudeQuotaTierByBackend = new Map<string, string>();
   private readonly officialQuotaInFlight = new Map<
     string,
     Promise<{
       ok: boolean;
       snapshot: OfficialQuotaSnapshot | null;
       cached?: boolean;
+      cooldownUntil?: number | null;
       error?: string;
     }>
   >();
@@ -1527,6 +1613,7 @@ export class AgentBridge {
             networkProxy: cfg.networkProxy,
             profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
             bridgesRootDir: this.bridgesRootDir,
+            acpToolsRootDir: this.acpToolsRootDir,
           });
           return this.pool.ensureStarted({
             sessionId,
@@ -1603,9 +1690,21 @@ export class AgentBridge {
     );
   }
 
-  async invalidateRuntimes(): Promise<void> {
+  async invalidateRuntimes(options?: { backendId?: string }): Promise<void> {
+    const targetBackendId = options?.backendId?.trim();
+    if (targetBackendId) {
+      this.invalidateCaches();
+      this.runtimeCoordinator.invalidateInstance(targetBackendId);
+      await this.pool.closeBackendRuntimes(targetBackendId);
+      if (targetBackendId === "antigravity") {
+        void this.prewarm().catch(() => {});
+      }
+      return;
+    }
+
     this.cancelPendingPreattach();
     this.invalidateCaches();
+    this.runtimeCoordinator.clear();
     const idleToClose: string[] = [];
     for (const slotId of this.pool.listSessionIds()) {
       const baseId = extractBaseSessionIdFromSlot(slotId);
@@ -1684,6 +1783,81 @@ export class AgentBridge {
     return res;
   }
 
+  private buildBackendModelsMap(cfg: AppConfig | null | undefined): Record<string, ModelOption[]> {
+    const mergedBackends = mergeBackendConfigs(cfg?.agentBackends);
+    const map: Record<string, ModelOption[]> = {};
+    for (const backend of mergedBackends) {
+      map[backend.id] = resolveBackendModelCatalog({
+        backendId: backend.id,
+        backendKind: backend.kind,
+        agyModels: cfg?.cachedModels ?? [],
+        cachedBackendModels: cfg?.cachedBackendModels,
+        customModels: backend.customModels,
+        learnedOptions: cfg?.learnedBackendModelOptions?.[backend.id],
+      });
+    }
+    return map;
+  }
+
+  private recordLearnedBackendModelOptions(
+    backendId: string,
+    modelId: string | null | undefined,
+    thoughtLevels: readonly ThoughtLevelOption[],
+  ): void {
+    const trimmedBackend = backendId.trim();
+    const trimmedModel = typeof modelId === "string" ? modelId.trim() : "";
+    if (!trimmedBackend || trimmedBackend === "antigravity" || !trimmedModel) return;
+    if (thoughtLevels.length === 0) return;
+
+    const currentLearned = this.cachedConfig?.learnedBackendModelOptions ?? {};
+    const backendLearned = currentLearned[trimmedBackend] ?? {};
+    const prevLevels = backendLearned[trimmedModel] ?? [];
+    const prevSig = prevLevels.map((l) => `${l.value}:${l.label}`).join(",");
+    const nextSig = thoughtLevels.map((l) => `${l.value}:${l.label}`).join(",");
+    if (prevSig === nextSig) return;
+
+    void this.updateConfig({
+      learnedBackendModelOptions: {
+        ...currentLearned,
+        [trimmedBackend]: {
+          ...backendLearned,
+          [trimmedModel]: thoughtLevels.map((l) => ({ ...l })),
+        },
+      },
+    }).catch(() => {});
+  }
+
+  private sanitizeSessionModelForBackend(
+    rawModelId: string | null | undefined,
+    sessionBackend: Pick<AgentBackendConfig, "id" | "kind"> | null | undefined,
+    cfg: AppConfig | null | undefined,
+  ): string | null {
+    const trimmed = typeof rawModelId === "string" ? rawModelId.trim() : "";
+    if (!trimmed) return null;
+    const isAntigravityBackend = !sessionBackend || sessionBackend.kind === "antigravity";
+    if (isAntigravityBackend || isCustomOrchestratorModel(trimmed)) {
+      return trimmed;
+    }
+    const ownCatalog = resolveBackendModelCatalog({
+      backendId: sessionBackend.id,
+      backendKind: sessionBackend.kind,
+      agyModels: cfg?.cachedModels ?? [],
+      cachedBackendModels: cfg?.cachedBackendModels,
+      customModels: (sessionBackend as AgentBackendConfig).customModels,
+      learnedOptions: cfg?.learnedBackendModelOptions?.[sessionBackend.id],
+    });
+    if (ownCatalog.some((m) => m.id === trimmed)) {
+      return trimmed;
+    }
+    if (
+      isCloudOrchestratorModel(trimmed) ||
+      Boolean(cfg?.cachedModels?.some((m) => m.id === trimmed))
+    ) {
+      return null;
+    }
+    return trimmed;
+  }
+
   private resolveRealModelTarget(
     desiredModelId: string | null | undefined,
     desiredThoughtLevel: string | null | undefined,
@@ -1713,6 +1887,7 @@ export class AgentBridge {
     for (const item of mergedBackends) {
       backendLabels[item.id] = item.label;
     }
+    const backendModels = this.buildBackendModelsMap(cfg);
     const pair = resolveEffectiveOrchestratorPair({
       settings: cfg.orchestratorSettings,
       sessionOverride,
@@ -1720,6 +1895,7 @@ export class AgentBridge {
       cliLabels: cfg.cachedCliModelLabels,
       sessionBackendId,
       backendLabels,
+      backendModels,
     });
     if (!pair) {
       const fallbackStd = cfg.cachedModels.find((m) => !isAnyOrchestratorModel(m)) ?? null;
@@ -1836,6 +2012,10 @@ export class AgentBridge {
     return path.join(this.userDataDir, "backend-bridges");
   }
 
+  private get acpToolsRootDir(): string {
+    return path.join(this.userDataDir, "acp-tools");
+  }
+
   private resolveNonAgyBackendProfile(backendId: string): AgyProfile {
     const safeId = backendId.replace(/[^a-zA-Z0-9._-]/g, "_") || "custom";
     const base = path.join(this.userDataDir, "backends", safeId);
@@ -1890,6 +2070,7 @@ export class AgentBridge {
   }
 
   private maskBackendStatus(status: AgentBackendStatus): AgentBackendStatus {
+    const authMeta = this.backendAuthMeta.get(status.id);
     return {
       ...status,
       capabilities: status.capabilities
@@ -1901,6 +2082,14 @@ export class AgentBridge {
       ...(status.shadowHomeDir !== undefined ? { shadowHomeDir: status.shadowHomeDir } : {}),
       ...(status.mirrorSharedConfig !== undefined
         ? { mirrorSharedConfig: status.mirrorSharedConfig }
+        : {}),
+      ...(authMeta
+        ? {
+            authState: authMeta.authState,
+            authMethods: authMeta.authMethods.map((m) => ({ ...m })),
+            canLogout: authMeta.canLogout,
+            ...(authMeta.nativeSessions ? { nativeSessions: { ...authMeta.nativeSessions } } : {}),
+          }
         : {}),
     };
   }
@@ -1997,6 +2186,7 @@ export class AgentBridge {
         resumeAcpSessionId: null,
         projectStandbyKey: null,
         callbacks: this.makeCallbacks(allowedRoots, {
+          backendId: targetBackend.id,
           backendKind: targetBackend.kind,
           isAuxiliarySlot: !isPrimary,
         }),
@@ -2008,29 +2198,33 @@ export class AgentBridge {
       networkProxy: cfg.networkProxy,
       profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
       bridgesRootDir: this.bridgesRootDir,
+      acpToolsRootDir: this.acpToolsRootDir,
     });
-    const started = await this.pool.ensureStarted({
-      sessionId,
-      runtimeSlotId,
-      cwd,
-      additionalDirs,
-      mcpServers,
-      systemPromptAppend,
-      backendId: targetBackend.id,
-      backendKind: targetBackend.kind,
-      spawnOverride,
-      binaryPath: spawnOverride.command,
-      profile: this.resolveNonAgyBackendProfile(targetBackend.id),
-      authMethod: "oauth-personal",
-      networkProxy: cfg.networkProxy,
-      includeDefaultCustomizations: false,
-      resumeAcpSessionId: null,
-      projectStandbyKey: null,
-      callbacks: this.makeCallbacks(allowedRoots, {
+    const started = await this.runtimeCoordinator.withForegroundStartup(targetBackend.id, () =>
+      this.pool.ensureStarted({
+        sessionId,
+        runtimeSlotId,
+        cwd,
+        additionalDirs,
+        mcpServers,
+        systemPromptAppend,
+        backendId: targetBackend.id,
         backendKind: targetBackend.kind,
-        isAuxiliarySlot: !isPrimary,
+        spawnOverride,
+        binaryPath: spawnOverride.command,
+        profile: this.resolveNonAgyBackendProfile(targetBackend.id),
+        authMethod: "oauth-personal",
+        networkProxy: cfg.networkProxy,
+        includeDefaultCustomizations: false,
+        resumeAcpSessionId: null,
+        projectStandbyKey: null,
+        callbacks: this.makeCallbacks(allowedRoots, {
+          backendId: targetBackend.id,
+          backendKind: targetBackend.kind,
+          isAuxiliarySlot: !isPrimary,
+        }),
       }),
-    });
+    );
     return started.runtime;
   }
 
@@ -2064,6 +2258,7 @@ export class AgentBridge {
       await probeAllBackends(hydratedBackends, {
         agyBinaryOverride: cfg.agyBinaryOverride,
         bridgesRootDir: this.bridgesRootDir,
+        acpToolsRootDir: this.acpToolsRootDir,
         networkProxy: cfg.networkProxy,
       })
     ).map((item) => this.maskBackendStatus(item));
@@ -2083,6 +2278,7 @@ export class AgentBridge {
         await probeAllBackends(hydratedBackends, {
           agyBinaryOverride: cfg.agyBinaryOverride,
           bridgesRootDir: this.bridgesRootDir,
+          acpToolsRootDir: this.acpToolsRootDir,
           networkProxy: cfg.networkProxy,
           forceSpawn: true,
         })
@@ -2099,6 +2295,7 @@ export class AgentBridge {
         await probeAllBackends(hydratedBackends, {
           agyBinaryOverride: cfg.agyBinaryOverride,
           bridgesRootDir: this.bridgesRootDir,
+          acpToolsRootDir: this.acpToolsRootDir,
           networkProxy: cfg.networkProxy,
           forceSpawn: true,
         })
@@ -2112,6 +2309,7 @@ export class AgentBridge {
       await probeBackendStatus(target, {
         agyBinaryOverride: cfg.agyBinaryOverride,
         bridgesRootDir: this.bridgesRootDir,
+        acpToolsRootDir: this.acpToolsRootDir,
         networkProxy: cfg.networkProxy,
         forceSpawn: true,
       }),
@@ -2133,6 +2331,7 @@ export class AgentBridge {
       await probeAllBackends(hydratedBackends, {
         agyBinaryOverride: cfg.agyBinaryOverride,
         bridgesRootDir: this.bridgesRootDir,
+        acpToolsRootDir: this.acpToolsRootDir,
         networkProxy: cfg.networkProxy,
       })
     ).map((item) => this.maskBackendStatus(item));
@@ -2190,10 +2389,11 @@ export class AgentBridge {
 
     const cfg = await this.getConfig();
     const existing = Array.isArray(cfg.agentBackends) ? [...cfg.agentBackends] : [];
-    const prevBackend = existing.find((item) => item.id === trimmedId);
+    const prevBackend = existing.find((item) => item.id === trimmedId) ?? builtinPreset;
 
     const persistedEnv: Record<string, string> = {};
     const nextSensitiveKeys = new Set<string>();
+    let hasNewOrUpdatedSecret = false;
     for (const [k, v] of Object.entries(sanitizedEnv)) {
       if (AgentBridge.SENSITIVE_BACKEND_ENV_KEY_RE.test(k)) {
         nextSensitiveKeys.add(k);
@@ -2206,8 +2406,10 @@ export class AgentBridge {
         } else if (v.trim()) {
           this.secrets.set(secretKey, v, { preserveWhitespace: true });
           persistedEnv[k] = AgentBridge.BACKEND_SECRET_MASK;
+          hasNewOrUpdatedSecret = true;
         } else {
           this.secrets.delete(secretKey);
+          hasNewOrUpdatedSecret = true;
         }
       } else {
         persistedEnv[k] = v;
@@ -2219,6 +2421,7 @@ export class AgentBridge {
       for (const prevKey of Object.keys(prevBackend.env)) {
         if (AgentBridge.SENSITIVE_BACKEND_ENV_KEY_RE.test(prevKey) && !nextSensitiveKeys.has(prevKey)) {
           this.secrets.delete(this.backendEnvSecretName(trimmedId, prevKey));
+          hasNewOrUpdatedSecret = true;
         }
       }
     }
@@ -2232,12 +2435,36 @@ export class AgentBridge {
       args: Array.isArray(config.args) ? config.args.map((a) => String(a)) : undefined,
       env: persistedEnv,
       builtin: isBuiltin,
+      configured: config.configured ?? true,
+      ...(config.accentColor !== undefined ? { accentColor: config.accentColor } : {}),
+      ...(Array.isArray(config.favoriteModels)
+        ? { favoriteModels: config.favoriteModels.map((m) => String(m).trim()).filter(Boolean) }
+        : {}),
+      ...(Array.isArray(config.hiddenModels)
+        ? { hiddenModels: config.hiddenModels.map((m) => String(m).trim()).filter(Boolean) }
+        : {}),
+      ...(config.source !== undefined ? { source: config.source } : {}),
+      ...(config.registryAgentId !== undefined ? { registryAgentId: config.registryAgentId } : {}),
+      ...(config.distribution !== undefined ? { distribution: config.distribution } : {}),
+      ...(config.authMethodId !== undefined ? { authMethodId: config.authMethodId } : {}),
+      ...(Array.isArray(config.customModels)
+        ? {
+            customModels: config.customModels
+              .map((m) => String(m).trim())
+              .filter(Boolean),
+          }
+        : {}),
       ...(config.isolationMode !== undefined ? { isolationMode: config.isolationMode } : {}),
       ...(normalizedShadowHomeDir !== undefined ? { shadowHomeDir: normalizedShadowHomeDir } : {}),
       ...(typeof config.mirrorSharedConfig === "boolean"
         ? { mirrorSharedConfig: config.mirrorSharedConfig }
         : {}),
     });
+
+    const isPresentationOnlyUpdate =
+      Boolean(prevBackend) &&
+      !hasNewOrUpdatedSecret &&
+      !hasBackendRuntimeConfigChanged(prevBackend, parsed);
 
     const idx = existing.findIndex((item) => item.id === parsed.id);
     if (idx >= 0) {
@@ -2246,17 +2473,53 @@ export class AgentBridge {
       existing.push(parsed);
     }
 
+    const prevCachedStatuses = this.cachedBackendStatuses;
+    const prevCachedStatusesAt = this.cachedBackendStatusesAt;
     const updatedCfg = await this.updateConfig({ agentBackends: existing });
+
+    if (isPresentationOnlyUpdate) {
+      if (prevCachedStatuses) {
+        const cachedHit = prevCachedStatuses.find((b) => b.id === parsed.id);
+        if (cachedHit) {
+          const liveUpdated: AgentBackendStatus = {
+            ...cachedHit,
+            label: parsed.label,
+            configured: parsed.configured ?? true,
+            accentColor:
+              parsed.accentColor !== undefined ? parsed.accentColor : cachedHit.accentColor,
+            favoriteModels: parsed.favoriteModels ?? cachedHit.favoriteModels,
+            hiddenModels: parsed.hiddenModels ?? cachedHit.hiddenModels,
+            customModels: parsed.customModels ?? cachedHit.customModels,
+          };
+          this.cachedBackendStatuses = prevCachedStatuses.map((b) =>
+            b.id === parsed.id ? liveUpdated : b,
+          );
+          this.cachedBackendStatusesAt = prevCachedStatusesAt;
+          return this.maskBackendStatus(liveUpdated);
+        }
+      }
+      const effective =
+        mergeBackendConfigs(updatedCfg.agentBackends).find((b) => b.id === parsed.id) ?? parsed;
+      const probed = await probeBackendStatus(this.hydrateBackendEnv(effective), {
+        agyBinaryOverride: updatedCfg.agyBinaryOverride,
+        bridgesRootDir: this.bridgesRootDir,
+        acpToolsRootDir: this.acpToolsRootDir,
+        networkProxy: updatedCfg.networkProxy,
+      });
+      return this.maskBackendStatus(probed);
+    }
+
     this.cachedBackendStatuses = null;
     if (parsed.id === "antigravity" || parsed.kind === "antigravity") {
       clearAgyBinaryCache();
     }
-    await this.invalidateRuntimes();
+    await this.invalidateRuntimes({ backendId: parsed.id });
 
     const effective = mergeBackendConfigs(updatedCfg.agentBackends).find((b) => b.id === parsed.id) ?? parsed;
     const probed = await probeBackendStatus(this.hydrateBackendEnv(effective), {
       agyBinaryOverride: updatedCfg.agyBinaryOverride,
       bridgesRootDir: this.bridgesRootDir,
+      acpToolsRootDir: this.acpToolsRootDir,
       networkProxy: updatedCfg.networkProxy,
     });
     return this.maskBackendStatus(probed);
@@ -2283,10 +2546,11 @@ export class AgentBridge {
       { networkProxy: cfg.networkProxy },
     );
     this.cachedBackendStatuses = null;
-    await this.invalidateRuntimes();
+    await this.invalidateRuntimes({ backendId: targetId });
     const probed = await probeBackendStatus(target, {
       agyBinaryOverride: cfg.agyBinaryOverride,
       bridgesRootDir: this.bridgesRootDir,
+      acpToolsRootDir: this.acpToolsRootDir,
       networkProxy: cfg.networkProxy,
       forceSpawn: true,
     });
@@ -2294,6 +2558,1352 @@ export class AgentBridge {
       status: this.maskBackendStatus(probed),
       installedPath,
     };
+  }
+
+  async searchAcpRegistry(query?: string): Promise<{
+    agents: AcpRegistryAgentSummary[];
+    registryVersion: string | null;
+  }> {
+    const catalog = await fetchOfficialAcpRegistry({
+      toolsRootDir: this.acpToolsRootDir,
+    });
+    const q = (query ?? "").trim().toLowerCase();
+    const filtered = q
+      ? catalog.agents.filter(
+          (a) =>
+            a.id.toLowerCase().includes(q) ||
+            a.name.toLowerCase().includes(q) ||
+            a.description.toLowerCase().includes(q),
+        )
+      : catalog.agents;
+    const agents = filtered.map((agent) => {
+      const receipt = readInstalledRegistryReceipt(agent.id, this.acpToolsRootDir);
+      return toRegistryAgentSummary(agent, receipt?.agentVersion ?? null);
+    });
+    return {
+      agents,
+      registryVersion: catalog.version,
+    };
+  }
+
+  async installAcpRegistryAgent(input: {
+    agentId: string;
+    distribution?: AcpDistributionPreference;
+    customLabel?: string;
+    instanceId?: string;
+  }): Promise<{
+    status: AgentBackendStatus;
+    installedPath: string;
+  }> {
+    const catalog = await fetchOfficialAcpRegistry({
+      toolsRootDir: this.acpToolsRootDir,
+    });
+    const entry = catalog.agents.find((a) => a.id === input.agentId?.trim());
+    if (!entry) {
+      throw new Error(`未在官方 ACP Registry 中找到 Agent: ${String(input.agentId)}`);
+    }
+    const cfg = await this.getConfig();
+    if (isOfficialAntigravityRegistryId(entry.id)) {
+      const nativeAgy = resolveAgyBinary(cfg.agyBinaryOverride);
+      const mergedBackends = mergeBackendConfigs(cfg.agentBackends);
+      const builtinAntigravity =
+        mergedBackends.find((b) => b.id === "antigravity") ??
+        BUILTIN_AGENT_BACKENDS.find((b) => b.id === "antigravity")!;
+
+      if (nativeAgy.found && nativeAgy.path) {
+        const probedBuiltin = await probeBackendStatus(
+          this.hydrateBackendEnv(builtinAntigravity),
+          {
+            agyBinaryOverride: cfg.agyBinaryOverride,
+            bridgesRootDir: this.bridgesRootDir,
+            acpToolsRootDir: this.acpToolsRootDir,
+            networkProxy: cfg.networkProxy,
+          },
+        );
+        this.emitEvent({ type: "backends_updated" });
+        return {
+          status: this.maskBackendStatus(probedBuiltin),
+          installedPath: nativeAgy.path,
+        };
+      }
+
+      const receipt = await installRegistryAgentPackage({
+        agent: entry,
+        preference: input.distribution ?? "auto",
+        toolsRootDir: this.acpToolsRootDir,
+        networkProxy: cfg.networkProxy,
+      });
+      const existingBuiltin = (Array.isArray(cfg.agentBackends) ? cfg.agentBackends : []).find(
+        (b) => b.id === "antigravity",
+      );
+      const status = await this.saveBackend({
+        id: "antigravity",
+        kind: "antigravity",
+        label: existingBuiltin?.label || builtinAntigravity.label,
+        enabled: true,
+        configured: true,
+        command: receipt.executablePath,
+        args: receipt.defaultArgs,
+        env: { ...(existingBuiltin?.env ?? {}), ...receipt.defaultEnv },
+        source: "registry",
+        registryAgentId: entry.id,
+        distribution: input.distribution ?? "auto",
+        ...(existingBuiltin?.customModels ? { customModels: existingBuiltin.customModels } : {}),
+      });
+      this.emitEvent({ type: "backends_updated" });
+      return {
+        status,
+        installedPath: receipt.executablePath,
+      };
+    }
+
+    const receipt = await installRegistryAgentPackage({
+      agent: entry,
+      preference: input.distribution ?? "auto",
+      toolsRootDir: this.acpToolsRootDir,
+      networkProxy: cfg.networkProxy,
+    });
+
+    const isBuiltinConflict = BUILTIN_AGENT_BACKENDS.some((b) => b.id === entry.id);
+    const existingList = Array.isArray(cfg.agentBackends) ? cfg.agentBackends : [];
+    const requestedInstanceId = input.instanceId?.trim();
+    const existingByRequestedId = requestedInstanceId
+      ? existingList.find((b) => b.id === requestedInstanceId)
+      : undefined;
+    const existingByRegistry = existingList.find(
+      (b) => b.registryAgentId === entry.id || b.id === entry.id,
+    );
+    const matchedExisting = requestedInstanceId ? existingByRequestedId : existingByRegistry;
+    const targetBackendId =
+      requestedInstanceId ||
+      existingByRegistry?.id ||
+      (isBuiltinConflict ? `registry-${entry.id}` : entry.id);
+
+    const status = await this.saveBackend({
+      id: targetBackendId,
+      kind: isBuiltinConflict && matchedExisting ? matchedExisting.kind : "custom-acp",
+      label: input.customLabel?.trim() || matchedExisting?.label || entry.name,
+      enabled: true,
+      configured: true,
+      command: receipt.executablePath,
+      args: receipt.defaultArgs,
+      env: { ...(matchedExisting?.env ?? {}), ...receipt.defaultEnv },
+      source: "registry",
+      registryAgentId: entry.id,
+      distribution: input.distribution ?? "auto",
+      ...(matchedExisting?.customModels ? { customModels: matchedExisting.customModels } : {}),
+    });
+    this.emitEvent({ type: "backends_updated" });
+    return {
+      status,
+      installedPath: receipt.executablePath,
+    };
+  }
+
+  async uninstallAcpRegistryAgent(backendId: string): Promise<{ ok: boolean }> {
+    const targetId = backendId.trim();
+    if (!targetId) {
+      throw new Error("Backend id is required.");
+    }
+    const cfg = await this.getConfig();
+    const merged = mergeBackendConfigs(cfg.agentBackends);
+    const target = merged.find((b) => b.id === targetId);
+    const registryAgentId = target?.registryAgentId?.trim() || targetId;
+    try {
+      uninstallRegistryAgentFiles(registryAgentId, this.acpToolsRootDir);
+    } catch {
+      // ignore if not a valid registry agent id
+    }
+    if (target && !target.builtin) {
+      await this.removeBackend(targetId);
+    } else {
+      this.cachedBackendStatuses = null;
+      await this.invalidateRuntimes();
+    }
+    this.emitEvent({ type: "backends_updated" });
+    return { ok: true };
+  }
+
+  private emitBackendAuthFlow(
+    state: Omit<BackendAuthFlowState, "commandHint" | "availableMethods" | "acceptsAuthCode"> & {
+      commandHint?: string | null;
+      availableMethods?: AcpAuthMethod[];
+      acceptsAuthCode?: boolean;
+    },
+    attemptId?: string,
+  ): BackendAuthFlowState {
+    const normalized: BackendAuthFlowState = {
+      ...state,
+      commandHint: state.commandHint ?? null,
+      acceptsAuthCode: state.acceptsAuthCode ?? false,
+      availableMethods:
+        state.availableMethods ?? this.backendAuthMeta.get(state.backendId)?.authMethods ?? [],
+    };
+    const existing = this.authFlowsByBackend.get(state.backendId);
+    if (existing) {
+      if (attemptId) {
+        existing.attemptId = attemptId;
+      }
+      existing.state = normalized;
+    } else {
+      this.authFlowsByBackend.set(state.backendId, {
+        attemptId: attemptId ?? crypto.randomUUID(),
+        state: normalized,
+      });
+    }
+    this.emitEvent({ type: "backend_auth_updated", state: normalized });
+    return normalized;
+  }
+
+  private async cleanupBackendAuthFlow(backendId: string): Promise<void> {
+    const active = this.authFlowsByBackend.get(backendId);
+    if (!active) return;
+    active.unsubTerminalExit?.();
+    active.unsubTerminalExit = undefined;
+    if (active.pendingUrlPrompt) {
+      active.pendingUrlPrompt.resolve({ action: "decline" });
+      active.pendingUrlPrompt = undefined;
+    }
+    if (active.authChild) {
+      const child = active.authChild;
+      active.authChild = undefined;
+      if (child.pid) {
+        await killProcessTree(child.pid).catch(() => {});
+      }
+    }
+    if (active.host) {
+      await active.host.stop().catch(() => {});
+      active.host = undefined;
+    }
+  }
+
+  private augmentBuiltinEnvAuthMethods(
+    kind: AgentBackendKind,
+    methods: AcpAuthMethod[],
+  ): AcpAuthMethod[] {
+    if (methods.some((m) => m.type === "env_var")) {
+      return methods;
+    }
+    const envVarName =
+      kind === "claude-code"
+        ? "ANTHROPIC_API_KEY"
+        : kind === "codex"
+          ? "OPENAI_API_KEY"
+          : kind === "gemini-cli"
+            ? "GEMINI_API_KEY"
+            : null;
+    if (!envVarName) {
+      return methods;
+    }
+    return [
+      ...methods,
+      {
+        id: "__agy_env_api_key__",
+        name: "API Key 密钥配置",
+        description: `直接配置加密存储的 ${envVarName} 环境变量`,
+        type: "env_var",
+        envVarNames: [envVarName],
+        link:
+          kind === "claude-code"
+            ? "https://console.anthropic.com/settings/keys"
+            : kind === "codex"
+              ? "https://platform.openai.com/api-keys"
+              : "https://aistudio.google.com/app/apikey",
+      },
+    ];
+  }
+
+  private isBackgroundCliBrowserOAuthMethod(method?: AcpAuthMethod | null): boolean {
+    if (!method || method.type !== "terminal" || !Array.isArray(method.args)) {
+      return false;
+    }
+    const lowerArgs = method.args.map((a) => a.trim().toLowerCase());
+    return lowerArgs.includes("auth") && lowerArgs.includes("login");
+  }
+
+  private buildCleanAuthChildEnv(extraEnv: Record<string, string>): Record<string, string> {
+    const childEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v === undefined) continue;
+      const upper = k.toUpperCase();
+      if (
+        upper === "ELECTRON_RUN_AS_NODE" ||
+        upper === "CHROME_CRASHPAD_PIPE_NAME" ||
+        upper === "NO_BROWSER" ||
+        upper === "SSH_CONNECTION" ||
+        upper === "SSH_CLIENT" ||
+        upper === "SSH_TTY" ||
+        upper === "CLAUDE_CODE_REMOTE" ||
+        upper === "CLAUDECODE" ||
+        upper === "CLAUDE_CODE_ENTRYPOINT"
+      ) {
+        continue;
+      }
+      childEnv[k] = v;
+    }
+    for (const [k, v] of Object.entries(extraEnv)) {
+      childEnv[k] = v;
+    }
+    return childEnv;
+  }
+
+  private launchBackgroundCliOAuthProcess(opts: {
+    backendId: string;
+    attemptId: string;
+    cwd: string;
+    env: Record<string, string>;
+    command: string;
+    args: string[];
+    displayCommand: string;
+    methodId: string;
+    availableMethods: AcpAuthMethod[];
+    link: string | null;
+  }): { started: boolean; pid?: number } {
+    const childEnv = this.buildCleanAuthChildEnv(opts.env);
+    const spawnSpec = resolveAgySpawnSpec(opts.command, opts.args);
+    const child = spawn(spawnSpec.command, spawnSpec.args, {
+      cwd: opts.cwd,
+      env: childEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      windowsVerbatimArguments: Boolean(spawnSpec.windowsVerbatimArguments),
+    });
+
+    const entry = this.authFlowsByBackend.get(opts.backendId);
+    if (entry && entry.attemptId === opts.attemptId) {
+      entry.authChild = child;
+    }
+
+    let outputTail = "";
+    let lastCapturedUrl: string | null = null;
+    const handleOutputChunk = (chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      if (!text) return;
+      outputTail = (outputTail + text).slice(-8192);
+      const active = this.authFlowsByBackend.get(opts.backendId);
+      if (!active || active.attemptId !== opts.attemptId || active.state.phase === "cancelled") {
+        return;
+      }
+      const urls = text.match(/https?:\/\/[^\s"'<>)\]`]+/g) ?? [];
+      let nextUrl = lastCapturedUrl;
+      for (const candidate of urls) {
+        const cleaned = candidate.replace(/[.,;!?]+$/, "");
+        const validated = validateElicitationUrl(cleaned);
+        if (validated) {
+          nextUrl = validated;
+        }
+      }
+      const mentionsCodePrompt = /paste\s+code/i.test(text);
+      if ((nextUrl && nextUrl !== lastCapturedUrl) || (mentionsCodePrompt && !active.state.acceptsAuthCode)) {
+        lastCapturedUrl = nextUrl;
+        this.emitBackendAuthFlow({
+          ...active.state,
+          phase: "waiting",
+          flowId: opts.methodId,
+          methodId: opts.methodId,
+          authUrl: nextUrl,
+          acceptsAuthCode: true,
+          commandHint: opts.displayCommand,
+          availableMethods: opts.availableMethods,
+          link: opts.link,
+          message:
+            "已在系统浏览器打开授权页面；若未自动跳转可点击「打开浏览器」，或粘贴授权码完成登录。",
+        });
+      }
+    };
+
+    child.stdout?.on("data", handleOutputChunk);
+    child.stderr?.on("data", handleOutputChunk);
+
+    child.once("error", (err) => {
+      const active = this.authFlowsByBackend.get(opts.backendId);
+      if (active?.authChild === child) {
+        active.authChild = undefined;
+      }
+      if (!active || active.attemptId !== opts.attemptId || active.state.phase === "cancelled") {
+        return;
+      }
+      this.emitBackendAuthFlow({
+        backendId: opts.backendId,
+        phase: "failed",
+        flowId: opts.methodId,
+        methodId: opts.methodId,
+        authUrl: null,
+        terminalId: null,
+        commandHint: opts.displayCommand,
+        acceptsAuthCode: false,
+        requiredEnvVars: [],
+        availableMethods: opts.availableMethods,
+        link: opts.link,
+        message: `启动后台 OAuth 登录失败: ${err.message}`,
+      });
+    });
+
+    child.once("exit", (code) => {
+      const active = this.authFlowsByBackend.get(opts.backendId);
+      if (active?.authChild === child) {
+        active.authChild = undefined;
+      }
+      if (!active || active.attemptId !== opts.attemptId || active.state.phase === "cancelled") {
+        return;
+      }
+      if (code === 0) {
+        void this.verifyBackendAuth(opts.backendId).catch(() => {});
+        return;
+      }
+      const tailSummary = outputTail
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(-3)
+        .join(" | ");
+      this.emitBackendAuthFlow({
+        backendId: opts.backendId,
+        phase: "failed",
+        flowId: opts.methodId,
+        methodId: opts.methodId,
+        authUrl: lastCapturedUrl,
+        terminalId: null,
+        commandHint: opts.displayCommand,
+        acceptsAuthCode: false,
+        requiredEnvVars: [],
+        availableMethods: opts.availableMethods,
+        link: opts.link,
+        message: tailSummary
+          ? `CLI 登录退出 (code=${String(code)}): ${tailSummary}`
+          : `CLI 登录退出 (code=${String(code)})，可尝试点击「打开终端登录」。`,
+      });
+    });
+
+    return { started: true, pid: child.pid };
+  }
+
+  private launchExternalAuthCommandWindow(opts: {
+    backendId: string;
+    attemptId: string;
+    label: string;
+    cwd: string;
+    env: Record<string, string>;
+    command: string;
+    args: string[];
+    displayCommand: string;
+  }): { started: boolean; pid?: number } {
+    const childEnv = this.buildCleanAuthChildEnv(opts.env);
+
+    if (process.platform === "win32") {
+      childEnv.AGY_AUTH_EXE = opts.command;
+      childEnv.AGY_AUTH_ARGS_JSON = JSON.stringify(opts.args);
+      childEnv.AGY_AUTH_DISPLAY = opts.displayCommand;
+      childEnv.AGY_AUTH_TITLE = opts.label;
+      childEnv.AGY_AUTH_CWD = opts.cwd;
+      const innerPsScript = [
+        "$OutputEncoding = [System.Text.Encoding]::UTF8",
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+        "try { $Host.UI.RawUI.WindowTitle = \"AGY Auth - $env:AGY_AUTH_TITLE\" } catch {}",
+        "Write-Host \"=== AGY Desktop Auth: $env:AGY_AUTH_TITLE ===\" -ForegroundColor Cyan",
+        "Write-Host \"> $env:AGY_AUTH_DISPLAY\" -ForegroundColor Yellow",
+        "Write-Host \"Loading interactive login (may take a few seconds)...\" -ForegroundColor DarkGray",
+        "$cmdArgs = @()",
+        "if ($env:AGY_AUTH_ARGS_JSON) { $parsed = $env:AGY_AUTH_ARGS_JSON | ConvertFrom-Json; if ($parsed -is [System.Array]) { $cmdArgs = $parsed } elseif ($null -ne $parsed) { $cmdArgs = @($parsed) } }",
+        "$code = 1",
+        "try {",
+        "  & $env:AGY_AUTH_EXE @cmdArgs",
+        "  $code = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }",
+        "} catch {",
+        "  Write-Host $_ -ForegroundColor Red",
+        "  $code = 1",
+        "}",
+        "if ($code -ne 0) {",
+        "  Write-Host \"`n[Auth exited with code $code] Press Enter to close...\" -ForegroundColor Red",
+        "  Read-Host | Out-Null",
+        "}",
+        "exit $code",
+      ].join("\n");
+      childEnv.AGY_AUTH_INNER_B64 = Buffer.from(innerPsScript, "utf16le").toString("base64");
+      const outerPsScript = [
+        "$p = Start-Process -FilePath \"powershell.exe\" -ArgumentList @(\"-NoLogo\", \"-NoProfile\", \"-EncodedCommand\", $env:AGY_AUTH_INNER_B64) -WorkingDirectory $env:AGY_AUTH_CWD -WindowStyle Normal -Wait -PassThru",
+        "if ($null -eq $p) { exit 1 }",
+        "exit $p.ExitCode",
+      ].join("\n");
+      const outerEncoded = Buffer.from(outerPsScript, "utf16le").toString("base64");
+      const child = spawn(
+        "powershell.exe",
+        [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-WindowStyle",
+          "Hidden",
+          "-EncodedCommand",
+          outerEncoded,
+        ],
+        {
+          cwd: opts.cwd,
+          env: childEnv,
+          detached: false,
+          stdio: "ignore",
+          windowsHide: true,
+        },
+      );
+      const entry = this.authFlowsByBackend.get(opts.backendId);
+      if (entry && entry.attemptId === opts.attemptId) {
+        entry.authChild = child;
+      }
+      child.once("error", () => {
+        const active = this.authFlowsByBackend.get(opts.backendId);
+        if (active?.authChild === child) {
+          active.authChild = undefined;
+        }
+      });
+      child.once("exit", (code) => {
+        const active = this.authFlowsByBackend.get(opts.backendId);
+        if (active?.authChild === child) {
+          active.authChild = undefined;
+        }
+        if (!active || active.attemptId !== opts.attemptId || active.state.phase === "cancelled") {
+          return;
+        }
+        if (code === 0) {
+          void this.verifyBackendAuth(opts.backendId).catch(() => {});
+        }
+      });
+      return { started: true, pid: child.pid };
+    }
+
+    if (process.platform === "darwin") {
+      const esc = (val: string) => `'${val.replace(/'/g, "'\\''")}'`;
+      const scriptPath = path.join(
+        os.tmpdir(),
+        `agy-auth-${crypto.randomBytes(6).toString("hex")}.command`,
+      );
+      const cmdLine = [opts.command, ...opts.args].map(esc).join(" ");
+      const script = [
+        "#!/bin/sh",
+        `cd ${esc(opts.cwd)} || exit 1`,
+        `printf '%s\\n' ${esc(`=== AGY Desktop Auth: ${opts.label} ===`)}`,
+        `printf '%s\\n' ${esc(`> ${opts.displayCommand}`)}`,
+        cmdLine,
+        "code=$?",
+        'if [ "$code" -ne 0 ]; then printf "\\n[Auth exited with code %s] Press Enter to close...\\n" "$code"; read _; fi',
+        "exit $code",
+      ].join("\n");
+      fs.writeFileSync(scriptPath, `${script}\n`, { mode: 0o700 });
+      const child = spawn("/usr/bin/open", ["-W", scriptPath], {
+        cwd: opts.cwd,
+        env: childEnv,
+        stdio: "ignore",
+      });
+      const entry = this.authFlowsByBackend.get(opts.backendId);
+      if (entry && entry.attemptId === opts.attemptId) {
+        entry.authChild = child;
+      }
+      child.once("error", () => {
+        const active = this.authFlowsByBackend.get(opts.backendId);
+        if (active?.authChild === child) {
+          active.authChild = undefined;
+        }
+      });
+      child.once("exit", () => {
+        const active = this.authFlowsByBackend.get(opts.backendId);
+        if (active?.authChild === child) {
+          active.authChild = undefined;
+        }
+        try {
+          fs.unlinkSync(scriptPath);
+        } catch {
+          // ignore
+        }
+        if (!active || active.attemptId !== opts.attemptId || active.state.phase === "cancelled") {
+          return;
+        }
+        void this.verifyBackendAuth(opts.backendId).catch(() => {});
+      });
+      return { started: true, pid: child.pid };
+    }
+
+    return { started: false };
+  }
+
+  async startBackendAuth(input: {
+    backendId: string;
+    methodId?: string | null;
+    discoverOnly?: boolean;
+    preferExternalTerminal?: boolean;
+  }): Promise<BackendAuthFlowState> {
+    const backendId = input.backendId?.trim();
+    if (!backendId) {
+      throw new Error("Backend id is required.");
+    }
+    await this.cleanupBackendAuthFlow(backendId);
+    const attemptId = crypto.randomUUID();
+    const startingState: BackendAuthFlowState = {
+      backendId,
+      phase: "starting",
+      flowId: null,
+      methodId: input.methodId ?? null,
+      authUrl: null,
+      terminalId: null,
+      commandHint: null,
+      acceptsAuthCode: false,
+      requiredEnvVars: [],
+      availableMethods: this.backendAuthMeta.get(backendId)?.authMethods ?? [],
+      link: null,
+      message: "正在初始化 ACP 鉴权能力探测...",
+    };
+    this.emitBackendAuthFlow(startingState, attemptId);
+
+    const cfg = await this.getConfig();
+    const target = this.resolveBackendById(backendId, cfg);
+    const spawnOverride = resolveBackendSpawnSpec(target, {
+      networkProxy: cfg.networkProxy,
+      profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
+      bridgesRootDir: this.bridgesRootDir,
+      acpToolsRootDir: this.acpToolsRootDir,
+    });
+
+    const host = new AcpProcessHost({
+      binaryPath: spawnOverride.command,
+      profile: this.resolveNonAgyBackendProfile(target.id),
+      authMethod: "oauth-personal",
+      backendId: target.id,
+      backendKind: target.kind,
+      spawnOverride,
+      skipInitialAuth: true,
+      networkProxy: cfg.networkProxy,
+      includeDefaultCustomizations: false,
+      onUrlElicitation: async (req) => {
+        const flowId = req.elicitationId || crypto.randomUUID();
+        return await new Promise<{ action: "accept" | "decline" }>((resolve) => {
+          const entry = this.authFlowsByBackend.get(backendId);
+          if (!entry || entry.attemptId !== attemptId || entry.state.phase === "cancelled") {
+            resolve({ action: "decline" });
+            return;
+          }
+          entry.pendingUrlPrompt = { flowId, authUrl: req.url, resolve };
+          this.emitBackendAuthFlow({
+            backendId,
+            phase: "waiting",
+            flowId,
+            methodId: entry.state.methodId,
+            authUrl: req.url,
+            terminalId: null,
+            commandHint: null,
+            requiredEnvVars: [],
+            availableMethods: this.backendAuthMeta.get(backendId)?.authMethods ?? [],
+            link: null,
+            message: req.message || "请在浏览器中打开下方授权链接完成登录",
+          });
+        });
+      },
+    });
+
+    const initialFlowEntry = this.authFlowsByBackend.get(backendId);
+    if (initialFlowEntry && initialFlowEntry.attemptId === attemptId) {
+      initialFlowEntry.host = host;
+    }
+
+    let readyTimer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const readyPromise = host.ensureReady();
+      readyPromise.catch(() => {});
+      await Promise.race([
+        readyPromise,
+        new Promise<never>((_, reject) => {
+          readyTimer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  "ACP 鉴权初始化超时 (45s)，请检查 CLI 可执行文件、代理配置或单文件自解压冷启动耗时。",
+                ),
+              ),
+            45_000,
+          );
+        }),
+      ]);
+    } catch (err) {
+      await host.stop().catch(() => {});
+      const cur = this.authFlowsByBackend.get(backendId);
+      if (cur?.host === host) cur.host = undefined;
+      if (cur && cur.attemptId === attemptId && cur.state.phase === "cancelled") {
+        return cur.state;
+      }
+      return this.emitBackendAuthFlow({
+        backendId,
+        phase: "failed",
+        flowId: null,
+        methodId: null,
+        authUrl: null,
+        terminalId: null,
+        commandHint: null,
+        requiredEnvVars: [],
+        link: null,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (readyTimer) clearTimeout(readyTimer);
+    }
+
+    const curAfterReady = this.authFlowsByBackend.get(backendId);
+    if (!curAfterReady || curAfterReady.attemptId !== attemptId || curAfterReady.state.phase === "cancelled") {
+      await host.stop().catch(() => {});
+      return (
+        curAfterReady?.state ?? {
+          backendId,
+          phase: "cancelled",
+          flowId: null,
+          methodId: null,
+          authUrl: null,
+          terminalId: null,
+          commandHint: null,
+          acceptsAuthCode: false,
+          requiredEnvVars: [],
+          availableMethods: [],
+          link: null,
+          message: "已取消鉴权",
+        }
+      );
+    }
+
+    const methods = this.augmentBuiltinEnvAuthMethods(target.kind, host.authMethods);
+    this.backendAuthMeta.set(backendId, {
+      authState: this.backendAuthMeta.get(backendId)?.authState ?? "unverified",
+      authMethods: methods,
+      canLogout: host.supportsLogout,
+      agentVersion: host.agentVersion,
+      nativeSessions: {
+        canList: host.supportsListSessions,
+        canLoad: host.supportsLoadSession,
+        canResume: host.supportsResumeSession,
+        canDelete: host.supportsDeleteSession,
+      },
+    });
+    this.emitEvent({ type: "backends_updated" });
+
+    const preferredId = input.methodId?.trim() || target.authMethodId?.trim() || null;
+    const chosen =
+      (preferredId ? methods.find((m) => m.id === preferredId) : undefined) ??
+      methods.find((m) => m.type === "agent") ??
+      methods.find((m) => m.type === "terminal") ??
+      methods.find((m) => m.type === "env_var") ??
+      methods[0];
+
+    let logicalCmd: ReturnType<typeof resolveBackendLogicalCommand> | null = null;
+    try {
+      logicalCmd = resolveBackendLogicalCommand(target, {
+        networkProxy: cfg.networkProxy,
+        profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
+        bridgesRootDir: this.bridgesRootDir,
+        acpToolsRootDir: this.acpToolsRootDir,
+      });
+    } catch {
+      logicalCmd = null;
+    }
+
+    const computeTerminalInvocation = (method?: AcpAuthMethod, fallbackHint?: string) => {
+      if (!logicalCmd) return null;
+      return buildTerminalAuthInvocation(
+        logicalCmd,
+        method?.args,
+        method?.commandHint || fallbackHint || null,
+      );
+    };
+
+    if (input.discoverOnly) {
+      await host.stop().catch(() => {});
+      if (chosen?.type === "env_var") {
+        const requiredVars =
+          chosen.envVarNames && chosen.envVarNames.length > 0 ? chosen.envVarNames : ["API_KEY"];
+        return this.emitBackendAuthFlow({
+          backendId,
+          phase: "waiting",
+          flowId: chosen.id,
+          methodId: chosen.id,
+          authUrl: null,
+          terminalId: null,
+          commandHint: null,
+          requiredEnvVars: requiredVars,
+          availableMethods: methods,
+          link: chosen.link ?? null,
+          message: chosen.description || "请填写并保存以下鉴权环境变量（将加密保存）",
+        });
+      }
+      const authEnv = await this.prepareBackendAuthEnv(backendId);
+      const previewInvocation =
+        chosen?.type === "terminal" ? computeTerminalInvocation(chosen, authEnv.commandHint) : null;
+      return this.emitBackendAuthFlow({
+        backendId,
+        phase: "idle",
+        flowId: null,
+        methodId: chosen?.id ?? null,
+        authUrl: null,
+        terminalId: null,
+        commandHint: previewInvocation?.displayCommand ?? null,
+        requiredEnvVars: [],
+        availableMethods: methods,
+        link: chosen?.link ?? null,
+        message:
+          chosen?.type === "terminal"
+            ? "请选择鉴权方式，或点击下方「打开系统终端执行登录」完成登录。"
+            : "请选择下方任一鉴权方式开始登录。",
+      });
+    }
+
+    if (!chosen || chosen.type === "terminal") {
+      await host.stop().catch(() => {});
+      const authEnv = await this.prepareBackendAuthEnv(backendId);
+      const invocation = computeTerminalInvocation(chosen, authEnv.commandHint);
+      const mergedEnv = {
+        ...(logicalCmd?.env ?? {}),
+        ...authEnv.envOverrides,
+        ...(chosen?.env ?? {}),
+      };
+      if (this.authTerminalLauncher) {
+        const term = this.authTerminalLauncher.create({
+          cwd: authEnv.cwd,
+          title: `Auth: ${authEnv.label}`,
+          env: mergedEnv,
+        });
+        const unsub = this.authTerminalLauncher.onExit((ev) => {
+          if (ev.id !== term.id) return;
+          unsub();
+          const active = this.authFlowsByBackend.get(backendId);
+          if (active) {
+            active.unsubTerminalExit = undefined;
+          }
+          if (
+            ev.exitCode === 0 &&
+            active &&
+            active.attemptId === attemptId &&
+            active.state.phase !== "cancelled"
+          ) {
+            void this.verifyBackendAuth(backendId).catch(() => {});
+          }
+        });
+        const entry = this.authFlowsByBackend.get(backendId);
+        if (entry && entry.attemptId === attemptId) {
+          entry.unsubTerminalExit = unsub;
+        } else {
+          unsub();
+        }
+        const cmdHint = invocation?.displayCommand ?? (authEnv.commandHint || null);
+        return this.emitBackendAuthFlow({
+          backendId,
+          phase: "waiting",
+          flowId: term.id,
+          methodId: chosen?.id ?? "terminal",
+          authUrl: null,
+          terminalId: term.id,
+          commandHint: cmdHint,
+          requiredEnvVars: [],
+          availableMethods: methods,
+          link: chosen?.link ?? null,
+          message: cmdHint
+            ? `请在终端运行登录命令（${cmdHint}），完成后将自动验证或点击「立即验证」。`
+            : "请在打开的终端中完成登录，完成后点击「立即验证」。",
+        });
+      }
+
+      if (!invocation) {
+        return this.emitBackendAuthFlow({
+          backendId,
+          phase: "failed",
+          flowId: null,
+          methodId: chosen?.id ?? "terminal",
+          authUrl: null,
+          terminalId: null,
+          commandHint: null,
+          requiredEnvVars: [],
+          availableMethods: methods,
+          link: chosen?.link ?? null,
+          message: "未解析到可执行登录命令，请改用 API Key 密钥配置或在设置中指定 CLI 路径。",
+        });
+      }
+
+      if (!input.preferExternalTerminal && this.isBackgroundCliBrowserOAuthMethod(chosen)) {
+        const bgLaunch = this.launchBackgroundCliOAuthProcess({
+          backendId,
+          attemptId,
+          cwd: authEnv.cwd,
+          env: mergedEnv,
+          command: invocation.command,
+          args: invocation.args,
+          displayCommand: invocation.displayCommand,
+          methodId: chosen?.id ?? "terminal",
+          availableMethods: methods,
+          link: chosen?.link ?? null,
+        });
+        if (bgLaunch.started) {
+          return this.emitBackendAuthFlow({
+            backendId,
+            phase: "waiting",
+            flowId: chosen?.id ?? "terminal",
+            methodId: chosen?.id ?? "terminal",
+            authUrl: null,
+            terminalId: null,
+            commandHint: invocation.displayCommand,
+            acceptsAuthCode: true,
+            requiredEnvVars: [],
+            availableMethods: methods,
+            link: chosen?.link ?? null,
+            message: "正在唤起系统浏览器进行账号授权...",
+          });
+        }
+      }
+
+      const externalLaunch = this.launchExternalAuthCommandWindow({
+        backendId,
+        attemptId,
+        label: authEnv.label,
+        cwd: authEnv.cwd,
+        env: mergedEnv,
+        command: invocation.command,
+        args: invocation.args,
+        displayCommand: invocation.displayCommand,
+      });
+
+      if (!externalLaunch.started) {
+        return this.emitBackendAuthFlow({
+          backendId,
+          phase: "waiting",
+          flowId: chosen?.id ?? "terminal",
+          methodId: chosen?.id ?? "terminal",
+          authUrl: null,
+          terminalId: null,
+          commandHint: invocation.displayCommand,
+          requiredEnvVars: [],
+          availableMethods: methods,
+          link: chosen?.link ?? null,
+          message: `请在系统终端执行：${invocation.displayCommand}，完成后点击「立即验证并同步模型」。`,
+        });
+      }
+
+      return this.emitBackendAuthFlow({
+        backendId,
+        phase: "waiting",
+        flowId: chosen?.id ?? "terminal",
+        methodId: chosen?.id ?? "terminal",
+        authUrl: null,
+        terminalId: null,
+        commandHint: invocation.displayCommand,
+        requiredEnvVars: [],
+        availableMethods: methods,
+        link: chosen?.link ?? null,
+        message: "已在系统终端窗口启动交互式登录，完成登录并关闭窗口后将自动验证并同步模型。",
+      });
+    }
+
+    if (chosen.type === "env_var") {
+      await host.stop().catch(() => {});
+      const requiredVars =
+        chosen.envVarNames && chosen.envVarNames.length > 0
+          ? chosen.envVarNames
+          : [
+              target.kind === "claude-code"
+                ? "ANTHROPIC_API_KEY"
+                : target.kind === "codex"
+                  ? "OPENAI_API_KEY"
+                  : target.kind === "gemini-cli"
+                    ? "GEMINI_API_KEY"
+                    : "API_KEY",
+            ];
+      return this.emitBackendAuthFlow({
+        backendId,
+        phase: "waiting",
+        flowId: chosen.id,
+        methodId: chosen.id,
+        authUrl: null,
+        terminalId: null,
+        commandHint: null,
+        requiredEnvVars: requiredVars,
+        availableMethods: methods,
+        link: chosen.link ?? null,
+        message: chosen.description || "请填写并保存以下鉴权环境变量（将加密保存）",
+      });
+    }
+
+    // type === "agent"
+    const flowEntry = this.authFlowsByBackend.get(backendId);
+    if (flowEntry && flowEntry.attemptId === attemptId) {
+      flowEntry.host = host;
+    }
+    this.emitBackendAuthFlow({
+      backendId,
+      phase: "waiting",
+      flowId: chosen.id,
+      methodId: chosen.id,
+      authUrl: null,
+      terminalId: null,
+      commandHint: null,
+      requiredEnvVars: [],
+      availableMethods: methods,
+      link: chosen.link ?? null,
+      message: `正在执行 ACP 鉴权 (${chosen.name})...`,
+    });
+
+    void host
+      .authenticate(chosen.id)
+      .then(async () => {
+        await host.stop().catch(() => {});
+        const cur = this.authFlowsByBackend.get(backendId);
+        if (cur?.host === host) cur.host = undefined;
+        if (!cur || cur.attemptId !== attemptId || cur.state.phase === "cancelled") {
+          return;
+        }
+        await this.verifyBackendAuth(backendId);
+      })
+      .catch(async (err) => {
+        await host.stop().catch(() => {});
+        const cur = this.authFlowsByBackend.get(backendId);
+        if (cur?.host === host) cur.host = undefined;
+        if (!cur || cur.attemptId !== attemptId || cur.state.phase === "cancelled") {
+          return;
+        }
+        this.emitBackendAuthFlow({
+          backendId,
+          phase: "failed",
+          flowId: chosen.id,
+          methodId: chosen.id,
+          authUrl: null,
+          terminalId: null,
+          commandHint: null,
+          requiredEnvVars: [],
+          availableMethods: methods,
+          link: chosen.link ?? null,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      });
+
+    return (
+      this.authFlowsByBackend.get(backendId)?.state ?? {
+        backendId,
+        phase: "waiting",
+        flowId: chosen.id,
+        methodId: chosen.id,
+        authUrl: null,
+        terminalId: null,
+        commandHint: null,
+        acceptsAuthCode: false,
+        requiredEnvVars: [],
+        availableMethods: methods,
+        link: chosen.link ?? null,
+        message: `正在执行 ACP 鉴权 (${chosen.name})...`,
+      }
+    );
+  }
+
+  async respondBackendUrlAuth(input: {
+    backendId: string;
+    flowId: string;
+    accept: boolean;
+  }): Promise<BackendAuthFlowState> {
+    const backendId = input.backendId.trim();
+    const active = this.authFlowsByBackend.get(backendId);
+    const pending = active?.pendingUrlPrompt;
+    if (!active || !pending || pending.flowId !== input.flowId) {
+      if (active?.state.authUrl) {
+        if (!input.accept) {
+          await this.cancelBackendAuth(backendId);
+          return (
+            this.authFlowsByBackend.get(backendId)?.state ?? {
+              backendId,
+              phase: "cancelled",
+              flowId: null,
+              methodId: null,
+              authUrl: null,
+              terminalId: null,
+              commandHint: null,
+              acceptsAuthCode: false,
+              requiredEnvVars: [],
+              availableMethods: [],
+              link: null,
+              message: "已取消浏览器授权",
+            }
+          );
+        }
+        const safeUrl = validateElicitationUrl(active.state.authUrl);
+        if (safeUrl) {
+          await shell.openExternal(safeUrl).catch(() => {});
+        }
+        return this.emitBackendAuthFlow({
+          ...active.state,
+          phase: "waiting",
+          message: "已在浏览器打开授权页面，完成授权后将自动验证并同步模型。",
+        });
+      }
+      return (
+        active?.state ?? {
+          backendId,
+          phase: "idle",
+          flowId: null,
+          methodId: null,
+          authUrl: null,
+          terminalId: null,
+          commandHint: null,
+          acceptsAuthCode: false,
+          requiredEnvVars: [],
+          availableMethods: [],
+          link: null,
+          message: null,
+        }
+      );
+    }
+    if (input.accept) {
+      const safeUrl = validateElicitationUrl(pending.authUrl);
+      if (safeUrl) {
+        await shell.openExternal(safeUrl).catch(() => {});
+      }
+    }
+    active.pendingUrlPrompt = undefined;
+    pending.resolve({ action: input.accept ? "accept" : "decline" });
+    return this.emitBackendAuthFlow({
+      ...active.state,
+      phase: input.accept ? "verifying" : "cancelled",
+      authUrl: null,
+      message: input.accept ? "已打开浏览器授权，正在等待 Agent 验证完成..." : "已取消浏览器授权",
+    });
+  }
+
+  async submitBackendAuthCode(input: {
+    backendId: string;
+    code: string;
+  }): Promise<BackendAuthFlowState> {
+    const backendId = input.backendId.trim();
+    const cleanCode = input.code.replace(/[\r\n]+/g, "").trim();
+    if (!cleanCode) {
+      throw new Error("请输入有效的授权码。");
+    }
+    const active = this.authFlowsByBackend.get(backendId);
+    if (!active?.authChild?.stdin || active.authChild.stdin.destroyed) {
+      throw new Error("当前没有正在等待授权码的后台登录进程。");
+    }
+    await new Promise<void>((resolve, reject) => {
+      active.authChild!.stdin!.write(`${cleanCode}\n`, "utf8", (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+    return this.emitBackendAuthFlow({
+      ...active.state,
+      phase: "verifying",
+      message: "已提交授权码，正在等待 CLI 完成令牌交换与验证...",
+    });
+  }
+
+  async saveBackendAuthCredentials(input: {
+    backendId: string;
+    values: Record<string, string>;
+  }): Promise<BackendAuthFlowState> {
+    const backendId = input.backendId.trim();
+    const cfg = await this.getConfig();
+    const merged = mergeBackendConfigs(cfg.agentBackends);
+    const target = merged.find((b) => b.id === backendId);
+    if (!target) {
+      throw new Error(`未找到目标 ACP 后端: ${backendId}`);
+    }
+    const nextEnv = { ...(target.env ?? {}) };
+    for (const [k, v] of Object.entries(input.values ?? {})) {
+      const key = k.trim();
+      if (!key) continue;
+      if (v.trim()) {
+        nextEnv[key] = v.trim();
+      }
+    }
+    await this.saveBackend({
+      ...target,
+      env: nextEnv,
+    });
+    return await this.verifyBackendAuth(backendId);
+  }
+
+  async verifyBackendAuth(backendId: string): Promise<BackendAuthFlowState> {
+    const trimmed = backendId.trim();
+    this.emitBackendAuthFlow({
+      backendId: trimmed,
+      phase: "verifying",
+      flowId: null,
+      methodId: null,
+      authUrl: null,
+      terminalId: null,
+      requiredEnvVars: [],
+      link: null,
+      message: "正在验证会话连接并同步可用模型...",
+    });
+    try {
+      await this.invalidateRuntimes({ backendId: trimmed });
+      const res = await this.refreshBackendModels(trimmed, { force: true });
+      const prevMeta = this.backendAuthMeta.get(trimmed);
+      this.backendAuthMeta.set(trimmed, {
+        authState: "ready",
+        authMethods: prevMeta?.authMethods ?? [],
+        canLogout: prevMeta?.canLogout ?? false,
+        agentVersion: prevMeta?.agentVersion ?? null,
+        nativeSessions: prevMeta?.nativeSessions,
+      });
+      this.emitEvent({ type: "backends_updated" });
+      return this.emitBackendAuthFlow({
+        backendId: trimmed,
+        phase: "succeeded",
+        flowId: null,
+        methodId: null,
+        authUrl: null,
+        terminalId: null,
+        requiredEnvVars: [],
+        link: null,
+        message:
+          res.models.length > 0
+            ? `鉴权验证成功，已同步 ${res.models.length} 个模型`
+            : "鉴权验证成功",
+      });
+    } catch (err) {
+      if (err instanceof AcpAuthenticationRequiredError) {
+        const cfg = await this.getConfig().catch(() => null);
+        const targetKind = cfg
+          ? (mergeBackendConfigs(cfg.agentBackends).find((b) => b.id === trimmed)?.kind ?? "custom-acp")
+          : "custom-acp";
+        const prevMeta = this.backendAuthMeta.get(trimmed);
+        this.backendAuthMeta.set(trimmed, {
+          authState: "auth_required",
+          authMethods: this.augmentBuiltinEnvAuthMethods(targetKind, err.authMethods),
+          canLogout: prevMeta?.canLogout ?? false,
+          agentVersion: prevMeta?.agentVersion ?? null,
+          nativeSessions: prevMeta?.nativeSessions,
+        });
+        this.emitEvent({ type: "backends_updated" });
+      }
+      return this.emitBackendAuthFlow({
+        backendId: trimmed,
+        phase: "failed",
+        flowId: null,
+        methodId: null,
+        authUrl: null,
+        terminalId: null,
+        requiredEnvVars: [],
+        link: null,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  async cancelBackendAuth(backendId: string): Promise<void> {
+    const trimmed = backendId.trim();
+    this.emitBackendAuthFlow({
+      backendId: trimmed,
+      phase: "cancelled",
+      flowId: null,
+      methodId: null,
+      authUrl: null,
+      terminalId: null,
+      commandHint: null,
+      requiredEnvVars: [],
+      link: null,
+      message: "已取消鉴权",
+    });
+    await this.cleanupBackendAuthFlow(trimmed);
+  }
+
+  async logoutBackend(backendId: string): Promise<{ ok: boolean; error?: string }> {
+    const trimmed = backendId.trim();
+    const cfg = await this.getConfig();
+    const target = this.resolveBackendById(trimmed, cfg);
+    const spawnOverride = resolveBackendSpawnSpec(target, {
+      networkProxy: cfg.networkProxy,
+      profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
+      bridgesRootDir: this.bridgesRootDir,
+      acpToolsRootDir: this.acpToolsRootDir,
+    });
+    const host = new AcpProcessHost({
+      binaryPath: spawnOverride.command,
+      profile: this.resolveNonAgyBackendProfile(target.id),
+      authMethod: "oauth-personal",
+      backendId: target.id,
+      backendKind: target.kind,
+      spawnOverride,
+      skipInitialAuth: true,
+      networkProxy: cfg.networkProxy,
+      includeDefaultCustomizations: false,
+    });
+    try {
+      await host.ensureReady();
+      let ok = await host.logout();
+      if (!ok && target.kind === "claude-code") {
+        try {
+          const logicalCmd = resolveBackendLogicalCommand(target, {
+            networkProxy: cfg.networkProxy,
+            profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
+            bridgesRootDir: this.bridgesRootDir,
+            acpToolsRootDir: this.acpToolsRootDir,
+          });
+          const logoutSpec = buildTerminalAuthInvocation(
+            logicalCmd,
+            ["--cli", "auth", "logout"],
+            null,
+          );
+          if (logoutSpec) {
+            const logoutSpawnSpec = resolveAgySpawnSpec(logoutSpec.command, logoutSpec.args);
+            await new Promise<void>((resolve, reject) => {
+              execFile(
+                logoutSpawnSpec.command,
+                logoutSpawnSpec.args,
+                {
+                  timeout: 10_000,
+                  windowsHide: true,
+                  windowsVerbatimArguments: Boolean(logoutSpawnSpec.windowsVerbatimArguments),
+                  env: logicalCmd.env,
+                },
+                (err) => {
+                  if (err) reject(err);
+                  else resolve();
+                },
+              );
+            });
+            ok = true;
+          }
+        } catch {
+          // ignore CLI fallback logout errors
+        }
+      }
+      if (ok) {
+        await this.invalidateRuntimes({ backendId: trimmed });
+        this.cachedBackendStatuses = null;
+        await this.cleanupBackendAuthFlow(trimmed);
+        this.authFlowsByBackend.delete(trimmed);
+      }
+      const prevMeta = this.backendAuthMeta.get(trimmed);
+      this.backendAuthMeta.set(trimmed, {
+        authState: ok ? "auth_required" : (prevMeta?.authState ?? "unverified"),
+        authMethods:
+          host.authMethods.length > 0
+            ? this.augmentBuiltinEnvAuthMethods(target.kind, host.authMethods)
+            : (prevMeta?.authMethods ?? []),
+        canLogout: host.supportsLogout,
+        agentVersion: host.agentVersion,
+        nativeSessions: {
+          canList: host.supportsListSessions,
+          canLoad: host.supportsLoadSession,
+          canResume: host.supportsResumeSession,
+          canDelete: host.supportsDeleteSession,
+        },
+      });
+      if (ok) {
+        this.officialQuotaByBackend.delete(backendId);
+        this.claudeQuotaCooldownByBackend.delete(backendId);
+        this.claudeQuotaTierByBackend.delete(backendId);
+        if (cfg.cachedBackendOfficialQuotas && backendId in cfg.cachedBackendOfficialQuotas) {
+          const nextQuotas = { ...cfg.cachedBackendOfficialQuotas };
+          delete nextQuotas[backendId];
+          void this.updateConfig({ cachedBackendOfficialQuotas: nextQuotas }).catch(() => {});
+        }
+      }
+      this.emitEvent({ type: "backends_updated" });
+      return ok ? { ok: true } : { ok: false, error: "当前后端不支持自动退出登录，请在其 CLI 终端内退出。" };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      await host.stop().catch(() => {});
+    }
   }
 
   async removeBackend(id: string): Promise<{ ok: boolean }> {
@@ -2354,10 +3964,197 @@ export class AgentBridge {
         patch.sessionOrchestratorOverrides = nextOverrides;
       }
     }
+    if (cfg.cachedBackendModels && targetId in cfg.cachedBackendModels) {
+      const nextBackendModels = { ...cfg.cachedBackendModels };
+      delete nextBackendModels[targetId];
+      patch.cachedBackendModels = nextBackendModels;
+    }
+    if (cfg.learnedBackendModelOptions && targetId in cfg.learnedBackendModelOptions) {
+      const nextLearned = { ...cfg.learnedBackendModelOptions };
+      delete nextLearned[targetId];
+      patch.learnedBackendModelOptions = nextLearned;
+    }
+    if (cfg.cachedBackendOfficialQuotas && targetId in cfg.cachedBackendOfficialQuotas) {
+      const nextQuotas = { ...cfg.cachedBackendOfficialQuotas };
+      delete nextQuotas[targetId];
+      patch.cachedBackendOfficialQuotas = nextQuotas;
+    }
+    await this.cleanupBackendAuthFlow(targetId);
+    this.authFlowsByBackend.delete(targetId);
+    this.backendAuthMeta.delete(targetId);
+    this.officialQuotaByBackend.delete(targetId);
+    this.claudeQuotaCooldownByBackend.delete(targetId);
+    this.claudeQuotaTierByBackend.delete(targetId);
     await this.updateConfig(patch);
     this.cachedBackendStatuses = null;
-    await this.invalidateRuntimes();
+    await this.invalidateRuntimes({ backendId: targetId });
     return { ok: true };
+  }
+
+  async listExternalBackendSessions(input: {
+    backendId: string;
+    cwd?: string | null;
+    cursor?: string | null;
+  }): Promise<{ sessions: ExternalAcpSessionEntry[]; nextCursor: string | null }> {
+    const backendId = input.backendId?.trim();
+    if (!backendId) {
+      throw new Error("Backend id is required.");
+    }
+    const cfg = await this.getConfig();
+    const target = this.resolveBackendById(backendId, cfg);
+    if (target.kind === "antigravity") {
+      return { sessions: [], nextCursor: null };
+    }
+    const spawnOverride = resolveBackendSpawnSpec(target, {
+      networkProxy: cfg.networkProxy,
+      profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
+      bridgesRootDir: this.bridgesRootDir,
+      acpToolsRootDir: this.acpToolsRootDir,
+    });
+    const host = new AcpProcessHost({
+      binaryPath: spawnOverride.command,
+      profile: this.resolveNonAgyBackendProfile(target.id),
+      authMethod: "oauth-personal",
+      backendId: target.id,
+      backendKind: target.kind,
+      spawnOverride,
+      configuredAuthMethodId: target.authMethodId ?? null,
+      networkProxy: cfg.networkProxy,
+      includeDefaultCustomizations: false,
+      cwd: input.cwd?.trim() || os.tmpdir(),
+    });
+    try {
+      await host.ensureReady();
+      this.backendAuthMeta.set(target.id, {
+        authState: this.backendAuthMeta.get(target.id)?.authState ?? "ready",
+        authMethods:
+          host.authMethods.length > 0
+            ? host.authMethods
+            : (this.backendAuthMeta.get(target.id)?.authMethods ?? []),
+        canLogout: host.supportsLogout,
+        agentVersion: host.agentVersion,
+        nativeSessions: {
+          canList: host.supportsListSessions,
+          canLoad: host.supportsLoadSession,
+          canResume: host.supportsResumeSession,
+          canDelete: host.supportsDeleteSession,
+        },
+      });
+      if (!host.supportsListSessions) {
+        return { sessions: [], nextCursor: null };
+      }
+      const listed = await host.listSessions({
+        cwd: input.cwd?.trim() || undefined,
+        cursor: input.cursor?.trim() || undefined,
+      });
+      const localSessions = await this.host
+        .call("session.list", { includeArchived: true })
+        .catch(() => []);
+      const importedMap = new Map<string, string>();
+      for (const local of localSessions) {
+        if ((local.backendId ?? "antigravity") === backendId && local.acpSessionId) {
+          importedMap.set(local.acpSessionId, local.id);
+        }
+      }
+      return {
+        sessions: listed.sessions.map((s) => ({
+          ...s,
+          importedSessionId: importedMap.get(s.sessionId) ?? null,
+        })),
+        nextCursor: listed.nextCursor,
+      };
+    } finally {
+      await host.stop().catch(() => {});
+    }
+  }
+
+  async importExternalBackendSession(input: {
+    backendId: string;
+    projectId: string | null;
+    cwd?: string | null;
+    externalSessionId: string;
+    title?: string | null;
+  }): Promise<{ ok: boolean; session?: Session; alreadyImported?: boolean; error?: string }> {
+    const backendId = input.backendId?.trim();
+    const externalSessionId = input.externalSessionId?.trim();
+    if (!backendId || !externalSessionId) {
+      return { ok: false, error: "Backend ID and external session ID are required." };
+    }
+    const existingList = await this.host
+      .call("session.list", { includeArchived: true })
+      .catch(() => []);
+    const existing = existingList.find(
+      (s) => (s.backendId ?? "antigravity") === backendId && s.acpSessionId === externalSessionId,
+    );
+    if (existing) {
+      return { ok: true, session: existing, alreadyImported: true };
+    }
+    let resolvedProjectId = input.projectId;
+    if (!resolvedProjectId && input.cwd?.trim()) {
+      const proj = await this.host
+        .call("project.openOrCreate", { rootPath: input.cwd.trim() })
+        .catch(() => null);
+      if (proj) resolvedProjectId = proj.id;
+    }
+    const created = await this.host.call("session.create", {
+      projectId: resolvedProjectId,
+      title: input.title?.trim() || `Imported (${backendId})`,
+      backendId,
+    });
+    const updated = await this.host.call("session.update", {
+      id: created.id,
+      acpSessionId: externalSessionId,
+      titleSource: "user",
+    });
+    this.emitEvent({ type: "sessions_updated", sessionId: updated.id });
+    return { ok: true, session: updated, alreadyImported: false };
+  }
+
+  async deleteExternalBackendSession(input: {
+    backendId: string;
+    cwd?: string | null;
+    externalSessionId: string;
+  }): Promise<{ ok: boolean; error?: string }> {
+    const backendId = input.backendId?.trim();
+    const externalSessionId = input.externalSessionId?.trim();
+    if (!backendId || !externalSessionId) {
+      return { ok: false, error: "Backend ID and external session ID are required." };
+    }
+    const cfg = await this.getConfig();
+    const target = this.resolveBackendById(backendId, cfg);
+    if (target.kind === "antigravity") {
+      return { ok: false, error: "Antigravity built-in sessions are managed locally." };
+    }
+    const spawnOverride = resolveBackendSpawnSpec(target, {
+      networkProxy: cfg.networkProxy,
+      profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
+      bridgesRootDir: this.bridgesRootDir,
+      acpToolsRootDir: this.acpToolsRootDir,
+    });
+    const host = new AcpProcessHost({
+      binaryPath: spawnOverride.command,
+      profile: this.resolveNonAgyBackendProfile(target.id),
+      authMethod: "oauth-personal",
+      backendId: target.id,
+      backendKind: target.kind,
+      spawnOverride,
+      configuredAuthMethodId: target.authMethodId ?? null,
+      networkProxy: cfg.networkProxy,
+      includeDefaultCustomizations: false,
+      cwd: input.cwd?.trim() || os.tmpdir(),
+    });
+    try {
+      await host.ensureReady();
+      if (!host.supportsDeleteSession) {
+        return { ok: false, error: "该 ACP Agent 未声明 session/delete 能力" };
+      }
+      await host.deleteSession(externalSessionId, input.cwd?.trim() || undefined);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      await host.stop().catch(() => {});
+    }
   }
 
   async setDefaultBackend(id: string): Promise<AppConfig> {
@@ -2562,31 +4359,44 @@ export class AgentBridge {
     modelId: string | null | undefined,
     retryAttempt: number,
     message?: string,
+    backendId = "antigravity",
   ): void {
-    const key = modelId?.trim() || "default";
+    const normalizedModel = modelId?.trim() || "default";
+    const normalizedBackend = backendId.trim() || "antigravity";
+    const key = `${normalizedBackend}::${normalizedModel}`;
     const now = Date.now();
     this.rateLimitedModels.set(key, {
-      modelId: key,
-      modelGroup: classifyModelGroup(key),
+      modelId: normalizedModel,
+      modelGroup: classifyModelGroup(normalizedModel),
       hitAt: now,
       expiresAt: now + RATE_LIMIT_COOLDOWN_MS,
       retryAttempt,
       message,
+      backendId: normalizedBackend,
     });
   }
 
-  private clearRateLimitForModel(modelId: string | null | undefined): void {
-    const key = modelId?.trim() || "default";
-    this.rateLimitedModels.delete(key);
+  private clearRateLimitForModel(modelId: string | null | undefined, backendId?: string): void {
+    const normalizedModel = modelId?.trim() || "default";
+    if (backendId?.trim()) {
+      this.rateLimitedModels.delete(`${backendId.trim()}::${normalizedModel}`);
+      return;
+    }
+    for (const key of Array.from(this.rateLimitedModels.keys())) {
+      if (key === normalizedModel || key.endsWith(`::${normalizedModel}`)) {
+        this.rateLimitedModels.delete(key);
+      }
+    }
   }
 
-  private getActiveRateLimitedModels(): RateLimitNotice[] {
+  private getActiveRateLimitedModels(backendId?: string): RateLimitNotice[] {
     const now = Date.now();
+    const filterBackend = backendId?.trim() || null;
     const active: RateLimitNotice[] = [];
     for (const [key, notice] of this.rateLimitedModels.entries()) {
       if (notice.expiresAt <= now) {
         this.rateLimitedModels.delete(key);
-      } else {
+      } else if (!filterBackend || (notice.backendId ?? "antigravity") === filterBackend) {
         active.push(notice);
       }
     }
@@ -2594,17 +4404,29 @@ export class AgentBridge {
   }
 
   /**
-   * Fetches official 5h / weekly quota percentages via the documented
-   * `agy -p /usage --output-format json` CLI flag (0 tokens consumed, deduplicated,
-   * SWR cached across memory + persisted config, with early JSON-stream resolution).
+   * Fetches official 5h / weekly quota percentages:
+   * - Antigravity (`antigravity`): via documented `agy -p /usage --output-format json` CLI flag
+   * - Claude Code (`claude-code`): via Anthropic OAuth `/api/oauth/usage` with strict 15m cache & 429 cooldown
+   * - Other ACP backends: returns an informative notice (local SQLite tracking only)
    */
-  async fetchOfficialQuota(options?: { force?: boolean }): Promise<{
+  async fetchOfficialQuota(options?: { force?: boolean; backendId?: string }): Promise<{
     ok: boolean;
     snapshot: OfficialQuotaSnapshot | null;
     cached?: boolean;
+    cooldownUntil?: number | null;
     error?: string;
   }> {
     const force = options?.force === true;
+    const requestedBackendId = options?.backendId?.trim() || "antigravity";
+
+    if (requestedBackendId !== "antigravity") {
+      const cfg = await this.getConfig();
+      const targetBackend = this.resolveBackendById(requestedBackendId, cfg);
+      if (targetBackend.kind !== "antigravity") {
+        return await this.fetchProviderBackendOfficialQuota(targetBackend, cfg, force);
+      }
+    }
+
     const [cfg, active, authStatus] = await Promise.all([
       this.getConfig(),
       this.getActiveProfileRecord(),
@@ -2863,13 +4685,458 @@ export class AgentBridge {
     }
   }
 
-  async getQuotaStatus(): Promise<QuotaStatus> {
-    const checkedAt = Date.now();
+  private async getQuotaFetchImpl(): Promise<typeof fetch | undefined> {
     try {
-      const [status, cfg, quotaSummary] = await Promise.all([
+      const electronMod = (await import("electron")) as unknown as {
+        net?: { fetch?: typeof fetch };
+      };
+      if (electronMod.net && typeof electronMod.net.fetch === "function") {
+        return electronMod.net.fetch.bind(electronMod.net) as typeof fetch;
+      }
+    } catch {
+      // Test mocks for `electron` may omit `net`; fall back to globalThis.fetch
+    }
+    return undefined;
+  }
+
+  private async probeBackendQuotaCapability(
+    hydrated: AgentBackendConfig,
+    profilesRootDir: string,
+  ) {
+    if (hydrated.kind === "claude-code") {
+      const cred = await resolveClaudeOAuthCredentials({
+        backendConfig: hydrated,
+        profilesRootDir,
+      });
+      return {
+        supportsOfficialQuota: cred.mode === "oauth",
+        source: (cred.mode === "oauth" ? "claude-oauth" : "none") as NonNullable<
+          QuotaStatus["officialQuotaSource"]
+        >,
+        credentialSource: cred.credentialSource,
+        tierName:
+          cred.mode === "oauth"
+            ? formatClaudeSubscriptionTierName(cred.subscriptionType, cred.rateLimitTier)
+            : cred.mode === "oauth-expired"
+              ? formatClaudeSubscriptionTierName(cred.subscriptionType, null)
+              : null,
+        authMode:
+          cred.mode === "oauth"
+            ? ("oauth" as const)
+            : cred.mode === "api-key"
+              ? ("api-key" as const)
+              : cred.mode === "oauth-expired"
+                ? ("expired" as const)
+                : ("missing" as const),
+        notice: cred.mode === "oauth" ? null : cred.notice,
+        cacheTtlMs: CLAUDE_QUOTA_CACHE_TTL_MS,
+        minForceRefreshMs: 60_000,
+      };
+    }
+    return await probeProviderOfficialQuotaCapability({
+      backendConfig: hydrated,
+      profilesRootDir,
+    });
+  }
+
+  private async fetchProviderBackendOfficialQuota(
+    targetBackend: AgentBackendConfig,
+    cfg: AppConfig,
+    force: boolean,
+  ): Promise<{
+    ok: boolean;
+    snapshot: OfficialQuotaSnapshot | null;
+    cached?: boolean;
+    cooldownUntil?: number | null;
+    error?: string;
+  }> {
+    const backendId = targetBackend.id;
+    const inflightKey = `backend:${backendId}`;
+    const existingInFlight = this.officialQuotaInFlight.get(inflightKey);
+    if (existingInFlight) {
+      return await existingInFlight;
+    }
+
+    let memCached =
+      this.officialQuotaByBackend.get(backendId) ??
+      cfg.cachedBackendOfficialQuotas?.[backendId] ??
+      null;
+    if (memCached && !this.officialQuotaByBackend.has(backendId)) {
+      this.officialQuotaByBackend.set(backendId, memCached);
+    }
+
+    const hydrated = this.hydrateBackendEnv(targetBackend);
+    const profilesRootDir = path.join(this.userDataDir, "backend-profiles");
+    const probe = await this.probeBackendQuotaCapability(hydrated, profilesRootDir);
+
+    if (!probe.supportsOfficialQuota) {
+      return {
+        ok: false,
+        snapshot: probe.authMode === "api-key" || probe.authMode === "unsupported" ? null : memCached,
+        error:
+          probe.notice ??
+          `当前后端 (${targetBackend.label}) 暂不提供官方账号剩余百分比接口，以下展示本地 Token 统计。`,
+      };
+    }
+
+    const now = Date.now();
+    const cooldownUntil = this.claudeQuotaCooldownByBackend.get(backendId) ?? 0;
+    if (cooldownUntil > now) {
+      const remainMins = Math.max(1, Math.ceil((cooldownUntil - now) / 60_000));
+      return {
+        ok: Boolean(memCached),
+        snapshot: memCached,
+        cached: true,
+        cooldownUntil,
+        error: `${targetBackend.label} 额度接口冷却中（约 ${remainMins} 分钟后可重试），当前展示上次缓存。`,
+      };
+    }
+
+    const minWindow = force ? probe.minForceRefreshMs : probe.cacheTtlMs;
+    if (memCached && now - memCached.fetchedAt < minWindow) {
+      return { ok: true, snapshot: memCached, cached: true };
+    }
+
+    const task = (async (): Promise<{
+      ok: boolean;
+      snapshot: OfficialQuotaSnapshot | null;
+      cached?: boolean;
+      cooldownUntil?: number | null;
+      error?: string;
+    }> => {
+      try {
+        const fetchImpl = await this.getQuotaFetchImpl();
+        const fetched: ProviderQuotaFetchResult =
+          targetBackend.kind === "claude-code"
+            ? await (async (): Promise<ProviderQuotaFetchResult> => {
+                const cred = await resolveClaudeOAuthCredentials({
+                  backendConfig: hydrated,
+                  profilesRootDir,
+                });
+                if (cred.mode !== "oauth") {
+                  return {
+                    ok: false,
+                    source: "none",
+                    snapshot: null,
+                    tierName: null,
+                    error: cred.notice,
+                  };
+                }
+                const res = await fetchClaudeOAuthQuota({
+                  accessToken: cred.accessToken,
+                  profileSlug: backendId,
+                  subscriptionType: cred.subscriptionType,
+                  rateLimitTier: cred.rateLimitTier,
+                  fetchImpl,
+                });
+                return { ...res, source: "claude-oauth" };
+              })()
+            : await fetchProviderOfficialQuota({
+                backendConfig: hydrated,
+                profilesRootDir,
+                fetchImpl,
+              });
+
+        if (fetched.tierName) {
+          this.claudeQuotaTierByBackend.set(backendId, fetched.tierName);
+        }
+
+        if (fetched.rateLimited) {
+          const until =
+            Date.now() +
+            (fetched.retryAfterMs ??
+              (probe.source === "claude-oauth"
+                ? CLAUDE_QUOTA_CACHE_TTL_MS
+                : DEFAULT_PROVIDER_QUOTA_429_COOLDOWN_MS));
+          this.claudeQuotaCooldownByBackend.set(backendId, until);
+          return {
+            ok: false,
+            snapshot: memCached,
+            cooldownUntil: until,
+            error: fetched.error,
+          };
+        }
+
+        if (!fetched.ok || !fetched.snapshot) {
+          return {
+            ok: false,
+            snapshot: memCached,
+            error: fetched.error ?? `未能获取 ${targetBackend.label} 官方额度。`,
+          };
+        }
+
+        this.officialQuotaByBackend.set(backendId, fetched.snapshot);
+        const nextPersisted = {
+          ...(cfg.cachedBackendOfficialQuotas ?? {}),
+          [backendId]: fetched.snapshot,
+        };
+        void this.updateConfig({ cachedBackendOfficialQuotas: nextPersisted }).catch(() => {});
+        this.logger?.log(
+          "acp",
+          "info",
+          `Fetched ${fetched.source} quota for backend=${backendId} (${fetched.snapshot.groups.length} groups)`,
+        );
+        return { ok: true, snapshot: fetched.snapshot, cached: false };
+      } catch (err) {
+        return {
+          ok: false,
+          snapshot: memCached,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      } finally {
+        this.officialQuotaInFlight.delete(inflightKey);
+      }
+    })();
+
+    this.officialQuotaInFlight.set(inflightKey, task);
+    return await task;
+  }
+
+  private emptyQuotaSummary(backendId: string): QuotaSummaryStats {
+    const emptyWindow = (windowHours: number): QuotaWindowSummary => ({
+      windowHours,
+      inputTokens: 0,
+      outputTokens: 0,
+      thinkingTokens: 0,
+      totalTokens: 0,
+      turns: 0,
+      estimatedCostUsd: 0,
+      oldestTurnAt: null,
+    });
+    return {
+      window5h: emptyWindow(5),
+      window24h: emptyWindow(24),
+      window7d: emptyWindow(168),
+      byModelGroup: [],
+      scopedBackendId: backendId,
+    };
+  }
+
+  private async queryQuotaSummaryFromSqliteFallback(
+    backendId: string,
+  ): Promise<QuotaSummaryStats | null> {
+    const dbPath = path.join(this.userDataDir, "data", "agy-desktop.sqlite");
+    if (!fs.existsSync(dbPath)) {
+      return null;
+    }
+    let db: {
+      prepare: (sql: string) => { all: (...params: unknown[]) => Array<Record<string, unknown>> };
+      close: () => void;
+    } | null = null;
+    try {
+      const sqlite = (await import("node:sqlite")) as unknown as {
+        DatabaseSync: new (
+          filename: string,
+          options?: { readOnly?: boolean; timeout?: number },
+        ) => {
+          prepare: (sql: string) => { all: (...params: unknown[]) => Array<Record<string, unknown>> };
+          close: () => void;
+        };
+      };
+      db = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
+      const now = Date.now();
+      const cutoff5h = now - 5 * 60 * 60 * 1000;
+      const cutoff24h = now - 24 * 60 * 60 * 1000;
+      const cutoff7d = now - 7 * 24 * 60 * 60 * 1000;
+
+      const rows = db
+        .prepare(
+          `SELECT t.started_at AS startedAt,
+                  t.input_tokens AS inputTokens,
+                  t.output_tokens AS outputTokens,
+                  t.thinking_tokens AS thinkingTokens,
+                  COALESCE(s.model_id, 'default') AS modelId
+           FROM turns t
+           INNER JOIN sessions s ON s.id = t.session_id
+           WHERE t.started_at >= ?
+             AND COALESCE(NULLIF(TRIM(s.backend_id), ''), 'antigravity') = ?
+           ORDER BY t.started_at ASC`,
+        )
+        .all(cutoff7d, backendId);
+
+      const result = this.emptyQuotaSummary(backendId);
+      const groupMap = new Map<string, QuotaModelGroupUsage>();
+      const groupLabels: Record<string, string> = {
+        gemini: "Gemini",
+        claude: "Claude",
+        gpt: "GPT / Codex",
+        other: "Other",
+      };
+
+      const addToWindow = (
+        win: QuotaWindowSummary,
+        startedAt: number,
+        inp: number,
+        out: number,
+        think: number,
+      ) => {
+        win.inputTokens += inp;
+        win.outputTokens += out;
+        win.thinkingTokens += think;
+        win.totalTokens += inp + out + think;
+        win.turns += 1;
+        if (win.oldestTurnAt === null || startedAt < win.oldestTurnAt) {
+          win.oldestTurnAt = startedAt;
+        }
+      };
+
+      for (const row of rows) {
+        const startedAt = Number(row.startedAt ?? 0);
+        const inp = Number(row.inputTokens ?? 0);
+        const out = Number(row.outputTokens ?? 0);
+        const think = Number(row.thinkingTokens ?? 0);
+        const modelId = typeof row.modelId === "string" ? row.modelId : "default";
+        const tokens = inp + out + think;
+
+        addToWindow(result.window7d, startedAt, inp, out, think);
+        if (startedAt >= cutoff24h) addToWindow(result.window24h, startedAt, inp, out, think);
+        if (startedAt >= cutoff5h) addToWindow(result.window5h, startedAt, inp, out, think);
+
+        const group = classifyModelGroup(modelId);
+        let entry = groupMap.get(group);
+        if (!entry) {
+          entry = {
+            group,
+            label: groupLabels[group] ?? "Other",
+            tokens5h: 0,
+            turns5h: 0,
+            tokens24h: 0,
+            turns24h: 0,
+            tokens7d: 0,
+            turns7d: 0,
+            estimatedCost7dUsd: 0,
+            lastUsedAt: null,
+          };
+          groupMap.set(group, entry);
+        }
+        entry.tokens7d += tokens;
+        entry.turns7d += 1;
+        if (startedAt >= cutoff24h) {
+          entry.tokens24h += tokens;
+          entry.turns24h += 1;
+        }
+        if (startedAt >= cutoff5h) {
+          entry.tokens5h += tokens;
+          entry.turns5h += 1;
+        }
+        if (entry.lastUsedAt === null || startedAt > entry.lastUsedAt) {
+          entry.lastUsedAt = startedAt;
+        }
+      }
+
+      result.byModelGroup = Array.from(groupMap.values()).sort(
+        (a, b) => b.tokens5h - a.tokens5h || b.tokens7d - a.tokens7d,
+      );
+      return result;
+    } catch {
+      return null;
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+
+  private async queryQuotaSummaryForBackend(backendId: string): Promise<QuotaSummaryStats | null> {
+    const normalized = backendId.trim() || "antigravity";
+    const hostSummary = await this.host
+      .call("stats.quotaSummary", { backendId: normalized })
+      .catch(() => null);
+    if (hostSummary && hostSummary.scopedBackendId === normalized) {
+      return hostSummary;
+    }
+    const sqliteScoped = await this.queryQuotaSummaryFromSqliteFallback(normalized);
+    if (sqliteScoped) {
+      return sqliteScoped;
+    }
+    if (normalized === "antigravity") {
+      return hostSummary;
+    }
+    return this.emptyQuotaSummary(normalized);
+  }
+
+  async getQuotaStatus(options?: { backendId?: string }): Promise<QuotaStatus> {
+    const checkedAt = Date.now();
+    const targetBackendId = options?.backendId?.trim() || "antigravity";
+    try {
+      const cfg = await this.getConfig().catch(() => null);
+
+      if (targetBackendId !== "antigravity" && cfg) {
+        const targetBackend = this.resolveBackendById(targetBackendId, cfg);
+        if (targetBackend.kind !== "antigravity") {
+          const hydrated = this.hydrateBackendEnv(targetBackend);
+          const profilesRootDir = path.join(this.userDataDir, "backend-profiles");
+          const [quotaSummary, probe] = await Promise.all([
+            this.queryQuotaSummaryForBackend(targetBackend.id),
+            this.probeBackendQuotaCapability(hydrated, profilesRootDir),
+          ]);
+          const authMeta = this.backendAuthMeta.get(targetBackend.id);
+          const rateLimitedModels = this.getActiveRateLimitedModels(targetBackend.id);
+          const persistedQuota = cfg?.cachedBackendOfficialQuotas?.[targetBackend.id] ?? null;
+          const officialQuota =
+            probe.authMode === "api-key" || probe.authMode === "unsupported"
+              ? null
+              : (this.officialQuotaByBackend.get(targetBackend.id) ?? persistedQuota);
+          const cooldownUntil = this.claudeQuotaCooldownByBackend.get(targetBackend.id) ?? 0;
+          const tierName =
+            probe.tierName ?? this.claudeQuotaTierByBackend.get(targetBackend.id) ?? null;
+
+          const isUnauth =
+            authMeta?.authState === "auth_required" &&
+            probe.authMode !== "oauth" &&
+            probe.authMode !== "api-key";
+          const cooldownNotice =
+            cooldownUntil > checkedAt
+              ? `${targetBackend.label} 额度接口冷却中（约 ${Math.max(1, Math.ceil((cooldownUntil - checkedAt) / 60_000))} 分钟后可重试）。`
+              : null;
+          const officialQuotaNotice = probe.supportsOfficialQuota ? cooldownNotice : probe.notice;
+
+          return {
+            state: isUnauth
+              ? "unauthenticated"
+              : rateLimitedModels.length > 0 || probe.authMode === "expired"
+                ? "degraded"
+                : "available",
+            authMethod: probe.authMode === "api-key" ? "gemini-api-key" : "oauth-personal",
+            profileName: targetBackend.label,
+            credentialSource: probe.credentialSource,
+            summary:
+              probe.authMode === "api-key"
+                ? `${targetBackend.label} · API Key 按量计费`
+                : tierName
+                  ? `${tierName} · ${targetBackend.label}`
+                  : probe.supportsOfficialQuota
+                    ? `${targetBackend.label} · 官方额度可用`
+                    : `${targetBackend.label} · 本地用量统计`,
+            details:
+              officialQuotaNotice ??
+              `支持直查 ${targetBackend.label} 官方剩余额度及该实例本地 SQLite 5h/24h/7d Token 统计。`,
+            checkedAt,
+            backendId: targetBackend.id,
+            backendKind: targetBackend.kind,
+            backendLabel: targetBackend.label,
+            supportsOfficialQuota: probe.supportsOfficialQuota,
+            officialQuotaSource: probe.source,
+            officialQuotaNotice,
+            tierName,
+            tierId: null,
+            tierMultiple: null,
+            tierUpgradeUri: null,
+            window5h: quotaSummary?.window5h,
+            window24h: quotaSummary?.window24h,
+            window7d: quotaSummary?.window7d,
+            byModelGroup: quotaSummary?.byModelGroup ?? [],
+            rateLimitedModels,
+            officialQuota,
+          };
+        }
+      }
+
+      const [status, quotaSummary] = await Promise.all([
         this.getAuthStatus(),
-        this.getConfig().catch(() => null),
-        this.host.call("stats.quotaSummary", {}).catch(() => null),
+        this.queryQuotaSummaryForBackend("antigravity"),
       ]);
 
       const cachedTier =
@@ -2887,9 +5154,17 @@ export class AgentBridge {
           : null;
       const officialQuota =
         this.officialQuotaByProfile.get(status.activeProfileSlug) ?? cachedOfficial;
-      const rateLimitedModels = this.getActiveRateLimitedModels();
+      const rateLimitedModels = this.getActiveRateLimitedModels("antigravity");
 
       const sharedStats = {
+        backendId: "antigravity",
+        backendKind: "antigravity" as const,
+        backendLabel: "Antigravity (agy)",
+        supportsOfficialQuota: isOAuthPlanAuthMethod(status.method),
+        officialQuotaSource: isOAuthPlanAuthMethod(status.method)
+          ? ("agy-cli" as const)
+          : ("none" as const),
+        officialQuotaNotice: null,
         tierName: tier?.name ?? null,
         tierId: tier?.id ?? null,
         tierMultiple: tier?.multiple ?? resolveAccountTierMultiple(tier) ?? null,
@@ -3332,12 +5607,24 @@ export class AgentBridge {
         `<side_question>\n${question}\n</side_question>`,
       ].filter(Boolean);
 
-      const isNonAgySession = Boolean(session?.backendId && session.backendId !== "antigravity");
+      const sessionBackend = cfg
+        ? await this.resolveSessionBackendConfig(session, cfg)
+        : null;
+      const isNonAgySession = Boolean(
+        sessionBackend ? sessionBackend.kind !== "antigravity" : session?.backendId && session.backendId !== "antigravity",
+      );
+      const sanitizedSessionModelId = this.sanitizeSessionModelForBackend(
+        session?.modelId,
+        sessionBackend,
+        cfg,
+      );
       const res = await this.summarizeContextWithLlm({
         sessionId: input.sessionId,
         prompt: promptParts.join("\n\n"),
         desiredModelId:
-          input.modelId ?? session?.modelId ?? (isNonAgySession ? null : (cfg?.defaultModelId ?? null)),
+          input.modelId ??
+          sanitizedSessionModelId ??
+          (isNonAgySession ? null : (cfg?.defaultModelId ?? null)),
         timeoutMs: 60_000,
         sessionPrefix: "__sidechat__",
         skipCustomHook: true,
@@ -3379,8 +5666,13 @@ export class AgentBridge {
       this.host.call("session.get", { id: input.sessionId }).catch(() => null),
     ]);
     const sessionBackend = await this.resolveSessionBackendConfig(session, cfg);
+    const sanitizedDesiredModel = this.sanitizeSessionModelForBackend(
+      input.desiredModelId,
+      sessionBackend,
+      cfg,
+    );
     const rawDesiredModelId =
-      input.desiredModelId ??
+      sanitizedDesiredModel ??
       (sessionBackend.kind === "antigravity" ? (cfg.defaultModelId ?? null) : null);
     const resolvedCompactionTarget = this.resolveRealModelTarget(
       rawDesiredModelId,
@@ -3464,6 +5756,7 @@ export class AgentBridge {
                 networkProxy: cfg.networkProxy,
                 profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
                 bridgesRootDir: this.bridgesRootDir,
+                acpToolsRootDir: this.acpToolsRootDir,
               });
               return await this.pool.ensureStarted({
                 sessionId: compactSessionId,
@@ -3658,12 +5951,22 @@ export class AgentBridge {
         });
         const startedAt = Date.now();
         try {
-          const isNonAgySession = Boolean(session?.backendId && session.backendId !== "antigravity");
+          const sessionBackend = cfg
+            ? await this.resolveSessionBackendConfig(session, cfg)
+            : null;
+          const isNonAgySession = Boolean(
+            sessionBackend ? sessionBackend.kind !== "antigravity" : session?.backendId && session.backendId !== "antigravity",
+          );
+          const sanitizedSessionModelId = this.sanitizeSessionModelForBackend(
+            session?.modelId,
+            sessionBackend,
+            cfg,
+          );
           const llmRes = await this.summarizeContextWithLlm({
             sessionId,
             prompt: llmPrompt,
             desiredModelId:
-              session?.modelId ?? (isNonAgySession ? null : (cfg?.defaultModelId ?? null)),
+              sanitizedSessionModelId ?? (isNonAgySession ? null : (cfg?.defaultModelId ?? null)),
           });
           const sanitized = sanitizeLlmCompactionSummary(llmRes.summary);
           if (sanitized) {
@@ -3823,8 +6126,234 @@ export class AgentBridge {
     } finally {
       await this.pool.closeSession(probeSessionId);
       await removeNativeSessionFiles(profileDir, probedAcpSessionId).catch(() => {});
-      fs.rmSync(tempCwd, { recursive: true, force: true });
+      void cleanupTempDirWithRetry(tempCwd).catch(() => {});
     }
+  }
+
+  async refreshBackendModels(
+    backendId: string,
+    options?: { force?: boolean; background?: boolean },
+  ): Promise<{
+    models: ModelOption[];
+    commands: SlashCommand[];
+    currentModelId: string | null;
+    currentThoughtLevel: string | null;
+  }> {
+    const targetId = typeof backendId === "string" ? backendId.trim() : "";
+    if (!targetId || targetId === "antigravity") {
+      const res = await this.refreshModels();
+      return {
+        ...res,
+        currentModelId: null,
+        currentThoughtLevel: null,
+      };
+    }
+
+    const cfg = await this.getConfig();
+    const targetBackend = this.resolveBackendById(targetId, cfg);
+    if (targetBackend.kind === "antigravity") {
+      const res = await this.refreshModels();
+      return {
+        ...res,
+        currentModelId: null,
+        currentThoughtLevel: null,
+      };
+    }
+
+    if (!options?.force) {
+      const cached = this.runtimeCoordinator.getCachedEnrichment(targetBackend.id, targetBackend);
+      if (cached) {
+        return {
+          models: cached.models,
+          commands: cached.commands,
+          currentModelId: cached.currentModelId,
+          currentThoughtLevel: cached.currentThoughtLevel,
+        };
+      }
+    }
+
+    const probeTask = async (signal?: AbortSignal) => {
+      if (signal?.aborted) {
+        return {
+          models: cfg.cachedBackendModels?.[targetBackend.id] ?? [],
+          commands: [],
+          currentModelId: null,
+          currentThoughtLevel: null,
+        };
+      }
+      const revision = this.runtimeCoordinator.getRevision(targetBackend.id);
+      const probeSessionId = `__backend-model-probe__-${crypto.randomUUID().slice(0, 8)}`;
+      const tempCwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-backend-probe-"));
+      let probeRuntime: AcpSessionRuntime | null = null;
+      try {
+        const spawnOverride = resolveBackendSpawnSpec(targetBackend, {
+          networkProxy: cfg.networkProxy,
+          profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
+          bridgesRootDir: this.bridgesRootDir,
+          acpToolsRootDir: this.acpToolsRootDir,
+        });
+        const { runtime, started } = await this.pool.ensureStarted({
+          sessionId: probeSessionId,
+          cwd: tempCwd,
+          additionalDirs: [],
+          mcpServers: [],
+          backendId: targetBackend.id,
+          backendKind: targetBackend.kind,
+          spawnOverride,
+          binaryPath: spawnOverride.command,
+          profile: this.resolveNonAgyBackendProfile(targetBackend.id),
+          authMethod: "oauth-personal",
+          networkProxy: cfg.networkProxy,
+          includeDefaultCustomizations: false,
+          callbacks: this.makeCallbacks([], {
+            backendId: targetBackend.id,
+            backendKind: targetBackend.kind,
+          }),
+        });
+        probeRuntime = runtime;
+
+        let discovered =
+          started?.models && started.models.length > 0 ? started.models : runtime.availableModels;
+
+        // Grace window for async-loading ACP agents (e.g. OpenCode) that push full model catalogs
+        // via `session/update` (`config_options_update`) shortly after `session/new` returns.
+        if (discovered.length <= 1 && !signal?.aborted) {
+          await new Promise<void>((resolve) => {
+            const finish = () => {
+              clearTimeout(timer);
+              signal?.removeEventListener("abort", finish);
+              this.probeGraceWaiters.delete(probeSessionId);
+              resolve();
+            };
+            const timer = setTimeout(finish, 2_500);
+            signal?.addEventListener("abort", finish, { once: true });
+            this.probeGraceWaiters.set(probeSessionId, finish);
+          });
+          if (runtime.availableModels.length > discovered.length) {
+            discovered = runtime.availableModels;
+          }
+        }
+
+        if (signal?.aborted) {
+          return {
+            models: cfg.cachedBackendModels?.[targetBackend.id] ?? [],
+            commands: [],
+            currentModelId: null,
+            currentThoughtLevel: null,
+          };
+        }
+
+        const prevModels = cfg.cachedBackendModels?.[targetBackend.id] ?? [];
+        const mergedModels =
+          discovered.length > 0 ? mergeNormalizedModelCatalog(discovered, prevModels) : [];
+        const commands = started?.commands ?? runtime.availableCommands ?? [];
+        const currentModelId = started?.currentModelId ?? runtime.currentModel ?? null;
+        const currentThoughtLevel = started?.currentThoughtLevel ?? runtime.currentThought ?? null;
+
+        if (signal?.aborted || this.runtimeCoordinator.getRevision(targetBackend.id) !== revision) {
+          return {
+            models: mergedModels,
+            commands,
+            currentModelId,
+            currentThoughtLevel,
+          };
+        }
+
+        const prevMeta = this.backendAuthMeta.get(targetBackend.id);
+        this.backendAuthMeta.set(targetBackend.id, {
+          authState: "ready",
+          authMethods: prevMeta?.authMethods ?? [],
+          canLogout: prevMeta?.canLogout ?? false,
+          agentVersion: started?.agentVersion ?? prevMeta?.agentVersion ?? null,
+          nativeSessions: prevMeta?.nativeSessions,
+        });
+
+        this.runtimeCoordinator.setCachedEnrichment(
+          targetBackend.id,
+          targetBackend,
+          {
+            models: mergedModels,
+            commands,
+            currentModelId,
+            currentThoughtLevel,
+            authState: "ready",
+            authMethods: prevMeta?.authMethods ?? [],
+            canLogout: prevMeta?.canLogout ?? false,
+            nativeSessions: prevMeta?.nativeSessions,
+            agentVersion: started?.agentVersion ?? prevMeta?.agentVersion ?? null,
+          },
+          revision,
+        );
+
+        if (mergedModels.length > 0 && !signal?.aborted) {
+          const latestCfg = await this.getConfig().catch(() => cfg);
+          if (!signal?.aborted && this.runtimeCoordinator.getRevision(targetBackend.id) === revision) {
+            await this.updateConfig({
+              cachedBackendModels: {
+                ...(latestCfg.cachedBackendModels ?? {}),
+                [targetBackend.id]: mergedModels,
+              },
+            });
+          }
+          const activeModel = mergedModels.find((m) => m.id === currentModelId);
+          if (activeModel && activeModel.thoughtLevels.length > 0) {
+            this.recordLearnedBackendModelOptions(
+              targetBackend.id,
+              activeModel.id,
+              activeModel.thoughtLevels,
+            );
+          }
+          this.emitEvent({
+            type: "config_options_updated",
+            sessionId: probeSessionId,
+            backendId: targetBackend.id,
+            models: mergedModels,
+            currentModelId,
+            currentThoughtLevel,
+          });
+        }
+
+        return {
+          models: mergedModels,
+          commands,
+          currentModelId,
+          currentThoughtLevel,
+        };
+      } catch (err) {
+        if (err instanceof AcpAuthenticationRequiredError && !signal?.aborted) {
+          const prevMeta = this.backendAuthMeta.get(targetBackend.id);
+          this.backendAuthMeta.set(targetBackend.id, {
+            authState: "auth_required",
+            authMethods: this.augmentBuiltinEnvAuthMethods(targetBackend.kind, err.authMethods),
+            canLogout: prevMeta?.canLogout ?? false,
+            agentVersion: prevMeta?.agentVersion ?? null,
+            nativeSessions: prevMeta?.nativeSessions,
+          });
+          this.emitEvent({ type: "backends_updated" });
+        }
+        throw err;
+      } finally {
+        this.probeGraceWaiters.delete(probeSessionId);
+        if (probeRuntime) {
+          await probeRuntime.deleteSession().catch(() => {});
+        }
+        await this.pool.closeSession(probeSessionId).catch(() => {});
+        void cleanupTempDirWithRetry(tempCwd).catch(() => {});
+      }
+    };
+
+    if (options?.background) {
+      const res = await this.runtimeCoordinator.runBackgroundProbe(targetBackend.id, probeTask);
+      if (res) return res;
+      return {
+        models: cfg.cachedBackendModels?.[targetBackend.id] ?? [],
+        commands: [],
+        currentModelId: null,
+        currentThoughtLevel: null,
+      };
+    }
+
+    return await probeTask();
   }
 
   getPendingPermissionsForSession(sessionId: string): PendingPermissionRequest[] {
@@ -4187,10 +6716,15 @@ export class AgentBridge {
       const backendCapabilities = getBackendCapabilities(sessionBackend.kind);
       const skillMatch = parseInvokedSkill(input.text);
       const subMatch = !opts?.overrideSubagent ? parseInvokedSubagent(input.text) : null;
+      const sanitizedSessionModelId = this.sanitizeSessionModelForBackend(
+        session.modelId,
+        sessionBackend,
+        cfg,
+      );
       const allowGlobalDefaultModel =
         isAntigravityBackend || isCustomOrchestratorModel(cfg.defaultModelId);
       const effectiveFallbackRawModel =
-        session.modelId ?? (allowGlobalDefaultModel ? cfg.defaultModelId : null);
+        sanitizedSessionModelId ?? (allowGlobalDefaultModel ? cfg.defaultModelId : null);
 
       const preIsCustomOrchTurn =
         !subMatch &&
@@ -4377,7 +6911,8 @@ export class AgentBridge {
       const acc: TurnAccumulator = {
         turnId: turn.id,
         sessionId: input.sessionId,
-        modelId: session.modelId ?? (allowGlobalDefaultModel ? (cfg.defaultModelId ?? null) : null),
+        modelId:
+          sanitizedSessionModelId ?? (allowGlobalDefaultModel ? (cfg.defaultModelId ?? null) : null),
         projectPath: effectiveWorkspacePath,
         preTreeOid: null,
         preTreeOidPromise: null,
@@ -4564,28 +7099,35 @@ export class AgentBridge {
               networkProxy: cfg.networkProxy,
               profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
               bridgesRootDir: this.bridgesRootDir,
+              acpToolsRootDir: this.acpToolsRootDir,
             });
-            ensureStartedPromise = this.pool.ensureStarted({
-              sessionId: input.sessionId,
-              cwd,
-              additionalDirs: effectiveAdditionalDirs,
-              mcpServers,
-              systemPromptAppend,
-              backendId: sessionBackend.id,
-              backendKind: sessionBackend.kind,
-              spawnOverride,
-              binaryPath: spawnOverride.command,
-              profile: this.resolveNonAgyBackendProfile(sessionBackend.id),
-              authMethod: "oauth-personal",
-              networkProxy: cfg.networkProxy,
-              includeDefaultCustomizations: false,
-              resumeAcpSessionId: session.acpSessionId,
-              projectStandbyKey: null,
-              callbacks: this.makeCallbacks(
-                effectiveWorkspacePath ? [effectiveWorkspacePath, ...effectiveAdditionalDirs] : [],
-                { backendKind: sessionBackend.kind },
-              ),
-            });
+            ensureStartedPromise = this.runtimeCoordinator.withForegroundStartup(
+              sessionBackend.id,
+              () =>
+                this.pool.ensureStarted({
+                  sessionId: input.sessionId,
+                  cwd,
+                  additionalDirs: effectiveAdditionalDirs,
+                  mcpServers,
+                  systemPromptAppend,
+                  backendId: sessionBackend.id,
+                  backendKind: sessionBackend.kind,
+                  spawnOverride,
+                  binaryPath: spawnOverride.command,
+                  profile: this.resolveNonAgyBackendProfile(sessionBackend.id),
+                  authMethod: "oauth-personal",
+                  networkProxy: cfg.networkProxy,
+                  includeDefaultCustomizations: false,
+                  resumeAcpSessionId: session.acpSessionId,
+                  projectStandbyKey: null,
+                  callbacks: this.makeCallbacks(
+                    effectiveWorkspacePath
+                      ? [effectiveWorkspacePath, ...effectiveAdditionalDirs]
+                      : [],
+                    { backendId: sessionBackend.id, backendKind: sessionBackend.kind },
+                  ),
+                }),
+            );
           }
 
           const [
@@ -4666,6 +7208,31 @@ export class AgentBridge {
               if (prevSig !== nextSig) {
                 void this.updateConfig({ cachedModels: mergedModels }).catch(() => {});
               }
+            } else if (!isAntigravityBackend && started.models.length > 0) {
+              const prevBackendModels = cfg.cachedBackendModels?.[sessionBackend.id] ?? [];
+              const mergedModels = mergeNormalizedModelCatalog(started.models, prevBackendModels);
+              const prevSig = prevBackendModels
+                .map((m) => `${m.id}:${m.thoughtLevels.length}`)
+                .join(",");
+              const nextSig = mergedModels
+                .map((m) => `${m.id}:${m.thoughtLevels.length}`)
+                .join(",");
+              if (prevSig !== nextSig) {
+                void this.updateConfig({
+                  cachedBackendModels: {
+                    ...(cfg.cachedBackendModels ?? {}),
+                    [sessionBackend.id]: mergedModels,
+                  },
+                }).catch(() => {});
+              }
+              this.emitEvent({
+                type: "config_options_updated",
+                sessionId: session.id,
+                backendId: sessionBackend.id,
+                models: mergedModels,
+                currentModelId: started.currentModelId ?? null,
+                currentThoughtLevel: started.currentThoughtLevel ?? null,
+              });
             }
           }
 
@@ -5455,7 +8022,12 @@ export class AgentBridge {
           ) {
             const failure = res.turnFailure;
             if (failure.kind === "quota_exhausted" && acc.modelId) {
-              this.recordRateLimitHit(acc.modelId, 1, failure.message);
+              this.recordRateLimitHit(
+                acc.modelId,
+                1,
+                failure.message,
+                session.backendId?.trim() || "antigravity",
+              );
             }
             this.emitEvent({
               type: "error",
@@ -5948,6 +8520,9 @@ export class AgentBridge {
   async shutdown(): Promise<void> {
     this.cancelPendingPreattach();
     await this.authManager.cancelLogin();
+    const activeAuthBackendIds = [...this.authFlowsByBackend.keys()];
+    await Promise.allSettled(activeAuthBackendIds.map((id) => this.cleanupBackendAuthFlow(id)));
+    this.authFlowsByBackend.clear();
     await this.pool.stopAll();
   }
 
@@ -6020,9 +8595,10 @@ export class AgentBridge {
 
   private makeCallbacks(
     allowedRoots: string[] = [],
-    options?: { backendKind?: AgentBackendKind; isAuxiliarySlot?: boolean },
+    options?: { backendId?: string; backendKind?: AgentBackendKind; isAuxiliarySlot?: boolean },
   ) {
     const backendKind = options?.backendKind ?? "antigravity";
+    const backendId = options?.backendId?.trim() || (backendKind === "antigravity" ? "antigravity" : "");
     const isAuxiliarySlot = Boolean(options?.isAuxiliarySlot);
     return {
       onEvent: (event: AcpNormalizedEvent) => {
@@ -6040,27 +8616,68 @@ export class AgentBridge {
           }
           return;
         }
-        if (event.type === "config_options_updated" && backendKind !== "antigravity") {
-          return;
+        if (event.type === "config_options_updated") {
+          if (isAuxiliarySlot) {
+            return;
+          }
+          if (backendKind !== "antigravity" && !backendId) {
+            return;
+          }
         }
         if (event.type === "available_commands_updated" && isAuxiliarySlot) {
           return;
         }
         let outgoingEvent: AcpNormalizedEvent = event;
         if (event.type === "config_options_updated" && event.models.length > 0) {
-          const mergedModels = mergeNormalizedModelCatalog(
-            event.models,
-            this.cachedConfig?.cachedModels ?? [],
-          );
-          const activeModelObj =
-            mergedModels.find((m) => m.id === event.currentModelId) ?? event.currentModelId;
-          outgoingEvent = {
-            ...event,
-            models: mergedModels,
-            currentThoughtLevel: isCloudOrchestratorModel(activeModelObj)
-              ? null
-              : event.currentThoughtLevel,
-          };
+          if (backendKind === "antigravity") {
+            const mergedModels = mergeNormalizedModelCatalog(
+              event.models,
+              this.cachedConfig?.cachedModels ?? [],
+            );
+            const activeModelObj =
+              mergedModels.find((m) => m.id === event.currentModelId) ?? event.currentModelId;
+            outgoingEvent = {
+              ...event,
+              backendId: "antigravity",
+              models: mergedModels,
+              currentThoughtLevel: isCloudOrchestratorModel(activeModelObj)
+                ? null
+                : event.currentThoughtLevel,
+            };
+          } else {
+            const prevBackendModels = this.cachedConfig?.cachedBackendModels?.[backendId] ?? [];
+            const mergedModels = mergeNormalizedModelCatalog(event.models, prevBackendModels);
+            const prevSig = prevBackendModels
+              .map((m) => `${m.id}:${m.thoughtLevels.length}`)
+              .join(",");
+            const nextSig = mergedModels
+              .map((m) => `${m.id}:${m.thoughtLevels.length}`)
+              .join(",");
+            if (prevSig !== nextSig) {
+              void this.updateConfig({
+                cachedBackendModels: {
+                  ...(this.cachedConfig?.cachedBackendModels ?? {}),
+                  [backendId]: mergedModels,
+                },
+              }).catch(() => {});
+            }
+            const activeModel = mergedModels.find((m) => m.id === event.currentModelId);
+            if (activeModel && activeModel.thoughtLevels.length > 0) {
+              this.recordLearnedBackendModelOptions(
+                backendId,
+                activeModel.id,
+                activeModel.thoughtLevels,
+              );
+            }
+            if (event.models.length > 1) {
+              this.probeGraceWaiters.get(event.sessionId)?.();
+            }
+            outgoingEvent = {
+              ...event,
+              backendId,
+              models: mergedModels,
+            };
+          }
         }
         if (outgoingEvent.type === "runtime_status" && outgoingEvent.isRateLimit) {
           const activeModelId =
@@ -6069,6 +8686,7 @@ export class AgentBridge {
             activeModelId,
             outgoingEvent.retryAttempt ?? 1,
             outgoingEvent.message,
+            backendId || "antigravity",
           );
         }
         this.emitEvent(outgoingEvent);
@@ -6535,7 +9153,7 @@ export class AgentBridge {
         ).catch(() => {});
       }
       if (event.changedPaths && event.changedPaths.length > 0) {
-        const kindAndTitle = `${event.kind} ${event.title}`.toLowerCase();
+        const kindAndTitle = `${nextKind} ${nextTitle}`.toLowerCase();
         const isReadOnlyTool =
           /\b(read|view|list|search|grep|find|glob|stat|inspect|cat|head|tail|outline|ls)\b/.test(
             kindAndTitle,
@@ -6544,9 +9162,9 @@ export class AgentBridge {
             kindAndTitle,
           );
         if (!isReadOnlyTool) {
-          const op = /delete|remove/i.test(event.kind)
+          const op = /delete|remove/i.test(nextKind)
             ? "deleted"
-            : /create|write/i.test(event.kind)
+            : /create|write/i.test(nextKind)
               ? "created"
               : "modified";
           for (const p of event.changedPaths) {

@@ -5,6 +5,7 @@ import {
   buildSelectableModelCatalog,
   CUSTOM_ORCHESTRATOR_MODEL_ID,
   DEFAULT_ORCHESTRATOR_SETTINGS,
+  resolveBackendModelCatalog,
   resolveEffectiveOrchestratorPair,
   type AcpNormalizedEvent,
   type AgentBackendConfig,
@@ -1404,15 +1405,32 @@ rl.on("line", (line) => {
       bridge as unknown as {
         makeCallbacks(
           allowedRoots?: string[],
-          options?: { backendKind?: AgentBackendConfig["kind"]; isAuxiliarySlot?: boolean },
+          options?: {
+            backendId?: string;
+            backendKind?: AgentBackendConfig["kind"];
+            isAuxiliarySlot?: boolean;
+          },
         ): { onEvent: (ev: AcpNormalizedEvent) => void };
       }
     ).makeCallbacks.bind(bridge);
 
-    const nonAgyCb = makeCallbacks([], { backendKind: "custom-acp", isAuxiliarySlot: false });
-    nonAgyCb.onEvent({
+    const anonNonAgyCb = makeCallbacks([], { backendKind: "custom-acp", isAuxiliarySlot: false });
+    anonNonAgyCb.onEvent({
       type: "config_options_updated",
-      sessionId: "s-non-agy",
+      sessionId: "s-anon",
+      models: [{ id: "should-drop", name: "Should Drop", thoughtLevels: [] }],
+      currentModelId: "should-drop",
+      currentThoughtLevel: null,
+    });
+
+    const boundNonAgyCb = makeCallbacks([], {
+      backendId: "claude-code",
+      backendKind: "claude-code",
+      isAuxiliarySlot: false,
+    });
+    boundNonAgyCb.onEvent({
+      type: "config_options_updated",
+      sessionId: "s-claude",
       models: [{ id: "claude-sonnet-4", name: "Claude Sonnet 4", thoughtLevels: [] }],
       currentModelId: "claude-sonnet-4",
       currentThoughtLevel: null,
@@ -1432,7 +1450,13 @@ rl.on("line", (line) => {
       commands: [{ name: "compact", description: "Allowed primary command" }],
     });
 
-    expect(emitted.some((e) => e.type === "config_options_updated")).toBe(false);
+    const configEvents = emitted.filter((e) => e.type === "config_options_updated");
+    expect(configEvents).toHaveLength(1);
+    expect(configEvents[0]).toMatchObject({
+      type: "config_options_updated",
+      sessionId: "s-claude",
+      backendId: "claude-code",
+    });
     expect(emitted.filter((e) => e.type === "available_commands_updated")).toEqual([
       {
         type: "available_commands_updated",
@@ -2005,5 +2029,335 @@ rl.on("line", (line) => {
     expect(worktreeCalls).toHaveLength(1);
     expect(worktreeCalls[0]?.backendId).toBe("claude-code");
     expect(worktreeCalls[0]?.modelId).toBeNull();
+  });
+
+  it("ignores stale AGY-only session.modelId on non-AGY sessions while preserving explicit third-party models", async () => {
+    const workDir = createTempDir("agy-sanitize-model-");
+    const claudeScript = path.join(workDir, "mock-claude.mjs");
+    const logPath = path.join(workDir, "claude-calls.json");
+    fs.writeFileSync(
+      claudeScript,
+      `
+import fs from "node:fs";
+import readline from "node:readline";
+const setModels = [];
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === "initialize") return send({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false }, agentInfo: { name: "claude", version: "0.1.0" } } });
+  if (req.method === "session/new") return send({ jsonrpc: "2.0", id: req.id, result: { sessionId: "acp-claude" } });
+  if (req.method === "session/set_config_option") {
+    setModels.push(req.params?.value);
+    fs.writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(setModels), "utf8");
+    return send({ jsonrpc: "2.0", id: req.id, result: { configOptions: [] } });
+  }
+  if (req.method === "session/prompt") {
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: req.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } });
+    return send({ jsonrpc: "2.0", id: req.id, result: { stopReason: "end_turn" } });
+  }
+  if (req.id !== undefined) send({ jsonrpc: "2.0", id: req.id, result: {} });
+});
+`,
+      "utf8",
+    );
+
+    let currentModelId: string | null = "gemini-4-neon";
+    const sessionId = "sess-claude-stale-agy-model";
+    const host = {
+      call: vi.fn(async (method: string) => {
+        if (method === "config.getAll") {
+          return {
+            defaultBackendId: "claude-code",
+            defaultModelId: "gemini-4-neon",
+            cachedModels: [
+              { id: "gemini-4-neon", name: "Gemini 4 Neon", thoughtLevels: [{ value: "high", label: "High" }] },
+            ],
+            agentBackends: [
+              { id: "claude-code", kind: "claude-code", label: "Claude Code (ACP)", enabled: true, command: process.execPath, args: [claudeScript], env: {} },
+            ],
+          };
+        }
+        if (method === "session.get") {
+          return {
+            id: sessionId,
+            projectId: "proj-1",
+            title: "Claude Session",
+            acpSessionId: null,
+            mode: "agent",
+            permissionMode: "auto",
+            modelId: currentModelId,
+            thoughtLevel: null,
+            pinned: false,
+            archived: false,
+            isScheduled: false,
+            scheduledTaskId: null,
+            worktreePath: null,
+            worktreeBranch: null,
+            worktreeBaseBranch: null,
+            worktreeStatus: null,
+            parentSessionId: null,
+            workerRole: null,
+            workerStatus: null,
+            workerTask: null,
+            workerSummary: null,
+            importSource: null,
+            importExternalId: null,
+            fastMode: false,
+            titleSource: "auto",
+            customModeId: null,
+            forkedFromSessionId: null,
+            forkedFromTurnId: null,
+            issueRef: null,
+            backendId: "claude-code",
+            createdAt: 1000,
+            updatedAt: 1000,
+          };
+        }
+        if (method === "project.list") return [{ id: "proj-1", name: "Proj", rootPath: workDir, roots: [], pinned: false, archived: false, sortOrder: 0, instructionsEnabled: true, createdAt: 1000, updatedAt: 1000 }];
+        if (method === "turn.startWithUserMessage") {
+          return {
+            turn: { id: `turn-${Date.now()}`, sessionId, seq: 1, status: "running", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: null },
+            block: { id: "blk-u1", sessionId, turnId: "t1", role: "user", kind: "text", payload: {}, seq: 1, createdAt: 1000 },
+          };
+        }
+        if (method === "transcript.appendBlock") {
+          return { id: `blk-${Math.random().toString(36).slice(2)}`, sessionId, turnId: "t1", role: "assistant", kind: "text", payload: {}, seq: 2, createdAt: 1000 };
+        }
+        if (method === "turn.finish") {
+          return { id: "t1", sessionId, seq: 1, status: "completed", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: 2000 };
+        }
+        if (method === "mcp.list" || method === "memory.list" || method === "memory.listEnabled" || method === "context.listCheckpoints" || method === "transcript.list") return [];
+        if (method === "review.capturePreTurn") return { treeOid: null };
+        return {};
+      }),
+    };
+
+    const bridge = new AgentBridge({
+      userDataDir: workDir,
+      host: host as never,
+      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      extensions: {
+        getGlobalInstructionsContent: () => "",
+        getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
+        getEffectiveMcpServers: async () => [],
+        getEnabledPluginMcpServers: async () => [],
+        listSkills: async () => [],
+        listSubagents: async () => [],
+        listPlugins: async () => [],
+      } as never,
+      emitEvent: () => {},
+    });
+
+    const res1 = await bridge.runTurnAndWait({ sessionId, text: "hi" });
+    expect(res1.status).toBe("completed");
+    expect(fs.existsSync(logPath)).toBe(false);
+
+    currentModelId = "claude-sonnet-4-5";
+    const res2 = await bridge.runTurnAndWait({ sessionId, text: "hi again" });
+    expect(res2.status).toBe("completed");
+    expect(JSON.parse(fs.readFileSync(logPath, "utf8"))).toEqual(["claude-sonnet-4-5"]);
+
+    await bridge.shutdown();
+  });
+
+  it("probes and persists per-backend models via refreshBackendModels without touching AGY cachedModels", async () => {
+    const workDir = createTempDir("agy-refresh-backend-models-");
+    const claudeProbeScript = path.join(workDir, "mock-claude-probe.mjs");
+    fs.writeFileSync(
+      claudeProbeScript,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === "initialize") {
+    return send({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false }, agentInfo: { name: "claude-agent-acp", version: "0.1.0" } } });
+  }
+  if (req.method === "session/new") {
+    return send({
+      jsonrpc: "2.0",
+      id: req.id,
+      result: {
+        sessionId: "acp-probe-claude",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            currentValue: "opus",
+            options: [
+              { value: "sonnet", name: "Claude Sonnet 4.6" },
+              { value: "opus", name: "Claude Opus 4.6" },
+            ],
+          },
+          {
+            id: "effort",
+            category: "thought_level",
+            type: "select",
+            currentValue: "high",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+              { value: "max", name: "Max" },
+            ],
+          },
+        ],
+      },
+    });
+  }
+  if (req.id !== undefined) send({ jsonrpc: "2.0", id: req.id, result: {} });
+});
+`,
+      "utf8",
+    );
+
+    const configSets: Array<{ key?: string; value?: unknown }> = [];
+    const emitted: AcpNormalizedEvent[] = [];
+    const host = {
+      call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "config.getAll") {
+          return {
+            cachedModels: [{ id: "gemini-4-neon", name: "Gemini 4 Neon", thoughtLevels: [] }],
+            cachedBackendModels: {},
+            agentBackends: [
+              {
+                id: "claude-code",
+                kind: "claude-code",
+                label: "Claude Code (ACP)",
+                enabled: true,
+                command: process.execPath,
+                args: [claudeProbeScript],
+                env: {},
+              },
+            ],
+          };
+        }
+        if (method === "config.set") {
+          configSets.push({
+            key: typeof params?.key === "string" ? params.key : undefined,
+            value: params?.value,
+          });
+          return {};
+        }
+        return {};
+      }),
+    };
+
+    const bridge = new AgentBridge({
+      userDataDir: workDir,
+      host: host as never,
+      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      extensions: {
+        getGlobalInstructionsContent: () => "",
+        getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
+        getEffectiveMcpServers: async () => [],
+        getEnabledPluginMcpServers: async () => [],
+        listSkills: async () => [],
+        listSubagents: async () => [],
+        listPlugins: async () => [],
+      } as never,
+      emitEvent: (ev) => emitted.push(ev),
+    });
+
+    const res = await bridge.refreshBackendModels("claude-code");
+    expect(res.models.map((m) => m.id)).toEqual(["sonnet", "opus"]);
+    expect(res.models[0]?.thoughtLevels.map((l) => l.value)).toEqual(["low", "high", "max"]);
+    expect(res.currentModelId).toBe("opus");
+    expect(res.currentThoughtLevel).toBe("high");
+    expect(
+      configSets.some(
+        (u) =>
+          u.key === "cachedBackendModels" &&
+          Array.isArray((u.value as Record<string, unknown>)?.["claude-code"]),
+      ),
+    ).toBe(true);
+    expect(configSets.some((u) => u.key === "cachedModels")).toBe(false);
+    expect(
+      emitted.some(
+        (e) => e.type === "config_options_updated" && e.backendId === "claude-code",
+      ),
+    ).toBe(true);
+
+    await bridge.shutdown();
+  });
+
+  it("persists customModels/source on saveBackend and merges learnedBackendModelOptions in resolveBackendModelCatalog", async () => {
+    const workDir = createTempDir("agy-custom-models-persist-");
+    let storedBackends: AgentBackendConfig[] = [];
+    const host = {
+      call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === "config.getAll") {
+          return {
+            defaultBackendId: "antigravity",
+            agentBackends: storedBackends,
+            cachedModels: [],
+            cachedBackendModels: {},
+            learnedBackendModelOptions: {
+              "claude-code": {
+                "my-custom-claude": [{ value: "max", label: "Max" }],
+              },
+            },
+          };
+        }
+        if (method === "config.set" && params?.key === "agentBackends") {
+          storedBackends = params.value as AgentBackendConfig[];
+          return {};
+        }
+        return {};
+      }),
+    };
+
+    const bridge = new AgentBridge({
+      userDataDir: workDir,
+      host: host as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
+      extensions: {
+        getGlobalInstructionsContent: () => "",
+        getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
+        getEffectiveMcpServers: async () => [],
+        getEnabledPluginMcpServers: async () => [],
+        listSkills: async () => [],
+        listSubagents: async () => [],
+        listPlugins: async () => [],
+      } as never,
+      emitEvent: () => {},
+    });
+
+    const saved = await bridge.saveBackend({
+      id: "claude-code",
+      kind: "claude-code",
+      label: "Claude Code (ACP)",
+      enabled: true,
+      source: "registry",
+      registryAgentId: "claude-code-acp",
+      customModels: ["my-custom-claude"],
+    });
+    expect(saved.source).toBe("registry");
+    expect(saved.registryAgentId).toBe("claude-code-acp");
+    expect(saved.customModels).toEqual(["my-custom-claude"]);
+
+    const cfg = await bridge.getConfig(true);
+    const catalog = resolveBackendModelCatalog({
+      backendId: "claude-code",
+      backendKind: "claude-code",
+      agyModels: [],
+      cachedBackendModels: cfg.cachedBackendModels,
+      customModels: saved.customModels,
+      learnedOptions: cfg.learnedBackendModelOptions?.["claude-code"],
+    });
+    const customEntry = catalog.find((m) => m.id === "my-custom-claude");
+    expect(customEntry).toBeDefined();
+    expect(customEntry?.thoughtLevels.map((l) => l.value)).toEqual(["max"]);
+
+    await bridge.shutdown();
   });
 });

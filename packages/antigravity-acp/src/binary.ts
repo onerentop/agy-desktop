@@ -157,8 +157,25 @@ export function resolveAgyBinary(overridePath?: string | null): {
     return result;
   };
 
-  if (trimmed && fs.existsSync(trimmed)) {
-    return finish({ found: true, path: trimmed, source: "override" });
+  if (trimmed) {
+    if (process.platform === "win32") {
+      const lower = trimmed.toLowerCase();
+      const hasWinExt = [".exe", ".cmd", ".bat", ".com"].some((ext) => lower.endsWith(ext));
+      const candidates = hasWinExt
+        ? [trimmed]
+        : [`${trimmed}.exe`, `${trimmed}.cmd`, `${trimmed}.bat`, `${trimmed}.com`, trimmed];
+      for (const candidate of candidates) {
+        try {
+          if (fs.statSync(candidate).isFile()) {
+            return finish({ found: true, path: candidate, source: "override" });
+          }
+        } catch {
+          // continue
+        }
+      }
+    } else if (fs.existsSync(trimmed)) {
+      return finish({ found: true, path: trimmed, source: "override" });
+    }
   }
 
   const exeNames = process.platform === "win32" ? ["agy.EXE", "agy.exe", "agy.cmd"] : ["agy"];
@@ -194,10 +211,17 @@ export function resolveAgyBinary(overridePath?: string | null): {
 
 const CMD_METACHAR_PATTERN = /[\r\n&|<>^%!"]/;
 
+function quoteWinCmdToken(token: string): string {
+  if (token.length === 0 || /[\s(),;=]/.test(token)) {
+    return `"${token}"`;
+  }
+  return token;
+}
+
 export function resolveAgySpawnSpec(
   binaryPath: string,
   args: string[],
-): { command: string; args: string[] } {
+): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(binaryPath)) {
     if (CMD_METACHAR_PATTERN.test(binaryPath)) {
       throw new Error("Refusing to invoke .cmd/.bat binary with cmd.exe metacharacters in path");
@@ -210,9 +234,27 @@ export function resolveAgySpawnSpec(
       }
     }
     const comspec = process.env.ComSpec || "cmd.exe";
-    return { command: comspec, args: ["/d", "/c", binaryPath, ...args] };
+    const innerCmd = [quoteWinCmdToken(binaryPath), ...args.map(quoteWinCmdToken)].join(" ");
+    return {
+      command: comspec,
+      args: ["/d", "/s", "/c", `"${innerCmd}"`],
+      windowsVerbatimArguments: true,
+    };
   }
   return { command: binaryPath, args };
+}
+
+const STANDALONE_AGY_ACP_SERVER_RE = /^agy[_-]acp[_-]server(?:\.(?:exe|cmd|bat))?$/i;
+
+/**
+ * Returns true when `binaryPath` points to the standalone Google Antigravity ACP server
+ * distribution (`agy_acp_server` / `agy_acp_server.exe` from the official ACP Registry),
+ * which runs stdio ACP directly without the `agy acp` subcommand or `--version` flag.
+ */
+export function isStandaloneAgyAcpServerBinary(binaryPath: string | null | undefined): boolean {
+  if (!binaryPath) return false;
+  const base = path.basename(binaryPath.trim());
+  return STANDALONE_AGY_ACP_SERVER_RE.test(base);
 }
 
 /**
@@ -265,11 +307,25 @@ export async function probeAgyBinaryStatus(
     };
   }
 
+  if (isStandaloneAgyAcpServerBinary(resolved.path)) {
+    return {
+      found: true,
+      path: resolved.path,
+      source: resolved.source,
+      version: null,
+      compatible: true,
+      minSupportedVersion: MIN_SUPPORTED_AGY_VERSION,
+      recommendedVersion: RECOMMENDED_AGY_VERSION,
+      versionStatus: "compatible",
+    };
+  }
+
   try {
     const spec = resolveAgySpawnSpec(resolved.path, ["--version"]);
     const { stdout } = await execFileAsync(spec.command, spec.args, {
       timeout: 30_000,
       windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
     });
     const parsed = parseAntigravityVersion(stdout);
     const versionStr = parsed ? parsed.join(".") : stdout.trim() || null;

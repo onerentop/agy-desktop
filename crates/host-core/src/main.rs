@@ -1460,8 +1460,13 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             )?)
         }
         "stats.quotaSummary" => {
+            let backend_id = params
+                .get("backendId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(serde_json::to_value(db.stats_quota_summary()?)?)
+            Ok(serde_json::to_value(db.stats_quota_summary(backend_id)?)?)
         }
 
         // --- Context Checkpoints (Batch 4) ---

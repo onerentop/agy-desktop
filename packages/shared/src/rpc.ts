@@ -682,7 +682,7 @@ export interface HostRpcMethods {
     params: { days?: number; tzOffsetMinutes?: number };
     result: TokenUsageStats;
   };
-  "stats.quotaSummary": { params: Record<string, never>; result: QuotaSummaryStats };
+  "stats.quotaSummary": { params: { backendId?: string | null }; result: QuotaSummaryStats };
 
   "context.listCheckpoints": { params: { sessionId: string }; result: ContextCheckpoint[] };
   "context.createCheckpoint": {

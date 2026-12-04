@@ -2,15 +2,19 @@ import {
   type AttachmentInput,
   buildSelectableModelCatalog,
   CUSTOM_ORCHESTRATOR_MODEL_ID,
+  filterVisibleProviderModels,
   formatAgyEffortLabel,
   formatSessionContextUri,
   getSupportedEffortsForModel,
   isAnyOrchestratorModel,
   isCloudOrchestratorModel,
+  isConfiguredProviderInstance,
   isCustomOrchestratorModel,
+  type ModelOption,
   type PermissionMode,
   parseSessionContextRefs,
   type QueuedPromptItem,
+  resolveBackendModelCatalog,
   resolveEffectiveOrchestratorPair,
   type Session,
   type SessionMode,
@@ -28,11 +32,13 @@ import {
   Mic,
   Paperclip,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Shield,
   Sparkles,
   Square,
+  Star,
   X,
   Zap,
 } from "lucide-react";
@@ -50,6 +56,10 @@ import { VoiceOverlay } from "../voice/VoiceOverlay.tsx";
 import { ContextUsagePopover } from "./ContextUsagePopover.tsx";
 import { ImageGenPopover } from "./ImageGenPopover.tsx";
 import { PromptCachePill } from "./PromptCachePill.tsx";
+import {
+  getProviderAccentCssVar,
+  getProviderShortBadge,
+} from "../settings/providers/providerPresets.ts";
 
 const BUILTIN_SLASH_COMMANDS: Array<{ name: string; description: string }> = [
   { name: "new", description: "Start a new session" },
@@ -107,6 +117,7 @@ export function Composer({
   const { t } = useTranslation();
   const config = useAppStore((s) => s.config);
   const models = useAppStore((s) => s.models);
+  const backendModels = useAppStore((s) => s.backendModels);
   const backends = useAppStore((s) => s.backends);
   const sessions = useAppStore((s) => s.sessions);
   const jumpToSessionBlock = useAppStore((s) => s.jumpToSessionBlock);
@@ -137,6 +148,7 @@ export function Composer({
   const recordClipboardEntry = useAppStore((s) => s.recordClipboardEntry);
   const createSession = useAppStore((s) => s.createSession);
   const switchSessionBackend = useAppStore((s) => s.switchSessionBackend);
+  const refreshBackendModels = useAppStore((s) => s.refreshBackendModels);
   const openSettings = useAppStore((s) => s.openSettings);
   const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
   const showToast = useAppStore((s) => s.showToast);
@@ -145,15 +157,28 @@ export function Composer({
   const isCompacting = useAppStore((s) => s.compactingSessions[session.id] === true);
 
   const effectiveBackendId = session.backendId ?? config.defaultBackendId ?? "antigravity";
+  const persistedBackendIds = useMemo(
+    () => new Set((config.agentBackends ?? []).map((b) => b.id)),
+    [config.agentBackends],
+  );
+  const enabledConfiguredProviders = useMemo(
+    () =>
+      backends.filter(
+        (b) => isConfiguredProviderInstance(b, persistedBackendIds) && b.enabled,
+      ),
+    [backends, persistedBackendIds],
+  );
   const availableBackends = useMemo(
-    () => backends.filter((b) => b.enabled && b.available),
-    [backends],
+    () => enabledConfiguredProviders.filter((b) => b.available),
+    [enabledConfiguredProviders],
   );
   const activeBackend = useMemo(
     () => backends.find((b) => b.id === effectiveBackendId) ?? null,
     [backends, effectiveBackendId],
   );
   const showBackendChip = effectiveBackendId !== "antigravity" || availableBackends.length > 1;
+  const toggleFavoriteBackendModel = useAppStore((s) => s.toggleFavoriteBackendModel);
+  const [pickerProviderTab, setPickerProviderTab] = useState<string>(effectiveBackendId);
   const isBlankSession = blocks.length === 0 && !isRunning;
   const [largeTexts, setLargeTexts] = useState<LargeTextChip[]>([]);
   const [sessionChips, setSessionChips] = useState<SessionContextChip[]>([]);
@@ -184,6 +209,8 @@ export function Composer({
 
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const [modelSearch, setModelSearch] = useState("");
+  const [customModelDraft, setCustomModelDraft] = useState("");
+  const [syncingBackendModels, setSyncingBackendModels] = useState(false);
   const [historyCursor, setHistoryCursor] = useState<number | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
@@ -201,7 +228,54 @@ export function Composer({
   }, [backends]);
 
   const sessionOrchOverride = config.sessionOrchestratorOverrides?.[session.id] ?? null;
-  const selectableModels = useMemo(
+  const isAgySessionBackend = effectiveBackendId === "antigravity";
+  const resolvedBackendModelsMap = useMemo(() => {
+    const map: Record<string, typeof models> = {};
+    for (const b of backends) {
+      map[b.id] = resolveBackendModelCatalog({
+        backendId: b.id,
+        backendKind: b.kind,
+        agyModels: models,
+        cachedBackendModels: backendModels,
+        customModels: b.customModels,
+        learnedOptions: config.learnedBackendModelOptions?.[b.id],
+      });
+    }
+    if (!map[effectiveBackendId]) {
+      map[effectiveBackendId] = resolveBackendModelCatalog({
+        backendId: effectiveBackendId,
+        backendKind: activeBackend?.kind ?? null,
+        agyModels: models,
+        cachedBackendModels: backendModels,
+        customModels: activeBackend?.customModels,
+        learnedOptions: config.learnedBackendModelOptions?.[effectiveBackendId],
+      });
+    }
+    return map;
+  }, [
+    backends,
+    models,
+    backendModels,
+    effectiveBackendId,
+    activeBackend?.kind,
+    activeBackend?.customModels,
+    config.learnedBackendModelOptions,
+  ]);
+  const currentBackendModels = resolvedBackendModelsMap[effectiveBackendId] ?? [];
+  const agyOnlyModelIdSet = useMemo(
+    () => new Set(models.filter((m) => !isCustomOrchestratorModel(m)).map((m) => m.id)),
+    [models],
+  );
+  const effectiveSessionModelId =
+    !isAgySessionBackend &&
+    session.modelId &&
+    !isCustomOrchestratorModel(session.modelId) &&
+    !currentBackendModels.some((m) => m.id === session.modelId) &&
+    (isCloudOrchestratorModel(session.modelId) || agyOnlyModelIdSet.has(session.modelId))
+      ? null
+      : session.modelId;
+
+  const agyFullCatalog = useMemo(
     () =>
       buildSelectableModelCatalog(
         models,
@@ -209,31 +283,92 @@ export function Composer({
         sessionOrchOverride,
         config.cachedCliModelLabels,
         {
-          sessionBackendId: effectiveBackendId,
+          sessionBackendId: "antigravity",
           backendLabels,
         },
       ),
-    [
+    [models, config.orchestratorSettings, sessionOrchOverride, config.cachedCliModelLabels, backendLabels],
+  );
+
+  const selectableModels = useMemo(() => {
+    const fullCatalog = buildSelectableModelCatalog(
       models,
       config.orchestratorSettings,
       sessionOrchOverride,
       config.cachedCliModelLabels,
-      effectiveBackendId,
-      backendLabels,
-    ],
-  );
-  const activeModel =
-    selectableModels.find((m) => m.id === (session.modelId ?? config.defaultModelId)) ??
-    selectableModels[0] ??
-    null;
+      {
+        sessionBackendId: effectiveBackendId,
+        backendLabels,
+      },
+    );
+    if (isAgySessionBackend) {
+      return fullCatalog;
+    }
+    const orchItems = fullCatalog.filter((m) => isCustomOrchestratorModel(m));
+    const nonAgyCatalog = [...orchItems, ...currentBackendModels];
+    if (
+      effectiveSessionModelId &&
+      !isCustomOrchestratorModel(effectiveSessionModelId) &&
+      !nonAgyCatalog.some((m) => m.id === effectiveSessionModelId)
+    ) {
+      nonAgyCatalog.push({
+        id: effectiveSessionModelId,
+        name: effectiveSessionModelId,
+        thoughtLevels: [],
+      });
+    }
+    return nonAgyCatalog;
+  }, [
+    models,
+    currentBackendModels,
+    config.orchestratorSettings,
+    sessionOrchOverride,
+    config.cachedCliModelLabels,
+    effectiveBackendId,
+    backendLabels,
+    isAgySessionBackend,
+    effectiveSessionModelId,
+  ]);
+  const activeModel = useMemo(() => {
+    if (isAgySessionBackend) {
+      return (
+        selectableModels.find((m) => m.id === (effectiveSessionModelId ?? config.defaultModelId)) ??
+        selectableModels[0] ??
+        null
+      );
+    }
+    const targetId =
+      effectiveSessionModelId ??
+      (isCustomOrchestratorModel(config.defaultModelId) ? config.defaultModelId : null);
+    return targetId ? (selectableModels.find((m) => m.id === targetId) ?? null) : null;
+  }, [isAgySessionBackend, selectableModels, effectiveSessionModelId, config.defaultModelId]);
+  const defaultModelChipLabel = isAgySessionBackend
+    ? t("defaultModelLabel")
+    : t("backendDefaultModelLabel");
   const isCustomOrch = isCustomOrchestratorModel(activeModel);
   const isCloudOrch = isCloudOrchestratorModel(activeModel);
   const isOrchestratorModel = isAnyOrchestratorModel(activeModel);
-  const thoughtLevels = isOrchestratorModel ? [] : (activeModel?.thoughtLevels ?? []);
-  const activeThought =
-    thoughtLevels.find((l) => l.value === (session.thoughtLevel ?? config.defaultThoughtLevel)) ??
-    thoughtLevels[0] ??
-    null;
+  const defaultBackendThoughtLevels = useMemo(
+    () => currentBackendModels.find((m) => m.thoughtLevels.length > 0)?.thoughtLevels ?? [],
+    [currentBackendModels],
+  );
+  const thoughtLevels = isOrchestratorModel
+    ? []
+    : isAgySessionBackend
+      ? (activeModel?.thoughtLevels ?? [])
+      : activeModel
+        ? activeModel.thoughtLevels
+        : defaultBackendThoughtLevels;
+  const activeThought = isAgySessionBackend
+    ? (thoughtLevels.find((l) => l.value === (session.thoughtLevel ?? config.defaultThoughtLevel)) ??
+      thoughtLevels[0] ??
+      null)
+    : session.thoughtLevel
+      ? (thoughtLevels.find((l) => l.value === session.thoughtLevel) ?? {
+          value: session.thoughtLevel,
+          label: formatAgyEffortLabel(session.thoughtLevel),
+        })
+      : null;
   const effectiveOrchPair = useMemo(
     () =>
       resolveEffectiveOrchestratorPair({
@@ -243,6 +378,7 @@ export function Composer({
         cliLabels: config.cachedCliModelLabels,
         sessionBackendId: effectiveBackendId,
         backendLabels,
+        backendModels: resolvedBackendModelsMap,
       }),
     [
       models,
@@ -251,6 +387,7 @@ export function Composer({
       config.cachedCliModelLabels,
       effectiveBackendId,
       backendLabels,
+      resolvedBackendModelsMap,
     ],
   );
   const orchestratorModels = useMemo(
@@ -287,9 +424,16 @@ export function Composer({
       thoughtLevel: string | null;
       label: string;
     }> = [];
-    for (const m of models) {
+    const sourceModels =
+      effectivePlannerBackendId === "antigravity"
+        ? models
+        : (resolvedBackendModelsMap[effectivePlannerBackendId] ?? []);
+    for (const m of sourceModels) {
       if (isAnyOrchestratorModel(m)) continue;
-      const efforts = getSupportedEffortsForModel(m, config.cachedCliModelLabels);
+      const efforts =
+        effectivePlannerBackendId === "antigravity"
+          ? getSupportedEffortsForModel(m, config.cachedCliModelLabels)
+          : m.thoughtLevels.map((lvl) => ({ value: lvl.value, label: lvl.label }));
       if (efforts.length === 0) {
         opts.push({
           key: `${m.id}::`,
@@ -309,7 +453,7 @@ export function Composer({
       }
     }
     return opts;
-  }, [models, config.cachedCliModelLabels]);
+  }, [models, resolvedBackendModelsMap, effectivePlannerBackendId, config.cachedCliModelLabels]);
   const selectedPlannerOverrideKey = sessionOrchOverride?.plannerModelId
     ? `${sessionOrchOverride.plannerModelId}::${sessionOrchOverride.plannerThoughtLevel ?? ""}`
     : "";
@@ -1895,7 +2039,7 @@ export function Composer({
             {/* Ephemeral Prompt Cache TTL Countdown */}
             <PromptCachePill
               sessionId={session.id}
-              modelId={activeModel?.id ?? session.modelId}
+              modelId={activeModel?.id ?? effectiveSessionModelId}
               isRunning={isRunning}
             />
 
@@ -1903,7 +2047,7 @@ export function Composer({
             <div className="shrink-0">
               <ContextUsagePopover
                 sessionId={session.id}
-                modelId={activeModel?.id ?? session.modelId}
+                modelId={activeModel?.id ?? effectiveSessionModelId}
                 orchestratorModels={orchestratorModels}
                 open={openPopover === "context"}
                 onToggle={() => setOpenPopover(openPopover === "context" ? null : "context")}
@@ -1916,9 +2060,15 @@ export function Composer({
               <button
                 type="button"
                 disabled={lockedByPendingPlan}
-                title={activeModel?.name ?? t("defaultModelLabel")}
+                title={activeModel?.name ?? defaultModelChipLabel}
                 onClick={() => {
                   setModelSearch("");
+                  setPickerProviderTab(effectiveBackendId);
+                  setCustomModelDraft(
+                    effectiveSessionModelId && !isCustomOrchestratorModel(effectiveSessionModelId)
+                      ? effectiveSessionModelId
+                      : "",
+                  );
                   setOpenPopover(openPopover === "model" ? null : "model");
                 }}
                 className={`inline-flex h-7 max-w-[195px] min-w-0 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
@@ -1929,7 +2079,7 @@ export function Composer({
               >
                 <Sparkles className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
                 <span className="truncate font-medium">
-                  {activeModel?.name ?? t("defaultModelLabel")}
+                  {activeModel?.name ?? defaultModelChipLabel}
                 </span>
                 {isCustomOrch ? (
                   <span className="shrink-0 rounded-md bg-[var(--accent-neutral)]/15 px-1.5 py-px text-[10px] font-medium text-[var(--accent-neutral)]">
@@ -1949,12 +2099,258 @@ export function Composer({
                 <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
               </button>
 
-              {openPopover === "model" && (
+              {openPopover === "model" && (() => {
+                const totalFavorites = enabledConfiguredProviders.reduce(
+                  (acc, p) => acc + (p.favoriteModels?.length ?? 0),
+                  0,
+                );
+                const showProviderRail =
+                  enabledConfiguredProviders.length > 1 || totalFavorites > 0;
+                const isFavoritesTab = pickerProviderTab === "__favorites__";
+                const previewProviderId = isFavoritesTab
+                  ? effectiveBackendId
+                  : enabledConfiguredProviders.some((p) => p.id === pickerProviderTab)
+                    ? pickerProviderTab
+                    : effectiveBackendId;
+                const previewProvider =
+                  backends.find((b) => b.id === previewProviderId) ?? activeBackend;
+                const isPreviewAgy = previewProviderId === "antigravity";
+                const isPreviewCurrent = previewProviderId === effectiveBackendId;
+
+                const previewBaseCatalog: ModelOption[] = isPreviewAgy
+                  ? isAgySessionBackend
+                    ? selectableModels
+                    : agyFullCatalog
+                  : resolvedBackendModelsMap[previewProviderId] ?? [];
+                const previewVisibleModels = filterVisibleProviderModels(previewBaseCatalog, {
+                  hiddenModels: previewProvider?.hiddenModels,
+                  favoriteModels: previewProvider?.favoriteModels,
+                  activeModelId: isPreviewCurrent
+                    ? (effectiveSessionModelId ?? activeModel?.id ?? null)
+                    : null,
+                });
+                const queryLower = modelSearch.trim().toLowerCase();
+                const previewFilteredModels = queryLower
+                  ? previewVisibleModels.filter(
+                      (m) =>
+                        m.name.toLowerCase().includes(queryLower) ||
+                        m.id.toLowerCase().includes(queryLower),
+                    )
+                  : previewVisibleModels;
+
+                const favoriteEntries: Array<{
+                  providerId: string;
+                  providerLabel: string;
+                  model: ModelOption;
+                }> = [];
+                if (isFavoritesTab) {
+                  for (const prov of enabledConfiguredProviders) {
+                    const favSet = new Set(prov.favoriteModels ?? []);
+                    if (favSet.size === 0) continue;
+                    const catalog =
+                      prov.id === "antigravity"
+                        ? models
+                        : (resolvedBackendModelsMap[prov.id] ?? []);
+                    for (const m of catalog) {
+                      if (!favSet.has(m.id)) continue;
+                      if (
+                        queryLower &&
+                        !m.name.toLowerCase().includes(queryLower) &&
+                        !m.id.toLowerCase().includes(queryLower) &&
+                        !prov.label.toLowerCase().includes(queryLower)
+                      ) {
+                        continue;
+                      }
+                      favoriteEntries.push({
+                        providerId: prov.id,
+                        providerLabel: prov.label,
+                        model: m,
+                      });
+                    }
+                  }
+                }
+
+                const handlePickModelFromProvider = async (
+                  targetProviderId: string,
+                  m: ModelOption,
+                ) => {
+                  const itemIsOrch = isAnyOrchestratorModel(m);
+                  if (targetProviderId !== effectiveBackendId) {
+                    if (isRunning) {
+                      showToast("当前会话正在运行中，请先停止当前轮次再切换 Provider", "error");
+                      return;
+                    }
+                    try {
+                      await switchSessionBackend(session.id, targetProviderId);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : String(err), "error");
+                      return;
+                    }
+                  }
+                  const nextLevels = itemIsOrch ? [] : (m.thoughtLevels ?? []);
+                  const keepThought =
+                    targetProviderId === effectiveBackendId &&
+                    session.thoughtLevel &&
+                    nextLevels.some((lvl) => lvl.value === session.thoughtLevel);
+                  void updateSession({
+                    id: session.id,
+                    modelId: m.id,
+                    ...(itemIsOrch
+                      ? { thoughtLevel: null }
+                      : session.thoughtLevel && !keepThought
+                        ? { thoughtLevel: nextLevels[0]?.value ?? null }
+                        : {}),
+                  });
+                  if (targetProviderId !== effectiveBackendId) {
+                    setOpenPopover(null);
+                  }
+                };
+
+                return (
                 <div
                   role="menu"
-                  className="absolute right-0 bottom-full z-40 mb-2 w-80 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                  className={`absolute right-0 bottom-full z-40 mb-2 flex overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md ${
+                    showProviderRail ? "w-[380px] max-w-[92vw]" : "w-80"
+                  }`}
                 >
-                  {selectableModels.length > 4 && (
+                  {showProviderRail && (
+                    <div className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 py-1.5">
+                      <button
+                        type="button"
+                        title="收藏模型 (Favorites)"
+                        onClick={() => setPickerProviderTab("__favorites__")}
+                        className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                          isFavoritesTab
+                            ? "bg-[var(--bg-active)] text-[var(--status-warning)]"
+                            : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <Star className={`h-3.5 w-3.5 ${isFavoritesTab ? "fill-current" : ""}`} />
+                      </button>
+                      <div className="my-0.5 h-px w-6 bg-[var(--border-subtle)]" />
+                      {enabledConfiguredProviders.map((prov) => {
+                        const selected = !isFavoritesTab && previewProviderId === prov.id;
+                        const isSessionActive = prov.id === effectiveBackendId;
+                        return (
+                          <button
+                            key={prov.id}
+                            type="button"
+                            title={`${prov.label}${prov.available ? "" : "（未就绪）"}`}
+                            onClick={() => setPickerProviderTab(prov.id)}
+                            className={`relative flex h-8 w-8 items-center justify-center rounded-lg font-mono text-[10px] font-semibold transition-colors ${
+                              selected
+                                ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            }`}
+                            style={{
+                              boxShadow: selected
+                                ? `inset 0 0 0 1px ${getProviderAccentCssVar(prov.accentColor)}`
+                                : undefined,
+                            }}
+                          >
+                            <span>{getProviderShortBadge(prov.kind, prov.label)}</span>
+                            <span
+                              className={`absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full ${
+                                !prov.available
+                                  ? "bg-[var(--status-error)]"
+                                  : prov.authState === "auth_required"
+                                    ? "bg-[var(--status-warning)]"
+                                    : isSessionActive
+                                      ? "bg-[var(--status-success)]"
+                                      : "bg-[var(--text-muted)]"
+                              }`}
+                            />
+                          </button>
+                        );
+                      })}
+                      <div className="mt-auto pt-1">
+                        <button
+                          type="button"
+                          title="管理 Provider 实例"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            openSettings("models-auth");
+                          }}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <Settings className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="min-w-0 flex-1">
+                  {!isFavoritesTab && !isPreviewAgy && (
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
+                      <span className="truncate text-[10.5px] font-medium text-[var(--text-muted)]">
+                        {previewProvider?.label ?? previewProviderId}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={syncingBackendModels}
+                        onClick={() => {
+                          setSyncingBackendModels(true);
+                          void refreshBackendModels(previewProviderId)
+                            .then((res) => {
+                              if (!res.ok) {
+                                showToast(res.error ?? "同步模型失败", "error");
+                              } else if (res.count > 0) {
+                                showToast(
+                                  t("backendModelsSyncedToast", {
+                                    backend: previewProvider?.label ?? previewProviderId,
+                                    count: res.count,
+                                  }),
+                                  "success",
+                                );
+                              } else {
+                                showToast(
+                                  t("backendModelsPresetToast", {
+                                    backend: previewProvider?.label ?? previewProviderId,
+                                  }),
+                                  "info",
+                                );
+                              }
+                            })
+                            .finally(() => setSyncingBackendModels(false));
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${syncingBackendModels ? "animate-spin" : ""}`}
+                        />
+                        <span>
+                          {syncingBackendModels
+                            ? t("syncingBackendModels")
+                            : t("syncBackendModels")}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  {!isFavoritesTab &&
+                    !isPreviewAgy &&
+                    previewProvider &&
+                    (!previewProvider.available || previewProvider.authState === "auth_required") && (
+                      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-hover)] px-2.5 py-2 text-[11px]">
+                        <span className="min-w-0 flex-1 text-[var(--status-warning)]">
+                          {!previewProvider.available
+                            ? "未检测到 CLI，请先在设置中安装或指定路径"
+                            : "尚未完成账号鉴权，请先登录后同步模型"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            openSettings("models-auth");
+                          }}
+                          className="shrink-0 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)]"
+                        >
+                          前往设置
+                        </button>
+                      </div>
+                    )}
+
+                  {(isFavoritesTab || previewBaseCatalog.length > 4) && (
                     <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2">
                       <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                       <input
@@ -1962,47 +2358,117 @@ export function Composer({
                         type="text"
                         value={modelSearch}
                         onChange={(e) => setModelSearch(e.target.value)}
-                        placeholder={t("searchModels")}
+                        placeholder={isFavoritesTab ? "搜索收藏的模型..." : t("searchModels")}
                         className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
                       />
                     </div>
                   )}
 
                   <div className="max-h-52 overflow-y-auto p-1.5">
-                    {filteredModels.length === 0 ? (
-                      <div className="px-3 py-2 text-xs text-[var(--text-muted)]">
-                        {selectableModels.length === 0 ? t("defaultModelLabel") : t("noResults")}
-                      </div>
+                    {isFavoritesTab ? (
+                      favoriteEntries.length === 0 ? (
+                        <div className="px-3 py-4 text-center text-xs text-[var(--text-muted)]">
+                          暂无收藏模型，可点击模型右侧星标收藏
+                        </div>
+                      ) : (
+                        favoriteEntries.map((entry) => {
+                          const isActiveEntry =
+                            entry.providerId === effectiveBackendId &&
+                            (effectiveSessionModelId ?? activeModel?.id) === entry.model.id;
+                          return (
+                            <div
+                              key={`${entry.providerId}:${entry.model.id}`}
+                              className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs transition-colors ${
+                                isActiveEntry
+                                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() =>
+                                  void handlePickModelFromProvider(entry.providerId, entry.model)
+                                }
+                                className="flex min-w-0 flex-1 flex-col items-start text-left"
+                              >
+                                <span className="truncate">{entry.model.name}</span>
+                                <span className="truncate text-[10px] text-[var(--text-muted)]">
+                                  {entry.providerLabel}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                title="取消收藏"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  void toggleFavoriteBackendModel(entry.providerId, entry.model.id);
+                                }}
+                                className="shrink-0 rounded p-1 text-[var(--status-warning)] hover:bg-[var(--bg-surface)]"
+                              >
+                                <Star className="h-3 w-3 fill-current" />
+                              </button>
+                            </div>
+                          );
+                        })
+                      )
                     ) : (
-                      filteredModels.map((m) => {
+                      <>
+                    {!isPreviewAgy && isPreviewCurrent && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCustomModelDraft("");
+                          void updateSession({
+                            id: session.id,
+                            modelId: null,
+                            thoughtLevel: null,
+                          });
+                        }}
+                        className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                          !activeModel
+                            ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <span className="truncate">{t("backendDefaultModelLabel")}</span>
+                        <span className="truncate text-[10.5px] text-[var(--text-muted)]">
+                          {t("backendDefaultModelDesc", {
+                            backend: previewProvider?.label ?? previewProviderId,
+                          })}
+                        </span>
+                      </button>
+                    )}
+                    {previewFilteredModels.length === 0 ? (
+                      isPreviewAgy ? (
+                        <div className="px-3 py-2 text-xs text-[var(--text-muted)]">
+                          {previewBaseCatalog.length === 0 ? defaultModelChipLabel : t("noResults")}
+                        </div>
+                      ) : null
+                    ) : (
+                      previewFilteredModels.map((m) => {
                         const itemIsCustomOrch = isCustomOrchestratorModel(m);
                         const itemIsCloudOrch = isCloudOrchestratorModel(m);
                         const itemIsOrch = isAnyOrchestratorModel(m);
+                        const isFav = (previewProvider?.favoriteModels ?? []).includes(m.id);
+                        const isSelectedRow =
+                          isPreviewCurrent &&
+                          (effectiveSessionModelId ?? activeModel?.id) === m.id;
                         return (
-                          <button
+                          <div
                             key={m.id}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              const nextLevels = itemIsOrch ? [] : (m.thoughtLevels ?? []);
-                              const keepThought =
-                                session.thoughtLevel &&
-                                nextLevels.some((lvl) => lvl.value === session.thoughtLevel);
-                              void updateSession({
-                                id: session.id,
-                                modelId: m.id,
-                                ...(itemIsOrch
-                                  ? { thoughtLevel: null }
-                                  : session.thoughtLevel && !keepThought
-                                    ? { thoughtLevel: nextLevels[0]?.value ?? null }
-                                    : {}),
-                              });
-                            }}
-                            className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                              (session.modelId ?? activeModel?.id) === m.id
+                            className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs transition-colors ${
+                              isSelectedRow
                                 ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
                                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                             }`}
+                          >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => void handlePickModelFromProvider(previewProviderId, m)}
+                            className="flex min-w-0 flex-1 flex-col items-start text-left"
                           >
                             <div className="flex w-full items-center justify-between gap-2">
                               <span className="truncate">{m.name}</span>
@@ -2022,12 +2488,32 @@ export function Composer({
                               </span>
                             )}
                           </button>
+                          {!itemIsOrch && (
+                            <button
+                              type="button"
+                              title={isFav ? "取消收藏" : "收藏模型"}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                void toggleFavoriteBackendModel(previewProviderId, m.id);
+                              }}
+                              className={`shrink-0 rounded p-1 transition-colors hover:bg-[var(--bg-surface)] ${
+                                isFav
+                                  ? "text-[var(--status-warning)]"
+                                  : "text-[var(--text-muted)] opacity-50 hover:opacity-100"
+                              }`}
+                            >
+                              <Star className={`h-3 w-3 ${isFav ? "fill-current" : ""}`} />
+                            </button>
+                          )}
+                          </div>
                         );
                       })
                     )}
+                      </>
+                    )}
                   </div>
 
-                  {isCustomOrch ? (
+                  {!isFavoritesTab && isPreviewCurrent && (isCustomOrch ? (
                     <div className="space-y-2 border-t border-[var(--border-subtle)] px-2.5 py-2.5">
                       {effectiveOrchPair && (
                         <div className="space-y-1">
@@ -2151,8 +2637,28 @@ export function Composer({
                           {t("reasoningLevel")}
                         </div>
                         <div className="flex flex-wrap gap-1">
+                          {!isAgySessionBackend && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void updateSession({
+                                  id: session.id,
+                                  thoughtLevel: null,
+                                });
+                              }}
+                              className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                                !session.thoughtLevel
+                                  ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                  : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              {t("defaultEffortLabel")}
+                            </button>
+                          )}
                           {thoughtLevels.map((lvl) => {
-                            const isSelected = activeThought?.value === lvl.value;
+                            const isSelected = isAgySessionBackend
+                              ? activeThought?.value === lvl.value
+                              : session.thoughtLevel === lvl.value;
                             return (
                               <button
                                 key={lvl.value}
@@ -2176,6 +2682,40 @@ export function Composer({
                         </div>
                       </div>
                     )
+                  ))}
+
+                  {!isFavoritesTab && !isPreviewAgy && isPreviewCurrent && !isCustomOrch && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const nextModelId = customModelDraft.trim() || null;
+                        void updateSession({
+                          id: session.id,
+                          modelId: nextModelId,
+                          thoughtLevel: null,
+                        });
+                      }}
+                      className="space-y-1.5 border-t border-[var(--border-subtle)] px-2.5 py-2"
+                    >
+                      <div className="text-[10px] font-semibold tracking-wider text-[var(--text-muted)]">
+                        {t("customModelIdLabel")}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={customModelDraft}
+                          onChange={(e) => setCustomModelDraft(e.target.value)}
+                          placeholder={t("customModelIdPlaceholder")}
+                          className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)]"
+                        />
+                        <button
+                          type="submit"
+                          className="shrink-0 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          {t("applyCustomModel")}
+                        </button>
+                      </div>
+                    </form>
                   )}
 
                   <div className="border-t border-[var(--border-subtle)] p-1.5">
@@ -2191,8 +2731,10 @@ export function Composer({
                       <span>{t("manageModelsInSettings")}</span>
                     </button>
                   </div>
+                  </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Stop / Send primary action logic */}

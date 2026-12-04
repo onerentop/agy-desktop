@@ -517,6 +517,7 @@ export async function probeCliModelLabels(options: {
       env,
       timeout: options.timeoutMs ?? 12_000,
       windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
       maxBuffer: 512 * 1024,
     });
     return parseAgyModelsOutput(stdout);

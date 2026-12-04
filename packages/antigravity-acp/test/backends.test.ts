@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import type { AcpNormalizedEvent, AgentBackendConfig } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -13,11 +15,14 @@ import {
   mergeBackendConfigs,
   prepareProfile,
   probeBackendStatus,
+  resolveAgySpawnSpec,
   resolveBackendSpawnSpec,
   resolveCommandInPath,
   sanitizeBackendEnv,
   validateBackendCommand,
 } from "../src/index.ts";
+
+const execFileAsync = promisify(execFile);
 
 const tempDirs: string[] = [];
 const poolsToStop: AcpSessionPool[] = [];
@@ -68,8 +73,12 @@ describe("ACP multi-backend registry & helpers", () => {
 
     const claudeCaps = getBackendCapabilities("claude-code");
     expect(claudeCaps.supportsProfileIsolation).toBe(true);
-    expect(claudeCaps.supportsQuota).toBe(false);
+    expect(claudeCaps.supportsQuota).toBe(true);
     expect(claudeCaps.supportsMcpServers).toBe(true);
+    expect(getBackendCapabilities("opencode").supportsQuota).toBe(true);
+    expect(getBackendCapabilities("codex").supportsQuota).toBe(true);
+    expect(getBackendCapabilities("cursor").supportsQuota).toBe(false);
+    expect(getBackendCapabilities("custom-acp").supportsQuota).toBe(false);
 
     const merged = mergeBackendConfigs([
       {
@@ -181,8 +190,9 @@ describe("ACP multi-backend registry & helpers", () => {
     expect(spawnSpec.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
     expect(spawnSpec.env.MY_ENV).toBe("42");
     if (process.platform === "win32") {
-      expect(spawnSpec.args).toContain(fakeBinPath);
-      expect(spawnSpec.args).toContain("--stdio");
+      expect(spawnSpec.windowsVerbatimArguments).toBe(true);
+      expect(spawnSpec.args.join(" ")).toContain(fakeBinPath);
+      expect(spawnSpec.args.join(" ")).toContain("--stdio");
     } else {
       expect(spawnSpec.command).toBe(fakeBinPath);
       expect(spawnSpec.args).toEqual(["--stdio"]);
@@ -572,8 +582,8 @@ rl.on("line", (line) => {
       },
       { baseEnv: { PATH: binDir }, bridgesRootDir: bridgesRoot },
     );
-    expect(npxSpec.args).toContain("--yes");
-    expect(npxSpec.args).toContain("@agentclientprotocol/claude-agent-acp");
+    expect(npxSpec.args.join(" ")).toContain("--yes");
+    expect(npxSpec.args.join(" ")).toContain("@agentclientprotocol/claude-agent-acp");
 
     // 2. Seed managed bridge binary -> overrides npx-fallback with bridgeMode="managed"
     const managedBinDir = path.join(bridgesRoot, "claude-code", "node_modules", ".bin");
@@ -615,8 +625,8 @@ rl.on("line", (line) => {
       },
       { baseEnv: { PATH: binDir } },
     );
-    expect(copilotSpec.args).toContain("--acp");
-    expect(copilotSpec.args).toContain("--stdio");
+    expect(copilotSpec.args.join(" ")).toContain("--acp");
+    expect(copilotSpec.args.join(" ")).toContain("--stdio");
   });
 
   it("supports concurrent runtimeSlotId entries for the same sessionId and closeSessionSlotsByPrefix", async () => {
@@ -777,8 +787,8 @@ fs.writeFileSync(binFile, process.platform === "win32" ? "@echo off\\r\\n" : "#!
       },
       { baseEnv: { PATH: binDir } },
     );
-    expect(copilotSpec.args).toContain("--acp");
-    expect(copilotSpec.args).toContain("--stdio");
+    expect(copilotSpec.args.join(" ")).toContain("--acp");
+    expect(copilotSpec.args.join(" ")).toContain("--stdio");
 
     const geminiSpec = resolveBackendSpawnSpec(
       {
@@ -791,8 +801,8 @@ fs.writeFileSync(binFile, process.platform === "win32" ? "@echo off\\r\\n" : "#!
       },
       { baseEnv: { PATH: binDir } },
     );
-    expect(geminiSpec.args).toContain("--acp");
-    expect(geminiSpec.args).not.toContain("--experimental-acp");
+    expect(geminiSpec.args.join(" ")).toContain("--acp");
+    expect(geminiSpec.args.join(" ")).not.toContain("--experimental-acp");
 
     const workDir = createTempDir("agy-proto-compat-");
     const mockScript = path.join(workDir, "mock-cursor-codex.mjs");
@@ -902,5 +912,220 @@ rl.on("line", (line) => {
     expect(saved.authenticated).toBe("cursor_login");
     expect(saved.mcpNames).toEqual(["stdio-ok"]);
     expect(saved.setConfigCalls).toEqual([{ configId: "reasoning_effort", value: "high" }]);
+  });
+
+  it("prefers .cmd over extensionless POSIX shell shims on Windows and spawns spaced .cmd paths with spaced args", async () => {
+    const rootDir = createTempDir("agy-win-space-");
+    const spacedBinDir = path.join(rootDir, "Program Files", "nodejs");
+    const spacedArgDir = path.join(rootDir, "target bridge dir");
+    fs.mkdirSync(spacedBinDir, { recursive: true });
+    fs.mkdirSync(spacedArgDir, { recursive: true });
+
+    const posixShimPath = path.join(spacedBinDir, "npx");
+    const cmdShimPath = path.join(spacedBinDir, "npx.cmd");
+    const echoScript = path.join(rootDir, "echo-args.mjs");
+
+    fs.writeFileSync(posixShimPath, "#!/usr/bin/env sh\necho posix-shim\n", { mode: 0o755 });
+    fs.writeFileSync(
+      echoScript,
+      "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      cmdShimPath,
+      `@echo off\r\n"${process.execPath}" "${echoScript}" %*\r\n`,
+      "utf8",
+    );
+
+    expect(
+      resolveCommandInPath("npx", { pathEnv: spacedBinDir, platform: "win32" }),
+    ).toBe(cmdShimPath);
+    expect(
+      resolveCommandInPath(posixShimPath, { platform: "win32" }),
+    ).toBe(cmdShimPath);
+
+    // Extensionless POSIX-only binary with no .cmd/.exe sibling must NOT match on win32
+    const posixOnlyPath = path.join(spacedBinDir, "only-posix-shim");
+    fs.writeFileSync(posixOnlyPath, "#!/bin/sh\necho hi\n", "utf8");
+    expect(
+      resolveCommandInPath("only-posix-shim", { pathEnv: spacedBinDir, platform: "win32" }),
+    ).toBeNull();
+
+    if (process.platform === "win32") {
+      const spec = resolveAgySpawnSpec(cmdShimPath, [
+        "--prefix",
+        spacedArgDir,
+        "@agentclientprotocol/claude-agent-acp",
+      ]);
+      expect(spec.windowsVerbatimArguments).toBe(true);
+      const { stdout } = await execFileAsync(spec.command, spec.args, {
+        windowsHide: true,
+        windowsVerbatimArguments: spec.windowsVerbatimArguments,
+      });
+      expect(JSON.parse(stdout.trim())).toEqual([
+        "--prefix",
+        spacedArgDir,
+        "@agentclientprotocol/claude-agent-acp",
+      ]);
+    }
+  });
+
+  it("supports claude-agent-acp configOptions (model + effort) and legacy models/set_model fallback", async () => {
+    const workDir = createTempDir("agy-acp-model-effort-");
+    const claudeMock = path.join(workDir, "claude-acp-mock.mjs");
+    const legacyMock = path.join(workDir, "legacy-acp-mock.mjs");
+    const claudeStateFile = path.join(workDir, "claude-state.json");
+    const legacyStateFile = path.join(workDir, "legacy-state.json");
+
+    fs.writeFileSync(
+      claudeMock,
+      `
+import fs from "node:fs";
+import readline from "node:readline";
+const calls = [];
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === "initialize") {
+    return send({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false }, agentInfo: { name: "claude-agent-acp", version: "0.1.0" } } });
+  }
+  if (req.method === "session/new") {
+    return send({
+      jsonrpc: "2.0",
+      id: req.id,
+      result: {
+        sessionId: "acp-claude-1",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            currentValue: "sonnet",
+            options: [
+              { value: "sonnet", name: "Claude Sonnet" },
+              { value: "opus", name: "Claude Opus" },
+            ],
+          },
+          {
+            id: "effort",
+            category: "thought_level",
+            type: "select",
+            currentValue: "medium",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+              { value: "max", name: "Max" },
+            ],
+          },
+        ],
+      },
+    });
+  }
+  if (req.method === "session/set_config_option") {
+    calls.push({ configId: req.params?.configId, value: req.params?.value });
+    fs.writeFileSync(${JSON.stringify(claudeStateFile)}, JSON.stringify(calls), "utf8");
+    return send({ jsonrpc: "2.0", id: req.id, result: { configOptions: [] } });
+  }
+  if (req.id !== undefined) send({ jsonrpc: "2.0", id: req.id, result: {} });
+});
+`,
+      "utf8",
+    );
+
+    fs.writeFileSync(
+      legacyMock,
+      `
+import fs from "node:fs";
+import readline from "node:readline";
+const setModels = [];
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === "initialize") {
+    return send({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false }, agentInfo: { name: "legacy-acp", version: "0.1.0" } } });
+  }
+  if (req.method === "session/new") {
+    return send({
+      jsonrpc: "2.0",
+      id: req.id,
+      result: {
+        sessionId: "acp-legacy-1",
+        models: {
+          currentModelId: "model-a",
+          availableModels: [
+            { modelId: "model-a", name: "Model A" },
+            { modelId: "model-b", name: "Model B" },
+          ],
+        },
+      },
+    });
+  }
+  if (req.method === "session/set_model") {
+    setModels.push(req.params?.modelId);
+    fs.writeFileSync(${JSON.stringify(legacyStateFile)}, JSON.stringify(setModels), "utf8");
+    return send({ jsonrpc: "2.0", id: req.id, result: {} });
+  }
+  if (req.id !== undefined) send({ jsonrpc: "2.0", id: req.id, result: {} });
+});
+`,
+      "utf8",
+    );
+
+    const pool = new AcpSessionPool({ standbyPoolSize: 0 });
+    poolsToStop.push(pool);
+    const prof = prepareProfile(createTempDir("agy-model-effort-prof-"));
+    const cb = {
+      onEvent: () => {},
+      evaluatePermission: async () => ({ decision: "allow" as const, toolKey: "t", reason: "ok" }),
+      awaitUserPermission: async () => ({ decision: "allow_once" as const }),
+      awaitUserAsk: async () => ({ optionIds: [] }),
+      readWorkspaceTextFile: async () => "",
+    };
+
+    const { runtime: claudeRt, started: claudeStarted } = await pool.ensureStarted({
+      sessionId: "claude-effort-sess",
+      cwd: workDir,
+      backendId: "claude-code",
+      backendKind: "claude-code",
+      spawnOverride: { command: process.execPath, args: [claudeMock], env: {} },
+      binaryPath: process.execPath,
+      profile: prof,
+      authMethod: "oauth-personal",
+      callbacks: cb,
+    });
+    expect(claudeStarted?.models.map((m) => m.id)).toEqual(["sonnet", "opus"]);
+    expect(claudeStarted?.models[0]?.thoughtLevels.map((l) => l.value)).toEqual([
+      "low",
+      "medium",
+      "high",
+      "max",
+    ]);
+    await claudeRt.setModel("opus");
+    await claudeRt.setThoughtLevel("max");
+    expect(JSON.parse(fs.readFileSync(claudeStateFile, "utf8"))).toEqual([
+      { configId: "model", value: "opus" },
+      { configId: "effort", value: "max" },
+    ]);
+
+    const { runtime: legacyRt, started: legacyStarted } = await pool.ensureStarted({
+      sessionId: "legacy-model-sess",
+      cwd: workDir,
+      backendId: "custom-legacy",
+      backendKind: "custom-acp",
+      spawnOverride: { command: process.execPath, args: [legacyMock], env: {} },
+      binaryPath: process.execPath,
+      profile: prof,
+      authMethod: "oauth-personal",
+      callbacks: cb,
+    });
+    expect(legacyStarted?.models.map((m) => m.id)).toEqual(["model-a", "model-b"]);
+    expect(legacyStarted?.currentModelId).toBe("model-a");
+    await legacyRt.setModel("model-b");
+    expect(JSON.parse(fs.readFileSync(legacyStateFile, "utf8"))).toEqual(["model-b"]);
   });
 });

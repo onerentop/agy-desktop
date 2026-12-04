@@ -25,9 +25,11 @@ import {
   type AcpRuntimeRetryNotice,
   type AcpSessionSlot,
   type AcpSpawnOverride,
+  type AcpUrlElicitationRequest,
 } from "./processHost.ts";
 import type { AgyProfile } from "./profile.ts";
 import {
+  AcpAuthenticationRequiredError,
   createReadCompletionRepair,
   extractAskQuestionFromPermission,
   extractChangedPaths,
@@ -35,12 +37,14 @@ import {
   extractQuestionsFromElicitation,
   extractTodoSteps,
   extractToolOutputText,
+  isAcpAuthenticationRequiredError,
   isInteractionQuestion,
   isUpdateStepsTool,
   normalizePermissionOptions,
   normalizeSlashCommands,
   parseAcpConfigOptions,
   selectPermissionOptionId,
+  validateElicitationUrl,
 } from "./protocol.ts";
 import {
   type AntigravityTurnFailure,
@@ -68,6 +72,9 @@ export interface AcpHostCallbacks {
     cwd: string;
     filePath: string;
   }) => Promise<string>;
+  onUrlElicitation?: (
+    req: AcpUrlElicitationRequest,
+  ) => Promise<{ action: "accept" | "decline" }>;
 }
 
 export interface AcpMcpServerInput {
@@ -449,7 +456,11 @@ export class AcpSessionRuntime {
   private currentThoughtLevel: string | null = null;
   private modelConfigId = "model";
   private thoughtConfigId = "thought_level";
+  private legacySetModelOnly = false;
   private commands: SlashCommand[] = [];
+  private availableModes: Array<{ id: string; name: string; description?: string }> = [];
+  private currentModeId: string | null = null;
+  private suppressingLoadReplay = false;
   private accountTier: AcpAccountTier | null = null;
   private closed = false;
   private readonly activePromptAborters = new Set<(err: Error) => void>();
@@ -608,6 +619,7 @@ export class AcpSessionRuntime {
         backendId: this.options.backendId,
         backendKind: this.options.backendKind,
         spawnOverride: this.options.spawnOverride,
+        configuredAuthMethodId: this.options.spawnOverride?.configuredAuthMethodId ?? null,
         apiKey: this.options.apiKey,
         vertexProject: this.options.vertexProject,
         vertexLocation: this.options.vertexLocation,
@@ -618,6 +630,10 @@ export class AcpSessionRuntime {
         additionalDirs: this.options.additionalDirs,
         customArgs: this.options.customArgs,
         cwd: this.boundCwd,
+        onUrlElicitation: (req) =>
+          this.boundCallbacks.onUrlElicitation
+            ? this.boundCallbacks.onUrlElicitation(req)
+            : Promise.resolve({ action: "decline" }),
         onAuthorizationUrl: (url) => {
           if (!this.closed) {
             this.boundCallbacks.onEvent({ type: "auth_url", url });
@@ -693,7 +709,7 @@ export class AcpSessionRuntime {
         ? trimmedSystemPromptAppend
         : null;
 
-    const createNewSession = async () => {
+    const createNewSessionOnce = async () => {
       try {
         return await connection.agent.request("session/new", {
           cwd: binding.cwd,
@@ -718,25 +734,152 @@ export class AcpSessionRuntime {
       }
     };
 
-    if (binding.resumeAcpSessionId) {
+    const authenticateAfterRequired = async (origErr: unknown): Promise<never | void> => {
+      const backendId = this.options.backendId ?? this.options.backendKind ?? "acp";
+      const methods = host.authMethods;
+      const configuredId = this.options.spawnOverride?.configuredAuthMethodId?.trim() || null;
+      const agentMethod =
+        (configuredId ? methods.find((m) => m.id === configuredId && m.type === "agent") : undefined) ??
+        methods.find((m) => m.type === "agent");
+      if (!agentMethod) {
+        const msg = origErr instanceof Error ? origErr.message : String(origErr);
+        throw new AcpAuthenticationRequiredError(backendId, methods, msg);
+      }
       try {
-        const resumed = await connection.agent.request<Record<string, unknown>>("session/resume", {
-          sessionId: binding.resumeAcpSessionId,
+        await host.authenticate(agentMethod.id);
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : String(authErr);
+        throw new AcpAuthenticationRequiredError(backendId, methods, msg);
+      }
+    };
+
+    const createNewSessionWithAuthRetry = async () => {
+      try {
+        return await createNewSessionOnce();
+      } catch (err) {
+        if (!isAcpAuthenticationRequiredError(err)) {
+          throw err;
+        }
+        await authenticateAfterRequired(err);
+        try {
+          return await createNewSessionOnce();
+        } catch (retryErr) {
+          if (isAcpAuthenticationRequiredError(retryErr)) {
+            const backendId = this.options.backendId ?? this.options.backendKind ?? "acp";
+            const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+            throw new AcpAuthenticationRequiredError(backendId, host.authMethods, msg);
+          }
+          throw retryErr;
+        }
+      }
+    };
+
+    const tryResumeOrLoad = async (acpSid: string) => {
+      const methodsToTry: Array<"session/load" | "session/resume"> = [];
+      if (host.supportsResumeSession) methodsToTry.push("session/resume");
+      if (host.supportsLoadSession) methodsToTry.push("session/load");
+      if (methodsToTry.length === 0) {
+        throw new Error("ACP host does not support session/resume or session/load");
+      }
+
+      const rawConn = connection.agent as unknown as {
+        request: (method: string, params?: unknown) => Promise<Record<string, unknown>>;
+      };
+      const requestWithMcpFallback = async (method: "session/load" | "session/resume") => {
+        const reqParams = {
+          sessionId: acpSid,
           cwd: binding.cwd,
           mcpServers: acpMcpServers,
           ...extraDirField,
           ...sessionMetaField,
-        });
-        sessionResp = {
-          sessionId: binding.resumeAcpSessionId,
-          configOptions: resumed?.configOptions,
-          _meta: resumed?._meta,
         };
-      } catch {
-        sessionResp = await createNewSession();
+        try {
+          return await rawConn.request(method, reqParams);
+        } catch (err) {
+          if (
+            isGenericBackend &&
+            !isAcpAuthenticationRequiredError(err) &&
+            acpMcpServers.some((s) => "type" in s)
+          ) {
+            const stdioOnlyMcpServers = formatAcpMcpServers(binding.mcpServers ?? [], {
+              allowHttp: false,
+              allowSse: false,
+            });
+            return await rawConn.request(method, {
+              ...reqParams,
+              mcpServers: stdioOnlyMcpServers,
+            });
+          }
+          throw err;
+        }
+      };
+
+      let lastErr: unknown;
+      for (const method of methodsToTry) {
+        // Register the session slot BEFORE calling `session/load` with history replay suppressed,
+        // so replayed historical `session/update` frames are never buffered/truncated at 32 items
+        // nor leaked into the next live turn's accumulator.
+        const isLoad = method === "session/load";
+        if (isLoad) {
+          this.suppressingLoadReplay = true;
+          host.registerSession(this.createSlot(acpSid));
+        }
+        try {
+          const resumed = await requestWithMcpFallback(method);
+          return {
+            sessionId: acpSid,
+            configOptions: resumed?.configOptions,
+            availableCommands: resumed?.availableCommands,
+            modes: resumed?.modes,
+            models: resumed?.models,
+            _meta: resumed?._meta,
+          };
+        } catch (err) {
+          lastErr = err;
+          if (isAcpAuthenticationRequiredError(err)) {
+            await authenticateAfterRequired(err);
+            try {
+              const retried = await requestWithMcpFallback(method);
+              return {
+                sessionId: acpSid,
+                configOptions: retried?.configOptions,
+                availableCommands: retried?.availableCommands,
+                modes: retried?.modes,
+                models: retried?.models,
+                _meta: retried?._meta,
+              };
+            } catch (retryErr) {
+              if (isAcpAuthenticationRequiredError(retryErr)) {
+                const backendId = this.options.backendId ?? this.options.backendKind ?? "acp";
+                const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+                throw new AcpAuthenticationRequiredError(backendId, host.authMethods, msg);
+              }
+              throw retryErr;
+            }
+          }
+          if (isLoad) {
+            host.unregisterSession(acpSid);
+          }
+        } finally {
+          if (isLoad) {
+            this.suppressingLoadReplay = false;
+          }
+        }
+      }
+      throw lastErr;
+    };
+
+    if (binding.resumeAcpSessionId) {
+      try {
+        sessionResp = await tryResumeOrLoad(binding.resumeAcpSessionId);
+      } catch (resumeErr) {
+        if (resumeErr instanceof AcpAuthenticationRequiredError) {
+          throw resumeErr;
+        }
+        sessionResp = await createNewSessionWithAuthRetry();
       }
     } else {
-      sessionResp = await createNewSession();
+      sessionResp = await createNewSessionWithAuthRetry();
     }
 
     this.acpSessionId = sessionResp.sessionId;
@@ -746,9 +889,26 @@ export class AcpSessionRuntime {
     if (parsedTier) {
       this.accountTier = parsedTier;
     }
-    const parsedConfig = parseAcpConfigOptions(sessionResp.configOptions);
+    const rawSessionResp = sessionResp as unknown as Record<string, unknown>;
+    if (rawSessionResp.availableCommands !== undefined) {
+      this.commands = normalizeSlashCommands(rawSessionResp.availableCommands);
+    }
+    const parsedConfig = parseAcpConfigOptions(
+      sessionResp.configOptions,
+      rawSessionResp.models,
+      rawSessionResp.modes,
+    );
+    if (parsedConfig.modes && parsedConfig.modes.length > 0) {
+      this.availableModes = parsedConfig.modes;
+    }
+    if (parsedConfig.currentModeId !== undefined) {
+      this.currentModeId = parsedConfig.currentModeId;
+    }
     if (parsedConfig.modelConfigId) this.modelConfigId = parsedConfig.modelConfigId;
     if (parsedConfig.thoughtConfigId) this.thoughtConfigId = parsedConfig.thoughtConfigId;
+    this.legacySetModelOnly = Boolean(
+      parsedConfig.legacySetModelOnly && !parsedConfig.modelConfigId,
+    );
     this.models = mergeNormalizedModelCatalog(parsedConfig.models, this.models);
     this.currentModelId = parsedConfig.currentModelId;
     this.currentThoughtLevel = parsedConfig.currentThoughtLevel;
@@ -841,11 +1001,35 @@ export class AcpSessionRuntime {
 
   async setModel(modelId: string): Promise<void> {
     if (!this.connection || !this.acpSessionId) return;
-    const resp = await this.connection.agent.request("session/set_config_option", {
-      sessionId: this.acpSessionId,
-      configId: this.modelConfigId,
-      value: modelId,
-    });
+    let resp: unknown;
+    if (this.legacySetModelOnly) {
+      await this.connection.agent.request("session/set_model", {
+        sessionId: this.acpSessionId,
+        modelId,
+      });
+      this.currentModelId = modelId;
+      return;
+    }
+    try {
+      resp = await this.connection.agent.request("session/set_config_option", {
+        sessionId: this.acpSessionId,
+        configId: this.modelConfigId,
+        value: modelId,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const code = (err as { code?: unknown })?.code;
+      if (code === -32601 || /method not found/i.test(msg)) {
+        await this.connection.agent.request("session/set_model", {
+          sessionId: this.acpSessionId,
+          modelId,
+        });
+        this.legacySetModelOnly = true;
+        this.currentModelId = modelId;
+        return;
+      }
+      throw err;
+    }
     const parsed = parseAcpConfigOptions((resp as Record<string, unknown>).configOptions);
     if (parsed.modelConfigId) this.modelConfigId = parsed.modelConfigId;
     if (parsed.thoughtConfigId) this.thoughtConfigId = parsed.thoughtConfigId;
@@ -1036,6 +1220,22 @@ export class AcpSessionRuntime {
           });
         }
         return { stopReason };
+      } catch (err) {
+        if (this.inFlightPromptCount <= 1) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const finalTiming = this.streamTimer.finishTurn();
+          this.boundCallbacks.onEvent({
+            type: "turn_completed",
+            sessionId: this.boundSessionId,
+            turnId: effectiveTurnId,
+            stopReason: "error",
+            status: "error",
+            error: errMsg,
+            ttftMs: finalTiming.ttftMs,
+            activeDecodeMs: finalTiming.activeDecodeMs,
+          });
+        }
+        throw err;
       } finally {
         this.inFlightPromptCount = Math.max(0, this.inFlightPromptCount - 1);
         if (this.inFlightPromptCount === 0) {
@@ -1138,13 +1338,23 @@ export class AcpSessionRuntime {
   ): Promise<acp.ReadTextFileResponse> {
     let succeeded = false;
     try {
-      const content = await this.boundCallbacks.readWorkspaceTextFile({
+      const fullContent = await this.boundCallbacks.readWorkspaceTextFile({
         sessionId: this.boundSessionId,
         cwd: this.boundCwd,
         filePath: params.path,
       });
       succeeded = true;
-      return { content };
+      const rawLine = typeof params.line === "number" && Number.isFinite(params.line) ? Math.floor(params.line) : null;
+      const rawLimit = typeof params.limit === "number" && Number.isFinite(params.limit) ? Math.floor(params.limit) : null;
+      if ((rawLine !== null && rawLine > 0) || (rawLimit !== null && rawLimit >= 0)) {
+        const newline = fullContent.includes("\r\n") ? "\r\n" : "\n";
+        const lines = fullContent.split(/\r?\n/);
+        const startIdx = rawLine !== null && rawLine > 0 ? Math.max(0, rawLine - 1) : 0;
+        const endIdx =
+          rawLimit !== null && rawLimit >= 0 ? startIdx + rawLimit : lines.length;
+        return { content: lines.slice(startIdx, endIdx).join(newline) };
+      }
+      return { content: fullContent };
     } finally {
       const repaired = this.readRepair.markReadServed(params.path, succeeded);
       if (repaired && this.boundSessionId) {
@@ -1170,6 +1380,52 @@ export class AcpSessionRuntime {
     }
   }
 
+  async setMode(modeId: string): Promise<void> {
+    if (!this.connection || !this.acpSessionId) return;
+    const rawConn = this.connection.agent as unknown as {
+      request: (method: string, params?: unknown) => Promise<unknown>;
+    };
+    await rawConn.request("session/set_mode", {
+      sessionId: this.acpSessionId,
+      modeId,
+    });
+    this.currentModeId = modeId;
+  }
+
+  get currentMode(): string | null {
+    return this.currentModeId;
+  }
+
+  get sessionModes(): ReadonlyArray<{ id: string; name: string; description?: string }> {
+    return this.availableModes;
+  }
+
+  async deleteSession(targetSessionId?: string): Promise<void> {
+    const host = this.host;
+    const acpSid = targetSessionId ?? this.acpSessionId;
+    if (!host || !acpSid || !host.supportsDeleteSession || !host.isRunning || !host.connection) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const rawConn = host.connection.agent as unknown as {
+        request: (method: string, params?: unknown) => Promise<unknown>;
+      };
+      const reqPromise = rawConn.request("session/delete", { sessionId: acpSid });
+      reqPromise.catch(() => {});
+      await Promise.race([
+        reqPromise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 5_000);
+        }),
+      ]);
+    } catch {
+      // best-effort session deletion cleanup
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async stop(): Promise<void> {
     if (this.closed && !this.ownsHost) {
       this.abortInFlightPrompts(new Error("ACP session runtime stopped"));
@@ -1185,13 +1441,20 @@ export class AcpSessionRuntime {
     if (host && acpSid) {
       host.unregisterSession(acpSid);
       if (host.supportsSessionClose && host.isRunning && host.connection) {
+        let timer: ReturnType<typeof setTimeout> | null = null;
         try {
+          const closePromise = host.connection.agent.request("session/close", { sessionId: acpSid });
+          closePromise.catch(() => {});
           await Promise.race([
-            host.connection.agent.request("session/close", { sessionId: acpSid }),
-            new Promise((resolve) => setTimeout(resolve, 1000)),
+            closePromise,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 1000);
+            }),
           ]);
         } catch {
           // ignore close race
+        } finally {
+          if (timer) clearTimeout(timer);
         }
       }
     }
@@ -1213,6 +1476,18 @@ export class AcpSessionRuntime {
     const sessionId = this.boundSessionId;
     const callbacks = this.boundCallbacks;
     if (!sessionId) return;
+
+    // During `session/load`, agents replay historical chat chunks via `session/update`.
+    // Allow session metadata updates (config/commands/mode) while dropping replayed chat frames
+    // so they never pollute the next live turn's accumulator.
+    if (
+      this.suppressingLoadReplay &&
+      update.sessionUpdate !== "config_options_update" &&
+      update.sessionUpdate !== "available_commands_update" &&
+      update.sessionUpdate !== "current_mode_update"
+    ) {
+      return;
+    }
     const turnId = this.activeTurnId ?? "post-settle";
 
     switch (update.sessionUpdate) {
@@ -1313,7 +1588,8 @@ export class AcpSessionRuntime {
         }
         break;
       }
-      case "config_option_update": {
+      case "config_option_update":
+      case "config_options_update": {
         const parsed = parseAcpConfigOptions(update.configOptions);
         if (parsed.modelConfigId) this.modelConfigId = parsed.modelConfigId;
         if (parsed.thoughtConfigId) this.thoughtConfigId = parsed.thoughtConfigId;
@@ -1384,6 +1660,18 @@ export class AcpSessionRuntime {
           ttftMs: timing.ttftMs,
           activeDecodeMs: timing.activeDecodeMs,
         });
+        break;
+      }
+      case "current_mode_update": {
+        const nextModeId =
+          typeof update.currentModeId === "string"
+            ? update.currentModeId.trim()
+            : typeof update.modeId === "string"
+              ? update.modeId.trim()
+              : "";
+        if (nextModeId) {
+          this.currentModeId = nextModeId;
+        }
         break;
       }
       default:
@@ -1504,6 +1792,27 @@ export class AcpSessionRuntime {
     }
 
     const rawParams = params as unknown as Record<string, unknown>;
+    if (rawParams.mode === "url") {
+      const validatedUrl = validateElicitationUrl(rawParams.url);
+      if (!validatedUrl || !callbacks.onUrlElicitation) {
+        return { action: "decline" };
+      }
+      const elicitationId =
+        typeof rawParams.elicitationId === "string" && rawParams.elicitationId.trim()
+          ? rawParams.elicitationId.trim()
+          : `url_${crypto.randomUUID().slice(0, 8)}`;
+      const message =
+        typeof rawParams.message === "string" && rawParams.message.trim()
+          ? rawParams.message.trim()
+          : "请在浏览器中完成授权验证";
+      return await callbacks.onUrlElicitation({
+        elicitationId,
+        url: validatedUrl,
+        message,
+        sessionId,
+      });
+    }
+
     const questions = extractQuestionsFromElicitation(rawParams);
     if (questions.length === 0) {
       return { action: "decline" };

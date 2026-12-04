@@ -96,4 +96,71 @@ describe("quota UI helpers", () => {
     expect(tooltip).toContain("Claude and GPT models: 5h 15% (45分钟)");
     expect(tooltip).toContain("更新于 2分钟前");
   });
+
+  it("summarizes Claude OAuth 5h/7d snapshots as 5h and 7d pill metrics", () => {
+    const now = new Date(2026, 11, 4, 10, 0, 0).getTime();
+    const claudeSnapshot: OfficialQuotaSnapshot = {
+      description: "Claude OAuth Usage",
+      fetchedAt: now - 30_000,
+      profileSlug: "claude-code",
+      groups: [
+        {
+          name: "Claude Max (5h / 7d)",
+          buckets: [
+            {
+              id: "claude-5h",
+              name: "5h Window",
+              window: "5h",
+              remainingFraction: 0.82,
+              resetTime: new Date(now + 2 * 3_600_000).toISOString(),
+            },
+            {
+              id: "claude-7d",
+              name: "7d Weekly",
+              window: "weekly",
+              remainingFraction: 0.41,
+              resetTime: new Date(now + 4 * 24 * 3_600_000).toISOString(),
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(summarizeOfficialPillMetrics(claudeSnapshot)).toEqual([
+      { shortLabel: "5h", pct: 82, tone: "ok" },
+      { shortLabel: "7d", pct: 41, tone: "warn" },
+    ]);
+
+    expect(
+      summarizeOfficialPillMetrics({
+        description: "GitHub Copilot Quota",
+        fetchedAt: now,
+        profileSlug: "copilot",
+        groups: [
+          {
+            name: "Copilot Pro",
+            buckets: [
+              { id: "copilot-premium", name: "Premium", window: "premium", remainingFraction: 0.92, resetTime: null },
+            ],
+          },
+        ],
+      }),
+    ).toEqual([{ shortLabel: "Prem", pct: 92, tone: "ok" }]);
+
+    expect(
+      summarizeOfficialPillMetrics({
+        description: "Kiro Usage Limits",
+        fetchedAt: now,
+        profileSlug: "kiro",
+        groups: [
+          {
+            name: "KIRO POWER",
+            buckets: [
+              { id: "kiro-0-credits", name: "Credits", window: "credits", remainingFraction: 0.18, resetTime: null },
+            ],
+          },
+        ],
+      }),
+    ).toEqual([{ shortLabel: "Cred", pct: 18, tone: "low" }]);
+  });
 });

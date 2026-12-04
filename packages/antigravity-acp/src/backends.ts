@@ -11,7 +11,17 @@ import type {
   AuthMethod,
   NetworkProxyConfig,
 } from "@agy-desktop/shared";
-import { probeAgyBinaryStatus, resolveAgyBinary, resolveAgySpawnSpec } from "./binary.ts";
+import {
+  type AcpInstallReceipt,
+  OFFICIAL_ANTIGRAVITY_REGISTRY_ID,
+  readInstalledRegistryReceipt,
+} from "./acpRegistry.ts";
+import {
+  isStandaloneAgyAcpServerBinary,
+  probeAgyBinaryStatus,
+  resolveAgyBinary,
+  resolveAgySpawnSpec,
+} from "./binary.ts";
 import { type AgyProfile, buildAgyArgs, buildAgyEnv, ensureLoopbackNoProxy } from "./profile.ts";
 import { materializeBackendShadowHome } from "./shadowHome.ts";
 
@@ -20,10 +30,12 @@ const execFileAsync = promisify(execFile);
 export interface AcpBackendSpawnSpec {
   command: string;
   args: string[];
+  windowsVerbatimArguments?: boolean;
   env: Record<string, string>;
   useStdoutFilter: boolean;
   enableAgyLogPoll: boolean;
   skipVersionCheck: boolean;
+  configuredAuthMethodId?: string | null;
 }
 
 export interface ResolveBackendSpawnContext {
@@ -43,6 +55,7 @@ export interface ResolveBackendSpawnContext {
   baseEnv?: NodeJS.ProcessEnv;
   profilesRootDir?: string | null;
   bridgesRootDir?: string | null;
+  acpToolsRootDir?: string | null;
 }
 
 export interface ProbeBackendOptions {
@@ -52,6 +65,7 @@ export interface ProbeBackendOptions {
   pathEnv?: string;
   skipVersionProbe?: boolean;
   bridgesRootDir?: string | null;
+  acpToolsRootDir?: string | null;
   baseEnv?: NodeJS.ProcessEnv;
   networkProxy?: NetworkProxyConfig | null;
 }
@@ -86,9 +100,21 @@ const GENERIC_ACP_CAPABILITIES: AgentBackendCapabilities = {
   supportsCustomAuth: false,
 };
 
+const QUOTA_SUPPORTED_GENERIC_KINDS = new Set<AgentBackendKind>([
+  "claude-code",
+  "codex",
+  "gemini-cli",
+  "copilot",
+  "opencode",
+  "kiro",
+]);
+
 export function getBackendCapabilities(kind: AgentBackendKind): AgentBackendCapabilities {
   if (kind === "antigravity") {
     return { ...ANTIGRAVITY_CAPABILITIES };
+  }
+  if (QUOTA_SUPPORTED_GENERIC_KINDS.has(kind)) {
+    return { ...GENERIC_ACP_CAPABILITIES, supportsQuota: true };
   }
   return { ...GENERIC_ACP_CAPABILITIES };
 }
@@ -280,6 +306,19 @@ export function mergeBackendConfigs(
         env:
           override.env !== undefined ? { ...override.env } : builtin.env ? { ...builtin.env } : {},
         builtin: true,
+        configured: override.configured ?? true,
+        ...(override.accentColor !== undefined ? { accentColor: override.accentColor } : {}),
+        ...(override.favoriteModels !== undefined
+          ? { favoriteModels: [...override.favoriteModels] }
+          : {}),
+        ...(override.hiddenModels !== undefined ? { hiddenModels: [...override.hiddenModels] } : {}),
+        ...(override.source !== undefined ? { source: override.source } : {}),
+        ...(override.registryAgentId !== undefined
+          ? { registryAgentId: override.registryAgentId }
+          : {}),
+        ...(override.distribution !== undefined ? { distribution: override.distribution } : {}),
+        ...(override.authMethodId !== undefined ? { authMethodId: override.authMethodId } : {}),
+        ...(override.customModels !== undefined ? { customModels: [...override.customModels] } : {}),
         ...(override.isolationMode !== undefined ? { isolationMode: override.isolationMode } : {}),
         ...(override.shadowHomeDir !== undefined ? { shadowHomeDir: override.shadowHomeDir } : {}),
         ...(override.mirrorSharedConfig !== undefined
@@ -292,6 +331,7 @@ export function mergeBackendConfigs(
         args: builtin.args ? [...builtin.args] : [],
         env: builtin.env ? { ...builtin.env } : {},
         builtin: true,
+        configured: builtin.id === "antigravity",
       });
     }
   }
@@ -309,6 +349,17 @@ export function mergeBackendConfigs(
       args: item.args ? [...item.args] : [],
       env: item.env ? { ...item.env } : {},
       builtin: false,
+      configured: item.configured ?? true,
+      ...(item.accentColor !== undefined ? { accentColor: item.accentColor } : {}),
+      ...(item.favoriteModels !== undefined
+        ? { favoriteModels: [...item.favoriteModels] }
+        : {}),
+      ...(item.hiddenModels !== undefined ? { hiddenModels: [...item.hiddenModels] } : {}),
+      ...(item.source !== undefined ? { source: item.source } : {}),
+      ...(item.registryAgentId !== undefined ? { registryAgentId: item.registryAgentId } : {}),
+      ...(item.distribution !== undefined ? { distribution: item.distribution } : {}),
+      ...(item.authMethodId !== undefined ? { authMethodId: item.authMethodId } : {}),
+      ...(item.customModels !== undefined ? { customModels: [...item.customModels] } : {}),
       ...(item.isolationMode !== undefined ? { isolationMode: item.isolationMode } : {}),
       ...(item.shadowHomeDir !== undefined ? { shadowHomeDir: item.shadowHomeDir } : {}),
       ...(item.mirrorSharedConfig !== undefined
@@ -322,16 +373,41 @@ export function mergeBackendConfigs(
 
 const WIN_EXECUTABLE_EXTS = [".exe", ".cmd", ".bat", ".com"] as const;
 
+function hasWindowsPeHeader(filePath: string): boolean {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const buf = Buffer.allocUnsafe(2);
+    const bytesRead = fs.readSync(fd, buf, 0, 2, 0);
+    return bytesRead === 2 && buf[0] === 0x4d && buf[1] === 0x5a;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+}
+
 function isExistingFile(filePath: string, platform: NodeJS.Platform): boolean {
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return false;
-    if (platform !== "win32") {
-      try {
-        fs.accessSync(filePath, fs.constants.X_OK);
-      } catch {
-        return false;
+    if (platform === "win32") {
+      const lower = filePath.toLowerCase();
+      if (!WIN_EXECUTABLE_EXTS.some((ext) => lower.endsWith(ext))) {
+        return hasWindowsPeHeader(filePath);
       }
+      return true;
+    }
+    try {
+      fs.accessSync(filePath, fs.constants.X_OK);
+    } catch {
+      return false;
     }
     return true;
   } catch {
@@ -348,7 +424,7 @@ function buildCommandCandidates(cmd: string, platform: NodeJS.Platform): string[
   if (hasKnownExt) {
     return [cmd];
   }
-  return [cmd, `${cmd}.exe`, `${cmd}.cmd`, `${cmd}.bat`];
+  return [`${cmd}.exe`, `${cmd}.cmd`, `${cmd}.bat`, `${cmd}.com`, cmd];
 }
 
 const CONTROL_CHAR_RE = /[\0\r\n]/;
@@ -469,7 +545,17 @@ export function resolveCommandInPath(
   return null;
 }
 
-const GENERIC_STRIPPED_ENV_KEYS = new Set(["ELECTRON_RUN_AS_NODE", "CHROME_CRASHPAD_PIPE_NAME"]);
+const GENERIC_STRIPPED_ENV_KEYS = new Set([
+  "ELECTRON_RUN_AS_NODE",
+  "CHROME_CRASHPAD_PIPE_NAME",
+  "NO_BROWSER",
+  "SSH_CONNECTION",
+  "SSH_CLIENT",
+  "SSH_TTY",
+  "CLAUDE_CODE_REMOTE",
+  "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
+]);
 
 const PROXY_ENV_KEYS = new Set([
   "HTTP_PROXY",
@@ -481,6 +567,31 @@ const PROXY_ENV_KEYS = new Set([
   "all_proxy",
   "no_proxy",
 ]);
+
+const SOCKS_PROXY_RE = /^socks(?:4|5|5h):\/\//i;
+const HTTP_PROXY_RE = /^https?:\/\//i;
+
+/**
+ * Normalizes `ALL_PROXY` / `all_proxy` from `socks5://` (or `socks5h://` / `socks4://`)
+ * to the configured HTTP/HTTPS proxy URL when both are present, preventing Bun/Node CLI
+ * runtimes (such as `opencode`) from deadlocking on SOCKS `ALL_PROXY` in mixed-port setups.
+ */
+export function normalizeCompatibleAllProxy(
+  env: Record<string, string>,
+): Record<string, string> {
+  const candidates = [env.HTTPS_PROXY, env.https_proxy, env.HTTP_PROXY, env.http_proxy];
+  const httpProxyUrl = candidates.find((val) => typeof val === "string" && HTTP_PROXY_RE.test(val.trim()))?.trim();
+  if (!httpProxyUrl) {
+    return env;
+  }
+  if (typeof env.ALL_PROXY === "string" && SOCKS_PROXY_RE.test(env.ALL_PROXY.trim())) {
+    env.ALL_PROXY = httpProxyUrl;
+  }
+  if (typeof env.all_proxy === "string" && SOCKS_PROXY_RE.test(env.all_proxy.trim())) {
+    env.all_proxy = httpProxyUrl;
+  }
+  return env;
+}
 
 /**
  * Builds a sanitized environment for generic third-party ACP CLIs:
@@ -540,6 +651,8 @@ export function buildGenericAcpEnv(options?: {
       env.TMPDIR = tmp;
     }
   }
+
+  normalizeCompatibleAllProxy(env);
 
   if (options?.extraEnv) {
     const sanitized = sanitizeBackendEnv(options.extraEnv);
@@ -634,6 +747,7 @@ export async function installManagedBackendBridge(
   await execFileAsync(spawnSpec.command, spawnSpec.args, {
     timeout: options?.timeoutMs ?? 120_000,
     windowsHide: true,
+    windowsVerbatimArguments: spawnSpec.windowsVerbatimArguments,
     maxBuffer: 2 * 1024 * 1024,
     env: buildGenericAcpEnv({
       baseEnv: options?.env ?? process.env,
@@ -650,12 +764,29 @@ export async function installManagedBackendBridge(
 
 function resolveCandidateCommandForConfig(
   config: AgentBackendConfig,
-  options?: { pathEnv?: string; bridgesRootDir?: string | null },
+  options?: {
+    pathEnv?: string;
+    bridgesRootDir?: string | null;
+    acpToolsRootDir?: string | null;
+  },
 ): {
   resolvedPath: string | null;
   searched: string[];
   bridgeMode: "native" | "managed" | null;
+  receipt?: AcpInstallReceipt | null;
 } {
+  if (config.source === "registry" || config.registryAgentId?.trim()) {
+    const registryId = config.registryAgentId?.trim() || config.id;
+    const receipt = readInstalledRegistryReceipt(registryId, options?.acpToolsRootDir);
+    if (receipt) {
+      return {
+        resolvedPath: receipt.executablePath,
+        searched: [receipt.executablePath],
+        bridgeMode: "managed",
+        receipt,
+      };
+    }
+  }
   const customCmd = validateBackendCommand(config.command);
   if (customCmd) {
     const hit = resolveCommandInPath(customCmd, { pathEnv: options?.pathEnv });
@@ -695,6 +826,133 @@ function hasUpstreamCliOrKey(
   return typeof envVal === "string" && envVal.trim().length > 0;
 }
 
+export interface BackendLogicalCommand {
+  command: string;
+  args: string[];
+  displayCommand: string;
+  env: Record<string, string>;
+}
+
+function formatDisplayToken(token: string): string {
+  if (!token) return '""';
+  return /[\s"'`]/.test(token) ? `"${token.replace(/"/g, '\\"')}"` : token;
+}
+
+/**
+ * Resolves the unwrapped logical command & base args (without `cmd.exe /d /s /c` wrapper)
+ * for any non-Antigravity ACP backend, suitable for building interactive terminal auth invocations.
+ */
+export function resolveBackendLogicalCommand(
+  config: AgentBackendConfig,
+  ctx?: ResolveBackendSpawnContext,
+): BackendLogicalCommand {
+  const validatedConfigCommand = validateBackendCommand(config.command);
+  const sanitizedConfigEnv = sanitizeBackendEnv(config.env);
+  const preset = getPresetDefByKind(config.kind);
+  const pathEnv = ctx?.baseEnv?.PATH ?? ctx?.baseEnv?.Path;
+  const { resolvedPath, searched, receipt } = resolveCandidateCommandForConfig(
+    {
+      ...config,
+      command: validatedConfigCommand,
+    },
+    {
+      pathEnv,
+      bridgesRootDir: ctx?.bridgesRootDir,
+      acpToolsRootDir: ctx?.acpToolsRootDir,
+    },
+  );
+  const rawArgs =
+    config.args !== undefined &&
+    !(config.args.length === 0 && !validatedConfigCommand && config.kind !== "custom-acp")
+      ? [...config.args]
+      : receipt
+        ? [...receipt.defaultArgs]
+        : [...preset.defaultArgs];
+
+  let command: string;
+  let args: string[];
+  if (resolvedPath) {
+    command = resolvedPath;
+    args = rawArgs;
+  } else {
+    const managedSpec = !validatedConfigCommand ? MANAGED_NPM_BRIDGES[config.kind] : undefined;
+    const npxPath = managedSpec ? resolveCommandInPath("npx", { pathEnv }) : null;
+    if (managedSpec && npxPath) {
+      command = npxPath;
+      args = ["--yes", managedSpec.npmPackage, ...rawArgs];
+    } else {
+      throw new Error(`未找到 ACP 后端 "${config.label}" 的可执行文件 (${searched.join(", ")})`);
+    }
+  }
+
+  let shadowEnvOverrides: Record<string, string> = {};
+  if (config.isolationMode === "shadow") {
+    const profilesRoot =
+      ctx?.profilesRootDir?.trim() || path.join(os.tmpdir(), "agy-backend-profiles");
+    const shadow = materializeBackendShadowHome({
+      backendId: config.id,
+      kind: config.kind,
+      baseProfilesRoot: profilesRoot,
+      customShadowDir: config.shadowHomeDir,
+      mirrorSharedConfig: config.mirrorSharedConfig,
+    });
+    shadowEnvOverrides = shadow.envOverrides;
+  }
+
+  const env = buildGenericAcpEnv({
+    baseEnv: ctx?.baseEnv,
+    networkProxy: ctx?.networkProxy,
+    extraEnv: {
+      ...(receipt?.defaultEnv ?? {}),
+      ...shadowEnvOverrides,
+      ...sanitizedConfigEnv,
+    },
+    tempDir: ctx?.tempDir,
+  });
+
+  const displayCommand = [command, ...args].map(formatDisplayToken).join(" ");
+  return { command, args, displayCommand, env };
+}
+
+const ACP_SUBCOMMAND_ARGS = new Set(["acp", "--acp", "--stdio", "--experimental-acp"]);
+
+/**
+ * Builds the concrete terminal command invocation for an ACP `type: "terminal"` auth method.
+ * Strips ACP server flags (such as `acp`, `--acp`, `--stdio`) from `logical.args` before
+ * appending `method.args` so CLIs like OpenCode / Gemini CLI / Copilot / Cursor / Kiro do not
+ * receive invalid combined flags like `opencode acp auth login` or `gemini --acp login`.
+ */
+export function buildTerminalAuthInvocation(
+  logical: { command: string; args: readonly string[] },
+  methodArgs?: readonly string[] | null,
+  fallbackCommandHint?: string | null,
+  options?: { pathEnv?: string },
+): { command: string; args: string[]; displayCommand: string } | null {
+  if (methodArgs && methodArgs.length > 0) {
+    const baseNonAcpArgs = logical.args.filter(
+      (arg) => !ACP_SUBCOMMAND_ARGS.has(arg.trim().toLowerCase()),
+    );
+    const args = [...baseNonAcpArgs, ...methodArgs];
+    return {
+      command: logical.command,
+      args,
+      displayCommand: [logical.command, ...args].map(formatDisplayToken).join(" "),
+    };
+  }
+  const hint = fallbackCommandHint?.trim();
+  if (!hint) return null;
+  const parts = hint.split(/\s+/).filter(Boolean);
+  const rawBin = parts[0];
+  if (!rawBin) return null;
+  const resolvedBin = resolveCommandInPath(rawBin, { pathEnv: options?.pathEnv }) ?? rawBin;
+  const args = parts.slice(1);
+  return {
+    command: resolvedBin,
+    args,
+    displayCommand: [resolvedBin, ...args].map(formatDisplayToken).join(" "),
+  };
+}
+
 /**
  * Resolves the concrete spawn specification (`command`, `args`, `env`, and runtime flags)
  * for any supported ACP backend.
@@ -709,7 +967,11 @@ export function resolveBackendSpawnSpec(
   if (config.kind === "antigravity") {
     const validatedCtxBin = validateBackendCommand(ctx?.binaryPath);
     const overrideBin = validatedConfigCommand || validatedCtxBin || null;
-    const resolvedBin = overrideBin ? overrideBin : resolveAgyBinary(null).path;
+    const managedReceipt = !overrideBin
+      ? readInstalledRegistryReceipt(OFFICIAL_ANTIGRAVITY_REGISTRY_ID, ctx?.acpToolsRootDir)
+      : null;
+    const resolvedBin =
+      overrideBin ?? resolveAgyBinary(null).path ?? managedReceipt?.executablePath ?? null;
     if (!resolvedBin) {
       throw new Error("未检测到 agy 可执行文件，无法启动 Antigravity ACP 后端");
     }
@@ -717,11 +979,14 @@ export function resolveBackendSpawnSpec(
     if (!profile) {
       throw new Error("Antigravity ACP 后端启动需要有效的 profile 配置");
     }
-    const agyArgs = buildAgyArgs(profile, config.args ?? [], ctx?.additionalDirs ?? [], {
-      includeDefaultCustomizations: ctx?.includeDefaultCustomizations,
-      agentName: ctx?.agentName,
-      logFilePath: ctx?.logFilePath,
-    });
+    const standaloneAcpServer = isStandaloneAgyAcpServerBinary(resolvedBin);
+    const agyArgs = standaloneAcpServer
+      ? [...(config.args ?? [])]
+      : buildAgyArgs(profile, config.args ?? [], ctx?.additionalDirs ?? [], {
+          includeDefaultCustomizations: ctx?.includeDefaultCustomizations,
+          agentName: ctx?.agentName,
+          logFilePath: ctx?.logFilePath,
+        });
     const agyEnv = buildAgyEnv({
       profile,
       tempDir: ctx?.tempDir ?? profile.geminiHome,
@@ -736,16 +1001,17 @@ export function resolveBackendSpawnSpec(
     return {
       command: spec.command,
       args: spec.args,
+      ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       env: { ...agyEnv, ...sanitizedConfigEnv },
       useStdoutFilter: true,
-      enableAgyLogPoll: true,
-      skipVersionCheck: false,
+      enableAgyLogPoll: !standaloneAcpServer,
+      skipVersionCheck: standaloneAcpServer,
     };
   }
 
   const preset = getPresetDefByKind(config.kind);
   const pathEnv = ctx?.baseEnv?.PATH ?? ctx?.baseEnv?.Path;
-  const { resolvedPath, searched } = resolveCandidateCommandForConfig(
+  const { resolvedPath, searched, receipt } = resolveCandidateCommandForConfig(
     {
       ...config,
       command: validatedConfigCommand,
@@ -753,13 +1019,16 @@ export function resolveBackendSpawnSpec(
     {
       pathEnv,
       bridgesRootDir: ctx?.bridgesRootDir,
+      acpToolsRootDir: ctx?.acpToolsRootDir,
     },
   );
   const rawArgs =
     config.args !== undefined &&
     !(config.args.length === 0 && !validatedConfigCommand && config.kind !== "custom-acp")
       ? [...config.args]
-      : [...preset.defaultArgs];
+      : receipt
+        ? [...receipt.defaultArgs]
+        : [...preset.defaultArgs];
   let spec: ReturnType<typeof resolveAgySpawnSpec>;
   if (resolvedPath) {
     spec = resolveAgySpawnSpec(resolvedPath, rawArgs);
@@ -791,17 +1060,23 @@ export function resolveBackendSpawnSpec(
   const env = buildGenericAcpEnv({
     baseEnv: ctx?.baseEnv,
     networkProxy: ctx?.networkProxy,
-    extraEnv: { ...shadowEnvOverrides, ...sanitizedConfigEnv },
+    extraEnv: {
+      ...(receipt?.defaultEnv ?? {}),
+      ...shadowEnvOverrides,
+      ...sanitizedConfigEnv,
+    },
     tempDir: ctx?.tempDir,
   });
 
   return {
     command: spec.command,
     args: spec.args,
+    ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     env,
     useStdoutFilter: true,
     enableAgyLogPoll: false,
     skipVersionCheck: true,
+    ...(config.authMethodId !== undefined ? { configuredAuthMethodId: config.authMethodId } : {}),
   };
 }
 
@@ -814,6 +1089,40 @@ function extractVersionFromOutput(raw: string): string | null {
   const semver = /\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/.exec(firstLine);
   if (semver?.[1]) return semver[1];
   return firstLine.slice(0, 64);
+}
+
+function parseSemverTuple(raw: string | null | undefined): [number, number, number] | null {
+  if (!raw) return null;
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(raw);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function compareSemverTuple(
+  a: [number, number, number],
+  b: [number, number, number],
+): number {
+  if (a[0] !== b[0]) return a[0] - b[0];
+  if (a[1] !== b[1]) return a[1] - b[1];
+  return a[2] - b[2];
+}
+
+export function checkBackendCliCompatibility(
+  kind: AgentBackendKind,
+  version: string | null | undefined,
+): string | null {
+  const parsed = parseSemverTuple(version);
+  if (!parsed) return null;
+  const minByKind: Partial<Record<AgentBackendKind, [number, number, number]>> = {
+    codex: [0, 100, 0],
+    opencode: [0, 10, 0],
+  };
+  const min = minByKind[kind];
+  if (!min) return null;
+  if (compareSemverTuple(parsed, min) < 0) {
+    return `检测到 ${kind} CLI 版本 (${version}) 低于建议最低版本 (${min.join(".")})，部分 ACP 能力可能受限。`;
+  }
+  return null;
 }
 
 /**
@@ -830,10 +1139,19 @@ export async function probeBackendStatus(
     label: config.label,
     enabled: config.enabled ?? true,
     builtin: config.builtin ?? BUILTIN_AGENT_BACKENDS.some((b) => b.id === config.id),
+    ...(config.configured !== undefined ? { configured: config.configured } : {}),
+    ...(config.accentColor !== undefined ? { accentColor: config.accentColor } : {}),
+    ...(config.favoriteModels !== undefined ? { favoriteModels: [...config.favoriteModels] } : {}),
+    ...(config.hiddenModels !== undefined ? { hiddenModels: [...config.hiddenModels] } : {}),
     capabilities,
     command: config.command ?? null,
     args: config.args ? [...config.args] : [],
     env: config.env ? { ...config.env } : {},
+    ...(config.source !== undefined ? { source: config.source } : {}),
+    ...(config.registryAgentId !== undefined ? { registryAgentId: config.registryAgentId } : {}),
+    ...(config.distribution !== undefined ? { distribution: config.distribution } : {}),
+    ...(config.authMethodId !== undefined ? { authMethodId: config.authMethodId } : {}),
+    ...(config.customModels !== undefined ? { customModels: [...config.customModels] } : {}),
     ...(config.isolationMode !== undefined ? { isolationMode: config.isolationMode } : {}),
     ...(config.shadowHomeDir !== undefined ? { shadowHomeDir: config.shadowHomeDir } : {}),
     ...(config.mirrorSharedConfig !== undefined
@@ -842,30 +1160,56 @@ export async function probeBackendStatus(
   };
 
   if (config.kind === "antigravity") {
-    const agyStatus = await probeAgyBinaryStatus(
-      config.command?.trim() || options?.agyBinaryOverride || null,
-      { forceSpawn: options?.forceSpawn },
+    const explicitOverride = config.command?.trim() || options?.agyBinaryOverride?.trim() || null;
+    const agyStatus = await probeAgyBinaryStatus(explicitOverride, {
+      forceSpawn: options?.forceSpawn,
+    });
+    const managedReceipt = readInstalledRegistryReceipt(
+      OFFICIAL_ANTIGRAVITY_REGISTRY_ID,
+      options?.acpToolsRootDir,
     );
+    if (!agyStatus.found && !explicitOverride && managedReceipt?.executablePath) {
+      return {
+        ...baseFields,
+        available: true,
+        resolvedPath: managedReceipt.executablePath,
+        version: managedReceipt.agentVersion ?? null,
+        error: null,
+        bridgeMode: "managed",
+      };
+    }
+    const isStandaloneManaged =
+      agyStatus.found &&
+      agyStatus.path &&
+      isStandaloneAgyAcpServerBinary(agyStatus.path);
     return {
       ...baseFields,
       available: agyStatus.found && agyStatus.compatible,
       resolvedPath: agyStatus.path,
-      version: agyStatus.version,
+      version:
+        agyStatus.version ??
+        (isStandaloneManaged && managedReceipt?.executablePath === agyStatus.path
+          ? managedReceipt.agentVersion
+          : null),
       error: agyStatus.found && agyStatus.compatible ? null : (agyStatus.warning ?? null),
+      ...(isStandaloneManaged ? { bridgeMode: "managed" as const } : {}),
     };
   }
 
   let resolvedPath: string | null = null;
   let searched: string[] = [];
   let bridgeMode: "native" | "managed" | "npx-fallback" | null = null;
+  let receipt: AcpInstallReceipt | null | undefined;
   try {
     const resolved = resolveCandidateCommandForConfig(config, {
       pathEnv: options?.pathEnv,
       bridgesRootDir: options?.bridgesRootDir,
+      acpToolsRootDir: options?.acpToolsRootDir,
     });
     resolvedPath = resolved.resolvedPath;
     searched = resolved.searched;
     bridgeMode = resolved.bridgeMode;
+    receipt = resolved.receipt;
   } catch (err) {
     return {
       ...baseFields,
@@ -936,7 +1280,8 @@ export async function probeBackendStatus(
       ...baseFields,
       available: true,
       resolvedPath,
-      version: null,
+      version: receipt?.agentVersion ?? null,
+      ...(receipt ? { installedVersion: receipt.agentVersion } : {}),
       error: null,
       bridgeMode,
       canInstallBridge: false,
@@ -948,6 +1293,7 @@ export async function probeBackendStatus(
     const { stdout, stderr } = await execFileAsync(spec.command, spec.args, {
       timeout: options?.timeoutMs ?? 5_000,
       windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
       maxBuffer: 256 * 1024,
       env: buildGenericAcpEnv({
         baseEnv: options?.baseEnv,
@@ -955,12 +1301,15 @@ export async function probeBackendStatus(
         extraEnv: config.env,
       }),
     });
-    const version = extractVersionFromOutput(stdout || stderr || "");
+    const version = extractVersionFromOutput(stdout || stderr || "") ?? receipt?.agentVersion ?? null;
+    const compatibilityWarning = checkBackendCliCompatibility(config.kind, version);
     return {
       ...baseFields,
       available: true,
       resolvedPath,
       version,
+      ...(receipt ? { installedVersion: receipt.agentVersion } : {}),
+      ...(compatibilityWarning ? { compatibilityWarning } : {}),
       error: null,
       bridgeMode,
       canInstallBridge: false,
@@ -970,7 +1319,8 @@ export async function probeBackendStatus(
       ...baseFields,
       available: true,
       resolvedPath,
-      version: null,
+      version: receipt?.agentVersion ?? null,
+      ...(receipt ? { installedVersion: receipt.agentVersion } : {}),
       error: null,
       bridgeMode,
       canInstallBridge: false,

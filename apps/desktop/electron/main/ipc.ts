@@ -13,6 +13,7 @@ import {
   scanLocalAntigravityUsage,
 } from "@agy-desktop/antigravity-acp";
 import type {
+  AcpDistributionPreference,
   AgentBackendConfig,
   AppConfig,
   AttachmentInput,
@@ -857,9 +858,12 @@ export function registerIpcHandlers(deps: {
   // Auth & Binary
   handleTrusted("auth:getBinaryStatus", () => agent.getBinaryStatus());
   handleTrusted("auth:getStatus", () => agent.getAuthStatus());
-  handleTrusted("auth:getQuotaStatus", () => agent.getQuotaStatus());
-  handleTrusted("auth:fetchOfficialQuota", (_ev, options?: { force?: boolean }) =>
-    agent.fetchOfficialQuota(options),
+  handleTrusted("auth:getQuotaStatus", (_ev, options?: { backendId?: string }) =>
+    agent.getQuotaStatus(options),
+  );
+  handleTrusted(
+    "auth:fetchOfficialQuota",
+    (_ev, options?: { force?: boolean; backendId?: string }) => agent.fetchOfficialQuota(options),
   );
   handleTrusted("auth:openCliUsage", () => agent.openOfficialCliUsage());
   handleTrusted("auth:probeSystemKeychain", (ev) => {
@@ -4086,6 +4090,9 @@ export function registerIpcHandlers(deps: {
   );
 
   // --- Built-in Interactive Terminal Service (P0-4) ---
+  const authTerminalExitListeners = new Set<
+    (ev: { id: string; exitCode: number | null }) => void
+  >();
   const terminalService =
     deps.terminalService ??
     new InteractiveTerminalService({
@@ -4111,6 +4118,13 @@ export function registerIpcHandlers(deps: {
           id: payload.id,
           exitCode: payload.exitCode,
         });
+        for (const listener of authTerminalExitListeners) {
+          try {
+            listener(payload);
+          } catch {
+            // ignore listener error
+          }
+        }
       },
       onPortDetected: (payload) => {
         const win = getWindow();
@@ -5009,32 +5023,38 @@ function tryLaunchExternalAuthTerminal(info: {
 
   try {
     if (process.platform === "win32") {
-      const escapePsSingle = (val: string) => val.replace(/'/g, "''");
-      const psLines = [
-        `Write-Host '=== AGY Desktop: ${escapePsSingle(safeTitle)} ===' -ForegroundColor Cyan`,
-        `Write-Host 'Isolated Dir: ${escapePsSingle(info.cwd)}'`,
-        ...(hint ? [`Write-Host 'Run: ${escapePsSingle(hint)}' -ForegroundColor Yellow`] : []),
-      ];
+      childEnv.AGY_TERM_TITLE = `AGY Auth - ${safeTitle}`;
+      childEnv.AGY_TERM_CWD = info.cwd;
+      childEnv.AGY_TERM_HINT = hint;
+      const innerPsScript = [
+        "$OutputEncoding = [System.Text.Encoding]::UTF8",
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+        "try { $Host.UI.RawUI.WindowTitle = $env:AGY_TERM_TITLE } catch {}",
+        "Write-Host \"=== $env:AGY_TERM_TITLE ===\" -ForegroundColor Cyan",
+        "Write-Host \"Isolated Dir: $env:AGY_TERM_CWD\"",
+        "if ($env:AGY_TERM_HINT) { Write-Host \"Run: $env:AGY_TERM_HINT\" -ForegroundColor Yellow }",
+      ].join("\n");
+      childEnv.AGY_TERM_INNER_B64 = Buffer.from(innerPsScript, "utf16le").toString("base64");
+      const outerPsScript =
+        'Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoExit", "-NoLogo", "-NoProfile", "-EncodedCommand", $env:AGY_TERM_INNER_B64) -WorkingDirectory $env:AGY_TERM_CWD -WindowStyle Normal | Out-Null';
+      const outerEncoded = Buffer.from(outerPsScript, "utf16le").toString("base64");
       const child = spawn(
-        "cmd.exe",
+        "powershell.exe",
         [
-          "/d",
-          "/s",
-          "/c",
-          "start",
-          `AGY Auth - ${safeTitle}`,
-          "powershell.exe",
-          "-NoExit",
+          "-NoLogo",
           "-NoProfile",
-          "-Command",
-          psLines.join("; "),
+          "-NonInteractive",
+          "-WindowStyle",
+          "Hidden",
+          "-EncodedCommand",
+          outerEncoded,
         ],
         {
           cwd: info.cwd,
           env: childEnv,
           detached: true,
           stdio: "ignore",
-          windowsHide: false,
+          windowsHide: true,
         },
       );
       child.unref();
@@ -5184,6 +5204,171 @@ function tryLaunchExternalAuthTerminal(info: {
       };
     }
   });
+  handleTrusted("backends:refreshModels", async (ev, backendId: string) => {
+    assertTrustedIpcSender(ev);
+    return await agent.refreshBackendModels(backendId);
+  });
+
+  // Production terminal auth runs in a real OS TTY window via AgentBridge.launchExternalAuthCommandWindow
+  // instead of the non-TTY pipe TerminalService, avoiding Raw Mode TUI crashes and keeping Settings open.
+  void authTerminalExitListeners;
+
+  handleTrusted("backends:searchRegistry", async (ev, query?: string) => {
+    assertTrustedIpcSender(ev);
+    return await agent.searchAcpRegistry(query);
+  });
+  handleTrusted(
+    "backends:installRegistryAgent",
+    async (
+      ev,
+      input: {
+        agentId: string;
+        distribution?: AcpDistributionPreference;
+        customLabel?: string;
+        instanceId?: string;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      try {
+        const result = await agent.installAcpRegistryAgent(input);
+        recordAudit(
+          "backends",
+          "backend.install_registry_agent",
+          `Installed ACP Registry agent: ${input.agentId}`,
+          { agentId: input.agentId, distribution: input.distribution ?? "auto" },
+        );
+        return {
+          ok: true,
+          status: result.status,
+          installedPath: result.installedPath,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+  );
+  handleTrusted("backends:uninstallRegistryAgent", async (ev, backendId: string) => {
+    assertTrustedIpcSender(ev);
+    try {
+      const res = await agent.uninstallAcpRegistryAgent(backendId);
+      recordAudit(
+        "backends",
+        "backend.uninstall_registry_agent",
+        `Uninstalled ACP Registry agent: ${backendId}`,
+        { backendId },
+      );
+      return res;
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+  handleTrusted(
+    "backends:startAuth",
+    async (
+      ev,
+      input: {
+        backendId: string;
+        methodId?: string | null;
+        discoverOnly?: boolean;
+        preferExternalTerminal?: boolean;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      return await agent.startBackendAuth(input);
+    },
+  );
+  handleTrusted(
+    "backends:respondUrlAuth",
+    async (ev, input: { backendId: string; flowId: string; accept: boolean }) => {
+      assertTrustedIpcSender(ev);
+      return await agent.respondBackendUrlAuth(input);
+    },
+  );
+  handleTrusted(
+    "backends:submitAuthCode",
+    async (ev, input: { backendId: string; code: string }) => {
+      assertTrustedIpcSender(ev);
+      return await agent.submitBackendAuthCode(input);
+    },
+  );
+  handleTrusted(
+    "backends:saveAuthCredentials",
+    async (ev, input: { backendId: string; values: Record<string, string> }) => {
+      assertTrustedIpcSender(ev);
+      return await agent.saveBackendAuthCredentials(input);
+    },
+  );
+  handleTrusted("backends:verifyAuth", async (ev, backendId: string) => {
+    assertTrustedIpcSender(ev);
+    return await agent.verifyBackendAuth(backendId);
+  });
+  handleTrusted("backends:cancelAuth", async (ev, backendId: string) => {
+    assertTrustedIpcSender(ev);
+    await agent.cancelBackendAuth(backendId);
+  });
+  handleTrusted("backends:logout", async (ev, backendId: string) => {
+    assertTrustedIpcSender(ev);
+    const res = await agent.logoutBackend(backendId);
+    recordAudit("backends", "backend.logout", `Logged out ACP backend: ${backendId}`, {
+      backendId,
+      ok: res.ok,
+    });
+    return res;
+  });
+  handleTrusted(
+    "backends:listExternalSessions",
+    async (ev, input: { backendId: string; cwd?: string | null; cursor?: string | null }) => {
+      assertTrustedIpcSender(ev);
+      return await agent.listExternalBackendSessions(input);
+    },
+  );
+  handleTrusted(
+    "backends:importExternalSession",
+    async (
+      ev,
+      input: {
+        backendId: string;
+        projectId: string | null;
+        cwd?: string | null;
+        externalSessionId: string;
+        title?: string | null;
+      },
+    ) => {
+      assertTrustedIpcSender(ev);
+      const res = await agent.importExternalBackendSession(input);
+      if (res.ok && res.session && !res.alreadyImported) {
+        recordAudit(
+          "backends",
+          "backend.import_external_session",
+          `Imported external ACP session ${input.externalSessionId} (${input.backendId})`,
+          { backendId: input.backendId, externalSessionId: input.externalSessionId },
+        );
+      }
+      return res;
+    },
+  );
+  handleTrusted(
+    "backends:deleteExternalSession",
+    async (ev, input: { backendId: string; cwd?: string | null; externalSessionId: string }) => {
+      assertTrustedIpcSender(ev);
+      const res = await agent.deleteExternalBackendSession(input);
+      if (res.ok) {
+        recordAudit(
+          "backends",
+          "backend.delete_external_session",
+          `Deleted external ACP session ${input.externalSessionId} (${input.backendId})`,
+          { backendId: input.backendId, externalSessionId: input.externalSessionId },
+        );
+      }
+      return res;
+    },
+  );
 
   // --- Issue Triggers & Auto Review Queue ---
   const issueTriggerService = new IssueTriggerService({

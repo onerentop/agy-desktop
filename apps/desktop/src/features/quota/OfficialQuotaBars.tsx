@@ -19,6 +19,76 @@ export function summarizeOfficialPillMetrics(
   snapshot: OfficialQuotaSnapshot | null | undefined,
 ): PillQuotaMetric[] {
   if (!snapshot || snapshot.groups.length === 0) return [];
+  const desc = snapshot.description ?? "";
+
+  // Single-provider rolling 5h / 7d / 30d window formats (Claude, Codex, OpenCode Go)
+  const isRollingWindowSnapshot =
+    desc === "Claude OAuth Usage" ||
+    desc === "Codex OAuth Usage" ||
+    desc === "OpenCode Go Usage" ||
+    snapshot.groups[0]!.buckets.some((b) =>
+      ["claude-5h", "claude-7d", "codex-5h", "codex-7d", "opencode-5h", "opencode-7d"].includes(
+        b.id,
+      ),
+    );
+  if (isRollingWindowSnapshot) {
+    const metrics: PillQuotaMetric[] = [];
+    const primaryGroup = snapshot.groups[0]!;
+    const fiveHour = primaryGroup.buckets.find((b) => b.window === "5h");
+    const weekly = primaryGroup.buckets.find((b) => b.window === "weekly");
+    const monthly = primaryGroup.buckets.find((b) => b.window === "monthly");
+    if (fiveHour) {
+      const pct = Math.round(fiveHour.remainingFraction * 100);
+      metrics.push({ shortLabel: "5h", pct, tone: getQuotaTone(pct) });
+    }
+    if (weekly) {
+      const pct = Math.round(weekly.remainingFraction * 100);
+      metrics.push({ shortLabel: "7d", pct, tone: getQuotaTone(pct) });
+    } else if (monthly) {
+      const pct = Math.round(monthly.remainingFraction * 100);
+      metrics.push({ shortLabel: "30d", pct, tone: getQuotaTone(pct) });
+    }
+    if (metrics.length > 0) return metrics;
+  }
+
+  // GitHub Copilot snapshot -> Premium / Chat remaining %
+  if (desc === "GitHub Copilot Quota") {
+    const primaryGroup = snapshot.groups[0]!;
+    const prem = primaryGroup.buckets.find((b) => b.window === "premium") ?? primaryGroup.buckets[0];
+    if (prem) {
+      const pct = Math.round(prem.remainingFraction * 100);
+      return [{ shortLabel: prem.window === "premium" ? "Prem" : "Cop", pct, tone: getQuotaTone(pct) }];
+    }
+  }
+
+  // Kiro AWS Credits snapshot -> Cred remaining %
+  if (desc === "Kiro Usage Limits") {
+    const primaryGroup = snapshot.groups[0]!;
+    const cred = primaryGroup.buckets[0];
+    if (cred) {
+      const pct = Math.round(cred.remainingFraction * 100);
+      return [{ shortLabel: "Cred", pct, tone: getQuotaTone(pct) }];
+    }
+  }
+
+  // Gemini CLI snapshot -> Pro / Flash remaining %
+  if (desc === "Gemini CLI Quota") {
+    const metrics: PillQuotaMetric[] = [];
+    for (const g of snapshot.groups.slice(0, 2)) {
+      const primary = g.buckets[0];
+      if (!primary) continue;
+      const pct = Math.round(primary.remainingFraction * 100);
+      const lower = g.name.toLowerCase();
+      const shortLabel = lower.includes("flash")
+        ? "Flash"
+        : lower.includes("pro")
+          ? "Pro"
+          : g.name.slice(0, 4);
+      metrics.push({ shortLabel, pct, tone: getQuotaTone(pct) });
+    }
+    if (metrics.length > 0) return metrics;
+  }
+
   const metrics: PillQuotaMetric[] = [];
   for (const g of snapshot.groups) {
     const primary = g.buckets.find((b) => b.window === "5h") ?? g.buckets[0];
@@ -163,6 +233,33 @@ function getBucketWindowLabel(
   if (bucket.window === "weekly") {
     return compact ? (isZh ? "每周额度" : "Weekly") : isZh ? "每周总额度剩余" : "Weekly Limit";
   }
+  if (bucket.window === "monthly") {
+    return compact ? (isZh ? "月度额度" : "Monthly") : isZh ? "月度总额度剩余" : "Monthly Limit";
+  }
+  if (bucket.window === "daily") {
+    return compact ? (isZh ? "每日额度" : "Daily") : isZh ? "每日额度剩余" : "Daily Quota";
+  }
+  if (bucket.window === "premium") {
+    return compact ? (isZh ? "Premium 额度" : "Premium") : isZh ? "Premium 交互额度" : "Premium Interactions";
+  }
+  if (bucket.window === "chat") {
+    return compact ? (isZh ? "对话额度" : "Chat") : isZh ? "Copilot 对话额度" : "Chat Quota";
+  }
+  if (bucket.window === "completions") {
+    return compact ? (isZh ? "补全额度" : "Completions") : isZh ? "代码补全额度" : "Completions Quota";
+  }
+  if (bucket.window === "credits") {
+    return compact ? (isZh ? "Credits 剩余" : "Credits") : isZh ? "账户 Credits 剩余" : "Account Credits";
+  }
+  if (bucket.window === "opus-7d") {
+    return compact ? "Opus 7d" : isZh ? "Opus 每周额度" : "Opus Weekly";
+  }
+  if (bucket.window === "sonnet-7d") {
+    return compact ? "Sonnet 7d" : isZh ? "Sonnet 每周额度" : "Sonnet Weekly";
+  }
+  if (bucket.window === "extra") {
+    return compact ? (isZh ? "额外用量" : "Extra") : isZh ? "额外用量限额" : "Extra Usage";
+  }
   return bucket.name;
 }
 
@@ -172,12 +269,18 @@ export function OfficialQuotaBars({
   onFetch,
   compact = false,
   hideHeaderAction = false,
+  emptyTitle,
+  emptyDesc,
+  queryBtnLabel,
 }: {
   snapshot: OfficialQuotaSnapshot | null | undefined;
   loading: boolean;
   onFetch: () => void;
   compact?: boolean;
   hideHeaderAction?: boolean;
+  emptyTitle?: string;
+  emptyDesc?: string;
+  queryBtnLabel?: string;
 }) {
   const { t, i18n } = useTranslation();
   const isZh = i18n.language.startsWith("zh");
@@ -194,9 +297,11 @@ export function OfficialQuotaBars({
     return (
       <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 text-center">
         <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
-          {t("quotaOfficialEmptyTitle")}
+          {emptyTitle ?? t("quotaOfficialEmptyTitle")}
         </div>
-        <p className="mt-1 text-[10.5px] text-[var(--text-muted)]">{t("quotaOfficialEmptyDesc")}</p>
+        <p className="mt-1 text-[10.5px] text-[var(--text-muted)]">
+          {emptyDesc ?? t("quotaOfficialEmptyDesc")}
+        </p>
         <button
           type="button"
           disabled={loading}
@@ -204,7 +309,7 @@ export function OfficialQuotaBars({
           className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>{loading ? t("quotaOfficialLoading") : t("quotaOfficialQueryBtn")}</span>
+          <span>{loading ? t("quotaOfficialLoading") : (queryBtnLabel ?? t("quotaOfficialQueryBtn"))}</span>
         </button>
       </div>
     );

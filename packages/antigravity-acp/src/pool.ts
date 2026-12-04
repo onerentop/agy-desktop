@@ -74,11 +74,13 @@ interface SharedHostEntry {
 interface ProjectStandbyEntry {
   standbyKey: string;
   projectKey: string;
+  backendId: string;
   prewarmSessionId: string;
   profile: AgyProfile;
   runtime: AcpSessionRuntime;
   readyPromise: Promise<void>;
   settled: boolean;
+  claimed?: boolean;
   onRelease?: (prewarmSessionId: string) => void;
 }
 
@@ -171,6 +173,7 @@ export class AcpSessionPool {
   private readonly prewarmEnabled: boolean;
   private readonly runtimes = new Map<string, AcpSessionRuntime>();
   private readonly runtimeHostKeys = new Map<string, string>();
+  private readonly runtimeBackendIds = new Map<string, string>();
   private readonly lastUsedAt = new Map<string, number>();
   private readonly startingBySession = new Map<
     string,
@@ -338,6 +341,7 @@ export class AcpSessionPool {
       backendId: genericOptions.backendId,
       backendKind: genericOptions.backendKind,
       spawnOverride: genericOptions.spawnOverride,
+      configuredAuthMethodId: genericOptions.spawnOverride?.configuredAuthMethodId ?? null,
       apiKey: genericOptions.apiKey,
       vertexProject: genericOptions.vertexProject,
       vertexLocation: genericOptions.vertexLocation,
@@ -477,11 +481,13 @@ export class AcpSessionPool {
     const entry: ProjectStandbyEntry = {
       standbyKey,
       projectKey: options.projectKey,
+      backendId: options.backendId ?? "antigravity",
       prewarmSessionId: options.prewarmSessionId,
       profile: options.profile,
       runtime,
       readyPromise: Promise.resolve(),
       settled: false,
+      claimed: false,
       onRelease: options.onRelease,
     };
     this.projectStandbys.set(slotKey, entry);
@@ -503,7 +509,9 @@ export class AcpSessionPool {
         await dedicated.prewarm();
       }
 
-      if (gen !== this.standbyGeneration || this.projectStandbys.get(slotKey) !== entry) {
+      const isStillTrackedOrClaimed =
+        entry.claimed || (gen === this.standbyGeneration && this.projectStandbys.get(slotKey) === entry);
+      if (!isStillTrackedOrClaimed) {
         await entry.runtime.stop().catch(() => {});
         return;
       }
@@ -517,7 +525,7 @@ export class AcpSessionPool {
         callbacks: NOOP_CALLBACKS,
       });
 
-      if (gen === this.standbyGeneration && this.projectStandbys.get(slotKey) === entry) {
+      if (entry.claimed || (gen === this.standbyGeneration && this.projectStandbys.get(slotKey) === entry)) {
         if (options.defaultModelId && entry.runtime.currentModel !== options.defaultModelId) {
           await entry.runtime.setModel(options.defaultModelId).catch(() => {});
         }
@@ -525,8 +533,7 @@ export class AcpSessionPool {
         const standbyModelObj =
           entry.runtime.availableModels.find((m) => m.id === standbyModelId) ?? standbyModelId;
         if (
-          gen === this.standbyGeneration &&
-          this.projectStandbys.get(slotKey) === entry &&
+          (entry.claimed || (gen === this.standbyGeneration && this.projectStandbys.get(slotKey) === entry)) &&
           options.defaultThoughtLevel &&
           !isCloudOrchestratorModel(standbyModelObj) &&
           entry.runtime.currentThought !== options.defaultThoughtLevel
@@ -537,7 +544,7 @@ export class AcpSessionPool {
 
       entry.settled = true;
 
-      if (gen !== this.standbyGeneration || this.projectStandbys.get(slotKey) !== entry) {
+      if (!entry.claimed && (gen !== this.standbyGeneration || this.projectStandbys.get(slotKey) !== entry)) {
         await this.disposeProjectStandbyEntry(entry);
       }
     })().catch(async () => {
@@ -545,8 +552,10 @@ export class AcpSessionPool {
       if (this.projectStandbys.get(slotKey) === entry) {
         this.projectStandbys.delete(slotKey);
       }
-      entry.onRelease?.(entry.prewarmSessionId);
-      await entry.runtime.stop().catch(() => {});
+      if (!entry.claimed) {
+        entry.onRelease?.(entry.prewarmSessionId);
+        await entry.runtime.stop().catch(() => {});
+      }
     });
 
     await entry.readyPromise;
@@ -573,6 +582,7 @@ export class AcpSessionPool {
     if (!entry) {
       return null;
     }
+    entry.claimed = true;
     this.projectStandbys.delete(slotKey);
     return entry;
   }
@@ -618,9 +628,11 @@ export class AcpSessionPool {
       await existing.stop().catch(() => {});
       this.runtimes.delete(slotId);
       this.runtimeHostKeys.delete(slotId);
+      this.runtimeBackendIds.delete(slotId);
       this.lastUsedAt.delete(slotId);
     }
 
+    const effectiveBackendId = options.backendId?.trim() || "antigravity";
     const hasAdditionalDirs = Boolean(options.additionalDirs?.some((d) => d.trim().length > 0));
     const genericKey = computeHostKey({ ...options, additionalDirs: [] });
 
@@ -632,6 +644,7 @@ export class AcpSessionPool {
         if (claimedProject.runtime.isSessionAttached) {
           this.runtimes.set(slotId, claimedProject.runtime);
           this.runtimeHostKeys.set(slotId, requestedHostKey);
+          this.runtimeBackendIds.set(slotId, effectiveBackendId);
           this.lastUsedAt.set(slotId, Date.now());
           try {
             options.onRebindPrewarmSession?.(claimedProject.prewarmSessionId, options.sessionId);
@@ -648,6 +661,7 @@ export class AcpSessionPool {
           } catch (err) {
             this.runtimes.delete(slotId);
             this.runtimeHostKeys.delete(slotId);
+            this.runtimeBackendIds.delete(slotId);
             this.lastUsedAt.delete(slotId);
             claimedProject.onRelease?.(claimedProject.prewarmSessionId);
             await claimedProject.runtime.stop().catch(() => {});
@@ -674,6 +688,7 @@ export class AcpSessionPool {
       });
       this.runtimes.set(slotId, runtime);
       this.runtimeHostKeys.set(slotId, requestedHostKey);
+      this.runtimeBackendIds.set(slotId, effectiveBackendId);
       this.lastUsedAt.set(slotId, Date.now());
       try {
         const started = await runtime.attachSession({
@@ -689,6 +704,7 @@ export class AcpSessionPool {
       } catch (err) {
         this.runtimes.delete(slotId);
         this.runtimeHostKeys.delete(slotId);
+        this.runtimeBackendIds.delete(slotId);
         this.lastUsedAt.delete(slotId);
         await runtime.stop().catch(() => {});
         throw err;
@@ -699,6 +715,7 @@ export class AcpSessionPool {
     const runtime = new AcpSessionRuntime(options);
     this.runtimes.set(slotId, runtime);
     this.runtimeHostKeys.set(slotId, requestedHostKey);
+    this.runtimeBackendIds.set(slotId, effectiveBackendId);
     this.lastUsedAt.set(slotId, Date.now());
     try {
       const started = await runtime.start();
@@ -706,6 +723,7 @@ export class AcpSessionPool {
     } catch (err) {
       this.runtimes.delete(slotId);
       this.runtimeHostKeys.delete(slotId);
+      this.runtimeBackendIds.delete(slotId);
       this.lastUsedAt.delete(slotId);
       await runtime.stop().catch(() => {});
       throw err;
@@ -741,6 +759,7 @@ export class AcpSessionPool {
     const runtime = this.runtimes.get(sessionId);
     this.lastUsedAt.delete(sessionId);
     this.runtimeHostKeys.delete(sessionId);
+    this.runtimeBackendIds.delete(sessionId);
     if (runtime) {
       this.runtimes.delete(sessionId);
       await runtime.stop().catch(() => {});
@@ -765,6 +784,57 @@ export class AcpSessionPool {
       }
     }
     await Promise.allSettled(matchingKeys.map((key) => this.closeSession(key)));
+  }
+
+  /**
+   * Stops and removes only runtimes and shared hosts belonging to `backendId`,
+   * leaving all other ProviderInstance runtimes and active sessions untouched.
+   */
+  async closeBackendRuntimes(backendId: string): Promise<void> {
+    const targetId = backendId.trim();
+    if (!targetId) return;
+
+    const matchingHostKeys = new Set<string>();
+    const hostsToStop: AcpProcessHost[] = [];
+    for (const [key, entry] of this.sharedHosts.entries()) {
+      if (entry.backendId === targetId) {
+        matchingHostKeys.add(key);
+        this.sharedHosts.delete(key);
+        hostsToStop.push(entry.host);
+      }
+    }
+
+    // Dispose only project standbys belonging to targetId (never clobber other backends' sharedHosts)
+    const standbysToDispose: ProjectStandbyEntry[] = [];
+    for (const [slotKey, entry] of this.projectStandbys.entries()) {
+      if (entry.backendId === targetId) {
+        this.projectStandbys.delete(slotKey);
+        standbysToDispose.push(entry);
+      }
+    }
+
+    const matchingSlotIds = new Set<string>();
+    for (const [slotId, bId] of this.runtimeBackendIds.entries()) {
+      if (bId === targetId) {
+        matchingSlotIds.add(slotId);
+      }
+    }
+    for (const [slotId, hostKey] of this.runtimeHostKeys.entries()) {
+      if (matchingHostKeys.has(hostKey) || slotId.endsWith(`::orch::${targetId}`)) {
+        matchingSlotIds.add(slotId);
+      }
+    }
+    for (const slotId of this.runtimes.keys()) {
+      if (slotId.endsWith(`::orch::${targetId}`)) {
+        matchingSlotIds.add(slotId);
+      }
+    }
+
+    await Promise.allSettled([
+      ...standbysToDispose.map((entry) => this.disposeProjectStandbyEntry(entry)),
+      ...[...matchingSlotIds].map((slotId) => this.closeSession(slotId)),
+      ...hostsToStop.map((host) => host.stop()),
+    ]);
   }
 
   async stopAll(): Promise<void> {

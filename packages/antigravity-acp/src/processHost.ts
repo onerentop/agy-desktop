@@ -4,7 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
-import type { AgentBackendKind, AuthMethod, NetworkProxyConfig } from "@agy-desktop/shared";
+import type {
+  AcpAuthMethod,
+  AgentBackendKind,
+  AuthMethod,
+  NetworkProxyConfig,
+} from "@agy-desktop/shared";
 import { killProcessTree } from "./auth.ts";
 import { buildGenericAcpEnv } from "./backends.ts";
 import {
@@ -20,6 +25,11 @@ import {
   cleanupTempDirWithRetry,
   createProcessTempDir,
 } from "./profile.ts";
+import {
+  isAcpAuthenticationRequiredError,
+  normalizeAcpAuthMethods,
+  validateElicitationUrl,
+} from "./protocol.ts";
 import { createAntigravityStdoutFilter } from "./stream-filter.ts";
 
 export interface AcpRuntimeRetryNotice {
@@ -48,13 +58,22 @@ export function parseAcpRuntimeRetryLine(line: string): AcpRuntimeRetryNotice | 
   return { attempt, isRateLimit, retrySeconds, summary };
 }
 
+export interface AcpUrlElicitationRequest {
+  elicitationId: string;
+  url: string;
+  message: string;
+  sessionId?: string | null;
+}
+
 export interface AcpSpawnOverride {
   command: string;
   args: string[];
+  windowsVerbatimArguments?: boolean;
   env: NodeJS.ProcessEnv;
   useStdoutFilter?: boolean;
   enableAgyLogPoll?: boolean;
   skipVersionCheck?: boolean;
+  configuredAuthMethodId?: string | null;
 }
 
 export interface AcpProcessHostOptions {
@@ -64,6 +83,8 @@ export interface AcpProcessHostOptions {
   backendId?: string;
   backendKind?: AgentBackendKind;
   spawnOverride?: AcpSpawnOverride;
+  configuredAuthMethodId?: string | null;
+  skipInitialAuth?: boolean;
   apiKey?: string | null;
   vertexProject?: string | null;
   vertexLocation?: string | null;
@@ -79,6 +100,8 @@ export interface AcpProcessHostOptions {
   cwd?: string;
   /** Optional listener for OAuth authorization URLs printed to stdout before session registration. */
   onAuthorizationUrl?: (url: string) => void;
+  /** Optional handler for ACP `elicitation/create` (`mode: "url"`) requests at host or session level. */
+  onUrlElicitation?: (req: AcpUrlElicitationRequest) => Promise<{ action: "accept" | "decline" }>;
   /** Optional listener invoked if the OS process exits unexpectedly. */
   onUnexpectedExit?: (host: AcpProcessHost, reason: string) => void;
 }
@@ -125,8 +148,14 @@ export class AcpProcessHost {
   private _steersWithPrompt = true;
   private _supportsAdditionalDirectories = false;
   private _supportsSessionClose = false;
+  private _supportsLoadSession = false;
+  private _supportsResumeSession = false;
+  private _supportsDeleteSession = false;
+  private _supportsListSessions = false;
+  private _supportsLogout = false;
   private _supportsSystemPromptAppend = false;
   private _mcpCapabilities: { http: boolean; sse: boolean } | null = null;
+  private _authMethods: AcpAuthMethod[] = [];
 
   private readonly slots = new Map<string, AcpSessionSlot>();
   private readonly pendingUpdates = new Map<
@@ -177,6 +206,30 @@ export class AcpProcessHost {
 
   get supportsSessionClose(): boolean {
     return this._supportsSessionClose;
+  }
+
+  get supportsLoadSession(): boolean {
+    return this._supportsLoadSession;
+  }
+
+  get supportsResumeSession(): boolean {
+    return this._supportsResumeSession;
+  }
+
+  get supportsDeleteSession(): boolean {
+    return this._supportsDeleteSession;
+  }
+
+  get supportsListSessions(): boolean {
+    return this._supportsListSessions;
+  }
+
+  get supportsLogout(): boolean {
+    return this._supportsLogout;
+  }
+
+  get authMethods(): AcpAuthMethod[] {
+    return this._authMethods.map((m) => ({ ...m }));
   }
 
   get supportsSystemPromptAppend(): boolean {
@@ -260,11 +313,17 @@ export class AcpProcessHost {
     this.logFilePath = logFilePath;
     this.logFileOffset = 0;
 
-    let spec: { command: string; args: string[] };
+    let spec: { command: string; args: string[]; windowsVerbatimArguments?: boolean };
     let env: NodeJS.ProcessEnv;
 
     if (spawnOverride) {
-      spec = resolveAgySpawnSpec(spawnOverride.command, spawnOverride.args);
+      spec = spawnOverride.windowsVerbatimArguments
+        ? {
+            command: spawnOverride.command,
+            args: spawnOverride.args,
+            windowsVerbatimArguments: true,
+          }
+        : resolveAgySpawnSpec(spawnOverride.command, spawnOverride.args);
       env = spawnOverride.env;
     } else if (isGenericBackend) {
       const genericArgs = this.options.customArgs ?? [];
@@ -301,6 +360,7 @@ export class AcpProcessHost {
       stdio: ["pipe", "pipe", "pipe"],
       env,
       windowsHide: true,
+      windowsVerbatimArguments: Boolean(spec.windowsVerbatimArguments),
       detached: process.platform !== "win32",
     });
     this.child = child;
@@ -395,6 +455,9 @@ export class AcpProcessHost {
           version: "0.1.0",
         },
         clientCapabilities: {
+          auth: {
+            terminal: true,
+          },
           fs: {
             readTextFile: true,
             writeTextFile: false,
@@ -402,8 +465,9 @@ export class AcpProcessHost {
           terminal: false,
           elicitation: {
             form: {},
+            url: {},
           },
-        },
+        } as unknown as acp.ClientCapabilities,
       }),
       spawnErrPromise,
     ]);
@@ -425,6 +489,14 @@ export class AcpProcessHost {
       (agentCaps?.session_capabilities as Record<string, unknown> | undefined);
     this._supportsAdditionalDirectories = sessionCaps?.additionalDirectories != null;
     this._supportsSessionClose = sessionCaps?.close != null;
+    this._supportsLoadSession = agentCaps?.loadSession === true || agentCaps?.load_session === true;
+    this._supportsResumeSession = sessionCaps?.resume != null;
+    this._supportsDeleteSession = sessionCaps?.delete != null;
+    this._supportsListSessions = sessionCaps?.list != null;
+    const authCaps =
+      (agentCaps?.auth as Record<string, unknown> | undefined) ??
+      (agentCaps?.authCapabilities as Record<string, unknown> | undefined);
+    this._supportsLogout = authCaps?.logout != null;
     const agentMeta = agentCaps?._meta as Record<string, unknown> | undefined;
     const agyMeta = agentMeta?.antigravity as Record<string, unknown> | undefined;
     const sysPromptMeta = agyMeta?.systemPrompt as Record<string, unknown> | undefined;
@@ -436,21 +508,30 @@ export class AcpProcessHost {
       ? { http: mcpCaps.http === true, sse: mcpCaps.sse === true }
       : null;
 
-    if (Array.isArray(initResult.authMethods) && initResult.authMethods.length > 0) {
-      const exactMethod = initResult.authMethods.find(
-        (m: { id?: string }) => m.id === authMethod,
-      );
-      const cursorFallback =
-        !exactMethod && backendKind === "cursor"
-          ? initResult.authMethods.find((m: { id?: string }) => m.id === "cursor_login")
+    this._authMethods = normalizeAcpAuthMethods(initResult.authMethods);
+
+    if (!this.options.skipInitialAuth && this._authMethods.length > 0) {
+      const preferredId =
+        this.options.configuredAuthMethodId?.trim() ||
+        this.options.spawnOverride?.configuredAuthMethodId?.trim() ||
+        null;
+      const exactConfigured = preferredId
+        ? this._authMethods.find((m) => m.id === preferredId && m.type === "agent")
+        : undefined;
+      const exactAgy =
+        !isGenericBackend && !exactConfigured
+          ? this._authMethods.find((m) => m.id === authMethod && m.type === "agent")
           : undefined;
-      const targetAuthMethodId = exactMethod?.id ?? cursorFallback?.id ?? null;
+      const cursorFallback =
+        !exactConfigured && backendKind === "cursor"
+          ? this._authMethods.find((m) => m.id === "cursor_login" && m.type === "agent")
+          : undefined;
+      const targetAuthMethodId = exactConfigured?.id ?? exactAgy?.id ?? cursorFallback?.id ?? null;
       if (targetAuthMethodId) {
         try {
           await connection.agent.request("authenticate", { methodId: targetAuthMethodId });
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.toLowerCase().includes("auth")) {
+          if (isAcpAuthenticationRequiredError(err)) {
             throw err;
           }
         }
@@ -513,11 +594,145 @@ export class AcpProcessHost {
     return await slot.handlePermissionRequest(params);
   }
 
+  async authenticate(methodId: string): Promise<void> {
+    if (!this.conn || !this.isRunning) {
+      throw new Error("ACP process host is not running");
+    }
+    await this.conn.agent.request("authenticate", { methodId });
+  }
+
+  async logout(): Promise<boolean> {
+    if (!this.conn || !this.isRunning) {
+      return false;
+    }
+    const rawConn = this.conn.agent as unknown as {
+      request: (method: string, params?: unknown) => Promise<unknown>;
+    };
+    for (const method of ["logout", "auth/logout"]) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const reqPromise = rawConn.request(method, {});
+        reqPromise.catch(() => {});
+        await Promise.race([
+          reqPromise,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`${method} timeout`)), 5_000);
+          }),
+        ]);
+        return true;
+      } catch {
+        // try next logout RPC name
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    return false;
+  }
+
+  async listSessions(params?: {
+    cwd?: string;
+    cursor?: string;
+  }): Promise<{
+    sessions: Array<{
+      sessionId: string;
+      title: string | null;
+      cwd: string | null;
+      updatedAt: string | null;
+    }>;
+    nextCursor: string | null;
+  }> {
+    if (!this.conn || !this.isRunning) {
+      throw new Error("ACP process host is not running");
+    }
+    const rawConn = this.conn.agent as unknown as {
+      request: (method: string, params?: unknown) => Promise<unknown>;
+    };
+    const res = (await rawConn.request("session/list", {
+      ...(params?.cwd ? { cwd: params.cwd } : {}),
+      ...(params?.cursor ? { cursor: params.cursor } : {}),
+    })) as Record<string, unknown> | null | undefined;
+    const rawList = Array.isArray(res?.sessions) ? res.sessions : [];
+    const sessions = rawList
+      .map((item) => {
+        if (!item || typeof item !== "object") return null;
+        const rec = item as Record<string, unknown>;
+        const sid =
+          typeof rec.sessionId === "string"
+            ? rec.sessionId
+            : typeof rec.id === "string"
+              ? rec.id
+              : "";
+        if (!sid) return null;
+        return {
+          sessionId: sid,
+          title: typeof rec.title === "string" ? rec.title : null,
+          cwd: typeof rec.cwd === "string" ? rec.cwd : null,
+          updatedAt:
+            typeof rec.updatedAt === "string"
+              ? rec.updatedAt
+              : typeof rec.updated_at === "string"
+                ? rec.updated_at
+                : null,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    const nextCursor =
+      typeof res?.nextCursor === "string"
+        ? res.nextCursor
+        : typeof res?.next_cursor === "string"
+          ? res.next_cursor
+          : null;
+    return { sessions, nextCursor };
+  }
+
+  async deleteSession(sessionId: string, _cwd?: string): Promise<boolean> {
+    if (!this.conn || !this.isRunning) {
+      throw new Error("ACP process host is not running");
+    }
+    const rawConn = this.conn.agent as unknown as {
+      request: (method: string, params?: unknown) => Promise<unknown>;
+    };
+    await rawConn.request("session/delete", {
+      sessionId,
+    });
+    return true;
+  }
+
   private async routeElicitationRequest(
     params: acp.CreateElicitationRequest,
   ): Promise<acp.CreateElicitationResponse> {
-    const rawSid = (params as unknown as { sessionId?: unknown }).sessionId;
+    const rawParams = params as unknown as Record<string, unknown>;
+    const rawSid = rawParams.sessionId;
     const sid = typeof rawSid === "string" ? rawSid : null;
+
+    if (rawParams.mode === "url") {
+      const validatedUrl = validateElicitationUrl(rawParams.url);
+      if (!validatedUrl) {
+        return { action: "decline" };
+      }
+      const elicitationId =
+        typeof rawParams.elicitationId === "string" && rawParams.elicitationId.trim()
+          ? rawParams.elicitationId.trim()
+          : `url_${Date.now()}`;
+      const message =
+        typeof rawParams.message === "string" && rawParams.message.trim()
+          ? rawParams.message.trim()
+          : "请在浏览器中完成授权验证";
+      if (this.options.onUrlElicitation) {
+        return await this.options.onUrlElicitation({
+          elicitationId,
+          url: validatedUrl,
+          message,
+          sessionId: sid,
+        });
+      }
+      const slot = this.resolveSlot(sid);
+      if (slot) {
+        return await slot.handleElicitationRequest(params);
+      }
+      return { action: "decline" };
+    }
+
     const slot = this.resolveSlot(sid);
     if (!slot) {
       return { action: "decline" };

@@ -5,6 +5,8 @@ import type {
   QueuedPromptItem,
 } from "./acp-events.ts";
 import type {
+  AcpDistributionPreference,
+  AcpRegistryAgentSummary,
   AgentBackendConfig,
   AgentBackendStatus,
   AppConfig,
@@ -13,6 +15,7 @@ import type {
   AuditLogEntry,
   AuthMethod,
   AuthProfile,
+  BackendAuthFlowState,
   BackgroundTaskOutput,
   BackgroundTaskSummary,
   BotChannelKind,
@@ -34,6 +37,7 @@ import type {
   CustomMode,
   CustomSubagent,
   DiagnosticsSnapshot,
+  ExternalAcpSessionEntry,
   FileTreeNode,
   GitBranchCheckoutResult,
   GitBranchesResult,
@@ -275,11 +279,12 @@ export interface AgyDesktopApi {
   auth: {
     getBinaryStatus: () => Promise<AgyBinaryStatus>;
     getStatus: () => Promise<AuthStatus>;
-    getQuotaStatus: () => Promise<QuotaStatus>;
-    fetchOfficialQuota: (options?: { force?: boolean }) => Promise<{
+    getQuotaStatus: (options?: { backendId?: string }) => Promise<QuotaStatus>;
+    fetchOfficialQuota: (options?: { force?: boolean; backendId?: string }) => Promise<{
       ok: boolean;
       snapshot: OfficialQuotaSnapshot | null;
       cached?: boolean;
+      cooldownUntil?: number | null;
       error?: string;
     }>;
     openCliUsage: () => Promise<{ ok: boolean; command: string; error?: string }>;
@@ -1399,6 +1404,67 @@ export interface AgyDesktopApi {
       installedPath?: string;
       error?: string;
     }>;
+    refreshModels: (backendId: string) => Promise<{
+      models: ModelOption[];
+      commands: SlashCommand[];
+      currentModelId: string | null;
+      currentThoughtLevel: string | null;
+    }>;
+    searchRegistry: (query?: string) => Promise<{
+      agents: AcpRegistryAgentSummary[];
+      registryVersion: string | null;
+    }>;
+    installRegistryAgent: (input: {
+      agentId: string;
+      distribution?: AcpDistributionPreference;
+      customLabel?: string;
+      instanceId?: string;
+    }) => Promise<{
+      ok: boolean;
+      status?: AgentBackendStatus;
+      installedPath?: string;
+      error?: string;
+    }>;
+    uninstallRegistryAgent: (backendId: string) => Promise<{ ok: boolean; error?: string }>;
+    startAuth: (input: {
+      backendId: string;
+      methodId?: string | null;
+      discoverOnly?: boolean;
+      preferExternalTerminal?: boolean;
+    }) => Promise<BackendAuthFlowState>;
+    respondUrlAuth: (input: {
+      backendId: string;
+      flowId: string;
+      accept: boolean;
+    }) => Promise<BackendAuthFlowState>;
+    submitAuthCode: (input: {
+      backendId: string;
+      code: string;
+    }) => Promise<BackendAuthFlowState>;
+    saveAuthCredentials: (input: {
+      backendId: string;
+      values: Record<string, string>;
+    }) => Promise<BackendAuthFlowState>;
+    verifyAuth: (backendId: string) => Promise<BackendAuthFlowState>;
+    cancelAuth: (backendId: string) => Promise<void>;
+    logout: (backendId: string) => Promise<{ ok: boolean; error?: string }>;
+    listExternalSessions: (input: {
+      backendId: string;
+      cwd?: string | null;
+      cursor?: string | null;
+    }) => Promise<{ sessions: ExternalAcpSessionEntry[]; nextCursor: string | null }>;
+    importExternalSession: (input: {
+      backendId: string;
+      projectId: string | null;
+      cwd?: string | null;
+      externalSessionId: string;
+      title?: string | null;
+    }) => Promise<{ ok: boolean; session?: Session; alreadyImported?: boolean; error?: string }>;
+    deleteExternalSession: (input: {
+      backendId: string;
+      cwd?: string | null;
+      externalSessionId: string;
+    }) => Promise<{ ok: boolean; error?: string }>;
   };
   issueTriggers: {
     list: (projectId?: string | null) => Promise<IssueTrigger[]>;

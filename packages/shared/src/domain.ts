@@ -498,6 +498,97 @@ export type AgentBackendCapabilities = z.infer<typeof AgentBackendCapabilitiesSc
 export const BackendIsolationModeSchema = z.enum(["inherit", "shadow"]);
 export type BackendIsolationMode = z.infer<typeof BackendIsolationModeSchema>;
 
+export const AcpDistributionKindSchema = z.enum(["binary", "npx", "uvx"]);
+export type AcpDistributionKind = z.infer<typeof AcpDistributionKindSchema>;
+
+export const AcpDistributionPreferenceSchema = z.enum(["auto", "binary", "npx", "uvx"]);
+export type AcpDistributionPreference = z.infer<typeof AcpDistributionPreferenceSchema>;
+
+export const AcpAuthMethodTypeSchema = z.enum(["agent", "terminal", "env_var"]);
+export type AcpAuthMethodType = z.infer<typeof AcpAuthMethodTypeSchema>;
+
+export const AcpAuthMethodSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().nullable().default(null),
+  type: AcpAuthMethodTypeSchema.default("agent"),
+  args: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  envVarNames: z.array(z.string()).optional(),
+  commandHint: z.string().nullable().optional(),
+  link: z.string().nullable().optional(),
+});
+export type AcpAuthMethod = z.infer<typeof AcpAuthMethodSchema>;
+
+export const BackendAuthStateSchema = z.enum(["ready", "auth_required", "unverified"]);
+export type BackendAuthState = z.infer<typeof BackendAuthStateSchema>;
+
+export const BackendAuthFlowPhaseSchema = z.enum([
+  "idle",
+  "starting",
+  "waiting",
+  "verifying",
+  "succeeded",
+  "failed",
+  "cancelled",
+]);
+export type BackendAuthFlowPhase = z.infer<typeof BackendAuthFlowPhaseSchema>;
+
+export const BackendAuthFlowStateSchema = z.object({
+  backendId: z.string(),
+  phase: BackendAuthFlowPhaseSchema,
+  flowId: z.string().nullable().default(null),
+  methodId: z.string().nullable().default(null),
+  authUrl: z.string().nullable().default(null),
+  terminalId: z.string().nullable().default(null),
+  commandHint: z.string().nullable().default(null),
+  acceptsAuthCode: z.boolean().optional().default(false),
+  requiredEnvVars: z.array(z.string()).default([]),
+  availableMethods: z.array(AcpAuthMethodSchema).default([]),
+  link: z.string().nullable().default(null),
+  message: z.string().nullable().default(null),
+});
+export type BackendAuthFlowState = z.infer<typeof BackendAuthFlowStateSchema>;
+
+export const AcpRegistryAgentSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  version: z.string(),
+  description: z.string().default(""),
+  authors: z.array(z.string()).default([]),
+  license: z.string().nullable().default(null),
+  website: z.string().nullable().default(null),
+  repository: z.string().nullable().default(null),
+  icon: z.string().nullable().default(null),
+  distributions: z.array(AcpDistributionKindSchema).default([]),
+  installedVersion: z.string().nullable().default(null),
+  compatible: z.boolean().default(true),
+});
+export type AcpRegistryAgentSummary = z.infer<typeof AcpRegistryAgentSummarySchema>;
+
+export const AgentBackendSourceSchema = z.enum(["builtin", "registry", "local"]);
+export type AgentBackendSource = z.infer<typeof AgentBackendSourceSchema>;
+
+export const ProviderAccentKeySchema = z.enum(["default", "running", "success", "warning", "error"]);
+export type ProviderAccentKey = z.infer<typeof ProviderAccentKeySchema>;
+
+export const BackendNativeSessionCapsSchema = z.object({
+  canList: z.boolean().default(false),
+  canLoad: z.boolean().default(false),
+  canResume: z.boolean().default(false),
+  canDelete: z.boolean().default(false),
+});
+export type BackendNativeSessionCaps = z.infer<typeof BackendNativeSessionCapsSchema>;
+
+export const ExternalAcpSessionEntrySchema = z.object({
+  sessionId: z.string(),
+  title: z.string().nullable().default(null),
+  cwd: z.string().nullable().default(null),
+  updatedAt: z.string().nullable().default(null),
+  importedSessionId: z.string().nullable().default(null),
+});
+export type ExternalAcpSessionEntry = z.infer<typeof ExternalAcpSessionEntrySchema>;
+
 export const AgentBackendConfigSchema = z.object({
   id: z.string().min(1),
   kind: AgentBackendKindSchema,
@@ -507,6 +598,15 @@ export const AgentBackendConfigSchema = z.object({
   args: z.array(z.string()).optional(),
   env: z.record(z.string(), z.string()).optional(),
   builtin: z.boolean().optional(),
+  configured: z.boolean().optional(),
+  accentColor: z.string().nullable().optional(),
+  favoriteModels: z.array(z.string()).optional(),
+  hiddenModels: z.array(z.string()).optional(),
+  source: AgentBackendSourceSchema.optional(),
+  registryAgentId: z.string().nullable().optional(),
+  distribution: AcpDistributionPreferenceSchema.optional(),
+  authMethodId: z.string().nullable().optional(),
+  customModels: z.array(z.string()).optional(),
   isolationMode: BackendIsolationModeSchema.optional(),
   shadowHomeDir: z.string().nullable().optional(),
   mirrorSharedConfig: z.boolean().optional(),
@@ -519,6 +619,10 @@ export const AgentBackendStatusSchema = z.object({
   label: z.string(),
   enabled: z.boolean(),
   builtin: z.boolean(),
+  configured: z.boolean().optional(),
+  accentColor: z.string().nullable().optional(),
+  favoriteModels: z.array(z.string()).optional(),
+  hiddenModels: z.array(z.string()).optional(),
   available: z.boolean(),
   resolvedPath: z.string().nullable(),
   version: z.string().nullable(),
@@ -527,6 +631,17 @@ export const AgentBackendStatusSchema = z.object({
   command: z.string().nullable().optional(),
   args: z.array(z.string()).optional(),
   env: z.record(z.string(), z.string()).optional(),
+  source: AgentBackendSourceSchema.optional(),
+  registryAgentId: z.string().nullable().optional(),
+  distribution: AcpDistributionPreferenceSchema.optional(),
+  authMethodId: z.string().nullable().optional(),
+  customModels: z.array(z.string()).optional(),
+  authState: BackendAuthStateSchema.optional(),
+  authMethods: z.array(AcpAuthMethodSchema).optional(),
+  canLogout: z.boolean().optional(),
+  nativeSessions: BackendNativeSessionCapsSchema.optional(),
+  installedVersion: z.string().nullable().optional(),
+  compatibilityWarning: z.string().nullable().optional(),
   isolationMode: BackendIsolationModeSchema.optional(),
   shadowHomeDir: z.string().nullable().optional(),
   mirrorSharedConfig: z.boolean().optional(),
@@ -534,6 +649,21 @@ export const AgentBackendStatusSchema = z.object({
   canInstallBridge: z.boolean().optional(),
 });
 export type AgentBackendStatus = z.infer<typeof AgentBackendStatusSchema>;
+
+/**
+ * Returns true if the backend represents an explicitly configured ProviderInstance
+ * (always true for `antigravity`, custom user instances, or persisted builtin overrides).
+ */
+export function isConfiguredProviderInstance(
+  backend: Pick<AgentBackendConfig | AgentBackendStatus, "id" | "builtin" | "configured">,
+  persistedIds?: ReadonlySet<string>,
+): boolean {
+  if (backend.id === "antigravity") return true;
+  if (backend.configured === true) return true;
+  if (backend.configured === false) return false;
+  if (!backend.builtin) return true;
+  return Boolean(persistedIds?.has(backend.id));
+}
 
 export const ManagedTerminalSummarySchema = z.object({
   id: z.string(),
@@ -963,6 +1093,7 @@ export interface QuotaSummaryStats {
   window24h: QuotaWindowSummary;
   window7d: QuotaWindowSummary;
   byModelGroup: QuotaModelGroupUsage[];
+  scopedBackendId?: string | null;
 }
 
 export interface RateLimitNotice {
@@ -972,6 +1103,7 @@ export interface RateLimitNotice {
   expiresAt: number;
   retryAttempt: number;
   message?: string;
+  backendId?: string;
 }
 
 export const OfficialQuotaBucketSchema = z.object({
@@ -1008,6 +1140,21 @@ export interface QuotaStatus {
   summary: string;
   details: string;
   checkedAt: number;
+  backendId?: string;
+  backendKind?: AgentBackendKind;
+  backendLabel?: string;
+  supportsOfficialQuota?: boolean;
+  officialQuotaSource?:
+    | "agy-cli"
+    | "claude-oauth"
+    | "codex-oauth"
+    | "gemini-oauth"
+    | "copilot-oauth"
+    | "opencode-go"
+    | "kiro-aws"
+    | "none"
+    | null;
+  officialQuotaNotice?: string | null;
   tierName?: string | null;
   tierId?: string | null;
   tierMultiple?: string | null;
@@ -1807,6 +1954,242 @@ export interface EffectiveOrchestratorPair {
   hasSessionOverride: boolean;
 }
 
+const CLAUDE_EFFORT_LEVELS: readonly ThoughtLevelOption[] = [
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "xhigh", label: "XHigh" },
+  { value: "max", label: "Max" },
+];
+
+const CODEX_EFFORT_LEVELS: readonly ThoughtLevelOption[] = [
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "xhigh", label: "XHigh" },
+];
+
+/**
+ * Built-in curated preset models & reasoning effort options per third-party ACP backend kind
+ * so users can select models & effort levels out-of-the-box before the first live probe.
+ */
+export function getBuiltinBackendPresetModels(kind: AgentBackendKind): ModelOption[] {
+  switch (kind) {
+    case "claude-code":
+      return [
+        {
+          id: "sonnet",
+          name: "Claude Sonnet",
+          description: "Claude Code default balanced model",
+          thoughtLevels: [...CLAUDE_EFFORT_LEVELS],
+        },
+        {
+          id: "opus",
+          name: "Claude Opus",
+          description: "Flagship model for complex reasoning",
+          thoughtLevels: [...CLAUDE_EFFORT_LEVELS],
+        },
+        {
+          id: "opus[1m]",
+          name: "Claude Opus (1M Context)",
+          description: "Extended 1M context window",
+          thoughtLevels: [...CLAUDE_EFFORT_LEVELS],
+        },
+        {
+          id: "haiku",
+          name: "Claude Haiku",
+          description: "Fast lightweight model",
+          thoughtLevels: [],
+        },
+        {
+          id: "claude-opus-5-5",
+          name: "Claude Opus 5.5",
+          description: "Next-gen flagship reasoning model",
+          thoughtLevels: [...CLAUDE_EFFORT_LEVELS],
+        },
+        {
+          id: "claude-sonnet-5-5",
+          name: "Claude Sonnet 5.5",
+          description: "Next-gen balanced coding model",
+          thoughtLevels: [...CLAUDE_EFFORT_LEVELS],
+        },
+        {
+          id: "claude-fable-5-2",
+          name: "Claude Fable 5.2",
+          description: "Creative & architectural synthesis model",
+          thoughtLevels: [...CLAUDE_EFFORT_LEVELS],
+        },
+        {
+          id: "claude-haiku-5-5",
+          name: "Claude Haiku 5.5",
+          description: "Next-gen fast lightweight model",
+          thoughtLevels: [],
+        },
+        {
+          id: "claude-opus-4-6",
+          name: "Claude Opus 4.6",
+          description: "Pinned Claude Opus 4.6 release",
+          thoughtLevels: [...CLAUDE_EFFORT_LEVELS],
+        },
+        {
+          id: "claude-sonnet-4-6",
+          name: "Claude Sonnet 4.6",
+          description: "Pinned Claude Sonnet 4.6 release",
+          thoughtLevels: [...CLAUDE_EFFORT_LEVELS],
+        },
+        {
+          id: "claude-haiku-4-5",
+          name: "Claude Haiku 4.5",
+          description: "Pinned Claude Haiku 4.5 release",
+          thoughtLevels: [],
+        },
+      ];
+    case "codex":
+      return [
+        {
+          id: "gpt-6.1-sol",
+          name: "GPT-6.1 Sol",
+          description: "Flagship next-gen Codex reasoning model",
+          thoughtLevels: [...CODEX_EFFORT_LEVELS],
+        },
+        {
+          id: "gpt-6-astra",
+          name: "GPT-6 Astra",
+          description: "High-capability general & coding model",
+          thoughtLevels: [...CODEX_EFFORT_LEVELS],
+        },
+        {
+          id: "gpt-6-luna",
+          name: "GPT-6 Luna",
+          description: "Fast responsive Codex model",
+          thoughtLevels: [...CODEX_EFFORT_LEVELS],
+        },
+        {
+          id: "gpt-5.4",
+          name: "GPT-5.4",
+          description: "Flagship Codex model",
+          thoughtLevels: [...CODEX_EFFORT_LEVELS],
+        },
+        {
+          id: "gpt-5.3-codex",
+          name: "GPT-5.3 Codex",
+          description: "Specialized coding model",
+          thoughtLevels: [...CODEX_EFFORT_LEVELS],
+        },
+        {
+          id: "gpt-5.4-mini",
+          name: "GPT-5.4 Mini",
+          description: "Fast lightweight Codex model",
+          thoughtLevels: [...CODEX_EFFORT_LEVELS],
+        },
+      ];
+    case "gemini-cli":
+      return [
+        { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", thoughtLevels: [] },
+        { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", thoughtLevels: [] },
+      ];
+    case "copilot":
+      return [
+        { id: "claude-sonnet-4.5", name: "Claude Sonnet 4.5", thoughtLevels: [] },
+        { id: "gpt-5", name: "GPT-5", thoughtLevels: [] },
+        { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", thoughtLevels: [] },
+      ];
+    default:
+      return [];
+  }
+}
+
+/**
+ * Resolves the effective model catalog for a given ACP backend ID/kind, preferring live-probed
+ * `cachedBackendModels[backendId]` over built-in preset models for non-Antigravity backends,
+ * appending user-defined `customModels` and overlaying per-model `learnedOptions`.
+ */
+export function resolveBackendModelCatalog(params: {
+  backendId: string;
+  backendKind?: AgentBackendKind | null;
+  agyModels: readonly ModelOption[];
+  cachedBackendModels?: Readonly<Record<string, readonly ModelOption[]>> | null;
+  customModels?: readonly string[] | null;
+  learnedOptions?: Readonly<Record<string, readonly ThoughtLevelOption[]>> | null;
+}): ModelOption[] {
+  if (params.backendId === "antigravity" || params.backendKind === "antigravity") {
+    return [...params.agyModels];
+  }
+  const cached = params.cachedBackendModels?.[params.backendId];
+  const baseModels: ModelOption[] =
+    cached && cached.length > 0
+      ? [...cached]
+      : params.backendKind
+        ? getBuiltinBackendPresetModels(params.backendKind)
+        : [];
+
+  const seen = new Set(baseModels.map((m) => m.id));
+  const merged = [...baseModels];
+  if (Array.isArray(params.customModels)) {
+    for (const rawId of params.customModels) {
+      const id = typeof rawId === "string" ? rawId.trim() : "";
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      merged.push({
+        id,
+        name: id,
+        description: "Custom model",
+        thoughtLevels: [],
+      });
+    }
+  }
+
+  const learned = params.learnedOptions;
+  if (!learned) {
+    return merged;
+  }
+  return merged.map((model) => {
+    const learnedLevels = learned[model.id];
+    if (!learnedLevels || learnedLevels.length === 0) {
+      return model;
+    }
+    return {
+      ...model,
+      thoughtLevels: learnedLevels.map((lvl) => ({ ...lvl })),
+    };
+  });
+}
+
+/**
+ * Filters out hidden models (unless currently active) and stably floats favorite models to the top.
+ */
+export function filterVisibleProviderModels(
+  models: readonly ModelOption[],
+  options?: {
+    hiddenModels?: readonly string[] | null;
+    favoriteModels?: readonly string[] | null;
+    activeModelId?: string | null;
+  },
+): ModelOption[] {
+  const hiddenSet = new Set(
+    (options?.hiddenModels ?? []).map((id) => id.trim()).filter(Boolean),
+  );
+  const favSet = new Set(
+    (options?.favoriteModels ?? []).map((id) => id.trim()).filter(Boolean),
+  );
+  const activeId = options?.activeModelId?.trim() || null;
+
+  const visible = models.filter((m) => !hiddenSet.has(m.id) || m.id === activeId);
+  if (favSet.size === 0) {
+    return visible;
+  }
+  const favorites: ModelOption[] = [];
+  const rest: ModelOption[] = [];
+  for (const m of visible) {
+    if (favSet.has(m.id)) {
+      favorites.push(m);
+    } else {
+      rest.push(m);
+    }
+  }
+  return [...favorites, ...rest];
+}
+
 /**
  * Resolves the effective Planner and Executor backends, models & reasoning levels for
  * `agy-custom-orchestrator`, applying per-session Planner override first, then global
@@ -1819,6 +2202,7 @@ export function resolveEffectiveOrchestratorPair(input: {
   cliLabels?: readonly CliModelLabel[];
   sessionBackendId?: string | null;
   backendLabels?: Readonly<Record<string, string>>;
+  backendModels?: Readonly<Record<string, readonly ModelOption[]>>;
 }): EffectiveOrchestratorPair | null {
   const normalizeBackendId = (val: string | null | undefined): string | null => {
     const trimmed = val?.trim();
@@ -1895,13 +2279,30 @@ export function resolveEffectiveOrchestratorPair(input: {
     const backendDisplayName =
       input.backendLabels?.[role.effectiveBackend]?.trim() || role.effectiveBackend;
     if (role.effectiveBackend !== "antigravity") {
+      const backendCatalog = input.backendModels?.[role.effectiveBackend] ?? [];
       const explicit = role.explicitModelId?.trim() || "";
-      const matched = explicit ? standardModels.find((m) => m.id === explicit) : undefined;
+      const matched = explicit ? backendCatalog.find((m) => m.id === explicit) : undefined;
       const modelId = explicit;
       const modelName = matched?.name ?? (explicit || "Default");
-      const thoughtLevel = explicit
-        ? pickEffort(matched ?? null, role.wantedEffort, role.fallbackEffort)
-        : null;
+      const reqEffort = role.wantedEffort?.trim().toLowerCase() || null;
+      let thoughtLevel: string | null = null;
+      if (matched && matched.thoughtLevels.length > 0) {
+        if (
+          reqEffort &&
+          matched.thoughtLevels.some((lvl) => lvl.value.toLowerCase() === reqEffort)
+        ) {
+          thoughtLevel = reqEffort;
+        } else if (reqEffort) {
+          thoughtLevel = reqEffort;
+        } else if (explicit) {
+          const fallbackMatch = matched.thoughtLevels.find(
+            (lvl) => lvl.value.toLowerCase() === role.fallbackEffort.toLowerCase(),
+          );
+          thoughtLevel = fallbackMatch?.value ?? matched.thoughtLevels[0]?.value ?? null;
+        }
+      } else if (reqEffort) {
+        thoughtLevel = reqEffort;
+      }
       const modelSuffix = thoughtLevel
         ? `${modelName} (${formatAgyEffortLabel(thoughtLevel)})`
         : modelName;
@@ -3049,6 +3450,10 @@ export const AppConfigSchema = z.object({
   agyBinaryOverride: z.string().default(""),
   authMethod: AuthMethodSchema.default("oauth-personal"),
   cachedModels: z.array(ModelOptionSchema).default([]),
+  cachedBackendModels: z.record(z.string(), z.array(ModelOptionSchema)).default({}),
+  learnedBackendModelOptions: z
+    .record(z.string(), z.record(z.string(), z.array(ThoughtLevelOptionSchema)))
+    .default({}),
   cachedAccountTier: z
     .object({
       name: z.string(),
@@ -3061,6 +3466,7 @@ export const AppConfigSchema = z.object({
     .nullable()
     .default(null),
   cachedOfficialQuota: OfficialQuotaSnapshotSchema.nullable().default(null),
+  cachedBackendOfficialQuotas: z.record(z.string(), OfficialQuotaSnapshotSchema).default({}),
   defaultModelId: z.string().nullable().default(null),
   defaultThoughtLevel: z.string().nullable().default(null),
   orchestratorSettings: OrchestratorSettingsSchema.default(DEFAULT_ORCHESTRATOR_SETTINGS),
