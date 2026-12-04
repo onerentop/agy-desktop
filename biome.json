@@ -14,9 +14,11 @@
       "!**/target",
       "!**/.trellis",
       "!**/.agent",
+      "!**/.agents",
       "!**/.ref",
       "!**/coverage",
-      "!AGENTS.md"
+      "!**/AGENTS.md",
+      "!skills-lock.json"
     ]
   },
   "formatter": {
@@ -27,5 +29,10 @@
   },
   "linter": {
     "enabled": true
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
   }
 }
