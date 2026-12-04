@@ -44,47 +44,58 @@ export default defineConfig({
       minify: true,
       sourcemap: false,
       target: "chrome134",
-      rollupOptions: {
+      rolldownOptions: {
         input: {
           index: resolve(__dirname, "index.html"),
         },
         output: {
-          manualChunks(id) {
-            if (!id.includes("node_modules")) return undefined;
-            if (
-              id.includes("/react/") ||
-              id.includes("/react-dom/") ||
-              id.includes("/scheduler/") ||
-              id.includes("/zustand/") ||
-              id.includes("/i18next/") ||
-              id.includes("/react-i18next/")
-            ) {
-              return "vendor-react";
-            }
-            // Keep KaTeX / math plugins out of manualChunks so Vite emits them strictly as
-            // lazy dynamic-import chunks (never preloaded in index.html on initial boot).
-            if (
-              id.includes("/katex/") ||
-              id.includes("/rehype-katex/") ||
-              id.includes("/remark-math/") ||
-              id.includes("/micromark-extension-math/") ||
-              id.includes("/mdast-util-math/")
-            ) {
-              return undefined;
-            }
-            if (
-              id.includes("/react-markdown/") ||
-              id.includes("/remark-") ||
-              id.includes("/rehype-") ||
-              id.includes("/micromark") ||
-              id.includes("/unified/") ||
-              id.includes("/mdast-") ||
-              id.includes("/hast-") ||
-              id.includes("/unist-")
-            ) {
-              return "vendor-markdown";
-            }
-            return undefined;
+          codeSplitting: {
+            groups: [
+              {
+                name: "vendor-react",
+                test: /[\\/]node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?(?:react|react-dom|scheduler|zustand|i18next|react-i18next)[\\/]/,
+                priority: 40,
+              },
+              {
+                name: "vendor-zod",
+                test: /[\\/]node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?zod[\\/]/,
+                priority: 30,
+              },
+              {
+                name: "vendor-icons",
+                test: /[\\/]node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?lucide-react[\\/]/,
+                priority: 20,
+              },
+              {
+                name: "vendor-markdown",
+                // Keep KaTeX / math plugins out of static vendor chunks so Vite emits them
+                // strictly as lazy dynamic-import chunks (never preloaded on initial boot).
+                test(id) {
+                  const normalized = id.replaceAll("\\", "/");
+                  if (!normalized.includes("/node_modules/")) return false;
+                  if (
+                    normalized.includes("/katex/") ||
+                    normalized.includes("/rehype-katex/") ||
+                    normalized.includes("/remark-math/") ||
+                    normalized.includes("/micromark-extension-math/") ||
+                    normalized.includes("/mdast-util-math/")
+                  ) {
+                    return false;
+                  }
+                  return (
+                    normalized.includes("/react-markdown/") ||
+                    normalized.includes("/remark-") ||
+                    normalized.includes("/rehype-") ||
+                    normalized.includes("/micromark") ||
+                    normalized.includes("/unified/") ||
+                    normalized.includes("/mdast-") ||
+                    normalized.includes("/hast-") ||
+                    normalized.includes("/unist-")
+                  );
+                },
+                priority: 10,
+              },
+            ],
           },
         },
       },

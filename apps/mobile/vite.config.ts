@@ -32,5 +32,28 @@ export default defineConfig({
     outDir: "dist",
     sourcemap: true,
     target: "es2022",
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              test: /[\\/]node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?(?:react|react-dom|scheduler|zustand)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "vendor-zod",
+              test: /[\\/]node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?zod[\\/]/,
+              priority: 20,
+            },
+            {
+              name: "vendor-ui",
+              test: /[\\/]node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?(?:lucide-react|@capacitor[\\/])/,
+              priority: 10,
+            },
+          ],
+        },
+      },
+    },
   },
 });
