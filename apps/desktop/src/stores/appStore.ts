@@ -802,17 +802,60 @@ function resolvePrismDark(palette: PrismPalette): boolean | null {
   return null;
 }
 
+function withThemeTransitionSuppression(fn: () => void): void {
+  if (typeof document === "undefined" || !document.head) {
+    fn();
+    return;
+  }
+  const style = document.createElement("style");
+  style.textContent = "*,*::before,*::after{transition:none !important}";
+  document.head.appendChild(style);
+  try {
+    fn();
+    void document.body?.offsetHeight;
+  } finally {
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          style.remove();
+        });
+      });
+    } else {
+      style.remove();
+    }
+  }
+}
+
 function applyDocumentTheme(theme: ThemeMode, prismPalette: PrismPalette = "default"): boolean {
   const prismDark = resolvePrismDark(prismPalette);
   const isDark = prismDark !== null ? prismDark : resolveDark(theme);
-  document.documentElement.classList.toggle("dark", isDark);
-  document.documentElement.dataset.theme = isDark ? "dark" : "light";
+  if (typeof document === "undefined") return isDark;
+  const nextTheme = isDark ? "dark" : "light";
+  const prevTheme = document.documentElement.dataset.theme;
+  const apply = () => {
+    document.documentElement.classList.toggle("dark", isDark);
+    document.documentElement.dataset.theme = nextTheme;
+  };
+  if (prevTheme !== undefined && prevTheme !== nextTheme) {
+    withThemeTransitionSuppression(apply);
+  } else {
+    apply();
+  }
   return isDark;
 }
 
 function applyPrismAppearance(palette: PrismPalette, effects: boolean): void {
-  document.documentElement.dataset.prismPalette = palette;
-  document.documentElement.dataset.prismEffects = effects ? "on" : "off";
+  if (typeof document === "undefined") return;
+  const prevPalette = document.documentElement.dataset.prismPalette;
+  const apply = () => {
+    document.documentElement.dataset.prismPalette = palette;
+    document.documentElement.dataset.prismEffects = effects ? "on" : "off";
+  };
+  if (prevPalette !== undefined && prevPalette !== palette) {
+    withThemeTransitionSuppression(apply);
+  } else {
+    apply();
+  }
 }
 
 function applyFontScale(scale: number): void {

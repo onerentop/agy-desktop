@@ -18,7 +18,7 @@ import {
   Square,
   Target,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatKeybindingDisplay, resolveKeybinding } from "../../lib/keybindings.ts";
 import { useAppStore } from "../../stores/appStore.ts";
@@ -90,8 +90,11 @@ export function CommandPalette() {
   const [activeIndex, setActiveIndex] = useState(0);
   const [ftsHits, setFtsHits] = useState<TranscriptSearchHit[]>([]);
   const [searchingMessages, setSearchingMessages] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const listboxId = useId();
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
   const isActiveRunning = activeSessionId ? runningSessions[activeSessionId] === true : false;
@@ -397,12 +400,24 @@ export function CommandPalette() {
   ]);
 
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      setFtsHits([]);
-      setActiveIndex(0);
-      window.setTimeout(() => inputRef.current?.focus(), 10);
-    }
+    if (!open) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    setQuery("");
+    setFtsHits([]);
+    setActiveIndex(0);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 10);
+    return () => {
+      window.clearTimeout(timer);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (
+        prev &&
+        prev.isConnected &&
+        (document.activeElement === null || document.activeElement === document.body)
+      ) {
+        prev.focus();
+      }
+    };
   }, [open]);
 
   useEffect(() => {
@@ -420,6 +435,36 @@ export function CommandPalette() {
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Tab") {
+      const container = dialogRef.current;
+      if (!container) return;
+      const focusables = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"]):not([disabled])',
+        ),
+      ).filter((el) => el.offsetParent !== null);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) {
+        e.preventDefault();
+        return;
+      }
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !container.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !container.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -448,27 +493,39 @@ export function CommandPalette() {
     { key: "messages", label: t("paletteMessages") },
   ];
 
+  const activeItemId = flatItems[activeIndex] ? `${listboxId}-opt-${activeIndex}` : undefined;
   let runningIdx = -1;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
+      aria-label={t("palettePlaceholder")}
       onKeyDown={handleKeyDown}
       className="fixed inset-0 z-50 flex items-start justify-center pt-20"
     >
       <button
         type="button"
+        tabIndex={-1}
         aria-label={t("close")}
         onClick={() => setOpen(false)}
-        className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
-      <div className="relative z-10 w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
+      <div
+        ref={dialogRef}
+        className="relative z-10 w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+      >
         <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
           <Search className="h-4 w-4 text-[var(--text-muted)]" />
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-label={t("palettePlaceholder")}
+            aria-expanded={flatItems.length > 0}
+            aria-controls={listboxId}
+            aria-activedescendant={activeItemId}
+            autoComplete="off"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -482,7 +539,7 @@ export function CommandPalette() {
           </kbd>
         </div>
 
-        <div className="max-h-96 overflow-y-auto p-2">
+        <div id={listboxId} role="listbox" className="max-h-96 overflow-y-auto overscroll-contain p-2">
           {flatItems.length === 0 && !searchingMessages ? (
             <div className="px-3 py-8 text-center text-xs text-[var(--text-muted)]">
               {t("noResults")}
@@ -505,11 +562,14 @@ export function CommandPalette() {
                       return (
                         <button
                           key={item.id}
+                          id={`${listboxId}-opt-${idx}`}
                           ref={(el) => {
                             if (el) itemRefs.current.set(idx, el);
                             else itemRefs.current.delete(idx);
                           }}
                           type="button"
+                          role="option"
+                          aria-selected={isSelected}
                           onMouseEnter={() => setActiveIndex(idx)}
                           onClick={() => executeItem(item)}
                           className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
@@ -554,7 +614,11 @@ export function CommandPalette() {
                 );
               })}
               {searchingMessages && (
-                <div className="px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="px-2.5 py-2 text-[11px] text-[var(--text-muted)]"
+                >
                   {t("paletteSearchingMessages")}
                 </div>
               )}

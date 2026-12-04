@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { ThemedSelect } from "../../components/ThemedSelect.tsx";
 import { useAppStore } from "../../stores/appStore.ts";
 import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
 import { parseAskOptionLabel } from "./askOptionUtils.ts";
@@ -148,9 +149,20 @@ export function PermissionCard({
 
   const securityWarning = current.options.find((opt) => opt.warning)?.warning;
   const hasBody = Boolean(rawPreview || securityWarning || ruleDraftMode);
+  const ruleScopeOptions = projectId
+    ? [
+        { value: "project", label: t("secRulesScopeProject") },
+        { value: "global", label: t("secRulesScopeGlobal") },
+      ]
+    : [{ value: "global", label: t("secRulesScopeGlobal") }];
 
   return (
-    <div className="mx-auto mb-2 w-full max-w-[760px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-composer)] shadow-[var(--ds-shadow-popover)]">
+    <div
+      role="region"
+      aria-live="polite"
+      aria-label={`${t("approvalRequired")}: ${current.toolTitle}`}
+      className="mx-auto mb-2 w-full max-w-[760px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-composer)] shadow-[var(--ds-shadow-popover)]"
+    >
       {/* Header */}
       <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 px-4 pt-3.5 pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -234,7 +246,7 @@ export function PermissionCard({
           )}
 
           {ruleDraftMode && (
-            <div className="flex flex-col gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-tile)]/70 p-3 text-xs">
+            <div className="flex flex-col gap-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-tile)]/70 p-2.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-[var(--text-primary)]">
                   {ruleDraftMode === "allow"
@@ -248,24 +260,25 @@ export function PermissionCard({
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"
+                  aria-label={t("secRulesPatternPlaceholder")}
+                  autoComplete="off"
                   value={rulePattern}
                   onChange={(e) => setRulePattern(e.target.value)}
                   placeholder={t("secRulesPatternPlaceholder")}
-                  className="min-w-[180px] flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-neutral)]"
+                  className="min-w-[180px] flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus-visible:border-[var(--accent-neutral)] focus-visible:ring-2 focus-visible:ring-[var(--accent-neutral)]/25"
                 />
-                <select
+                <ThemedSelect
+                  ariaLabel={t("secRulesScopeGlobal")}
                   value={ruleScope}
-                  onChange={(e) => setRuleScope(e.target.value as PermissionRuleScope)}
-                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] outline-none"
-                >
-                  {projectId && <option value="project">{t("secRulesScopeProject")}</option>}
-                  <option value="global">{t("secRulesScopeGlobal")}</option>
-                </select>
+                  options={ruleScopeOptions}
+                  onChange={(next) => setRuleScope(next as PermissionRuleScope)}
+                  triggerClassName="rounded-md px-2.5 py-1.5 text-[11.5px]"
+                />
                 <button
                   type="button"
                   disabled={savingRule || !rulePattern.trim()}
                   onClick={() => void handleSaveRuleAndRespond()}
-                  className={`rounded-lg px-3 py-1.5 text-[11.5px] font-medium transition-opacity disabled:opacity-50 ${
+                  className={`rounded-md px-3 py-1.5 text-[11.5px] font-medium transition-opacity disabled:opacity-50 ${
                     ruleDraftMode === "deny"
                       ? "bg-[var(--status-error)] text-[var(--status-contrast)] hover:opacity-90"
                       : "bg-[var(--accent-neutral)] text-[var(--accent-contrast)] hover:opacity-90"
@@ -448,7 +461,12 @@ export function AskToolCard({
   const selectedTotal = selected.length + (useCustom && trimmedCustom.length > 0 ? 1 : 0);
 
   return (
-    <div className="mx-auto mb-2 w-full max-w-[760px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-composer)] shadow-[var(--ds-shadow-popover)]">
+    <div
+      role="region"
+      aria-live="polite"
+      aria-label={`${current.multiSelect ? t("askCardEyebrowMulti") : t("askCardEyebrowSingle")}: ${current.title}`}
+      className="mx-auto mb-2 w-full max-w-[760px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-composer)] shadow-[var(--ds-shadow-popover)]"
+    >
       {/* Header */}
       <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 px-4 pt-3.5 pb-3">
         <div className="flex items-center justify-between gap-2">
@@ -486,8 +504,9 @@ export function AskToolCard({
             <button
               key={opt.optionId}
               type="button"
+              aria-pressed={isPicked}
               onClick={() => toggleOption(opt.optionId)}
-              className={`group flex items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all ${
+              className={`group flex items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
                 isPicked
                   ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : parsed.recommended
@@ -544,7 +563,7 @@ export function AskToolCard({
                   {isPicked ? (
                     <Check className="h-4 w-4 text-[var(--text-primary)]" />
                   ) : (
-                    <ChevronRight className="h-4 w-4 opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100" />
+                    <ChevronRight className="h-4 w-4 opacity-0 transition-[transform,opacity] group-hover:translate-x-0.5 group-hover:opacity-100" />
                   )}
                 </span>
               )}
@@ -554,7 +573,7 @@ export function AskToolCard({
 
         {/* Custom answer option */}
         <div
-          className={`rounded-xl border px-3.5 py-2.5 transition-all ${
+          className={`rounded-xl border px-3.5 py-2.5 transition-colors ${
             useCustom
               ? "border-solid border-[var(--accent-neutral)]/50 bg-[var(--ds-tile)]/70"
               : "border-dashed border-[var(--border-subtle)] bg-transparent hover:border-[var(--border-strong)] hover:bg-[var(--ds-tile)]/60"
@@ -562,6 +581,7 @@ export function AskToolCard({
         >
           <button
             type="button"
+            aria-pressed={useCustom}
             onClick={() =>
               setAskDraft(
                 current.requestId,
@@ -810,7 +830,11 @@ export function PlanApprovalBar({
           <span className="text-[11px] font-medium text-[var(--text-muted)]">
             {t("planExecMode")}
           </span>
-          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
+          <div
+            role="radiogroup"
+            aria-label={t("planExecMode")}
+            className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]"
+          >
             {(
               [
                 ["ask", "permAsk"],
@@ -822,8 +846,10 @@ export function PlanApprovalBar({
               <button
                 key={perm}
                 type="button"
+                role="radio"
+                aria-checked={execPerm === perm}
                 onClick={() => setExecPerm(perm)}
-                className={`rounded-md px-2 py-1 transition-colors ${
+                className={`rounded-[5px] px-2 py-1 transition-colors ${
                   execPerm === perm
                     ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"

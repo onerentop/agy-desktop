@@ -1,10 +1,12 @@
 import {
+  type CustomSubagent,
   type ModelOption,
   type PendingAskRequest,
   type PendingPermissionRequest,
   parseSessionContextRefs,
   type Session,
   stripSessionContextRefTokens,
+  type TranscriptBlock,
   type Turn,
 } from "@agy-desktop/shared";
 import {
@@ -31,7 +33,19 @@ import {
   Star,
   X,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type Dispatch,
+  Fragment,
+  memo,
+  type RefObject,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   calculateCacheHitRate,
@@ -74,6 +88,7 @@ import {
   mergePersistedAndLiveProcessEntries,
   partitionLiveVisualRenders,
   projectTranscriptSegments,
+  type TranscriptSegment,
 } from "./turnProcessModel.ts";
 import { VisualRenderCard } from "./VisualRenderCard.tsx";
 
@@ -180,6 +195,8 @@ function LiveWorkingRow({
 
   return (
     <div
+      role="status"
+      aria-live="polite"
       className={`inline-flex w-fit items-center gap-2 rounded-full border px-3 py-1 text-[11.5px] shadow-2xs ${
         isRetryingWarning
           ? "border-[var(--status-warning)]/40 bg-[var(--status-warning)]/10 text-[var(--status-warning)]"
@@ -324,20 +341,19 @@ export function ChatPane() {
     s.activeSessionId ? s.settlingSessions[s.activeSessionId] === true : false,
   );
   const showLiveOutput = isRunning || isSettling;
-  const turnStartedAt = useAppStore((s) =>
-    s.activeSessionId ? s.turnStartedAtBySession[s.activeSessionId] : undefined,
+  const hasLiveText = useAppStore((s) =>
+    Boolean(s.activeSessionId && s.streamingTextBySession[s.activeSessionId]),
   );
-  const runtimeStatus = useAppStore((s) =>
-    s.activeSessionId ? s.runtimeStatusBySession[s.activeSessionId] : undefined,
-  );
-  const streamText = useAppStore((s) =>
-    s.activeSessionId ? (s.streamingTextBySession[s.activeSessionId] ?? "") : "",
-  );
-  const streamTimeline = useAppStore((s) =>
-    s.activeSessionId
-      ? (s.streamingTimelineBySession[s.activeSessionId] ?? EMPTY_LIVE_TIMELINE)
-      : EMPTY_LIVE_TIMELINE,
-  );
+  const hasLiveStreamTimeline = useAppStore((s) => {
+    if (!s.activeSessionId) return false;
+    const list = s.streamingTimelineBySession[s.activeSessionId];
+    if (!list || list.length === 0) return false;
+    for (const item of list) {
+      if (item.kind === "tool") return true;
+      if (s.config.showThinking && item.text.trim().length > 0) return true;
+    }
+    return false;
+  });
   const permissionQueue = useAppStore((s) =>
     s.activeSessionId
       ? (s.pendingPermissionsBySession[s.activeSessionId] ?? EMPTY_PERMISSIONS)
@@ -389,16 +405,13 @@ export function ChatPane() {
     s.activeSessionId ? s.compactingSessions[s.activeSessionId] === true : false,
   );
 
-  const [liveChatWidth, setLiveChatWidth] = useState(config.chatMaxWidth ?? 760);
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const liveChatWidth = dragWidth ?? config.chatMaxWidth ?? 760;
   const [radialPos, setRadialPos] = useState<{ x: number; y: number } | null>(null);
   const [showBookmarksOnly, setShowBookmarksOnly] = useState(false);
   const [rewindTarget, setRewindTarget] = useState<RewindTarget | null>(null);
   const [snapshotTurnIds, setSnapshotTurnIds] = useState<Set<string>>(() => new Set());
   const handledRewindNonceRef = useRef(rewindRequestNonce);
-
-  useEffect(() => {
-    setLiveChatWidth(config.chatMaxWidth ?? 760);
-  }, [config.chatMaxWidth]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -427,7 +440,12 @@ export function ChatPane() {
   } | null>(null);
   const pendingScrollAdjustRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
 
-  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
+  const sessionById = useMemo(() => {
+    const map = new Map<string, Session>();
+    for (const s of sessions) map.set(s.id, s);
+    return map;
+  }, [sessions]);
+  const activeSession = activeSessionId ? (sessionById.get(activeSessionId) ?? null) : null;
   const activeProject = activeSession?.projectId
     ? (allProjects.find((p) => p.id === activeSession.projectId) ?? null)
     : null;
@@ -506,7 +524,7 @@ export function ChatPane() {
   }, [activeSessionId]);
 
   useEffect(() => {
-    if (!activeSessionId || !effectiveWorkspacePath || turns.length < 0) {
+    if (!activeSessionId || !effectiveWorkspacePath || turns.length === 0) {
       setSnapshotTurnIds(new Set());
       return;
     }
@@ -671,41 +689,33 @@ export function ChatPane() {
 
   const resolvedIsDark = useAppStore((s) => s.resolvedIsDark);
 
-  const livePartition = useMemo(() => {
-    if (!showLiveOutput) return { liveProcess: null, liveVisualRenders: [] };
+  const hasPersistedLiveProcess = useMemo(() => {
+    if (!showLiveOutput || !activeRunningTurnId) return false;
     const mergedRaw = mergePersistedAndLiveProcessEntries(
       blocks,
       activeRunningTurnId,
-      streamTimeline,
+      EMPTY_LIVE_TIMELINE,
     );
-    if (mergedRaw.length === 0) return { liveProcess: null, liveVisualRenders: [] };
+    if (mergedRaw.length === 0) return false;
     const { processEntries, visualRenders } = partitionLiveVisualRenders(mergedRaw);
-    const built =
-      processEntries.length > 0
-        ? buildProcessEntries(processEntries, {
-            projectPath: effectiveWorkspacePath,
-            turnSettled: !isRunning,
-            showThinking: config.showThinking,
-          })
-        : null;
-    return {
-      liveProcess: built && built.entries.length > 0 ? built : null,
-      liveVisualRenders: visualRenders,
-    };
+    if (visualRenders.length > 0) return true;
+    if (processEntries.length === 0) return false;
+    const built = buildProcessEntries(processEntries, {
+      projectPath: effectiveWorkspacePath,
+      turnSettled: !isRunning,
+      showThinking: config.showThinking,
+    });
+    return built.entries.length > 0;
   }, [
     showLiveOutput,
     isRunning,
     blocks,
     activeRunningTurnId,
     config.showThinking,
-    streamTimeline,
     effectiveWorkspacePath,
   ]);
-  const liveProcess = livePartition.liveProcess;
-  const liveVisualRenders = livePartition.liveVisualRenders;
 
-  const hasLiveProcess = Boolean(liveProcess || liveVisualRenders.length > 0);
-  const hasLiveText = streamText.length > 0;
+  const hasLiveProcess = showLiveOutput && (hasLiveStreamTimeline || hasPersistedLiveProcess);
 
   const visibleBlocks = useMemo(
     () =>
@@ -952,27 +962,16 @@ export function ChatPane() {
     }
   }, [activeSessionId, lastUserBlockId, snapToBottom]);
 
-  const streamTimelineSignal = useMemo(() => {
-    if (streamTimeline.length === 0) return 0;
-    let total = streamTimeline.length;
-    for (const item of streamTimeline) {
-      if (item.kind === "thinking") total += item.text.length;
-      else if (item.kind === "tool") {
-        total += (item.tool.output?.length ?? 0) + (item.tool.status === "completed" ? 3 : 1);
-      }
+  const handleLiveContentChange = useCallback(() => {
+    if (isPinnedRef.current && !pendingScrollAdjustRef.current) {
+      snapToBottom();
     }
-    return total;
-  }, [streamTimeline]);
+  }, [snapToBottom]);
 
-  const scrollSignal =
-    blocks.length +
-    transcriptSegments.length +
-    streamText.length +
-    streamTimelineSignal +
-    (showLiveOutput ? 1 : 0);
+  const scrollSignal = blocks.length + transcriptSegments.length + (showLiveOutput ? 1 : 0);
 
   // Use useLayoutEffect so pinned chat snaps to the bottom synchronously BEFORE paint,
-  // preventing 1-frame jank during streaming tokens and turn-completion handoff.
+  // preventing 1-frame jank during turn-completion handoff.
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || scrollSignal < 0) return;
@@ -1001,7 +1000,7 @@ export function ChatPane() {
     return () => observer.disconnect();
   }, [activeSessionId, snapToBottom]);
 
-  const handleContinueAfterError = async () => {
+  const handleContinueAfterError = useCallback(async () => {
     if (!activeSession) return;
     try {
       await window.agyDesktop.agent.sendPrompt({
@@ -1012,7 +1011,7 @@ export function ChatPane() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     }
-  };
+  }, [activeSession, refreshActiveTranscript, showToast, t]);
 
   const needsSetupBanner =
     (binaryStatus !== null && !binaryStatus.found) ||
@@ -1176,7 +1175,7 @@ export function ChatPane() {
       {bookmarkedBlockIds.length > 0 && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 px-4 py-1.5 text-xs">
           <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-            <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+            <Star className="h-3.5 w-3.5 fill-current text-[var(--status-warning)]" />
             <span>{t("bookmarksFilterBanner", { count: bookmarkedBlockIds.length })}</span>
           </div>
           <button
@@ -1184,7 +1183,7 @@ export function ChatPane() {
             onClick={() => setShowBookmarksOnly((v) => !v)}
             className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
               showBookmarksOnly
-                ? "border-amber-400/50 bg-amber-400/15 text-amber-300"
+                ? "border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] text-[var(--status-warning)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -1224,8 +1223,12 @@ export function ChatPane() {
           >
             <ConversationWidthHandles
               width={liveChatWidth}
-              onLiveChange={setLiveChatWidth}
-              onCommit={(w) => void updateConfig({ chatMaxWidth: w })}
+              onLiveChange={setDragWidth}
+              onCommit={(w) => {
+                void updateConfig({ chatMaxWidth: w }).finally(() => {
+                  setDragWidth((prev) => (prev === w ? null : prev));
+                });
+              }}
             />
             {blocks.length === 0 && !showLiveOutput ? (
               <div className="flex min-h-[46vh] flex-col items-center justify-center py-14 text-center">
@@ -1296,722 +1299,72 @@ export function ChatPane() {
                       </div>
                     );
                   })()}
-                {transcriptWindow.visibleSegments.map((segment) => {
-                  const anchorBlockId =
-                    segment.type === "process"
-                      ? segment.lastBlockId
-                      : segment.type === "visual_render"
-                        ? segment.blockId
-                        : segment.block.id;
-                  const anchoredPlansHere =
-                    anchoredResolvedPlans.byAnchorBlockId.get(anchorBlockId);
-                  const segmentNode = (() => {
-                  if (segment.type === "process") {
-                    if (
-                      showBookmarksOnly &&
-                      !segment.blockIds.some((bid) => bookmarkedSet.has(bid))
-                    ) {
-                      return null;
-                    }
-                    const turn = segment.turnId ? turnById.get(segment.turnId) : undefined;
-                    const turnFooter = turnFooterByLastBlockId.get(segment.lastBlockId);
-                    const hasHighlighted = Boolean(
-                      highlightBlockId && segment.blockIds.includes(highlightBlockId),
-                    );
-                    const origUserText = turnFooter
-                      ? userTextByTurnId.get(turnFooter.turn.id)
-                      : undefined;
-                    const footerRegenerate =
-                      turnFooter && origUserText
-                        ? (modelId?: string) => {
-                            void regenerateTurn(
-                              activeSession.id,
-                              turnFooter.turn.id,
-                              origUserText,
-                              modelId ? { modelId } : undefined,
-                            );
-                          }
-                        : undefined;
-                    const footerUserBlockId = turnFooter
-                      ? userBlockByTurnId.get(turnFooter.turn.id)
-                      : undefined;
-                    const footerRewind =
-                      turnFooter && footerUserBlockId
-                        ? () =>
-                            setRewindTarget({
-                              blockId: footerUserBlockId,
-                              turnId: turnFooter.turn.id,
-                              turnSeq: turnFooter.turn.seq,
-                              promptPreview: (origUserText ?? "").slice(0, 200),
-                              hasFileSnapshot: Boolean(
-                                effectiveWorkspacePath && snapshotTurnIds.has(turnFooter.turn.id),
-                              ),
-                            })
-                        : undefined;
-                    const isBookmarked = bookmarkedSet.has(segment.lastBlockId);
-                    return (
-                      <div
-                        key={segment.key}
-                        ref={(el) => {
-                          if (el) {
-                            for (const bid of segment.blockIds) blockRefs.current.set(bid, el);
-                          } else {
-                            for (const bid of segment.blockIds) blockRefs.current.delete(bid);
-                          }
-                        }}
-                        className={
-                          hasHighlighted
-                            ? "group rounded-xl ring-2 ring-[var(--status-running)] bg-[var(--status-running)]/10 transition-all"
-                            : "group"
-                        }
-                      >
-                        <TurnProcessDisclosure
-                          entries={segment.entries}
-                          summary={segment.summary}
-                          isActive={Boolean(
-                            !segment.sealedBySteer && turn?.status === "running" && isRunning,
-                          )}
-                          turnStatus={segment.sealedBySteer ? "completed" : turn?.status}
-                          forceReveal={hasHighlighted}
-                          projectPath={effectiveWorkspacePath}
-                          autoCollapseThinking={config.autoCollapseThinking}
-                          autoTranslateThinking={
-                            config.locale === "zh-CN" && config.autoTranslateThinking !== false
-                          }
-                          startedAt={segment.startedAt ?? turn?.startedAt}
-                          durationLabel={
-                            segment.startedAt !== undefined
-                              ? formatDuration(segment.startedAt, segment.endedAt ?? null)
-                              : turn
-                                ? formatDuration(turn.startedAt, turn.endedAt)
-                                : undefined
-                          }
-                          onOpenFile={openFileInWorkPanel}
-                        />
-                        {turnFooter && (
-                          <TurnMetaFooter
-                            turn={turnFooter.turn}
-                            copyText={turnFooter.copyText}
-                            models={availableModelCatalog}
-                            currentModelId={activeSession.modelId ?? config.defaultModelId}
-                            onRegenerate={footerRegenerate}
-                            disabledRegenerate={isRunning}
-                            bookmarked={isBookmarked}
-                            onToggleBookmark={() =>
-                              toggleBookmarkBlock(activeSession.id, segment.lastBlockId)
-                            }
-                            onRewind={footerRewind}
-                            onCopySessionRef={() =>
-                              void copySessionRef(activeSession.id, segment.lastBlockId)
-                            }
-                          />
-                        )}
-                      </div>
-                    );
+                <TranscriptSegmentList
+                  activeSessionId={activeSession.id}
+                  activeSessionModelId={activeSession.modelId}
+                  activeSessionPermissionMode={activeSession.permissionMode}
+                  defaultModelId={config.defaultModelId}
+                  visibleSegments={transcriptWindow.visibleSegments}
+                  anchoredResolvedPlans={anchoredResolvedPlans}
+                  showBookmarksOnly={showBookmarksOnly}
+                  bookmarkedSet={bookmarkedSet}
+                  turnById={turnById}
+                  turnFooterByLastBlockId={turnFooterByLastBlockId}
+                  userTextByTurnId={userTextByTurnId}
+                  userBlockByTurnId={userBlockByTurnId}
+                  snapshotTurnIds={snapshotTurnIds}
+                  sessionById={sessionById}
+                  highlightBlockId={highlightBlockId}
+                  isRunning={isRunning}
+                  effectiveWorkspacePath={effectiveWorkspacePath}
+                  autoCollapseThinking={config.autoCollapseThinking}
+                  autoTranslateThinking={
+                    config.locale === "zh-CN" && config.autoTranslateThinking !== false
                   }
-
-                  if (segment.type === "visual_render") {
-                    if (showBookmarksOnly && !bookmarkedSet.has(segment.blockId)) {
-                      return null;
-                    }
-                    const turnFooter = turnFooterByLastBlockId.get(segment.blockId);
-                    const isHighlighted = highlightBlockId === segment.blockId;
-                    const origUserText = turnFooter
-                      ? userTextByTurnId.get(turnFooter.turn.id)
-                      : undefined;
-                    const footerRegenerate =
-                      turnFooter && origUserText
-                        ? (modelId?: string) => {
-                            void regenerateTurn(
-                              activeSession.id,
-                              turnFooter.turn.id,
-                              origUserText,
-                              modelId ? { modelId } : undefined,
-                            );
-                          }
-                        : undefined;
-                    const footerUserBlockId = turnFooter
-                      ? userBlockByTurnId.get(turnFooter.turn.id)
-                      : undefined;
-                    const footerRewind =
-                      turnFooter && footerUserBlockId
-                        ? () =>
-                            setRewindTarget({
-                              blockId: footerUserBlockId,
-                              turnId: turnFooter.turn.id,
-                              turnSeq: turnFooter.turn.seq,
-                              promptPreview: (origUserText ?? "").slice(0, 200),
-                              hasFileSnapshot: Boolean(
-                                effectiveWorkspacePath && snapshotTurnIds.has(turnFooter.turn.id),
-                              ),
-                            })
-                        : undefined;
-                    const isBookmarked = bookmarkedSet.has(segment.blockId);
-                    return (
-                      <div
-                        key={segment.key}
-                        ref={(el) => {
-                          if (el) blockRefs.current.set(segment.blockId, el);
-                          else blockRefs.current.delete(segment.blockId);
-                        }}
-                        className={
-                          isHighlighted
-                            ? "group rounded-xl ring-2 ring-[var(--status-running)] bg-[var(--status-running)]/10 transition-all"
-                            : "group"
-                        }
-                      >
-                        <VisualRenderCard
-                          reference={segment.reference}
-                          isDark={resolvedIsDark}
-                          status={segment.status}
-                        />
-                        {turnFooter && (
-                          <TurnMetaFooter
-                            turn={turnFooter.turn}
-                            copyText={turnFooter.copyText}
-                            models={availableModelCatalog}
-                            currentModelId={activeSession.modelId ?? config.defaultModelId}
-                            onRegenerate={footerRegenerate}
-                            disabledRegenerate={isRunning}
-                            bookmarked={isBookmarked}
-                            onToggleBookmark={() =>
-                              toggleBookmarkBlock(activeSession.id, segment.blockId)
-                            }
-                            onRewind={footerRewind}
-                            onCopySessionRef={() =>
-                              void copySessionRef(activeSession.id, segment.blockId)
-                            }
-                          />
-                        )}
-                      </div>
-                    );
-                  }
-
-                  const block = segment.block;
-                  if (showBookmarksOnly && !bookmarkedSet.has(block.id)) {
-                    return null;
-                  }
-                  const payload = block.payload as Record<string, unknown>;
-                  const turnFooter = turnFooterByLastBlockId.get(block.id);
-                  const isHighlighted = highlightBlockId === block.id;
-                  const highlightClass = isHighlighted
-                    ? "rounded-xl ring-2 ring-[var(--status-running)] bg-[var(--status-running)]/10 transition-all"
-                    : "";
-                  const setBlockRef = (el: HTMLDivElement | null) => {
-                    if (el) blockRefs.current.set(block.id, el);
-                    else blockRefs.current.delete(block.id);
-                  };
-                  const origUserText = turnFooter
-                    ? userTextByTurnId.get(turnFooter.turn.id)
-                    : undefined;
-                  const footerRegenerate =
-                    turnFooter && origUserText
-                      ? (modelId?: string) => {
-                          void regenerateTurn(
-                            activeSession.id,
-                            turnFooter.turn.id,
-                            origUserText,
-                            modelId ? { modelId } : undefined,
-                          );
-                        }
-                      : undefined;
-                  const footerUserBlockId = turnFooter
-                    ? userBlockByTurnId.get(turnFooter.turn.id)
-                    : undefined;
-                  const footerRewind =
-                    turnFooter && footerUserBlockId
-                      ? () =>
-                          setRewindTarget({
-                            blockId: footerUserBlockId,
-                            turnId: turnFooter.turn.id,
-                            turnSeq: turnFooter.turn.seq,
-                            promptPreview: (origUserText ?? "").slice(0, 200),
-                            hasFileSnapshot: Boolean(
-                              effectiveWorkspacePath && snapshotTurnIds.has(turnFooter.turn.id),
-                            ),
-                          })
-                      : undefined;
-                  const isBookmarked = bookmarkedSet.has(block.id);
-
-                  if (block.role === "user" && block.kind === "text") {
-                    const text = typeof payload.text === "string" ? payload.text : "";
-                    if (parseDelegatedWakeupMessage(text)) {
-                      return (
-                        <div key={block.id} ref={setBlockRef} className={highlightClass}>
-                          <DelegatedWakeupBar text={text} />
-                        </div>
-                      );
-                    }
-                    if (parsePeerWakeupMessage(text)) {
-                      return (
-                        <div key={block.id} ref={setBlockRef} className={highlightClass}>
-                          <PeerWakeupBar text={text} />
-                        </div>
-                      );
-                    }
-                    const steered = Boolean(payload.steered);
-                    const isEditingHere = editingBlockId === block.id;
-                    return (
-                      <div
-                        key={block.id}
-                        data-block-id={block.id}
-                        ref={(el) => {
-                          setBlockRef(el);
-                          if (el) userMessageRefs.current.set(block.id, el);
-                          else userMessageRefs.current.delete(block.id);
-                        }}
-                        className={`group flex flex-col items-end gap-1 ${highlightClass}`}
-                      >
-                        {isEditingHere ? (
-                          <div className="w-full max-w-[85%] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 pt-3 pb-2.5 shadow-sm transition-colors focus-within:border-[var(--accent-neutral)]">
-                            <textarea
-                              rows={3}
-                              value={editDraft}
-                              onChange={(e) => setEditDraft(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                                if (e.key === "Escape") {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  setEditingBlockId(null);
-                                  setEditDraft("");
-                                } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                                  e.preventDefault();
-                                  if (!editDraft.trim() || submittingEdit) return;
-                                  setSubmittingEdit(true);
-                                  const nextText = editDraft;
-                                  setEditingBlockId(null);
-                                  void branchAndEditPrompt(
-                                    activeSession.id,
-                                    block.id,
-                                    nextText,
-                                  ).finally(() => setSubmittingEdit(false));
-                                }
-                              }}
-                              className="w-full resize-y rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3 py-2 text-[13.5px] leading-relaxed text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-strong)]"
-                            />
-                            <div className="mt-2 flex items-center justify-between gap-2">
-                              <span className="text-[11px] text-[var(--text-muted)]">
-                                {t("editSubmitHint")}
-                              </span>
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingBlockId(null);
-                                    setEditDraft("");
-                                  }}
-                                  className="rounded-md px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                >
-                                  {t("cancel")}
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={submittingEdit || !editDraft.trim()}
-                                  onClick={() => {
-                                    if (!editDraft.trim() || submittingEdit) return;
-                                    setSubmittingEdit(true);
-                                    const nextText = editDraft;
-                                    setEditingBlockId(null);
-                                    void branchAndEditPrompt(
-                                      activeSession.id,
-                                      block.id,
-                                      nextText,
-                                    ).finally(() => setSubmittingEdit(false));
-                                  }}
-                                  className="rounded-md bg-[var(--accent-neutral)] px-3 py-1 text-xs font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-40"
-                                >
-                                  {t("editSaveAndResend")}
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-                        ) : (
-                          <>
-                            {(() => {
-                              const modelCatalog = models.length > 0 ? models : config.cachedModels;
-                              const inlineSub = extractInlineSubagentMention(
-                                text,
-                                subagents,
-                                modelCatalog,
-                              );
-                              const sessionRefs = parseSessionContextRefs(text);
-                              const baseDisplayText = inlineSub?.cleanedText || text;
-                              const displayUserText =
-                                sessionRefs.length > 0
-                                  ? stripSessionContextRefTokens(baseDisplayText)
-                                  : baseDisplayText;
-                              return (
-                                <div className="selectable-content max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] shadow-2xs">
-                                  {sessionRefs.length > 0 && (
-                                    <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                                      {sessionRefs.map((ref) => {
-                                        const refSess = sessions.find(
-                                          (s) => s.id === ref.sessionId,
-                                        );
-                                        return (
-                                          <button
-                                            key={`${ref.sessionId}:${ref.blockId ?? ""}`}
-                                            type="button"
-                                            title={t("crossSessionRefBadgeTooltip")}
-                                            onClick={() =>
-                                              void jumpToSessionBlock(ref.sessionId, ref.blockId)
-                                            }
-                                            className="inline-flex max-w-full items-center gap-1 rounded-full border border-indigo-400/35 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-medium text-indigo-300 transition-colors hover:border-indigo-400/55 hover:bg-indigo-500/15"
-                                          >
-                                            <Link2 className="h-3 w-3 shrink-0 text-indigo-400" />
-                                            <span className="max-w-[200px] truncate">
-                                              {refSess?.title ?? ref.sessionId.slice(0, 12)}
-                                            </span>
-                                            {ref.blockId && (
-                                              <span className="shrink-0 rounded-full bg-indigo-500/25 px-1.5 py-px text-[9.5px] font-medium text-indigo-200">
-                                                {t("composerSessionChipFocused")}
-                                              </span>
-                                            )}
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                  {inlineSub && (
-                                    <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                                      <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/90 px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
-                                        <Bot className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
-                                        <span>{inlineSub.name}</span>
-                                        <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                                          Task({inlineSub.slug})
-                                        </span>
-                                        {inlineSub.modelName && (
-                                          <span className="text-[10px] text-[var(--text-secondary)]">
-                                            · {inlineSub.modelName}
-                                          </span>
-                                        )}
-                                      </span>
-                                    </div>
-                                  )}
-                                  {steered && (
-                                    <span className="mr-1.5 inline-block rounded-full bg-[var(--status-running)]/15 px-2 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
-                                      {t("steeredBadge")}
-                                    </span>
-                                  )}
-                                  {Array.isArray(payload.attachments) &&
-                                    payload.attachments.length > 0 && (
-                                      <div className="mb-2 flex flex-wrap items-start gap-2">
-                                        {(
-                                          payload.attachments as Array<{
-                                            name?: string;
-                                            type?: string;
-                                            path?: string;
-                                            mimeType?: string;
-                                          }>
-                                        ).map((att) =>
-                                          att.type === "image" ? (
-                                            <ImageAttachmentThumb
-                                              key={`img:${att.path ?? att.name ?? ""}`}
-                                              attachment={att}
-                                              workspacePath={effectiveWorkspacePath}
-                                              variant="bubble"
-                                            />
-                                          ) : (
-                                            <FileAttachmentCard
-                                              key={`${att.type ?? "file"}:${att.path ?? att.name ?? ""}`}
-                                              attachment={att}
-                                              workspacePath={effectiveWorkspacePath}
-                                              variant="bubble"
-                                            />
-                                          ),
-                                        )}
-                                      </div>
-                                    )}
-                                  {displayUserText}
-                                </div>
-                              );
-                            })()}
-                            <div className="mt-0.5 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
-                              <button
-                                type="button"
-                                disabled={isRunning || submittingEdit}
-                                onClick={() => {
-                                  setEditingBlockId(block.id);
-                                  setEditDraft(text);
-                                }}
-                                title={t("editMessage")}
-                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                              >
-                                <Pencil className="h-3 w-3" />
-                                <span>{t("editMessage")}</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isRunning}
-                                onClick={() => {
-                                  const turn = block.turnId
-                                    ? turnById.get(block.turnId)
-                                    : undefined;
-                                  setRewindTarget({
-                                    blockId: block.id,
-                                    turnId: block.turnId ?? null,
-                                    turnSeq: turn?.seq ?? null,
-                                    promptPreview: text.slice(0, 200),
-                                    hasFileSnapshot: Boolean(
-                                      effectiveWorkspacePath &&
-                                        block.turnId &&
-                                        snapshotTurnIds.has(block.turnId),
-                                    ),
-                                  });
-                                }}
-                                title={t("rewindBtnTooltip")}
-                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                              >
-                                <History className="h-3 w-3" />
-                                <span>{t("rewindBtn")}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void copySessionRef(activeSession.id, block.id)}
-                                title={t("copyMessageSessionRefTooltip")}
-                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                              >
-                                <Link2 className="h-3 w-3" />
-                                <span>{t("copyMessageSessionRef")}</span>
-                              </button>
-                              <CopyButton
-                                text={text}
-                                imagePaths={
-                                  Array.isArray(payload.attachments)
-                                    ? (
-                                        payload.attachments as Array<{
-                                          type?: string;
-                                          path?: string;
-                                        }>
-                                      )
-                                        .filter(
-                                          (att): att is { type: "image"; path: string } =>
-                                            att.type === "image" &&
-                                            typeof att.path === "string" &&
-                                            att.path.trim().length > 0,
-                                        )
-                                        .map((att) => att.path)
-                                    : undefined
-                                }
-                                workspacePath={effectiveWorkspacePath}
-                              />
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    );
-                  }
-
-                  if (block.kind === "compaction") {
-                    const summary = typeof payload.summary === "string" ? payload.summary : "";
-                    const count = Number(payload.compactedBlockCount ?? 0);
-                    const before = Number(payload.estimatedTokensBefore ?? 0);
-                    const after = Number(payload.estimatedTokensAfter ?? 0);
-                    const strategy =
-                      payload.strategy === "llm" || payload.strategy === "fallback"
-                        ? payload.strategy
-                        : null;
-                    const isOpen = Boolean(expandedCompactions[block.id]);
-                    return (
-                      <div
-                        key={block.id}
-                        ref={setBlockRef}
-                        className={`my-2 select-none ${highlightClass}`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <div className="h-px flex-1 bg-[var(--border-subtle)]/70" />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedCompactions((prev) => ({
-                                ...prev,
-                                [block.id]: !prev[block.id],
-                              }))
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-3 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                          >
-                            <Minimize2 className="h-3 w-3 text-[var(--status-running)]" />
-                            {strategy && (
-                              <span
-                                className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                                  strategy === "llm"
-                                    ? "bg-[var(--status-running)]/15 text-[var(--status-running)]"
-                                    : "bg-[var(--bg-hover)] text-[var(--text-muted)]"
-                                }`}
-                              >
-                                {strategy === "llm"
-                                  ? t("compactStrategyLlm")
-                                  : t("compactStrategyFallback")}
-                              </span>
-                            )}
-                            <span className="tabular-nums">
-                              {t("compactDividerLabel", { count, before, after })}
-                            </span>
-                            {isOpen ? (
-                              <ChevronDown className="h-3 w-3" />
-                            ) : (
-                              <ChevronRight className="h-3 w-3" />
-                            )}
-                          </button>
-                          <div className="h-px flex-1 bg-[var(--border-subtle)]/70" />
-                        </div>
-                        {isOpen && summary && (
-                          <div className="selectable-content mt-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3 text-xs text-[var(--text-secondary)]">
-                            <MarkdownRenderer content={summary} />
-                          </div>
-                        )}
-                      </div>
-                    );
-                  }
-
-                  if (block.kind === "text") {
-                    const text = typeof payload.text === "string" ? payload.text : "";
-                    const isError = Boolean(payload.isError);
-                    if (isError) {
-                      if (dismissedErrorIds[block.id]) return null;
-                      return (
-                        <div
-                          key={block.id}
-                          ref={setBlockRef}
-                          className={`rounded-xl border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-3.5 py-2.5 text-xs text-[var(--status-error)] ${highlightClass}`}
-                        >
-                          <div className="selectable-content whitespace-pre-wrap">{text}</div>
-                          <div className="mt-2 flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => void handleContinueAfterError()}
-                              className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90"
-                            >
-                              <Play className="h-3 w-3" />
-                              <span>{t("continueAction")}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDismissedErrorIds((prev) => ({ ...prev, [block.id]: true }))
-                              }
-                              className="inline-flex items-center gap-1 rounded-md border border-[var(--status-error)]/30 px-2 py-1 text-[11px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
-                            >
-                              <X className="h-3 w-3" />
-                              <span>{t("dismiss")}</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    }
-                    return (
-                      <div
-                        key={block.id}
-                        ref={setBlockRef}
-                        className={`group ${highlightClass ? highlightClass : "agy-transcript-item"}`}
-                      >
-                        <MarkdownRenderer content={text} />
-                        {turnFooter ? (
-                          <TurnMetaFooter
-                            turn={turnFooter.turn}
-                            copyText={turnFooter.copyText}
-                            models={availableModelCatalog}
-                            currentModelId={activeSession.modelId ?? config.defaultModelId}
-                            onRegenerate={footerRegenerate}
-                            disabledRegenerate={isRunning}
-                            bookmarked={isBookmarked}
-                            onToggleBookmark={() => toggleBookmarkBlock(activeSession.id, block.id)}
-                            onRewind={footerRewind}
-                            onCopySessionRef={() => void copySessionRef(activeSession.id, block.id)}
-                          />
-                        ) : (
-                          <div className="mt-1.5 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
-                            <CopyButton text={text} />
-                            <button
-                              type="button"
-                              onClick={() => void copySessionRef(activeSession.id, block.id)}
-                              title={t("copyMessageSessionRefTooltip")}
-                              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            >
-                              <Link2 className="h-3 w-3" />
-                              <span>{t("copyMessageSessionRef")}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => toggleBookmarkBlock(activeSession.id, block.id)}
-                              title={isBookmarked ? t("bookmarkRemove") : t("bookmarkAdd")}
-                              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)] ${
-                                isBookmarked
-                                  ? "text-amber-400"
-                                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              <Star className={`h-3 w-3 ${isBookmarked ? "fill-amber-400" : ""}`} />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  }
-
-                  return null;
-                  })();
-                  if (!segmentNode) return null;
-                  if (!anchoredPlansHere || anchoredPlansHere.length === 0) {
-                    return segmentNode;
-                  }
-                  return (
-                    <Fragment key={`seg-plans-${anchorBlockId}`}>
-                      {segmentNode}
-                      {anchoredPlansHere.map((approval) => (
-                        <PlanApprovalBar
-                          key={approval.id}
-                          approval={approval}
-                          defaultPermissionMode={activeSession.permissionMode}
-                          onResolve={(id, decision, perm) => void resolvePlan(id, decision, perm)}
-                        />
-                      ))}
-                    </Fragment>
-                  );
-                })}
-
-                {/* Unanchored resolved plans only when transcript has no blocks at all */}
-                {anchoredResolvedPlans.unanchored.map((approval) => (
-                  <PlanApprovalBar
-                    key={approval.id}
-                    approval={approval}
-                    defaultPermissionMode={activeSession.permissionMode}
-                    onResolve={(id, decision, perm) => void resolvePlan(id, decision, perm)}
-                  />
-                ))}
+                  resolvedIsDark={resolvedIsDark}
+                  availableModelCatalog={availableModelCatalog}
+                  subagents={subagents}
+                  editingBlockId={editingBlockId}
+                  editDraft={editDraft}
+                  submittingEdit={submittingEdit}
+                  expandedCompactions={expandedCompactions}
+                  dismissedErrorIds={dismissedErrorIds}
+                  blockRefs={blockRefs}
+                  userMessageRefs={userMessageRefs}
+                  onOpenFile={openFileInWorkPanel}
+                  onRegenerateTurn={regenerateTurn}
+                  onToggleBookmark={toggleBookmarkBlock}
+                  onCopySessionRef={copySessionRef}
+                  onJumpToSessionBlock={jumpToSessionBlock}
+                  onBranchAndEditPrompt={branchAndEditPrompt}
+                  onResolvePlan={resolvePlan}
+                  onSetRewindTarget={setRewindTarget}
+                  onSetEditingBlockId={setEditingBlockId}
+                  onSetEditDraft={setEditDraft}
+                  onSetSubmittingEdit={setSubmittingEdit}
+                  onSetExpandedCompactions={setExpandedCompactions}
+                  onSetDismissedErrorIds={setDismissedErrorIds}
+                  onContinueAfterError={handleContinueAfterError}
+                />
 
                 {/* Live Streaming Output (held seamlessly across turn_completed until persisted blocks swap in) */}
                 {showLiveOutput && (
-                  <div className="flex flex-col gap-2">
-                    {liveProcess && (
-                      <TurnProcessDisclosure
-                        entries={liveProcess.entries}
-                        summary={liveProcess.summary}
-                        isActive={isRunning}
-                        hasAnswerText={Boolean(streamText)}
-                        projectPath={effectiveWorkspacePath}
-                        autoCollapseThinking={config.autoCollapseThinking}
-                        autoTranslateThinking={
-                          config.locale === "zh-CN" && config.autoTranslateThinking !== false
-                        }
-                        startedAt={turnStartedAt}
-                        onOpenFile={openFileInWorkPanel}
-                      />
-                    )}
-                    {liveVisualRenders.map((item) => (
-                      <VisualRenderCard
-                        key={item.key}
-                        reference={item.reference}
-                        isDark={resolvedIsDark}
-                        status={item.status}
-                      />
-                    ))}
-                    {streamText && <MarkdownRenderer content={streamText} streaming={isRunning} />}
-                    {isRunning && !hasBlockingInteraction && !liveProcess && liveVisualRenders.length === 0 && (
-                      <LiveWorkingRow startedAt={turnStartedAt} runtimeStatus={runtimeStatus} />
-                    )}
-                  </div>
+                  <LiveStreamSection
+                    sessionId={activeSession.id}
+                    blocks={blocks}
+                    activeRunningTurnId={activeRunningTurnId}
+                    isRunning={isRunning}
+                    hasBlockingInteraction={hasBlockingInteraction}
+                    effectiveWorkspacePath={effectiveWorkspacePath}
+                    showThinking={config.showThinking}
+                    autoCollapseThinking={config.autoCollapseThinking}
+                    autoTranslateThinking={
+                      config.locale === "zh-CN" && config.autoTranslateThinking !== false
+                    }
+                    resolvedIsDark={resolvedIsDark}
+                    onOpenFile={openFileInWorkPanel}
+                    onLiveContentChange={handleLiveContentChange}
+                  />
                 )}
               </div>
             )}
@@ -2046,7 +1399,7 @@ export function ChatPane() {
             onClick={() => scrollToBottom(!isRunning)}
             title={t("scrollToBottom")}
             aria-label={t("scrollToBottom")}
-            className="absolute right-7 bottom-4 z-20 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--ds-bg-popover)]/95 text-[var(--text-secondary)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+            className="absolute right-7 bottom-4 z-20 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--ds-bg-popover)]/95 text-[var(--text-secondary)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
           >
             <ArrowDown className="h-4 w-4" />
           </button>
@@ -2084,6 +1437,8 @@ export function ChatPane() {
         />
         {compactingNow && (
           <div
+            role="status"
+            aria-live="polite"
             className="mx-auto mb-1.5 flex w-full items-center gap-2 rounded-lg border border-[var(--status-running)]/30 bg-[var(--status-running)]/10 px-3 py-1.5 text-[11.5px] text-[var(--text-primary)]"
             style={{ maxWidth: liveChatWidth }}
           >
@@ -2275,11 +1630,11 @@ function TurnMetaFooter({
             title={bookmarked ? t("bookmarkRemove") : t("bookmarkAdd")}
             className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)] ${
               bookmarked
-                ? "text-amber-400"
+                ? "text-[var(--status-warning)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <Star className={`h-3 w-3 ${bookmarked ? "fill-amber-400" : ""}`} />
+            <Star className={`h-3 w-3 ${bookmarked ? "fill-current" : ""}`} />
             <span>{bookmarked ? t("bookmarkedLabel") : t("bookmarkAdd")}</span>
           </button>
         )}
@@ -2330,3 +1685,881 @@ function TurnMetaFooter({
     </div>
   );
 }
+
+type AppStoreState = ReturnType<typeof useAppStore.getState>;
+
+interface LiveStreamSectionProps {
+  sessionId: string;
+  blocks: TranscriptBlock[];
+  activeRunningTurnId: string | null;
+  isRunning: boolean;
+  hasBlockingInteraction: boolean;
+  effectiveWorkspacePath: string | null;
+  showThinking: boolean;
+  autoCollapseThinking: boolean;
+  autoTranslateThinking: boolean;
+  resolvedIsDark: boolean;
+  onOpenFile: AppStoreState["openFileInWorkPanel"];
+  onLiveContentChange: () => void;
+}
+
+const LiveStreamSection = memo(function LiveStreamSection({
+  sessionId,
+  blocks,
+  activeRunningTurnId,
+  isRunning,
+  hasBlockingInteraction,
+  effectiveWorkspacePath,
+  showThinking,
+  autoCollapseThinking,
+  autoTranslateThinking,
+  resolvedIsDark,
+  onOpenFile,
+  onLiveContentChange,
+}: LiveStreamSectionProps) {
+  const streamText = useAppStore((s) => s.streamingTextBySession[sessionId] ?? "");
+  const streamTimeline = useAppStore(
+    (s) => s.streamingTimelineBySession[sessionId] ?? EMPTY_LIVE_TIMELINE,
+  );
+  const turnStartedAt = useAppStore((s) => s.turnStartedAtBySession[sessionId]);
+  const runtimeStatus = useAppStore((s) => s.runtimeStatusBySession[sessionId]);
+
+  const livePartition = useMemo(() => {
+    const mergedRaw = mergePersistedAndLiveProcessEntries(
+      blocks,
+      activeRunningTurnId,
+      streamTimeline,
+    );
+    if (mergedRaw.length === 0) return { liveProcess: null, liveVisualRenders: [] };
+    const { processEntries, visualRenders } = partitionLiveVisualRenders(mergedRaw);
+    const built =
+      processEntries.length > 0
+        ? buildProcessEntries(processEntries, {
+            projectPath: effectiveWorkspacePath,
+            turnSettled: !isRunning,
+            showThinking,
+          })
+        : null;
+    return {
+      liveProcess: built && built.entries.length > 0 ? built : null,
+      liveVisualRenders: visualRenders,
+    };
+  }, [
+    isRunning,
+    blocks,
+    activeRunningTurnId,
+    showThinking,
+    streamTimeline,
+    effectiveWorkspacePath,
+  ]);
+  const liveProcess = livePartition.liveProcess;
+  const liveVisualRenders = livePartition.liveVisualRenders;
+
+  const streamTimelineSignal = useMemo(() => {
+    if (streamTimeline.length === 0) return 0;
+    let total = streamTimeline.length;
+    for (const item of streamTimeline) {
+      if (item.kind === "thinking") total += item.text.length;
+      else if (item.kind === "tool") {
+        total += (item.tool.output?.length ?? 0) + (item.tool.status === "completed" ? 3 : 1);
+      }
+    }
+    return total;
+  }, [streamTimeline]);
+
+  const liveScrollSignal = streamText.length + streamTimelineSignal;
+
+  // Synchronously snap pinned scroll container before paint on streaming token/timeline updates.
+  useLayoutEffect(() => {
+    if (liveScrollSignal < 0) return;
+    onLiveContentChange();
+  }, [liveScrollSignal, onLiveContentChange]);
+
+  return (
+    <div className="flex flex-col gap-2">
+      {liveProcess && (
+        <TurnProcessDisclosure
+          entries={liveProcess.entries}
+          summary={liveProcess.summary}
+          isActive={isRunning}
+          hasAnswerText={Boolean(streamText)}
+          projectPath={effectiveWorkspacePath}
+          autoCollapseThinking={autoCollapseThinking}
+          autoTranslateThinking={autoTranslateThinking}
+          startedAt={turnStartedAt}
+          onOpenFile={onOpenFile}
+        />
+      )}
+      {liveVisualRenders.map((item) => (
+        <VisualRenderCard
+          key={item.key}
+          reference={item.reference}
+          isDark={resolvedIsDark}
+          status={item.status}
+        />
+      ))}
+      {streamText && <MarkdownRenderer content={streamText} streaming={isRunning} />}
+      {isRunning && !hasBlockingInteraction && !liveProcess && liveVisualRenders.length === 0 && (
+        <LiveWorkingRow startedAt={turnStartedAt} runtimeStatus={runtimeStatus} />
+      )}
+    </div>
+  );
+});
+
+interface TranscriptSegmentListProps {
+  activeSessionId: string;
+  activeSessionModelId: string | null | undefined;
+  activeSessionPermissionMode: Session["permissionMode"];
+  defaultModelId: string | null | undefined;
+  visibleSegments: TranscriptSegment[];
+  anchoredResolvedPlans: ReturnType<typeof anchorResolvedPlansToBlocks>;
+  showBookmarksOnly: boolean;
+  bookmarkedSet: Set<string>;
+  turnById: Map<string, Turn>;
+  turnFooterByLastBlockId: Map<string, { turn: Turn; copyText: string }>;
+  userTextByTurnId: Map<string, string>;
+  userBlockByTurnId: Map<string, string>;
+  snapshotTurnIds: Set<string>;
+  sessionById: Map<string, Session>;
+  highlightBlockId: string | null;
+  isRunning: boolean;
+  effectiveWorkspacePath: string | null;
+  autoCollapseThinking: boolean;
+  autoTranslateThinking: boolean;
+  resolvedIsDark: boolean;
+  availableModelCatalog: ModelOption[];
+  subagents: CustomSubagent[];
+  editingBlockId: string | null;
+  editDraft: string;
+  submittingEdit: boolean;
+  expandedCompactions: Record<string, boolean>;
+  dismissedErrorIds: Record<string, boolean>;
+  blockRefs: RefObject<Map<string, HTMLDivElement>>;
+  userMessageRefs: RefObject<Map<string, HTMLDivElement>>;
+  onOpenFile: AppStoreState["openFileInWorkPanel"];
+  onRegenerateTurn: AppStoreState["regenerateTurn"];
+  onToggleBookmark: AppStoreState["toggleBookmarkBlock"];
+  onCopySessionRef: AppStoreState["copySessionRef"];
+  onJumpToSessionBlock: AppStoreState["jumpToSessionBlock"];
+  onBranchAndEditPrompt: AppStoreState["branchAndEditPrompt"];
+  onResolvePlan: AppStoreState["resolvePlan"];
+  onSetRewindTarget: Dispatch<SetStateAction<RewindTarget | null>>;
+  onSetEditingBlockId: Dispatch<SetStateAction<string | null>>;
+  onSetEditDraft: Dispatch<SetStateAction<string>>;
+  onSetSubmittingEdit: Dispatch<SetStateAction<boolean>>;
+  onSetExpandedCompactions: Dispatch<SetStateAction<Record<string, boolean>>>;
+  onSetDismissedErrorIds: Dispatch<SetStateAction<Record<string, boolean>>>;
+  onContinueAfterError: () => Promise<void>;
+}
+
+const TranscriptSegmentList = memo(function TranscriptSegmentList({
+  activeSessionId,
+  activeSessionModelId,
+  activeSessionPermissionMode,
+  defaultModelId,
+  visibleSegments,
+  anchoredResolvedPlans,
+  showBookmarksOnly,
+  bookmarkedSet,
+  turnById,
+  turnFooterByLastBlockId,
+  userTextByTurnId,
+  userBlockByTurnId,
+  snapshotTurnIds,
+  sessionById,
+  highlightBlockId,
+  isRunning,
+  effectiveWorkspacePath,
+  autoCollapseThinking,
+  autoTranslateThinking,
+  resolvedIsDark,
+  availableModelCatalog,
+  subagents,
+  editingBlockId,
+  editDraft,
+  submittingEdit,
+  expandedCompactions,
+  dismissedErrorIds,
+  blockRefs,
+  userMessageRefs,
+  onOpenFile,
+  onRegenerateTurn,
+  onToggleBookmark,
+  onCopySessionRef,
+  onJumpToSessionBlock,
+  onBranchAndEditPrompt,
+  onResolvePlan,
+  onSetRewindTarget,
+  onSetEditingBlockId,
+  onSetEditDraft,
+  onSetSubmittingEdit,
+  onSetExpandedCompactions,
+  onSetDismissedErrorIds,
+  onContinueAfterError,
+}: TranscriptSegmentListProps) {
+  const { t } = useTranslation();
+
+  return (
+    <>
+      {visibleSegments.map((segment) => {
+        const anchorBlockId =
+          segment.type === "process"
+            ? segment.lastBlockId
+            : segment.type === "visual_render"
+              ? segment.blockId
+              : segment.block.id;
+        const anchoredPlansHere = anchoredResolvedPlans.byAnchorBlockId.get(anchorBlockId);
+        const segmentNode = (() => {
+          if (segment.type === "process") {
+            if (showBookmarksOnly && !segment.blockIds.some((bid) => bookmarkedSet.has(bid))) {
+              return null;
+            }
+            const turn = segment.turnId ? turnById.get(segment.turnId) : undefined;
+            const turnFooter = turnFooterByLastBlockId.get(segment.lastBlockId);
+            const hasHighlighted = Boolean(
+              highlightBlockId && segment.blockIds.includes(highlightBlockId),
+            );
+            const origUserText = turnFooter ? userTextByTurnId.get(turnFooter.turn.id) : undefined;
+            const footerRegenerate =
+              turnFooter && origUserText
+                ? (modelId?: string) => {
+                    void onRegenerateTurn(
+                      activeSessionId,
+                      turnFooter.turn.id,
+                      origUserText,
+                      modelId ? { modelId } : undefined,
+                    );
+                  }
+                : undefined;
+            const footerUserBlockId = turnFooter
+              ? userBlockByTurnId.get(turnFooter.turn.id)
+              : undefined;
+            const footerRewind =
+              turnFooter && footerUserBlockId
+                ? () =>
+                    onSetRewindTarget({
+                      blockId: footerUserBlockId,
+                      turnId: turnFooter.turn.id,
+                      turnSeq: turnFooter.turn.seq,
+                      promptPreview: (origUserText ?? "").slice(0, 200),
+                      hasFileSnapshot: Boolean(
+                        effectiveWorkspacePath && snapshotTurnIds.has(turnFooter.turn.id),
+                      ),
+                    })
+                : undefined;
+            const isBookmarked = bookmarkedSet.has(segment.lastBlockId);
+            return (
+              <div
+                key={segment.key}
+                ref={(el) => {
+                  if (el) {
+                    for (const bid of segment.blockIds) blockRefs.current.set(bid, el);
+                  } else {
+                    for (const bid of segment.blockIds) blockRefs.current.delete(bid);
+                  }
+                }}
+                className={
+                  hasHighlighted
+                    ? "group rounded-xl ring-2 ring-[var(--status-running)] bg-[var(--status-running)]/10 transition-all"
+                    : "group"
+                }
+              >
+                <TurnProcessDisclosure
+                  entries={segment.entries}
+                  summary={segment.summary}
+                  isActive={Boolean(
+                    !segment.sealedBySteer && turn?.status === "running" && isRunning,
+                  )}
+                  turnStatus={segment.sealedBySteer ? "completed" : turn?.status}
+                  forceReveal={hasHighlighted}
+                  projectPath={effectiveWorkspacePath}
+                  autoCollapseThinking={autoCollapseThinking}
+                  autoTranslateThinking={autoTranslateThinking}
+                  startedAt={segment.startedAt ?? turn?.startedAt}
+                  durationLabel={
+                    segment.startedAt !== undefined
+                      ? formatDuration(segment.startedAt, segment.endedAt ?? null)
+                      : turn
+                        ? formatDuration(turn.startedAt, turn.endedAt)
+                        : undefined
+                  }
+                  onOpenFile={onOpenFile}
+                />
+                {turnFooter && (
+                  <TurnMetaFooter
+                    turn={turnFooter.turn}
+                    copyText={turnFooter.copyText}
+                    models={availableModelCatalog}
+                    currentModelId={activeSessionModelId ?? defaultModelId}
+                    onRegenerate={footerRegenerate}
+                    disabledRegenerate={isRunning}
+                    bookmarked={isBookmarked}
+                    onToggleBookmark={() => onToggleBookmark(activeSessionId, segment.lastBlockId)}
+                    onRewind={footerRewind}
+                    onCopySessionRef={() =>
+                      void onCopySessionRef(activeSessionId, segment.lastBlockId)
+                    }
+                  />
+                )}
+              </div>
+            );
+          }
+
+          if (segment.type === "visual_render") {
+            if (showBookmarksOnly && !bookmarkedSet.has(segment.blockId)) {
+              return null;
+            }
+            const turnFooter = turnFooterByLastBlockId.get(segment.blockId);
+            const isHighlighted = highlightBlockId === segment.blockId;
+            const origUserText = turnFooter ? userTextByTurnId.get(turnFooter.turn.id) : undefined;
+            const footerRegenerate =
+              turnFooter && origUserText
+                ? (modelId?: string) => {
+                    void onRegenerateTurn(
+                      activeSessionId,
+                      turnFooter.turn.id,
+                      origUserText,
+                      modelId ? { modelId } : undefined,
+                    );
+                  }
+                : undefined;
+            const footerUserBlockId = turnFooter
+              ? userBlockByTurnId.get(turnFooter.turn.id)
+              : undefined;
+            const footerRewind =
+              turnFooter && footerUserBlockId
+                ? () =>
+                    onSetRewindTarget({
+                      blockId: footerUserBlockId,
+                      turnId: turnFooter.turn.id,
+                      turnSeq: turnFooter.turn.seq,
+                      promptPreview: (origUserText ?? "").slice(0, 200),
+                      hasFileSnapshot: Boolean(
+                        effectiveWorkspacePath && snapshotTurnIds.has(turnFooter.turn.id),
+                      ),
+                    })
+                : undefined;
+            const isBookmarked = bookmarkedSet.has(segment.blockId);
+            return (
+              <div
+                key={segment.key}
+                ref={(el) => {
+                  if (el) blockRefs.current.set(segment.blockId, el);
+                  else blockRefs.current.delete(segment.blockId);
+                }}
+                className={
+                  isHighlighted
+                    ? "group rounded-xl ring-2 ring-[var(--status-running)] bg-[var(--status-running)]/10 transition-all"
+                    : "group"
+                }
+              >
+                <VisualRenderCard
+                  reference={segment.reference}
+                  isDark={resolvedIsDark}
+                  status={segment.status}
+                />
+                {turnFooter && (
+                  <TurnMetaFooter
+                    turn={turnFooter.turn}
+                    copyText={turnFooter.copyText}
+                    models={availableModelCatalog}
+                    currentModelId={activeSessionModelId ?? defaultModelId}
+                    onRegenerate={footerRegenerate}
+                    disabledRegenerate={isRunning}
+                    bookmarked={isBookmarked}
+                    onToggleBookmark={() => onToggleBookmark(activeSessionId, segment.blockId)}
+                    onRewind={footerRewind}
+                    onCopySessionRef={() => void onCopySessionRef(activeSessionId, segment.blockId)}
+                  />
+                )}
+              </div>
+            );
+          }
+
+          const block = segment.block;
+          if (showBookmarksOnly && !bookmarkedSet.has(block.id)) {
+            return null;
+          }
+          const payload = block.payload as Record<string, unknown>;
+          const turnFooter = turnFooterByLastBlockId.get(block.id);
+          const isHighlighted = highlightBlockId === block.id;
+          const highlightClass = isHighlighted
+            ? "rounded-xl ring-2 ring-[var(--status-running)] bg-[var(--status-running)]/10 transition-all"
+            : "";
+          const setBlockRef = (el: HTMLDivElement | null) => {
+            if (el) blockRefs.current.set(block.id, el);
+            else blockRefs.current.delete(block.id);
+          };
+          const origUserText = turnFooter ? userTextByTurnId.get(turnFooter.turn.id) : undefined;
+          const footerRegenerate =
+            turnFooter && origUserText
+              ? (modelId?: string) => {
+                  void onRegenerateTurn(
+                    activeSessionId,
+                    turnFooter.turn.id,
+                    origUserText,
+                    modelId ? { modelId } : undefined,
+                  );
+                }
+              : undefined;
+          const footerUserBlockId = turnFooter
+            ? userBlockByTurnId.get(turnFooter.turn.id)
+            : undefined;
+          const footerRewind =
+            turnFooter && footerUserBlockId
+              ? () =>
+                  onSetRewindTarget({
+                    blockId: footerUserBlockId,
+                    turnId: turnFooter.turn.id,
+                    turnSeq: turnFooter.turn.seq,
+                    promptPreview: (origUserText ?? "").slice(0, 200),
+                    hasFileSnapshot: Boolean(
+                      effectiveWorkspacePath && snapshotTurnIds.has(turnFooter.turn.id),
+                    ),
+                  })
+              : undefined;
+          const isBookmarked = bookmarkedSet.has(block.id);
+
+          if (block.role === "user" && block.kind === "text") {
+            const text = typeof payload.text === "string" ? payload.text : "";
+            if (parseDelegatedWakeupMessage(text)) {
+              return (
+                <div key={block.id} ref={setBlockRef} className={highlightClass}>
+                  <DelegatedWakeupBar text={text} />
+                </div>
+              );
+            }
+            if (parsePeerWakeupMessage(text)) {
+              return (
+                <div key={block.id} ref={setBlockRef} className={highlightClass}>
+                  <PeerWakeupBar text={text} />
+                </div>
+              );
+            }
+            const steered = Boolean(payload.steered);
+            const isEditingHere = editingBlockId === block.id;
+            return (
+              <div
+                key={block.id}
+                data-block-id={block.id}
+                ref={(el) => {
+                  setBlockRef(el);
+                  if (el) userMessageRefs.current.set(block.id, el);
+                  else userMessageRefs.current.delete(block.id);
+                }}
+                className={`group flex flex-col items-end gap-1 ${highlightClass}`}
+              >
+                {isEditingHere ? (
+                  <div className="w-full max-w-[85%] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 pt-3 pb-2.5 shadow-sm transition-colors focus-within:border-[var(--accent-neutral)]">
+                    <textarea
+                      rows={3}
+                      aria-label={t("editMessage")}
+                      autoComplete="off"
+                      value={editDraft}
+                      onChange={(e) => onSetEditDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onSetEditingBlockId(null);
+                          onSetEditDraft("");
+                        } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                          e.preventDefault();
+                          if (!editDraft.trim() || submittingEdit) return;
+                          onSetSubmittingEdit(true);
+                          const nextText = editDraft;
+                          onSetEditingBlockId(null);
+                          void onBranchAndEditPrompt(activeSessionId, block.id, nextText).finally(
+                            () => onSetSubmittingEdit(false),
+                          );
+                        }
+                      }}
+                      className="w-full resize-y rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3 py-2 text-[13.5px] leading-relaxed text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-strong)]"
+                    />
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        {t("editSubmitHint")}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSetEditingBlockId(null);
+                            onSetEditDraft("");
+                          }}
+                          className="rounded-md px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          {t("cancel")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submittingEdit || !editDraft.trim()}
+                          onClick={() => {
+                            if (!editDraft.trim() || submittingEdit) return;
+                            onSetSubmittingEdit(true);
+                            const nextText = editDraft;
+                            onSetEditingBlockId(null);
+                            void onBranchAndEditPrompt(activeSessionId, block.id, nextText).finally(
+                              () => onSetSubmittingEdit(false),
+                            );
+                          }}
+                          className="rounded-md bg-[var(--accent-neutral)] px-3 py-1 text-xs font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-40"
+                        >
+                          {t("editSaveAndResend")}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {(() => {
+                      const inlineSub = extractInlineSubagentMention(
+                        text,
+                        subagents,
+                        availableModelCatalog,
+                      );
+                      const sessionRefs = parseSessionContextRefs(text);
+                      const baseDisplayText = inlineSub?.cleanedText || text;
+                      const displayUserText =
+                        sessionRefs.length > 0
+                          ? stripSessionContextRefTokens(baseDisplayText)
+                          : baseDisplayText;
+                      return (
+                        <div className="selectable-content max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] shadow-2xs">
+                          {sessionRefs.length > 0 && (
+                            <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                              {sessionRefs.map((ref) => {
+                                const refSess = sessionById.get(ref.sessionId);
+                                return (
+                                  <button
+                                    key={`${ref.sessionId}:${ref.blockId ?? ""}`}
+                                    type="button"
+                                    title={t("crossSessionRefBadgeTooltip")}
+                                    onClick={() =>
+                                      void onJumpToSessionBlock(ref.sessionId, ref.blockId)
+                                    }
+                                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--status-approval-border)] bg-[var(--status-approval-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-approval)] transition-colors hover:border-[var(--status-approval)] hover:bg-[var(--status-approval)]/15"
+                                  >
+                                    <Link2 className="h-3 w-3 shrink-0 text-[var(--status-approval)]" />
+                                    <span className="max-w-[200px] truncate">
+                                      {refSess?.title ?? ref.sessionId.slice(0, 12)}
+                                    </span>
+                                    {ref.blockId && (
+                                      <span className="shrink-0 rounded-full bg-[var(--status-approval-soft)] px-1.5 py-px text-[9.5px] font-medium text-[var(--status-approval)]">
+                                        {t("composerSessionChipFocused")}
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                          {inlineSub && (
+                            <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/90 px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]">
+                                <Bot className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+                                <span>{inlineSub.name}</span>
+                                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                  Task({inlineSub.slug})
+                                </span>
+                                {inlineSub.modelName && (
+                                  <span className="text-[10px] text-[var(--text-secondary)]">
+                                    · {inlineSub.modelName}
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                          )}
+                          {steered && (
+                            <span className="mr-1.5 inline-block rounded-full bg-[var(--status-running)]/15 px-2 py-0.5 text-[10px] font-medium text-[var(--status-running)]">
+                              {t("steeredBadge")}
+                            </span>
+                          )}
+                          {Array.isArray(payload.attachments) && payload.attachments.length > 0 && (
+                            <div className="mb-2 flex flex-wrap items-start gap-2">
+                              {(
+                                payload.attachments as Array<{
+                                  name?: string;
+                                  type?: string;
+                                  path?: string;
+                                  mimeType?: string;
+                                }>
+                              ).map((att) =>
+                                att.type === "image" ? (
+                                  <ImageAttachmentThumb
+                                    key={`img:${att.path ?? att.name ?? ""}`}
+                                    attachment={att}
+                                    workspacePath={effectiveWorkspacePath}
+                                    variant="bubble"
+                                  />
+                                ) : (
+                                  <FileAttachmentCard
+                                    key={`${att.type ?? "file"}:${att.path ?? att.name ?? ""}`}
+                                    attachment={att}
+                                    workspacePath={effectiveWorkspacePath}
+                                    variant="bubble"
+                                  />
+                                ),
+                              )}
+                            </div>
+                          )}
+                          {displayUserText}
+                        </div>
+                      );
+                    })()}
+                    <div className="mt-0.5 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+                      <button
+                        type="button"
+                        disabled={isRunning || submittingEdit}
+                        onClick={() => {
+                          onSetEditingBlockId(block.id);
+                          onSetEditDraft(text);
+                        }}
+                        title={t("editMessage")}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>{t("editMessage")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => {
+                          const turn = block.turnId ? turnById.get(block.turnId) : undefined;
+                          onSetRewindTarget({
+                            blockId: block.id,
+                            turnId: block.turnId ?? null,
+                            turnSeq: turn?.seq ?? null,
+                            promptPreview: text.slice(0, 200),
+                            hasFileSnapshot: Boolean(
+                              effectiveWorkspacePath &&
+                                block.turnId &&
+                                snapshotTurnIds.has(block.turnId),
+                            ),
+                          });
+                        }}
+                        title={t("rewindBtnTooltip")}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                      >
+                        <History className="h-3 w-3" />
+                        <span>{t("rewindBtn")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onCopySessionRef(activeSessionId, block.id)}
+                        title={t("copyMessageSessionRefTooltip")}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <Link2 className="h-3 w-3" />
+                        <span>{t("copyMessageSessionRef")}</span>
+                      </button>
+                      <CopyButton
+                        text={text}
+                        imagePaths={
+                          Array.isArray(payload.attachments)
+                            ? (
+                                payload.attachments as Array<{
+                                  type?: string;
+                                  path?: string;
+                                }>
+                              )
+                                .filter(
+                                  (att): att is { type: "image"; path: string } =>
+                                    att.type === "image" &&
+                                    typeof att.path === "string" &&
+                                    att.path.trim().length > 0,
+                                )
+                                .map((att) => att.path)
+                            : undefined
+                        }
+                        workspacePath={effectiveWorkspacePath}
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          }
+
+          if (block.kind === "compaction") {
+            const summary = typeof payload.summary === "string" ? payload.summary : "";
+            const count = Number(payload.compactedBlockCount ?? 0);
+            const before = Number(payload.estimatedTokensBefore ?? 0);
+            const after = Number(payload.estimatedTokensAfter ?? 0);
+            const strategy =
+              payload.strategy === "llm" || payload.strategy === "fallback"
+                ? payload.strategy
+                : null;
+            const isOpen = Boolean(expandedCompactions[block.id]);
+            return (
+              <div
+                key={block.id}
+                ref={setBlockRef}
+                className={`my-2 select-none ${highlightClass}`}
+              >
+                <div className="flex items-center gap-2">
+                  <div className="h-px flex-1 bg-[var(--border-subtle)]/70" />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSetExpandedCompactions((prev) => ({
+                        ...prev,
+                        [block.id]: !prev[block.id],
+                      }))
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-3 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  >
+                    <Minimize2 className="h-3 w-3 text-[var(--status-running)]" />
+                    {strategy && (
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                          strategy === "llm"
+                            ? "bg-[var(--status-running)]/15 text-[var(--status-running)]"
+                            : "bg-[var(--bg-hover)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {strategy === "llm"
+                          ? t("compactStrategyLlm")
+                          : t("compactStrategyFallback")}
+                      </span>
+                    )}
+                    <span className="tabular-nums">
+                      {t("compactDividerLabel", { count, before, after })}
+                    </span>
+                    {isOpen ? (
+                      <ChevronDown className="h-3 w-3" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3" />
+                    )}
+                  </button>
+                  <div className="h-px flex-1 bg-[var(--border-subtle)]/70" />
+                </div>
+                {isOpen && summary && (
+                  <div className="selectable-content mt-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3 text-xs text-[var(--text-secondary)]">
+                    <MarkdownRenderer content={summary} />
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          if (block.kind === "text") {
+            const text = typeof payload.text === "string" ? payload.text : "";
+            const isError = Boolean(payload.isError);
+            if (isError) {
+              if (dismissedErrorIds[block.id]) return null;
+              return (
+                <div
+                  key={block.id}
+                  ref={setBlockRef}
+                  role="alert"
+                  className={`rounded-xl border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-3.5 py-2.5 text-xs text-[var(--status-error)] ${highlightClass}`}
+                >
+                  <div className="selectable-content whitespace-pre-wrap">{text}</div>
+                  <div className="mt-2 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void onContinueAfterError()}
+                      className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90"
+                    >
+                      <Play className="h-3 w-3" />
+                      <span>{t("continueAction")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSetDismissedErrorIds((prev) => ({ ...prev, [block.id]: true }))
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--status-error)]/30 px-2 py-1 text-[11px] text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+                    >
+                      <X className="h-3 w-3" />
+                      <span>{t("dismiss")}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+            return (
+              <div
+                key={block.id}
+                ref={setBlockRef}
+                className={`group ${highlightClass ? highlightClass : "agy-transcript-item"}`}
+              >
+                <MarkdownRenderer content={text} />
+                {turnFooter ? (
+                  <TurnMetaFooter
+                    turn={turnFooter.turn}
+                    copyText={turnFooter.copyText}
+                    models={availableModelCatalog}
+                    currentModelId={activeSessionModelId ?? defaultModelId}
+                    onRegenerate={footerRegenerate}
+                    disabledRegenerate={isRunning}
+                    bookmarked={isBookmarked}
+                    onToggleBookmark={() => onToggleBookmark(activeSessionId, block.id)}
+                    onRewind={footerRewind}
+                    onCopySessionRef={() => void onCopySessionRef(activeSessionId, block.id)}
+                  />
+                ) : (
+                  <div className="mt-1.5 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+                    <CopyButton text={text} />
+                    <button
+                      type="button"
+                      onClick={() => void onCopySessionRef(activeSessionId, block.id)}
+                      title={t("copyMessageSessionRefTooltip")}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <Link2 className="h-3 w-3" />
+                      <span>{t("copyMessageSessionRef")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onToggleBookmark(activeSessionId, block.id)}
+                      title={isBookmarked ? t("bookmarkRemove") : t("bookmarkAdd")}
+                      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)] ${
+                        isBookmarked
+                          ? "text-[var(--status-warning)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <Star className={`h-3 w-3 ${isBookmarked ? "fill-current" : ""}`} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          return null;
+        })();
+        if (!segmentNode) return null;
+        if (!anchoredPlansHere || anchoredPlansHere.length === 0) {
+          return segmentNode;
+        }
+        return (
+          <Fragment key={`seg-plans-${anchorBlockId}`}>
+            {segmentNode}
+            {anchoredPlansHere.map((approval) => (
+              <PlanApprovalBar
+                key={approval.id}
+                approval={approval}
+                defaultPermissionMode={activeSessionPermissionMode}
+                onResolve={(id, decision, perm) => void onResolvePlan(id, decision, perm)}
+              />
+            ))}
+          </Fragment>
+        );
+      })}
+
+      {/* Unanchored resolved plans only when transcript has no blocks at all */}
+      {anchoredResolvedPlans.unanchored.map((approval) => (
+        <PlanApprovalBar
+          key={approval.id}
+          approval={approval}
+          defaultPermissionMode={activeSessionPermissionMode}
+          onResolve={(id, decision, perm) => void onResolvePlan(id, decision, perm)}
+        />
+      ))}
+    </>
+  );
+});

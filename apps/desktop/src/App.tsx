@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import { AppErrorBoundary } from "./components/AppErrorBoundary.tsx";
 import { ChatPane } from "./features/chat/ChatPane.tsx";
 import { PluginFloatingWidgets } from "./features/extensions/PluginFloatingWidgets.tsx";
@@ -87,41 +87,15 @@ const WorktreeModalsHost = lazy(() =>
   })),
 );
 
-export function App() {
-  const bootstrap = useAppStore((s) => s.bootstrap);
-  const handleAgentEvent = useAppStore((s) => s.handleAgentEvent);
-  const syncSystemTheme = useAppStore((s) => s.syncSystemTheme);
-  const loadBackends = useAppStore((s) => s.loadBackends);
-  const refreshReviewQueueCount = useAppStore((s) => s.refreshReviewQueueCount);
-  const mainView = useAppStore((s) => s.mainView);
-  const workPanelOpen = useAppStore((s) => s.workPanelOpen);
-  const workPanelTab = useAppStore((s) => s.workPanelTab);
-  const workPanelMaximized = useAppStore((s) => s.workPanelMaximized);
-  const terminalOpen = useAppStore((s) => s.terminalOpen);
-  const setTerminalOpen = useAppStore((s) => s.setTerminalOpen);
+const ChatSplitContainer = memo(function ChatSplitContainer({
+  hideChatForMaximizedPanel,
+}: {
+  hideChatForMaximizedPanel: boolean;
+}) {
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const splitSessionId = useAppStore((s) => s.splitSessionId);
   const splitRatio = useAppStore((s) => s.splitRatio);
   const setSplitRatio = useAppStore((s) => s.setSplitRatio);
-  const sessions = useAppStore((s) => s.sessions);
-  const allProjects = useAppStore((s) => s.allProjects);
-  const settingsOpen = useAppStore((s) => s.settingsOpen);
-  const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
-  const cloneModalOpen = useAppStore((s) => s.cloneModalOpen);
-  const onboardingOpen = useAppStore((s) => s.onboardingOpen);
-  const releaseNotesOpen = useAppStore((s) => s.releaseNotesOpen);
-  const closeModalOpen = useAppStore((s) => s.closeModalOpen);
-  const hasProjectModalOpen = useAppStore(
-    (s) =>
-      s.projectEditorTarget !== null ||
-      s.instructionsModalProjectId !== undefined ||
-      s.memoryModalProjectId !== null,
-  );
-  const hasWorktreeModalOpen = useAppStore(
-    (s) => s.worktreeDeleteModalSessionId !== null || s.worktreeMergeModalSessionId !== null,
-  );
-  // Keep WorkPanel mounted once ever opened so closing it still runs its preview.hide cleanup.
-  const [workPanelMounted, setWorkPanelMounted] = useState(workPanelOpen);
   const splitDragListenersRef = useRef<{
     onMove: (moveEv: MouseEvent) => void;
     onUp: () => void;
@@ -139,11 +113,128 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (workPanelOpen && !workPanelMounted) {
-      setWorkPanelMounted(true);
+  if (hideChatForMaximizedPanel) return null;
+
+  const showSplitPane = Boolean(splitSessionId && splitSessionId !== activeSessionId);
+
+  return (
+    <>
+      <div
+        className="flex min-h-0 min-w-[340px] flex-1 flex-col overflow-hidden"
+        style={
+          showSplitPane
+            ? { width: `${Math.round((1 - splitRatio) * 100)}%`, flex: "0 0 auto" }
+            : undefined
+        }
+      >
+        <AppErrorBoundary variant="panel" label="Chat" resetKey={activeSessionId}>
+          <ChatPane />
+        </AppErrorBoundary>
+      </div>
+      {showSplitPane && splitSessionId && (
+        <>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            onMouseDown={(ev) => {
+              ev.preventDefault();
+              const container = ev.currentTarget.parentElement;
+              if (!container) return;
+              if (splitDragListenersRef.current) {
+                window.removeEventListener("mousemove", splitDragListenersRef.current.onMove);
+                window.removeEventListener("mouseup", splitDragListenersRef.current.onUp);
+                window.removeEventListener("blur", splitDragListenersRef.current.onUp);
+                splitDragListenersRef.current = null;
+              }
+              const rect = container.getBoundingClientRect();
+              const onMove = (moveEv: MouseEvent) => {
+                if (rect.width <= 0) return;
+                const nextRatio = (rect.right - moveEv.clientX) / rect.width;
+                setSplitRatio(nextRatio);
+              };
+              const onUp = () => {
+                window.removeEventListener("mousemove", onMove);
+                window.removeEventListener("mouseup", onUp);
+                window.removeEventListener("blur", onUp);
+                if (splitDragListenersRef.current?.onUp === onUp) {
+                  splitDragListenersRef.current = null;
+                }
+              };
+              splitDragListenersRef.current = { onMove, onUp };
+              window.addEventListener("mousemove", onMove);
+              window.addEventListener("mouseup", onUp);
+              window.addEventListener("blur", onUp);
+            }}
+            className="w-1 shrink-0 cursor-col-resize bg-[var(--border-subtle)]/60 transition-colors hover:bg-[var(--accent-neutral)]/50"
+          />
+          <div
+            className="flex min-h-0 min-w-[300px] flex-1 flex-col overflow-hidden"
+            style={{ width: `${Math.round(splitRatio * 100)}%`, flex: "0 0 auto" }}
+          >
+            <AppErrorBoundary variant="panel" label="Split Chat" resetKey={splitSessionId}>
+              <SplitChatPane key={splitSessionId} sessionId={splitSessionId} />
+            </AppErrorBoundary>
+          </div>
+        </>
+      )}
+    </>
+  );
+});
+
+export function App() {
+  const bootstrap = useAppStore((s) => s.bootstrap);
+  const handleAgentEvent = useAppStore((s) => s.handleAgentEvent);
+  const syncSystemTheme = useAppStore((s) => s.syncSystemTheme);
+  const loadBackends = useAppStore((s) => s.loadBackends);
+  const refreshReviewQueueCount = useAppStore((s) => s.refreshReviewQueueCount);
+  const mainView = useAppStore((s) => s.mainView);
+  const workPanelOpen = useAppStore((s) => s.workPanelOpen);
+  const workPanelTab = useAppStore((s) => s.workPanelTab);
+  const workPanelMaximized = useAppStore((s) => s.workPanelMaximized);
+  const terminalOpen = useAppStore((s) => s.terminalOpen);
+  const setTerminalOpen = useAppStore((s) => s.setTerminalOpen);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const effectiveWorkspacePath = useAppStore((s): string | null => {
+    const activeId = s.activeSessionId;
+    if (!activeId) return null;
+    let activeSession: (typeof s.sessions)[number] | null = null;
+    for (const session of s.sessions) {
+      if (session.id === activeId) {
+        activeSession = session;
+        break;
+      }
     }
-  }, [workPanelOpen, workPanelMounted]);
+    if (!activeSession) return null;
+    if (activeSession.worktreePath != null) return activeSession.worktreePath;
+    const projectId = activeSession.projectId;
+    if (!projectId) return null;
+    for (const project of s.allProjects) {
+      if (project.id === projectId) {
+        return project.rootPath ?? null;
+      }
+    }
+    return null;
+  });
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
+  const cloneModalOpen = useAppStore((s) => s.cloneModalOpen);
+  const onboardingOpen = useAppStore((s) => s.onboardingOpen);
+  const releaseNotesOpen = useAppStore((s) => s.releaseNotesOpen);
+  const closeModalOpen = useAppStore((s) => s.closeModalOpen);
+  const hasProjectModalOpen = useAppStore(
+    (s) =>
+      s.projectEditorTarget !== null ||
+      s.instructionsModalProjectId !== undefined ||
+      s.memoryModalProjectId !== null,
+  );
+  const hasWorktreeModalOpen = useAppStore(
+    (s) => s.worktreeDeleteModalSessionId !== null || s.worktreeMergeModalSessionId !== null,
+  );
+  // Keep WorkPanel mounted once ever opened so closing it still runs its preview.hide cleanup.
+  const [workPanelMounted, setWorkPanelMounted] = useState(workPanelOpen);
+  if (workPanelOpen && !workPanelMounted) {
+    setWorkPanelMounted(true);
+  }
 
   useEffect(() => {
     void bootstrap();
@@ -348,15 +439,6 @@ export function App() {
   }, []);
 
   const hideChatForMaximizedPanel = workPanelOpen && workPanelMaximized;
-  const showSplitPane =
-    mainView === "chat" &&
-    !hideChatForMaximizedPanel &&
-    Boolean(splitSessionId && splitSessionId !== activeSessionId);
-  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
-  const activeProject = activeSession?.projectId
-    ? (allProjects.find((p) => p.id === activeSession.projectId) ?? null)
-    : null;
-  const effectiveWorkspacePath = activeSession?.worktreePath ?? activeProject?.rootPath ?? null;
 
   return (
     <div className="prism-app-shell flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
@@ -389,76 +471,7 @@ export function App() {
                 </AppErrorBoundary>
               ) : (
                 <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                  {!hideChatForMaximizedPanel && (
-                    <div
-                      className="flex min-h-0 min-w-[340px] flex-1 flex-col overflow-hidden"
-                      style={
-                        showSplitPane
-                          ? { width: `${Math.round((1 - splitRatio) * 100)}%`, flex: "0 0 auto" }
-                          : undefined
-                      }
-                    >
-                      <AppErrorBoundary variant="panel" label="Chat" resetKey={activeSessionId}>
-                        <ChatPane />
-                      </AppErrorBoundary>
-                    </div>
-                  )}
-                  {showSplitPane && splitSessionId && (
-                    <>
-                      <div
-                        role="separator"
-                        aria-orientation="vertical"
-                        onMouseDown={(ev) => {
-                          ev.preventDefault();
-                          const container = ev.currentTarget.parentElement;
-                          if (!container) return;
-                          if (splitDragListenersRef.current) {
-                            window.removeEventListener(
-                              "mousemove",
-                              splitDragListenersRef.current.onMove,
-                            );
-                            window.removeEventListener(
-                              "mouseup",
-                              splitDragListenersRef.current.onUp,
-                            );
-                            window.removeEventListener("blur", splitDragListenersRef.current.onUp);
-                            splitDragListenersRef.current = null;
-                          }
-                          const rect = container.getBoundingClientRect();
-                          const onMove = (moveEv: MouseEvent) => {
-                            if (rect.width <= 0) return;
-                            const nextRatio = (rect.right - moveEv.clientX) / rect.width;
-                            setSplitRatio(nextRatio);
-                          };
-                          const onUp = () => {
-                            window.removeEventListener("mousemove", onMove);
-                            window.removeEventListener("mouseup", onUp);
-                            window.removeEventListener("blur", onUp);
-                            if (splitDragListenersRef.current?.onUp === onUp) {
-                              splitDragListenersRef.current = null;
-                            }
-                          };
-                          splitDragListenersRef.current = { onMove, onUp };
-                          window.addEventListener("mousemove", onMove);
-                          window.addEventListener("mouseup", onUp);
-                          window.addEventListener("blur", onUp);
-                        }}
-                        className="w-1 shrink-0 cursor-col-resize bg-[var(--border-subtle)]/60 transition-colors hover:bg-[var(--accent-neutral)]/50"
-                      />
-                      <div
-                        className="flex min-h-0 min-w-[300px] flex-1 flex-col overflow-hidden"
-                        style={{ width: `${Math.round(splitRatio * 100)}%`, flex: "0 0 auto" }}
-                      >
-                        <AppErrorBoundary
-                          variant="panel"
-                          label="Split Chat"
-                          resetKey={splitSessionId}
-                        >
-                          <SplitChatPane key={splitSessionId} sessionId={splitSessionId} />
-                        </AppErrorBoundary>
-                      </div>
-                    </>
-                  )}
+                  <ChatSplitContainer hideChatForMaximizedPanel={hideChatForMaximizedPanel} />
                   {workPanelMounted && (
                     <AppErrorBoundary
                       variant="panel"

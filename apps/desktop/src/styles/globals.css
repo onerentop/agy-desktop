@@ -1,6 +1,21 @@
 @import "tailwindcss";
 @import "./prism.css";
 
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-sidebar: var(--bg-sidebar);
+  --color-surface: var(--bg-surface);
+  --color-hover: var(--bg-hover);
+  --color-active: var(--bg-active);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+}
+
 :root,
 [data-theme="light"] {
   --font-scale: 1;
@@ -34,11 +49,27 @@
   --ds-tile-deep: #e4e5e9;
 
   /* Status Semantics (PI-Desktop aligned, WCAG 2.1 AA >= 4.5:1) */
+  --bg-scrim: rgba(0, 0, 0, 0.42);
+  --bg-scrim-strong: rgba(0, 0, 0, 0.72);
+  --overlay-fg: #ffffff;
+  --overlay-surface: rgba(255, 255, 255, 0.14);
   --status-running: #c2410c;
+  --status-running-soft: color-mix(in srgb, var(--status-running) 12%, transparent);
   --status-approval: #7c3aed;
+  --status-approval-soft: color-mix(in srgb, var(--status-approval) 12%, transparent);
+  --status-approval-border: color-mix(in srgb, var(--status-approval) 32%, transparent);
+  --status-info: #0369a1;
+  --status-info-soft: color-mix(in srgb, var(--status-info) 12%, transparent);
+  --status-info-border: color-mix(in srgb, var(--status-info) 32%, transparent);
   --status-success: #007a30;
+  --status-success-soft: color-mix(in srgb, var(--status-success) 12%, transparent);
+  --status-success-border: color-mix(in srgb, var(--status-success) 32%, transparent);
   --status-warning: #b45309;
+  --status-warning-soft: color-mix(in srgb, var(--status-warning) 12%, transparent);
+  --status-warning-border: color-mix(in srgb, var(--status-warning) 32%, transparent);
   --status-error: #c81e1a;
+  --status-error-soft: color-mix(in srgb, var(--status-error) 12%, transparent);
+  --status-error-border: color-mix(in srgb, var(--status-error) 32%, transparent);
   --status-contrast: #ffffff;
 }
 
@@ -72,11 +103,27 @@
   --ds-tile-deep: #1a1a1a;
 
   /* Status Semantics (PI-Desktop Dark, WCAG 2.1 AA >= 4.5:1) */
+  --bg-scrim: rgba(0, 0, 0, 0.58);
+  --bg-scrim-strong: rgba(0, 0, 0, 0.82);
+  --overlay-fg: #ffffff;
+  --overlay-surface: rgba(255, 255, 255, 0.14);
   --status-running: #ff8549;
+  --status-running-soft: color-mix(in srgb, var(--status-running) 14%, transparent);
   --status-approval: #c27aff;
+  --status-approval-soft: color-mix(in srgb, var(--status-approval) 14%, transparent);
+  --status-approval-border: color-mix(in srgb, var(--status-approval) 34%, transparent);
+  --status-info: #38bdf8;
+  --status-info-soft: color-mix(in srgb, var(--status-info) 14%, transparent);
+  --status-info-border: color-mix(in srgb, var(--status-info) 34%, transparent);
   --status-success: #40c977;
+  --status-success-soft: color-mix(in srgb, var(--status-success) 14%, transparent);
+  --status-success-border: color-mix(in srgb, var(--status-success) 34%, transparent);
   --status-warning: #f59e0b;
+  --status-warning-soft: color-mix(in srgb, var(--status-warning) 14%, transparent);
+  --status-warning-border: color-mix(in srgb, var(--status-warning) 34%, transparent);
   --status-error: #ff6764;
+  --status-error-soft: color-mix(in srgb, var(--status-error) 14%, transparent);
+  --status-error-border: color-mix(in srgb, var(--status-error) 34%, transparent);
   --status-contrast: #141414;
 }
 
@@ -218,9 +265,9 @@ code {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms;
-    animation-iteration-count: 1;
-    transition-duration: 0.01ms;
-    scroll-behavior: auto;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

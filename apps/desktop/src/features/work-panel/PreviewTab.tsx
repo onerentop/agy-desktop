@@ -38,7 +38,7 @@ const LOCAL_DEV_PRESETS = [
   "http://localhost:8080",
 ] as const;
 
-export function PreviewTab({ suspended }: { suspended: boolean }) {
+export function PreviewTab({ suspended }: { suspended?: boolean }) {
   const { t } = useTranslation();
   const previewUrl = useAppStore((s) => s.workPanelPreviewUrl);
   const setPreviewUrl = useAppStore((s) => s.setWorkPanelPreviewUrl);
@@ -46,6 +46,32 @@ export function PreviewTab({ suspended }: { suspended: boolean }) {
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
   const showToast = useAppStore((s) => s.showToast);
+  const anyModalOverlayOpen = useAppStore((s): boolean => {
+    if (
+      s.commandPaletteOpen ||
+      s.settingsOpen ||
+      s.projectEditorTarget !== null ||
+      s.instructionsModalProjectId !== undefined ||
+      s.memoryModalProjectId !== null ||
+      s.worktreeMergeModalSessionId !== null ||
+      s.worktreeDeleteModalSessionId !== null ||
+      s.closeModalOpen ||
+      s.notificationsOpen ||
+      s.lightboxOpen ||
+      s.cloneModalOpen ||
+      s.onboardingOpen ||
+      s.releaseNotesOpen ||
+      s.liveVoiceOpen ||
+      s.mainView !== "chat"
+    ) {
+      return true;
+    }
+    for (const key in s.openFloatingWidgets) {
+      if (s.openFloatingWidgets[key]) return true;
+    }
+    return false;
+  });
+  const isSuspended = Boolean(suspended || anyModalOverlayOpen);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(false);
@@ -69,7 +95,7 @@ export function PreviewTab({ suspended }: { suspended: boolean }) {
 
   const hasTabs = tabsState.tabs.length > 0;
   const hasActiveUrl = previewUrl.trim().length > 0;
-  const shouldMount = !suspended && (hasTabs || hasActiveUrl);
+  const shouldMount = !isSuspended && (hasTabs || hasActiveUrl);
 
   const { errorCount, warningCount } = useMemo(() => {
     let errors = 0;
@@ -524,7 +550,7 @@ export function PreviewTab({ suspended }: { suspended: boolean }) {
           >
             <Bug className="h-3.5 w-3.5" />
             {consoleBadgeCount > 0 && (
-              <span className="absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-error)] px-1 font-mono text-[9px] font-semibold text-white">
+              <span className="absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-error)] px-1 font-mono text-[9px] font-semibold text-[var(--status-contrast)]">
                 {consoleBadgeCount}
               </span>
             )}
@@ -633,7 +659,7 @@ export function PreviewTab({ suspended }: { suspended: boolean }) {
         ref={containerRef}
         className="flex min-h-0 flex-1 items-center justify-center bg-[var(--bg-canvas)] p-4 text-xs text-[var(--text-muted)]"
       >
-        {suspended ? (
+        {isSuspended ? (
           <div className="flex max-w-[260px] items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-4 py-3 text-[var(--text-secondary)] shadow-sm backdrop-blur-sm">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[var(--text-muted)]">
               <Pause className="h-3.5 w-3.5" />

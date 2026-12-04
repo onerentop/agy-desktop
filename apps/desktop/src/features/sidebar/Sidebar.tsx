@@ -49,6 +49,26 @@ import { collectAncestorIds } from "../subagents/sessionTreeUtils.ts";
 import { SessionHoverCard } from "./SessionHoverCard.tsx";
 
 const PAGE_LIMIT = 10;
+const EMPTY_SESSIONS: Session[] = [];
+
+function useBoardBadgeCount(): number {
+  const runningSessions = useAppStore((s) => s.runningSessions);
+  const pendingPermissionsBySession = useAppStore((s) => s.pendingPermissionsBySession);
+  const pendingAsksBySession = useAppStore((s) => s.pendingAsksBySession);
+
+  return useMemo(() => {
+    const runningCount = Object.values(runningSessions).filter(Boolean).length;
+    const permCount = Object.values(pendingPermissionsBySession).reduce(
+      (acc, list) => acc + (list?.length ?? 0),
+      0,
+    );
+    const askCount = Object.values(pendingAsksBySession).reduce(
+      (acc, list) => acc + (list?.length ?? 0),
+      0,
+    );
+    return runningCount + permCount + askCount;
+  }, [runningSessions, pendingPermissionsBySession, pendingAsksBySession]);
+}
 
 function formatRelativeTime(ts: number, t: TFunction) {
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
@@ -81,9 +101,165 @@ function sortSessions(list: Session[], sortMode: SessionSortMode): Session[] {
 }
 
 export function Sidebar() {
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  return sidebarCollapsed ? <CollapsedSidebar /> : <ExpandedSidebar />;
+}
+
+function CollapsedSidebar() {
+  const { t, i18n } = useTranslation();
+  const config = useAppStore((s) => s.config);
+  const mainView = useAppStore((s) => s.mainView);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const reviewQueueCount = useAppStore((s) => s.reviewQueueCount);
+  const boardBadgeCount = useBoardBadgeCount();
+
+  const createSession = useAppStore((s) => s.createSession);
+  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
+  const openProjectDialog = useAppStore((s) => s.openProjectDialog);
+  const openBoard = useAppStore((s) => s.openBoard);
+  const closeBoard = useAppStore((s) => s.closeBoard);
+  const openProjectsPage = useAppStore((s) => s.openProjectsPage);
+  const closeProjectsPage = useAppStore((s) => s.closeProjectsPage);
+  const openScheduled = useAppStore((s) => s.openScheduled);
+  const closeScheduled = useAppStore((s) => s.closeScheduled);
+  const openReviewQueue = useAppStore((s) => s.openReviewQueue);
+  const closeReviewQueue = useAppStore((s) => s.closeReviewQueue);
+  const openExtensions = useAppStore((s) => s.openExtensions);
+  const closeExtensions = useAppStore((s) => s.closeExtensions);
+  const openSettings = useAppStore((s) => s.openSettings);
+
+  return (
+    <aside className="prism-sidebar flex w-[48px] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] py-2.5">
+      <div className="flex flex-col items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => void createSession(null, { reuseEmpty: true })}
+          title={t("newSession")}
+          aria-label={t("newSession")}
+          className="flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setCommandPaletteOpen(true)}
+          title={t("search")}
+          aria-label={t("search")}
+          className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <Search className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => void openProjectDialog()}
+          title={t("addProject")}
+          aria-label={t("addProject")}
+          className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <FolderPlus className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="flex flex-col items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => (mainView === "board" ? closeBoard() : openBoard())}
+          title="Activity Board & Usage"
+          aria-label="Activity Board & Usage"
+          className={`relative flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+            mainView === "board"
+              ? "border border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Activity className="h-4 w-4" />
+          {boardBadgeCount > 0 && (
+            <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-running)] px-1 text-[9px] font-semibold text-[var(--status-contrast)]">
+              {boardBadgeCount > 9 ? "9+" : boardBadgeCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => (mainView === "projects" ? closeProjectsPage() : openProjectsPage())}
+          title={t("projectsWorkbenchTitle")}
+          aria-label={t("projectsWorkbenchTitle")}
+          className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+            mainView === "projects"
+              ? "border border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <FolderGit2 className="h-4 w-4" />
+        </button>
+        {config.showScheduledNav && (
+          <button
+            type="button"
+            onClick={() => (mainView === "scheduled" ? closeScheduled() : openScheduled())}
+            title={t("scheduled")}
+            aria-label={t("scheduled")}
+            className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+              mainView === "scheduled"
+                ? "border border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <CalendarClock className="h-4 w-4" />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() =>
+            mainView === "review-queue" ? closeReviewQueue() : openReviewQueue("queue")
+          }
+          title={i18n.language.startsWith("zh") ? "审阅队列" : "Review Queue"}
+          aria-label={i18n.language.startsWith("zh") ? "审阅队列" : "Review Queue"}
+          className={`relative flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+            mainView === "review-queue"
+              ? "border border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Inbox className="h-4 w-4" />
+          {reviewQueueCount > 0 && (
+            <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-warning)] px-1 text-[9px] font-semibold text-[var(--status-contrast)]">
+              {reviewQueueCount > 9 ? "9+" : reviewQueueCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => (mainView === "extensions" ? closeExtensions() : openExtensions())}
+          title={t("extensions")}
+          aria-label={t("extensions")}
+          className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+            mainView === "extensions"
+              ? "border border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Puzzle className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => openSettings()}
+          title={t("settings")}
+          aria-label={t("settings")}
+          className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+            settingsOpen
+              ? "border border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Settings className="h-4 w-4" />
+        </button>
+      </div>
+    </aside>
+  );
+}
+
+function ExpandedSidebar() {
   const { t, i18n } = useTranslation();
   const sidebarWidth = useAppStore((s) => s.sidebarWidth);
-  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const config = useAppStore((s) => s.config);
   const projects = useAppStore((s) => s.projects);
   const allProjects = useAppStore((s) => s.allProjects);
@@ -126,18 +302,7 @@ export function Sidebar() {
   const reviewQueueCount = useAppStore((s) => s.reviewQueueCount);
   const openBoard = useAppStore((s) => s.openBoard);
   const closeBoard = useAppStore((s) => s.closeBoard);
-  const boardBadgeCount = useMemo(() => {
-    const runningCount = Object.values(runningSessions).filter(Boolean).length;
-    const permCount = Object.values(pendingPermissionsBySession).reduce(
-      (acc, list) => acc + (list?.length ?? 0),
-      0,
-    );
-    const askCount = Object.values(pendingAsksBySession).reduce(
-      (acc, list) => acc + (list?.length ?? 0),
-      0,
-    );
-    return runningCount + permCount + askCount;
-  }, [runningSessions, pendingPermissionsBySession, pendingAsksBySession]);
+  const boardBadgeCount = useBoardBadgeCount();
   const worktreeStatusBySession = useAppStore((s) => s.worktreeStatusBySession);
   const createIsolatedSession = useAppStore((s) => s.createIsolatedSession);
   const refreshWorktreeStatus = useAppStore((s) => s.refreshWorktreeStatus);
@@ -377,159 +542,68 @@ export function Sidebar() {
     window.addEventListener("blur", cleanup);
   };
 
-  if (sidebarCollapsed) {
-    return (
-      <aside className="prism-sidebar flex w-[48px] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] py-2.5">
-        <div className="flex flex-col items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void createSession(null, { reuseEmpty: true })}
-            title={t("newSession")}
-            aria-label={t("newSession")}
-            className="flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setCommandPaletteOpen(true)}
-            title={t("search")}
-            aria-label={t("search")}
-            className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <Search className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void openProjectDialog()}
-            title={t("addProject")}
-            aria-label={t("addProject")}
-            className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <FolderPlus className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="flex flex-col items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => (mainView === "board" ? closeBoard() : openBoard())}
-            title="Activity Board & Usage"
-            aria-label="Activity Board & Usage"
-            className={`relative flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-              mainView === "board"
-                ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Activity className="h-4 w-4" />
-            {boardBadgeCount > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-running)] px-1 text-[9px] font-semibold text-[var(--status-contrast)]">
-                {boardBadgeCount > 9 ? "9+" : boardBadgeCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => (mainView === "projects" ? closeProjectsPage() : openProjectsPage())}
-            title={t("projectsWorkbenchTitle")}
-            aria-label={t("projectsWorkbenchTitle")}
-            className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-              mainView === "projects"
-                ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <FolderGit2 className="h-4 w-4" />
-          </button>
-          {config.showScheduledNav && (
-            <button
-              type="button"
-              onClick={() => (mainView === "scheduled" ? closeScheduled() : openScheduled())}
-              title={t("scheduled")}
-              aria-label={t("scheduled")}
-              className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-                mainView === "scheduled"
-                  ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <CalendarClock className="h-4 w-4" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() =>
-              mainView === "review-queue" ? closeReviewQueue() : openReviewQueue("queue")
-            }
-            title={i18n.language.startsWith("zh") ? "审阅队列" : "Review Queue"}
-            aria-label={i18n.language.startsWith("zh") ? "审阅队列" : "Review Queue"}
-            className={`relative flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-              mainView === "review-queue"
-                ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Inbox className="h-4 w-4" />
-            {reviewQueueCount > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-warning)] px-1 text-[9px] font-semibold text-[var(--status-contrast)]">
-                {reviewQueueCount > 9 ? "9+" : reviewQueueCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => (mainView === "extensions" ? closeExtensions() : openExtensions())}
-            title={t("extensions")}
-            aria-label={t("extensions")}
-            className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-              mainView === "extensions"
-                ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Puzzle className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => openSettings()}
-            title={t("settings")}
-            aria-label={t("settings")}
-            className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-              settingsOpen
-                ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Settings className="h-4 w-4" />
-          </button>
-        </div>
-      </aside>
-    );
-  }
+  const visibleRegularSessions = useMemo(() => {
+    const activeNonArchivedIdSet = new Set<string>();
+    for (const s of sessions) {
+      if (!s.isScheduled && !s.archived) activeNonArchivedIdSet.add(s.id);
+    }
+    return sessions.filter((s) => {
+      if (s.isScheduled) return false;
+      if (!s.parentSessionId) return true;
+      // Degrade orphan/archived-parent active child sessions to root so they never vanish
+      return !s.archived && !activeNonArchivedIdSet.has(s.parentSessionId);
+    });
+  }, [sessions]);
 
-  const activeNonArchivedIdSet = new Set<string>();
-  for (const s of sessions) {
-    if (!s.isScheduled && !s.archived) activeNonArchivedIdSet.add(s.id);
-  }
+  const pinnedSessions = useMemo(
+    () =>
+      sortSessions(
+        visibleRegularSessions.filter((s) => s.pinned && !s.archived),
+        sessionSort,
+      ),
+    [visibleRegularSessions, sessionSort],
+  );
 
-  const visibleRegularSessions = sessions.filter((s) => {
-    if (s.isScheduled) return false;
-    if (!s.parentSessionId) return true;
-    // Degrade orphan/archived-parent active child sessions to root so they never vanish
-    return !s.archived && !activeNonArchivedIdSet.has(s.parentSessionId);
-  });
-  const pinnedSessions = sortSessions(
-    visibleRegularSessions.filter((s) => s.pinned && !s.archived),
-    sessionSort,
+  const tempSessions = useMemo(
+    () =>
+      sortSessions(
+        visibleRegularSessions.filter((s) => s.projectId === null && !s.pinned && !s.archived),
+        sessionSort,
+      ),
+    [visibleRegularSessions, sessionSort],
   );
-  const tempSessions = sortSessions(
-    visibleRegularSessions.filter((s) => s.projectId === null && !s.pinned && !s.archived),
-    sessionSort,
+
+  const archivedSessions = useMemo(
+    () =>
+      sortSessions(
+        visibleRegularSessions.filter((s) => s.archived),
+        sessionSort,
+      ),
+    [visibleRegularSessions, sessionSort],
   );
-  const archivedSessions = sortSessions(
-    visibleRegularSessions.filter((s) => s.archived),
-    sessionSort,
-  );
+
+  const { allSessionsByProjectId, sortedSessionsByProjectId } = useMemo(() => {
+    const allMap = new Map<string, Session[]>();
+    const unpinnedMap = new Map<string, Session[]>();
+    for (const s of visibleRegularSessions) {
+      if (s.archived || !s.projectId) continue;
+      const allList = allMap.get(s.projectId);
+      if (allList) allList.push(s);
+      else allMap.set(s.projectId, [s]);
+      if (!s.pinned) {
+        const unpinnedList = unpinnedMap.get(s.projectId);
+        if (unpinnedList) unpinnedList.push(s);
+        else unpinnedMap.set(s.projectId, [s]);
+      }
+    }
+    for (const [projId, list] of unpinnedMap) {
+      unpinnedMap.set(projId, sortSessions(list, sessionSort));
+    }
+    return {
+      allSessionsByProjectId: allMap,
+      sortedSessionsByProjectId: unpinnedMap,
+    };
+  }, [visibleRegularSessions, sessionSort]);
 
   const commitSessionRename = async (sess: Session) => {
     const trimmed = sessionNameDraft.trim().slice(0, 80);
@@ -625,6 +699,8 @@ export function Sidebar() {
               ref={sessionRenameInputRef}
               type="text"
               maxLength={80}
+              autoComplete="off"
+              aria-label={i18n.language.startsWith("zh") ? "重命名会话" : "Rename session"}
               value={sessionNameDraft}
               onChange={(e) => setSessionNameDraft(e.target.value)}
               onBlur={() => void commitSessionRename(sess)}
@@ -798,17 +874,23 @@ export function Sidebar() {
 
                 {/* Rest state: crisp relative timestamp */}
                 <span
-                  className={`text-[10.5px] tabular-nums text-[var(--text-muted)] ${
-                    isMenuOpen ? "hidden" : "group-hover:hidden"
+                  className={`text-[10.5px] tabular-nums text-[var(--text-muted)] transition-opacity ${
+                    isMenuOpen ? "opacity-0" : "group-hover:opacity-0 group-focus-within:opacity-0"
                   }`}
                 >
                   {formatRelativeTime(sess.updatedAt, t)}
                 </span>
 
-                {/* Hover Quick Actions: Pin / Copy Ref / More */}
+                {/* Hover / Focus Quick Actions: Pin / Copy Ref / More */}
                 <div
-                  className={`items-center gap-0.5 ${
-                    isMenuOpen ? "inline-flex" : "hidden group-hover:inline-flex"
+                  className={`absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-0.5 rounded-lg pl-1 transition-opacity ${
+                    isActive
+                      ? "bg-[var(--bg-active)]"
+                      : "bg-[var(--bg-sidebar)] group-hover:bg-[var(--bg-hover)]"
+                  } ${
+                    isMenuOpen
+                      ? "opacity-100 pointer-events-auto"
+                      : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
                   }`}
                 >
                   <button
@@ -841,6 +923,8 @@ export function Sidebar() {
                     type="button"
                     data-sidebar-menu
                     aria-label="Session actions"
+                    aria-expanded={isMenuOpen}
+                    aria-haspopup="menu"
                     onClick={(e) => {
                       e.stopPropagation();
                       setOpenProjectMenuId(null);
@@ -1274,13 +1358,8 @@ export function Sidebar() {
           <div className="flex flex-col gap-1">
             {projects.map((proj) => {
               const isCollapsed = Boolean(collapsedProjects[proj.id]);
-              const allProjSessions = visibleRegularSessions.filter(
-                (s) => s.projectId === proj.id && !s.archived,
-              );
-              const projSessions = sortSessions(
-                allProjSessions.filter((s) => !s.pinned),
-                sessionSort,
-              );
+              const allProjSessions = allSessionsByProjectId.get(proj.id) ?? EMPTY_SESSIONS;
+              const projSessions = sortedSessionsByProjectId.get(proj.id) ?? EMPTY_SESSIONS;
               const showAll = Boolean(expandedLimits[proj.id]);
               const visibleSessions = showAll ? projSessions : projSessions.slice(0, PAGE_LIMIT);
               const hiddenCount = projSessions.length - visibleSessions.length;
@@ -1311,6 +1390,8 @@ export function Sidebar() {
                         ref={projectRenameInputRef}
                         type="text"
                         maxLength={80}
+                        autoComplete="off"
+                        aria-label={i18n.language.startsWith("zh") ? "重命名项目" : "Rename project"}
                         value={projectNameDraft}
                         onChange={(e) => setProjectNameDraft(e.target.value)}
                         onBlur={() => void commitProjectRename(proj)}
@@ -1412,6 +1493,8 @@ export function Sidebar() {
                             type="button"
                             data-sidebar-menu
                             aria-label="Project actions"
+                            aria-expanded={isProjMenuOpen}
+                            aria-haspopup="menu"
                             onClick={(e) => {
                               e.stopPropagation();
                               setOpenSessionMenuId(null);
@@ -1796,12 +1879,30 @@ export function Sidebar() {
         </button>
       </div>
 
-      {/* Resize handle (double-click resets to 275px) */}
+      {/* Resize handle (double-click or Enter resets to 275px) */}
       <hr
+        role="separator"
+        tabIndex={0}
+        aria-label={i18n.language.startsWith("zh") ? "调整侧边栏宽度" : "Resize sidebar"}
         aria-orientation="vertical"
+        aria-valuenow={sidebarWidth}
+        aria-valuemin={200}
+        aria-valuemax={480}
         onMouseDown={onMouseDownResize}
         onDoubleClick={resetSidebarWidth}
-        className="absolute top-0 right-0 m-0 h-full w-1 cursor-col-resize border-0 bg-transparent transition-colors hover:bg-[var(--border-strong)]"
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            setSidebarWidth(Math.max(200, Math.min(480, sidebarWidth - 16)));
+          } else if (e.key === "ArrowRight") {
+            e.preventDefault();
+            setSidebarWidth(Math.max(200, Math.min(480, sidebarWidth + 16)));
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            resetSidebarWidth();
+          }
+        }}
+        className="absolute top-0 right-0 m-0 h-full w-1 cursor-col-resize border-0 bg-transparent transition-colors hover:bg-[var(--border-strong)] focus-visible:bg-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
       />
 
       {hoveredSession && !openSessionMenuId && !openProjectMenuId && (

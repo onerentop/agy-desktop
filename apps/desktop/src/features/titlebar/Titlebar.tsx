@@ -95,6 +95,7 @@ export function Titlebar() {
   const [titleDraft, setTitleDraft] = useState("");
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const exportMenuTriggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!exportMenuOpen) return;
@@ -106,6 +107,7 @@ export function Titlebar() {
       if (ev.key === "Escape") {
         ev.preventDefault();
         setExportMenuOpen(false);
+        exportMenuTriggerRef.current?.focus();
       }
     };
     window.addEventListener("mousedown", onDown);
@@ -218,6 +220,8 @@ export function Titlebar() {
                   type="text"
                   value={titleDraft}
                   maxLength={80}
+                  aria-label={t("rename")}
+                  autoComplete="off"
                   onChange={(e) => setTitleDraft(e.target.value)}
                   onBlur={() => void commitTitle()}
                   onKeyDown={(e) => {
@@ -297,7 +301,7 @@ export function Titlebar() {
                   showToast(err instanceof Error ? err.message : String(err), "error");
                 }
               }}
-              className="inline-flex h-full items-center gap-1 bg-[var(--status-error)] px-2 font-semibold text-white transition-opacity hover:opacity-90"
+              className="inline-flex h-full items-center gap-1 bg-[var(--status-error)] px-2 font-semibold text-[var(--status-contrast)] transition-opacity hover:opacity-90"
             >
               <OctagonAlert className="h-3 w-3" />
               <span>{t("computerEmergencyStopBtn")}</span>
@@ -341,10 +345,13 @@ export function Titlebar() {
         {activeSession && (
           <div className="relative" data-export-menu>
             <button
+              ref={exportMenuTriggerRef}
               type="button"
               onClick={() => setExportMenuOpen((v) => !v)}
               title={t("exportMarkdown")}
               aria-label={t("exportMarkdown")}
+              aria-expanded={exportMenuOpen}
+              aria-haspopup="menu"
               className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
                 exportMenuOpen
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs"
@@ -368,7 +375,7 @@ export function Titlebar() {
                   title={t("copySessionRefTooltip")}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
-                  <Link2 className="h-3.5 w-3.5 text-indigo-400" />
+                  <Link2 className="h-3.5 w-3.5 text-[var(--status-approval)]" />
                   <span>{t("copySessionRef")}</span>
                 </button>
                 <button
@@ -381,7 +388,7 @@ export function Titlebar() {
                   title={t("copySessionContextTooltip")}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
-                  <ClipboardCopy className="h-3.5 w-3.5 text-emerald-400" />
+                  <ClipboardCopy className="h-3.5 w-3.5 text-[var(--status-success)]" />
                   <span>{t("copySessionContext")}</span>
                 </button>
                 <div className="my-1 h-px bg-[var(--border-subtle)]" />
@@ -419,7 +426,7 @@ export function Titlebar() {
                   }}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
-                  <FileText className="h-3.5 w-3.5 text-rose-400" />
+                  <FileText className="h-3.5 w-3.5 text-[var(--status-error)]" />
                   <span>{t("exportPdf")}</span>
                 </button>
                 <button
@@ -431,7 +438,7 @@ export function Titlebar() {
                   }}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
-                  <ImageIcon className="h-3.5 w-3.5 text-sky-400" />
+                  <ImageIcon className="h-3.5 w-3.5 text-[var(--prism-2)]" />
                   <span>{t("exportPng")}</span>
                 </button>
               </div>

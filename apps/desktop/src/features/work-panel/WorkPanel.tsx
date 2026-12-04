@@ -12,15 +12,18 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore, type WorkPanelTab } from "../../stores/appStore.ts";
 import { SandboxedPluginFrame } from "../extensions/SandboxedPluginFrame.tsx";
-import { FilesTab } from "./FilesTab.tsx";
-import { PreviewTab } from "./PreviewTab.tsx";
-import { ReviewTab } from "./ReviewTab.tsx";
-import { SideChatTab } from "./SideChatTab.tsx";
-import { WorkersTab } from "./WorkersTab.tsx";
+
+const FilesTab = lazy(() => import("./FilesTab.tsx").then((m) => ({ default: m.FilesTab })));
+const PreviewTab = lazy(() => import("./PreviewTab.tsx").then((m) => ({ default: m.PreviewTab })));
+const ReviewTab = lazy(() => import("./ReviewTab.tsx").then((m) => ({ default: m.ReviewTab })));
+const SideChatTab = lazy(() =>
+  import("./SideChatTab.tsx").then((m) => ({ default: m.SideChatTab })),
+);
+const WorkersTab = lazy(() => import("./WorkersTab.tsx").then((m) => ({ default: m.WorkersTab })));
 
 const CORE_TABS = [
   { id: "review", icon: GitCompareArrows },
@@ -36,22 +39,6 @@ export function WorkPanel() {
   const workPanelTab = useAppStore((s) => s.workPanelTab);
   const workPanelWidth = useAppStore((s) => s.workPanelWidth);
   const workPanelMaximized = useAppStore((s) => s.workPanelMaximized);
-  const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
-  const settingsOpen = useAppStore((s) => s.settingsOpen);
-  const projectEditorTarget = useAppStore((s) => s.projectEditorTarget);
-  const instructionsModalProjectId = useAppStore((s) => s.instructionsModalProjectId);
-  const memoryModalProjectId = useAppStore((s) => s.memoryModalProjectId);
-  const worktreeMergeModalSessionId = useAppStore((s) => s.worktreeMergeModalSessionId);
-  const worktreeDeleteModalSessionId = useAppStore((s) => s.worktreeDeleteModalSessionId);
-  const closeModalOpen = useAppStore((s) => s.closeModalOpen);
-  const notificationsOpen = useAppStore((s) => s.notificationsOpen);
-  const lightboxOpen = useAppStore((s) => s.lightboxOpen);
-  const cloneModalOpen = useAppStore((s) => s.cloneModalOpen);
-  const onboardingOpen = useAppStore((s) => s.onboardingOpen);
-  const releaseNotesOpen = useAppStore((s) => s.releaseNotesOpen);
-  const liveVoiceOpen = useAppStore((s) => s.liveVoiceOpen);
-  const openFloatingWidgets = useAppStore((s) => s.openFloatingWidgets);
-  const mainView = useAppStore((s) => s.mainView);
   const plugins = useAppStore((s) => s.plugins);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const sessions = useAppStore((s) => s.sessions);
@@ -134,25 +121,7 @@ export function WorkPanel() {
       ]
     : (activeProject?.roots ?? []);
 
-  const anyModalOverlayOpen =
-    commandPaletteOpen ||
-    settingsOpen ||
-    projectEditorTarget !== null ||
-    instructionsModalProjectId !== undefined ||
-    memoryModalProjectId !== null ||
-    worktreeMergeModalSessionId !== null ||
-    worktreeDeleteModalSessionId !== null ||
-    closeModalOpen ||
-    notificationsOpen ||
-    lightboxOpen ||
-    cloneModalOpen ||
-    onboardingOpen ||
-    releaseNotesOpen ||
-    liveVoiceOpen ||
-    tabMenu !== null ||
-    isResizing ||
-    Object.values(openFloatingWidgets).some(Boolean) ||
-    mainView !== "chat";
+  const previewLocalSuspended = tabMenu !== null || isResizing;
 
   const activePluginView = pluginViews.find((v) => v.tabId === workPanelTab) ?? null;
   const effectiveWorkerParentId = activeSession?.parentSessionId ?? activeSessionId;
@@ -226,6 +195,8 @@ export function WorkPanel() {
               <button
                 key={tab}
                 type="button"
+                aria-haspopup="menu"
+                aria-expanded={tabMenu?.tab === tab}
                 onClick={() => setWorkPanelTab(tab)}
                 onContextMenu={(ev) => {
                   ev.preventDefault();
@@ -249,7 +220,7 @@ export function WorkPanel() {
                   <span
                     className={`rounded-full px-1.5 py-0 font-mono text-[9.5px] leading-4 ${
                       active
-                        ? "bg-indigo-500/20 text-indigo-300"
+                        ? "bg-[var(--prism-chip-bg)] text-[var(--prism-1)]"
                         : "bg-[var(--ds-tile)] text-[var(--text-muted)]"
                     }`}
                   >
@@ -265,6 +236,8 @@ export function WorkPanel() {
               <button
                 key={pv.tabId}
                 type="button"
+                aria-haspopup="menu"
+                aria-expanded={tabMenu?.tab === pv.tabId}
                 onClick={() => setWorkPanelTab(pv.tabId)}
                 onContextMenu={(ev) => {
                   ev.preventDefault();
@@ -309,31 +282,33 @@ export function WorkPanel() {
 
       {/* Tab Body */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {workPanelTab === "review" && (
-          <ReviewTab
-            key={`review-${refreshNonce}`}
-            session={activeSession}
-            projectPath={effectiveProjectPath}
-            mainProjectPath={mainProjectPath}
-          />
-        )}
-        {workPanelTab === "files" && (
-          <FilesTab
-            key={`files-${refreshNonce}`}
-            projectPath={effectiveProjectPath}
-            roots={effectiveRoots}
-          />
-        )}
-        {workPanelTab === "preview" && <PreviewTab suspended={anyModalOverlayOpen} />}
-        {workPanelTab === "workers" && (
-          <WorkersTab key={`workers-${refreshNonce}`} parentSessionId={effectiveWorkerParentId} />
-        )}
-        {workPanelTab === "side-chat" && (
-          <SideChatTab
-            key={`side-chat-${activeSession?.id ?? "none"}-${refreshNonce}`}
-            session={activeSession}
-          />
-        )}
+        <Suspense fallback={null}>
+          {workPanelTab === "review" && (
+            <ReviewTab
+              key={`review-${refreshNonce}`}
+              session={activeSession}
+              projectPath={effectiveProjectPath}
+              mainProjectPath={mainProjectPath}
+            />
+          )}
+          {workPanelTab === "files" && (
+            <FilesTab
+              key={`files-${refreshNonce}`}
+              projectPath={effectiveProjectPath}
+              roots={effectiveRoots}
+            />
+          )}
+          {workPanelTab === "preview" && <PreviewTab suspended={previewLocalSuspended} />}
+          {workPanelTab === "workers" && (
+            <WorkersTab key={`workers-${refreshNonce}`} parentSessionId={effectiveWorkerParentId} />
+          )}
+          {workPanelTab === "side-chat" && (
+            <SideChatTab
+              key={`side-chat-${activeSession?.id ?? "none"}-${refreshNonce}`}
+              session={activeSession}
+            />
+          )}
+        </Suspense>
         {activePluginView && (
           <SandboxedPluginFrame
             key={`${activePluginView.tabId}-${refreshNonce}`}

@@ -5,9 +5,9 @@
  * ========================================================================== */
 
 :root {
-  --prism-spring-snappy: cubic-bezier(0.22, 1.28, 0.36, 1);
-  --prism-spring-gentle: cubic-bezier(0.18, 1.12, 0.32, 1);
-  --prism-spring-soft: cubic-bezier(0.25, 1.04, 0.4, 1);
+  --prism-spring-snappy: cubic-bezier(0.2, 0, 0, 1);
+  --prism-spring-gentle: cubic-bezier(0.22, 1, 0.36, 1);
+  --prism-spring-soft: cubic-bezier(0.25, 1, 0.5, 1);
   --prism-1: #818cf8;
   --prism-2: #38bdf8;
   --prism-3: #c084fc;
@@ -716,11 +716,13 @@
     box-shadow 0.28s ease;
 }
 
-:root[data-prism-effects="on"] .prism-spring-btn:hover {
-  transform: translateY(-1px);
+@media (hover: hover) {
+  :root[data-prism-effects="on"] .prism-spring-btn:not(:disabled):hover {
+    transform: translateY(-1px);
+  }
 }
 
-:root[data-prism-effects="on"] .prism-spring-btn:active {
+:root[data-prism-effects="on"] .prism-spring-btn:not(:disabled):active {
   transform: scale(0.96);
 }
 
@@ -741,8 +743,10 @@
 
 /* Animate SVG wave only on hover; while running use a lightweight static accent border instead of
    60fps clipPath SVG repaints. */
-.prism-vial-btn:hover .prism-vial-wave-active {
-  animation: prismVialSlosh 3.2s ease-in-out infinite;
+@media (hover: hover) {
+  .prism-vial-btn:hover .prism-vial-wave-active {
+    animation: prismVialSlosh 3.2s ease-in-out infinite;
+  }
 }
 
 .prism-vial-btn[data-running="true"] {
@@ -778,14 +782,19 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  :root[data-prism-effects="on"] .prism-composer,
   :root[data-prism-effects="on"] .prism-composer[data-running="true"],
+  :root[data-prism-effects="on"] .prism-composer[data-running="true"]::after,
   :root[data-prism-effects="on"] .prism-thought-panel,
   :root[data-prism-effects="on"] [data-composer-popover] > [role="dialog"],
   :root[data-prism-effects="on"] .prism-spring-enter,
+  :root[data-prism-effects="on"] .prism-spring-btn,
+  .prism-vial-wave,
   .prism-vial-btn:hover .prism-vial-wave-active,
   .prism-vial-btn[data-running="true"] .prism-vial-wave-active,
   .prism-mascot-running,
   .prism-mascot-rainbow {
-    animation: none;
+    animation: none !important;
+    transition: none !important;
   }
 }

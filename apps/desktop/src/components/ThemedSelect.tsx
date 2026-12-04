@@ -1,5 +1,5 @@
 import { ChevronDown } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { type Ref, useCallback, useEffect, useId, useRef, useState } from "react";
 
 export interface ThemedSelectOption {
   value: string;
@@ -7,6 +7,7 @@ export interface ThemedSelectOption {
 }
 
 export function ThemedSelect({
+  ref,
   label,
   ariaLabel,
   value,
@@ -16,6 +17,7 @@ export function ThemedSelect({
   compact,
   triggerClassName,
 }: {
+  ref?: Ref<HTMLButtonElement>;
   label?: string;
   ariaLabel?: string;
   value: string;
@@ -32,6 +34,24 @@ export function ThemedSelect({
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const listboxId = useId();
   const labelId = useId();
+
+  const setTriggerRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      triggerRef.current = node;
+      if (typeof ref === "function") {
+        ref(node);
+      } else if (ref) {
+        ref.current = node;
+      }
+    },
+    [ref],
+  );
+
+  useEffect(() => {
+    if (optionRefs.current.length > options.length) {
+      optionRefs.current.length = options.length;
+    }
+  }, [options.length]);
 
   const selectedIndex = options.findIndex((o) => o.value === value);
   const current = options[selectedIndex] ?? options[0];
@@ -136,6 +156,11 @@ export function ThemedSelect({
     <div
       ref={rootRef}
       onKeyDown={handleKeyDown}
+      onBlur={(e) => {
+        if (open && !rootRef.current?.contains(e.relatedTarget as Node | null)) {
+          closeMenu(false);
+        }
+      }}
       className="relative flex flex-col gap-1 text-xs"
     >
       {label && (
@@ -144,7 +169,7 @@ export function ThemedSelect({
         </span>
       )}
       <button
-        ref={triggerRef}
+        ref={setTriggerRef}
         type="button"
         disabled={disabled}
         aria-haspopup="listbox"
@@ -154,7 +179,7 @@ export function ThemedSelect({
         aria-labelledby={label ? labelId : undefined}
         aria-label={!label ? (ariaLabel ?? current?.label ?? "选择选项") : ariaLabel}
         onClick={() => (open ? closeMenu(false) : openMenu())}
-        className={`flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left text-xs text-[var(--text-primary)] outline-none hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] disabled:opacity-50 ${
+        className={`flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left text-xs text-[var(--text-primary)] outline-none hover:border-[var(--border-strong)] focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--accent-neutral)]/25 disabled:opacity-50 ${
           compact ? "h-8 max-w-[200px] px-2.5" : "px-3 py-1.5"
         } ${triggerClassName ?? ""}`}
       >

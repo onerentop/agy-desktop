@@ -1,16 +1,12 @@
 import {
   type AttachmentInput,
   buildSelectableModelCatalog,
-  CUSTOM_ORCHESTRATOR_MODEL_ID,
-  filterVisibleProviderModels,
   formatAgyEffortLabel,
   formatSessionContextUri,
-  getSupportedEffortsForModel,
   isAnyOrchestratorModel,
   isCloudOrchestratorModel,
   isConfiguredProviderInstance,
   isCustomOrchestratorModel,
-  type ModelOption,
   type PermissionMode,
   parseSessionContextRefs,
   type QueuedPromptItem,
@@ -32,17 +28,15 @@ import {
   Mic,
   Paperclip,
   Plus,
-  RefreshCw,
   Search,
   Settings,
   Shield,
   Sparkles,
   Square,
-  Star,
   X,
   Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { extractFollowUpSuggestions } from "../../lib/followUpSuggestions.ts";
 import { buildImageGenerationPrompt } from "../../lib/imageControlUtils.ts";
@@ -55,11 +49,8 @@ import { PrismComposerMascots } from "../prism/PrismMascot.tsx";
 import { VoiceOverlay } from "../voice/VoiceOverlay.tsx";
 import { ContextUsagePopover } from "./ContextUsagePopover.tsx";
 import { ImageGenPopover } from "./ImageGenPopover.tsx";
+import { ModelPickerPopover } from "./ModelPickerPopover.tsx";
 import { PromptCachePill } from "./PromptCachePill.tsx";
-import {
-  getProviderAccentCssVar,
-  getProviderShortBadge,
-} from "../settings/providers/providerPresets.ts";
 
 const BUILTIN_SLASH_COMMANDS: Array<{ name: string; description: string }> = [
   { name: "new", description: "Start a new session" },
@@ -103,7 +94,25 @@ const EMPTY_DRAFT: SessionDraft = { text: "", attachments: [] };
 const EMPTY_QUEUED_PROMPTS: QueuedPromptItem[] = [];
 const EMPTY_INPUT_HISTORY: string[] = [];
 
-export function Composer({
+interface SlashMatchItem {
+  name: string;
+  description?: string;
+  group: "commands" | "skills";
+}
+
+interface AtMatchItem {
+  value: string;
+  label: string;
+  description?: string;
+  group: "subagents" | "sessions" | "folders" | "files";
+  sessionId?: string;
+}
+
+const EMPTY_SLASH_MATCHES: SlashMatchItem[] = [];
+const EMPTY_AT_MATCHES: AtMatchItem[] = [];
+const AT_SEARCH_DEBOUNCE_MS = 140;
+
+export const Composer = memo(function Composer({
   session,
   projectPath,
   lockedByPendingPlan = false,
@@ -148,11 +157,19 @@ export function Composer({
   const recordClipboardEntry = useAppStore((s) => s.recordClipboardEntry);
   const createSession = useAppStore((s) => s.createSession);
   const switchSessionBackend = useAppStore((s) => s.switchSessionBackend);
-  const refreshBackendModels = useAppStore((s) => s.refreshBackendModels);
   const openSettings = useAppStore((s) => s.openSettings);
   const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
   const showToast = useAppStore((s) => s.showToast);
-  const blocks = useAppStore((s) => s.blocks);
+  const hasAnyBlocks = useAppStore((s) => s.blocks.length > 0);
+  const lastAssistantText = useAppStore((s) => {
+    for (let i = s.blocks.length - 1; i >= 0; i -= 1) {
+      const b = s.blocks[i];
+      if (b && b.role === "assistant" && b.kind === "text" && typeof b.payload.text === "string") {
+        return b.payload.text;
+      }
+    }
+    return "";
+  });
   const compactSession = useAppStore((s) => s.compactSession);
   const isCompacting = useAppStore((s) => s.compactingSessions[session.id] === true);
 
@@ -177,45 +194,29 @@ export function Composer({
     [backends, effectiveBackendId],
   );
   const showBackendChip = effectiveBackendId !== "antigravity" || availableBackends.length > 1;
-  const toggleFavoriteBackendModel = useAppStore((s) => s.toggleFavoriteBackendModel);
-  const [pickerProviderTab, setPickerProviderTab] = useState<string>(effectiveBackendId);
-  const isBlankSession = blocks.length === 0 && !isRunning;
+  const isBlankSession = !hasAnyBlocks && !isRunning;
   const [largeTexts, setLargeTexts] = useState<LargeTextChip[]>([]);
   const [sessionChips, setSessionChips] = useState<SessionContextChip[]>([]);
   const [clipboardQuery, setClipboardQuery] = useState("");
-  const [dictating, setDictating] = useState(false);
+  const [dictatingRequested, setDictatingRequested] = useState(false);
+  const dictating = dictatingRequested && Boolean(config.voice?.enabled) && !lockedByPendingPlan;
   const [steeringQueueId, setSteeringQueueId] = useState<string | null>(null);
 
   const text = draft.text;
   const attachments = draft.attachments;
 
-  const [slashMatches, setSlashMatches] = useState<
-    Array<{ name: string; description?: string; group: "commands" | "skills" }>
-  >([]);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
 
-  const [atMatches, setAtMatches] = useState<
-    Array<{
-      value: string;
-      label: string;
-      description?: string;
-      group: "subagents" | "sessions" | "folders" | "files";
-      sessionId?: string;
-    }>
-  >([]);
+  const [atFileMatches, setAtFileMatches] = useState<AtMatchItem[]>(EMPTY_AT_MATCHES);
   const [fileIndex, setFileIndex] = useState(0);
   const [fileDismissed, setFileDismissed] = useState(false);
 
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
-  const [modelSearch, setModelSearch] = useState("");
-  const [customModelDraft, setCustomModelDraft] = useState("");
-  const [syncingBackendModels, setSyncingBackendModels] = useState(false);
   const [historyCursor, setHistoryCursor] = useState<number | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const modelSearchInputRef = useRef<HTMLInputElement>(null);
   const wasEmptyBeforeCompRef = useRef(false);
   const sendingRef = useRef(false);
 
@@ -274,21 +275,6 @@ export function Composer({
     (isCloudOrchestratorModel(session.modelId) || agyOnlyModelIdSet.has(session.modelId))
       ? null
       : session.modelId;
-
-  const agyFullCatalog = useMemo(
-    () =>
-      buildSelectableModelCatalog(
-        models,
-        config.orchestratorSettings,
-        sessionOrchOverride,
-        config.cachedCliModelLabels,
-        {
-          sessionBackendId: "antigravity",
-          backendLabels,
-        },
-      ),
-    [models, config.orchestratorSettings, sessionOrchOverride, config.cachedCliModelLabels, backendLabels],
-  );
 
   const selectableModels = useMemo(() => {
     const fullCatalog = buildSelectableModelCatalog(
@@ -411,52 +397,6 @@ export function Composer({
     const effort = thoughtLevel ? formatAgyEffortLabel(thoughtLevel) : "";
     return effort ? `${shortName} · ${effort}` : shortName;
   }, [effectiveOrchPair, t]);
-  const effectivePlannerBackendId =
-    sessionOrchOverride?.plannerBackendId ??
-    config.orchestratorSettings.plannerBackendId ??
-    effectiveBackendId;
-  const isEffectivePlannerAgy = effectivePlannerBackendId === "antigravity";
-
-  const plannerOverrideOptions = useMemo(() => {
-    const opts: Array<{
-      key: string;
-      modelId: string;
-      thoughtLevel: string | null;
-      label: string;
-    }> = [];
-    const sourceModels =
-      effectivePlannerBackendId === "antigravity"
-        ? models
-        : (resolvedBackendModelsMap[effectivePlannerBackendId] ?? []);
-    for (const m of sourceModels) {
-      if (isAnyOrchestratorModel(m)) continue;
-      const efforts =
-        effectivePlannerBackendId === "antigravity"
-          ? getSupportedEffortsForModel(m, config.cachedCliModelLabels)
-          : m.thoughtLevels.map((lvl) => ({ value: lvl.value, label: lvl.label }));
-      if (efforts.length === 0) {
-        opts.push({
-          key: `${m.id}::`,
-          modelId: m.id,
-          thoughtLevel: null,
-          label: m.name,
-        });
-      } else {
-        for (const eff of efforts) {
-          opts.push({
-            key: `${m.id}::${eff.value}`,
-            modelId: m.id,
-            thoughtLevel: eff.value,
-            label: `${m.name} (${eff.label})`,
-          });
-        }
-      }
-    }
-    return opts;
-  }, [models, resolvedBackendModelsMap, effectivePlannerBackendId, config.cachedCliModelLabels]);
-  const selectedPlannerOverrideKey = sessionOrchOverride?.plannerModelId
-    ? `${sessionOrchOverride.plannerModelId}::${sessionOrchOverride.plannerThoughtLevel ?? ""}`
-    : "";
   const hasContent =
     text.trim().length > 0 ||
     attachments.length > 0 ||
@@ -507,10 +447,11 @@ export function Composer({
       setHistoryCursor(null);
       setSlashDismissed(false);
       setFileDismissed(false);
+      setAtFileMatches(EMPTY_AT_MATCHES);
       setLargeTexts([]);
       setSessionChips([]);
       setClipboardQuery("");
-      setDictating(false);
+      setDictatingRequested(false);
     }
   }, [session.id]);
 
@@ -530,19 +471,6 @@ export function Composer({
     },
     [session.id, sessions],
   );
-
-  // Close inline dictation if voice is disabled or plan approval locks the composer
-  useEffect(() => {
-    if (dictating && (!config.voice?.enabled || lockedByPendingPlan)) {
-      setDictating(false);
-    }
-  }, [dictating, config.voice?.enabled, lockedByPendingPlan]);
-
-  useEffect(() => {
-    if (openPopover === "model") {
-      modelSearchInputRef.current?.focus();
-    }
-  }, [openPopover]);
 
   // Consume external text insertions (e.g., Insert @path or cross-session URI from Work Panel)
   useEffect(() => {
@@ -586,144 +514,148 @@ export function Composer({
     };
   }, [openPopover]);
 
-  // Detect `/` slash commands + enabled skills OR `@` subagents + workspace file mentions
-  useEffect(() => {
-    if (lockedByPendingPlan) {
-      setSlashMatches([]);
-      setAtMatches([]);
-      return;
+  // Derive `/` slash commands + enabled skills synchronously during render
+  const slashMatches = useMemo<SlashMatchItem[]>(() => {
+    if (lockedByPendingPlan || slashDismissed || !text.startsWith("/") || text.includes(" ")) {
+      return EMPTY_SLASH_MATCHES;
     }
+    const q = text.slice(1).toLowerCase();
+    const cmdHits = mergedCommands
+      .filter((c) => c.name.toLowerCase().includes(q))
+      .slice(0, 6)
+      .map((c) => ({ ...c, group: "commands" as const }));
+    const skillHits = skills
+      .filter(
+        (sk) =>
+          sk.enabled &&
+          (`skill:${sk.name}`.toLowerCase().includes(q) ||
+            sk.name.toLowerCase().includes(q) ||
+            sk.description.toLowerCase().includes(q)),
+      )
+      .slice(0, 8)
+      .map((sk) => ({
+        name: `skill:${sk.name}`,
+        description: sk.description,
+        group: "skills" as const,
+      }));
+    return [...cmdHits, ...skillHits];
+  }, [lockedByPendingPlan, slashDismissed, text, mergedCommands, skills]);
 
-    if (text.startsWith("/") && !text.includes(" ") && !slashDismissed) {
-      const q = text.slice(1).toLowerCase();
-      const cmdHits = mergedCommands
-        .filter((c) => c.name.toLowerCase().includes(q))
-        .slice(0, 6)
-        .map((c) => ({ ...c, group: "commands" as const }));
-      const skillHits = skills
-        .filter(
-          (sk) =>
-            sk.enabled &&
-            (`skill:${sk.name}`.toLowerCase().includes(q) ||
-              sk.name.toLowerCase().includes(q) ||
-              sk.description.toLowerCase().includes(q)),
-        )
-        .slice(0, 8)
-        .map((sk) => ({
-          name: `skill:${sk.name}`,
-          description: sk.description,
-          group: "skills" as const,
-        }));
-      setSlashMatches([...cmdHits, ...skillHits]);
-      setSlashIndex(0);
-      setAtMatches([]);
-      return;
-    }
-    setSlashMatches([]);
+  const activeSlashIndex =
+    slashMatches.length > 0 ? Math.min(slashIndex, slashMatches.length - 1) : 0;
 
+  // Detect `@` mention query synchronously
+  const activeAtQuery = useMemo(() => {
+    if (lockedByPendingPlan || fileDismissed || slashMatches.length > 0) return null;
     const atMatch = /@([^\s@]*)$/.exec(text);
-    if (atMatch && !fileDismissed) {
-      const query = (atMatch[1] ?? "").toLowerCase();
-      const scopeRank = (scope?: string) => (scope === "project" ? 3 : scope === "global" ? 2 : 1);
-      const dedupedSubs = new Map<string, (typeof subagents)[number]>();
-      for (const sub of subagents) {
-        if (!sub.enabled) continue;
-        const key = sub.slug.toLowerCase();
-        const prev = dedupedSubs.get(key);
-        if (!prev || scopeRank(sub.scope) >= scopeRank(prev.scope)) {
-          dedupedSubs.set(key, sub);
-        }
+    return atMatch ? (atMatch[1] ?? "").toLowerCase() : null;
+  }, [lockedByPendingPlan, fileDismissed, slashMatches.length, text]);
+
+  // Derive synchronous `@` matches (subagents + sessions)
+  const syncAtMatches = useMemo<AtMatchItem[]>(() => {
+    if (activeAtQuery === null) return EMPTY_AT_MATCHES;
+    const scopeRank = (scope?: string) => (scope === "project" ? 3 : scope === "global" ? 2 : 1);
+    const dedupedSubs = new Map<string, (typeof subagents)[number]>();
+    for (const sub of subagents) {
+      if (!sub.enabled) continue;
+      const key = sub.slug.toLowerCase();
+      const prev = dedupedSubs.get(key);
+      if (!prev || scopeRank(sub.scope) >= scopeRank(prev.scope)) {
+        dedupedSubs.set(key, sub);
       }
-      const subHits = [...dedupedSubs.values()]
-        .filter(
-          (sub) =>
-            `agent:${sub.slug}`.toLowerCase().includes(query) ||
-            sub.slug.toLowerCase().includes(query) ||
-            sub.name.toLowerCase().includes(query),
-        )
-        .slice(0, 8)
-        .map((sub) => {
-          const modelName = sub.model
-            ? (models.find((m) => m.id === sub.model)?.name ?? sub.model)
-            : null;
-          return {
-            value: `agent:${sub.slug}`,
-            label: `@agent:${sub.slug}`,
-            description: modelName ? `${sub.name} · ${modelName}` : sub.name,
-            group: "subagents" as const,
-          };
-        });
+    }
+    const subHits = [...dedupedSubs.values()]
+      .filter(
+        (sub) =>
+          `agent:${sub.slug}`.toLowerCase().includes(activeAtQuery) ||
+          sub.slug.toLowerCase().includes(activeAtQuery) ||
+          sub.name.toLowerCase().includes(activeAtQuery),
+      )
+      .slice(0, 8)
+      .map((sub) => {
+        const modelName = sub.model
+          ? (models.find((m) => m.id === sub.model)?.name ?? sub.model)
+          : null;
+        return {
+          value: `agent:${sub.slug}`,
+          label: `@agent:${sub.slug}`,
+          description: modelName ? `${sub.name} · ${modelName}` : sub.name,
+          group: "subagents" as const,
+        };
+      });
 
-      const sessionHits = sessions
-        .filter((s) => {
-          if (s.id === session.id || s.archived) return false;
-          if (!query) return true;
-          return (
-            `session:${s.id}`.toLowerCase().includes(query) ||
-            s.title.toLowerCase().includes(query) ||
-            s.id.toLowerCase().includes(query) ||
-            "session".includes(query)
-          );
-        })
-        .sort((a, b) => {
-          const aSame = a.projectId === session.projectId ? 1 : 0;
-          const bSame = b.projectId === session.projectId ? 1 : 0;
-          if (aSame !== bSame) return bSame - aSame;
-          return b.updatedAt - a.updatedAt;
-        })
-        .slice(0, 6)
-        .map((s) => ({
-          value: `session:${s.id}`,
-          label: s.title,
-          description: s.worktreeBranch ? `branch: ${s.worktreeBranch}` : s.id.slice(0, 8),
-          group: "sessions" as const,
-          sessionId: s.id,
-        }));
+    const sessionHits = sessions
+      .filter((s) => {
+        if (s.id === session.id || s.archived) return false;
+        if (!activeAtQuery) return true;
+        return (
+          `session:${s.id}`.toLowerCase().includes(activeAtQuery) ||
+          s.title.toLowerCase().includes(activeAtQuery) ||
+          s.id.toLowerCase().includes(activeAtQuery) ||
+          "session".includes(activeAtQuery)
+        );
+      })
+      .sort((a, b) => {
+        const aSame = a.projectId === session.projectId ? 1 : 0;
+        const bSame = b.projectId === session.projectId ? 1 : 0;
+        if (aSame !== bSame) return bSame - aSame;
+        return b.updatedAt - a.updatedAt;
+      })
+      .slice(0, 6)
+      .map((s) => ({
+        value: `session:${s.id}`,
+        label: s.title,
+        description: s.worktreeBranch ? `branch: ${s.worktreeBranch}` : s.id.slice(0, 8),
+        group: "sessions" as const,
+        sessionId: s.id,
+      }));
 
-      if (!projectPath) {
-        setAtMatches([...subHits, ...sessionHits]);
-        setFileIndex(0);
-        return;
-      }
+    return [...subHits, ...sessionHits];
+  }, [activeAtQuery, subagents, models, sessions, session.id, session.projectId]);
 
-      let active = true;
+  // Debounced workspace file/folder search IPC for `@` mentions with stale-request cancellation
+  useEffect(() => {
+    if (activeAtQuery === null || !projectPath) {
+      setAtFileMatches((prev) => (prev.length === 0 ? prev : EMPTY_AT_MATCHES));
+      return;
+    }
+
+    let active = true;
+    const timer = window.setTimeout(() => {
       void Promise.all([
-        window.agyDesktop.files.searchDirs(projectPath, query, 6).catch(() => []),
-        window.agyDesktop.files.searchNames(projectPath, query, 10).catch(() => []),
+        window.agyDesktop.files.searchDirs(projectPath, activeAtQuery, 6).catch(() => []),
+        window.agyDesktop.files.searchNames(projectPath, activeAtQuery, 10).catch(() => []),
       ]).then(([dirs, files]) => {
         if (!active) return;
-        const folderHits = dirs.map((relDir) => ({
+        const folderHits: AtMatchItem[] = dirs.map((relDir) => ({
           value: relDir,
           label: relDir,
           group: "folders" as const,
         }));
-        const fileHits = files.map((relPath) => ({
+        const fileHits: AtMatchItem[] = files.map((relPath) => ({
           value: relPath,
           label: relPath,
           group: "files" as const,
         }));
-        setAtMatches([...subHits, ...sessionHits, ...folderHits, ...fileHits]);
+        setAtFileMatches([...folderHits, ...fileHits]);
         setFileIndex(0);
       });
-      return () => {
-        active = false;
-      };
-    }
-    setAtMatches([]);
-  }, [
-    text,
-    mergedCommands,
-    skills,
-    subagents,
-    sessions,
-    session.id,
-    session.projectId,
-    models,
-    projectPath,
-    slashDismissed,
-    fileDismissed,
-    lockedByPendingPlan,
-  ]);
+    }, AT_SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [activeAtQuery, projectPath]);
+
+  const atMatches = useMemo<AtMatchItem[]>(() => {
+    if (activeAtQuery === null) return EMPTY_AT_MATCHES;
+    if (atFileMatches.length === 0) return syncAtMatches;
+    if (syncAtMatches.length === 0) return atFileMatches;
+    return [...syncAtMatches, ...atFileMatches];
+  }, [activeAtQuery, syncAtMatches, atFileMatches]);
+
+  const activeFileIndex = atMatches.length > 0 ? Math.min(fileIndex, atMatches.length - 1) : 0;
 
   const handleSend = async (opts?: { steer?: boolean; overrideText?: string }) => {
     if (lockedByPendingPlan || sendingRef.current) return;
@@ -759,7 +691,6 @@ export function Composer({
           if (cmd === "image") {
             if (!rest) {
               setText("");
-              setSlashMatches([]);
               setOpenPopover("imageGen");
               return;
             }
@@ -825,8 +756,7 @@ export function Composer({
             pushInputHistory(session.id, trimmed);
             const payloadAttachments = [...attachments];
             clearSessionDraft(session.id);
-            setSlashMatches([]);
-            setAtMatches([]);
+            setAtFileMatches(EMPTY_AT_MATCHES);
             const optimisticId = !isRunning
               ? beginOptimisticSend(session.id, rest, payloadAttachments)
               : null;
@@ -860,8 +790,7 @@ export function Composer({
       setLargeTexts([]);
       setSessionChips([]);
       setHistoryCursor(null);
-      setSlashMatches([]);
-      setAtMatches([]);
+      setAtFileMatches(EMPTY_AT_MATCHES);
 
       const optimisticId = !isRunning
         ? beginOptimisticSend(session.id, payloadText, payloadAttachments)
@@ -993,44 +922,59 @@ export function Composer({
 
     // Prefer HTML-embedded data images when present so multi-image messages restore all images
     if (embeddedImages.length > 0) {
-      for (const img of embeddedImages) {
-        try {
-          const saved = await window.agyDesktop.agent.savePastedImage({
-            dataBase64: img.dataBase64,
-            mimeType: img.mimeType,
-          });
-          setAttachments((prev) => [...prev, saved]);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : String(err), "error");
-        }
+      const results = await Promise.all(
+        embeddedImages.map((img) =>
+          window.agyDesktop.agent
+            .savePastedImage({
+              dataBase64: img.dataBase64,
+              mimeType: img.mimeType,
+            })
+            .catch((err) => {
+              showToast(err instanceof Error ? err.message : String(err), "error");
+              return null;
+            }),
+        ),
+      );
+      const savedList = results.filter((item): item is AttachmentInput => item !== null);
+      if (savedList.length > 0) {
+        setAttachments((prev) => [...prev, ...savedList]);
       }
       return;
     }
 
-    for (const item of imageItems) {
-      const file = item.getAsFile();
-      if (!file) continue;
-      const base64 = await new Promise<string | null>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = typeof reader.result === "string" ? reader.result : "";
-          const idx = result.indexOf(",");
-          resolve(idx >= 0 ? result.slice(idx + 1) : null);
-        };
-        reader.onerror = () => resolve(null);
-        reader.readAsDataURL(file);
-      });
-      if (!base64) continue;
-      try {
-        const saved = await window.agyDesktop.agent.savePastedImage({
-          dataBase64: base64,
-          mimeType: file.type || "image/png",
-          name: file.name || undefined,
+    const imageFiles = imageItems
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => file !== null);
+    if (imageFiles.length === 0) return;
+
+    const results = await Promise.all(
+      imageFiles.map(async (file) => {
+        const base64 = await new Promise<string | null>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const result = typeof reader.result === "string" ? reader.result : "";
+            const idx = result.indexOf(",");
+            resolve(idx >= 0 ? result.slice(idx + 1) : null);
+          };
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(file);
         });
-        setAttachments((prev) => [...prev, saved]);
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err), "error");
-      }
+        if (!base64) return null;
+        try {
+          return await window.agyDesktop.agent.savePastedImage({
+            dataBase64: base64,
+            mimeType: file.type || "image/png",
+            name: file.name || undefined,
+          });
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : String(err), "error");
+          return null;
+        }
+      }),
+    );
+    const savedList = results.filter((item): item is AttachmentInput => item !== null);
+    if (savedList.length > 0) {
+      setAttachments((prev) => [...prev, ...savedList]);
     }
   };
 
@@ -1074,20 +1018,22 @@ export function Composer({
     if (slashMatches.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setSlashIndex((i) => (i + 1) % slashMatches.length);
+        setSlashIndex((i) => (Math.min(i, slashMatches.length - 1) + 1) % slashMatches.length);
         return;
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
-        setSlashIndex((i) => (i - 1 + slashMatches.length) % slashMatches.length);
+        setSlashIndex(
+          (i) => (Math.min(i, slashMatches.length - 1) - 1 + slashMatches.length) % slashMatches.length,
+        );
         return;
       }
       if (e.key === "Enter" || e.key === "Tab") {
         e.preventDefault();
-        const picked = slashMatches[slashIndex];
+        const picked = slashMatches[activeSlashIndex];
         if (picked) {
           setText(`/${picked.name} `);
-          setSlashMatches([]);
+          setSlashIndex(0);
         }
         return;
       }
@@ -1095,7 +1041,6 @@ export function Composer({
         e.preventDefault();
         e.stopPropagation();
         setSlashDismissed(true);
-        setSlashMatches([]);
         return;
       }
     }
@@ -1104,17 +1049,19 @@ export function Composer({
     if (atMatches.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setFileIndex((i) => (i + 1) % atMatches.length);
+        setFileIndex((i) => (Math.min(i, atMatches.length - 1) + 1) % atMatches.length);
         return;
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
-        setFileIndex((i) => (i - 1 + atMatches.length) % atMatches.length);
+        setFileIndex(
+          (i) => (Math.min(i, atMatches.length - 1) - 1 + atMatches.length) % atMatches.length,
+        );
         return;
       }
       if (e.key === "Enter" || e.key === "Tab") {
         e.preventDefault();
-        const picked = atMatches[fileIndex];
+        const picked = atMatches[activeFileIndex];
         if (picked) {
           if (picked.group === "sessions" && picked.sessionId) {
             setText((prev) => prev.replace(/@([^\s@]*)$/, ""));
@@ -1122,7 +1069,8 @@ export function Composer({
           } else {
             setText((prev) => prev.replace(/@([^\s@]*)$/, `@${picked.value} `));
           }
-          setAtMatches([]);
+          setFileIndex(0);
+          setAtFileMatches(EMPTY_AT_MATCHES);
         }
         return;
       }
@@ -1130,7 +1078,6 @@ export function Composer({
         e.preventDefault();
         e.stopPropagation();
         setFileDismissed(true);
-        setAtMatches([]);
         return;
       }
     }
@@ -1202,17 +1149,11 @@ export function Composer({
         : t("modeAgent");
 
   const followUpSuggestions = useMemo(() => {
-    if (!config.showFollowUpSuggestions || isRunning || lockedByPendingPlan) return [];
-    let lastAssistant = "";
-    for (let i = blocks.length - 1; i >= 0; i -= 1) {
-      const b = blocks[i];
-      if (b && b.role === "assistant" && b.kind === "text" && typeof b.payload.text === "string") {
-        lastAssistant = b.payload.text;
-        break;
-      }
+    if (!config.showFollowUpSuggestions || isRunning || lockedByPendingPlan || !lastAssistantText) {
+      return [];
     }
-    return extractFollowUpSuggestions(lastAssistant);
-  }, [config.showFollowUpSuggestions, isRunning, lockedByPendingPlan, blocks]);
+    return extractFollowUpSuggestions(lastAssistantText);
+  }, [config.showFollowUpSuggestions, isRunning, lockedByPendingPlan, lastAssistantText]);
 
   const filteredClipboard = useMemo(() => {
     const q = clipboardQuery.trim().toLowerCase();
@@ -1230,11 +1171,9 @@ export function Composer({
           ? t("permFullAccess")
           : t("permAsk");
 
-  const filteredModels = selectableModels.filter((m) => {
-    const q = modelSearch.trim().toLowerCase();
-    if (!q) return true;
-    return m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q);
-  });
+  const handleClosePopover = useCallback(() => {
+    setOpenPopover(null);
+  }, []);
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Drag-and-drop file zone wrapping composer
@@ -1273,7 +1212,7 @@ export function Composer({
         <div className="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/95 px-3 py-2 text-xs shadow-xs backdrop-blur-sm">
           <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)]">
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--prism-1)]" />
               <span>{t("queuedPromptsTitle", { count: queuedPrompts.length })}</span>
             </span>
             <span className="text-[10.5px] text-[var(--text-muted)]">{t("steerHint")}</span>
@@ -1310,7 +1249,7 @@ export function Composer({
                             setSteeringQueueId((cur) => (cur === item.id ? null : cur));
                           });
                       }}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-500 transition-colors hover:bg-amber-500/20 disabled:opacity-40"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--status-warning)]/35 bg-[var(--status-warning)]/10 px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--status-warning)] transition-colors hover:bg-[var(--status-warning)]/20 disabled:opacity-40"
                     >
                       <Zap className="h-2.5 w-2.5" />
                       <span>{t("steerSend")}</span>
@@ -1319,6 +1258,7 @@ export function Composer({
                       type="button"
                       disabled={isSteeringThis}
                       title={t("removeFromQueue")}
+                      aria-label={t("removeFromQueue")}
                       onClick={() => void removeQueuedPrompt(session.id, item.id)}
                       className="shrink-0 rounded-md p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)] disabled:opacity-40"
                     >
@@ -1334,7 +1274,7 @@ export function Composer({
 
       {/* Slash Command & Skills Popover */}
       {slashMatches.length > 0 && (
-        <div className="absolute bottom-full left-0 z-30 mb-2 max-h-72 w-80 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1.5 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
+        <div className="absolute bottom-full left-0 z-30 mb-2 max-h-72 w-80 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
           {(["commands", "skills"] as const).map((groupKey) => {
             const items = slashMatches
               .map((cmd, idx) => ({ cmd, idx }))
@@ -1352,11 +1292,11 @@ export function Composer({
                     onMouseEnter={() => setSlashIndex(idx)}
                     onClick={() => {
                       setText(`/${cmd.name} `);
-                      setSlashMatches([]);
+                      setSlashIndex(0);
                       textareaRef.current?.focus();
                     }}
                     className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                      idx === slashIndex ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]"
+                      idx === activeSlashIndex ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]"
                     }`}
                   >
                     <span className="font-mono font-medium text-[var(--text-primary)]">
@@ -1377,7 +1317,7 @@ export function Composer({
 
       {/* @ Subagent, Session, Folder & File Mention Popover */}
       {atMatches.length > 0 && (
-        <div className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-96 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1.5 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
+        <div className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-96 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
           {(["subagents", "sessions", "folders", "files"] as const).map((groupKey) => {
             const items = atMatches
               .map((entry, idx) => ({ entry, idx }))
@@ -1406,17 +1346,18 @@ export function Composer({
                       } else {
                         setText((prev) => prev.replace(/@([^\s@]*)$/, `@${entry.value} `));
                       }
-                      setAtMatches([]);
+                      setFileIndex(0);
+                      setAtFileMatches(EMPTY_AT_MATCHES);
                       textareaRef.current?.focus();
                     }}
                     className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors ${
-                      idx === fileIndex ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]"
+                      idx === activeFileIndex ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]"
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-1.5 truncate font-mono">
                       {groupKey === "folders" && <Folder className="h-3 w-3 shrink-0 opacity-70" />}
                       {groupKey === "sessions" && (
-                        <MessageSquare className="h-3 w-3 shrink-0 text-indigo-400" />
+                        <MessageSquare className="h-3 w-3 shrink-0 text-[var(--prism-1)]" />
                       )}
                       <span className="truncate">{entry.label}</span>
                     </span>
@@ -1439,7 +1380,7 @@ export function Composer({
         className={`prism-composer relative rounded-2xl border bg-[var(--bg-surface)] px-3.5 pt-3 pb-2.5 shadow-sm transition-colors ${
           isDraggingOver
             ? "border-[var(--accent-neutral)] ring-2 ring-[var(--accent-neutral)]/20"
-            : "border-[var(--border-subtle)] focus-within:border-[var(--border-strong)]"
+            : "border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] focus-within:ring-1 focus-within:ring-[var(--border-strong)]"
         } ${lockedByPendingPlan ? "opacity-60" : ""}`}
       >
         <PrismComposerMascots
@@ -1460,17 +1401,17 @@ export function Composer({
               <div
                 key={chip.key}
                 title={t("composerSessionChipHint")}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-indigo-400/35 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] text-indigo-300 transition-colors hover:border-indigo-400/55 hover:bg-indigo-500/15"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--prism-1)]/35 bg-[var(--prism-chip-bg)] px-2.5 py-0.5 text-[11px] text-[var(--prism-1)] transition-colors hover:border-[var(--prism-1)]/55 hover:bg-[var(--prism-1)]/20"
               >
                 <button
                   type="button"
                   onClick={() => void jumpToSessionBlock(chip.sessionId, chip.blockId)}
                   className="inline-flex min-w-0 items-center gap-1 text-left hover:underline"
                 >
-                  <Link2 className="h-3 w-3 shrink-0 text-indigo-400" />
+                  <Link2 className="h-3 w-3 shrink-0 text-[var(--prism-1)]" />
                   <span className="max-w-[180px] truncate font-medium">{chip.title}</span>
                   {chip.blockId && (
-                    <span className="shrink-0 rounded-full bg-indigo-500/25 px-1.5 py-px text-[9.5px] font-medium text-indigo-200">
+                    <span className="shrink-0 rounded-full bg-[var(--prism-1)]/20 px-1.5 py-px text-[9.5px] font-medium text-[var(--prism-1)]">
                       {t("composerSessionChipFocused")}
                     </span>
                   )}
@@ -1478,10 +1419,11 @@ export function Composer({
                 <button
                   type="button"
                   disabled={lockedByPendingPlan}
+                  aria-label={t("remove")}
                   onClick={() =>
                     setSessionChips((prev) => prev.filter((item) => item.key !== chip.key))
                   }
-                  className="rounded-full p-0.5 text-indigo-300/75 transition-colors hover:bg-indigo-500/25 hover:text-indigo-100 disabled:opacity-40"
+                  className="rounded-full p-0.5 text-[var(--prism-1)]/75 transition-colors hover:bg-[var(--prism-1)]/20 hover:text-[var(--prism-1)] disabled:opacity-40"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -1601,7 +1543,7 @@ export function Composer({
                 textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
               });
             }}
-            onClose={() => setDictating(false)}
+            onClose={() => setDictatingRequested(false)}
           />
         )}
 
@@ -1609,12 +1551,16 @@ export function Composer({
           ref={textareaRef}
           rows={3}
           disabled={lockedByPendingPlan}
+          autoComplete="off"
+          aria-label={lockedByPendingPlan ? t("askPlaceholderLocked") : t("askPlaceholder")}
           value={text}
           onChange={(e) => {
             setText(e.target.value);
             setHistoryCursor(null);
             setSlashDismissed(false);
+            setSlashIndex(0);
             setFileDismissed(false);
+            setFileIndex(0);
           }}
           onCompositionStart={() => {
             wasEmptyBeforeCompRef.current = text.length === 0;
@@ -1639,6 +1585,7 @@ export function Composer({
               disabled={lockedByPendingPlan}
               onClick={() => void handlePickAttachments()}
               title={t("attachFiles")}
+              aria-label={t("attachFiles")}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <Paperclip className="h-3.5 w-3.5" />
@@ -1648,9 +1595,10 @@ export function Composer({
               <button
                 type="button"
                 disabled={lockedByPendingPlan}
-                onClick={() => setDictating((v) => !v)}
+                onClick={() => setDictatingRequested(!dictating)}
                 title={dictating ? t("voiceMicStop") : t("voiceMicStart")}
                 aria-label={dictating ? t("voiceMicStop") : t("voiceMicStart")}
+                aria-pressed={dictating}
                 className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${
                   dictating
                     ? "bg-[var(--status-running)]/15 text-[var(--status-running)]"
@@ -1666,6 +1614,11 @@ export function Composer({
               <button
                 type="button"
                 disabled={lockedByPendingPlan}
+                aria-haspopup="dialog"
+                aria-expanded={openPopover === "clipboard"}
+                aria-label={t("clipboardHistoryTitle", {
+                  count: (config.clipboardHistory ?? []).length,
+                })}
                 onClick={() => {
                   setClipboardQuery("");
                   setOpenPopover(openPopover === "clipboard" ? null : "clipboard");
@@ -1684,6 +1637,9 @@ export function Composer({
               {openPopover === "clipboard" && (
                 <div
                   role="dialog"
+                  aria-label={t("clipboardHistoryTitle", {
+                    count: (config.clipboardHistory ?? []).length,
+                  })}
                   className="absolute bottom-full left-0 z-40 mb-2 w-80 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
                 >
                   <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-2 text-[11px]">
@@ -1706,13 +1662,15 @@ export function Composer({
                     <Search className="h-3 w-3 text-[var(--text-muted)]" />
                     <input
                       type="text"
+                      autoComplete="off"
+                      aria-label={t("clipboardHistorySearch")}
                       value={clipboardQuery}
                       onChange={(e) => setClipboardQuery(e.target.value)}
                       placeholder={t("clipboardHistorySearch")}
-                      className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                      className="min-w-0 flex-1 rounded-md bg-transparent px-1 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
                     />
                   </div>
-                  <div className="max-h-56 overflow-y-auto p-1.5">
+                  <div className="max-h-56 overflow-y-auto p-1">
                     {filteredClipboard.length === 0 ? (
                       <div className="px-3 py-4 text-center text-xs text-[var(--text-muted)]">
                         {t("clipboardHistoryEmpty")}
@@ -1745,7 +1703,7 @@ export function Composer({
               initialPrompt={text}
               hasReferenceImages={attachments.some((a) => a.type === "image")}
               onToggle={() => setOpenPopover(openPopover === "imageGen" ? null : "imageGen")}
-              onClose={() => setOpenPopover(null)}
+              onClose={handleClosePopover}
               onSubmitPrompt={(built) => void handleSend({ overrideText: built })}
               onFillPrompt={(built) => {
                 setText(built);
@@ -1760,12 +1718,14 @@ export function Composer({
               <button
                 type="button"
                 disabled={lockedByPendingPlan}
+                aria-haspopup="menu"
+                aria-expanded={openPopover === "mode"}
                 onClick={() => setOpenPopover(openPopover === "mode" ? null : "mode")}
                 className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium transition-colors disabled:opacity-40 ${
                   openPopover === "mode"
                     ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                     : activeCustomMode || session.mode !== "agent"
-                      ? "bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/15"
+                      ? "bg-[var(--prism-chip-bg)] text-[var(--prism-1)] hover:bg-[var(--prism-1)]/20"
                       : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 }`}
               >
@@ -1775,7 +1735,7 @@ export function Composer({
               {openPopover === "mode" && (
                 <div
                   role="menu"
-                  className="absolute bottom-full left-0 z-40 mb-2 max-h-80 w-64 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1.5 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                  className="absolute bottom-full left-0 z-40 mb-2 max-h-80 w-64 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
                 >
                   {(
                     [
@@ -1851,6 +1811,8 @@ export function Composer({
               <button
                 type="button"
                 disabled={lockedByPendingPlan}
+                aria-haspopup="menu"
+                aria-expanded={openPopover === "perm"}
                 title={session.mode === "goal" ? t("permGoalHint") : permLabel}
                 onClick={() => setOpenPopover(openPopover === "perm" ? null : "perm")}
                 className={`inline-flex h-7 max-w-full items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
@@ -1866,7 +1828,7 @@ export function Composer({
               {openPopover === "perm" && (
                 <div
                   role="menu"
-                  className="absolute bottom-full left-0 z-40 mb-2 w-52 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1.5 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                  className="absolute bottom-full left-0 z-40 mb-2 w-52 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
                 >
                   {session.mode === "goal" && (
                     <div className="mb-1 rounded-lg bg-[var(--status-warning)]/10 px-2.5 py-1.5 text-[10.5px] text-[var(--status-warning)]">
@@ -1908,6 +1870,8 @@ export function Composer({
                 <button
                   type="button"
                   disabled={lockedByPendingPlan}
+                  aria-haspopup="menu"
+                  aria-expanded={openPopover === "backend"}
                   title={
                     isBlankSession
                       ? `当前 ACP 后端：${activeBackend?.label ?? effectiveBackendId}（点击切换）`
@@ -1931,7 +1895,7 @@ export function Composer({
                 {openPopover === "backend" && (
                   <div
                     role="menu"
-                    className="absolute bottom-full left-0 z-40 mb-2 w-64 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1.5 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                    className="absolute bottom-full left-0 z-40 mb-2 w-64 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
                   >
                     <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                       {isBlankSession ? "选择本次会话 ACP 后端" : "切换当前会话 ACP 后端"}
@@ -2051,7 +2015,7 @@ export function Composer({
                 orchestratorModels={orchestratorModels}
                 open={openPopover === "context"}
                 onToggle={() => setOpenPopover(openPopover === "context" ? null : "context")}
-                onClose={() => setOpenPopover(null)}
+                onClose={handleClosePopover}
               />
             </div>
 
@@ -2060,17 +2024,10 @@ export function Composer({
               <button
                 type="button"
                 disabled={lockedByPendingPlan}
+                aria-haspopup="dialog"
+                aria-expanded={openPopover === "model"}
                 title={activeModel?.name ?? defaultModelChipLabel}
-                onClick={() => {
-                  setModelSearch("");
-                  setPickerProviderTab(effectiveBackendId);
-                  setCustomModelDraft(
-                    effectiveSessionModelId && !isCustomOrchestratorModel(effectiveSessionModelId)
-                      ? effectiveSessionModelId
-                      : "",
-                  );
-                  setOpenPopover(openPopover === "model" ? null : "model");
-                }}
+                onClick={() => setOpenPopover(openPopover === "model" ? null : "model")}
                 className={`inline-flex h-7 max-w-[195px] min-w-0 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
                   openPopover === "model"
                     ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
@@ -2099,642 +2056,29 @@ export function Composer({
                 <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
               </button>
 
-              {openPopover === "model" && (() => {
-                const totalFavorites = enabledConfiguredProviders.reduce(
-                  (acc, p) => acc + (p.favoriteModels?.length ?? 0),
-                  0,
-                );
-                const showProviderRail =
-                  enabledConfiguredProviders.length > 1 || totalFavorites > 0;
-                const isFavoritesTab = pickerProviderTab === "__favorites__";
-                const previewProviderId = isFavoritesTab
-                  ? effectiveBackendId
-                  : enabledConfiguredProviders.some((p) => p.id === pickerProviderTab)
-                    ? pickerProviderTab
-                    : effectiveBackendId;
-                const previewProvider =
-                  backends.find((b) => b.id === previewProviderId) ?? activeBackend;
-                const isPreviewAgy = previewProviderId === "antigravity";
-                const isPreviewCurrent = previewProviderId === effectiveBackendId;
-
-                const previewBaseCatalog: ModelOption[] = isPreviewAgy
-                  ? isAgySessionBackend
-                    ? selectableModels
-                    : agyFullCatalog
-                  : resolvedBackendModelsMap[previewProviderId] ?? [];
-                const previewVisibleModels = filterVisibleProviderModels(previewBaseCatalog, {
-                  hiddenModels: previewProvider?.hiddenModels,
-                  favoriteModels: previewProvider?.favoriteModels,
-                  activeModelId: isPreviewCurrent
-                    ? (effectiveSessionModelId ?? activeModel?.id ?? null)
-                    : null,
-                });
-                const queryLower = modelSearch.trim().toLowerCase();
-                const previewFilteredModels = queryLower
-                  ? previewVisibleModels.filter(
-                      (m) =>
-                        m.name.toLowerCase().includes(queryLower) ||
-                        m.id.toLowerCase().includes(queryLower),
-                    )
-                  : previewVisibleModels;
-
-                const favoriteEntries: Array<{
-                  providerId: string;
-                  providerLabel: string;
-                  model: ModelOption;
-                }> = [];
-                if (isFavoritesTab) {
-                  for (const prov of enabledConfiguredProviders) {
-                    const favSet = new Set(prov.favoriteModels ?? []);
-                    if (favSet.size === 0) continue;
-                    const catalog =
-                      prov.id === "antigravity"
-                        ? models
-                        : (resolvedBackendModelsMap[prov.id] ?? []);
-                    for (const m of catalog) {
-                      if (!favSet.has(m.id)) continue;
-                      if (
-                        queryLower &&
-                        !m.name.toLowerCase().includes(queryLower) &&
-                        !m.id.toLowerCase().includes(queryLower) &&
-                        !prov.label.toLowerCase().includes(queryLower)
-                      ) {
-                        continue;
-                      }
-                      favoriteEntries.push({
-                        providerId: prov.id,
-                        providerLabel: prov.label,
-                        model: m,
-                      });
-                    }
-                  }
-                }
-
-                const handlePickModelFromProvider = async (
-                  targetProviderId: string,
-                  m: ModelOption,
-                ) => {
-                  const itemIsOrch = isAnyOrchestratorModel(m);
-                  if (targetProviderId !== effectiveBackendId) {
-                    if (isRunning) {
-                      showToast("当前会话正在运行中，请先停止当前轮次再切换 Provider", "error");
-                      return;
-                    }
-                    try {
-                      await switchSessionBackend(session.id, targetProviderId);
-                    } catch (err) {
-                      showToast(err instanceof Error ? err.message : String(err), "error");
-                      return;
-                    }
-                  }
-                  const nextLevels = itemIsOrch ? [] : (m.thoughtLevels ?? []);
-                  const keepThought =
-                    targetProviderId === effectiveBackendId &&
-                    session.thoughtLevel &&
-                    nextLevels.some((lvl) => lvl.value === session.thoughtLevel);
-                  void updateSession({
-                    id: session.id,
-                    modelId: m.id,
-                    ...(itemIsOrch
-                      ? { thoughtLevel: null }
-                      : session.thoughtLevel && !keepThought
-                        ? { thoughtLevel: nextLevels[0]?.value ?? null }
-                        : {}),
-                  });
-                  if (targetProviderId !== effectiveBackendId) {
-                    setOpenPopover(null);
-                  }
-                };
-
-                return (
-                <div
-                  role="menu"
-                  className={`absolute right-0 bottom-full z-40 mb-2 flex overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md ${
-                    showProviderRail ? "w-[380px] max-w-[92vw]" : "w-80"
-                  }`}
-                >
-                  {showProviderRail && (
-                    <div className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 py-1.5">
-                      <button
-                        type="button"
-                        title="收藏模型 (Favorites)"
-                        onClick={() => setPickerProviderTab("__favorites__")}
-                        className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-                          isFavoritesTab
-                            ? "bg-[var(--bg-active)] text-[var(--status-warning)]"
-                            : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        <Star className={`h-3.5 w-3.5 ${isFavoritesTab ? "fill-current" : ""}`} />
-                      </button>
-                      <div className="my-0.5 h-px w-6 bg-[var(--border-subtle)]" />
-                      {enabledConfiguredProviders.map((prov) => {
-                        const selected = !isFavoritesTab && previewProviderId === prov.id;
-                        const isSessionActive = prov.id === effectiveBackendId;
-                        return (
-                          <button
-                            key={prov.id}
-                            type="button"
-                            title={`${prov.label}${prov.available ? "" : "（未就绪）"}`}
-                            onClick={() => setPickerProviderTab(prov.id)}
-                            className={`relative flex h-8 w-8 items-center justify-center rounded-lg font-mono text-[10px] font-semibold transition-colors ${
-                              selected
-                                ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            }`}
-                            style={{
-                              boxShadow: selected
-                                ? `inset 0 0 0 1px ${getProviderAccentCssVar(prov.accentColor)}`
-                                : undefined,
-                            }}
-                          >
-                            <span>{getProviderShortBadge(prov.kind, prov.label)}</span>
-                            <span
-                              className={`absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full ${
-                                !prov.available
-                                  ? "bg-[var(--status-error)]"
-                                  : prov.authState === "auth_required"
-                                    ? "bg-[var(--status-warning)]"
-                                    : isSessionActive
-                                      ? "bg-[var(--status-success)]"
-                                      : "bg-[var(--text-muted)]"
-                              }`}
-                            />
-                          </button>
-                        );
-                      })}
-                      <div className="mt-auto pt-1">
-                        <button
-                          type="button"
-                          title="管理 Provider 实例"
-                          onClick={() => {
-                            setOpenPopover(null);
-                            openSettings("models-auth");
-                          }}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        >
-                          <Settings className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="min-w-0 flex-1">
-                  {!isFavoritesTab && !isPreviewAgy && (
-                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
-                      <span className="truncate text-[10.5px] font-medium text-[var(--text-muted)]">
-                        {previewProvider?.label ?? previewProviderId}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={syncingBackendModels}
-                        onClick={() => {
-                          setSyncingBackendModels(true);
-                          void refreshBackendModels(previewProviderId)
-                            .then((res) => {
-                              if (!res.ok) {
-                                showToast(res.error ?? "同步模型失败", "error");
-                              } else if (res.count > 0) {
-                                showToast(
-                                  t("backendModelsSyncedToast", {
-                                    backend: previewProvider?.label ?? previewProviderId,
-                                    count: res.count,
-                                  }),
-                                  "success",
-                                );
-                              } else {
-                                showToast(
-                                  t("backendModelsPresetToast", {
-                                    backend: previewProvider?.label ?? previewProviderId,
-                                  }),
-                                  "info",
-                                );
-                              }
-                            })
-                            .finally(() => setSyncingBackendModels(false));
-                        }}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                      >
-                        <RefreshCw
-                          className={`h-3 w-3 ${syncingBackendModels ? "animate-spin" : ""}`}
-                        />
-                        <span>
-                          {syncingBackendModels
-                            ? t("syncingBackendModels")
-                            : t("syncBackendModels")}
-                        </span>
-                      </button>
-                    </div>
-                  )}
-
-                  {!isFavoritesTab &&
-                    !isPreviewAgy &&
-                    previewProvider &&
-                    (!previewProvider.available || previewProvider.authState === "auth_required") && (
-                      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-hover)] px-2.5 py-2 text-[11px]">
-                        <span className="min-w-0 flex-1 text-[var(--status-warning)]">
-                          {!previewProvider.available
-                            ? "未检测到 CLI，请先在设置中安装或指定路径"
-                            : "尚未完成账号鉴权，请先登录后同步模型"}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenPopover(null);
-                            openSettings("models-auth");
-                          }}
-                          className="shrink-0 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)]"
-                        >
-                          前往设置
-                        </button>
-                      </div>
-                    )}
-
-                  {(isFavoritesTab || previewBaseCatalog.length > 4) && (
-                    <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2">
-                      <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                      <input
-                        ref={modelSearchInputRef}
-                        type="text"
-                        value={modelSearch}
-                        onChange={(e) => setModelSearch(e.target.value)}
-                        placeholder={isFavoritesTab ? "搜索收藏的模型..." : t("searchModels")}
-                        className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
-                      />
-                    </div>
-                  )}
-
-                  <div className="max-h-52 overflow-y-auto p-1.5">
-                    {isFavoritesTab ? (
-                      favoriteEntries.length === 0 ? (
-                        <div className="px-3 py-4 text-center text-xs text-[var(--text-muted)]">
-                          暂无收藏模型，可点击模型右侧星标收藏
-                        </div>
-                      ) : (
-                        favoriteEntries.map((entry) => {
-                          const isActiveEntry =
-                            entry.providerId === effectiveBackendId &&
-                            (effectiveSessionModelId ?? activeModel?.id) === entry.model.id;
-                          return (
-                            <div
-                              key={`${entry.providerId}:${entry.model.id}`}
-                              className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs transition-colors ${
-                                isActiveEntry
-                                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() =>
-                                  void handlePickModelFromProvider(entry.providerId, entry.model)
-                                }
-                                className="flex min-w-0 flex-1 flex-col items-start text-left"
-                              >
-                                <span className="truncate">{entry.model.name}</span>
-                                <span className="truncate text-[10px] text-[var(--text-muted)]">
-                                  {entry.providerLabel}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                title="取消收藏"
-                                onClick={(ev) => {
-                                  ev.stopPropagation();
-                                  void toggleFavoriteBackendModel(entry.providerId, entry.model.id);
-                                }}
-                                className="shrink-0 rounded p-1 text-[var(--status-warning)] hover:bg-[var(--bg-surface)]"
-                              >
-                                <Star className="h-3 w-3 fill-current" />
-                              </button>
-                            </div>
-                          );
-                        })
-                      )
-                    ) : (
-                      <>
-                    {!isPreviewAgy && isPreviewCurrent && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setCustomModelDraft("");
-                          void updateSession({
-                            id: session.id,
-                            modelId: null,
-                            thoughtLevel: null,
-                          });
-                        }}
-                        className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                          !activeModel
-                            ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        <span className="truncate">{t("backendDefaultModelLabel")}</span>
-                        <span className="truncate text-[10.5px] text-[var(--text-muted)]">
-                          {t("backendDefaultModelDesc", {
-                            backend: previewProvider?.label ?? previewProviderId,
-                          })}
-                        </span>
-                      </button>
-                    )}
-                    {previewFilteredModels.length === 0 ? (
-                      isPreviewAgy ? (
-                        <div className="px-3 py-2 text-xs text-[var(--text-muted)]">
-                          {previewBaseCatalog.length === 0 ? defaultModelChipLabel : t("noResults")}
-                        </div>
-                      ) : null
-                    ) : (
-                      previewFilteredModels.map((m) => {
-                        const itemIsCustomOrch = isCustomOrchestratorModel(m);
-                        const itemIsCloudOrch = isCloudOrchestratorModel(m);
-                        const itemIsOrch = isAnyOrchestratorModel(m);
-                        const isFav = (previewProvider?.favoriteModels ?? []).includes(m.id);
-                        const isSelectedRow =
-                          isPreviewCurrent &&
-                          (effectiveSessionModelId ?? activeModel?.id) === m.id;
-                        return (
-                          <div
-                            key={m.id}
-                            className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs transition-colors ${
-                              isSelectedRow
-                                ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            }`}
-                          >
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => void handlePickModelFromProvider(previewProviderId, m)}
-                            className="flex min-w-0 flex-1 flex-col items-start text-left"
-                          >
-                            <div className="flex w-full items-center justify-between gap-2">
-                              <span className="truncate">{m.name}</span>
-                              {itemIsCustomOrch ? (
-                                <span className="shrink-0 rounded bg-[var(--accent-neutral)]/15 px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--accent-neutral)]">
-                                  {t("orchestratorCustomBadge")}
-                                </span>
-                              ) : itemIsCloudOrch ? (
-                                <span className="shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-muted)]">
-                                  {t("cloudOrchestratorBadge")}
-                                </span>
-                              ) : null}
-                            </div>
-                            {m.description && (
-                              <span className="truncate text-[10.5px] text-[var(--text-muted)]">
-                                {m.description}
-                              </span>
-                            )}
-                          </button>
-                          {!itemIsOrch && (
-                            <button
-                              type="button"
-                              title={isFav ? "取消收藏" : "收藏模型"}
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                void toggleFavoriteBackendModel(previewProviderId, m.id);
-                              }}
-                              className={`shrink-0 rounded p-1 transition-colors hover:bg-[var(--bg-surface)] ${
-                                isFav
-                                  ? "text-[var(--status-warning)]"
-                                  : "text-[var(--text-muted)] opacity-50 hover:opacity-100"
-                              }`}
-                            >
-                              <Star className={`h-3 w-3 ${isFav ? "fill-current" : ""}`} />
-                            </button>
-                          )}
-                          </div>
-                        );
-                      })
-                    )}
-                      </>
-                    )}
-                  </div>
-
-                  {!isFavoritesTab && isPreviewCurrent && (isCustomOrch ? (
-                    <div className="space-y-2 border-t border-[var(--border-subtle)] px-2.5 py-2.5">
-                      {effectiveOrchPair && (
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="text-[var(--text-muted)]">Planner</span>
-                            <span className="truncate font-medium text-[var(--text-primary)]">
-                              {effectiveOrchPair.planner.label}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="text-[var(--text-muted)]">Executor</span>
-                            <span className="truncate font-medium text-[var(--text-primary)]">
-                              {effectiveOrchPair.executor.label}
-                            </span>
-                          </div>
-                          {effectiveOrchPair.isSingleModelDegenerate && (
-                            <p className="text-[10.5px] leading-snug text-[var(--text-muted)]">
-                              {t("orchestratorSameModelHint")}
-                            </p>
-                          )}
-                        </div>
-                      )}
-                      {isEffectivePlannerAgy && plannerOverrideOptions.length > 0 && (
-                        <label className="block">
-                          <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-muted)]">
-                            {t("orchestratorSessionOverrideTitle")}
-                          </span>
-                          <select
-                            aria-label={t("orchestratorSessionOverrideTitle")}
-                            value={selectedPlannerOverrideKey}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              const nextOverrides = {
-                                ...(config.sessionOrchestratorOverrides ?? {}),
-                              };
-                              const keptPlannerBackendId = sessionOrchOverride?.plannerBackendId;
-                              if (!val) {
-                                if (keptPlannerBackendId) {
-                                  nextOverrides[session.id] = {
-                                    plannerBackendId: keptPlannerBackendId,
-                                    plannerModelId: null,
-                                    plannerThoughtLevel: null,
-                                  };
-                                } else {
-                                  delete nextOverrides[session.id];
-                                }
-                              } else {
-                                const hit = plannerOverrideOptions.find((o) => o.key === val);
-                                if (!hit) return;
-                                nextOverrides[session.id] = {
-                                  ...(keptPlannerBackendId
-                                    ? { plannerBackendId: keptPlannerBackendId }
-                                    : {}),
-                                  plannerModelId: hit.modelId,
-                                  plannerThoughtLevel: hit.thoughtLevel,
-                                };
-                              }
-                              void updateConfig({
-                                sessionOrchestratorOverrides: nextOverrides,
-                              }).then(() => {
-                                showToast(t("orchestratorSavedToast"), "success");
-                              });
-                            }}
-                            className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-                          >
-                            <option value="">{t("orchestratorUseGlobalDefault")}</option>
-                            {plannerOverrideOptions.map((opt) => (
-                              <option key={opt.key} value={opt.key}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpenPopover(null);
-                          openSettings("models-auth");
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-neutral)] hover:underline"
-                      >
-                        <span>{t("configureOrchestratorModels")} →</span>
-                      </button>
-                    </div>
-                  ) : isCloudOrch ? (
-                    <div className="space-y-1.5 border-t border-[var(--border-subtle)] px-2.5 py-2">
-                      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                        {t("cloudOrchestratorHint")}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void updateSession({
-                              id: session.id,
-                              modelId: CUSTOM_ORCHESTRATOR_MODEL_ID,
-                              thoughtLevel: null,
-                            });
-                          }}
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-neutral)] hover:underline"
-                        >
-                          <span>{t("orchestratorSwitchToCustom")} →</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenPopover(null);
-                            openSettings("models-auth");
-                          }}
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] hover:underline"
-                        >
-                          <span>{t("configureOrchestratorModels")} →</span>
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    thoughtLevels.length > 0 && (
-                      <div className="border-t border-[var(--border-subtle)] px-2.5 py-2">
-                        <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                          {t("reasoningLevel")}
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          {!isAgySessionBackend && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void updateSession({
-                                  id: session.id,
-                                  thoughtLevel: null,
-                                });
-                              }}
-                              className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
-                                !session.thoughtLevel
-                                  ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                                  : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              {t("defaultEffortLabel")}
-                            </button>
-                          )}
-                          {thoughtLevels.map((lvl) => {
-                            const isSelected = isAgySessionBackend
-                              ? activeThought?.value === lvl.value
-                              : session.thoughtLevel === lvl.value;
-                            return (
-                              <button
-                                key={lvl.value}
-                                type="button"
-                                onClick={() => {
-                                  void updateSession({
-                                    id: session.id,
-                                    thoughtLevel: lvl.value,
-                                  });
-                                }}
-                                className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
-                                  isSelected
-                                    ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                                    : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                                }`}
-                              >
-                                {lvl.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )
-                  ))}
-
-                  {!isFavoritesTab && !isPreviewAgy && isPreviewCurrent && !isCustomOrch && (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const nextModelId = customModelDraft.trim() || null;
-                        void updateSession({
-                          id: session.id,
-                          modelId: nextModelId,
-                          thoughtLevel: null,
-                        });
-                      }}
-                      className="space-y-1.5 border-t border-[var(--border-subtle)] px-2.5 py-2"
-                    >
-                      <div className="text-[10px] font-semibold tracking-wider text-[var(--text-muted)]">
-                        {t("customModelIdLabel")}
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          value={customModelDraft}
-                          onChange={(e) => setCustomModelDraft(e.target.value)}
-                          placeholder={t("customModelIdPlaceholder")}
-                          className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)]"
-                        />
-                        <button
-                          type="submit"
-                          className="shrink-0 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        >
-                          {t("applyCustomModel")}
-                        </button>
-                      </div>
-                    </form>
-                  )}
-
-                  <div className="border-t border-[var(--border-subtle)] p-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenPopover(null);
-                        openSettings("models-auth");
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      <Settings className="h-3.5 w-3.5" />
-                      <span>{t("manageModelsInSettings")}</span>
-                    </button>
-                  </div>
-                  </div>
-                </div>
-                );
-              })()}
+              {openPopover === "model" && (
+                <ModelPickerPopover
+                  session={session}
+                  effectiveBackendId={effectiveBackendId}
+                  activeBackend={activeBackend}
+                  isAgySessionBackend={isAgySessionBackend}
+                  effectiveSessionModelId={effectiveSessionModelId}
+                  selectableModels={selectableModels}
+                  activeModel={activeModel}
+                  defaultModelChipLabel={defaultModelChipLabel}
+                  isCustomOrch={isCustomOrch}
+                  isCloudOrch={isCloudOrch}
+                  thoughtLevels={thoughtLevels}
+                  activeThought={activeThought}
+                  effectiveOrchPair={effectiveOrchPair}
+                  sessionOrchOverride={sessionOrchOverride}
+                  enabledConfiguredProviders={enabledConfiguredProviders}
+                  resolvedBackendModelsMap={resolvedBackendModelsMap}
+                  backendLabels={backendLabels}
+                  isRunning={isRunning}
+                  onClose={handleClosePopover}
+                />
+              )}
             </div>
 
             {/* Stop / Send primary action logic */}
@@ -2756,6 +2100,7 @@ export function Composer({
                       type="button"
                       onClick={() => void handleStop()}
                       title={t("stop")}
+                      aria-label={t("stop")}
                       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--status-error)]/35 bg-[var(--status-error)]/10 text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/20"
                     >
                       <Square className="h-3 w-3 fill-current" />
@@ -2765,7 +2110,7 @@ export function Composer({
                       onClick={() => void handleSend({ steer: true })}
                       disabled={lockedByPendingPlan || !hasContent}
                       title={t("steerHint")}
-                      className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 text-xs font-medium text-amber-500 transition-colors hover:bg-amber-500/20 disabled:opacity-30"
+                      className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--status-warning)]/35 bg-[var(--status-warning)]/12 px-2.5 text-xs font-medium text-[var(--status-warning)] transition-colors hover:bg-[var(--status-warning)]/20 disabled:opacity-30"
                     >
                       <Zap className="h-3 w-3" />
                       <span>{t("steerSend")}</span>
@@ -2777,7 +2122,8 @@ export function Composer({
                   onClick={() => void handleSend()}
                   disabled={lockedByPendingPlan || !hasContent}
                   title={isRunning ? `${t("queueSend")} (${t("steerHint")})` : t("send")}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-neutral)] text-[var(--accent-contrast)] shadow-xs transition-all hover:opacity-90 active:scale-95 disabled:opacity-30 disabled:active:scale-100"
+                  aria-label={isRunning ? `${t("queueSend")} (${t("steerHint")})` : t("send")}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-neutral)] text-[var(--accent-contrast)] shadow-xs transition-[opacity,transform] hover:opacity-90 active:scale-95 disabled:opacity-30 disabled:active:scale-100"
                 >
                   <ArrowUp className="h-4 w-4" />
                 </button>
@@ -2788,4 +2134,4 @@ export function Composer({
       </div>
     </div>
   );
-}
+});
