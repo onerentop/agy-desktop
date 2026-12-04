@@ -44,7 +44,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFocusTrap } from "../../hooks/useFocusTrap.ts";
 import { type SettingsSectionId, useAppStore } from "../../stores/appStore.ts";
-import { InstructionsEditorPane } from "../projects/ProjectModals.tsx";
+import { InstructionsEditorPane } from "../projects/index.ts";
 import { AuditBudgetsSection } from "./AuditBudgetsSection.tsx";
 import { AuthModelsSection } from "./AuthModelsSection.tsx";
 import { BackupSyncSection } from "./BackupSyncSection.tsx";
@@ -60,6 +60,7 @@ import { SecurityRulesSection } from "./SecurityRulesSection.tsx";
 import { ShortcutsSection } from "./ShortcutsSection.tsx";
 import { StorageSection } from "./StorageSection.tsx";
 import { SubagentsSection } from "./SubagentsSection.tsx";
+import { SystemPromptSection } from "./SystemPromptSection.tsx";
 import { VoiceSection } from "./VoiceSection.tsx";
 
 const FONT_SCALE_PRESETS = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
@@ -144,7 +145,8 @@ const NAV_ITEMS: NavItemDef[] = [
     id: "instructions",
     group: "agent",
     labelKey: "tabInstructions",
-    keywords: "instructions agents.md global project rules prompt 指令 规范 全局 项目",
+    keywords:
+      "instructions agents.md global project rules prompt system prompt preset 指令 规范 全局 项目 提示词 预设",
     icon: BookOpen,
   },
   {
@@ -876,8 +878,11 @@ export function SettingsDialog() {
 
             {/* INSTRUCTIONS */}
             {activeSection === "instructions" && (
-              <div className="flex flex-col">
-                <InstructionsEditorPane projectId={activeProjectId} />
+              <div className="flex flex-col gap-6">
+                <SystemPromptSection />
+                <div className="border-t border-[var(--border-subtle)] pt-5">
+                  <InstructionsEditorPane projectId={activeProjectId} />
+                </div>
               </div>
             )}
 

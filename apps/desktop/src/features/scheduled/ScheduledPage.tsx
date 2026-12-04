@@ -29,13 +29,13 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { MarkdownRenderer } from "../../components/MarkdownRenderer.tsx";
 import {
   computeScheduleStats,
   formatDateKey,
   projectCalendarMonth,
 } from "../../lib/scheduleCalendar.ts";
 import { useAppStore } from "../../stores/appStore.ts";
-import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
 
 function formatAbsoluteTime(ts: number | null): string {
   if (!ts) return "—";

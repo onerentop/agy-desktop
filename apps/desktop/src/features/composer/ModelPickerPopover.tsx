@@ -17,10 +17,7 @@ import { RefreshCw, Search, Settings, Star } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
-import {
-  getProviderAccentCssVar,
-  getProviderShortBadge,
-} from "../settings/providers/providerPresets.ts";
+import { getProviderAccentCssVar, getProviderShortBadge } from "../settings/index.ts";
 
 export interface ModelPickerPopoverProps {
   session: Session;
@@ -188,8 +185,7 @@ export const ModelPickerPopover = memo(function ModelPickerPopover({
   const queryLower = modelSearch.trim().toLowerCase();
   const previewFilteredModels = queryLower
     ? previewVisibleModels.filter(
-        (m) =>
-          m.name.toLowerCase().includes(queryLower) || m.id.toLowerCase().includes(queryLower),
+        (m) => m.name.toLowerCase().includes(queryLower) || m.id.toLowerCase().includes(queryLower),
       )
     : previewVisibleModels;
 
@@ -441,7 +437,9 @@ export const ModelPickerPopover = memo(function ModelPickerPopover({
                     <button
                       type="button"
                       aria-current={isActiveEntry ? "true" : undefined}
-                      onClick={() => void handlePickModelFromProvider(entry.providerId, entry.model)}
+                      onClick={() =>
+                        void handlePickModelFromProvider(entry.providerId, entry.model)
+                      }
                       className="flex min-w-0 flex-1 flex-col items-start text-left"
                     >
                       <span className="truncate">{entry.model.name}</span>
@@ -634,10 +632,7 @@ export const ModelPickerPopover = memo(function ModelPickerPopover({
                     }}
                     className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
                   >
-                    <option
-                      value=""
-                      className="bg-[var(--bg-surface)] text-[var(--text-primary)]"
-                    >
+                    <option value="" className="bg-[var(--bg-surface)] text-[var(--text-primary)]">
                       {t("orchestratorUseGlobalDefault")}
                     </option>
                     {plannerOverrideOptions.map((opt) => (

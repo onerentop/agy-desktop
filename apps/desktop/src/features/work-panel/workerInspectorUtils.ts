@@ -1,11 +1,11 @@
 import type { CustomSubagent, Session, TranscriptBlock, Turn } from "@agy-desktop/shared";
-import type { LiveToolCall } from "../../stores/appStore.ts";
 import {
   classifyToolCategory,
   extractUniqueRelativePaths,
   formatCompactToolLabel,
   type ToolCategory,
-} from "../chat/turnProcessModel.ts";
+} from "../../lib/turnProcessModel.ts";
+import type { LiveToolCall } from "../../stores/appStore.ts";
 
 const GENERIC_WORKER_ROLES = new Set([
   "worker",

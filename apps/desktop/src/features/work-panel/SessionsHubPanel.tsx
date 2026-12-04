@@ -31,18 +31,17 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { MarkdownRenderer } from "../../components/MarkdownRenderer.tsx";
 import { stripProtocolMarkers } from "../../lib/protocolMarkers.ts";
-import { useAppStore } from "../../stores/appStore.ts";
-import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
-import { parsePeerWakeupMessage } from "../chat/PeerWakeupCard.tsx";
-import { parseDelegatedWakeupMessage } from "../chat/SubagentChatCard.tsx";
-import { SessionForestGraph } from "../subagents/AgentTopologyGraph.tsx";
 import {
   buildSessionTree,
   collectAncestorIds,
   filterSessionTree,
   type SessionTreeNode,
-} from "../subagents/sessionTreeUtils.ts";
+} from "../../lib/sessionTreeUtils.ts";
+import { useAppStore } from "../../stores/appStore.ts";
+import { parseDelegatedWakeupMessage, parsePeerWakeupMessage } from "../chat/index.ts";
+import { SessionForestGraph } from "../subagents/index.ts";
 
 interface BroadcastReceiptItem {
   sessionId: string;

@@ -1,6 +1,6 @@
 import type { BackgroundTaskSummary, Session } from "@agy-desktop/shared";
+import { classifyToolCategory } from "../../lib/turnProcessModel.ts";
 import type { LiveToolCall } from "../../stores/appStore.ts";
-import { classifyToolCategory } from "../chat/turnProcessModel.ts";
 
 export type UnifiedBgTaskSource = "manual" | "agent" | "worker";
 export type UnifiedBgTaskStatus = "running";

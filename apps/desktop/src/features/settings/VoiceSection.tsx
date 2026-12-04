@@ -29,7 +29,7 @@ import {
   shouldUseNeuralTtsVoice,
   speakDesktopTts,
   stopDesktopTts,
-} from "../voice/ttsPlayer.ts";
+} from "../voice/index.ts";
 
 const VOICE_LANGUAGES = [
   { code: "zh-CN", label: "中文 (zh-CN)" },

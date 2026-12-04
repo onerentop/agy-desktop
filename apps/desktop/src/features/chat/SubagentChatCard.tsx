@@ -29,8 +29,7 @@ import {
   mergeTimeIntervalsMs,
 } from "../../lib/contextUsageMetrics.ts";
 import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
-import { DelegationFlowGraph } from "../subagents/AgentTopologyGraph.tsx";
-import type { TopologyWorkerItem } from "../subagents/topologyLayout.ts";
+import { DelegationFlowGraph, type TopologyWorkerItem } from "../subagents/index.ts";
 
 export interface ParsedSubagentDelegation {
   taskId: string | null;

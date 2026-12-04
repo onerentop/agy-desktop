@@ -1,5 +1,5 @@
 import type { AuditLogEntry } from "@agy-desktop/shared";
-import { Download, RefreshCw, Save, Search, Shield, Trash2 } from "lucide-react";
+import { Cpu, Download, RefreshCw, Save, Search, Shield, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
@@ -86,6 +86,15 @@ export function AuditBudgetsSection() {
 
       {/* Concurrency Budgets */}
       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+        <div className="mb-3">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+            <Cpu className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+            <span>{t("budgetConcurrencyTitle")}</span>
+          </div>
+          <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            {t("budgetConcurrencyDesc")}
+          </p>
+        </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1 text-xs">
             <span className="text-[var(--text-secondary)]">{t("budgetWorkersLabel")}</span>

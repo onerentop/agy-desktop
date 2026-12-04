@@ -38,15 +38,15 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { FileAttachmentCard } from "../../components/FileAttachmentCard.tsx";
+import { ImageAttachmentThumb } from "../../components/ImageAttachmentThumb.tsx";
 import { extractFollowUpSuggestions } from "../../lib/followUpSuggestions.ts";
 import { buildImageGenerationPrompt } from "../../lib/imageControlUtils.ts";
 import { extractEmbeddedClipboardImages } from "../../lib/richClipboard.ts";
 import { insertTextAtCursor } from "../../lib/voiceState.ts";
 import { type SessionDraft, useAppStore } from "../../stores/appStore.ts";
-import { FileAttachmentCard } from "../chat/FileAttachmentCard.tsx";
-import { ImageAttachmentThumb } from "../chat/ImageAttachmentThumb.tsx";
-import { PrismComposerMascots } from "../prism/PrismMascot.tsx";
-import { VoiceOverlay } from "../voice/VoiceOverlay.tsx";
+import { PrismComposerMascots } from "../prism/index.ts";
+import { VoiceOverlay } from "../voice/index.ts";
 import { ContextUsagePopover } from "./ContextUsagePopover.tsx";
 import { ImageGenPopover } from "./ImageGenPopover.tsx";
 import { ModelPickerPopover } from "./ModelPickerPopover.tsx";
@@ -179,10 +179,7 @@ export const Composer = memo(function Composer({
     [config.agentBackends],
   );
   const enabledConfiguredProviders = useMemo(
-    () =>
-      backends.filter(
-        (b) => isConfiguredProviderInstance(b, persistedBackendIds) && b.enabled,
-      ),
+    () => backends.filter((b) => isConfiguredProviderInstance(b, persistedBackendIds) && b.enabled),
     [backends, persistedBackendIds],
   );
   const availableBackends = useMemo(
@@ -346,7 +343,9 @@ export const Composer = memo(function Composer({
         ? activeModel.thoughtLevels
         : defaultBackendThoughtLevels;
   const activeThought = isAgySessionBackend
-    ? (thoughtLevels.find((l) => l.value === (session.thoughtLevel ?? config.defaultThoughtLevel)) ??
+    ? (thoughtLevels.find(
+        (l) => l.value === (session.thoughtLevel ?? config.defaultThoughtLevel),
+      ) ??
       thoughtLevels[0] ??
       null)
     : session.thoughtLevel
@@ -1024,7 +1023,8 @@ export const Composer = memo(function Composer({
       if (e.key === "ArrowUp") {
         e.preventDefault();
         setSlashIndex(
-          (i) => (Math.min(i, slashMatches.length - 1) - 1 + slashMatches.length) % slashMatches.length,
+          (i) =>
+            (Math.min(i, slashMatches.length - 1) - 1 + slashMatches.length) % slashMatches.length,
         );
         return;
       }
@@ -1296,7 +1296,9 @@ export const Composer = memo(function Composer({
                       textareaRef.current?.focus();
                     }}
                     className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                      idx === activeSlashIndex ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]"
+                      idx === activeSlashIndex
+                        ? "bg-[var(--bg-active)]"
+                        : "hover:bg-[var(--bg-hover)]"
                     }`}
                   >
                     <span className="font-mono font-medium text-[var(--text-primary)]">
@@ -1351,7 +1353,9 @@ export const Composer = memo(function Composer({
                       textareaRef.current?.focus();
                     }}
                     className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors ${
-                      idx === activeFileIndex ? "bg-[var(--bg-active)]" : "hover:bg-[var(--bg-hover)]"
+                      idx === activeFileIndex
+                        ? "bg-[var(--bg-active)]"
+                        : "hover:bg-[var(--bg-hover)]"
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-1.5 truncate font-mono">

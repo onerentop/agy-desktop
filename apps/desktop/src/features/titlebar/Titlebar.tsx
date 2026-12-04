@@ -20,9 +20,9 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatKeybindingDisplay, resolveKeybinding } from "../../lib/keybindings.ts";
 import { useAppStore } from "../../stores/appStore.ts";
-import { NotificationCenter } from "../native/NotificationCenter.tsx";
-import { OpenInAppMenu } from "../projects/OpenInAppMenu.tsx";
-import { QuotaPopover } from "../quota/QuotaPopover.tsx";
+import { NotificationCenter } from "../native/index.ts";
+import { OpenInAppMenu } from "../projects/index.ts";
+import { QuotaPopover } from "../quota/index.ts";
 
 export function Titlebar() {
   const { t } = useTranslation();

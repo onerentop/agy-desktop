@@ -44,8 +44,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { collectAncestorIds } from "../../lib/sessionTreeUtils.ts";
 import { type SessionSortMode, useAppStore } from "../../stores/appStore.ts";
-import { collectAncestorIds } from "../subagents/sessionTreeUtils.ts";
 import { SessionHoverCard } from "./SessionHoverCard.tsx";
 
 const PAGE_LIMIT = 10;
@@ -1391,7 +1391,9 @@ function ExpandedSidebar() {
                         type="text"
                         maxLength={80}
                         autoComplete="off"
-                        aria-label={i18n.language.startsWith("zh") ? "重命名项目" : "Rename project"}
+                        aria-label={
+                          i18n.language.startsWith("zh") ? "重命名项目" : "Rename project"
+                        }
                         value={projectNameDraft}
                         onChange={(e) => setProjectNameDraft(e.target.value)}
                         onBlur={() => void commitProjectRename(proj)}

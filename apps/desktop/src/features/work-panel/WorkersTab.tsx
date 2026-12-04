@@ -28,12 +28,12 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { MarkdownRenderer } from "../../components/MarkdownRenderer.tsx";
 import { formatCompactTokens, formatDurationCompact } from "../../lib/contextUsageMetrics.ts";
+import { buildSessionTree } from "../../lib/sessionTreeUtils.ts";
+import type { ToolCategory } from "../../lib/turnProcessModel.ts";
 import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
-import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
-import type { ToolCategory } from "../chat/turnProcessModel.ts";
-import { SessionForestGraph } from "../subagents/AgentTopologyGraph.tsx";
-import { buildSessionTree } from "../subagents/sessionTreeUtils.ts";
+import { SessionForestGraph } from "../subagents/index.ts";
 import { SessionsHubPanel } from "./SessionsHubPanel.tsx";
 import { TeamBoardPanel } from "./TeamBoardPanel.tsx";
 import {

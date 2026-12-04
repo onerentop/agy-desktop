@@ -62,6 +62,7 @@ export function PreviewTab({ suspended }: { suspended?: boolean }) {
       s.onboardingOpen ||
       s.releaseNotesOpen ||
       s.liveVoiceOpen ||
+      s.rewindModalOpen ||
       s.mainView !== "chat"
     ) {
       return true;

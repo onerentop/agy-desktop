@@ -15,7 +15,7 @@ import {
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore, type WorkPanelTab } from "../../stores/appStore.ts";
-import { SandboxedPluginFrame } from "../extensions/SandboxedPluginFrame.tsx";
+import { SandboxedPluginFrame } from "../extensions/index.ts";
 
 const FilesTab = lazy(() => import("./FilesTab.tsx").then((m) => ({ default: m.FilesTab })));
 const PreviewTab = lazy(() => import("./PreviewTab.tsx").then((m) => ({ default: m.PreviewTab })));
@@ -214,7 +214,11 @@ export function WorkPanel() {
                   }`}
                 />
                 <span>
-                  {tab === "side-chat" ? (t("sideChatTab") === "sideChatTab" ? "侧边追问" : t("sideChatTab")) : t(tab)}
+                  {tab === "side-chat"
+                    ? t("sideChatTab") === "sideChatTab"
+                      ? "侧边追问"
+                      : t("sideChatTab")
+                    : t(tab)}
                 </span>
                 {badgeCount > 0 && (
                   <span

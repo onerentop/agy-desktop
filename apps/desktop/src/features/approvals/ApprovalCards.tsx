@@ -22,9 +22,9 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { MarkdownRenderer } from "../../components/MarkdownRenderer.tsx";
 import { ThemedSelect } from "../../components/ThemedSelect.tsx";
 import { useAppStore } from "../../stores/appStore.ts";
-import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
 import { parseAskOptionLabel } from "./askOptionUtils.ts";
 import { deriveSuggestedPermissionRule } from "./permissionRuleDraft.ts";
 
@@ -55,9 +55,7 @@ export function PermissionCard({
   const current = queue[0];
   const [paramsExpanded, setParamsExpanded] = useState(false);
   const [ruleDraftMode, setRuleDraftMode] = useState<PermissionRuleEffect | null>(null);
-  const [ruleScope, setRuleScope] = useState<PermissionRuleScope>(
-    projectId ? "project" : "global",
-  );
+  const [ruleScope, setRuleScope] = useState<PermissionRuleScope>(projectId ? "project" : "global");
   const [rulePattern, setRulePattern] = useState("");
   const [savingRule, setSavingRule] = useState(false);
   const mountedRef = useRef(true);
@@ -198,7 +196,9 @@ export function PermissionCard({
                 <FolderGit2 className="h-3.5 w-3.5 opacity-70" />
                 <span>
                   {t("workspaceLabel")}:{" "}
-                  <strong className="font-medium text-[var(--text-primary)]">{workspaceName}</strong>
+                  <strong className="font-medium text-[var(--text-primary)]">
+                    {workspaceName}
+                  </strong>
                 </span>
               </span>
             )}
@@ -606,7 +606,9 @@ export function AskToolCard({
             ) : (
               <PenLine className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
             )}
-            <span className={useCustom ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}>
+            <span
+              className={useCustom ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}
+            >
               {t("askCustomOption")}
             </span>
           </button>

@@ -2,6 +2,7 @@ import { GitBranch, History, RotateCcw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { useAppStore } from "../../stores/appStore.ts";
 
 export type RewindScope = "both" | "chat_only" | "files_only";
 
@@ -27,8 +28,16 @@ export function RewindTurnModal({
   onConfirm: (scope: RewindScope) => Promise<void>;
 }) {
   const { t } = useTranslation();
+  const setRewindModalOpen = useAppStore((s) => s.setRewindModalOpen);
   const [scope, setScope] = useState<RewindScope>(target.hasFileSnapshot ? "both" : "chat_only");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setRewindModalOpen(true);
+    return () => {
+      setRewindModalOpen(false);
+    };
+  }, [setRewindModalOpen]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {

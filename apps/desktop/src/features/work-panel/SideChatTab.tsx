@@ -1,9 +1,18 @@
 import type { Session } from "@agy-desktop/shared";
-import { ArrowUp, Check, Copy, CornerDownLeft, Loader2, MessageSquareText, Trash2, X } from "lucide-react";
+import {
+  ArrowUp,
+  Check,
+  Copy,
+  CornerDownLeft,
+  Loader2,
+  MessageSquareText,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { MarkdownRenderer } from "../../components/MarkdownRenderer.tsx";
 import { type SideChatMessage, useAppStore } from "../../stores/appStore.ts";
-import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
 
 const EMPTY_SIDE_CHAT_MESSAGES: SideChatMessage[] = [];
 
@@ -22,7 +31,9 @@ export function SideChatTab({ session }: { session: Session | null }) {
   const sendSideChatQuestion = useAppStore((s) => s.sendSideChatQuestion);
 
   const messages = useAppStore((s) =>
-    sessionId ? (s.sideChatHistoryBySession[sessionId] ?? EMPTY_SIDE_CHAT_MESSAGES) : EMPTY_SIDE_CHAT_MESSAGES,
+    sessionId
+      ? (s.sideChatHistoryBySession[sessionId] ?? EMPTY_SIDE_CHAT_MESSAGES)
+      : EMPTY_SIDE_CHAT_MESSAGES,
   );
   const input = useAppStore((s) => (sessionId ? (s.sideChatInputBySession[sessionId] ?? "") : ""));
   const activeQuote = useAppStore((s) =>
@@ -63,7 +74,9 @@ export function SideChatTab({ session }: { session: Session | null }) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-xs text-[var(--text-muted)]">
         <MessageSquareText className="mb-2 h-6 w-6 opacity-50" />
-        <span>{isZh ? "请先选择一个会话后再使用侧边追问。" : "Select a session to use Side Chat."}</span>
+        <span>
+          {isZh ? "请先选择一个会话后再使用侧边追问。" : "Select a session to use Side Chat."}
+        </span>
       </div>
     );
   }
@@ -77,7 +90,9 @@ export function SideChatTab({ session }: { session: Session | null }) {
       {/* Info bar */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
         <span className="truncate">
-          {isZh ? "仅作临时追问参考，不写入或污染主会话历史" : "Ephemeral side Q&A — never pollutes main session"}
+          {isZh
+            ? "仅作临时追问参考，不写入或污染主会话历史"
+            : "Ephemeral side Q&A — never pollutes main session"}
         </span>
         {messages.length > 0 && (
           <button
@@ -162,7 +177,10 @@ export function SideChatTab({ session }: { session: Session | null }) {
                         type="button"
                         onClick={() => {
                           insertComposerText(m.text);
-                          showToast(isZh ? "已插入主输入框" : "Inserted into main composer", "success");
+                          showToast(
+                            isZh ? "已插入主输入框" : "Inserted into main composer",
+                            "success",
+                          );
                         }}
                         className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
@@ -218,7 +236,9 @@ export function SideChatTab({ session }: { session: Session | null }) {
                 void handleSend();
               }
             }}
-            placeholder={isZh ? "输入侧边追问（Enter 发送）…" : "Ask a side question (Enter to send)…"}
+            placeholder={
+              isZh ? "输入侧边追问（Enter 发送）…" : "Ask a side question (Enter to send)…"
+            }
             className="max-h-28 min-h-[38px] flex-1 resize-none bg-transparent text-xs leading-relaxed text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
           />
           <button

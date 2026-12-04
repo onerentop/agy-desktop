@@ -33,7 +33,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ThemedSelect } from "../../../components/ThemedSelect.tsx";
 import { useAppStore } from "../../../stores/appStore.ts";
-import { OfficialQuotaBars } from "../../quota/OfficialQuotaBars.tsx";
+import { OfficialQuotaBars } from "../../quota/index.ts";
 import {
   formatArgsForDraft,
   getProviderAccentCssVar,

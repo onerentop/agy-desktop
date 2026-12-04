@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle2, GitBranch, GitMerge, Loader2, Trash2, X } 
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
-import { MergeReadinessChecksStrip } from "../work-panel/GitDeliveryPanel.tsx";
+import { MergeReadinessChecksStrip } from "../work-panel/index.ts";
 
 function WorktreeMergeModal({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation();

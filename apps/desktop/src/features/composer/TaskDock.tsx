@@ -24,7 +24,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type LiveToolCall, useAppStore } from "../../stores/appStore.ts";
-import { PlanHistoryPanel } from "../approvals/ApprovalCards.tsx";
+import { PlanHistoryPanel } from "../approvals/index.ts";
 import { buildUnifiedBackgroundTasks, type UnifiedBackgroundTask } from "./backgroundTaskModel.ts";
 
 const EMPTY_TODOS: SessionTodo[] = [];

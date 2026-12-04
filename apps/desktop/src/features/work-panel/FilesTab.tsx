@@ -28,11 +28,14 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  FileAttachmentCard,
+  isPreviewableDocumentPath,
+} from "../../components/FileAttachmentCard.tsx";
+import { ImageLightboxModal } from "../../components/ImageLightboxModal.tsx";
+import { MarkdownRenderer } from "../../components/MarkdownRenderer.tsx";
 import { highlightCodeLazy } from "../../lib/lazyHighlight.ts";
 import { useAppStore } from "../../stores/appStore.ts";
-import { FileAttachmentCard, isPreviewableDocumentPath } from "../chat/FileAttachmentCard.tsx";
-import { ImageLightboxModal } from "../chat/ImageLightboxModal.tsx";
-import { MarkdownRenderer } from "../chat/MarkdownRenderer.tsx";
 
 const EMPTY_ARTIFACTS: SessionArtifact[] = [];
 const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|svg|ico)$/i;

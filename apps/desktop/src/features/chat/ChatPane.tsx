@@ -57,15 +57,14 @@ import {
   DEFAULT_VISIBLE_TRANSCRIPT_SEGMENTS,
   TRANSCRIPT_WINDOW_STEP,
 } from "../../lib/markdownStreaming.ts";
+import { anchorResolvedPlansToBlocks } from "../../lib/planTimeline.ts";
 import { stripProtocolMarkers } from "../../lib/protocolMarkers.ts";
 import { type LiveProcessItem, useAppStore } from "../../stores/appStore.ts";
-import { ComputerUseInlineBar } from "./ComputerUseInlineBar.tsx";
-import { AskToolCard, PermissionCard, PlanApprovalBar } from "../approvals/ApprovalCards.tsx";
-import { anchorResolvedPlansToBlocks } from "../approvals/planTimeline.ts";
-import { Composer } from "../composer/Composer.tsx";
-import { TaskDock } from "../composer/TaskDock.tsx";
-import { ModeRunStatusBar } from "../modes/ModeRunStatusBar.tsx";
+import { AskToolCard, PermissionCard, PlanApprovalBar } from "../approvals/index.ts";
+import { Composer, TaskDock } from "../composer/index.ts";
+import { ModeRunStatusBar } from "../modes/index.ts";
 import { evaluateAutoScrollPin } from "./autoScrollUtils.ts";
+import { ComputerUseInlineBar } from "./ComputerUseInlineBar.tsx";
 import { ConversationWidthHandles } from "./ConversationWidthHandles.tsx";
 import { FileAttachmentCard } from "./FileAttachmentCard.tsx";
 import { ImageAttachmentThumb } from "./ImageAttachmentThumb.tsx";
@@ -954,7 +953,11 @@ export function ChatPane() {
       blockId: lastUserBlockId,
     };
     if (!lastUserBlockId) return;
-    if (sameSession && prev.blockId !== lastUserBlockId && !useAppStore.getState().highlightBlockId) {
+    if (
+      sameSession &&
+      prev.blockId !== lastUserBlockId &&
+      !useAppStore.getState().highlightBlockId
+    ) {
       isPinnedRef.current = true;
       userScrolledUpRef.current = false;
       setShowScrollBottom(false);

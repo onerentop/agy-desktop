@@ -37,7 +37,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFocusTrap } from "../../hooks/useFocusTrap.ts";
 import { type ExtensionsTab, useAppStore } from "../../stores/appStore.ts";
-import { SubagentsSection } from "../settings/SubagentsSection.tsx";
+import { SubagentsSection } from "../settings/index.ts";
 
 function parseKeyValueLines(raw: string, separator: "=" | ":"): Record<string, string> {
   const out: Record<string, string> = {};
@@ -72,9 +72,9 @@ function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [busyMcpId, setBusyMcpId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, McpTestResult>>({});
-  const [securityByServer, setSecurityByServer] = useState<
-    Record<string, McpServerSecurityStatus>
-  >({});
+  const [securityByServer, setSecurityByServer] = useState<Record<string, McpServerSecurityStatus>>(
+    {},
+  );
 
   useEffect(() => {
     if (!editing) return;
