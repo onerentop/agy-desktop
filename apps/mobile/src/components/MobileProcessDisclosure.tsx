@@ -25,8 +25,8 @@ import type {
   MobileProcessSummary,
   MobileProcessToolCategory,
 } from "../utils/turnProcessModel.ts";
+import { MobileSubagentGroupCard } from "./MobileSubagentGroupCard.tsx";
 import { MobileToolImageGallery } from "./MobileToolImageGallery.tsx";
-import { MobileSubagentGroupCard } from "./MobileTopologyGraph.tsx";
 
 export function isLikelyEnglishThought(text: string): boolean {
   const trimmed = text.trim();
