@@ -20,7 +20,11 @@ import {
 } from "../electron/main/mcpRugPullGuard.ts";
 import {
   evaluateAutoFixGuard,
+  extractGhErrorSummary,
+  isNoPullRequestError,
+  parseGhLatestOpenPrJson,
   parseGhPrChecksJson,
+  PrAutoFixService,
 } from "../electron/main/prAutoFixService.ts";
 
 const tempRoots: string[] = [];
@@ -90,6 +94,81 @@ describe("PR AutoFix parser and safety guardrails", () => {
         activeRunningPaths: [],
       }),
     ).toEqual({ allow: false, reason: "circuit_open" });
+  });
+
+  it("handles branch without PR gracefully: stays idle when repo has no open PR, or falls back to latest open PR", async () => {
+    expect(isNoPullRequestError('no pull requests found for branch "master"')).toBe(true);
+    expect(
+      extractGhErrorSummary({
+        message: 'Command failed: gh pr checks\nno pull requests found for branch "master"',
+        stderr: 'no pull requests found for branch "master"\n',
+      }),
+    ).toBe('no pull requests found for branch "master"');
+    expect(parseGhLatestOpenPrJson(JSON.stringify([{ number: 17, headRefName: "feat/ci" }]))).toEqual(
+      { number: 17, headRefName: "feat/ci" },
+    );
+
+    const dataDir = makeTempDir();
+    const repoDir = makeTempDir();
+    const fakeHost = {
+      call: async () => [{ id: "p1", rootPath: repoDir, roots: [] }],
+    };
+    const fakeAgent = { sendPrompt: async () => {} };
+
+    // Case 1: current branch has no PR and repository has no open PRs -> idle, no circuit increment
+    const svcNoPr = new PrAutoFixService({
+      activeDataDir: dataDir,
+      host: fakeHost as never,
+      agent: fakeAgent as never,
+      getActiveRunningPaths: () => [],
+      runGh: async (args) => {
+        if (args[0] === "pr" && args[1] === "checks") {
+          const err = new Error('Command failed: gh pr checks') as Error & { stderr?: string };
+          err.stderr = 'no pull requests found for branch "master"';
+          throw err;
+        }
+        if (args[0] === "pr" && args[1] === "list") {
+          return { stdout: "[]" };
+        }
+        return { stdout: "" };
+      },
+    });
+    const w1 = svcNoPr.upsertWatch({ projectId: "p1", repoPath: repoDir, prNumber: null });
+    const res1 = await svcNoPr.checkNow(w1.id);
+    expect(res1?.lastStatus).toBe("idle");
+    expect(res1?.consecutiveFailures).toBe(0);
+    expect(res1?.circuitOpen).toBe(false);
+
+    // Case 2: current branch has no PR, but repository has open PR #17 -> auto-fallback to PR #17
+    const calls: string[][] = [];
+    const svcFallback = new PrAutoFixService({
+      activeDataDir: makeTempDir(),
+      host: fakeHost as never,
+      agent: fakeAgent as never,
+      getActiveRunningPaths: () => [],
+      runGh: async (args) => {
+        calls.push(args);
+        if (args[0] === "pr" && args[1] === "checks" && args[2] === "--json") {
+          const err = new Error("Command failed") as Error & { stderr?: string };
+          err.stderr = 'no pull requests found for branch "master"';
+          throw err;
+        }
+        if (args[0] === "pr" && args[1] === "list") {
+          return { stdout: JSON.stringify([{ number: 17, headRefName: "feat/fix" }]) };
+        }
+        if (args[0] === "pr" && args[1] === "checks" && args[2] === "17") {
+          return {
+            stdout: JSON.stringify([{ name: "typecheck", state: "SUCCESS", bucket: "pass" }]),
+          };
+        }
+        return { stdout: "" };
+      },
+    });
+    const w2 = svcFallback.upsertWatch({ projectId: "p1", repoPath: repoDir, prNumber: null });
+    const res2 = await svcFallback.checkNow(w2.id);
+    expect(res2?.lastStatus).toBe("passing");
+    expect(res2?.lastSummary).toContain("PR #17 (feat/fix)");
+    expect(calls.some((c) => c[1] === "checks" && c[2] === "17")).toBe(true);
   });
 });
 

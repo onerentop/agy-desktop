@@ -9,6 +9,57 @@ import type { RustHostClient } from "./hostClient.ts";
 
 const execFileAsync = promisify(execFile);
 
+export type GhRunner = (
+  args: string[],
+  cwd: string,
+) => Promise<{ stdout: string; stderr?: string }>;
+
+const defaultGhRunner: GhRunner = async (args, cwd) => {
+  const res = await execFileAsync("gh", args, {
+    cwd,
+    timeout: 15_000,
+    windowsHide: true,
+  });
+  return { stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+};
+
+export function isNoPullRequestError(raw: string): boolean {
+  return /no pull requests? found/i.test(raw);
+}
+
+export function extractGhErrorSummary(err: unknown): string {
+  const obj = err as { stderr?: unknown; message?: unknown } | null;
+  const stderr = typeof obj?.stderr === "string" ? obj.stderr.trim() : "";
+  const message =
+    err instanceof Error ? err.message : typeof obj?.message === "string" ? obj.message : String(err);
+  const candidate = stderr || message.replace(/^Command failed:\s*gh\b[^\r\n]*[\r\n]*/i, "").trim() || message;
+  return candidate.replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+export function parseGhLatestOpenPrJson(
+  raw: string,
+): { number: number; headRefName?: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+  const first = parsed[0];
+  if (!first || typeof first !== "object") return null;
+  const obj = first as Record<string, unknown>;
+  const num = typeof obj.number === "number" ? obj.number : Number(obj.number);
+  if (!Number.isInteger(num) || num <= 0) return null;
+  const headRefName =
+    typeof obj.headRefName === "string" && obj.headRefName.trim()
+      ? obj.headRefName.trim()
+      : undefined;
+  return { number: num, headRefName };
+}
+
 /**
  * Parses JSON output from `gh pr checks --json name,state,bucket,link` fault-tolerantly.
  */
@@ -124,6 +175,7 @@ export class PrAutoFixService {
   private readonly host: RustHostClient;
   private readonly agent: AgentBridge;
   private readonly getActiveRunningPaths: () => string[];
+  private readonly runGh: GhRunner;
   private state: PrAutoFixState = { watches: [], recentRuns: [] };
   private timer: ReturnType<typeof setInterval> | null = null;
   private checkingIds = new Set<string>();
@@ -134,11 +186,13 @@ export class PrAutoFixService {
     host: RustHostClient;
     agent: AgentBridge;
     getActiveRunningPaths: () => string[];
+    runGh?: GhRunner;
   }) {
     this.statePath = path.join(deps.activeDataDir, "pr-autofix-state.json");
     this.host = deps.host;
     this.agent = deps.agent;
     this.getActiveRunningPaths = deps.getActiveRunningPaths;
+    this.runGh = deps.runGh ?? defaultGhRunner;
     this.loadState();
   }
 
@@ -336,26 +390,84 @@ export class PrAutoFixService {
         );
       }
 
-      const prNumberArgs =
-        watch.prNumber !== null && Number.isInteger(watch.prNumber) && watch.prNumber > 0
-          ? [String(watch.prNumber)]
-          : [];
-      const args = ["pr", "checks", ...prNumberArgs, "--json", "name,state,bucket,link"];
+      const runPrChecks = async (prNum: number | null): Promise<string> => {
+        const prArgs = prNum !== null && Number.isInteger(prNum) && prNum > 0 ? [String(prNum)] : [];
+        const args = ["pr", "checks", ...prArgs, "--json", "name,state,bucket,link"];
+        try {
+          const res = await this.runGh(args, verifiedRepoReal);
+          return res.stdout ?? "";
+        } catch (err) {
+          // `gh pr checks` exits non-zero when checks fail while still writing JSON to stdout
+          const maybeStdout = (err as { stdout?: string } | null)?.stdout;
+          if (typeof maybeStdout === "string" && maybeStdout.trim().startsWith("[")) {
+            return maybeStdout;
+          }
+          throw err;
+        }
+      };
+
+      let resolvedPrNumber: number | null = watch.prNumber;
+      let resolvedPrBranch: string | undefined;
       let stdout = "";
       try {
-        const res = await execFileAsync("gh", args, {
-          cwd: verifiedRepoReal,
-          timeout: 15_000,
-          windowsHide: true,
-        });
-        stdout = res.stdout ?? "";
+        stdout = await runPrChecks(watch.prNumber);
       } catch (err) {
-        // `gh pr checks` exits non-zero when checks fail while still writing JSON to stdout
-        const maybeStdout = (err as { stdout?: string } | null)?.stdout;
-        if (typeof maybeStdout === "string" && maybeStdout.trim().startsWith("[")) {
-          stdout = maybeStdout;
+        const rawErrText = `${(err as { stderr?: unknown } | null)?.stderr ?? ""} ${err instanceof Error ? err.message : String(err)}`;
+
+        // When no PR number is pinned and the current branch (e.g. master/main) has no PR,
+        // automatically fall back to the latest open PR in the repository; if none exist, stay idle
+        // without tripping the consecutive-failure circuit breaker.
+        if (watch.prNumber === null && isNoPullRequestError(rawErrText)) {
+          let fallbackPr: { number: number; headRefName?: string } | null = null;
+          try {
+            const listRes = await this.runGh(
+              ["pr", "list", "--state", "open", "--limit", "1", "--json", "number,headRefName"],
+              verifiedRepoReal,
+            );
+            fallbackPr = parseGhLatestOpenPrJson(listRes.stdout ?? "");
+          } catch {
+            fallbackPr = null;
+          }
+
+          if (!fallbackPr) {
+            return this.mergeWatchUpdate(id, (latest) => ({
+              ...latest,
+              lastCheckedAt: now,
+              lastStatus: "idle",
+              lastSummary: "No open PR found on current branch or repository (create a PR or specify PR #)",
+            }));
+          }
+
+          resolvedPrNumber = fallbackPr.number;
+          resolvedPrBranch = fallbackPr.headRefName;
+          try {
+            stdout = await runPrChecks(fallbackPr.number);
+          } catch (fallbackErr) {
+            const msg = extractGhErrorSummary(fallbackErr) || "gh pr checks failed";
+            return this.mergeWatchUpdate(
+              id,
+              (latest) => {
+                const nextFailures = latest.consecutiveFailures + 1;
+                return {
+                  ...latest,
+                  lastCheckedAt: now,
+                  lastStatus: "error",
+                  lastSummary: msg,
+                  consecutiveFailures: nextFailures,
+                  circuitOpen: nextFailures >= latest.maxConsecutiveFailures,
+                };
+              },
+              {
+                id: crypto.randomUUID(),
+                watchId: id,
+                startedAt: now,
+                outcome: "error",
+                summary: msg,
+              },
+            );
+          }
         } else {
-          const msg = (err instanceof Error ? err.message : String(err)).slice(0, 200);
+          const msg = extractGhErrorSummary(err) || "gh pr checks failed";
           return this.mergeWatchUpdate(
             id,
             (latest) => {
@@ -374,11 +486,16 @@ export class PrAutoFixService {
               watchId: id,
               startedAt: now,
               outcome: "error",
-              summary: msg || "gh pr checks failed",
+              summary: msg,
             },
           );
         }
       }
+
+      const prPrefix =
+        resolvedPrNumber !== null
+          ? `PR #${resolvedPrNumber}${resolvedPrBranch ? ` (${resolvedPrBranch})` : ""}: `
+          : "";
 
       const checks = parseGhPrChecksJson(stdout);
       if (checks.length === 0) {
@@ -386,7 +503,7 @@ export class PrAutoFixService {
           ...latest,
           lastCheckedAt: now,
           lastStatus: "idle",
-          lastSummary: "No CI checks found",
+          lastSummary: `${prPrefix}No CI checks found`,
         }));
       }
 
@@ -395,7 +512,7 @@ export class PrAutoFixService {
       );
 
       if (failedChecks.length === 0) {
-        const summary = `All ${checks.length} checks passing`;
+        const summary = `${prPrefix}All ${checks.length} checks passing`;
         return this.mergeWatchUpdate(
           id,
           (latest) => ({
@@ -451,9 +568,10 @@ export class PrAutoFixService {
 
       this.dispatchingRepos.add(repoKey);
       try {
+        const displayPrNum = resolvedPrNumber ?? currentWatch.prNumber;
         const session = await this.host.call("session.create", {
           projectId: currentWatch.projectId,
-          title: `PR AutoFix${currentWatch.prNumber ? ` #${currentWatch.prNumber}` : ""} (${sanitizeUntrustedCiField(failedChecks[0]?.name ?? "CI", 48)})`,
+          title: `PR AutoFix${displayPrNum ? ` #${displayPrNum}` : ""} (${sanitizeUntrustedCiField(failedChecks[0]?.name ?? "CI", 48)})`,
           // Never escalate unattended CI autofix sessions beyond "ask"
           permissionMode: "ask",
         });
@@ -461,7 +579,7 @@ export class PrAutoFixService {
 
         await this.agent.sendPrompt({ sessionId: session.id, text: prompt });
 
-        const summary = `Dispatched AutoFix for ${failedChecks.length} failing check(s)`;
+        const summary = `${prPrefix}Dispatched AutoFix for ${failedChecks.length} failing check(s)`;
         return this.mergeWatchUpdate(
           id,
           (latest) => {

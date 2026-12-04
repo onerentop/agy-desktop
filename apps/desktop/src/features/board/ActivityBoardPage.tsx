@@ -241,8 +241,8 @@ export function ActivityBoardPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="inline-flex max-w-full flex-wrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
             <button
               type="button"
               onClick={() => setBoardTab("activity")}
@@ -898,9 +898,10 @@ export function ActivityBoardPage() {
 
               <div className="flex flex-wrap items-center gap-2">
                 <select
+                  aria-label={isZh ? "选择要监控的 Git 项目" : "Select Git project to monitor"}
                   value={newWatchProjectId}
                   onChange={(e) => setNewWatchProjectId(e.target.value)}
-                  className="min-w-[200px] flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
+                  className="min-w-[200px] flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
                 >
                   <option value="">{isZh ? "选择要监控的 Git 项目…" : "Select project…"}</option>
                   {allProjects.map((p) => (
@@ -912,10 +913,12 @@ export function ActivityBoardPage() {
                 <input
                   type="number"
                   min={1}
+                  aria-label={isZh ? "PR 编号（可选）" : "PR number (optional)"}
+                  autoComplete="off"
                   value={newWatchPrNumber}
                   onChange={(e) => setNewWatchPrNumber(e.target.value)}
                   placeholder={isZh ? "PR 编号（可选）" : "PR # (optional)"}
-                  className="w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
+                  className="w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
                 />
                 <button
                   type="button"
@@ -974,16 +977,31 @@ export function ActivityBoardPage() {
                               </span>
                             )}
                             {w.circuitOpen ? (
-                              <span className="rounded bg-[var(--status-error)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-error)]">
+                              <span className="rounded bg-[var(--status-error-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-error)]">
                                 {isZh ? "熔断开启" : "Circuit Open"}
                               </span>
                             ) : (
-                              <span className="rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                  w.lastStatus === "passing"
+                                    ? "bg-[var(--status-success-soft)] text-[var(--status-success)]"
+                                    : w.lastStatus === "fixing"
+                                      ? "bg-[var(--status-running-soft)] text-[var(--status-running)]"
+                                      : w.lastStatus === "blocked"
+                                        ? "bg-[var(--status-warning-soft)] text-[var(--status-warning)]"
+                                        : w.lastStatus === "error"
+                                          ? "bg-[var(--status-error-soft)] text-[var(--status-error)]"
+                                          : "bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+                                }`}
+                              >
                                 {w.lastStatus}
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                          <div
+                            title={w.lastSummary ?? w.repoPath}
+                            className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]"
+                          >
                             {w.lastSummary ?? w.repoPath}
                           </div>
                         </div>
