@@ -94,7 +94,7 @@ export function RewindTurnModal({
         onClick={() => {
           if (!busy) onClose();
         }}
-        className="fixed inset-0 bg-black/70 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-[var(--bg-scrim-strong)] backdrop-blur-[2px]"
       />
       <div className="relative z-10 w-full max-w-md overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">

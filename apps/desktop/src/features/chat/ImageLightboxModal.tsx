@@ -553,7 +553,7 @@ export function ImageLightboxModal({
         type="button"
         aria-label={t("close")}
         onClick={onClose}
-        className="fixed inset-0 bg-black/80 backdrop-blur-[3px]"
+        className="fixed inset-0 bg-[var(--bg-scrim-strong)] backdrop-blur-[3px]"
       />
       <div className="relative z-10 flex h-[92vh] w-[92vw] max-w-[1280px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
         {/* Top Toolbar */}

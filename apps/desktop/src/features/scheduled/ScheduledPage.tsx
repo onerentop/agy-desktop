@@ -1027,7 +1027,7 @@ export function ScheduledPage() {
                               }`}
                             >
                               <span
-                                className={`block h-3 w-3 rounded-full bg-white transition-transform ${
+                                className={`block h-3 w-3 rounded-full bg-[var(--bg-surface)] transition-transform ${
                                   task.enabled ? "translate-x-3" : "translate-x-0"
                                 }`}
                               />
@@ -1091,7 +1091,7 @@ export function ScheduledPage() {
                             onClick={() => void handleDelete()}
                             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs ${
                               confirmDelete
-                                ? "bg-[var(--status-error)] font-medium text-white"
+                                ? "bg-[var(--status-error)] font-medium text-[var(--status-contrast)]"
                                 : "border border-[var(--status-error)]/40 text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
                             }`}
                           >

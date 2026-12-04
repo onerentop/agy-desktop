@@ -67,9 +67,13 @@ describe("P0-4: Terminal ANSI parser & cleaner", () => {
     const raw = "\x1b]0;Window Title\x07\x1b[1;31mERROR:\x1b[0m build \x1b[32mok\x1b[0m";
     const segments = parseAnsiSegments(raw);
     expect(
-      segments.some((s) => s.text === "ERROR:" && s.bold && s.colorClass === "text-rose-400"),
+      segments.some(
+        (s) => s.text === "ERROR:" && s.bold && s.colorClass === "text-[var(--status-error)]",
+      ),
     ).toBe(true);
-    expect(segments.some((s) => s.text === "ok" && s.colorClass === "text-emerald-400")).toBe(true);
+    expect(
+      segments.some((s) => s.text === "ok" && s.colorClass === "text-[var(--status-success)]"),
+    ).toBe(true);
     expect(stripAnsiCodes(raw)).toBe("ERROR: build ok");
   });
 });

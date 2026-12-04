@@ -90,7 +90,7 @@ export function CloneRepoDialog() {
         aria-label={t("close")}
         disabled={cloning}
         onClick={() => setCloneModalOpen(false)}
-        className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
       <div className="relative z-10 w-full max-w-lg rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 shadow-[var(--ds-shadow-popover)]">
         <div className="mb-4 flex items-center justify-between">

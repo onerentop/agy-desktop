@@ -949,7 +949,7 @@ export function SecurityRulesSection() {
                       type="button"
                       disabled={trustingHooks}
                       onClick={() => void handleRevokeProjectHooksTrust()}
-                      className="rounded-lg border border-current/40 px-2.5 py-1 text-[11px] font-medium hover:bg-black/10 disabled:opacity-50"
+                      className="rounded-lg border border-current/40 px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
                     >
                       {t("secHooksRevokeTrustBtn")}
                     </button>

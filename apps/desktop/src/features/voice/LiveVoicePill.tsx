@@ -427,7 +427,7 @@ export function LiveVoicePill() {
             type="button"
             onClick={handleHangup}
             title={t("liveVoiceHangup")}
-            className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--status-error)] text-white hover:opacity-90"
+            className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--status-error)] text-[var(--status-contrast)] hover:opacity-90"
           >
             <PhoneOff className="h-3.5 w-3.5" />
           </button>

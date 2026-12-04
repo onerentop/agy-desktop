@@ -108,7 +108,7 @@ function WorktreeMergeModal({ sessionId }: { sessionId: string }) {
         type="button"
         aria-label={t("close")}
         onClick={() => openWorktreeMergeModal(null)}
-        className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
       <div className="relative z-10 flex max-h-[82vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-[var(--ds-shadow-popover)]">
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5">
@@ -314,7 +314,7 @@ function WorktreeDeleteConfirmModal({ sessionId }: { sessionId: string }) {
         type="button"
         aria-label={t("close")}
         onClick={() => openWorktreeDeleteModal(null)}
-        className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
       <div className="relative z-10 w-full max-w-md overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-[var(--ds-shadow-popover)]">
         <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-5 py-3.5 text-sm font-semibold text-[var(--status-error)]">
@@ -346,7 +346,7 @@ function WorktreeDeleteConfirmModal({ sessionId }: { sessionId: string }) {
             type="button"
             disabled={busy}
             onClick={() => void handleConfirm()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--status-error)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--status-error)] px-3.5 py-1.5 text-xs font-medium text-[var(--status-contrast)] hover:opacity-90 disabled:opacity-40"
           >
             {busy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />

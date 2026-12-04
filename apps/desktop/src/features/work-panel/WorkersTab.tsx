@@ -1069,7 +1069,7 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
                 <Play className="h-3 w-3" />
                 <span>{t("workersSpawnBtn")}</span>
                 {validDraftCount > 1 && (
-                  <span className="rounded-full bg-black/15 px-1.5 font-mono text-[10px]">
+                  <span className="rounded-full bg-[var(--accent-contrast)]/15 px-1.5 font-mono text-[10px]">
                     {validDraftCount}
                   </span>
                 )}

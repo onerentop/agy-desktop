@@ -217,7 +217,7 @@ export function GenUiCard({
                   type="button"
                   aria-label={t("close")}
                   onClick={() => setFullscreen(false)}
-                  className="fixed inset-0 bg-black/65 backdrop-blur-[2px]"
+                  className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
                 />
                 <div className="relative z-10 flex h-[88vh] w-[min(1180px,92vw)] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
                   <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs">

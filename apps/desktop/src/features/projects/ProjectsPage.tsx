@@ -405,7 +405,7 @@ export function ProjectsPage() {
                     }}
                     className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 ${
                       confirmDeleteId === selectedProject.id
-                        ? "bg-[var(--status-error)] font-medium text-white"
+                        ? "bg-[var(--status-error)] font-medium text-[var(--status-contrast)]"
                         : "border border-[var(--status-error)]/40 text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
                     }`}
                   >

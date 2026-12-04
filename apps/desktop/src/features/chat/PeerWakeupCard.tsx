@@ -154,18 +154,18 @@ export function PeerWakeupBar({ text }: { text: string }) {
             hasError
               ? "border-[var(--status-error)]/35 bg-[var(--status-error)]/8 text-[var(--text-primary)] hover:bg-[var(--status-error)]/14"
               : hasCancelled
-                ? "border-amber-400/35 bg-amber-500/8 text-[var(--text-primary)] hover:bg-amber-500/14"
-                : "border-emerald-400/30 bg-emerald-500/8 text-[var(--text-primary)] hover:bg-emerald-500/14"
+                ? "border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] text-[var(--text-primary)] hover:bg-[var(--status-warning)]/14"
+                : "border-[var(--status-success-border)] bg-[var(--status-success-soft)] text-[var(--text-primary)] hover:bg-[var(--status-success)]/14"
           }`}
         >
           {hasError ? (
             <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-error)]" />
           ) : hasCancelled ? (
-            <Ban className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <Ban className="h-3.5 w-3.5 shrink-0 text-[var(--status-warning)]" />
           ) : parsed.kind === "batch" ? (
-            <Radio className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+            <Radio className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
           ) : (
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
           )}
 
           <span className="shrink-0 font-medium">
@@ -178,7 +178,7 @@ export function PeerWakeupBar({ text }: { text: string }) {
             {visibleChips.map((item) => (
               <span
                 key={item.sessionId}
-                className="max-w-[140px] truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-1.5 py-0.5 text-[10.5px] text-indigo-300"
+                className="max-w-[140px] truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-1.5 py-0.5 text-[10.5px] text-[var(--status-approval)]"
               >
                 {item.displayTitle}
               </span>
@@ -210,8 +210,8 @@ export function PeerWakeupBar({ text }: { text: string }) {
               item.status === "error"
                 ? "bg-[var(--status-error)]/15 text-[var(--status-error)]"
                 : item.status === "cancelled"
-                  ? "bg-amber-500/15 text-amber-400"
-                  : "bg-emerald-500/15 text-emerald-400";
+                  ? "bg-[var(--status-warning-soft)] text-[var(--status-warning)]"
+                  : "bg-[var(--status-success-soft)] text-[var(--status-success)]";
             const statusLabel =
               item.status === "error"
                 ? t("peerWakeupStatusError")
@@ -231,8 +231,8 @@ export function PeerWakeupBar({ text }: { text: string }) {
                         item.status === "error"
                           ? "bg-[var(--status-error)]"
                           : item.status === "cancelled"
-                            ? "bg-amber-400"
-                            : "bg-emerald-400"
+                            ? "bg-[var(--status-warning)]"
+                            : "bg-[var(--status-success)]"
                       }`}
                     />
                     <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
@@ -247,7 +247,7 @@ export function PeerWakeupBar({ text }: { text: string }) {
                   <button
                     type="button"
                     onClick={() => void selectSession(item.sessionId)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-indigo-300 transition-colors hover:bg-indigo-500/15"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--status-approval)] transition-colors hover:bg-[var(--status-approval-soft)]"
                   >
                     <span>{t("sessionsHubOpenSession")}</span>
                     <ExternalLink className="h-3 w-3" />

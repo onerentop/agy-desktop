@@ -81,7 +81,7 @@ export function ReleaseNotesDialog() {
         type="button"
         aria-label={t("close")}
         onClick={() => setOpen(false)}
-        className="fixed inset-0 cursor-default bg-black/55 backdrop-blur-xs"
+        className="fixed inset-0 cursor-default bg-[var(--bg-scrim)] backdrop-blur-xs"
       />
       <div className="relative z-10 flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-4">

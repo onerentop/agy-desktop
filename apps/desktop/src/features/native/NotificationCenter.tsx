@@ -79,7 +79,7 @@ export function NotificationCenter() {
       >
         <Bell className="h-4 w-4" />
         {unreadCount > 0 && (
-          <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--status-error)] px-1 font-mono text-[9.5px] font-semibold text-white">
+          <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--status-error)] px-1 font-mono text-[9.5px] font-semibold text-[var(--status-contrast)]">
             {unreadCount > 99 ? "99+" : unreadCount}
           </span>
         )}

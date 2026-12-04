@@ -971,7 +971,7 @@ export function GitDeliveryView({
                   <button
                     type="button"
                     onClick={() => void handleOpenExternal(prStatus.compareUrl)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-current/40 px-2 py-0.5 text-[10.5px] font-medium hover:bg-black/10"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-current/40 px-2 py-0.5 text-[10.5px] font-medium hover:bg-[var(--bg-hover)]"
                   >
                     <ExternalLink className="h-3 w-3" />
                     <span>{t("gitPrOpenCompareBtn")}</span>

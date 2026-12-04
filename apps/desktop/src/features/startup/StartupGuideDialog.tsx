@@ -84,7 +84,7 @@ export function StartupGuideDialog() {
         type="button"
         aria-label={t("close")}
         onClick={() => void finishOnboarding()}
-        className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
       <div className="relative z-10 w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl">
         {/* Progress Bar */}

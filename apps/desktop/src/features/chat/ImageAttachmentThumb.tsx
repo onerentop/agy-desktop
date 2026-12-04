@@ -150,7 +150,7 @@ export function ImageAttachmentThumb({
                 onRemove();
               }}
               title={t("remove")}
-              className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/70 text-white opacity-90 transition-opacity hover:bg-black"
+              className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--bg-scrim-strong)] text-[var(--overlay-fg)] opacity-90 transition-opacity hover:opacity-100"
             >
               <X className="h-2.5 w-2.5" />
             </button>

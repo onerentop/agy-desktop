@@ -147,6 +147,10 @@ if (fs.existsSync(prismCssPath)) {
 
 const hardcodedViolations = [];
 const colorRegex = /(#[0-9a-fA-F]{3,8}\b|\brgba?\()/;
+const fixedPaletteRegex =
+  /\b(?:bg|text|border)-(?:white|black|indigo|amber|emerald|rose|sky)(?:-\d{2,3})?(?:\/\d{1,3})?\b/g;
+const fixedPaletteByFile = new Map();
+let fixedPaletteTotal = 0;
 
 function walkFeatures(dir) {
   if (!fs.existsSync(dir)) return;
@@ -157,14 +161,23 @@ function walkFeatures(dir) {
     } else if (/\.(ts|tsx)$/.test(entry.name)) {
       const content = fs.readFileSync(full, "utf8");
       if (content.includes("design-lint-ignore-file")) continue;
+      const relFile = path.relative(rootDir, full).replace(/\\/g, "/");
       const lines = content.split(/\r?\n/);
       lines.forEach((line, idx) => {
         if (line.includes("design-lint-ignore")) return;
         if (colorRegex.test(line)) {
           hardcodedViolations.push({
-            file: path.relative(rootDir, full).replace(/\\/g, "/"),
+            file: relFile,
             line: idx + 1,
           });
+        }
+        const paletteMatches = line.match(fixedPaletteRegex);
+        if (paletteMatches && paletteMatches.length > 0) {
+          fixedPaletteTotal += paletteMatches.length;
+          fixedPaletteByFile.set(
+            relFile,
+            (fixedPaletteByFile.get(relFile) ?? 0) + paletteMatches.length,
+          );
         }
       });
     }
@@ -175,7 +188,18 @@ walkFeatures(featuresDir);
 console.log(
   `[design-lint] Hardcoded color scan: ${hardcodedViolations.length} occurrence(s) in features/.`,
 );
-if (hardcodedViolations.length > 0 && strictMode) {
+if (fixedPaletteTotal > 0) {
+  console.warn(
+    `[design-lint] Advisory (non-blocking) Tailwind fixed-palette class scan: ${fixedPaletteTotal} occurrence(s) across ${fixedPaletteByFile.size} file(s) in features/.`,
+  );
+  const topFiles = [...fixedPaletteByFile.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+  for (const [file, count] of topFiles) {
+    console.warn(`  - ${file}: ${count}`);
+  }
+} else {
+  console.log("[design-lint] Tailwind fixed-palette class scan: 0 occurrence(s) in features/.");
+}
+if ((hardcodedViolations.length > 0 || fixedPaletteTotal > 0) && strictMode) {
   for (const v of hardcodedViolations.slice(0, 30)) {
     console.error(`  - ${v.file}:${v.line}`);
   }

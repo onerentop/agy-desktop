@@ -251,7 +251,7 @@ export function TeamBoardPanel() {
       case "blocked":
         return {
           label: t("teamBoardStatusBlocked"),
-          dotCls: "bg-amber-400",
+          dotCls: "bg-[var(--status-warning)]",
           badgeCls: "bg-[var(--status-error)]/15 text-[var(--status-error)]",
         };
       default:
@@ -341,7 +341,7 @@ export function TeamBoardPanel() {
                         }
                         className={`inline-flex max-w-[180px] items-center gap-1 truncate rounded-md border px-2 py-1 text-[10.5px] transition-colors ${
                           selected
-                            ? "border-amber-400/50 bg-amber-500/15 font-medium text-amber-300"
+                            ? "border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] font-medium text-[var(--status-warning)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         }`}
                       >
@@ -439,7 +439,7 @@ export function TeamBoardPanel() {
                     void selectSession(inspectedTask.ownerSessionId);
                   }
                 }}
-                className="inline-flex min-w-0 items-center gap-1 truncate text-[11px] font-medium text-indigo-300 hover:underline"
+                className="inline-flex min-w-0 items-center gap-1 truncate text-[11px] font-medium text-[var(--status-approval)] hover:underline"
               >
                 <span className="truncate">
                   @{inspectedTask.ownerTitle ?? inspectedTask.ownerSessionId.slice(0, 10)}
@@ -521,7 +521,7 @@ export function TeamBoardPanel() {
                         className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[11.5px] transition-colors disabled:cursor-default ${
                           depDone
                             ? "border-[var(--status-success)]/35 bg-[var(--status-success)]/10 text-[var(--status-success)] hover:bg-[var(--status-success)]/15"
-                            : "border-amber-400/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15"
+                            : "border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] text-[var(--status-warning)] hover:bg-[var(--status-warning)]/20"
                         }`}
                       >
                         <div className="flex min-w-0 items-center gap-1.5">
@@ -547,7 +547,7 @@ export function TeamBoardPanel() {
         {/* Drawer Bottom Action Bar */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2.5">
           {inspectedTask.status === "open" && unresolvedCount > 0 && (
-            <div className="flex w-full items-center gap-1.5 rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300">
+            <div className="flex w-full items-center gap-1.5 rounded-lg border border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] px-2.5 py-1.5 text-[11px] text-[var(--status-warning)]">
               <Lock className="h-3.5 w-3.5 shrink-0" />
               <span>{t("teamBoardBlockedHint", { count: unresolvedCount })}</span>
             </div>
@@ -639,7 +639,7 @@ export function TeamBoardPanel() {
           </div>
           <div className="flex items-center gap-1.5 truncate pl-3 text-[10.5px] text-[var(--text-muted)]">
             {task.ownerSessionId ? (
-              <span className="truncate font-medium text-indigo-300">
+              <span className="truncate font-medium text-[var(--status-approval)]">
                 @{task.ownerTitle ?? task.ownerSessionId.slice(0, 10)}
               </span>
             ) : (
@@ -654,7 +654,7 @@ export function TeamBoardPanel() {
             {unresolvedCount > 0 && (
               <span
                 title={t("teamBoardBlockedHint", { count: unresolvedCount })}
-                className="inline-flex shrink-0 items-center gap-0.5 text-amber-400"
+                className="inline-flex shrink-0 items-center gap-0.5 text-[var(--status-warning)]"
               >
                 <Lock className="h-2.5 w-2.5" />
                 <span className="font-mono text-[9.5px]">{unresolvedCount}</span>
@@ -670,7 +670,7 @@ export function TeamBoardPanel() {
               type="button"
               onClick={() => void handleClaimTask(task)}
               title={t("teamBoardClaimSelf")}
-              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-indigo-300 hover:bg-indigo-500/15"
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--status-approval)] hover:bg-[var(--status-approval-soft)]"
             >
               <Hand className="h-3 w-3" />
             </button>
@@ -754,8 +754,8 @@ export function TeamBoardPanel() {
           >
             <span>{t("teamBoardTabClaims")}</span>
             {fileClaims.length > 0 && (
-              <span className="inline-flex items-center gap-0.5 font-mono text-[9.5px] font-medium text-amber-400">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              <span className="inline-flex items-center gap-0.5 font-mono text-[9.5px] font-medium text-[var(--status-warning)]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-warning)]" />
                 {fileClaims.length}
               </span>
             )}
@@ -772,8 +772,8 @@ export function TeamBoardPanel() {
           >
             <span>{t("teamBoardTabIdle")}</span>
             {idleSubs.length > 0 && (
-              <span className="inline-flex items-center gap-0.5 font-mono text-[9.5px] font-medium text-emerald-400">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              <span className="inline-flex items-center gap-0.5 font-mono text-[9.5px] font-medium text-[var(--status-success)]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-success)]" />
                 {idleSubs.length}
               </span>
             )}
@@ -789,7 +789,7 @@ export function TeamBoardPanel() {
               title={activeTab === "tasks" ? t("teamBoardNewTaskBtn") : t("teamBoardClaimBtn")}
               className={`rounded-md border p-1 transition-colors ${
                 activeTab === "claims" && showClaimForm
-                  ? "border-amber-400/40 bg-amber-500/15 text-amber-300"
+                  ? "border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] text-[var(--status-warning)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -870,13 +870,13 @@ export function TeamBoardPanel() {
         {activeTab === "claims" && (
           <div className="flex flex-col gap-2">
             {showClaimForm && activeSessionId && (
-              <div className="flex flex-col gap-1.5 rounded-xl border border-amber-400/35 bg-[var(--bg-sidebar)] p-2.5">
+              <div className="flex flex-col gap-1.5 rounded-xl border border-[var(--status-warning-border)] bg-[var(--bg-sidebar)] p-2.5">
                 <input
                   type="text"
                   value={claimPaths}
                   onChange={(e) => setClaimPaths(e.target.value)}
                   placeholder={t("teamBoardClaimFilesPlaceholder")}
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-amber-400/60"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--status-warning-border)]"
                 />
                 <div className="flex items-center gap-1.5">
                   <input
@@ -891,13 +891,13 @@ export function TeamBoardPanel() {
                       }
                     }}
                     placeholder={t("teamBoardClaimReasonPlaceholder")}
-                    className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-amber-400/60"
+                    className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--status-warning-border)]"
                   />
                   <button
                     type="button"
                     disabled={!claimPaths.trim()}
                     onClick={() => void handleClaimFiles()}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/30 disabled:opacity-40"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--status-warning-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--status-warning)] hover:bg-[var(--status-warning)]/25 disabled:opacity-40"
                   >
                     <Lock className="h-3 w-3" />
                     <span>{t("teamBoardClaimBtn")}</span>
@@ -924,7 +924,7 @@ export function TeamBoardPanel() {
                   <button
                     type="button"
                     onClick={() => setShowClaimForm(true)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/25"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--status-warning)] hover:bg-[var(--status-warning)]/25"
                   >
                     <Lock className="h-3 w-3" />
                     <span>{t("teamBoardClaimBtn")}</span>
@@ -936,7 +936,7 @@ export function TeamBoardPanel() {
                 {fileClaims.map((claim) => (
                   <div
                     key={claim.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/25 bg-amber-500/8 px-2.5 py-2 text-[11.5px]"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] px-2.5 py-2 text-[11.5px]"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-mono font-medium text-[var(--text-primary)]">
@@ -946,7 +946,7 @@ export function TeamBoardPanel() {
                         <button
                           type="button"
                           onClick={() => void selectSession(claim.sessionId)}
-                          className="shrink-0 font-medium text-amber-300 hover:underline"
+                          className="shrink-0 font-medium text-[var(--status-warning)] hover:underline"
                         >
                           {claim.sessionTitle}
                         </button>
@@ -986,14 +986,14 @@ export function TeamBoardPanel() {
               {idleSubs.map((sub) => (
                 <div
                   key={sub.id}
-                  className="flex items-start justify-between gap-2 rounded-xl border border-emerald-400/25 bg-emerald-500/8 px-2.5 py-2 text-[11.5px]"
+                  className="flex items-start justify-between gap-2 rounded-xl border border-[var(--status-success-border)] bg-[var(--status-success-soft)] px-2.5 py-2 text-[11.5px]"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1 text-[var(--text-primary)]">
                       <button
                         type="button"
                         onClick={() => void selectSession(sub.targetSessionId)}
-                        className="max-w-[120px] truncate font-medium text-emerald-300 hover:underline"
+                        className="max-w-[120px] truncate font-medium text-[var(--status-success)] hover:underline"
                       >
                         {sub.targetTitle}
                       </button>
@@ -1001,7 +1001,7 @@ export function TeamBoardPanel() {
                       <button
                         type="button"
                         onClick={() => void selectSession(sub.subscriberSessionId)}
-                        className="max-w-[120px] truncate font-medium text-indigo-300 hover:underline"
+                        className="max-w-[120px] truncate font-medium text-[var(--status-approval)] hover:underline"
                       >
                         {sub.subscriberTitle}
                       </button>
@@ -1009,7 +1009,7 @@ export function TeamBoardPanel() {
                     {(sub.note || (sub.notifyMode === "all" && sub.batchId)) && (
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
                         {sub.notifyMode === "all" && sub.batchId && (
-                          <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-indigo-300">
+                          <span className="shrink-0 rounded bg-[var(--status-approval-soft)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--status-approval)]">
                             {t("teamBoardIdleBatchTag")} · {sub.batchId.slice(-4)}
                           </span>
                         )}

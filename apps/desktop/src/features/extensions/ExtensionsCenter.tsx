@@ -1358,7 +1358,7 @@ function PluginsTab() {
           <div
             aria-hidden="true"
             onClick={() => setDetailTarget(null)}
-            className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+            className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[1px]"
           />
           <div
             ref={detailDrawerRef}

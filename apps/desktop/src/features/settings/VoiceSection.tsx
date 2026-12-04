@@ -290,7 +290,7 @@ export function VoiceSection() {
           }`}
         >
           <span
-            className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+            className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-[var(--overlay-fg)] transition-transform ${
               voice.enabled ? "translate-x-4" : "translate-x-0"
             }`}
           />
@@ -642,7 +642,7 @@ export function VoiceSection() {
             }`}
           >
             <span
-              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+              className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-[var(--overlay-fg)] transition-transform ${
                 voice.ttsEnabled ? "translate-x-4" : "translate-x-0"
               }`}
             />
@@ -665,7 +665,7 @@ export function VoiceSection() {
                 <span
                   className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
                     selectedVoiceIsNeural
-                      ? "bg-[var(--status-success-soft,rgba(16,185,129,0.12))] text-[var(--status-success)]"
+                      ? "bg-[var(--status-success-soft)] text-[var(--status-success)]"
                       : "bg-[var(--bg-active)] text-[var(--text-muted)]"
                   }`}
                 >
@@ -715,7 +715,7 @@ export function VoiceSection() {
                           <span
                             className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-none ${
                               preset.recommended
-                                ? "bg-[var(--status-success-soft,rgba(16,185,129,0.14))] text-[var(--status-success)]"
+                                ? "bg-[var(--status-success-soft)] text-[var(--status-success)]"
                                 : "bg-[var(--bg-active)] text-[var(--text-muted)]"
                             }`}
                           >

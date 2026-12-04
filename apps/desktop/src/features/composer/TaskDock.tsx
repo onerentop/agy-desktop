@@ -235,20 +235,20 @@ export function TaskDock({
   const renderSourceBadge = (source: UnifiedBackgroundTask["source"]) => {
     if (source === "agent") {
       return (
-        <span className="shrink-0 rounded-full border border-indigo-400/30 bg-indigo-500/12 px-1.5 py-px text-[9.5px] font-medium text-indigo-300">
+        <span className="shrink-0 rounded-full border border-[var(--status-approval-border)] bg-[var(--status-approval-soft)] px-1.5 py-px text-[9.5px] font-medium text-[var(--status-approval)]">
           {t("bgSourceAgent")}
         </span>
       );
     }
     if (source === "worker") {
       return (
-        <span className="shrink-0 rounded-full border border-amber-400/30 bg-amber-500/12 px-1.5 py-px text-[9.5px] font-medium text-amber-400">
+        <span className="shrink-0 rounded-full border border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] px-1.5 py-px text-[9.5px] font-medium text-[var(--status-warning)]">
           {t("bgSourceWorker")}
         </span>
       );
     }
     return (
-      <span className="shrink-0 rounded-full border border-emerald-400/30 bg-emerald-500/12 px-1.5 py-px text-[9.5px] font-medium text-emerald-400">
+      <span className="shrink-0 rounded-full border border-[var(--status-success-border)] bg-[var(--status-success-soft)] px-1.5 py-px text-[9.5px] font-medium text-[var(--status-success)]">
         {t("bgSourceManual")}
       </span>
     );
@@ -284,7 +284,7 @@ export function TaskDock({
           className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-0.5 transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           {effectiveTodos.length > 0 && allTodosSettled ? (
-            <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+            <CheckCircle2 className="h-3 w-3 text-[var(--status-success)]" />
           ) : (
             <ListChecks className="h-3 w-3 opacity-80" />
           )}
@@ -342,7 +342,7 @@ export function TaskDock({
               hasActiveRun
                 ? "animate-pulse bg-[var(--status-running)]"
                 : allTodosSettled
-                  ? "bg-emerald-400"
+                  ? "bg-[var(--status-success)]"
                   : "bg-[var(--text-muted)]/60"
             }`}
           />
@@ -474,7 +474,7 @@ export function TaskDock({
                   className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   {item.status === "completed" ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
                   ) : item.status === "in_progress" && isSessionRunning ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--status-running)]" />
                   ) : item.status === "cancelled" ? (
@@ -618,7 +618,7 @@ export function TaskDock({
                             if (task.workerSessionId) inspectWorkerInPanel(task.workerSessionId);
                           }}
                           title={t("bgInspectWorker")}
-                          className="rounded-md p-1 text-indigo-300 transition-colors hover:bg-indigo-500/15"
+                          className="rounded-md p-1 text-[var(--status-approval)] transition-colors hover:bg-[var(--status-approval-soft)]"
                         >
                           <ExternalLink className="h-3 w-3" />
                         </button>

@@ -39,7 +39,7 @@ export function CloseConfirmModal() {
         type="button"
         aria-label={t("cancel")}
         onClick={() => void respond("cancel")}
-        className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
       <div className="relative z-10 w-full max-w-md rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 shadow-[var(--ds-shadow-popover)]">
         <div className="flex items-start justify-between gap-3">
@@ -95,7 +95,7 @@ export function CloseConfirmModal() {
           <button
             type="button"
             onClick={() => void respond("quit")}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--status-error)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--status-error)] px-3 py-1.5 text-xs font-medium text-[var(--status-contrast)] hover:opacity-90"
           >
             <Power className="h-3.5 w-3.5" />
             <span>{t("closeQuitBtn")}</span>

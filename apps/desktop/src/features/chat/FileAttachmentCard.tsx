@@ -221,10 +221,10 @@ const KIND_STYLES: Record<
   { iconBg: string; iconText: string; badgeBg: string; badgeText: string }
 > = {
   excel: {
-    iconBg: "bg-emerald-500/15",
-    iconText: "text-emerald-500",
-    badgeBg: "bg-emerald-500/15",
-    badgeText: "text-emerald-500",
+    iconBg: "bg-[var(--status-success-soft)]",
+    iconText: "text-[var(--status-success)]",
+    badgeBg: "bg-[var(--status-success-soft)]",
+    badgeText: "text-[var(--status-success)]",
   },
   word: {
     iconBg: "bg-blue-500/15",
@@ -233,16 +233,16 @@ const KIND_STYLES: Record<
     badgeText: "text-blue-500",
   },
   pdf: {
-    iconBg: "bg-rose-500/15",
-    iconText: "text-rose-500",
-    badgeBg: "bg-rose-500/15",
-    badgeText: "text-rose-500",
+    iconBg: "bg-[var(--status-error-soft)]",
+    iconText: "text-[var(--status-error)]",
+    badgeBg: "bg-[var(--status-error-soft)]",
+    badgeText: "text-[var(--status-error)]",
   },
   ppt: {
-    iconBg: "bg-amber-500/15",
-    iconText: "text-amber-500",
-    badgeBg: "bg-amber-500/15",
-    badgeText: "text-amber-500",
+    iconBg: "bg-[var(--status-warning-soft)]",
+    iconText: "text-[var(--status-warning)]",
+    badgeBg: "bg-[var(--status-warning-soft)]",
+    badgeText: "text-[var(--status-warning)]",
   },
   code: {
     iconBg: "bg-violet-500/15",

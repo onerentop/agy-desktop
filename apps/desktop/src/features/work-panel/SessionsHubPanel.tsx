@@ -481,7 +481,7 @@ export function SessionsHubPanel() {
                 );
               }}
               title={t("sessionsHubQuoteToCurrent")}
-              className="inline-flex items-center gap-1 rounded-md border border-indigo-400/40 bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-300 hover:bg-indigo-500/25"
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--status-approval-border)] bg-[var(--status-approval-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-approval)] hover:bg-[var(--status-approval)]/25"
             >
               <Link2 className="h-3 w-3" />
               <span>{t("sessionsHubQuoteShort")}</span>
@@ -532,7 +532,7 @@ export function SessionsHubPanel() {
               type="button"
               onClick={() => void copySessionRef(inspectedSession.id)}
               title={t("copySessionRefTooltip")}
-              className="shrink-0 font-mono text-[10px] text-[var(--text-muted)] hover:text-indigo-300"
+              className="shrink-0 font-mono text-[10px] text-[var(--text-muted)] hover:text-[var(--status-approval)]"
             >
               #{inspectedSession.id.slice(0, 8)}
             </button>
@@ -573,7 +573,7 @@ export function SessionsHubPanel() {
                     return (
                       <div
                         key={b.id}
-                        className="flex items-center gap-1.5 rounded-lg border border-emerald-400/25 bg-emerald-500/8 px-2.5 py-1.5 text-[11px] text-emerald-300"
+                        className="flex items-center gap-1.5 rounded-lg border border-[var(--status-success-border)] bg-[var(--status-success-soft)] px-2.5 py-1.5 text-[11px] text-[var(--status-success)]"
                       >
                         <Radio className="h-3 w-3 shrink-0" />
                         <span className="truncate">
@@ -628,7 +628,7 @@ export function SessionsHubPanel() {
                           );
                         }}
                         title={t("copyMessageSessionRefTooltip")}
-                        className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-indigo-300 opacity-0 transition-opacity hover:bg-indigo-500/15 group-hover:opacity-100"
+                        className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-[var(--status-approval)] opacity-0 transition-opacity hover:bg-[var(--status-approval-soft)] group-hover:opacity-100"
                       >
                         <Link2 className="h-2.5 w-2.5" />
                         <span>{t("copyMessageSessionRef")}</span>
@@ -639,7 +639,7 @@ export function SessionsHubPanel() {
                         {refs.map((r) => (
                           <span
                             key={`${r.sessionId}:${r.blockId ?? ""}`}
-                            className="inline-flex items-center gap-0.5 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300"
+                            className="inline-flex items-center gap-0.5 rounded bg-[var(--status-approval-soft)] px-1.5 py-0.5 text-[10px] text-[var(--status-approval)]"
                           >
                             <Link2 className="h-2.5 w-2.5" />
                             <span className="max-w-[140px] truncate">
@@ -704,7 +704,7 @@ export function SessionsHubPanel() {
                   onClick={() => setIncludeCurrentContext((v) => !v)}
                   className={`rounded-md border px-1.5 py-0.5 transition-colors ${
                     includeCurrentContext
-                      ? "border-indigo-400/40 bg-indigo-500/15 text-indigo-300"
+                      ? "border-[var(--status-approval-border)] bg-[var(--status-approval-soft)] text-[var(--status-approval)]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
                   }`}
                 >
@@ -715,7 +715,7 @@ export function SessionsHubPanel() {
                   onClick={() => setNotifyWhenIdle((v) => !v)}
                   className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 transition-colors ${
                     notifyWhenIdle
-                      ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-300"
+                      ? "border-[var(--status-success-border)] bg-[var(--status-success-soft)] text-[var(--status-success)]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
                   }`}
                 >
@@ -823,7 +823,7 @@ export function SessionsHubPanel() {
             title={t("sessionsHubSelectAll")}
             className={`shrink-0 rounded-md border p-1 transition-colors ${
               isBroadcastMode
-                ? "border-indigo-400/40 bg-indigo-500/15 text-indigo-300"
+                ? "border-[var(--status-approval-border)] bg-[var(--status-approval-soft)] text-[var(--status-approval)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -863,15 +863,15 @@ export function SessionsHubPanel() {
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {/* Compact Collapsible Last Broadcast Receipt Strip */}
           {lastReceipt && lastReceipt.length > 0 && (
-            <div className="mb-2.5 overflow-hidden rounded-xl border border-indigo-400/30 bg-indigo-500/8 text-[11px]">
+            <div className="mb-2.5 overflow-hidden rounded-xl border border-[var(--status-approval-border)] bg-[var(--status-approval-soft)] text-[11px]">
               <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
                 <button
                   type="button"
                   onClick={() => setReceiptExpanded((v) => !v)}
                   className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                 >
-                  <Radio className="h-3 w-3 shrink-0 text-indigo-300" />
-                  <span className="font-medium text-indigo-200">
+                  <Radio className="h-3 w-3 shrink-0 text-[var(--status-approval)]" />
+                  <span className="font-medium text-[var(--status-approval)]">
                     {t("sessionsHubBroadcastReceiptTitle")}
                   </span>
                   {receiptSuccessItems.length > 0 && (
@@ -902,7 +902,7 @@ export function SessionsHubPanel() {
               </div>
 
               {receiptExpanded && (
-                <div className="border-t border-indigo-400/20 px-2.5 py-2">
+                <div className="border-t border-[var(--status-approval-border)] px-2.5 py-2">
                   <div className="flex flex-col gap-1">
                     {lastReceipt.map((item) => {
                       const isNowRunning = runningSessions[item.sessionId] === true;
@@ -923,12 +923,12 @@ export function SessionsHubPanel() {
                                 <span>{t("sessionsHubRunning")}</span>
                               </span>
                             ) : item.queued && !seenRunningReceiptIds[item.sessionId] ? (
-                              <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-amber-400">
+                              <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--status-warning)]">
                                 <Clock className="h-3 w-3" />
                                 <span>{t("sessionsHubBroadcastStatusQueued")}</span>
                               </span>
                             ) : (
-                              <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-emerald-400">
+                              <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--status-success)]">
                                 <CheckCircle2 className="h-3 w-3" />
                                 <span>{t("sessionsHubBroadcastStatusSent")}</span>
                               </span>
@@ -950,7 +950,7 @@ export function SessionsHubPanel() {
                   </div>
 
                   {receiptSuccessItems.length > 0 && (
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-indigo-400/20 pt-2">
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--status-approval-border)] pt-2">
                       <button
                         type="button"
                         disabled={summarizing || !activeSessionId}
@@ -963,7 +963,7 @@ export function SessionsHubPanel() {
                             lastBroadcastPrompt,
                           )
                         }
-                        className="inline-flex items-center gap-1 rounded-md bg-indigo-500 px-2 py-1 text-[10.5px] font-medium text-white hover:opacity-90 disabled:opacity-40"
+                        className="inline-flex items-center gap-1 rounded-md bg-[var(--status-approval)] px-2 py-1 text-[10.5px] font-medium text-[var(--status-contrast)] hover:opacity-90 disabled:opacity-40"
                       >
                         {summarizing ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -1041,7 +1041,7 @@ export function SessionsHubPanel() {
                           isSelf
                             ? "border-[var(--border-subtle)] bg-[var(--bg-surface)]/80"
                             : isChecked
-                              ? "border-indigo-400/40 bg-indigo-500/10"
+                              ? "border-[var(--status-approval-border)] bg-[var(--status-approval-soft)]"
                               : "border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]"
                         }`}
                       >
@@ -1168,7 +1168,7 @@ export function SessionsHubPanel() {
                                 );
                               }}
                               title={t("sessionsHubQuoteToCurrent")}
-                              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-indigo-300 hover:bg-indigo-500/15"
+                              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--status-approval)] hover:bg-[var(--status-approval-soft)]"
                             >
                               <Link2 className="h-3 w-3" />
                             </button>
@@ -1211,9 +1211,9 @@ export function SessionsHubPanel() {
       {/* Floating Broadcast Command Dock — Appears Cleanly Only When 1+ Sessions Checked */}
       {isBroadcastMode && (
         <div className="shrink-0 p-2 pt-0">
-          <div className="rounded-xl border border-indigo-400/40 bg-[var(--bg-sidebar)] p-2.5 shadow-lg">
+          <div className="rounded-xl border border-[var(--status-approval-border)] bg-[var(--bg-sidebar)] p-2.5 shadow-lg">
             <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
-              <span className="inline-flex items-center gap-1 font-medium text-indigo-300">
+              <span className="inline-flex items-center gap-1 font-medium text-[var(--status-approval)]">
                 <Radio className="h-3 w-3 shrink-0" />
                 <span>{t("sessionsHubSelectedCount", { count: liveCheckedSessions.length })}</span>
               </span>
@@ -1229,7 +1229,7 @@ export function SessionsHubPanel() {
                         liveCheckedSessions.map((s) => s.id),
                       )
                     }
-                    className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-40"
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--status-warning)] hover:bg-[var(--status-warning)]/20 disabled:opacity-40"
                   >
                     <Sparkles className="h-2.5 w-2.5" />
                     <span>{t("sessionsHubSummarizeAiBtn")}</span>
@@ -1258,13 +1258,13 @@ export function SessionsHubPanel() {
                   }
                 }}
                 placeholder={t("sessionsHubBroadcastPlaceholder")}
-                className="min-w-0 flex-1 resize-none rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-indigo-400/60"
+                className="min-w-0 flex-1 resize-none rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--status-approval-border)]"
               />
               <button
                 type="button"
                 disabled={sending || !dispatchText.trim()}
                 onClick={() => void handleBroadcastDispatch()}
-                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-indigo-500 px-2.5 text-[11.5px] font-medium text-white hover:opacity-90 disabled:opacity-40"
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-[var(--status-approval)] px-2.5 text-[11.5px] font-medium text-[var(--status-contrast)] hover:opacity-90 disabled:opacity-40"
               >
                 {sending ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1283,7 +1283,7 @@ export function SessionsHubPanel() {
                     onClick={() => setIncludeCurrentContext((v) => !v)}
                     className={`rounded-md border px-1.5 py-0.5 transition-colors ${
                       includeCurrentContext
-                        ? "border-indigo-400/40 bg-indigo-500/15 text-indigo-300"
+                        ? "border-[var(--status-approval-border)] bg-[var(--status-approval-soft)] text-[var(--status-approval)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
                     }`}
                   >
@@ -1294,7 +1294,7 @@ export function SessionsHubPanel() {
                     onClick={() => setNotifyWhenIdle((v) => !v)}
                     className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 transition-colors ${
                       notifyWhenIdle
-                        ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-300"
+                        ? "border-[var(--status-success-border)] bg-[var(--status-success-soft)] text-[var(--status-success)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
                     }`}
                   >
@@ -1305,7 +1305,7 @@ export function SessionsHubPanel() {
                     <button
                       type="button"
                       onClick={() => setNotifyMode((m) => (m === "all" ? "each" : "all"))}
-                      className="rounded-md border border-emerald-400/30 bg-[var(--bg-surface)] px-1.5 py-0.5 text-emerald-300 hover:bg-emerald-500/10"
+                      className="rounded-md border border-[var(--status-success-border)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--status-success)] hover:bg-[var(--status-success-soft)]"
                     >
                       {notifyMode === "all"
                         ? t("sessionsHubNotifyAllShort")

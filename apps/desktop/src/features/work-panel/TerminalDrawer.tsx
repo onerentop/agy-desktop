@@ -18,18 +18,18 @@ export interface AnsiSegment {
 
 const ANSI_FG_MAP: Record<number, string> = {
   30: "text-[var(--text-muted)]",
-  31: "text-rose-400",
-  32: "text-emerald-400",
-  33: "text-amber-400",
-  34: "text-sky-400",
+  31: "text-[var(--status-error)]",
+  32: "text-[var(--status-success)]",
+  33: "text-[var(--status-warning)]",
+  34: "text-[var(--status-info)]",
   35: "text-fuchsia-400",
   36: "text-cyan-400",
   37: "text-[var(--text-secondary)]",
   90: "text-[var(--text-muted)]",
-  91: "text-rose-300",
-  92: "text-emerald-300",
-  93: "text-amber-300",
-  94: "text-sky-300",
+  91: "text-[var(--status-error)]",
+  92: "text-[var(--status-success)]",
+  93: "text-[var(--status-warning)]",
+  94: "text-[var(--status-info)]",
   95: "text-fuchsia-300",
   96: "text-cyan-300",
   97: "text-[var(--text-primary)]",
@@ -298,7 +298,7 @@ export function TerminalDrawer({
         onDoubleClick={handleToggleHalfHeight}
         className={`relative m-0 h-2 w-full shrink-0 cursor-row-resize border-0 bg-[var(--bg-sidebar)] transition-colors select-none after:pointer-events-none after:absolute after:top-1/2 after:left-1/2 after:h-0.5 after:w-9 after:-translate-x-1/2 after:-translate-y-1/2 after:rounded-full after:transition-colors after:content-[''] hover:bg-[var(--bg-hover)] ${
           resizing
-            ? "after:bg-indigo-400"
+            ? "after:bg-[var(--status-approval)]"
             : "after:bg-[var(--border-strong)]/70 hover:after:bg-[var(--text-muted)]"
         }`}
       />
@@ -333,7 +333,7 @@ export function TerminalDrawer({
             type="button"
             onClick={handleSendToAiFix}
             title={t("terminalAskAiFixTooltip")}
-            className="inline-flex items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/12 px-2.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap text-indigo-600 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--status-approval-border)] bg-[var(--status-approval-soft)] px-2.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap text-[var(--status-approval)] transition-colors hover:bg-[var(--status-approval)]/20"
           >
             <Sparkles className="h-3 w-3 shrink-0" />
             <span>{t("terminalAskAiFixBtn")}</span>

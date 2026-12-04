@@ -1357,7 +1357,7 @@ export function ReviewTab({
                 onClick={() => void handleCleanupWorktree()}
                 className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] transition-colors disabled:opacity-40 ${
                   confirmCleanup
-                    ? "bg-[var(--status-error)] font-medium text-white hover:opacity-90"
+                    ? "bg-[var(--status-error)] font-medium text-[var(--status-contrast)] hover:opacity-90"
                     : "border border-[var(--status-error)]/40 text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
                 }`}
               >

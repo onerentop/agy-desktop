@@ -292,7 +292,7 @@ export function SplitChatPane({ sessionId }: { sessionId: string }) {
               type="button"
               onClick={() => void handleStop()}
               title={isZh ? "停止" : "Stop"}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--status-error)] text-white hover:opacity-90"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--status-error)] text-[var(--status-contrast)] hover:opacity-90"
             >
               <Square className="h-3 w-3 fill-current" />
             </button>

@@ -132,10 +132,10 @@ function FileTypeIcon({
   className?: string;
 }) {
   if (IMAGE_FILE_EXT_RE.test(name)) {
-    return <ImageIcon className={`${className} text-sky-400/85`} />;
+    return <ImageIcon className={`${className} text-[var(--status-info)]/85`} />;
   }
   if (MARKDOWN_FILE_EXT_RE.test(name)) {
-    return <FileText className={`${className} text-indigo-400/80`} />;
+    return <FileText className={`${className} text-[var(--status-approval)]/80`} />;
   }
   if (CODE_FILE_EXT_RE.test(name)) {
     return <FileCode2 className={`${className} text-[var(--text-secondary)] opacity-80`} />;
@@ -222,7 +222,7 @@ function HighlightedFileCodeView({
               data-line-no={lineNo}
               className={`group flex items-stretch px-2 transition-colors ${
                 isHighlighted
-                  ? "bg-amber-400/15 ring-1 ring-inset ring-amber-400/30"
+                  ? "bg-[var(--status-warning-soft)] ring-1 ring-inset ring-[var(--status-warning-border)]"
                   : "hover:bg-[var(--bg-hover)]/50"
               }`}
             >
@@ -231,7 +231,7 @@ function HighlightedFileCodeView({
                 onClick={(e) => onSelectLine(lineNo, e.shiftKey)}
                 className={`mr-3 w-9 shrink-0 select-none text-right font-mono text-[11px] tabular-nums transition-colors ${
                   isHighlighted
-                    ? "font-semibold text-amber-400"
+                    ? "font-semibold text-[var(--status-warning)]"
                     : "text-[var(--text-muted)]/70 group-hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -953,7 +953,7 @@ export function FilesTab({
                     </div>
                     <div className="truncate pl-4 font-mono text-[10.5px] text-[var(--text-secondary)]">
                       {before}
-                      <mark className="rounded bg-amber-400/25 px-0.5 text-[var(--text-primary)]">
+                      <mark className="rounded bg-[var(--status-warning-soft)] px-0.5 text-[var(--text-primary)]">
                         {hit}
                       </mark>
                       {after}
@@ -1002,7 +1002,7 @@ export function FilesTab({
             </span>
             {hasUnsavedChanges && (
               <span
-                className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400"
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-warning)]"
                 title={t("filesTabSaveBtn")}
               />
             )}
@@ -1160,7 +1160,7 @@ export function FilesTab({
                 title={t("filesTabSendSelectionToAi")}
                 className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-neutral)]/35 bg-[var(--accent-neutral)]/10 px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-neutral)]/20"
               >
-                <Sparkles className="h-3 w-3 text-amber-400" />
+                <Sparkles className="h-3 w-3 text-[var(--status-warning)]" />
                 <span>{t("filesTabSendSelectionToAi")}</span>
               </button>
             </>

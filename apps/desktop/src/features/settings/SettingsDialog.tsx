@@ -438,7 +438,7 @@ export function SettingsDialog() {
       <div
         aria-hidden="true"
         onClick={closeSettings}
-        className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
 
       <div
@@ -618,7 +618,7 @@ export function SettingsDialog() {
                           }`}
                         >
                           <span
-                            className="h-4 w-4 shrink-0 rounded-full border border-white/25 shadow-xs"
+                            className="h-4 w-4 shrink-0 rounded-full border border-[var(--border-strong)] shadow-xs"
                             style={{ background: preset.swatch }}
                           />
                           <span className="min-w-0 flex-1">
@@ -724,7 +724,7 @@ export function SettingsDialog() {
                           }`}
                         >
                           <span
-                            className="h-4 w-4 shrink-0 rounded-full border border-white/25 shadow-xs"
+                            className="h-4 w-4 shrink-0 rounded-full border border-[var(--border-strong)] shadow-xs"
                             style={{ background: preset.swatch }}
                           />
                           <span className="min-w-0 flex-1">
@@ -1017,7 +1017,7 @@ export function SettingsDialog() {
                     }`}
                   >
                     <span
-                      className={`block h-4 w-4 rounded-full bg-white transition-transform ${
+                      className={`block h-4 w-4 rounded-full bg-[var(--overlay-fg)] transition-transform ${
                         config.showScheduledNav ? "translate-x-4" : "translate-x-0"
                       }`}
                     />
@@ -1529,7 +1529,7 @@ function DaemonAutostartCard() {
           <span
             className={`rounded px-2 py-0.5 ${
               daemonStatus.relayConnected
-                ? "bg-emerald-500/15 text-emerald-400"
+                ? "bg-[var(--status-success-soft)] text-[var(--status-success)]"
                 : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
             }`}
           >
@@ -1538,7 +1538,7 @@ function DaemonAutostartCard() {
           <span
             className={`rounded px-2 py-0.5 ${
               daemonStatus.lanRunning
-                ? "bg-emerald-500/15 text-emerald-400"
+                ? "bg-[var(--status-success-soft)] text-[var(--status-success)]"
                 : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
             }`}
           >

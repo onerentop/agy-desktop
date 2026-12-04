@@ -547,7 +547,7 @@ export function LanWebUiSection() {
             </div>
 
             {qrDataUrl && (
-              <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-white p-2">
+              <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--overlay-fg)] p-2">
                 <img src={qrDataUrl} alt="LAN Pairing QR Code" className="h-36 w-36" />
               </div>
             )}
@@ -639,7 +639,7 @@ export function LanWebUiSection() {
                             ep.kind === "tunnel"
                               ? "bg-[var(--status-success)]/15 text-[var(--status-success)]"
                               : ep.kind === "tailscale"
-                                ? "bg-sky-500/15 text-sky-400"
+                                ? "bg-[var(--status-info-soft)] text-[var(--status-info)]"
                                 : "bg-[var(--bg-hover)] text-[var(--text-secondary)]"
                           }`}
                         >
@@ -692,7 +692,7 @@ export function LanWebUiSection() {
                     : "未连接"}
             </span>
             {relayOnlineClientCount > 0 && (
-              <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-400">
+              <span className="rounded-full bg-[var(--status-info-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-info)]">
                 {t("lanRelayOnlineClientsBadge", { count: relayOnlineClientCount })}
               </span>
             )}
@@ -758,7 +758,7 @@ export function LanWebUiSection() {
             </div>
             <div className="col-span-full flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
               <div className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
-                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-400">
+                <span className="rounded bg-[var(--status-success-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--status-success)]">
                   E2EE P-256
                 </span>
                 <span>
@@ -977,7 +977,7 @@ export function LanWebUiSection() {
       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
         <div className="mb-2 flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
           {allowRemoteFullAccess ? (
-            <ShieldAlert className="h-4 w-4 text-amber-400" />
+            <ShieldAlert className="h-4 w-4 text-[var(--status-warning)]" />
           ) : (
             <ShieldCheck className="h-4 w-4 text-[var(--status-success)]" />
           )}
@@ -1208,7 +1208,7 @@ export function LanWebUiSection() {
                           {dev.label}
                         </span>
                         {isRelay && (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/15 px-1.5 py-0.2 text-[10px] font-medium text-sky-400">
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--status-info-soft)] px-1.5 py-0.2 text-[10px] font-medium text-[var(--status-info)]">
                             <Cloud className="h-2.5 w-2.5" />
                             <span>{t("lanDeviceChannelRelay")}</span>
                           </span>

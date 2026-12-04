@@ -181,7 +181,7 @@ export function ComputerUseInlineBar({ sessionId }: Props) {
             type="button"
             disabled={busy}
             onClick={() => void handleEmergencyStop()}
-            className="inline-flex items-center gap-1 rounded-lg bg-[var(--status-error)] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--status-error)] px-2.5 py-1 text-[11px] font-medium text-[var(--status-contrast)] hover:opacity-90 disabled:opacity-50"
           >
             <OctagonAlert className="h-3 w-3" />
             <span>{t("computerEmergencyStopBtn")}</span>

@@ -132,7 +132,7 @@ function ProjectEditorModal() {
         type="button"
         aria-label={t("close")}
         onClick={() => openProjectEditor(null)}
-        className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
       <div className="relative z-10 w-full max-w-lg rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 shadow-[var(--ds-shadow-popover)]">
         <div className="mb-4 flex items-center justify-between">
@@ -504,7 +504,7 @@ function ProjectInstructionsModal() {
         type="button"
         aria-label={t("close")}
         onClick={() => openInstructionsModal(undefined)}
-        className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
       <div className="relative z-10 flex max-h-[calc(100vh-48px)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--ds-shadow-popover)]">
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5">
@@ -607,7 +607,7 @@ function ProjectMemoryModal() {
         type="button"
         aria-label={t("close")}
         onClick={() => openMemoryModal(null)}
-        className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
       />
       <div className="relative z-10 flex max-h-[calc(100vh-48px)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--ds-shadow-popover)]">
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5">
