@@ -509,7 +509,10 @@ mod win_dxgi {
                 }
             }
             let (had_frame, refresh_res) = {
-                let session = guard.session.as_mut().expect("session initialized");
+                let session = guard
+                    .session
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("DXGI session not initialized"))?;
                 let had_frame = session.has_frame;
                 // First acquisition right after DuplicateOutput creation needs slightly longer timeout
                 // so DWM has time to present at least one desktop frame.
@@ -522,7 +525,10 @@ mod win_dxgi {
             };
             match refresh_res {
                 Ok((dirty_rects, reused_cached_frame)) => {
-                    let session = guard.session.as_ref().expect("session initialized");
+                    let session = guard
+                        .session
+                        .as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("DXGI session not initialized"))?;
                     return f(
                         &session.last_frame,
                         session.width,
