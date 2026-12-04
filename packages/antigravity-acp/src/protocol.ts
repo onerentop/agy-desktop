@@ -220,15 +220,26 @@ export interface ParsedConfigOptions {
   currentModelId: string | null;
   thoughtLevels: ThoughtLevelOption[];
   currentThoughtLevel: string | null;
+  modelConfigId?: string | null;
+  thoughtConfigId?: string | null;
 }
 
 export function parseAcpConfigOptions(configOptions: unknown): ParsedConfigOptions {
   if (!Array.isArray(configOptions)) {
-    return { models: [], currentModelId: null, thoughtLevels: [], currentThoughtLevel: null };
+    return {
+      models: [],
+      currentModelId: null,
+      thoughtLevels: [],
+      currentThoughtLevel: null,
+      modelConfigId: null,
+      thoughtConfigId: null,
+    };
   }
 
   let currentModelId: string | null = null;
   let currentThoughtLevel: string | null = null;
+  let modelConfigId: string | null = null;
+  let thoughtConfigId: string | null = null;
   const thoughtLevels: ThoughtLevelOption[] = [];
   const rawModels: Array<{ id: string; name: string; description?: string }> = [];
 
@@ -251,6 +262,7 @@ export function parseAcpConfigOptions(configOptions: unknown): ParsedConfigOptio
     }
 
     if (opt.id === "model" || opt.category === "model") {
+      modelConfigId = typeof opt.id === "string" && opt.id.trim() ? opt.id.trim() : "model";
       currentModelId = typeof opt.currentValue === "string" ? opt.currentValue : null;
       for (const entry of flatOptions) {
         if (typeof entry.value !== "string") continue;
@@ -260,7 +272,13 @@ export function parseAcpConfigOptions(configOptions: unknown): ParsedConfigOptio
           description: typeof entry.description === "string" ? entry.description : undefined,
         });
       }
-    } else if (opt.category === "thought_level" || opt.id === "thought_level") {
+    } else if (
+      opt.category === "thought_level" ||
+      opt.id === "thought_level" ||
+      opt.id === "reasoning_effort"
+    ) {
+      thoughtConfigId =
+        typeof opt.id === "string" && opt.id.trim() ? opt.id.trim() : "thought_level";
       currentThoughtLevel = typeof opt.currentValue === "string" ? opt.currentValue : null;
       for (const entry of flatOptions) {
         if (typeof entry.value !== "string") continue;
@@ -287,6 +305,8 @@ export function parseAcpConfigOptions(configOptions: unknown): ParsedConfigOptio
     currentModelId,
     thoughtLevels,
     currentThoughtLevel: effectiveThoughtLevel,
+    modelConfigId,
+    thoughtConfigId,
   };
 }
 

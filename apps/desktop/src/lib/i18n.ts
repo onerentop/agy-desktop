@@ -133,8 +133,7 @@ const resources = {
       orchestratorModelRowDesc:
         "负责规划方案、做架构决策与复核结果。建议选择旗舰模型；也可在对话底部模型菜单按单会话临时覆盖。",
       executorModelRowTitle: "Executor 模型（执行器）",
-      executorModelRowDesc:
-        "按计划执行检索、编辑代码、构建与测试。建议选择高速省配额模型。",
+      executorModelRowDesc: "按计划执行检索、编辑代码、构建与测试。建议选择高速省配额模型。",
       orchestratorResetDefault: "恢复默认",
       orchestratorSameModelHint:
         "Planner 与 Executor 设为同一模型且相同思考深度时，将自动以单模型直通运行。",
@@ -550,7 +549,8 @@ const resources = {
       secRulesUpdatedToast: "权限规则已更新",
       secRulesDeletedToast: "权限规则已删除",
       secDryRunTitle: "规则模拟器 (Dry Run Tester)",
-      secDryRunSamplePlaceholder: "输入示例命令或文件路径，例如 git push --force origin main 或 .env",
+      secDryRunSamplePlaceholder:
+        "输入示例命令或文件路径，例如 git push --force origin main 或 .env",
       secDryRunBtn: "模拟评估",
       secHooksGlobalScope: "全局 Hooks",
       secHooksProjectScope: "项目 Hooks",
@@ -591,7 +591,8 @@ const resources = {
       gitChecksFailBadge: "失败",
       gitChecksRunAllBtn: "运行全部门禁",
       gitChecksRunSingle: "运行此检查",
-      gitChecksNoneDetected: "未在当前工作区检测到 package.json 脚本（typecheck/lint/test/build）或 Cargo.toml。",
+      gitChecksNoneDetected:
+        "未在当前工作区检测到 package.json 脚本（typecheck/lint/test/build）或 Cargo.toml。",
       gitChecksAllPassedToast: "全部质量门禁检查已通过",
       gitChecksSomeFailedToast: "部分质量门禁检查未通过，可一键发给 AI 修复",
       gitChecksSendFixBtn: "发给 AI 修复失败项",
@@ -604,7 +605,8 @@ const resources = {
       gitPrOpenBrowserBtn: "浏览器打开",
       gitPrFeedbackTitle: "评审意见与讨论",
       gitPrSendFeedbackToAgentBtn: "回流 AI 修复",
-      gitPrGhNotAuthHint: "检测到 GitHub CLI (gh) 尚未登录，请运行 gh auth login 或使用浏览器 Compare 创建 PR。",
+      gitPrGhNotAuthHint:
+        "检测到 GitHub CLI (gh) 尚未登录，请运行 gh auth login 或使用浏览器 Compare 创建 PR。",
       gitPrGhMissingHint: "未检测到 GitHub CLI (gh)，可直接通过浏览器 Compare 链接创建 PR。",
       gitPrOpenCompareBtn: "在浏览器打开 Compare 创建 PR",
       gitPrTitlePlaceholder: "PR 标题，例如 feat: add declarative permission rules",
@@ -1172,8 +1174,7 @@ const resources = {
       quotaOfficialUpdatedToast: "官方实时配额已更新",
       quotaOfficialFailedToast: "查询官方配额失败",
       keychainDetectedTitle: "探测到本机系统钥匙串中的 AGY 登录凭证",
-      keychainDetectedDesc:
-        "只读快照导入到隔离配置文件，绝不改写系统钥匙串，无需重复浏览器登录。",
+      keychainDetectedDesc: "只读快照导入到隔离配置文件，绝不改写系统钥匙串，无需重复浏览器登录。",
       keychainImportSuccess: "已从系统钥匙串导入 {{email}}",
       keychainImportSuccessGeneric: "已从系统钥匙串导入凭证",
       keychainImportFailed: "导入系统钥匙串凭证失败",
@@ -2018,7 +2019,7 @@ const resources = {
       cloudOrchestratorBadge: "Cloud Preset",
       cloudOrchestratorAutoShort: "Cloud Auto",
       cloudOrchestratorHint:
-        "Fixed server-side Orchestrator preset without manual thinking depth. Choose the configurable \"Orchestrator\" model or open Model Settings to customize Planner and Executor.",
+        'Fixed server-side Orchestrator preset without manual thinking depth. Choose the configurable "Orchestrator" model or open Model Settings to customize Planner and Executor.',
       configureLocalSubagents: "Configure local subagent orchestration",
       orchestratorCustomBadge: "Plan & Execute",
       orchestratorSettingsTitle: "Orchestrator Settings",
@@ -2433,11 +2434,13 @@ const resources = {
       secPresetBlockSecretsTitle: "Block Sensitive Credential Reads",
       secPresetBlockSecretsDesc: "Block reading .env, *.pem, *.key, and id_rsa files in every mode",
       secPresetBlockDestructiveTitle: "Block Destructive Shell Commands",
-      secPresetBlockDestructiveDesc: "Block rm -rf, git push --force, and git reset --hard commands",
+      secPresetBlockDestructiveDesc:
+        "Block rm -rf, git push --force, and git reset --hard commands",
       secPresetAskGitPushTitle: "Require Confirmation on git push",
       secPresetAskGitPushDesc: "Always ask before pushing commits to remote repositories",
       secPresetAllowSafeDevTitle: "Auto-Allow Common Tests & Read-Only Git",
-      secPresetAllowSafeDevDesc: "Approve pnpm test/typecheck, cargo test, git status, and git diff",
+      secPresetAllowSafeDevDesc:
+        "Approve pnpm test/typecheck, cargo test, git status, and git diff",
       secRulesFormNewTitle: "Create Permission Rule",
       secRulesFormEditTitle: "Edit Permission Rule",
       secRulesFieldScope: "Scope",
@@ -2476,7 +2479,8 @@ const resources = {
       secHooksAddEntryBtn: "Add Hook",
       secHooksEmpty: "No hooks configured in this scope. Insert a template or add a hook entry.",
       secHooksMatcherPlaceholder: "Optional regex matcher (e.g. ^(edit|write))",
-      secHooksCommandPlaceholder: "Command to execute (receives JSON payload on stdin; exit 2 blocks)",
+      secHooksCommandPlaceholder:
+        "Command to execute (receives JSON payload on stdin; exit 2 blocks)",
       secHooksEnabledLabel: "Enabled",
       secHooksFailClosedLabel: "Fail-Closed (block on timeout/error)",
       secHooksEmptyCommandErr: "Hook command must not be empty",
@@ -2502,7 +2506,8 @@ const resources = {
       gitChecksFailBadge: "FAIL",
       gitChecksRunAllBtn: "Run All Checks",
       gitChecksRunSingle: "Run this check",
-      gitChecksNoneDetected: "No package.json scripts (typecheck/lint/test/build) or Cargo.toml detected in this workspace.",
+      gitChecksNoneDetected:
+        "No package.json scripts (typecheck/lint/test/build) or Cargo.toml detected in this workspace.",
       gitChecksAllPassedToast: "All pre-merge quality checks passed",
       gitChecksSomeFailedToast: "Some quality checks failed — send to AI to fix",
       gitChecksSendFixBtn: "Send Failures to AI",
@@ -2515,8 +2520,10 @@ const resources = {
       gitPrOpenBrowserBtn: "Open in Browser",
       gitPrFeedbackTitle: "Review Comments & Feedback",
       gitPrSendFeedbackToAgentBtn: "Send Feedback to AI",
-      gitPrGhNotAuthHint: "GitHub CLI (gh) is not authenticated. Run `gh auth login` or use the browser Compare link.",
-      gitPrGhMissingHint: "GitHub CLI (gh) not found. Open the browser Compare link to create a PR.",
+      gitPrGhNotAuthHint:
+        "GitHub CLI (gh) is not authenticated. Run `gh auth login` or use the browser Compare link.",
+      gitPrGhMissingHint:
+        "GitHub CLI (gh) not found. Open the browser Compare link to create a PR.",
       gitPrOpenCompareBtn: "Open Compare in Browser",
       gitPrTitlePlaceholder: "PR title, e.g. feat: add declarative permission rules",
       gitPrBodyPlaceholder: "PR description (summary & verification)",
@@ -2620,8 +2627,10 @@ const resources = {
       oauthStepTitle: "Step 2 / 2: Paste Browser Authorization Code to Finish Sign-in",
       oauthPasteAndSubmitBtn: "Paste Clipboard & Sign In",
       oauthReopenBrowserBtn: "Reopen Sign-in Page",
-      oauthClipboardEmpty: 'Clipboard is empty — click "Copy to Clipboard" on the browser page first',
-      oauthWaitingHint: "Sign-in in progress: paste the browser authorization code at the top of this page",
+      oauthClipboardEmpty:
+        'Clipboard is empty — click "Copy to Clipboard" on the browser page first',
+      oauthWaitingHint:
+        "Sign-in in progress: paste the browser authorization code at the top of this page",
       oauthCodePlaceholder: "Paste 4/0A... code or callback URL…",
       submitCode: "Submit Code",
       apiKeyTitle: "Gemini API Key (`gemini-api-key`)",

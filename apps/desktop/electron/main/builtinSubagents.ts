@@ -395,6 +395,7 @@ export function parseSubagentMarkdown(
   tools: string[];
   model: string | null;
   thoughtLevel: string | null;
+  backendId: string | null;
   permissionMode: PermissionMode | null;
   systemPrompt: string;
 } {
@@ -407,6 +408,7 @@ export function parseSubagentMarkdown(
       tools: ["Read", "Glob", "Grep", "Bash"],
       model: null,
       thoughtLevel: null,
+      backendId: null,
       permissionMode: null,
       systemPrompt: raw.trim(),
     };
@@ -419,6 +421,7 @@ export function parseSubagentMarkdown(
   let description = "";
   let model: string | null = null;
   let thoughtLevel: string | null = null;
+  let backendId: string | null = null;
   let permissionMode: PermissionMode | null = null;
   let tools: string[] = [];
 
@@ -446,6 +449,8 @@ export function parseSubagentMarkdown(
       model = val;
     } else if (key === "thoughtlevel" || key === "thought_level" || key === "reasoning") {
       thoughtLevel = val.toLowerCase();
+    } else if (key === "backend" || key === "backendid" || key === "backend_id") {
+      backendId = val;
     } else if (key === "permissionmode" || key === "permission_mode" || key === "permission") {
       if (validPerms.has(val as PermissionMode)) {
         permissionMode = val as PermissionMode;
@@ -470,6 +475,7 @@ export function parseSubagentMarkdown(
     tools,
     model,
     thoughtLevel,
+    backendId,
     permissionMode,
     systemPrompt: body,
   };

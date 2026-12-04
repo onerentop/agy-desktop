@@ -9,6 +9,7 @@ import {
   parseDocxBuffer,
   parsePptxBuffer,
   parseXlsxBuffer,
+  resolveCommandInPath,
   scanLocalAntigravityUsage,
 } from "@agy-desktop/antigravity-acp";
 import type {
@@ -1084,7 +1085,9 @@ export function registerIpcHandlers(deps: {
           role: string;
           task: string;
           subagentId?: string | null;
+          backendId?: string | null;
           modelId?: string | null;
+          thoughtLevel?: string | null;
           permissionMode?: PermissionMode;
         }>;
       },
@@ -4991,10 +4994,140 @@ export function registerIpcHandlers(deps: {
     });
     return cfg;
   });
+function tryLaunchExternalAuthTerminal(info: {
+  cwd: string;
+  envOverrides: Record<string, string>;
+  commandHint: string;
+  label: string;
+}): boolean {
+  const childEnv: NodeJS.ProcessEnv = { ...process.env, ...info.envOverrides };
+  delete childEnv.ELECTRON_RUN_AS_NODE;
+  delete childEnv.CHROME_CRASHPAD_PIPE_NAME;
+
+  const safeTitle = info.label.replace(/["\r\n]/g, "").trim() || "ACP Backend";
+  const hint = info.commandHint.trim();
+
+  try {
+    if (process.platform === "win32") {
+      const escapePsSingle = (val: string) => val.replace(/'/g, "''");
+      const psLines = [
+        `Write-Host '=== AGY Desktop: ${escapePsSingle(safeTitle)} ===' -ForegroundColor Cyan`,
+        `Write-Host 'Isolated Dir: ${escapePsSingle(info.cwd)}'`,
+        ...(hint ? [`Write-Host 'Run: ${escapePsSingle(hint)}' -ForegroundColor Yellow`] : []),
+      ];
+      const child = spawn(
+        "cmd.exe",
+        [
+          "/d",
+          "/s",
+          "/c",
+          "start",
+          `AGY Auth - ${safeTitle}`,
+          "powershell.exe",
+          "-NoExit",
+          "-NoProfile",
+          "-Command",
+          psLines.join("; "),
+        ],
+        {
+          cwd: info.cwd,
+          env: childEnv,
+          detached: true,
+          stdio: "ignore",
+          windowsHide: false,
+        },
+      );
+      child.unref();
+      return true;
+    }
+
+    if (process.platform === "darwin") {
+      const escapeShSingle = (val: string) => `'${val.replace(/'/g, "'\\''")}'`;
+      const scriptPath = path.join(
+        os.tmpdir(),
+        `agy-auth-${crypto.randomBytes(6).toString("hex")}.command`,
+      );
+      const scriptLines = [
+        "#!/bin/sh",
+        `cd ${escapeShSingle(info.cwd)} || exit 1`,
+        ...Object.entries(info.envOverrides).map(
+          ([k, v]) => `export ${k}=${escapeShSingle(String(v))}`,
+        ),
+        `printf '%s\\n' ${escapeShSingle(`=== AGY Desktop: ${safeTitle} ===`)}`,
+        `printf '%s\\n' ${escapeShSingle(`Isolated Dir: ${info.cwd}`)}`,
+        ...(hint ? [`printf '%s\\n' ${escapeShSingle(`Run: ${hint}`)}`] : []),
+        'exec "${SHELL:-/bin/zsh}" -l',
+      ];
+      fs.writeFileSync(scriptPath, `${scriptLines.join("\n")}\n`, { mode: 0o700 });
+      const child = spawn("/usr/bin/open", [scriptPath], {
+        cwd: info.cwd,
+        env: childEnv,
+        detached: true,
+        stdio: "ignore",
+      });
+      child.unref();
+      return true;
+    }
+
+    const candidates = [
+      "x-terminal-emulator",
+      "gnome-terminal",
+      "konsole",
+      "xfce4-terminal",
+      "xterm",
+    ];
+    for (const termBin of candidates) {
+      const resolved = resolveCommandInPath(termBin);
+      if (!resolved) continue;
+      const args =
+        termBin === "gnome-terminal"
+          ? [`--working-directory=${info.cwd}`]
+          : termBin === "konsole"
+            ? ["--workdir", info.cwd]
+            : termBin === "xfce4-terminal"
+              ? [`--working-directory=${info.cwd}`]
+              : [];
+      const child = spawn(resolved, args, {
+        cwd: info.cwd,
+        env: childEnv,
+        detached: true,
+        stdio: "ignore",
+      });
+      child.unref();
+      return true;
+    }
+  } catch {
+    return false;
+  }
+
+  return false;
+}
+
   handleTrusted("backends:openAuthTerminal", async (ev, backendId: string) => {
     assertTrustedIpcSender(ev);
     try {
       const info = await agent.prepareBackendAuthEnv(backendId);
+      const launchedExternal = tryLaunchExternalAuthTerminal(info);
+      if (launchedExternal) {
+        recordAudit(
+          "backends",
+          "backend.auth_terminal",
+          `Opened external isolated auth terminal for ACP backend: ${backendId}`,
+          {
+            backendId,
+            launchedExternal: true,
+            cwd: info.cwd,
+            commandHint: info.commandHint,
+          },
+        );
+        return {
+          ok: true,
+          launchedExternal: true,
+          cwd: info.cwd,
+          commandHint: info.commandHint,
+        };
+      }
+
       const term = terminalService.create({
         cwd: info.cwd,
         title: `Auth: ${info.label}`,
@@ -5006,6 +5139,7 @@ export function registerIpcHandlers(deps: {
         `Opened isolated auth terminal for ACP backend: ${backendId}`,
         {
           backendId,
+          launchedExternal: false,
           terminalId: term.id,
           cwd: term.cwd,
           commandHint: info.commandHint,
@@ -5013,9 +5147,35 @@ export function registerIpcHandlers(deps: {
       );
       return {
         ok: true,
+        launchedExternal: false,
         terminalId: term.id,
         cwd: term.cwd,
         commandHint: info.commandHint,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+  handleTrusted("backends:installBridge", async (ev, backendId: string) => {
+    assertTrustedIpcSender(ev);
+    try {
+      const result = await agent.installBackendBridge(backendId);
+      recordAudit(
+        "backends",
+        "backend.install_bridge",
+        `Installed managed ACP bridge for backend: ${backendId}`,
+        {
+          backendId,
+          resolvedPath: result.status.resolvedPath,
+        },
+      );
+      return {
+        ok: true,
+        status: result.status,
+        installedPath: result.installedPath,
       };
     } catch (err) {
       return {

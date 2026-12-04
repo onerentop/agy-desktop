@@ -42,6 +42,7 @@ export interface ResolveBackendSpawnContext {
   tempDir?: string | null;
   baseEnv?: NodeJS.ProcessEnv;
   profilesRootDir?: string | null;
+  bridgesRootDir?: string | null;
 }
 
 export interface ProbeBackendOptions {
@@ -50,6 +51,9 @@ export interface ProbeBackendOptions {
   timeoutMs?: number;
   pathEnv?: string;
   skipVersionProbe?: boolean;
+  bridgesRootDir?: string | null;
+  baseEnv?: NodeJS.ProcessEnv;
+  networkProxy?: NetworkProxyConfig | null;
 }
 
 export interface AcpBackendAdapter {
@@ -121,7 +125,7 @@ const BUILTIN_PRESET_DEFS: readonly BuiltinPresetDefinition[] = [
       env: {},
       builtin: true,
     },
-    candidateCommands: ["claude-code-acp"],
+    candidateCommands: ["claude-agent-acp", "claude-code-acp"],
     defaultArgs: [],
   },
   {
@@ -159,12 +163,54 @@ const BUILTIN_PRESET_DEFS: readonly BuiltinPresetDefinition[] = [
       label: "Gemini CLI (ACP)",
       enabled: true,
       command: null,
-      args: ["--experimental-acp"],
+      args: ["--acp"],
       env: {},
       builtin: true,
     },
     candidateCommands: ["gemini"],
-    defaultArgs: ["--experimental-acp"],
+    defaultArgs: ["--acp"],
+  },
+  {
+    config: {
+      id: "copilot",
+      kind: "copilot",
+      label: "GitHub Copilot (ACP)",
+      enabled: true,
+      command: null,
+      args: ["--acp", "--stdio"],
+      env: {},
+      builtin: true,
+    },
+    candidateCommands: ["copilot", "github-copilot-cli"],
+    defaultArgs: ["--acp", "--stdio"],
+  },
+  {
+    config: {
+      id: "cursor",
+      kind: "cursor",
+      label: "Cursor Agent (ACP)",
+      enabled: true,
+      command: null,
+      args: ["acp"],
+      env: {},
+      builtin: true,
+    },
+    candidateCommands: ["cursor-agent", "agent"],
+    defaultArgs: ["acp"],
+  },
+  {
+    config: {
+      id: "kiro",
+      kind: "kiro",
+      label: "Kiro CLI (ACP)",
+      enabled: true,
+      command: null,
+      args: ["acp"],
+      env: {},
+      builtin: true,
+    },
+    candidateCommands: ["kiro-cli"],
+    defaultArgs: ["acp"],
   },
   {
     config: {
@@ -226,7 +272,11 @@ export function mergeBackendConfigs(
         label: override.label?.trim() || builtin.label,
         enabled: override.enabled ?? builtin.enabled,
         command: override.command !== undefined ? override.command : builtin.command,
-        args: override.args !== undefined ? [...override.args] : [...(builtin.args ?? [])],
+        args:
+          override.args !== undefined &&
+          !(override.args.length === 0 && !override.command?.trim() && builtin.kind !== "custom-acp")
+            ? [...override.args]
+            : [...(builtin.args ?? [])],
         env:
           override.env !== undefined ? { ...override.env } : builtin.env ? { ...builtin.env } : {},
         builtin: true,
@@ -501,24 +551,148 @@ export function buildGenericAcpEnv(options?: {
   return env;
 }
 
+interface ManagedNpmBridgeSpec {
+  npmPackage: string;
+  binNames: readonly string[];
+  upstreamCliCandidates: readonly string[];
+  apiKeyEnv: string;
+}
+
+const MANAGED_NPM_BRIDGES: Partial<Record<AgentBackendKind, ManagedNpmBridgeSpec>> = {
+  "claude-code": {
+    npmPackage: "@agentclientprotocol/claude-agent-acp",
+    binNames: ["claude-agent-acp", "claude-code-acp"],
+    upstreamCliCandidates: ["claude"],
+    apiKeyEnv: "ANTHROPIC_API_KEY",
+  },
+  codex: {
+    npmPackage: "@agentclientprotocol/codex-acp",
+    binNames: ["codex-acp"],
+    upstreamCliCandidates: ["codex"],
+    apiKeyEnv: "OPENAI_API_KEY",
+  },
+};
+
+export function supportsManagedBridge(kind: AgentBackendKind): boolean {
+  return Boolean(MANAGED_NPM_BRIDGES[kind]);
+}
+
+export function resolveManagedBridgeBinary(
+  kind: AgentBackendKind,
+  bridgesRootDir?: string | null,
+): string | null {
+  const spec = MANAGED_NPM_BRIDGES[kind];
+  const root = bridgesRootDir?.trim();
+  if (!spec || !root) return null;
+  const binDir = path.join(path.resolve(root), kind, "node_modules", ".bin");
+  if (!fs.existsSync(binDir)) return null;
+  for (const binName of spec.binNames) {
+    const hit = resolveCommandInPath(binName, { pathEnv: binDir });
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * Installs an allowlisted npm ACP bridge package into an isolated managed directory
+ * (`<bridgesRootDir>/<kind>`) using parameterized `execFile` (`npm install --prefix ...`).
+ */
+export async function installManagedBackendBridge(
+  kind: AgentBackendKind,
+  bridgesRootDir: string,
+  options?: {
+    npmCommand?: string;
+    timeoutMs?: number;
+    env?: NodeJS.ProcessEnv;
+    pathEnv?: string;
+    networkProxy?: NetworkProxyConfig | null;
+  },
+): Promise<{ installedPath: string; packageName: string }> {
+  const spec = MANAGED_NPM_BRIDGES[kind];
+  if (!spec) {
+    throw new Error(`后端类型 "${kind}" 不需要或不支持受管 npm 桥接安装`);
+  }
+  const root = bridgesRootDir.trim();
+  if (!root) {
+    throw new Error("bridgesRootDir 不能为空");
+  }
+  const targetDir = path.join(path.resolve(root), kind);
+  fs.mkdirSync(targetDir, { recursive: true });
+
+  const npmBin =
+    options?.npmCommand?.trim() ||
+    resolveCommandInPath("npm", { pathEnv: options?.pathEnv }) ||
+    (process.platform === "win32" ? "npm.cmd" : "npm");
+  const spawnSpec = resolveAgySpawnSpec(npmBin, [
+    "install",
+    "--prefix",
+    targetDir,
+    "--no-audit",
+    "--no-fund",
+    spec.npmPackage,
+  ]);
+  await execFileAsync(spawnSpec.command, spawnSpec.args, {
+    timeout: options?.timeoutMs ?? 120_000,
+    windowsHide: true,
+    maxBuffer: 2 * 1024 * 1024,
+    env: buildGenericAcpEnv({
+      baseEnv: options?.env ?? process.env,
+      networkProxy: options?.networkProxy,
+    }),
+  });
+
+  const installedPath = resolveManagedBridgeBinary(kind, root);
+  if (!installedPath) {
+    throw new Error(`已执行安装 ${spec.npmPackage}，但未在 ${targetDir} 找到可执行桥接入口`);
+  }
+  return { installedPath, packageName: spec.npmPackage };
+}
+
 function resolveCandidateCommandForConfig(
   config: AgentBackendConfig,
-  options?: { pathEnv?: string },
-): { resolvedPath: string | null; searched: string[] } {
+  options?: { pathEnv?: string; bridgesRootDir?: string | null },
+): {
+  resolvedPath: string | null;
+  searched: string[];
+  bridgeMode: "native" | "managed" | null;
+} {
   const customCmd = validateBackendCommand(config.command);
   if (customCmd) {
     const hit = resolveCommandInPath(customCmd, { pathEnv: options?.pathEnv });
-    return { resolvedPath: hit, searched: [customCmd] };
+    return {
+      resolvedPath: hit,
+      searched: [customCmd],
+      bridgeMode: hit ? "native" : null,
+    };
   }
   const preset = getPresetDefByKind(config.kind);
   const searched = [...preset.candidateCommands];
   for (const candidate of searched) {
     const hit = resolveCommandInPath(candidate, { pathEnv: options?.pathEnv });
     if (hit) {
-      return { resolvedPath: hit, searched };
+      return { resolvedPath: hit, searched, bridgeMode: "native" };
     }
   }
-  return { resolvedPath: null, searched };
+  const managedHit = resolveManagedBridgeBinary(config.kind, options?.bridgesRootDir);
+  if (managedHit) {
+    return { resolvedPath: managedHit, searched, bridgeMode: "managed" };
+  }
+  return { resolvedPath: null, searched, bridgeMode: null };
+}
+
+function hasUpstreamCliOrKey(
+  spec: ManagedNpmBridgeSpec,
+  configEnv: Record<string, string>,
+  pathEnv?: string,
+  baseEnv?: NodeJS.ProcessEnv,
+): boolean {
+  for (const cli of spec.upstreamCliCandidates) {
+    if (resolveCommandInPath(cli, { pathEnv })) {
+      return true;
+    }
+  }
+  const envVal = configEnv[spec.apiKeyEnv] ?? baseEnv?.[spec.apiKeyEnv] ?? process.env[spec.apiKeyEnv];
+  return typeof envVal === "string" && envVal.trim().length > 0;
 }
 
 /**
@@ -570,19 +744,37 @@ export function resolveBackendSpawnSpec(
   }
 
   const preset = getPresetDefByKind(config.kind);
-  const { resolvedPath, searched } = resolveCandidateCommandForConfig({
-    ...config,
-    command: validatedConfigCommand,
-  });
-  if (!resolvedPath) {
-    if (config.kind === "custom-acp" && searched.length === 0) {
-      throw new Error(`自定义 ACP 后端 "${config.label}" 未配置 command`);
+  const pathEnv = ctx?.baseEnv?.PATH ?? ctx?.baseEnv?.Path;
+  const { resolvedPath, searched } = resolveCandidateCommandForConfig(
+    {
+      ...config,
+      command: validatedConfigCommand,
+    },
+    {
+      pathEnv,
+      bridgesRootDir: ctx?.bridgesRootDir,
+    },
+  );
+  const rawArgs =
+    config.args !== undefined &&
+    !(config.args.length === 0 && !validatedConfigCommand && config.kind !== "custom-acp")
+      ? [...config.args]
+      : [...preset.defaultArgs];
+  let spec: ReturnType<typeof resolveAgySpawnSpec>;
+  if (resolvedPath) {
+    spec = resolveAgySpawnSpec(resolvedPath, rawArgs);
+  } else {
+    const managedSpec = !validatedConfigCommand ? MANAGED_NPM_BRIDGES[config.kind] : undefined;
+    const npxPath = managedSpec ? resolveCommandInPath("npx", { pathEnv }) : null;
+    if (managedSpec && npxPath) {
+      spec = resolveAgySpawnSpec(npxPath, ["--yes", managedSpec.npmPackage, ...rawArgs]);
+    } else {
+      if (config.kind === "custom-acp" && searched.length === 0) {
+        throw new Error(`自定义 ACP 后端 "${config.label}" 未配置 command`);
+      }
+      throw new Error(`未找到 ACP 后端 "${config.label}" 的可执行文件 (${searched.join(", ")})`);
     }
-    throw new Error(`未找到 ACP 后端 "${config.label}" 的可执行文件 (${searched.join(", ")})`);
   }
-
-  const rawArgs = config.args !== undefined ? [...config.args] : [...preset.defaultArgs];
-  const spec = resolveAgySpawnSpec(resolvedPath, rawArgs);
   let shadowEnvOverrides: Record<string, string> = {};
   if (config.isolationMode === "shadow") {
     const profilesRoot =
@@ -665,12 +857,15 @@ export async function probeBackendStatus(
 
   let resolvedPath: string | null = null;
   let searched: string[] = [];
+  let bridgeMode: "native" | "managed" | "npx-fallback" | null = null;
   try {
     const resolved = resolveCandidateCommandForConfig(config, {
       pathEnv: options?.pathEnv,
+      bridgesRootDir: options?.bridgesRootDir,
     });
     resolvedPath = resolved.resolvedPath;
     searched = resolved.searched;
+    bridgeMode = resolved.bridgeMode;
   } catch (err) {
     return {
       ...baseFields,
@@ -678,10 +873,49 @@ export async function probeBackendStatus(
       resolvedPath: null,
       version: null,
       error: err instanceof Error ? err.message : String(err),
+      bridgeMode: null,
+      canInstallBridge: false,
     };
   }
 
   if (!resolvedPath) {
+    const managedSpec = !config.command?.trim() ? MANAGED_NPM_BRIDGES[config.kind] : undefined;
+    if (managedSpec) {
+      const npxPath = resolveCommandInPath("npx", { pathEnv: options?.pathEnv });
+      const hasNpmOrNpx = Boolean(
+        npxPath || resolveCommandInPath("npm", { pathEnv: options?.pathEnv }),
+      );
+      const hasUpstream = hasUpstreamCliOrKey(
+        managedSpec,
+        baseFields.env ?? {},
+        options?.pathEnv,
+        options?.baseEnv,
+      );
+      if (npxPath && hasUpstream) {
+        return {
+          ...baseFields,
+          available: true,
+          resolvedPath: `npx --yes ${managedSpec.npmPackage}`,
+          version: null,
+          error: null,
+          bridgeMode: "npx-fallback",
+          canInstallBridge: true,
+        };
+      }
+      const errorMsg = hasUpstream
+        ? `未检测到 ${searched.join(" / ")} 或 npx，请安装 ${managedSpec.npmPackage}`
+        : `未检测到原生 ${managedSpec.upstreamCliCandidates.join(" / ")} CLI 或 ${managedSpec.apiKeyEnv}，请先安装或点击缓存桥接器`;
+      return {
+        ...baseFields,
+        available: false,
+        resolvedPath: null,
+        version: null,
+        error: errorMsg,
+        bridgeMode: null,
+        canInstallBridge: hasNpmOrNpx,
+      };
+    }
+
     const errorMsg =
       config.kind === "custom-acp" && searched.length === 0
         ? "未配置自定义 ACP 可执行命令"
@@ -692,6 +926,8 @@ export async function probeBackendStatus(
       resolvedPath: null,
       version: null,
       error: errorMsg,
+      bridgeMode: null,
+      canInstallBridge: false,
     };
   }
 
@@ -702,6 +938,8 @@ export async function probeBackendStatus(
       resolvedPath,
       version: null,
       error: null,
+      bridgeMode,
+      canInstallBridge: false,
     };
   }
 
@@ -711,7 +949,11 @@ export async function probeBackendStatus(
       timeout: options?.timeoutMs ?? 5_000,
       windowsHide: true,
       maxBuffer: 256 * 1024,
-      env: buildGenericAcpEnv({ extraEnv: config.env }),
+      env: buildGenericAcpEnv({
+        baseEnv: options?.baseEnv,
+        networkProxy: options?.networkProxy,
+        extraEnv: config.env,
+      }),
     });
     const version = extractVersionFromOutput(stdout || stderr || "");
     return {
@@ -720,6 +962,8 @@ export async function probeBackendStatus(
       resolvedPath,
       version,
       error: null,
+      bridgeMode,
+      canInstallBridge: false,
     };
   } catch {
     return {
@@ -728,6 +972,8 @@ export async function probeBackendStatus(
       resolvedPath,
       version: null,
       error: null,
+      bridgeMode,
+      canInstallBridge: false,
     };
   }
 }

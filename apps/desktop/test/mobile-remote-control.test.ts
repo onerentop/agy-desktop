@@ -3238,4 +3238,110 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
       fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
+
+  it("preserves cross-backend plannerBackendId on partial /api/models/orchestrator updates and exposes masked backends in GET /api/models", async () => {
+    const session = makeSession();
+    const receivedUpdates: Array<Record<string, unknown>> = [];
+    const srv = new LanWebUiServer({
+      listSessions: async () => [session],
+      getSessionTranscript: async () => ({
+        session,
+        blocks: [],
+        turns: [],
+        pendingPermissions: [],
+        pendingAsks: [],
+        pendingPlans: [],
+      }),
+      sendPrompt: async () => ({ turnId: "t1" }),
+      cancelTurn: async () => {},
+      respondPermission: async () => {},
+      respondAsk: async () => {},
+      listModels: async () => ({
+        models: [{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", thoughtLevels: [] }],
+        defaultModelId: "gemini-4-hydrogen",
+        defaultThoughtLevel: "medium",
+        orchestratorSettings: {
+          plannerBackendId: "claude-code",
+          plannerModelId: null,
+          plannerThoughtLevel: null,
+          executorBackendId: "codex",
+          executorModelId: null,
+          executorThoughtLevel: null,
+        },
+        sessionOrchestratorOverrides: {
+          [session.id]: {
+            plannerBackendId: "claude-code",
+            plannerModelId: null,
+            plannerThoughtLevel: null,
+          },
+        },
+        cliModelLabels: [],
+        backends: [
+          { id: "antigravity", kind: "antigravity", label: "Antigravity", enabled: true },
+          { id: "claude-code", kind: "claude-code", label: "Claude Code", enabled: true },
+        ],
+      }),
+      updateOrchestratorSettings: async (input) => {
+        receivedUpdates.push(input as Record<string, unknown>);
+        return {
+          orchestratorSettings: {
+            plannerBackendId: input.orchestratorSettings?.plannerBackendId ?? "claude-code",
+            plannerModelId: input.orchestratorSettings?.plannerModelId ?? null,
+            plannerThoughtLevel: input.orchestratorSettings?.plannerThoughtLevel ?? null,
+            executorBackendId: input.orchestratorSettings?.executorBackendId ?? "codex",
+            executorModelId: input.orchestratorSettings?.executorModelId ?? null,
+            executorThoughtLevel: input.orchestratorSettings?.executorThoughtLevel ?? null,
+          },
+          sessionOrchestratorOverrides: {},
+        };
+      },
+    });
+    const st = await srv.start(0);
+    try {
+      const base = `http://127.0.0.1:${st.port}`;
+      const pairRes = await fetch(`${base}/api/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: st.pairingCode, label: "Test Phone" }),
+      });
+      const { token } = (await pairRes.json()) as { token: string };
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      };
+
+      const modelsRes = await fetch(`${base}/api/models`, { headers });
+      expect(modelsRes.status).toBe(200);
+      const modelsJson = (await modelsRes.json()) as {
+        backends?: Array<{ id: string; kind: string; label: string; enabled: boolean }>;
+      };
+      expect(modelsJson.backends).toEqual([
+        { id: "antigravity", kind: "antigravity", label: "Antigravity", enabled: true },
+        { id: "claude-code", kind: "claude-code", label: "Claude Code", enabled: true },
+      ]);
+
+      const patchPartial = await fetch(`${base}/api/models/orchestrator`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          orchestratorSettings: {
+            plannerBackendId: "claude-code",
+            executorBackendId: "codex",
+          },
+          sessionId: session.id,
+          sessionOverride: {
+            plannerModelId: "claude-sonnet-4",
+            plannerThoughtLevel: "high",
+          },
+        }),
+      });
+      expect(patchPartial.status).toBe(200);
+      expect(receivedUpdates).toHaveLength(1);
+      const firstOv = receivedUpdates[0]?.sessionOverride as Record<string, unknown>;
+      expect(Object.hasOwn(firstOv, "plannerBackendId")).toBe(false);
+      expect(firstOv.plannerModelId).toBe("claude-sonnet-4");
+    } finally {
+      await srv.stop();
+    }
+  });
 });

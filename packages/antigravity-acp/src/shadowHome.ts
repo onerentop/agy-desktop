@@ -24,6 +24,7 @@ export interface MaterializeBackendShadowHomeResult {
 
 interface ShadowKindPolicy {
   defaultSourceSubdir: string;
+  targetSubdir?: string;
   whitelist: readonly string[];
   authCommandHint: string;
 }
@@ -46,13 +47,30 @@ const SHADOW_POLICIES: Record<AgentBackendKind, ShadowKindPolicy> = {
   },
   "gemini-cli": {
     defaultSourceSubdir: ".gemini",
+    targetSubdir: ".gemini",
     whitelist: ["GEMINI.md", "skills", "commands"],
     authCommandHint: "gemini",
   },
   opencode: {
     defaultSourceSubdir: path.join(".config", "opencode"),
-    whitelist: [],
+    targetSubdir: path.join("config", "opencode"),
+    whitelist: ["opencode.json", "opencode.jsonc", "AGENTS.md", "agents", "commands", "skills"],
     authCommandHint: "opencode auth login",
+  },
+  copilot: {
+    defaultSourceSubdir: ".copilot",
+    whitelist: ["mcp-config.json", "instructions.md"],
+    authCommandHint: "copilot login",
+  },
+  cursor: {
+    defaultSourceSubdir: ".cursor",
+    whitelist: ["rules", "mcp.json"],
+    authCommandHint: "cursor-agent login",
+  },
+  kiro: {
+    defaultSourceSubdir: ".kiro",
+    whitelist: ["steering", "skills"],
+    authCommandHint: "kiro-cli login",
   },
   "custom-acp": {
     defaultSourceSubdir: ".config",
@@ -138,15 +156,55 @@ export function materializeBackendShadowHome(
   } else if (options.kind === "claude-code") {
     envOverrides = { CLAUDE_CONFIG_DIR: shadowDir };
   } else if (options.kind === "gemini-cli") {
+    fs.mkdirSync(path.join(shadowDir, ".gemini"), { recursive: true });
     envOverrides = { GEMINI_CLI_HOME: shadowDir };
-  } else if (options.kind === "opencode" || options.kind === "custom-acp") {
+  } else if (options.kind === "cursor") {
+    envOverrides = { CURSOR_CONFIG_DIR: shadowDir };
+  } else if (options.kind === "copilot") {
+    const xdgConfig = path.join(shadowDir, "config");
+    const xdgState = path.join(shadowDir, "state");
+    fs.mkdirSync(xdgConfig, { recursive: true });
+    fs.mkdirSync(xdgState, { recursive: true });
+    envOverrides = {
+      COPILOT_HOME: shadowDir,
+      XDG_CONFIG_HOME: xdgConfig,
+      XDG_STATE_HOME: xdgState,
+    };
+  } else if (options.kind === "kiro") {
     const xdgConfig = path.join(shadowDir, "config");
     const xdgData = path.join(shadowDir, "data");
     fs.mkdirSync(xdgConfig, { recursive: true });
     fs.mkdirSync(xdgData, { recursive: true });
     envOverrides = {
+      KIRO_HOME: shadowDir,
       XDG_CONFIG_HOME: xdgConfig,
       XDG_DATA_HOME: xdgData,
+    };
+  } else if (options.kind === "opencode") {
+    const xdgConfig = path.join(shadowDir, "config");
+    const xdgData = path.join(shadowDir, "data");
+    const xdgState = path.join(shadowDir, "state");
+    const opencodeConfigDir = path.join(xdgConfig, "opencode");
+    fs.mkdirSync(opencodeConfigDir, { recursive: true });
+    fs.mkdirSync(xdgData, { recursive: true });
+    fs.mkdirSync(xdgState, { recursive: true });
+    envOverrides = {
+      OPENCODE_CONFIG_DIR: opencodeConfigDir,
+      XDG_CONFIG_HOME: xdgConfig,
+      XDG_DATA_HOME: xdgData,
+      XDG_STATE_HOME: xdgState,
+    };
+  } else if (options.kind === "custom-acp") {
+    const xdgConfig = path.join(shadowDir, "config");
+    const xdgData = path.join(shadowDir, "data");
+    const xdgState = path.join(shadowDir, "state");
+    fs.mkdirSync(xdgConfig, { recursive: true });
+    fs.mkdirSync(xdgData, { recursive: true });
+    fs.mkdirSync(xdgState, { recursive: true });
+    envOverrides = {
+      XDG_CONFIG_HOME: xdgConfig,
+      XDG_DATA_HOME: xdgData,
+      XDG_STATE_HOME: xdgState,
     };
   } else {
     envOverrides = {};
@@ -168,9 +226,13 @@ export function materializeBackendShadowHome(
         sourceRealDir = "";
       }
       if (sourceRealDir) {
+        const destBaseDir = policy.targetSubdir
+          ? path.join(shadowDir, policy.targetSubdir)
+          : shadowDir;
+        fs.mkdirSync(destBaseDir, { recursive: true });
         for (const name of policy.whitelist) {
           const srcItem = path.join(sourceDir, name);
-          const destItem = path.join(shadowDir, name);
+          const destItem = path.join(destBaseDir, name);
           if (fs.existsSync(destItem) || !fs.existsSync(srcItem)) {
             continue;
           }

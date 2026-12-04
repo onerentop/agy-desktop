@@ -639,6 +639,7 @@ export interface HostRpcMethods {
       permissionMode?: PermissionMode;
       modelId?: string | null;
       thoughtLevel?: string | null;
+      backendId?: string | null;
     };
     result: Session;
   };

@@ -12,6 +12,7 @@ export interface SpawnWorkerSpec {
   role: string;
   task: string;
   subagentId?: string | null;
+  backendId?: string | null;
   modelId?: string | null;
   thoughtLevel?: string | null;
   permissionMode?: PermissionMode;
@@ -137,22 +138,35 @@ export class OrchestratorService {
 
     const created: Array<{ session: Session; subagent: CustomSubagent | null }> = [];
     try {
-      const allSubagents = this.listSubagentsFn
-        ? await this.listSubagentsFn().catch(() => [])
-        : await this.host.call("subagent.list", {}).catch(() => []);
+      const [allSubagents, parentSession] = await Promise.all([
+        this.listSubagentsFn
+          ? this.listSubagentsFn().catch(() => [])
+          : this.host.call("subagent.list", {}).catch(() => []),
+        this.host.call("session.get", { id: input.parentSessionId }).catch(() => null),
+      ]);
       const subagentById = new Map(allSubagents.map((s) => [s.id, s]));
+      const parentBackendId = parentSession?.backendId?.trim() || null;
 
       for (const spec of validSpecs) {
         const subagent = spec.subagentId ? (subagentById.get(spec.subagentId) ?? null) : null;
         const role = spec.role.trim() || subagent?.name || "Worker";
+        const targetBackendId =
+          spec.backendId?.trim() || subagent?.backendId?.trim() || parentBackendId;
+        const isNonAgyInheritedModel =
+          Boolean(targetBackendId && targetBackendId !== "antigravity") &&
+          !spec.modelId &&
+          !subagent?.backendId;
         const session = await this.host.call("orchestrator.spawnWorker", {
           parentSessionId: input.parentSessionId,
           role,
           task: spec.task.trim(),
           mode: "agent",
           permissionMode: spec.permissionMode ?? subagent?.permissionMode ?? undefined,
-          modelId: spec.modelId ?? subagent?.model ?? undefined,
+          modelId: isNonAgyInheritedModel
+            ? undefined
+            : (spec.modelId ?? subagent?.model ?? undefined),
           thoughtLevel: spec.thoughtLevel ?? subagent?.thoughtLevel ?? undefined,
+          ...(targetBackendId ? { backendId: targetBackendId } : {}),
         });
         if (subagent) {
           this.workerSubagentBySession.set(session.id, subagent);

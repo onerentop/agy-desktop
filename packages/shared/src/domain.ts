@@ -261,6 +261,7 @@ export const CustomSubagentSchema = z.object({
   systemPrompt: z.string(),
   model: z.string().nullable(),
   thoughtLevel: z.string().nullable().optional(),
+  backendId: z.string().nullable().optional(),
   preferFastModel: z.boolean().optional(),
   permissionMode: PermissionModeSchema.nullable(),
   enabled: z.boolean(),
@@ -478,6 +479,9 @@ export const AgentBackendKindSchema = z.enum([
   "codex",
   "opencode",
   "gemini-cli",
+  "copilot",
+  "cursor",
+  "kiro",
   "custom-acp",
 ]);
 export type AgentBackendKind = z.infer<typeof AgentBackendKindSchema>;
@@ -526,6 +530,8 @@ export const AgentBackendStatusSchema = z.object({
   isolationMode: BackendIsolationModeSchema.optional(),
   shadowHomeDir: z.string().nullable().optional(),
   mirrorSharedConfig: z.boolean().optional(),
+  bridgeMode: z.enum(["native", "managed", "npx-fallback"]).nullable().optional(),
+  canInstallBridge: z.boolean().optional(),
 });
 export type AgentBackendStatus = z.infer<typeof AgentBackendStatusSchema>;
 
@@ -1530,21 +1536,26 @@ export const CliModelLabelSchema = z.object({
 export type CliModelLabel = z.infer<typeof CliModelLabelSchema>;
 
 export const OrchestratorSettingsSchema = z.object({
+  plannerBackendId: z.string().nullable().default(null),
   plannerModelId: z.string().nullable().default(null),
   plannerThoughtLevel: z.string().nullable().default(null),
+  executorBackendId: z.string().nullable().default(null),
   executorModelId: z.string().nullable().default(null),
   executorThoughtLevel: z.string().nullable().default(null),
 });
 export type OrchestratorSettings = z.infer<typeof OrchestratorSettingsSchema>;
 
 export const DEFAULT_ORCHESTRATOR_SETTINGS: OrchestratorSettings = {
+  plannerBackendId: null,
   plannerModelId: null,
   plannerThoughtLevel: null,
+  executorBackendId: null,
   executorModelId: null,
   executorThoughtLevel: null,
 };
 
 export const SessionOrchestratorOverrideSchema = z.object({
+  plannerBackendId: z.string().nullable().optional(),
   plannerModelId: z.string().nullable().default(null),
   plannerThoughtLevel: z.string().nullable().default(null),
 });
@@ -1780,6 +1791,7 @@ export function createCustomOrchestratorModelOption(pairSummary?: string | null)
 }
 
 export interface ResolvedOrchestratorRole {
+  backendId: string | null;
   modelId: string;
   thoughtLevel: string | null;
   modelName: string;
@@ -1796,25 +1808,47 @@ export interface EffectiveOrchestratorPair {
 }
 
 /**
- * Resolves the effective Planner and Executor models + reasoning levels for `agy-custom-orchestrator`,
- * applying per-session Planner override first, then global `orchestratorSettings`, then platform defaults
- * (`Gemini 4 Neon High` / `Gemini 4 Hydrogen Medium`).
+ * Resolves the effective Planner and Executor backends, models & reasoning levels for
+ * `agy-custom-orchestrator`, applying per-session Planner override first, then global
+ * `orchestratorSettings`, then platform defaults (`Gemini 4 Neon High` / `Gemini 4 Hydrogen Medium`).
  */
 export function resolveEffectiveOrchestratorPair(input: {
   settings?: OrchestratorSettings | null;
   sessionOverride?: SessionOrchestratorOverride | null;
   models: readonly ModelOption[];
   cliLabels?: readonly CliModelLabel[];
+  sessionBackendId?: string | null;
+  backendLabels?: Readonly<Record<string, string>>;
 }): EffectiveOrchestratorPair | null {
-  const standardModels = input.models.filter((m) => !isAnyOrchestratorModel(m));
-  if (standardModels.length === 0) return null;
+  const normalizeBackendId = (val: string | null | undefined): string | null => {
+    const trimmed = val?.trim();
+    return trimmed ? trimmed : null;
+  };
+  const sessionBackend = normalizeBackendId(input.sessionBackendId) ?? "antigravity";
+  const overridePlannerBackendId = normalizeBackendId(input.sessionOverride?.plannerBackendId);
+  const customPlannerBackendId = normalizeBackendId(input.settings?.plannerBackendId);
+  const customExecutorBackendId = normalizeBackendId(input.settings?.executorBackendId);
 
-  const findPreferred = (preferredIds: readonly string[]): ModelOption => {
+  const plannerBackendId = overridePlannerBackendId ?? customPlannerBackendId;
+  const executorBackendId = customExecutorBackendId;
+  const effPlannerBackend = plannerBackendId ?? sessionBackend;
+  const effExecutorBackend = executorBackendId ?? sessionBackend;
+
+  const standardModels = input.models.filter((m) => !isAnyOrchestratorModel(m));
+  if (
+    standardModels.length === 0 &&
+    effPlannerBackend === "antigravity" &&
+    effExecutorBackend === "antigravity"
+  ) {
+    return null;
+  }
+
+  const findPreferred = (preferredIds: readonly string[]): ModelOption | null => {
     for (const id of preferredIds) {
       const hit = standardModels.find((m) => m.id === id);
       if (hit) return hit;
     }
-    return standardModels[0]!;
+    return standardModels[0] ?? null;
   };
 
   const defaultPlannerModel = findPreferred([
@@ -1824,28 +1858,23 @@ export function resolveEffectiveOrchestratorPair(input: {
   ]);
   const defaultExecutorModel = findPreferred(["gemini-4-hydrogen", "claude-sonnet-5-5"]);
 
-  const overridePlannerModel = input.sessionOverride?.plannerModelId
-    ? standardModels.find((m) => m.id === input.sessionOverride?.plannerModelId)
-    : undefined;
-  const customPlannerModel = input.settings?.plannerModelId
-    ? standardModels.find((m) => m.id === input.settings?.plannerModelId)
-    : undefined;
-  const customExecutorModel = input.settings?.executorModelId
-    ? standardModels.find((m) => m.id === input.settings?.executorModelId)
-    : undefined;
+  const overridePlannerModelId = input.sessionOverride?.plannerModelId?.trim() || null;
+  const customPlannerModelId = input.settings?.plannerModelId?.trim() || null;
+  const customExecutorModelId = input.settings?.executorModelId?.trim() || null;
 
-  const hasSessionOverride = Boolean(overridePlannerModel);
-  const hasCustomPlanner = Boolean(customPlannerModel);
-  const hasCustomExecutor = Boolean(customExecutorModel);
-
-  const plannerModel = overridePlannerModel ?? customPlannerModel ?? defaultPlannerModel;
-  const executorModel = customExecutorModel ?? defaultExecutorModel;
+  const hasSessionOverride = Boolean(overridePlannerBackendId || overridePlannerModelId);
+  const hasCustomPlanner = Boolean(customPlannerBackendId || customPlannerModelId);
+  const hasCustomExecutor = Boolean(customExecutorBackendId || customExecutorModelId);
 
   const pickEffort = (
-    model: ModelOption,
+    model: ModelOption | null,
     wanted: string | null | undefined,
     fallback: string,
   ): string | null => {
+    if (!model) {
+      const req = wanted?.trim().toLowerCase();
+      return req || null;
+    }
     const supported = getSupportedEffortsForModel(model, input.cliLabels);
     if (supported.length === 0) return null;
     const req = wanted?.trim().toLowerCase() ?? "";
@@ -1855,40 +1884,90 @@ export function resolveEffectiveOrchestratorPair(input: {
     return supported[0]?.value ?? null;
   };
 
+  const resolveRole = (role: {
+    effectiveBackend: string;
+    configuredBackendId: string | null;
+    explicitModelId: string | null;
+    fallbackModel: ModelOption | null;
+    wantedEffort: string | null | undefined;
+    fallbackEffort: string;
+  }): ResolvedOrchestratorRole | null => {
+    const backendDisplayName =
+      input.backendLabels?.[role.effectiveBackend]?.trim() || role.effectiveBackend;
+    if (role.effectiveBackend !== "antigravity") {
+      const explicit = role.explicitModelId?.trim() || "";
+      const matched = explicit ? standardModels.find((m) => m.id === explicit) : undefined;
+      const modelId = explicit;
+      const modelName = matched?.name ?? (explicit || "Default");
+      const thoughtLevel = explicit
+        ? pickEffort(matched ?? null, role.wantedEffort, role.fallbackEffort)
+        : null;
+      const modelSuffix = thoughtLevel
+        ? `${modelName} (${formatAgyEffortLabel(thoughtLevel)})`
+        : modelName;
+      const label = `${backendDisplayName} · ${modelSuffix}`;
+      return {
+        backendId: role.configuredBackendId,
+        modelId,
+        thoughtLevel,
+        modelName,
+        label,
+      };
+    }
+
+    const matched = role.explicitModelId
+      ? standardModels.find((m) => m.id === role.explicitModelId)
+      : undefined;
+    const model = matched ?? role.fallbackModel;
+    if (!model) return null;
+    const thoughtLevel = pickEffort(model, role.wantedEffort, role.fallbackEffort);
+    const label = thoughtLevel
+      ? `${model.name} (${formatAgyEffortLabel(thoughtLevel)})`
+      : model.name;
+    return {
+      backendId: role.configuredBackendId,
+      modelId: model.id,
+      thoughtLevel,
+      modelName: model.name,
+      label,
+    };
+  };
+
+  const plannerExplicitModel =
+    overridePlannerModelId ?? (overridePlannerBackendId ? null : customPlannerModelId);
   const rawPlannerEffort = hasSessionOverride
     ? input.sessionOverride?.plannerThoughtLevel
     : input.settings?.plannerThoughtLevel;
-  const plannerThoughtLevel = pickEffort(plannerModel, rawPlannerEffort, "high");
-  const executorThoughtLevel = pickEffort(
-    executorModel,
-    input.settings?.executorThoughtLevel,
-    "medium",
-  );
 
-  const plannerLabel = plannerThoughtLevel
-    ? `${plannerModel.name} (${formatAgyEffortLabel(plannerThoughtLevel)})`
-    : plannerModel.name;
-  const executorLabel = executorThoughtLevel
-    ? `${executorModel.name} (${formatAgyEffortLabel(executorThoughtLevel)})`
-    : executorModel.name;
+  const planner = resolveRole({
+    effectiveBackend: effPlannerBackend,
+    configuredBackendId: plannerBackendId,
+    explicitModelId: plannerExplicitModel,
+    fallbackModel: defaultPlannerModel,
+    wantedEffort: rawPlannerEffort,
+    fallbackEffort: "high",
+  });
+  const executor = resolveRole({
+    effectiveBackend: effExecutorBackend,
+    configuredBackendId: executorBackendId,
+    explicitModelId: customExecutorModelId,
+    fallbackModel: defaultExecutorModel,
+    wantedEffort: input.settings?.executorThoughtLevel,
+    fallbackEffort: "medium",
+  });
+
+  if (!planner || !executor) {
+    return null;
+  }
 
   const isSingleModelDegenerate =
-    plannerModel.id === executorModel.id &&
-    (plannerThoughtLevel ?? "") === (executorThoughtLevel ?? "");
+    effPlannerBackend === effExecutorBackend &&
+    planner.modelId === executor.modelId &&
+    (planner.thoughtLevel ?? "") === (executor.thoughtLevel ?? "");
 
   return {
-    planner: {
-      modelId: plannerModel.id,
-      thoughtLevel: plannerThoughtLevel,
-      modelName: plannerModel.name,
-      label: plannerLabel,
-    },
-    executor: {
-      modelId: executorModel.id,
-      thoughtLevel: executorThoughtLevel,
-      modelName: executorModel.name,
-      label: executorLabel,
-    },
+    planner,
+    executor,
     isSingleModelDegenerate,
     hasCustomPlanner,
     hasCustomExecutor,
@@ -1905,18 +1984,27 @@ export function buildSelectableModelCatalog(
   orchestratorSettings?: OrchestratorSettings | null,
   sessionOverride?: SessionOrchestratorOverride | null,
   cliLabels?: readonly CliModelLabel[],
+  options?: {
+    sessionBackendId?: string | null;
+    backendLabels?: Readonly<Record<string, string>>;
+  },
 ): ModelOption[] {
-  if (models.length === 0) return [];
   const withoutCustom = models.filter((m) => m.id !== CUSTOM_ORCHESTRATOR_MODEL_ID);
   const standardModels = withoutCustom.filter((m) => !isAnyOrchestratorModel(m));
-  if (standardModels.length === 0) return [...withoutCustom];
 
   const pair = resolveEffectiveOrchestratorPair({
     settings: orchestratorSettings,
     sessionOverride,
     models: withoutCustom,
     cliLabels,
+    sessionBackendId: options?.sessionBackendId,
+    backendLabels: options?.backendLabels,
   });
+
+  if (standardModels.length === 0 && !pair) {
+    return [...withoutCustom];
+  }
+
   const summary = pair ? `${pair.planner.label} → ${pair.executor.label}` : null;
   const customOpt = createCustomOrchestratorModelOption(summary);
   const firstCloudIdx = withoutCustom.findIndex((m) => isCloudOrchestratorModel(m));
@@ -2975,12 +3063,7 @@ export const AppConfigSchema = z.object({
   cachedOfficialQuota: OfficialQuotaSnapshotSchema.nullable().default(null),
   defaultModelId: z.string().nullable().default(null),
   defaultThoughtLevel: z.string().nullable().default(null),
-  orchestratorSettings: OrchestratorSettingsSchema.default({
-    plannerModelId: null,
-    plannerThoughtLevel: null,
-    executorModelId: null,
-    executorThoughtLevel: null,
-  }),
+  orchestratorSettings: OrchestratorSettingsSchema.default(DEFAULT_ORCHESTRATOR_SETTINGS),
   sessionOrchestratorOverrides: z.record(z.string(), SessionOrchestratorOverrideSchema).default({}),
   cachedCliModelLabels: z.array(CliModelLabelSchema).default([]),
   fontScale: z.number().min(0.8).max(1.5).default(1),

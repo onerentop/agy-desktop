@@ -587,6 +587,7 @@ const agyDesktop: AgyDesktopApi = {
     remove: (id) => ipcRenderer.invoke("backends:remove", id),
     setDefault: (id) => ipcRenderer.invoke("backends:setDefault", id),
     openAuthTerminal: (backendId) => ipcRenderer.invoke("backends:openAuthTerminal", backendId),
+    installBridge: (backendId) => ipcRenderer.invoke("backends:installBridge", backendId),
   },
   issueTriggers: {
     list: (projectId) => ipcRenderer.invoke("issueTriggers:list", projectId ?? null),

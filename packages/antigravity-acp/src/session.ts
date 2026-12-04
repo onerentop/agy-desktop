@@ -81,7 +81,12 @@ export interface AcpMcpServerInput {
   enabled?: boolean;
 }
 
-export function formatAcpMcpServers(servers: AcpMcpServerInput[]): acp.McpServer[] {
+export function formatAcpMcpServers(
+  servers: AcpMcpServerInput[],
+  options?: { allowHttp?: boolean; allowSse?: boolean },
+): acp.McpServer[] {
+  const allowHttp = options?.allowHttp !== false;
+  const allowSse = options?.allowSse !== false;
   const formatted: acp.McpServer[] = [];
   for (const srv of servers) {
     if (srv.enabled === false) continue;
@@ -97,6 +102,8 @@ export function formatAcpMcpServers(servers: AcpMcpServerInput[]): acp.McpServer
         env: Object.entries(srv.env ?? {}).map(([k, v]) => ({ name: k, value: String(v) })),
       });
     } else if (srv.transport === "http" || srv.transport === "sse") {
+      if (srv.transport === "http" && !allowHttp) continue;
+      if (srv.transport === "sse" && !allowSse) continue;
       const url = srv.url?.trim();
       if (!url) continue;
       formatted.push({
@@ -440,6 +447,8 @@ export class AcpSessionRuntime {
   private models: ModelOption[] = [];
   private currentModelId: string | null = null;
   private currentThoughtLevel: string | null = null;
+  private modelConfigId = "model";
+  private thoughtConfigId = "thought_level";
   private commands: SlashCommand[] = [];
   private accountTier: AcpAccountTier | null = null;
   private closed = false;
@@ -662,7 +671,14 @@ export class AcpSessionRuntime {
       _meta?: unknown;
     };
 
-    const acpMcpServers = formatAcpMcpServers(binding.mcpServers ?? []);
+    const isGenericBackend =
+      Boolean(this.options.spawnOverride) ||
+      (this.options.backendKind !== undefined && this.options.backendKind !== "antigravity");
+    const mcpFilterOptions =
+      isGenericBackend && host.mcpCapabilities
+        ? { allowHttp: host.mcpCapabilities.http, allowSse: host.mcpCapabilities.sse }
+        : undefined;
+    const acpMcpServers = formatAcpMcpServers(binding.mcpServers ?? [], mcpFilterOptions);
     const additionalDirectories = host.supportsAdditionalDirectories
       ? normalizeAdditionalDirs(binding.additionalDirs)
       : [];
@@ -676,6 +692,31 @@ export class AcpSessionRuntime {
       host.supportsSystemPromptAppend && trimmedSystemPromptAppend
         ? trimmedSystemPromptAppend
         : null;
+
+    const createNewSession = async () => {
+      try {
+        return await connection.agent.request("session/new", {
+          cwd: binding.cwd,
+          mcpServers: acpMcpServers,
+          ...extraDirField,
+          ...sessionMetaField,
+        });
+      } catch (err) {
+        if (isGenericBackend && acpMcpServers.some((s) => "type" in s)) {
+          const stdioOnlyMcpServers = formatAcpMcpServers(binding.mcpServers ?? [], {
+            allowHttp: false,
+            allowSse: false,
+          });
+          return await connection.agent.request("session/new", {
+            cwd: binding.cwd,
+            mcpServers: stdioOnlyMcpServers,
+            ...extraDirField,
+            ...sessionMetaField,
+          });
+        }
+        throw err;
+      }
+    };
 
     if (binding.resumeAcpSessionId) {
       try {
@@ -692,20 +733,10 @@ export class AcpSessionRuntime {
           _meta: resumed?._meta,
         };
       } catch {
-        sessionResp = await connection.agent.request("session/new", {
-          cwd: binding.cwd,
-          mcpServers: acpMcpServers,
-          ...extraDirField,
-          ...sessionMetaField,
-        });
+        sessionResp = await createNewSession();
       }
     } else {
-      sessionResp = await connection.agent.request("session/new", {
-        cwd: binding.cwd,
-        mcpServers: acpMcpServers,
-        ...extraDirField,
-        ...sessionMetaField,
-      });
+      sessionResp = await createNewSession();
     }
 
     this.acpSessionId = sessionResp.sessionId;
@@ -716,6 +747,8 @@ export class AcpSessionRuntime {
       this.accountTier = parsedTier;
     }
     const parsedConfig = parseAcpConfigOptions(sessionResp.configOptions);
+    if (parsedConfig.modelConfigId) this.modelConfigId = parsedConfig.modelConfigId;
+    if (parsedConfig.thoughtConfigId) this.thoughtConfigId = parsedConfig.thoughtConfigId;
     this.models = mergeNormalizedModelCatalog(parsedConfig.models, this.models);
     this.currentModelId = parsedConfig.currentModelId;
     this.currentThoughtLevel = parsedConfig.currentThoughtLevel;
@@ -810,10 +843,12 @@ export class AcpSessionRuntime {
     if (!this.connection || !this.acpSessionId) return;
     const resp = await this.connection.agent.request("session/set_config_option", {
       sessionId: this.acpSessionId,
-      configId: "model",
+      configId: this.modelConfigId,
       value: modelId,
     });
     const parsed = parseAcpConfigOptions((resp as Record<string, unknown>).configOptions);
+    if (parsed.modelConfigId) this.modelConfigId = parsed.modelConfigId;
+    if (parsed.thoughtConfigId) this.thoughtConfigId = parsed.thoughtConfigId;
     if (parsed.models.length > 0) {
       this.models = mergeNormalizedModelCatalog(parsed.models, this.models);
       this.currentModelId = parsed.currentModelId ?? modelId;
@@ -842,10 +877,12 @@ export class AcpSessionRuntime {
     if (!this.connection || !this.acpSessionId) return;
     const resp = await this.connection.agent.request("session/set_config_option", {
       sessionId: this.acpSessionId,
-      configId: "thought_level",
+      configId: this.thoughtConfigId,
       value: thoughtLevel,
     });
     const parsed = parseAcpConfigOptions((resp as Record<string, unknown>).configOptions);
+    if (parsed.modelConfigId) this.modelConfigId = parsed.modelConfigId;
+    if (parsed.thoughtConfigId) this.thoughtConfigId = parsed.thoughtConfigId;
     if (parsed.models.length > 0) {
       this.models = mergeNormalizedModelCatalog(parsed.models, this.models);
     }
@@ -1278,6 +1315,8 @@ export class AcpSessionRuntime {
       }
       case "config_option_update": {
         const parsed = parseAcpConfigOptions(update.configOptions);
+        if (parsed.modelConfigId) this.modelConfigId = parsed.modelConfigId;
+        if (parsed.thoughtConfigId) this.thoughtConfigId = parsed.thoughtConfigId;
         const hasModels = parsed.models.length > 0;
         const hasChanges =
           hasModels ||

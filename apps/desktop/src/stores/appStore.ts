@@ -14,6 +14,7 @@ import {
   type CustomMode,
   type CustomSubagent,
   type InstalledPlugin,
+  isCustomOrchestratorModel,
   type LauncherAction,
   type LocalAppInfo,
   type McpServer,
@@ -338,6 +339,11 @@ interface AppState {
   saveBackend: (cfg: AgentBackendConfig) => Promise<void>;
   removeBackend: (id: string) => Promise<void>;
   setDefaultBackend: (id: string) => Promise<void>;
+  installBackendBridge: (id: string) => Promise<{
+    ok: boolean;
+    installedPath?: string;
+    error?: string;
+  }>;
   switchSessionBackend: (sessionId: string, backendId: string) => Promise<Session>;
   refreshReviewQueueCount: () => Promise<void>;
   openSplitSession: (sessionId: string) => void;
@@ -404,8 +410,11 @@ interface AppState {
   bookmarkedBlockIdsBySession: Record<string, string[]>;
   toggleBookmarkBlock: (sessionId: string, blockId: string) => void;
   terminalOpen: boolean;
+  pendingTerminalAttach: { terminalId: string; commandHint?: string | null } | null;
   setTerminalOpen: (open: boolean) => void;
   toggleTerminalOpen: () => void;
+  attachTerminalDrawer: (payload: { terminalId: string; commandHint?: string | null }) => void;
+  clearPendingTerminalAttach: () => void;
   workPanelFilesSearchFocusNonce: number;
   openWorkspaceContentSearch: () => void;
   rewindRequestNonce: number;
@@ -546,8 +555,10 @@ const DEFAULT_CONFIG: AppConfig = {
   defaultModelId: null,
   defaultThoughtLevel: null,
   orchestratorSettings: {
+    plannerBackendId: null,
     plannerModelId: null,
     plannerThoughtLevel: null,
+    executorBackendId: null,
     executorModelId: null,
     executorThoughtLevel: null,
   },
@@ -964,6 +975,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedWorkerId: null,
   bookmarkedBlockIdsBySession: loadBookmarkedBlocks(),
   terminalOpen: false,
+  pendingTerminalAttach: null,
   workPanelFilesSearchFocusNonce: 0,
   rewindRequestNonce: 0,
   workPanelBySession: {},
@@ -1215,6 +1227,26 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ backends, config });
   },
 
+  installBackendBridge: async (id) => {
+    try {
+      const res = await window.agyDesktop.backends.installBridge(id);
+      if (res.ok) {
+        const backends = await window.agyDesktop.backends.list().catch(() => get().backends);
+        set({ backends });
+      }
+      return {
+        ok: res.ok,
+        installedPath: res.installedPath,
+        error: res.error,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
+
   setDefaultBackend: async (id) => {
     const config = await window.agyDesktop.backends.setDefault(id);
     set({ config });
@@ -1448,14 +1480,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!proj) return null;
     try {
       const cfg = state.config;
+      const targetBackendId = cfg.defaultBackendId ?? "antigravity";
+      const isAgyBackend = targetBackendId === "antigravity";
       const createPayload = {
         projectId: proj.id,
         projectPath: proj.rootPath,
-        backendId: cfg.defaultBackendId ?? "antigravity",
+        backendId: targetBackendId,
         mode: cfg.defaultSessionMode,
         permissionMode: cfg.defaultPermissionMode,
-        modelId: cfg.defaultModelId,
-        thoughtLevel: cfg.defaultThoughtLevel,
+        modelId:
+          isAgyBackend || isCustomOrchestratorModel(cfg.defaultModelId)
+            ? cfg.defaultModelId
+            : null,
+        thoughtLevel: isAgyBackend ? cfg.defaultThoughtLevel : null,
       };
       const res = await window.agyDesktop.worktree.create(createPayload);
       await get().refreshProjectsAndSessions();
@@ -1968,12 +2005,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const cfg = get().config;
+    const isAgyBackend = resolvedBackendId === "antigravity";
     const created = await window.agyDesktop.sessions.create({
       projectId,
       mode: cfg.defaultSessionMode,
       permissionMode: cfg.defaultPermissionMode,
-      modelId: cfg.defaultModelId,
-      thoughtLevel: cfg.defaultThoughtLevel,
+      modelId:
+        isAgyBackend || isCustomOrchestratorModel(cfg.defaultModelId)
+          ? cfg.defaultModelId
+          : null,
+      thoughtLevel: isAgyBackend ? cfg.defaultThoughtLevel : null,
       backendId: resolvedBackendId,
     });
     await get().refreshProjectsAndSessions();
@@ -3208,7 +3249,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         }));
         break;
       case "available_commands_updated":
-        set({ availableCommands: event.commands });
+        if (!event.sessionId || get().activeSessionId === event.sessionId) {
+          set({ availableCommands: event.commands });
+        }
         break;
       case "turn_completed": {
         const isActiveCompleted = get().activeSessionId === event.sessionId;
@@ -3671,6 +3714,18 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   toggleTerminalOpen: () => {
     set((state) => ({ terminalOpen: !state.terminalOpen }));
+  },
+
+  attachTerminalDrawer: (payload) => {
+    set({
+      pendingTerminalAttach: payload,
+      settingsOpen: false,
+      terminalOpen: true,
+    });
+  },
+
+  clearPendingTerminalAttach: () => {
+    set({ pendingTerminalAttach: null });
   },
 
   openWorkspaceContentSearch: () => {

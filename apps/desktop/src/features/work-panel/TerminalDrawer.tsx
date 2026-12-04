@@ -120,6 +120,8 @@ export function TerminalDrawer({
   const { t } = useTranslation();
   const insertComposerText = useAppStore((s) => s.insertComposerText);
   const showToast = useAppStore((s) => s.showToast);
+  const pendingTerminalAttach = useAppStore((s) => s.pendingTerminalAttach);
+  const clearPendingTerminalAttach = useAppStore((s) => s.clearPendingTerminalAttach);
 
   const [termId, setTermId] = useState<string | null>(null);
   const [shellLabel, setShellLabel] = useState("Shell");
@@ -152,12 +154,30 @@ export function TerminalDrawer({
 
   useEffect(() => {
     if (!open) return;
+    if (pendingTerminalAttach) {
+      const target = pendingTerminalAttach;
+      clearPendingTerminalAttach();
+      void (async () => {
+        setTermId(target.terminalId);
+        setRunning(true);
+        const snap = await window.agyDesktop.terminal.getBuffer(target.terminalId).catch(() => null);
+        if (snap) {
+          setBuffer(snap.buffer);
+          setRunning(snap.running);
+        }
+        if (target.commandHint?.trim()) {
+          setCmdInput(target.commandHint.trim());
+        }
+        window.requestAnimationFrame(() => inputRef.current?.focus());
+      })();
+      return;
+    }
     if (!termIdRef.current) {
       void startFreshTerminal();
     } else {
       window.requestAnimationFrame(() => inputRef.current?.focus());
     }
-  }, [open, startFreshTerminal]);
+  }, [open, pendingTerminalAttach, clearPendingTerminalAttach, startFreshTerminal]);
 
   useEffect(() => {
     const unsubData = window.agyDesktop.terminal.onData((ev) => {

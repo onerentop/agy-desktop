@@ -67,6 +67,8 @@ export function AuthModelsSection({
 }) {
   const { t } = useTranslation();
   const config = useAppStore((s) => s.config);
+  const backends = useAppStore((s) => s.backends);
+  const loadBackends = useAppStore((s) => s.loadBackends);
   const binaryStatus = useAppStore((s) => s.binaryStatus);
   const authStatus = useAppStore((s) => s.authStatus);
   const authProfiles = useAppStore((s) => s.authProfiles);
@@ -171,7 +173,14 @@ export function AuthModelsSection({
   }, [authStatus?.vertexProject, authStatus?.vertexLocation, authStatus?.vertexCredentialsPath]);
 
   const [orchPopoverRole, setOrchPopoverRole] = useState<"planner" | "executor" | null>(null);
+  const [orchCustomModelDraft, setOrchCustomModelDraft] = useState("");
   const orchSectionRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (backends.length === 0) {
+      void loadBackends();
+    }
+  }, [backends.length, loadBackends]);
   const oauthCardRef = useRef<HTMLElement>(null);
   const oauthInputRef = useRef<HTMLInputElement>(null);
 
@@ -206,6 +215,14 @@ export function AuthModelsSection({
     };
   }, [orchPopoverRole]);
 
+  const backendLabels = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const b of backends) {
+      map[b.id] = b.label;
+    }
+    return map;
+  }, [backends]);
+
   const selectableModels = useMemo(
     () =>
       buildSelectableModelCatalog(
@@ -213,11 +230,17 @@ export function AuthModelsSection({
         config.orchestratorSettings,
         null,
         config.cachedCliModelLabels,
+        { backendLabels },
       ),
-    [models, config.orchestratorSettings, config.cachedCliModelLabels],
+    [models, config.orchestratorSettings, config.cachedCliModelLabels, backendLabels],
   );
 
   const standardModels = useMemo(() => models.filter((m) => !isAnyOrchestratorModel(m)), [models]);
+
+  const enabledBackends = useMemo(
+    () => backends.filter((b) => b.enabled !== false),
+    [backends],
+  );
 
   const effectivePair = useMemo(
     () =>
@@ -225,8 +248,9 @@ export function AuthModelsSection({
         settings: config.orchestratorSettings,
         models,
         cliLabels: config.cachedCliModelLabels,
+        backendLabels,
       }),
-    [config.orchestratorSettings, models, config.cachedCliModelLabels],
+    [config.orchestratorSettings, models, config.cachedCliModelLabels, backendLabels],
   );
 
   const selectedModelObj =
@@ -234,12 +258,36 @@ export function AuthModelsSection({
     selectableModels[0] ??
     null;
 
+  const handleSelectOrchBackend = async (
+    role: "planner" | "executor",
+    backendId: string | null,
+  ) => {
+    const normalized = backendId?.trim() || null;
+    const isSwitchingToNonAgy = Boolean(normalized && normalized !== "antigravity");
+    const nextSettings =
+      role === "planner"
+        ? {
+            ...config.orchestratorSettings,
+            plannerBackendId: normalized,
+            ...(isSwitchingToNonAgy ? { plannerModelId: null, plannerThoughtLevel: null } : {}),
+          }
+        : {
+            ...config.orchestratorSettings,
+            executorBackendId: normalized,
+            ...(isSwitchingToNonAgy ? { executorModelId: null, executorThoughtLevel: null } : {}),
+          };
+    setOrchCustomModelDraft("");
+    await updateConfig({ orchestratorSettings: nextSettings });
+    showToast(t("orchestratorSavedToast"), "success");
+  };
+
   const handleSelectOrchRole = async (
     role: "planner" | "executor",
     modelId: string,
     thoughtLevel?: string | null,
   ) => {
-    const targetModel = standardModels.find((m) => m.id === modelId);
+    const normalizedModel = modelId.trim();
+    const targetModel = normalizedModel ? standardModels.find((m) => m.id === normalizedModel) : undefined;
     const supported = targetModel
       ? getSupportedEffortsForModel(targetModel, config.cachedCliModelLabels)
       : [];
@@ -251,23 +299,25 @@ export function AuthModelsSection({
     const fallbackDefault = role === "planner" ? "high" : "medium";
     const resolvedThought = thoughtLevel
       ? thoughtLevel
-      : currentThought && supported.some((e) => e.value === currentThought)
-        ? currentThought
-        : supported.some((e) => e.value === fallbackDefault)
-          ? fallbackDefault
-          : (supported[0]?.value ?? null);
+      : targetModel
+        ? currentThought && supported.some((e) => e.value === currentThought)
+          ? currentThought
+          : supported.some((e) => e.value === fallbackDefault)
+            ? fallbackDefault
+            : (supported[0]?.value ?? null)
+        : null;
 
     const nextSettings =
       role === "planner"
         ? {
             ...config.orchestratorSettings,
-            plannerModelId: modelId,
-            plannerThoughtLevel: resolvedThought,
+            plannerModelId: normalizedModel || null,
+            plannerThoughtLevel: normalizedModel ? resolvedThought : null,
           }
         : {
             ...config.orchestratorSettings,
-            executorModelId: modelId,
-            executorThoughtLevel: resolvedThought,
+            executorModelId: normalizedModel || null,
+            executorThoughtLevel: normalizedModel ? resolvedThought : null,
           };
     await updateConfig({ orchestratorSettings: nextSettings });
     showToast(t("orchestratorSavedToast"), "success");
@@ -277,8 +327,10 @@ export function AuthModelsSection({
     setOrchPopoverRole(null);
     await updateConfig({
       orchestratorSettings: {
+        plannerBackendId: null,
         plannerModelId: null,
         plannerThoughtLevel: null,
+        executorBackendId: null,
         executorModelId: null,
         executorThoughtLevel: null,
       },
@@ -1102,7 +1154,7 @@ export function AuthModelsSection({
         )}
 
         {/* Official-style 2-row Orchestrator Settings (Planner & Executor Models) */}
-        {effectivePair && standardModels.length > 0 && (
+        {effectivePair && (
           <div
             ref={orchSectionRef}
             className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5"
@@ -1147,12 +1199,16 @@ export function AuthModelsSection({
                 ] as const
               ).map((row) => {
                 const activeRoleModel =
-                  standardModels.find((m) => m.id === row.info.modelId) ?? standardModels[0]!;
-                const supportedEfforts = getSupportedEffortsForModel(
-                  activeRoleModel,
-                  config.cachedCliModelLabels,
-                );
+                  standardModels.find((m) => m.id === row.info.modelId) ?? standardModels[0] ?? null;
+                const supportedEfforts = activeRoleModel
+                  ? getSupportedEffortsForModel(activeRoleModel, config.cachedCliModelLabels)
+                  : [];
                 const isOpen = orchPopoverRole === row.role;
+                const roleBackendId = row.info.backendId ?? null;
+                const isNonAgyBackend = Boolean(roleBackendId && roleBackendId !== "antigravity");
+                const roleBackendLabel = roleBackendId
+                  ? (backendLabels[roleBackendId] ?? roleBackendId)
+                  : null;
                 return (
                   <div
                     key={row.role}
@@ -1170,13 +1226,21 @@ export function AuthModelsSection({
                     <div className="relative shrink-0 self-start sm:self-center" data-orch-popover>
                       <button
                         type="button"
-                        onClick={() => setOrchPopoverRole(isOpen ? null : row.role)}
+                        onClick={() => {
+                          setOrchCustomModelDraft(isNonAgyBackend ? row.info.modelId : "");
+                          setOrchPopoverRole(isOpen ? null : row.role);
+                        }}
                         className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors ${
                           isOpen
                             ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
                         }`}
                       >
+                        {roleBackendLabel && (
+                          <span className="rounded bg-[var(--ds-tile)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                            {roleBackendLabel}
+                          </span>
+                        )}
                         <span className="font-medium">{row.info.modelName}</span>
                         {row.info.thoughtLevel && (
                           <span className="text-[var(--text-muted)]">
@@ -1189,61 +1253,148 @@ export function AuthModelsSection({
                       {isOpen && (
                         <div
                           role="menu"
-                          className="absolute right-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-2 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                          className="absolute right-0 top-full z-40 mt-1.5 w-76 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-2 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
                         >
-                          <div className="max-h-48 space-y-0.5 overflow-y-auto">
-                            {standardModels.map((m) => {
-                              const picked = m.id === row.info.modelId;
-                              return (
-                                <button
-                                  key={m.id}
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => void handleSelectOrchRole(row.role, m.id)}
-                                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                                    picked
-                                      ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                  }`}
-                                >
-                                  <span className="truncate">{m.name}</span>
-                                  {picked && <Check className="h-3.5 w-3.5 shrink-0" />}
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {supportedEfforts.length > 0 && (
-                            <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">
-                              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                {t("reasoningLevel")}
+                          {enabledBackends.length > 0 && (
+                            <div className="mb-2 border-b border-[var(--border-subtle)] pb-2">
+                              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                运行后端 (Backend)
                               </div>
                               <div className="flex flex-wrap gap-1">
-                                {supportedEfforts.map((eff) => {
-                                  const effSelected = row.info.thoughtLevel === eff.value;
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSelectOrchBackend(row.role, null)}
+                                  className={`rounded-full border px-2 py-0.5 text-[10.5px] transition-colors ${
+                                    !roleBackendId
+                                      ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                      : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                  }`}
+                                >
+                                  跟随会话
+                                </button>
+                                {enabledBackends.map((b) => {
+                                  const activeB = roleBackendId === b.id;
                                   return (
                                     <button
-                                      key={eff.value}
+                                      key={b.id}
                                       type="button"
-                                      onClick={() => {
-                                        void handleSelectOrchRole(
-                                          row.role,
-                                          activeRoleModel.id,
-                                          eff.value,
-                                        );
-                                        setOrchPopoverRole(null);
-                                      }}
-                                      className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
-                                        effSelected
+                                      onClick={() => void handleSelectOrchBackend(row.role, b.id)}
+                                      className={`rounded-full border px-2 py-0.5 text-[10.5px] transition-colors ${
+                                        activeB
                                           ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
                                           : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                                       }`}
                                     >
-                                      {eff.label}
+                                      {b.label}
                                     </button>
                                   );
                                 })}
                               </div>
                             </div>
+                          )}
+
+                          {isNonAgyBackend ? (
+                            <div className="space-y-2">
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  void handleSelectOrchRole(row.role, "", null);
+                                  setOrchPopoverRole(null);
+                                }}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                  !row.info.modelId
+                                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                }`}
+                              >
+                                <span>使用后端默认模型 (Default)</span>
+                                {!row.info.modelId && <Check className="h-3.5 w-3.5 shrink-0" />}
+                              </button>
+                              <div className="flex items-center gap-1.5 px-1">
+                                <input
+                                  type="text"
+                                  value={orchCustomModelDraft}
+                                  onChange={(ev) => setOrchCustomModelDraft(ev.target.value)}
+                                  onKeyDown={(ev) => {
+                                    if (ev.key === "Enter") {
+                                      ev.preventDefault();
+                                      void handleSelectOrchRole(row.role, orchCustomModelDraft, null);
+                                      setOrchPopoverRole(null);
+                                    }
+                                  }}
+                                  placeholder="可选模型 ID（如 gpt-5.4 / claude-opus-4-6）"
+                                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-neutral)]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void handleSelectOrchRole(row.role, orchCustomModelDraft, null);
+                                    setOrchPopoverRole(null);
+                                  }}
+                                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                >
+                                  应用
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="max-h-48 space-y-0.5 overflow-y-auto">
+                                {standardModels.map((m) => {
+                                  const picked = m.id === row.info.modelId;
+                                  return (
+                                    <button
+                                      key={m.id}
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => void handleSelectOrchRole(row.role, m.id)}
+                                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                                        picked
+                                          ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                      }`}
+                                    >
+                                      <span className="truncate">{m.name}</span>
+                                      {picked && <Check className="h-3.5 w-3.5 shrink-0" />}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              {supportedEfforts.length > 0 && activeRoleModel && (
+                                <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">
+                                  <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                    {t("reasoningLevel")}
+                                  </div>
+                                  <div className="flex flex-wrap gap-1">
+                                    {supportedEfforts.map((eff) => {
+                                      const effSelected = row.info.thoughtLevel === eff.value;
+                                      return (
+                                        <button
+                                          key={eff.value}
+                                          type="button"
+                                          onClick={() => {
+                                            void handleSelectOrchRole(
+                                              row.role,
+                                              activeRoleModel.id,
+                                              eff.value,
+                                            );
+                                            setOrchPopoverRole(null);
+                                          }}
+                                          className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                                            effSelected
+                                              ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                                              : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                                          }`}
+                                        >
+                                          {eff.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                            </>
                           )}
                         </div>
                       )}

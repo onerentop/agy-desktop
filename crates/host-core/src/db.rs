@@ -4302,6 +4302,7 @@ impl Database {
         permission_mode: Option<&str>,
         model_id: Option<&str>,
         thought_level: Option<&str>,
+        backend_id: Option<&str>,
     ) -> Result<SessionRow> {
         let parent = self
             .session_get(parent_session_id)?
@@ -4317,8 +4318,22 @@ impl Database {
         let title = format!("[Worker] {role_val}");
         let mode_val = mode.unwrap_or("agent");
         let perm_val = permission_mode.unwrap_or(&parent.permission_mode);
-        let eff_model = model_id.or(parent.model_id.as_deref());
-        let eff_thought = thought_level.or(parent.thought_level.as_deref());
+        let explicit_backend = backend_id.map(str::trim).filter(|s| !s.is_empty());
+        let parent_effective_backend = parent.backend_id.as_deref().unwrap_or("antigravity");
+        let is_cross_backend = explicit_backend.is_some_and(|b| b != parent_effective_backend);
+        let eff_backend = explicit_backend.or(parent.backend_id.as_deref());
+        let explicit_model = model_id.map(str::trim).filter(|s| !s.is_empty());
+        let explicit_thought = thought_level.map(str::trim).filter(|s| !s.is_empty());
+        let eff_model = if is_cross_backend {
+            explicit_model
+        } else {
+            explicit_model.or(parent.model_id.as_deref())
+        };
+        let eff_thought = if is_cross_backend {
+            explicit_thought
+        } else {
+            explicit_thought.or(parent.thought_level.as_deref())
+        };
 
         self.conn.execute(
             "INSERT INTO sessions(
@@ -4344,7 +4359,7 @@ impl Database {
                 parent_session_id,
                 role_val,
                 task,
-                parent.backend_id,
+                eff_backend,
                 ts
             ],
         )?;
@@ -7777,7 +7792,7 @@ mod tests {
 
         // 2. Orchestrator workers spawn, status update, summarize to parent
         let w1 = db
-            .orchestrator_spawn_worker("s1", "Backend Auditor", "Audit Rust SQLite", None, Some("auto"), Some("gemini-flash"), None)
+            .orchestrator_spawn_worker("s1", "Backend Auditor", "Audit Rust SQLite", None, Some("auto"), Some("gemini-flash"), None, None)
             .expect("spawn w1");
         assert_eq!(w1.parent_session_id.as_deref(), Some("s1"));
         assert_eq!(w1.project_id.as_deref(), Some("p1"));
@@ -7797,6 +7812,23 @@ mod tests {
             .as_str()
             .unwrap_or("")
             .contains("All migrations look clean."));
+
+        // Cross-backend worker clears incompatible parent model when model_id is omitted
+        let w_cross = db
+            .orchestrator_spawn_worker(
+                "s1",
+                "Codex Reviewer",
+                "Cross-check diff",
+                None,
+                Some("auto"),
+                None,
+                None,
+                Some("codex"),
+            )
+            .expect("spawn cross-backend worker");
+        assert_eq!(w_cross.backend_id.as_deref(), Some("codex"));
+        assert_eq!(w_cross.model_id, None);
+        assert_eq!(w_cross.thought_level, None);
 
         // 3. Context checkpoints CRUD
         let cp = db

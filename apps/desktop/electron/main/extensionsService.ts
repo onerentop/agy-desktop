@@ -1778,6 +1778,7 @@ export class ExtensionsService {
               id,
               parsed.thoughtLevel ?? defaultPerf.thoughtLevel,
             ),
+            ...(scope === "global" && parsed.backendId ? { backendId: parsed.backendId } : {}),
             preferFastModel: defaultPerf.preferFastModel,
             permissionMode: effectivePermissionMode,
             enabled: !meta.disabledIds.has(id),

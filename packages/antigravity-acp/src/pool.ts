@@ -36,6 +36,13 @@ export interface AcpProjectStandbyPrewarmOptions extends AcpStandbyPrewarmOption
 
 export interface AcpEnsureStartedOptions extends AcpSessionRuntimeOptions {
   /**
+   * Optional runtime slot key used inside `AcpSessionPool` (defaults to `sessionId`).
+   * Enables a single desktop session to keep multiple backend runtimes alive concurrently
+   * (e.g. cross-backend Orchestrator Planner + Executor) while all emitted events still carry
+   * the canonical `sessionId`.
+   */
+  runtimeSlotId?: string;
+  /**
    * Optional fingerprint matching a project-ready standby entry. Only used for brand-new
    * sessions (`!resumeAcpSessionId`) that can safely claim a pre-attached `session/new`.
    */
@@ -576,38 +583,42 @@ export class AcpSessionPool {
     fromStandby?: boolean;
     fromProjectStandby?: boolean;
   }> {
-    const inFlight = this.startingBySession.get(options.sessionId);
+    const slotId = options.runtimeSlotId?.trim() || options.sessionId;
+    const inFlight = this.startingBySession.get(slotId);
     if (inFlight) {
       return await inFlight;
     }
 
-    const startPromise = this.ensureStartedInternal(options).finally(() => {
-      if (this.startingBySession.get(options.sessionId) === startPromise) {
-        this.startingBySession.delete(options.sessionId);
+    const startPromise = this.ensureStartedInternal(options, slotId).finally(() => {
+      if (this.startingBySession.get(slotId) === startPromise) {
+        this.startingBySession.delete(slotId);
       }
     });
-    this.startingBySession.set(options.sessionId, startPromise);
+    this.startingBySession.set(slotId, startPromise);
     return await startPromise;
   }
 
-  private async ensureStartedInternal(options: AcpEnsureStartedOptions): Promise<{
+  private async ensureStartedInternal(
+    options: AcpEnsureStartedOptions,
+    slotId: string,
+  ): Promise<{
     runtime: AcpSessionRuntime;
     started?: AcpSessionStartResult;
     fromStandby?: boolean;
     fromProjectStandby?: boolean;
   }> {
     const requestedHostKey = computeHostKey(options);
-    const existing = this.runtimes.get(options.sessionId);
-    const existingHostKey = this.runtimeHostKeys.get(options.sessionId);
+    const existing = this.runtimes.get(slotId);
+    const existingHostKey = this.runtimeHostKeys.get(slotId);
     if (existing?.isRunning && existingHostKey === requestedHostKey) {
-      this.lastUsedAt.set(options.sessionId, Date.now());
+      this.lastUsedAt.set(slotId, Date.now());
       return { runtime: existing, fromStandby: false };
     }
     if (existing) {
       await existing.stop().catch(() => {});
-      this.runtimes.delete(options.sessionId);
-      this.runtimeHostKeys.delete(options.sessionId);
-      this.lastUsedAt.delete(options.sessionId);
+      this.runtimes.delete(slotId);
+      this.runtimeHostKeys.delete(slotId);
+      this.lastUsedAt.delete(slotId);
     }
 
     const hasAdditionalDirs = Boolean(options.additionalDirs?.some((d) => d.trim().length > 0));
@@ -619,9 +630,9 @@ export class AcpSessionPool {
       if (claimedProject) {
         await claimedProject.readyPromise;
         if (claimedProject.runtime.isSessionAttached) {
-          this.runtimes.set(options.sessionId, claimedProject.runtime);
-          this.runtimeHostKeys.set(options.sessionId, requestedHostKey);
-          this.lastUsedAt.set(options.sessionId, Date.now());
+          this.runtimes.set(slotId, claimedProject.runtime);
+          this.runtimeHostKeys.set(slotId, requestedHostKey);
+          this.lastUsedAt.set(slotId, Date.now());
           try {
             options.onRebindPrewarmSession?.(claimedProject.prewarmSessionId, options.sessionId);
             const started = claimedProject.runtime.rebindSession(
@@ -635,9 +646,9 @@ export class AcpSessionPool {
               fromProjectStandby: true,
             };
           } catch (err) {
-            this.runtimes.delete(options.sessionId);
-            this.runtimeHostKeys.delete(options.sessionId);
-            this.lastUsedAt.delete(options.sessionId);
+            this.runtimes.delete(slotId);
+            this.runtimeHostKeys.delete(slotId);
+            this.lastUsedAt.delete(slotId);
             claimedProject.onRelease?.(claimedProject.prewarmSessionId);
             await claimedProject.runtime.stop().catch(() => {});
             throw err;
@@ -661,9 +672,9 @@ export class AcpSessionPool {
         ...options,
         sharedHost: sharedEntry.host,
       });
-      this.runtimes.set(options.sessionId, runtime);
-      this.runtimeHostKeys.set(options.sessionId, requestedHostKey);
-      this.lastUsedAt.set(options.sessionId, Date.now());
+      this.runtimes.set(slotId, runtime);
+      this.runtimeHostKeys.set(slotId, requestedHostKey);
+      this.lastUsedAt.set(slotId, Date.now());
       try {
         const started = await runtime.attachSession({
           sessionId: options.sessionId,
@@ -676,9 +687,9 @@ export class AcpSessionPool {
         });
         return { runtime, started, fromStandby: existed };
       } catch (err) {
-        this.runtimes.delete(options.sessionId);
-        this.runtimeHostKeys.delete(options.sessionId);
-        this.lastUsedAt.delete(options.sessionId);
+        this.runtimes.delete(slotId);
+        this.runtimeHostKeys.delete(slotId);
+        this.lastUsedAt.delete(slotId);
         await runtime.stop().catch(() => {});
         throw err;
       }
@@ -686,16 +697,16 @@ export class AcpSessionPool {
 
     // Dedicated fallback for legacy `agy` binaries that lack `additionalDirectories` capability
     const runtime = new AcpSessionRuntime(options);
-    this.runtimes.set(options.sessionId, runtime);
-    this.runtimeHostKeys.set(options.sessionId, requestedHostKey);
-    this.lastUsedAt.set(options.sessionId, Date.now());
+    this.runtimes.set(slotId, runtime);
+    this.runtimeHostKeys.set(slotId, requestedHostKey);
+    this.lastUsedAt.set(slotId, Date.now());
     try {
       const started = await runtime.start();
       return { runtime, started, fromStandby: false };
     } catch (err) {
-      this.runtimes.delete(options.sessionId);
-      this.runtimeHostKeys.delete(options.sessionId);
-      this.lastUsedAt.delete(options.sessionId);
+      this.runtimes.delete(slotId);
+      this.runtimeHostKeys.delete(slotId);
+      this.lastUsedAt.delete(slotId);
       await runtime.stop().catch(() => {});
       throw err;
     }
@@ -735,6 +746,25 @@ export class AcpSessionPool {
       await runtime.stop().catch(() => {});
     }
     await this.cleanupRetiredHostsIfIdle();
+  }
+
+  async closeSessionSlotsByPrefix(prefix: string): Promise<void> {
+    if (!prefix) return;
+    const matchingKeys: string[] = [];
+    for (const key of this.runtimes.keys()) {
+      if (key.startsWith(prefix)) {
+        matchingKeys.push(key);
+      }
+    }
+    for (const [key, pending] of this.startingBySession.entries()) {
+      if (key.startsWith(prefix)) {
+        await pending.catch(() => {});
+        if (!matchingKeys.includes(key) && this.runtimes.has(key)) {
+          matchingKeys.push(key);
+        }
+      }
+    }
+    await Promise.allSettled(matchingKeys.map((key) => this.closeSession(key)));
   }
 
   async stopAll(): Promise<void> {

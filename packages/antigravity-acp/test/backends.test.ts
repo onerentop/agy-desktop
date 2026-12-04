@@ -8,6 +8,7 @@ import {
   BUILTIN_AGENT_BACKENDS,
   buildGenericAcpEnv,
   getBackendCapabilities,
+  installManagedBackendBridge,
   isBlockedBackendEnvKey,
   mergeBackendConfigs,
   prepareProfile,
@@ -50,6 +51,9 @@ describe("ACP multi-backend registry & helpers", () => {
       "codex",
       "opencode",
       "gemini-cli",
+      "copilot",
+      "cursor",
+      "kiro",
       "custom-acp",
     ]);
 
@@ -88,7 +92,7 @@ describe("ACP multi-backend registry & helpers", () => {
       },
     ]);
 
-    expect(merged).toHaveLength(7);
+    expect(merged).toHaveLength(10);
     const claude = merged.find((b) => b.id === "claude-code");
     expect(claude?.builtin).toBe(true);
     expect(claude?.label).toBe("My Claude Code");
@@ -521,6 +525,382 @@ rl.on("line", (line) => {
     ]);
     const gemini = merged.find((b) => b.id === "gemini-cli");
     expect(gemini?.kind).toBe("gemini-cli");
-    expect(gemini?.args).toEqual(["--experimental-acp"]);
+    expect(gemini?.args).toEqual(["--acp"]);
+  });
+
+  it("resolves managed bridges, npx fallback for claude-code/codex, and new copilot/cursor/kiro presets", async () => {
+    const ext = process.platform === "win32" ? ".cmd" : "";
+    const binDir = createTempDir("agy-npx-fallback-bin-");
+    const bridgesRoot = createTempDir("agy-managed-bridges-");
+
+    // 1. Seed fake `claude` CLI + `npx` (no `claude-code-acp` in PATH) -> instant npx-fallback probe
+    const fakeClaude = path.join(binDir, `claude${ext}`);
+    const fakeNpx = path.join(binDir, `npx${ext}`);
+    fs.writeFileSync(fakeClaude, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", {
+      mode: 0o755,
+    });
+    fs.writeFileSync(fakeNpx, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", {
+      mode: 0o755,
+    });
+
+    const npxProbe = await probeBackendStatus(
+      {
+        id: "claude-code",
+        kind: "claude-code",
+        label: "Claude Code (ACP)",
+        enabled: true,
+        command: null,
+        args: [],
+        env: {},
+      },
+      { pathEnv: binDir, bridgesRootDir: bridgesRoot, skipVersionProbe: true },
+    );
+    expect(npxProbe.available).toBe(true);
+    expect(npxProbe.bridgeMode).toBe("npx-fallback");
+    expect(npxProbe.canInstallBridge).toBe(true);
+    expect(npxProbe.resolvedPath).toBe("npx --yes @agentclientprotocol/claude-agent-acp");
+
+    const npxSpec = resolveBackendSpawnSpec(
+      {
+        id: "claude-code",
+        kind: "claude-code",
+        label: "Claude Code (ACP)",
+        enabled: true,
+        command: null,
+        args: [],
+        env: {},
+      },
+      { baseEnv: { PATH: binDir }, bridgesRootDir: bridgesRoot },
+    );
+    expect(npxSpec.args).toContain("--yes");
+    expect(npxSpec.args).toContain("@agentclientprotocol/claude-agent-acp");
+
+    // 2. Seed managed bridge binary -> overrides npx-fallback with bridgeMode="managed"
+    const managedBinDir = path.join(bridgesRoot, "claude-code", "node_modules", ".bin");
+    fs.mkdirSync(managedBinDir, { recursive: true });
+    const managedBin = path.join(managedBinDir, `claude-code-acp${ext}`);
+    fs.writeFileSync(managedBin, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", {
+      mode: 0o755,
+    });
+
+    const managedProbe = await probeBackendStatus(
+      {
+        id: "claude-code",
+        kind: "claude-code",
+        label: "Claude Code (ACP)",
+        enabled: true,
+        command: null,
+        args: [],
+        env: {},
+      },
+      { pathEnv: binDir, bridgesRootDir: bridgesRoot, skipVersionProbe: true },
+    );
+    expect(managedProbe.available).toBe(true);
+    expect(managedProbe.bridgeMode).toBe("managed");
+    expect(managedProbe.canInstallBridge).toBe(false);
+    expect(managedProbe.resolvedPath).toBe(managedBin);
+
+    // 3. New native presets: copilot, cursor, kiro
+    const copilotBin = path.join(binDir, `copilot${ext}`);
+    fs.writeFileSync(copilotBin, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", {
+      mode: 0o755,
+    });
+    const copilotSpec = resolveBackendSpawnSpec(
+      {
+        id: "copilot",
+        kind: "copilot",
+        label: "GitHub Copilot (ACP)",
+        enabled: true,
+        command: null,
+      },
+      { baseEnv: { PATH: binDir } },
+    );
+    expect(copilotSpec.args).toContain("--acp");
+    expect(copilotSpec.args).toContain("--stdio");
+  });
+
+  it("supports concurrent runtimeSlotId entries for the same sessionId and closeSessionSlotsByPrefix", async () => {
+    const workDir = createTempDir("agy-pool-slots-");
+    const mockScriptPath = path.join(workDir, "mock-slot-acp.mjs");
+    fs.writeFileSync(
+      mockScriptPath,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === "initialize") {
+    return send({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false }, agentInfo: { name: "slot-mock", version: "0.1.0" } } });
+  }
+  if (req.method === "session/new") {
+    return send({ jsonrpc: "2.0", id: req.id, result: { sessionId: "acp-" + Math.random().toString(36).slice(2) } });
+  }
+  if (req.method === "session/prompt") {
+    return send({ jsonrpc: "2.0", id: req.id, result: { stopReason: "end_turn" } });
+  }
+  if (req.id !== undefined) {
+    send({ jsonrpc: "2.0", id: req.id, result: {} });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const pool = new AcpSessionPool({ standbyPoolSize: 0 });
+    poolsToStop.push(pool);
+    const profDirA = prepareProfile(createTempDir("agy-slot-a-"));
+    const profDirB = prepareProfile(createTempDir("agy-slot-b-"));
+    const events: AcpNormalizedEvent[] = [];
+    const callbacks = {
+      onEvent: (ev: AcpNormalizedEvent) => events.push(ev),
+      evaluatePermission: async () => ({ decision: "allow" as const, toolKey: "t", reason: "ok" }),
+      awaitUserPermission: async () => ({ decision: "allow_once" as const }),
+      awaitUserAsk: async () => ({ optionIds: [] }),
+      readWorkspaceTextFile: async () => "",
+    };
+
+    const first = await pool.ensureStarted({
+      sessionId: "desktop-sess-1",
+      runtimeSlotId: "desktop-sess-1",
+      cwd: workDir,
+      backendId: "backend-a",
+      backendKind: "custom-acp",
+      spawnOverride: { command: process.execPath, args: [mockScriptPath], env: {} },
+      binaryPath: process.execPath,
+      profile: profDirA,
+      authMethod: "oauth-personal",
+      callbacks,
+    });
+    const second = await pool.ensureStarted({
+      sessionId: "desktop-sess-1",
+      runtimeSlotId: "desktop-sess-1::orch::backend-b",
+      cwd: workDir,
+      backendId: "backend-b",
+      backendKind: "custom-acp",
+      spawnOverride: { command: process.execPath, args: [mockScriptPath], env: {} },
+      binaryPath: process.execPath,
+      profile: profDirB,
+      authMethod: "oauth-personal",
+      callbacks,
+    });
+
+    expect(first.runtime).not.toBe(second.runtime);
+    expect(first.runtime.isRunning).toBe(true);
+    expect(second.runtime.isRunning).toBe(true);
+    expect(events.some((e) => e.type === "runtime_status" && e.sessionId === "desktop-sess-1")).toBe(true);
+
+    await pool.closeSessionSlotsByPrefix("desktop-sess-1::orch::");
+    expect(first.runtime.isRunning).toBe(true);
+    expect(second.runtime.isRunning).toBe(false);
+  });
+
+  it("installManagedBackendBridge forwards networkProxy settings to npm child process", async () => {
+    const rootDir = createTempDir("agy-bridge-proxy-");
+    const bridgesRoot = path.join(rootDir, "bridges");
+    const envOutFile = path.join(rootDir, "npm-env.json");
+    const binDir = path.join(rootDir, "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+
+    const ext = process.platform === "win32" ? ".cmd" : "";
+    const fakeNpm = path.join(binDir, `npm${ext}`);
+    const helperScript = path.join(rootDir, "fake-npm.mjs");
+    fs.writeFileSync(
+      helperScript,
+      `
+import fs from "node:fs";
+import path from "node:path";
+fs.writeFileSync(${JSON.stringify(envOutFile)}, JSON.stringify({
+  HTTP_PROXY: process.env.HTTP_PROXY ?? null,
+  HTTPS_PROXY: process.env.HTTPS_PROXY ?? null,
+}), "utf8");
+const targetBinDir = path.join(${JSON.stringify(bridgesRoot)}, "codex", "node_modules", ".bin");
+fs.mkdirSync(targetBinDir, { recursive: true });
+const binFile = path.join(targetBinDir, process.platform === "win32" ? "codex-acp.cmd" : "codex-acp");
+fs.writeFileSync(binFile, process.platform === "win32" ? "@echo off\\r\\n" : "#!/bin/sh\\n", { mode: 0o755 });
+`,
+      "utf8",
+    );
+    fs.writeFileSync(
+      fakeNpm,
+      process.platform === "win32"
+        ? `@echo off\r\n"${process.execPath}" "${helperScript}" %*\r\n`
+        : `#!/bin/sh\n"${process.execPath}" "${helperScript}" "$@"\n`,
+      { mode: 0o755 },
+    );
+
+    const res = await installManagedBackendBridge("codex", bridgesRoot, {
+      npmCommand: fakeNpm,
+      networkProxy: { mode: "custom", url: "http://127.0.0.1:7897", bypass: "localhost" },
+    });
+    expect(res.packageName).toBe("@agentclientprotocol/codex-acp");
+    const captured = JSON.parse(fs.readFileSync(envOutFile, "utf8")) as {
+      HTTP_PROXY: string | null;
+      HTTPS_PROXY: string | null;
+    };
+    expect(captured.HTTP_PROXY).toBe("http://127.0.0.1:7897");
+    expect(captured.HTTPS_PROXY).toBe("http://127.0.0.1:7897");
+  });
+
+  it("uses dynamic configId (reasoning_effort), authenticates cursor_login, filters http MCP when unsupported, and preserves builtin default args", async () => {
+    const ext = process.platform === "win32" ? ".cmd" : "";
+    const binDir = createTempDir("agy-default-args-bin-");
+    for (const cmd of ["copilot", "gemini"]) {
+      fs.writeFileSync(
+        path.join(binDir, `${cmd}${ext}`),
+        process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n",
+        { mode: 0o755 },
+      );
+    }
+
+    const copilotMerged = mergeBackendConfigs([
+      {
+        id: "copilot",
+        kind: "copilot",
+        label: "Copilot",
+        enabled: true,
+        command: null,
+        args: [],
+      },
+    ]);
+    expect(copilotMerged.find((b) => b.id === "copilot")?.args).toEqual(["--acp", "--stdio"]);
+
+    const copilotSpec = resolveBackendSpawnSpec(
+      {
+        id: "copilot",
+        kind: "copilot",
+        label: "Copilot",
+        enabled: true,
+        command: null,
+        args: [],
+      },
+      { baseEnv: { PATH: binDir } },
+    );
+    expect(copilotSpec.args).toContain("--acp");
+    expect(copilotSpec.args).toContain("--stdio");
+
+    const geminiSpec = resolveBackendSpawnSpec(
+      {
+        id: "gemini-cli",
+        kind: "gemini-cli",
+        label: "Gemini CLI",
+        enabled: true,
+        command: null,
+        args: [],
+      },
+      { baseEnv: { PATH: binDir } },
+    );
+    expect(geminiSpec.args).toContain("--acp");
+    expect(geminiSpec.args).not.toContain("--experimental-acp");
+
+    const workDir = createTempDir("agy-proto-compat-");
+    const mockScript = path.join(workDir, "mock-cursor-codex.mjs");
+    const stateFile = path.join(workDir, "state.json");
+    fs.writeFileSync(
+      mockScript,
+      `
+import fs from "node:fs";
+import readline from "node:readline";
+const state = { authenticated: null, mcpNames: [], setConfigCalls: [] };
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === "initialize") {
+    return send({
+      jsonrpc: "2.0",
+      id: req.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: false, mcpCapabilities: { http: false, sse: false } },
+        agentInfo: { name: "mock-cursor-codex", version: "0.1.0" },
+        authMethods: [{ id: "cursor_login", name: "Cursor Login" }],
+      },
+    });
+  }
+  if (req.method === "authenticate") {
+    state.authenticated = req.params?.methodId ?? null;
+    fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state), "utf8");
+    return send({ jsonrpc: "2.0", id: req.id, result: {} });
+  }
+  if (req.method === "session/new") {
+    state.mcpNames = (req.params?.mcpServers ?? []).map((s) => s.name);
+    fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state), "utf8");
+    return send({
+      jsonrpc: "2.0",
+      id: req.id,
+      result: {
+        sessionId: "sess-1",
+        configOptions: [
+          {
+            id: "model",
+            type: "select",
+            category: "model",
+            name: "Model",
+            currentValue: "gpt-5",
+            options: [{ value: "gpt-5", name: "GPT-5" }],
+          },
+          {
+            id: "reasoning_effort",
+            type: "select",
+            category: "thought_level",
+            name: "Reasoning Effort",
+            currentValue: "medium",
+            options: [
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ],
+      },
+    });
+  }
+  if (req.method === "session/set_config_option") {
+    state.setConfigCalls.push({ configId: req.params?.configId, value: req.params?.value });
+    fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state), "utf8");
+    return send({ jsonrpc: "2.0", id: req.id, result: { configOptions: [] } });
+  }
+  if (req.id !== undefined) send({ jsonrpc: "2.0", id: req.id, result: {} });
+});
+`,
+      "utf8",
+    );
+
+    const pool = new AcpSessionPool({ standbyPoolSize: 0 });
+    poolsToStop.push(pool);
+    const prof = prepareProfile(createTempDir("agy-proto-prof-"));
+    const { runtime } = await pool.ensureStarted({
+      sessionId: "cursor-sess-1",
+      cwd: workDir,
+      backendId: "cursor",
+      backendKind: "cursor",
+      mcpServers: [
+        { name: "stdio-ok", transport: "stdio", command: "node", args: ["-v"], enabled: true },
+        { name: "http-blocked", transport: "http", url: "http://127.0.0.1:9999/mcp", enabled: true },
+      ],
+      spawnOverride: { command: process.execPath, args: [mockScript], env: {} },
+      binaryPath: process.execPath,
+      profile: prof,
+      authMethod: "oauth-personal",
+      callbacks: {
+        onEvent: () => {},
+        evaluatePermission: async () => ({ decision: "allow", toolKey: "t", reason: "ok" }),
+        awaitUserPermission: async () => ({ decision: "allow_once" }),
+        awaitUserAsk: async () => ({ optionIds: [] }),
+        readWorkspaceTextFile: async () => "",
+      },
+    });
+
+    await runtime.setThoughtLevel("high");
+    const saved = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
+      authenticated: string | null;
+      mcpNames: string[];
+      setConfigCalls: Array<{ configId: string; value: string }>;
+    };
+    expect(saved.authenticated).toBe("cursor_login");
+    expect(saved.mcpNames).toEqual(["stdio-ok"]);
+    expect(saved.setConfigCalls).toEqual([{ configId: "reasoning_effort", value: "high" }]);
   });
 });

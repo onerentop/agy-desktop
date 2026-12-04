@@ -182,11 +182,18 @@ export interface LanWebUiDelegate {
     orchestratorSettings: OrchestratorSettings;
     sessionOrchestratorOverrides: Record<string, SessionOrchestratorOverride>;
     cliModelLabels: CliModelLabel[];
+    backends?: Array<{ id: string; kind: string; label: string; enabled: boolean }>;
   }>;
   updateOrchestratorSettings?: (input: {
     orchestratorSettings?: Partial<OrchestratorSettings>;
     sessionId?: string | null;
-    sessionOverride?: SessionOrchestratorOverride | null;
+    sessionOverride?:
+      | {
+          plannerBackendId?: string | null;
+          plannerModelId?: string | null;
+          plannerThoughtLevel?: string | null;
+        }
+      | null;
   }) => Promise<{
     orchestratorSettings: OrchestratorSettings;
     sessionOrchestratorOverrides: Record<string, SessionOrchestratorOverride>;
@@ -2704,6 +2711,22 @@ export class LanWebUiServer {
             }
             return trimmed;
           };
+          const normalizeBackendIdField = (
+            rawVal: unknown,
+            fieldName: string,
+          ): string | null | undefined => {
+            if (rawVal === undefined) return undefined;
+            if (rawVal === null) return null;
+            if (typeof rawVal !== "string") {
+              throw new HttpRequestError(400, `Invalid ${fieldName}: must be string or null`);
+            }
+            const trimmed = rawVal.trim();
+            if (!trimmed) return null;
+            if (trimmed.length > 128) {
+              throw new HttpRequestError(400, `Invalid ${fieldName}: exceeds maximum length`);
+            }
+            return trimmed;
+          };
 
           let orchestratorSettings: Partial<OrchestratorSettings> | undefined;
           if (body.orchestratorSettings !== undefined) {
@@ -2717,18 +2740,28 @@ export class LanWebUiServer {
             }
             const raw = body.orchestratorSettings as Record<string, unknown>;
             if (
+              !isStrOrNullOrUndef(raw.plannerBackendId) ||
               !isStrOrNullOrUndef(raw.plannerModelId) ||
               !isStrOrNullOrUndef(raw.plannerThoughtLevel) ||
+              !isStrOrNullOrUndef(raw.executorBackendId) ||
               !isStrOrNullOrUndef(raw.executorModelId) ||
               !isStrOrNullOrUndef(raw.executorThoughtLevel)
             ) {
               sendJson(res, 400, { error: "Invalid orchestratorSettings field types" });
               return;
             }
+            const plannerBackendId = normalizeBackendIdField(
+              raw.plannerBackendId,
+              "plannerBackendId",
+            );
             const plannerModelId = normalizeModelIdField(raw.plannerModelId, "plannerModelId");
             const plannerThoughtLevel = normalizeEffortField(
               raw.plannerThoughtLevel,
               "plannerThoughtLevel",
+            );
+            const executorBackendId = normalizeBackendIdField(
+              raw.executorBackendId,
+              "executorBackendId",
             );
             const executorModelId = normalizeModelIdField(raw.executorModelId, "executorModelId");
             const executorThoughtLevel = normalizeEffortField(
@@ -2736,15 +2769,24 @@ export class LanWebUiServer {
               "executorThoughtLevel",
             );
             orchestratorSettings = {
+              ...(plannerBackendId !== undefined ? { plannerBackendId } : {}),
               ...(plannerModelId !== undefined ? { plannerModelId } : {}),
               ...(plannerThoughtLevel !== undefined ? { plannerThoughtLevel } : {}),
+              ...(executorBackendId !== undefined ? { executorBackendId } : {}),
               ...(executorModelId !== undefined ? { executorModelId } : {}),
               ...(executorThoughtLevel !== undefined ? { executorThoughtLevel } : {}),
             };
           }
 
           let sessionId: string | null | undefined;
-          let sessionOverride: SessionOrchestratorOverride | null | undefined;
+          let sessionOverride:
+            | {
+                plannerBackendId?: string | null;
+                plannerModelId?: string | null;
+                plannerThoughtLevel?: string | null;
+              }
+            | null
+            | undefined;
           if (body.sessionId !== undefined) {
             if (body.sessionId === null) {
               sessionId = null;
@@ -2769,12 +2811,17 @@ export class LanWebUiServer {
             ) {
               const rawOv = body.sessionOverride as Record<string, unknown>;
               if (
+                !isStrOrNullOrUndef(rawOv.plannerBackendId) ||
                 !isStrOrNullOrUndef(rawOv.plannerModelId) ||
                 !isStrOrNullOrUndef(rawOv.plannerThoughtLevel)
               ) {
                 sendJson(res, 400, { error: "Invalid sessionOverride field types" });
                 return;
               }
+              const ovPlannerBackendId = normalizeBackendIdField(
+                rawOv.plannerBackendId,
+                "sessionOverride.plannerBackendId",
+              );
               const ovPlannerModelId = normalizeModelIdField(
                 rawOv.plannerModelId,
                 "sessionOverride.plannerModelId",
@@ -2784,6 +2831,7 @@ export class LanWebUiServer {
                 "sessionOverride.plannerThoughtLevel",
               );
               sessionOverride = {
+                ...(ovPlannerBackendId !== undefined ? { plannerBackendId: ovPlannerBackendId } : {}),
                 plannerModelId: ovPlannerModelId ?? null,
                 plannerThoughtLevel: ovPlannerThoughtLevel ?? null,
               };

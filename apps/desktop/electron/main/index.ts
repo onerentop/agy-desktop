@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { enableCompileCache } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { mergeBackendConfigs } from "@agy-desktop/antigravity-acp";
 import {
   type AcpNormalizedEvent,
   type CloseBehavior,
@@ -860,41 +861,74 @@ app
           orchestratorSettings: latestCfg.orchestratorSettings,
           sessionOrchestratorOverrides: latestCfg.sessionOrchestratorOverrides ?? {},
           cliModelLabels: latestCfg.cachedCliModelLabels ?? [],
+          backends: mergeBackendConfigs(latestCfg.agentBackends).map((b) => ({
+            id: b.id,
+            kind: b.kind,
+            label: b.label,
+            enabled: b.enabled !== false,
+          })),
         };
       },
       updateOrchestratorSettings: async (input) => {
         const latestCfg = await activeAgent.getConfig();
+        const knownBackendIds = new Set(
+          mergeBackendConfigs(latestCfg.agentBackends).map((b) => b.id),
+        );
+        const assertKnownBackendId = (id: string | null | undefined, field: string) => {
+          const trimmed = id?.trim();
+          if (trimmed && !knownBackendIds.has(trimmed)) {
+            throw Object.assign(new Error(`Unknown ${field}: ${trimmed}`), {
+              statusCode: 400,
+            });
+          }
+        };
         const nextOrchestrator = input.orchestratorSettings
           ? {
               ...latestCfg.orchestratorSettings,
               ...input.orchestratorSettings,
             }
           : latestCfg.orchestratorSettings;
+        assertKnownBackendId(nextOrchestrator.plannerBackendId, "plannerBackendId");
+        assertKnownBackendId(nextOrchestrator.executorBackendId, "executorBackendId");
         let nextOverrides = latestCfg.sessionOrchestratorOverrides ?? {};
         if (input.sessionId && input.sessionOverride !== undefined) {
-          if (
-            input.sessionOverride === null ||
-            (!input.sessionOverride.plannerModelId && !input.sessionOverride.plannerThoughtLevel)
-          ) {
+          if (input.sessionOverride === null) {
             const copy = { ...nextOverrides };
             delete copy[input.sessionId];
             nextOverrides = copy;
           } else {
-            const existingSession = await activeHost
-              .call("session.get", { id: input.sessionId })
-              .catch(() => null);
-            if (!existingSession) {
-              throw Object.assign(new Error(`Session not found: ${input.sessionId}`), {
-                statusCode: 404,
-              });
+            const prevOv = nextOverrides[input.sessionId];
+            const effectivePlannerBackendId =
+              input.sessionOverride.plannerBackendId !== undefined
+                ? input.sessionOverride.plannerBackendId
+                : (prevOv?.plannerBackendId ?? null);
+            assertKnownBackendId(effectivePlannerBackendId, "sessionOverride.plannerBackendId");
+            const nextPlannerModelId = input.sessionOverride.plannerModelId ?? null;
+            const nextPlannerThoughtLevel = input.sessionOverride.plannerThoughtLevel ?? null;
+            if (!effectivePlannerBackendId && !nextPlannerModelId && !nextPlannerThoughtLevel) {
+              const copy = { ...nextOverrides };
+              delete copy[input.sessionId];
+              nextOverrides = copy;
+            } else {
+              const existingSession = await activeHost
+                .call("session.get", { id: input.sessionId })
+                .catch(() => null);
+              if (!existingSession) {
+                throw Object.assign(new Error(`Session not found: ${input.sessionId}`), {
+                  statusCode: 404,
+                });
+              }
+              nextOverrides = {
+                ...nextOverrides,
+                [input.sessionId]: {
+                  ...(effectivePlannerBackendId
+                    ? { plannerBackendId: effectivePlannerBackendId }
+                    : {}),
+                  plannerModelId: nextPlannerModelId,
+                  plannerThoughtLevel: nextPlannerThoughtLevel,
+                },
+              };
             }
-            nextOverrides = {
-              ...nextOverrides,
-              [input.sessionId]: {
-                plannerModelId: input.sessionOverride.plannerModelId ?? null,
-                plannerThoughtLevel: input.sessionOverride.plannerThoughtLevel ?? null,
-              },
-            };
           }
         }
         const updated = await activeAgent.updateConfig({

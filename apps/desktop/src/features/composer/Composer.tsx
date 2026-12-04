@@ -192,6 +192,14 @@ export function Composer({
   const wasEmptyBeforeCompRef = useRef(false);
   const sendingRef = useRef(false);
 
+  const backendLabels = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const b of backends) {
+      map[b.id] = b.label;
+    }
+    return map;
+  }, [backends]);
+
   const sessionOrchOverride = config.sessionOrchestratorOverrides?.[session.id] ?? null;
   const selectableModels = useMemo(
     () =>
@@ -200,8 +208,19 @@ export function Composer({
         config.orchestratorSettings,
         sessionOrchOverride,
         config.cachedCliModelLabels,
+        {
+          sessionBackendId: effectiveBackendId,
+          backendLabels,
+        },
       ),
-    [models, config.orchestratorSettings, sessionOrchOverride, config.cachedCliModelLabels],
+    [
+      models,
+      config.orchestratorSettings,
+      sessionOrchOverride,
+      config.cachedCliModelLabels,
+      effectiveBackendId,
+      backendLabels,
+    ],
   );
   const activeModel =
     selectableModels.find((m) => m.id === (session.modelId ?? config.defaultModelId)) ??
@@ -222,8 +241,17 @@ export function Composer({
         settings: config.orchestratorSettings,
         sessionOverride: sessionOrchOverride,
         cliLabels: config.cachedCliModelLabels,
+        sessionBackendId: effectiveBackendId,
+        backendLabels,
       }),
-    [models, config.orchestratorSettings, sessionOrchOverride, config.cachedCliModelLabels],
+    [
+      models,
+      config.orchestratorSettings,
+      sessionOrchOverride,
+      config.cachedCliModelLabels,
+      effectiveBackendId,
+      backendLabels,
+    ],
   );
   const orchestratorModels = useMemo(
     () =>
@@ -246,6 +274,12 @@ export function Composer({
     const effort = thoughtLevel ? formatAgyEffortLabel(thoughtLevel) : "";
     return effort ? `${shortName} · ${effort}` : shortName;
   }, [effectiveOrchPair, t]);
+  const effectivePlannerBackendId =
+    sessionOrchOverride?.plannerBackendId ??
+    config.orchestratorSettings.plannerBackendId ??
+    effectiveBackendId;
+  const isEffectivePlannerAgy = effectivePlannerBackendId === "antigravity";
+
   const plannerOverrideOptions = useMemo(() => {
     const opts: Array<{
       key: string;
@@ -2016,7 +2050,7 @@ export function Composer({
                           )}
                         </div>
                       )}
-                      {plannerOverrideOptions.length > 0 && (
+                      {isEffectivePlannerAgy && plannerOverrideOptions.length > 0 && (
                         <label className="block">
                           <span className="mb-1 block text-[10.5px] font-medium text-[var(--text-muted)]">
                             {t("orchestratorSessionOverrideTitle")}
@@ -2029,12 +2063,24 @@ export function Composer({
                               const nextOverrides = {
                                 ...(config.sessionOrchestratorOverrides ?? {}),
                               };
+                              const keptPlannerBackendId = sessionOrchOverride?.plannerBackendId;
                               if (!val) {
-                                delete nextOverrides[session.id];
+                                if (keptPlannerBackendId) {
+                                  nextOverrides[session.id] = {
+                                    plannerBackendId: keptPlannerBackendId,
+                                    plannerModelId: null,
+                                    plannerThoughtLevel: null,
+                                  };
+                                } else {
+                                  delete nextOverrides[session.id];
+                                }
                               } else {
                                 const hit = plannerOverrideOptions.find((o) => o.key === val);
                                 if (!hit) return;
                                 nextOverrides[session.id] = {
+                                  ...(keptPlannerBackendId
+                                    ? { plannerBackendId: keptPlannerBackendId }
+                                    : {}),
                                   plannerModelId: hit.modelId,
                                   plannerThoughtLevel: hit.thoughtLevel,
                                 };

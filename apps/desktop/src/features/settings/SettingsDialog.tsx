@@ -1287,7 +1287,8 @@ export function SettingsDialog() {
                   </div>
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3 text-[11px] text-[var(--text-secondary)]">
                     <span>
-                      无窗后台守护会销毁主窗口与预览视图释放内存，保持 Relay / 局域网 / IM 机器人与定时任务 24/7 运行。
+                      无窗后台守护会销毁主窗口与预览视图释放内存，保持 Relay / 局域网 / IM
+                      机器人与定时任务 24/7 运行。
                     </span>
                     <button
                       type="button"

@@ -1221,25 +1221,39 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 .filter(|s| !s.is_empty());
             let worker_role = params.get("workerRole").and_then(Value::as_str);
             let worker_task = params.get("workerTask").and_then(Value::as_str);
+            let mut parent_backend_id: Option<String> = None;
             if let Some(pid) = parent_session_id {
                 let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-                if db.session_get(pid)?.is_none() {
-                    anyhow::bail!("parent session not found: {pid}");
-                }
+                let parent = db
+                    .session_get(pid)?
+                    .ok_or_else(|| anyhow::anyhow!("parent session not found: {pid}"))?;
+                parent_backend_id = parent.backend_id;
             }
             let created = worktree::create_with_branch(project_path, base_branch, branch_name)?;
             let default_title = format!("Isolated ({})", created.branch);
             let title = session_title
                 .filter(|t| !t.trim().is_empty())
                 .unwrap_or(&default_title);
-            let backend_id = params.get("backendId").and_then(Value::as_str);
+            let explicit_backend_id = params
+                .get("backendId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let eff_backend_id = explicit_backend_id.or(parent_backend_id.as_deref());
+            let is_cross_backend = explicit_backend_id
+                .is_some_and(|b| parent_backend_id.as_deref().unwrap_or("antigravity") != b);
+            let eff_model_id = if is_cross_backend && model_id.is_none() {
+                None
+            } else {
+                model_id
+            };
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let mut session = db.session_create_extended(
                 Some(project_id),
                 Some(title),
                 mode,
                 permission_mode,
-                model_id,
+                eff_model_id,
                 thought_level,
                 false,
                 None,
@@ -1247,7 +1261,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 Some(&created.branch),
                 Some(&created.base_branch),
                 Some("active"),
-                backend_id,
+                eff_backend_id,
             )?;
             if let Some(pid) = parent_session_id {
                 session = db.session_attach_worker_lineage(
@@ -1338,6 +1352,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             let permission_mode = params.get("permissionMode").and_then(Value::as_str);
             let model_id = params.get("modelId").and_then(Value::as_str);
             let thought_level = params.get("thoughtLevel").and_then(Value::as_str);
+            let backend_id = params.get("backendId").and_then(Value::as_str);
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             Ok(serde_json::to_value(db.orchestrator_spawn_worker(
                 parent_session_id,
@@ -1347,6 +1362,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
                 permission_mode,
                 model_id,
                 thought_level,
+                backend_id,
             )?)?)
         }
         "orchestrator.updateWorkerStatus" => {

@@ -408,7 +408,7 @@ describe("AgentBridge multi-backend management", () => {
     // Returned status and persisted AppConfig must mask the secret key
     expect(geminiSaved.env?.GEMINI_API_KEY).toBe("••••••••");
     expect(geminiSaved.env?.NORMAL_FLAG).toBe("1");
-    expect(geminiSaved.args).toEqual(["--experimental-acp"]);
+    expect(geminiSaved.args).toEqual(["--acp"]);
     expect(invalidateSpy).toHaveBeenCalledTimes(1);
 
     const persistedList = store.get("agentBackends") as AgentBackendConfig[];

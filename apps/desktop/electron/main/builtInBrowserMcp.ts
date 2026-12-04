@@ -2188,7 +2188,12 @@ export class BuiltInBrowserMcpServer {
     });
     const rawQuery = (asString(args.query) ?? "").trim().toLowerCase();
     const tokens = rawQuery.split(/\s+/).filter(Boolean);
-    const pool = selected.deferredTools;
+    const pool =
+      tokens.length === 0
+        ? selected.deferredTools
+        : selected.allTools.filter(
+            (t) => t.name !== MCP_TOOL_SEARCH_NAME && t.name !== MCP_TOOL_CALL_NAME,
+          );
     const matches =
       tokens.length === 0
         ? pool

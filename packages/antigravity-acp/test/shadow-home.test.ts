@@ -87,10 +87,62 @@ describe("Shadow Home isolation (CodexHomeLayout-inspired)", () => {
       backendId: "opencode-alt",
       kind: "opencode",
       baseProfilesRoot: profilesRoot,
-      mirrorSharedConfig: false,
+      mirrorSharedConfig: true,
+      sourceHomeDir: fakeHome,
     });
+    expect(openRes.envOverrides.OPENCODE_CONFIG_DIR).toBe(
+      path.join(openRes.shadowDir, "config", "opencode"),
+    );
     expect(openRes.envOverrides.XDG_CONFIG_HOME).toBe(path.join(openRes.shadowDir, "config"));
     expect(openRes.envOverrides.XDG_DATA_HOME).toBe(path.join(openRes.shadowDir, "data"));
+    expect(openRes.envOverrides.XDG_STATE_HOME).toBe(path.join(openRes.shadowDir, "state"));
+  });
+
+  it("mirrors gemini-cli config into .gemini subdir under GEMINI_CLI_HOME and opencode config into OPENCODE_CONFIG_DIR", () => {
+    const fakeHome = makeTempDir("agy-gemini-opencode-home-");
+    const profilesRoot = makeTempDir("agy-gemini-opencode-profiles-");
+
+    const geminiSrc = path.join(fakeHome, ".gemini");
+    fs.mkdirSync(path.join(geminiSrc, "skills", "s1"), { recursive: true });
+    fs.writeFileSync(path.join(geminiSrc, "GEMINI.md"), "# Gemini Rules", "utf8");
+    fs.writeFileSync(path.join(geminiSrc, "skills", "s1", "SKILL.md"), "# Skill", "utf8");
+    fs.writeFileSync(path.join(geminiSrc, "oauth_creds.json"), '{"token":"secret"}', "utf8");
+
+    const geminiRes = materializeBackendShadowHome({
+      backendId: "gemini-work",
+      kind: "gemini-cli",
+      baseProfilesRoot: profilesRoot,
+      mirrorSharedConfig: true,
+      sourceHomeDir: fakeHome,
+    });
+    expect(geminiRes.envOverrides).toEqual({ GEMINI_CLI_HOME: geminiRes.shadowDir });
+    expect(fs.existsSync(path.join(geminiRes.shadowDir, ".gemini", "GEMINI.md"))).toBe(true);
+    expect(
+      fs.existsSync(path.join(geminiRes.shadowDir, ".gemini", "skills", "s1", "SKILL.md")),
+    ).toBe(true);
+    expect(fs.existsSync(path.join(geminiRes.shadowDir, "GEMINI.md"))).toBe(false);
+    expect(fs.existsSync(path.join(geminiRes.shadowDir, ".gemini", "oauth_creds.json"))).toBe(
+      false,
+    );
+
+    const opencodeSrc = path.join(fakeHome, ".config", "opencode");
+    fs.mkdirSync(opencodeSrc, { recursive: true });
+    fs.writeFileSync(path.join(opencodeSrc, "opencode.json"), '{"model":"test"}', "utf8");
+    fs.writeFileSync(path.join(opencodeSrc, "auth.json"), '{"token":"secret"}', "utf8");
+
+    const openRes = materializeBackendShadowHome({
+      backendId: "opencode-work",
+      kind: "opencode",
+      baseProfilesRoot: profilesRoot,
+      mirrorSharedConfig: true,
+      sourceHomeDir: fakeHome,
+    });
+    expect(
+      fs.existsSync(path.join(openRes.shadowDir, "config", "opencode", "opencode.json")),
+    ).toBe(true);
+    expect(fs.existsSync(path.join(openRes.shadowDir, "config", "opencode", "auth.json"))).toBe(
+      false,
+    );
   });
 
   it("blocks UNC paths and control characters in shadowHomeDir", () => {
@@ -141,5 +193,36 @@ describe("Shadow Home isolation (CodexHomeLayout-inspired)", () => {
 
     expect(spec.env.CODEX_HOME).toBe(path.join(profilesRoot, "codex-acct-2"));
     expect(spec.env.CODEX_HOME ? fs.existsSync(spec.env.CODEX_HOME) : false).toBe(true);
+  });
+
+  it("materializes isolated shadow directories for copilot, cursor, and kiro", () => {
+    const profilesRoot = makeTempDir("agy-new-presets-shadow-");
+    const copilotRes = materializeBackendShadowHome({
+      backendId: "copilot-work",
+      kind: "copilot",
+      baseProfilesRoot: profilesRoot,
+      mirrorSharedConfig: false,
+    });
+    expect(copilotRes.envOverrides.COPILOT_HOME).toBe(copilotRes.shadowDir);
+    expect(copilotRes.envOverrides.XDG_CONFIG_HOME).toBe(path.join(copilotRes.shadowDir, "config"));
+    expect(copilotRes.envOverrides.XDG_STATE_HOME).toBe(path.join(copilotRes.shadowDir, "state"));
+
+    const cursorRes = materializeBackendShadowHome({
+      backendId: "cursor-work",
+      kind: "cursor",
+      baseProfilesRoot: profilesRoot,
+      mirrorSharedConfig: false,
+    });
+    expect(cursorRes.envOverrides.CURSOR_CONFIG_DIR).toBe(cursorRes.shadowDir);
+
+    const kiroRes = materializeBackendShadowHome({
+      backendId: "kiro-work",
+      kind: "kiro",
+      baseProfilesRoot: profilesRoot,
+      mirrorSharedConfig: false,
+    });
+    expect(kiroRes.envOverrides.KIRO_HOME).toBe(kiroRes.shadowDir);
+    expect(kiroRes.envOverrides.XDG_CONFIG_HOME).toBe(path.join(kiroRes.shadowDir, "config"));
+    expect(kiroRes.envOverrides.XDG_DATA_HOME).toBe(path.join(kiroRes.shadowDir, "data"));
   });
 });

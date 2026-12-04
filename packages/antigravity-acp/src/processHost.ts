@@ -126,6 +126,7 @@ export class AcpProcessHost {
   private _supportsAdditionalDirectories = false;
   private _supportsSessionClose = false;
   private _supportsSystemPromptAppend = false;
+  private _mcpCapabilities: { http: boolean; sse: boolean } | null = null;
 
   private readonly slots = new Map<string, AcpSessionSlot>();
   private readonly pendingUpdates = new Map<
@@ -180,6 +181,10 @@ export class AcpProcessHost {
 
   get supportsSystemPromptAppend(): boolean {
     return this._supportsSystemPromptAppend;
+  }
+
+  get mcpCapabilities(): { http: boolean; sse: boolean } | null {
+    return this._mcpCapabilities;
   }
 
   get sessionCount(): number {
@@ -424,12 +429,25 @@ export class AcpProcessHost {
     const agyMeta = agentMeta?.antigravity as Record<string, unknown> | undefined;
     const sysPromptMeta = agyMeta?.systemPrompt as Record<string, unknown> | undefined;
     this._supportsSystemPromptAppend = sysPromptMeta?.append === true;
+    const mcpCaps =
+      (agentCaps?.mcpCapabilities as Record<string, unknown> | undefined) ??
+      (agentCaps?.mcp_capabilities as Record<string, unknown> | undefined);
+    this._mcpCapabilities = mcpCaps
+      ? { http: mcpCaps.http === true, sse: mcpCaps.sse === true }
+      : null;
 
     if (Array.isArray(initResult.authMethods) && initResult.authMethods.length > 0) {
-      const hasMethod = initResult.authMethods.some((m: { id?: string }) => m.id === authMethod);
-      if (hasMethod) {
+      const exactMethod = initResult.authMethods.find(
+        (m: { id?: string }) => m.id === authMethod,
+      );
+      const cursorFallback =
+        !exactMethod && backendKind === "cursor"
+          ? initResult.authMethods.find((m: { id?: string }) => m.id === "cursor_login")
+          : undefined;
+      const targetAuthMethodId = exactMethod?.id ?? cursorFallback?.id ?? null;
+      if (targetAuthMethodId) {
         try {
-          await connection.agent.request("authenticate", { methodId: authMethod });
+          await connection.agent.request("authenticate", { methodId: targetAuthMethodId });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.toLowerCase().includes("auth")) {

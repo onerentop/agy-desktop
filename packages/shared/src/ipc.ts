@@ -1387,9 +1387,16 @@ export interface AgyDesktopApi {
     setDefault: (id: string) => Promise<AppConfig>;
     openAuthTerminal: (backendId: string) => Promise<{
       ok: boolean;
+      launchedExternal?: boolean;
       terminalId?: string;
       cwd?: string;
       commandHint?: string;
+      error?: string;
+    }>;
+    installBridge: (backendId: string) => Promise<{
+      ok: boolean;
+      status?: AgentBackendStatus;
+      installedPath?: string;
       error?: string;
     }>;
   };

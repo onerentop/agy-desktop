@@ -27,6 +27,9 @@ const BUILTIN_KIND_OPTIONS: Array<{ value: AgentBackendKind; label: string }> = 
   { value: "codex", label: "覆盖 Codex CLI" },
   { value: "opencode", label: "覆盖 OpenCode CLI" },
   { value: "gemini-cli", label: "覆盖 Gemini CLI" },
+  { value: "copilot", label: "覆盖 GitHub Copilot CLI" },
+  { value: "cursor", label: "覆盖 Cursor Agent CLI" },
+  { value: "kiro", label: "覆盖 Kiro CLI" },
 ];
 
 const ISOLATION_MODE_OPTIONS: Array<{ value: BackendIsolationMode; label: string }> = [
@@ -135,6 +138,16 @@ function makeSlugId(label: string): string {
   return slug ? `custom-${slug}` : `custom-${Date.now().toString(36)}`;
 }
 
+function makeUniqueSlugId(label: string, existingIds: ReadonlySet<string>): string {
+  const base = makeSlugId(label);
+  if (!existingIds.has(base)) return base;
+  let suffix = 2;
+  while (existingIds.has(`${base}-${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base}-${suffix}`;
+}
+
 export function AgentBackendsPanel() {
   const config = useAppStore((s) => s.config);
   const backends = useAppStore((s) => s.backends);
@@ -143,10 +156,13 @@ export function AgentBackendsPanel() {
   const saveBackend = useAppStore((s) => s.saveBackend);
   const removeBackend = useAppStore((s) => s.removeBackend);
   const setDefaultBackend = useAppStore((s) => s.setDefaultBackend);
+  const installBackendBridge = useAppStore((s) => s.installBackendBridge);
+  const attachTerminalDrawer = useAppStore((s) => s.attachTerminalDrawer);
   const showToast = useAppStore((s) => s.showToast);
 
   const [probing, setProbing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [installingBridgeId, setInstallingBridgeId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [kind, setKind] = useState<AgentBackendKind>("custom-acp");
@@ -206,7 +222,7 @@ export function AgentBackendsPanel() {
     setEditingId(backend.id);
     setKind(backend.kind);
     setLabel(backend.label);
-    setCommand(backend.command ?? backend.resolvedPath ?? "");
+    setCommand(backend.command ?? "");
     setArgsDraft(formatArgsForDraft(backend.args));
     setEnvDraft(formatEnvForDraft(backend.env));
     setIsolationMode(backend.isolationMode ?? "inherit");
@@ -221,7 +237,7 @@ export function AgentBackendsPanel() {
     setEditingId(null);
     setKind(backend.kind);
     setLabel(`${baseName} (账号 ${siblingCount + 1})`);
-    setCommand(backend.command ?? backend.resolvedPath ?? "");
+    setCommand(backend.command ?? "");
     setArgsDraft(formatArgsForDraft(backend.args));
     setEnvDraft("");
     setIsolationMode("shadow");
@@ -238,12 +254,34 @@ export function AgentBackendsPanel() {
         showToast(res.error || "无法打开隔离登录终端", "error");
         return;
       }
+      if (!res.launchedExternal && res.terminalId) {
+        attachTerminalDrawer({
+          terminalId: res.terminalId,
+          commandHint: res.commandHint,
+        });
+      }
       const hint = res.commandHint ? `，请执行：${res.commandHint}` : "";
       showToast(`已打开「${backend.label}」隔离登录终端${hint}`, "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setOpeningAuthId(null);
+    }
+  };
+
+  const handleInstallBridge = async (backend: AgentBackendStatus) => {
+    setInstallingBridgeId(backend.id);
+    try {
+      const res = await installBackendBridge(backend.id);
+      if (!res.ok) {
+        showToast(res.error || "安装 ACP 桥接器失败", "error");
+        return;
+      }
+      showToast(`已将「${backend.label}」桥接器缓存到本地`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setInstallingBridgeId(null);
     }
   };
 
@@ -266,7 +304,7 @@ export function AgentBackendsPanel() {
       showToast("请填写后端名称", "error");
       return;
     }
-    if (!trimmedCommand && (kind === "custom-acp" || !editingId)) {
+    if (!trimmedCommand && kind === "custom-acp") {
       showToast("请填写可执行命令路径或名称", "error");
       return;
     }
@@ -277,14 +315,18 @@ export function AgentBackendsPanel() {
     }
     const editingTarget = editingId ? backends.find((b) => b.id === editingId) : null;
     const isBuiltInEdit = Boolean(editingTarget?.builtin);
-    const id = editingId ?? makeSlugId(trimmedLabel);
+    const existingIds = new Set(backends.map((b) => b.id));
+    const id = editingId ?? makeUniqueSlugId(trimmedLabel, existingIds);
+    const parsedArgs = parseArgsInput(argsDraft);
+    const omitEmptyBuiltinArgs =
+      parsedArgs.length === 0 && kind !== "custom-acp" && !trimmedCommand;
     const cfg: AgentBackendConfig = {
       id,
       kind,
       label: trimmedLabel,
       enabled: true,
       command: trimmedCommand || null,
-      args: parseArgsInput(argsDraft),
+      ...(omitEmptyBuiltinArgs ? {} : { args: parsedArgs }),
       ...(env ? { env } : {}),
       ...(kind !== "antigravity"
         ? {
@@ -375,6 +417,16 @@ export function AgentBackendsPanel() {
                         影子隔离
                       </span>
                     )}
+                    {backend.bridgeMode === "npx-fallback" && (
+                      <span className="rounded-full bg-[var(--status-warning)]/15 px-2 py-0.5 text-[10px] font-medium text-[var(--status-warning)]">
+                        NPX 自动桥接
+                      </span>
+                    )}
+                    {backend.bridgeMode === "managed" && (
+                      <span className="rounded-full bg-[var(--status-success)]/15 px-2 py-0.5 text-[10px] font-medium text-[var(--status-success)]">
+                        本地桥接缓存
+                      </span>
+                    )}
                     {backend.version && (
                       <span className="font-mono text-[10.5px] text-[var(--text-secondary)]">
                         v{backend.version.replace(/^v/i, "")}
@@ -391,6 +443,17 @@ export function AgentBackendsPanel() {
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
+                  {backend.canInstallBridge && (
+                    <button
+                      type="button"
+                      disabled={isBusy || installingBridgeId === backend.id}
+                      onClick={() => void handleInstallBridge(backend)}
+                      title="在本地独立目录预装并缓存该后端的 ACP 桥接器，加速后续启动"
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                    >
+                      <span>{installingBridgeId === backend.id ? "缓存中..." : "缓存桥接器"}</span>
+                    </button>
+                  )}
                   {backend.kind !== "antigravity" && backend.isolationMode === "shadow" && (
                     <button
                       type="button"

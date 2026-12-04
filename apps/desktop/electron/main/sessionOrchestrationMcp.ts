@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { mergeBackendConfigs } from "@agy-desktop/antigravity-acp";
 import type {
   AcpNormalizedEvent,
   AppConfig,
@@ -161,6 +162,7 @@ export interface SessionOrchestrationDeps {
     permissionMode?: PermissionMode;
     modelId?: string | null;
     thoughtLevel?: string | null;
+    backendId?: string | null;
   }) => Promise<Session>;
   updateWorkerStatus: (input: {
     sessionId: string;
@@ -178,6 +180,7 @@ export interface SessionOrchestrationDeps {
     permissionMode?: PermissionMode;
     modelId?: string | null;
     thoughtLevel?: string | null;
+    backendId?: string | null;
     parentSessionId?: string | null;
     workerRole?: string | null;
     workerTask?: string | null;
@@ -330,6 +333,11 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
                 type: "string",
                 description: "Optional model ID override for this child session.",
               },
+              backendId: {
+                type: "string",
+                description:
+                  "Optional ACP backend ID override (e.g. 'codex', 'claude-code', 'antigravity', 'gemini-cli', 'opencode', 'copilot', 'cursor', 'kiro') to run this child subagent on a different coding agent backend.",
+              },
               permissionMode: {
                 type: "string",
                 enum: ["ask", "accept-edits", "auto", "full-access"],
@@ -369,6 +377,11 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
         modelId: {
           type: "string",
           description: "Optional model ID override for the child session.",
+        },
+        backendId: {
+          type: "string",
+          description:
+            "Optional ACP backend ID override (e.g. 'codex', 'claude-code', 'antigravity', 'gemini-cli', 'opencode', 'copilot', 'cursor', 'kiro') to run this child subagent on a different coding agent backend.",
         },
         permissionMode: {
           type: "string",
@@ -1347,12 +1360,49 @@ export class SessionOrchestrationMcpService {
         fallbackModelId: caller.modelId,
         fallbackThoughtLevel: caller.thoughtLevel ?? cfg.defaultThoughtLevel,
       });
-      modelId = executionSpec.modelId;
+      const mergedBackends = mergeBackendConfigs(cfg.agentBackends);
+      const requestedBackendId =
+        asString(itemArgs.backendId)?.trim() ||
+        asString(itemArgs.__defaultBackendId)?.trim() ||
+        matchedSubagent?.backendId?.trim() ||
+        null;
+      let resolvedBackendId: string | null = null;
+      if (requestedBackendId) {
+        const foundBackend = mergedBackends.find((b) => b.id === requestedBackendId);
+        if (!foundBackend) {
+          throw new Error(`Unknown ACP backend '${requestedBackendId}' for delegated worker.`);
+        }
+        if (foundBackend.enabled === false) {
+          throw new Error(
+            `ACP backend '${foundBackend.label}' (${foundBackend.id}) is currently disabled.`,
+          );
+        }
+        resolvedBackendId = foundBackend.id;
+      }
+      const callerEffectiveBackend =
+        caller.backendId?.trim() || cfg.defaultBackendId?.trim() || "antigravity";
+      const effectiveWorkerBackendId = resolvedBackendId ?? callerEffectiveBackend;
+      const targetBackendCfg = mergedBackends.find((b) => b.id === effectiveWorkerBackendId);
+      const isTargetNonAgy = targetBackendCfg
+        ? targetBackendCfg.kind !== "antigravity"
+        : effectiveWorkerBackendId !== "antigravity";
+      const hasExplicitCompatibleModel = Boolean(
+        asString(itemArgs.modelId)?.trim() ||
+          (matchedSubagent?.model?.trim() &&
+            (!isTargetNonAgy || Boolean(matchedSubagent.backendId?.trim()))),
+      );
+      modelId =
+        isTargetNonAgy && !hasExplicitCompatibleModel ? null : executionSpec.modelId;
+      const effectiveThoughtLevel =
+        isTargetNonAgy && !hasExplicitCompatibleModel
+          ? null
+          : (executionSpec.thoughtLevel ?? matchedSubagent?.thoughtLevel ?? null);
       effectiveSubagentOverride = matchedSubagent
         ? {
             ...matchedSubagent,
             model: modelId,
-            thoughtLevel: executionSpec.thoughtLevel ?? matchedSubagent.thoughtLevel ?? null,
+            thoughtLevel: effectiveThoughtLevel,
+            backendId: effectiveWorkerBackendId,
           }
         : null;
       isolation =
@@ -1383,7 +1433,8 @@ export class SessionOrchestrationMcpService {
           mode,
           permissionMode,
           modelId,
-          thoughtLevel: executionSpec.thoughtLevel ?? matchedSubagent?.thoughtLevel ?? null,
+          thoughtLevel: effectiveThoughtLevel,
+          backendId: effectiveWorkerBackendId,
           parentSessionId: caller.id,
           workerRole: role,
           workerTask: task,
@@ -1399,7 +1450,8 @@ export class SessionOrchestrationMcpService {
           mode,
           permissionMode,
           modelId,
-          thoughtLevel: executionSpec.thoughtLevel ?? matchedSubagent?.thoughtLevel ?? undefined,
+          thoughtLevel: effectiveThoughtLevel ?? undefined,
+          backendId: effectiveWorkerBackendId,
         });
         if (this.deps.updateSessionTitle && title) {
           await this.deps.updateSessionTitle(childSession.id, title).catch(() => {});
@@ -1748,6 +1800,7 @@ export class SessionOrchestrationMcpService {
     const timeoutMs = clampDelegateTimeout(asNumber(topArgs.timeoutMs));
     const startCancelEpoch = this.getParentCancelEpoch(caller.id);
     const defaultPermissionMode = asPermissionMode(topArgs.permissionMode);
+    const defaultBackendId = asString(topArgs.backendId)?.trim() || undefined;
     const defaultIsolation: "shared" | "worktree" | undefined =
       topArgs.isolation === "worktree"
         ? "worktree"
@@ -1852,7 +1905,9 @@ export class SessionOrchestrationMcpService {
           callerProject,
           allSubagents,
           waitMode,
-          itemArgs,
+          itemArgs: defaultBackendId
+            ? { ...itemArgs, __defaultBackendId: defaultBackendId }
+            : itemArgs,
           defaultPermissionMode,
           defaultIsolation,
           releaseOneReservation: () => releaseSlot(idx),

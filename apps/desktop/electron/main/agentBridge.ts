@@ -8,6 +8,7 @@ import {
   type AcpAccountTier,
   type AcpMcpServerInput,
   AcpSessionPool,
+  type AcpSessionRuntime,
   type AgyProfile,
   AntigravityAuthManager,
   BUILTIN_AGENT_BACKENDS,
@@ -16,7 +17,9 @@ import {
   cleanupManagedAgentFiles,
   clearAgyBinaryCache,
   enrichNodeStdioMcpServers,
+  ensureLoopbackNoProxy,
   getBackendCapabilities,
+  installManagedBackendBridge,
   isAgyAuthRequiredOutput,
   isOAuthPlanAuthMethod,
   materializeBackendShadowHome,
@@ -43,6 +46,7 @@ import {
   type AcpNormalizedEvent,
   type AgentBackendConfig,
   AgentBackendConfigSchema,
+  type AgentBackendKind,
   type AgentBackendStatus,
   type AgyBinaryStatus,
   type AppConfig,
@@ -235,6 +239,11 @@ export function isAcceptEditsAllowedToolCall(
     }
   }
   return true;
+}
+
+export function extractBaseSessionIdFromSlot(slotId: string): string {
+  const idx = slotId.indexOf("::orch::");
+  return idx >= 0 ? slotId.slice(0, idx) : slotId;
 }
 
 /**
@@ -531,6 +540,11 @@ interface OrchestratorTurnState {
   userSteeredDuringExec: boolean;
   planReadOnlyBlocked: boolean;
   planReadOnlyRecoveryCount: number;
+  activeBackendId: string;
+  plannerBackend: AgentBackendConfig;
+  executorBackend: AgentBackendConfig;
+  roleRuntimes: Map<string, AcpSessionRuntime>;
+  initializedBackends: Set<string>;
   pendingHandoff:
     | { type: "exit_plan"; plan: string }
     | { type: "enter_plan"; reason: string }
@@ -1403,6 +1417,29 @@ export class AgentBridge {
     }
 
     const backend = await this.resolveSessionBackendConfig(session, cfg);
+    if (
+      !session.parentSessionId &&
+      session.mode !== "plan" &&
+      isCustomOrchestratorModel(session.modelId ?? cfg.defaultModelId)
+    ) {
+      const preTarget = this.resolveRealModelTarget(
+        session.modelId ?? cfg.defaultModelId,
+        session.thoughtLevel ?? cfg.defaultThoughtLevel,
+        cfg,
+        session.id,
+        "planner",
+        backend.id,
+      );
+      const prePair = preTarget.orchestratorPair;
+      if (
+        prePair &&
+        !prePair.isSingleModelDegenerate &&
+        prePair.planner.backendId &&
+        prePair.planner.backendId.trim() !== backend.id
+      ) {
+        return;
+      }
+    }
     const isAntigravityBackend = backend.kind === "antigravity";
     const backendCapabilities = getBackendCapabilities(backend.kind);
     if (!backendCapabilities.supportsPrewarmPool) {
@@ -1489,6 +1526,7 @@ export class AgentBridge {
           const spawnOverride = resolveBackendSpawnSpec(backend, {
             networkProxy: cfg.networkProxy,
             profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
+            bridgesRootDir: this.bridgesRootDir,
           });
           return this.pool.ensureStarted({
             sessionId,
@@ -1508,6 +1546,7 @@ export class AgentBridge {
             projectStandbyKey: null,
             callbacks: this.makeCallbacks(
               effectiveWorkspacePath ? [effectiveWorkspacePath, ...additionalDirs] : [],
+              { backendKind: backend.kind },
             ),
           });
         })();
@@ -1556,7 +1595,10 @@ export class AgentBridge {
 
     await this.pool.evictIdleSessions(
       MAX_IDLE_PREATTACHED_SESSIONS,
-      (id) => this.activeTurns.has(id) || this.startingTurnSessions.has(id),
+      (slotId) => {
+        const baseId = extractBaseSessionIdFromSlot(slotId);
+        return this.activeTurns.has(baseId) || this.startingTurnSessions.has(baseId);
+      },
       sessionId,
     );
   }
@@ -1565,12 +1607,13 @@ export class AgentBridge {
     this.cancelPendingPreattach();
     this.invalidateCaches();
     const idleToClose: string[] = [];
-    for (const sessionId of this.pool.listSessionIds()) {
-      if (this.activeTurns.has(sessionId)) {
-        this.staleRuntimeSessions.add(sessionId);
+    for (const slotId of this.pool.listSessionIds()) {
+      const baseId = extractBaseSessionIdFromSlot(slotId);
+      if (this.activeTurns.has(baseId) || this.startingTurnSessions.has(baseId)) {
+        this.staleRuntimeSessions.add(baseId);
       } else {
-        this.staleRuntimeSessions.delete(sessionId);
-        idleToClose.push(sessionId);
+        this.staleRuntimeSessions.delete(baseId);
+        idleToClose.push(slotId);
       }
     }
     await Promise.allSettled([
@@ -1647,6 +1690,7 @@ export class AgentBridge {
     cfg: AppConfig,
     sessionId?: string | null,
     roleForBackground: "planner" | "executor" = "planner",
+    sessionBackendId?: string | null,
   ): {
     modelId: string | null;
     thoughtLevel: string | null;
@@ -1664,11 +1708,18 @@ export class AgentBridge {
     const sessionOverride = sessionId
       ? (cfg.sessionOrchestratorOverrides?.[sessionId] ?? null)
       : null;
+    const mergedBackends = mergeBackendConfigs(cfg.agentBackends);
+    const backendLabels: Record<string, string> = {};
+    for (const item of mergedBackends) {
+      backendLabels[item.id] = item.label;
+    }
     const pair = resolveEffectiveOrchestratorPair({
       settings: cfg.orchestratorSettings,
       sessionOverride,
       models: cfg.cachedModels,
       cliLabels: cfg.cachedCliModelLabels,
+      sessionBackendId,
+      backendLabels,
     });
     if (!pair) {
       const fallbackStd = cfg.cachedModels.find((m) => !isAnyOrchestratorModel(m)) ?? null;
@@ -1781,6 +1832,10 @@ export class AgentBridge {
     return await this.getConfig(true);
   }
 
+  private get bridgesRootDir(): string {
+    return path.join(this.userDataDir, "backend-bridges");
+  }
+
   private resolveNonAgyBackendProfile(backendId: string): AgyProfile {
     const safeId = backendId.replace(/[^a-zA-Z0-9._-]/g, "_") || "custom";
     const base = path.join(this.userDataDir, "backends", safeId);
@@ -1850,6 +1905,135 @@ export class AgentBridge {
     };
   }
 
+  private resolveBackendById(backendId: string, cfg: AppConfig): AgentBackendConfig {
+    const trimmed = backendId.trim();
+    const merged = mergeBackendConfigs(cfg.agentBackends);
+    const found = merged.find((item) => item.id === trimmed);
+    if (!found) {
+      throw new Error(`未找到目标 ACP 后端: ${trimmed}`);
+    }
+    if (found.enabled === false) {
+      throw new Error(`目标 ACP 后端 "${found.label}" 当前已禁用`);
+    }
+    return this.hydrateBackendEnv(found);
+  }
+
+  private getActiveTurnRuntime(sessionId: string): AcpSessionRuntime | undefined {
+    const active = this.activeTurns.get(sessionId);
+    const orch = active?.orchestratorState;
+    if (orch) {
+      const slotRuntime = orch.roleRuntimes.get(orch.activeBackendId);
+      if (slotRuntime) return slotRuntime;
+    }
+    return this.pool.get(sessionId);
+  }
+
+  private async ensureOrchestratorRoleRuntime(params: {
+    sessionId: string;
+    sessionBackendId: string;
+    targetBackend: AgentBackendConfig;
+    cwd: string;
+    additionalDirs: string[];
+    mcpServers: AcpMcpServerInput[];
+    systemPromptAppend: string | null;
+    cfg: AppConfig;
+    activeProfile: AuthProfile | null;
+    resolvedAgyPath: string | null;
+    effectiveWorkspacePath: string | null;
+  }): Promise<AcpSessionRuntime> {
+    const {
+      sessionId,
+      sessionBackendId,
+      targetBackend,
+      cwd,
+      additionalDirs,
+      mcpServers,
+      systemPromptAppend,
+      cfg,
+      activeProfile,
+      resolvedAgyPath,
+      effectiveWorkspacePath,
+    } = params;
+    const isPrimary = targetBackend.id === sessionBackendId;
+    const runtimeSlotId = isPrimary ? sessionId : `${sessionId}::orch::${targetBackend.id}`;
+    const allowedRoots = effectiveWorkspacePath
+      ? [effectiveWorkspacePath, ...additionalDirs]
+      : [];
+
+    if (targetBackend.kind === "antigravity") {
+      const effectiveProfile = activeProfile ?? (await this.getActiveProfileRecord());
+      if (!effectiveProfile) {
+        throw new Error("Antigravity 后端需要有效的账号配置");
+      }
+      const effectiveAgyPath =
+        resolvedAgyPath ??
+        (() => {
+          const resolved = resolveAgyBinary(targetBackend.command?.trim() || cfg.agyBinaryOverride);
+          if (!resolved.found || !resolved.path) {
+            throw new Error("未找到 agy 可执行文件，请先在 Settings 中配置 Antigravity CLI 路径。");
+          }
+          return resolved.path;
+        })();
+      const profileDir = this.resolveProfileDir(effectiveProfile.slug);
+      this.ensureManagedAgentFilesCleaned(profileDir);
+      const started = await this.pool.ensureStarted({
+        sessionId,
+        runtimeSlotId,
+        cwd,
+        additionalDirs,
+        mcpServers,
+        systemPromptAppend,
+        backendId: targetBackend.id,
+        backendKind: targetBackend.kind,
+        binaryPath: effectiveAgyPath,
+        profile: profileDir,
+        authMethod: effectiveProfile.authMethod,
+        apiKey: this.secrets.get(this.apiKeySecretName(effectiveProfile.slug)),
+        vertexProject: effectiveProfile.vertexProject,
+        vertexLocation: effectiveProfile.vertexLocation,
+        vertexCredentialsPath: effectiveProfile.vertexCredentialsPath,
+        networkProxy: cfg.networkProxy,
+        includeDefaultCustomizations: true,
+        resumeAcpSessionId: null,
+        projectStandbyKey: null,
+        callbacks: this.makeCallbacks(allowedRoots, {
+          backendKind: targetBackend.kind,
+          isAuxiliarySlot: !isPrimary,
+        }),
+      });
+      return started.runtime;
+    }
+
+    const spawnOverride = resolveBackendSpawnSpec(targetBackend, {
+      networkProxy: cfg.networkProxy,
+      profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
+      bridgesRootDir: this.bridgesRootDir,
+    });
+    const started = await this.pool.ensureStarted({
+      sessionId,
+      runtimeSlotId,
+      cwd,
+      additionalDirs,
+      mcpServers,
+      systemPromptAppend,
+      backendId: targetBackend.id,
+      backendKind: targetBackend.kind,
+      spawnOverride,
+      binaryPath: spawnOverride.command,
+      profile: this.resolveNonAgyBackendProfile(targetBackend.id),
+      authMethod: "oauth-personal",
+      networkProxy: cfg.networkProxy,
+      includeDefaultCustomizations: false,
+      resumeAcpSessionId: null,
+      projectStandbyKey: null,
+      callbacks: this.makeCallbacks(allowedRoots, {
+        backendKind: targetBackend.kind,
+        isAuxiliarySlot: !isPrimary,
+      }),
+    });
+    return started.runtime;
+  }
+
   async resolveSessionBackendConfig(
     session?: Pick<Session, "backendId"> | null,
     cfgOverride?: AppConfig,
@@ -1879,6 +2063,8 @@ export class AgentBridge {
     const statuses = (
       await probeAllBackends(hydratedBackends, {
         agyBinaryOverride: cfg.agyBinaryOverride,
+        bridgesRootDir: this.bridgesRootDir,
+        networkProxy: cfg.networkProxy,
       })
     ).map((item) => this.maskBackendStatus(item));
     this.cachedBackendStatuses = statuses;
@@ -1896,6 +2082,8 @@ export class AgentBridge {
       const statuses = (
         await probeAllBackends(hydratedBackends, {
           agyBinaryOverride: cfg.agyBinaryOverride,
+          bridgesRootDir: this.bridgesRootDir,
+          networkProxy: cfg.networkProxy,
           forceSpawn: true,
         })
       ).map((item) => this.maskBackendStatus(item));
@@ -1910,6 +2098,8 @@ export class AgentBridge {
       const statuses = (
         await probeAllBackends(hydratedBackends, {
           agyBinaryOverride: cfg.agyBinaryOverride,
+          bridgesRootDir: this.bridgesRootDir,
+          networkProxy: cfg.networkProxy,
           forceSpawn: true,
         })
       ).map((item) => this.maskBackendStatus(item));
@@ -1921,6 +2111,8 @@ export class AgentBridge {
     const singleStatus = this.maskBackendStatus(
       await probeBackendStatus(target, {
         agyBinaryOverride: cfg.agyBinaryOverride,
+        bridgesRootDir: this.bridgesRootDir,
+        networkProxy: cfg.networkProxy,
         forceSpawn: true,
       }),
     );
@@ -1940,6 +2132,8 @@ export class AgentBridge {
     const all = (
       await probeAllBackends(hydratedBackends, {
         agyBinaryOverride: cfg.agyBinaryOverride,
+        bridgesRootDir: this.bridgesRootDir,
+        networkProxy: cfg.networkProxy,
       })
     ).map((item) => this.maskBackendStatus(item));
     const next = all.map((item) => (item.id === targetId ? singleStatus : item));
@@ -2062,8 +2256,44 @@ export class AgentBridge {
     const effective = mergeBackendConfigs(updatedCfg.agentBackends).find((b) => b.id === parsed.id) ?? parsed;
     const probed = await probeBackendStatus(this.hydrateBackendEnv(effective), {
       agyBinaryOverride: updatedCfg.agyBinaryOverride,
+      bridgesRootDir: this.bridgesRootDir,
+      networkProxy: updatedCfg.networkProxy,
     });
     return this.maskBackendStatus(probed);
+  }
+
+  async installBackendBridge(backendId: string): Promise<{
+    status: AgentBackendStatus;
+    installedPath: string;
+  }> {
+    const targetId = typeof backendId === "string" ? backendId.trim() : "";
+    if (!targetId) {
+      throw new Error("Backend id is required.");
+    }
+    const cfg = await this.getConfig();
+    const merged = mergeBackendConfigs(cfg.agentBackends);
+    const rawTarget = merged.find((item) => item.id === targetId);
+    if (!rawTarget) {
+      throw new Error(`未找到目标 ACP 后端: ${targetId}`);
+    }
+    const target = this.hydrateBackendEnv(rawTarget);
+    const { installedPath } = await installManagedBackendBridge(
+      target.kind,
+      this.bridgesRootDir,
+      { networkProxy: cfg.networkProxy },
+    );
+    this.cachedBackendStatuses = null;
+    await this.invalidateRuntimes();
+    const probed = await probeBackendStatus(target, {
+      agyBinaryOverride: cfg.agyBinaryOverride,
+      bridgesRootDir: this.bridgesRootDir,
+      networkProxy: cfg.networkProxy,
+      forceSpawn: true,
+    });
+    return {
+      status: this.maskBackendStatus(probed),
+      installedPath,
+    };
   }
 
   async removeBackend(id: string): Promise<{ ok: boolean }> {
@@ -2089,6 +2319,40 @@ export class AgentBridge {
     const patch: Partial<AppConfig> = { agentBackends: nextBackends };
     if (cfg.defaultBackendId === targetId) {
       patch.defaultBackendId = "antigravity";
+    }
+    if (
+      cfg.orchestratorSettings?.plannerBackendId === targetId ||
+      cfg.orchestratorSettings?.executorBackendId === targetId
+    ) {
+      patch.orchestratorSettings = {
+        ...cfg.orchestratorSettings,
+        ...(cfg.orchestratorSettings.plannerBackendId === targetId
+          ? { plannerBackendId: null, plannerModelId: null, plannerThoughtLevel: null }
+          : {}),
+        ...(cfg.orchestratorSettings.executorBackendId === targetId
+          ? { executorBackendId: null, executorModelId: null, executorThoughtLevel: null }
+          : {}),
+      };
+    }
+    if (cfg.sessionOrchestratorOverrides) {
+      let overridesChanged = false;
+      const nextOverrides: NonNullable<AppConfig["sessionOrchestratorOverrides"]> = {};
+      for (const [sid, override] of Object.entries(cfg.sessionOrchestratorOverrides)) {
+        if (override?.plannerBackendId === targetId) {
+          overridesChanged = true;
+          if (override.plannerModelId?.trim()) {
+            nextOverrides[sid] = {
+              ...override,
+              plannerBackendId: null,
+            };
+          }
+        } else if (override) {
+          nextOverrides[sid] = override;
+        }
+      }
+      if (overridesChanged) {
+        patch.sessionOrchestratorOverrides = nextOverrides;
+      }
     }
     await this.updateConfig(patch);
     this.cachedBackendStatuses = null;
@@ -2153,6 +2417,7 @@ export class AgentBridge {
     }
 
     await this.pool.closeSession(sessionId);
+    await this.pool.closeSessionSlotsByPrefix(`${sessionId}::orch::`).catch(() => {});
     this.staleRuntimeSessions.delete(sessionId);
     this.appliedSystemPromptBySession.delete(sessionId);
     this.appliedSubagentRosterBySession.delete(sessionId);
@@ -2187,10 +2452,24 @@ export class AgentBridge {
     }
     const target = this.hydrateBackendEnv(rawTarget);
 
+    const proxyOverrides: Record<string, string> = {};
+    if (cfg.networkProxy?.mode === "custom" && cfg.networkProxy.url?.trim()) {
+      const proxyUrl = cfg.networkProxy.url.trim();
+      proxyOverrides.HTTP_PROXY = proxyUrl;
+      proxyOverrides.HTTPS_PROXY = proxyUrl;
+      proxyOverrides.ALL_PROXY = proxyUrl;
+      proxyOverrides.http_proxy = proxyUrl;
+      proxyOverrides.https_proxy = proxyUrl;
+      proxyOverrides.all_proxy = proxyUrl;
+      const mergedNoProxy = ensureLoopbackNoProxy(cfg.networkProxy.bypass?.trim() || undefined);
+      proxyOverrides.NO_PROXY = mergedNoProxy;
+      proxyOverrides.no_proxy = mergedNoProxy;
+    }
+
     if (target.kind === "antigravity") {
       return {
         cwd: os.homedir(),
-        envOverrides: { ...(target.env ?? {}) },
+        envOverrides: { ...proxyOverrides, ...(target.env ?? {}) },
         commandHint: resolveBackendAuthCommandHint("antigravity") || "agy login",
         label: target.label,
       };
@@ -2206,7 +2485,7 @@ export class AgentBridge {
       });
       return {
         cwd: shadow.shadowDir,
-        envOverrides: { ...(target.env ?? {}), ...shadow.envOverrides },
+        envOverrides: { ...proxyOverrides, ...(target.env ?? {}), ...shadow.envOverrides },
         commandHint: shadow.authCommandHint || resolveBackendAuthCommandHint(target.kind),
         label: target.label,
       };
@@ -2214,7 +2493,7 @@ export class AgentBridge {
 
     return {
       cwd: os.homedir(),
-      envOverrides: { ...(target.env ?? {}) },
+      envOverrides: { ...proxyOverrides, ...(target.env ?? {}) },
       commandHint: resolveBackendAuthCommandHint(target.kind),
       label: target.label,
     };
@@ -2921,30 +3200,57 @@ export class AgentBridge {
     createProfileName?: string | null;
   }): Promise<{ ok: boolean; email: string | null; profileId?: string; error?: string }> {
     try {
+      const probe = await probeSystemKeychainAgyAccount();
+      if (!probe.available) {
+        return {
+          ok: false,
+          email: probe.email,
+          error: probe.expired
+            ? "系统钥匙串中的登录凭证已过期，请重新登录。"
+            : "未在当前系统的钥匙串中探测到 Antigravity 登录凭证。",
+        };
+      }
+
       const requestedName = options?.createProfileName?.trim();
       let targetProfile: AuthProfile;
       if (requestedName) {
-        targetProfile = await this.host.call("profile.create", {
+        const createdProfile = await this.host.call("profile.create", {
           name: requestedName,
           authMethod: "oauth-personal",
         });
-        await this.host.call("profile.activate", { id: targetProfile.id });
-        this.cachedActiveProfile = null;
-      } else {
-        targetProfile = await this.getActiveProfileRecord();
-        if (targetProfile.authMethod !== "oauth-personal") {
-          targetProfile = await this.host.call("profile.update", {
-            id: targetProfile.id,
-            authMethod: "oauth-personal",
-          });
-          this.cachedActiveProfile = null;
+        const profileDir = this.resolveProfileDir(createdProfile.slug);
+        const res = await snapshotKeychainTokenToProfile(profileDir);
+        if (!res.ok) {
+          await this.deleteProfile(createdProfile.id).catch(() => {});
+          return { ok: false, email: res.email, error: res.error };
         }
+        targetProfile = await this.host.call("profile.activate", { id: createdProfile.id });
+        this.cachedActiveProfile = null;
+
+        this.accountTierByProfile.delete(targetProfile.slug);
+        this.officialQuotaByProfile.delete(targetProfile.slug);
+        await this.invalidateRuntimes();
+        void this.updateConfig({
+          authMethod: "oauth-personal",
+          cachedAccountTier: null,
+          cachedOfficialQuota: null,
+        }).catch(() => {});
+        return { ok: true, email: res.email, profileId: targetProfile.id };
       }
 
+      targetProfile = await this.getActiveProfileRecord();
       const profileDir = this.resolveProfileDir(targetProfile.slug);
       const res = await snapshotKeychainTokenToProfile(profileDir);
       if (!res.ok) {
         return { ok: false, email: res.email, error: res.error };
+      }
+
+      if (targetProfile.authMethod !== "oauth-personal") {
+        targetProfile = await this.host.call("profile.update", {
+          id: targetProfile.id,
+          authMethod: "oauth-personal",
+        });
+        this.cachedActiveProfile = null;
       }
 
       this.accountTierByProfile.delete(targetProfile.slug);
@@ -3026,10 +3332,12 @@ export class AgentBridge {
         `<side_question>\n${question}\n</side_question>`,
       ].filter(Boolean);
 
+      const isNonAgySession = Boolean(session?.backendId && session.backendId !== "antigravity");
       const res = await this.summarizeContextWithLlm({
         sessionId: input.sessionId,
         prompt: promptParts.join("\n\n"),
-        desiredModelId: input.modelId ?? session?.modelId ?? cfg?.defaultModelId ?? null,
+        desiredModelId:
+          input.modelId ?? session?.modelId ?? (isNonAgySession ? null : (cfg?.defaultModelId ?? null)),
         timeoutMs: 60_000,
         sessionPrefix: "__sidechat__",
         skipCustomHook: true,
@@ -3066,62 +3374,115 @@ export class AgentBridge {
       });
     }
 
-    const [cfg, active] = await Promise.all([this.getConfig(), this.getActiveProfileRecord()]);
-    const profileDir = this.resolveProfileDir(active.slug);
-    const resolved = resolveAgyBinary(cfg.agyBinaryOverride);
-    if (!resolved.found || !resolved.path) {
-      throw new Error("agy binary not found for LLM compaction.");
+    const [cfg, session] = await Promise.all([
+      this.getConfig(),
+      this.host.call("session.get", { id: input.sessionId }).catch(() => null),
+    ]);
+    const sessionBackend = await this.resolveSessionBackendConfig(session, cfg);
+    const rawDesiredModelId =
+      input.desiredModelId ??
+      (sessionBackend.kind === "antigravity" ? (cfg.defaultModelId ?? null) : null);
+    const resolvedCompactionTarget = this.resolveRealModelTarget(
+      rawDesiredModelId,
+      "low",
+      cfg,
+      input.sessionId,
+      "executor",
+      sessionBackend.id,
+    );
+
+    let targetBackend = sessionBackend;
+    const executorBackendId = resolvedCompactionTarget.orchestratorPair?.executor.backendId?.trim();
+    if (executorBackendId && executorBackendId !== sessionBackend.id) {
+      try {
+        targetBackend = this.resolveBackendById(executorBackendId, cfg);
+      } catch {
+        targetBackend = sessionBackend;
+      }
     }
 
     const prefix = input.sessionPrefix ?? "__compact__";
     const timeoutMs = input.timeoutMs ?? LLM_COMPACTION_TIMEOUT_MS;
     const compactSessionId = `${prefix}-${input.sessionId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}`;
     let compactAcpSessionId: string | null = null;
+    let agProfileDir: AgyProfile | null = null;
     const textChunks: string[] = [];
 
+    const compactionCallbacks = {
+      onEvent: (event: AcpNormalizedEvent) => {
+        if (event.type === "text_delta" && event.delta) {
+          textChunks.push(event.delta);
+        }
+      },
+      evaluatePermission: async () => ({
+        decision: "deny" as const,
+        toolKey: "compaction",
+        reason: "Tools are disabled during context compaction",
+      }),
+      awaitUserPermission: async () => ({ decision: "deny" as const }),
+      awaitUserAsk: async () => ({ optionIds: [] }),
+      readWorkspaceTextFile: async () => {
+        throw new Error("File access is disabled during context compaction");
+      },
+    };
+
     try {
-      const { runtime, started } = await this.pool.ensureStarted({
-        sessionId: compactSessionId,
-        cwd: os.tmpdir(),
-        additionalDirs: [],
-        mcpServers: [],
-        binaryPath: resolved.path,
-        profile: profileDir,
-        authMethod: active.authMethod,
-        apiKey: this.secrets.get(this.apiKeySecretName(active.slug)),
-        vertexProject: active.vertexProject,
-        vertexLocation: active.vertexLocation,
-        vertexCredentialsPath: active.vertexCredentialsPath,
-        networkProxy: cfg.networkProxy,
-        // Match shared AcpProcessHost hostKey so compaction reuses the warm process (~50ms attach, 0 extra RAM)
-        includeDefaultCustomizations: true,
-        callbacks: {
-          onEvent: (event) => {
-            if (event.type === "text_delta" && event.delta) {
-              textChunks.push(event.delta);
-            }
-          },
-          evaluatePermission: async () => ({
-            decision: "deny",
-            toolKey: "compaction",
-            reason: "Tools are disabled during context compaction",
-          }),
-          awaitUserPermission: async () => ({ decision: "deny" }),
-          awaitUserAsk: async () => ({ optionIds: [] }),
-          readWorkspaceTextFile: async () => {
-            throw new Error("File access is disabled during context compaction");
-          },
-        },
-      });
+      const { runtime, started } =
+        targetBackend.kind === "antigravity"
+          ? await (async () => {
+              const active = await this.getActiveProfileRecord();
+              const profileDir = this.resolveProfileDir(active.slug);
+              agProfileDir = profileDir;
+              const resolved = resolveAgyBinary(
+                targetBackend.command?.trim() || cfg.agyBinaryOverride,
+              );
+              if (!resolved.found || !resolved.path) {
+                throw new Error("agy binary not found for LLM compaction.");
+              }
+              return await this.pool.ensureStarted({
+                sessionId: compactSessionId,
+                cwd: os.tmpdir(),
+                additionalDirs: [],
+                mcpServers: [],
+                backendId: targetBackend.id,
+                backendKind: targetBackend.kind,
+                binaryPath: resolved.path,
+                profile: profileDir,
+                authMethod: active.authMethod,
+                apiKey: this.secrets.get(this.apiKeySecretName(active.slug)),
+                vertexProject: active.vertexProject,
+                vertexLocation: active.vertexLocation,
+                vertexCredentialsPath: active.vertexCredentialsPath,
+                networkProxy: cfg.networkProxy,
+                // Match shared AcpProcessHost hostKey so compaction reuses the warm process (~50ms attach, 0 extra RAM)
+                includeDefaultCustomizations: true,
+                callbacks: compactionCallbacks,
+              });
+            })()
+          : await (async () => {
+              const spawnOverride = resolveBackendSpawnSpec(targetBackend, {
+                networkProxy: cfg.networkProxy,
+                profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
+                bridgesRootDir: this.bridgesRootDir,
+              });
+              return await this.pool.ensureStarted({
+                sessionId: compactSessionId,
+                cwd: os.tmpdir(),
+                additionalDirs: [],
+                mcpServers: [],
+                backendId: targetBackend.id,
+                backendKind: targetBackend.kind,
+                spawnOverride,
+                binaryPath: spawnOverride.command,
+                profile: this.resolveNonAgyBackendProfile(targetBackend.id),
+                authMethod: "oauth-personal",
+                networkProxy: cfg.networkProxy,
+                includeDefaultCustomizations: false,
+                callbacks: compactionCallbacks,
+              });
+            })();
       compactAcpSessionId = started?.acpSessionId ?? runtime.nativeSessionId ?? null;
 
-      const resolvedCompactionTarget = this.resolveRealModelTarget(
-        input.desiredModelId ?? cfg.defaultModelId ?? null,
-        "low",
-        cfg,
-        input.sessionId,
-        "executor",
-      );
       const targetModel = resolvedCompactionTarget.modelId;
       if (targetModel && targetModel !== runtime.currentModel) {
         await runtime.setModel(targetModel).catch(() => {});
@@ -3129,24 +3490,38 @@ export class AgentBridge {
 
       const discoveredModels =
         runtime.availableModels.length > 0 ? runtime.availableModels : (started?.models ?? []);
-      const modelCatalog =
-        discoveredModels.length > 0
-          ? mergeNormalizedModelCatalog(discoveredModels, cfg.cachedModels)
-          : cfg.cachedModels.map(normalizeModelOption);
-      const activeModelObj = modelCatalog.find(
-        (m) => m.id === (runtime.currentModel ?? targetModel),
-      );
-      const isActiveOrch = isCloudOrchestratorModel(
-        activeModelObj ?? runtime.currentModel ?? targetModel,
-      );
-      const fastThought = isActiveOrch
-        ? null
-        : (activeModelObj?.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
-            ?.value ??
-          activeModelObj?.thoughtLevels[0]?.value ??
-          "low");
-      if (!isActiveOrch && fastThought && fastThought !== runtime.currentThought) {
-        await runtime.setThoughtLevel(fastThought).catch(() => {});
+      if (targetBackend.kind === "antigravity") {
+        const modelCatalog =
+          discoveredModels.length > 0
+            ? mergeNormalizedModelCatalog(discoveredModels, cfg.cachedModels)
+            : cfg.cachedModels.map(normalizeModelOption);
+        const activeModelObj = modelCatalog.find(
+          (m) => m.id === (runtime.currentModel ?? targetModel),
+        );
+        const isActiveOrch = isCloudOrchestratorModel(
+          activeModelObj ?? runtime.currentModel ?? targetModel,
+        );
+        const fastThought = isActiveOrch
+          ? null
+          : (activeModelObj?.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
+              ?.value ??
+            activeModelObj?.thoughtLevels[0]?.value ??
+            "low");
+        if (!isActiveOrch && fastThought && fastThought !== runtime.currentThought) {
+          await runtime.setThoughtLevel(fastThought).catch(() => {});
+        }
+      } else if (discoveredModels.length > 0) {
+        const activeModelObj = discoveredModels.find(
+          (m) => m.id === (runtime.currentModel ?? targetModel),
+        );
+        if (activeModelObj && activeModelObj.thoughtLevels.length > 0) {
+          const fastThought =
+            activeModelObj.thoughtLevels.find((lvl) => /low|minimal|none|off/i.test(lvl.value))
+              ?.value ?? activeModelObj.thoughtLevels[0]?.value;
+          if (fastThought && fastThought !== runtime.currentThought) {
+            await runtime.setThoughtLevel(fastThought).catch(() => {});
+          }
+        }
       }
 
       let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
@@ -3174,8 +3549,8 @@ export class AgentBridge {
       };
     } finally {
       await this.pool.closeSession(compactSessionId).catch(() => {});
-      if (compactAcpSessionId) {
-        await removeNativeSessionFiles(profileDir, compactAcpSessionId).catch(() => {});
+      if (agProfileDir && compactAcpSessionId) {
+        await removeNativeSessionFiles(agProfileDir, compactAcpSessionId).catch(() => {});
       }
     }
   }
@@ -3283,10 +3658,12 @@ export class AgentBridge {
         });
         const startedAt = Date.now();
         try {
+          const isNonAgySession = Boolean(session?.backendId && session.backendId !== "antigravity");
           const llmRes = await this.summarizeContextWithLlm({
             sessionId,
             prompt: llmPrompt,
-            desiredModelId: session?.modelId ?? cfg?.defaultModelId ?? null,
+            desiredModelId:
+              session?.modelId ?? (isNonAgySession ? null : (cfg?.defaultModelId ?? null)),
           });
           const sanitized = sanitizeLlmCompactionSummary(llmRes.summary);
           if (sanitized) {
@@ -3350,6 +3727,7 @@ export class AgentBridge {
       this.appliedTurnDirectivesBySession.delete(sessionId);
       await this.host.call("session.update", { id: sessionId, acpSessionId: null });
       await this.pool.closeSession(sessionId);
+    await this.pool.closeSessionSlotsByPrefix(`${sessionId}::orch::`).catch(() => {});
 
       return {
         checkpoint,
@@ -3502,7 +3880,7 @@ export class AgentBridge {
     const isSessionBusy =
       this.activeTurns.has(sessionId) || this.startingTurnSessions.has(sessionId);
     if (isSessionBusy) {
-      const existingRuntime = this.pool.get(sessionId);
+      const existingRuntime = this.getActiveTurnRuntime(sessionId);
       if (!existingRuntime?.isRunning || !existingRuntime.canSteer) {
         return { ok: false, queued: true, reason: "steer_unavailable" };
       }
@@ -3669,7 +4047,7 @@ export class AgentBridge {
 
     // If a turn is already active on this session, steer when explicitly requested (Alt+Enter),
     // otherwise enqueue into the visible prompt queue.
-    const existingRuntime = this.pool.get(input.sessionId);
+    const existingRuntime = this.getActiveTurnRuntime(input.sessionId);
     if (this.activeTurns.has(input.sessionId) || this.startingTurnSessions.has(input.sessionId)) {
       if (input.steer && existingRuntime?.isRunning && existingRuntime.canSteer) {
         const activeAcc = this.activeTurns.get(input.sessionId);
@@ -3807,9 +4185,49 @@ export class AgentBridge {
       const sessionBackend = await this.resolveSessionBackendConfig(session, cfg);
       const isAntigravityBackend = sessionBackend.kind === "antigravity";
       const backendCapabilities = getBackendCapabilities(sessionBackend.kind);
+      const skillMatch = parseInvokedSkill(input.text);
+      const subMatch = !opts?.overrideSubagent ? parseInvokedSubagent(input.text) : null;
+      const allowGlobalDefaultModel =
+        isAntigravityBackend || isCustomOrchestratorModel(cfg.defaultModelId);
+      const effectiveFallbackRawModel =
+        session.modelId ?? (allowGlobalDefaultModel ? cfg.defaultModelId : null);
+
+      const preIsCustomOrchTurn =
+        !subMatch &&
+        !opts?.overrideSubagent &&
+        !session.parentSessionId &&
+        session.mode !== "plan" &&
+        isCustomOrchestratorModel(effectiveFallbackRawModel);
+      const preOrchTarget = preIsCustomOrchTurn
+        ? this.resolveRealModelTarget(
+            effectiveFallbackRawModel,
+            session.thoughtLevel ?? (isAntigravityBackend ? cfg.defaultThoughtLevel : null),
+            cfg,
+            session.id,
+            "planner",
+            sessionBackend.id,
+          )
+        : null;
+      const preOrchPair =
+        preOrchTarget?.orchestratorPair && !preOrchTarget.orchestratorPair.isSingleModelDegenerate
+          ? preOrchTarget.orchestratorPair
+          : null;
+      const initialPlannerBackend = preOrchPair?.planner.backendId
+        ? this.resolveBackendById(preOrchPair.planner.backendId, cfg)
+        : sessionBackend;
+      const isCrossBackendInitialStage = Boolean(
+        preOrchPair && initialPlannerBackend.id !== sessionBackend.id,
+      );
+      const initialEffectiveBackend = isCrossBackendInitialStage
+        ? initialPlannerBackend
+        : sessionBackend;
+      const needsInitialAntigravity = initialEffectiveBackend.kind === "antigravity";
+
       let resolvedAgyPath: string | null = null;
-      if (isAntigravityBackend) {
-        const resolved = resolveAgyBinary(sessionBackend.command?.trim() || cfg.agyBinaryOverride);
+      if (needsInitialAntigravity) {
+        const resolved = resolveAgyBinary(
+          initialEffectiveBackend.command?.trim() || cfg.agyBinaryOverride,
+        );
         if (!resolved.found || !resolved.path) {
           throw new Error("未找到 agy 可执行文件，请先在 Settings 中配置 Antigravity CLI 路径。");
         }
@@ -3959,7 +4377,7 @@ export class AgentBridge {
       const acc: TurnAccumulator = {
         turnId: turn.id,
         sessionId: input.sessionId,
-        modelId: session.modelId ?? cfg.defaultModelId ?? null,
+        modelId: session.modelId ?? (allowGlobalDefaultModel ? (cfg.defaultModelId ?? null) : null),
         projectPath: effectiveWorkspacePath,
         preTreeOid: null,
         preTreeOidPromise: null,
@@ -4036,27 +4454,18 @@ export class AgentBridge {
       void (async () => {
         const dispatchStartedAt = Date.now();
         try {
-          // Populate subagent tool allowlist BEFORE `pool.ensureStarted` so the MCP server's
-          // `tools/list` handshake immediately trims irrelevant desktop tools for this child session.
-          if (opts?.overrideSubagent?.tools && opts.overrideSubagent.tools.length > 0) {
-            acc.activeSubagentTools = [...opts.overrideSubagent.tools];
-          }
-          // Kick off ALL context lookups in parallel with ACP runtime attach/startup.
-          // NOTE: Do NOT start `review.capturePreTurn` before these host SQLite queries complete;
-          // otherwise a slow git snapshot can head-of-line block host-core RPCs for ~1.5s.
-          const skillMatch = parseInvokedSkill(input.text);
-          const subMatch = !opts?.overrideSubagent ? parseInvokedSubagent(input.text) : null;
-
           const instPromise = this.getCachedInstructions(session.projectId);
           const memoriesPromise = session.projectId
             ? this.host.call("memory.list", { projectId: session.projectId }).catch(() => [])
             : Promise.resolve([]);
-          const checkpointsPromise = !session.acpSessionId
-            ? this.host.call("context.listCheckpoints", { sessionId: session.id }).catch(() => [])
-            : Promise.resolve([]);
-          const priorBlocksPromise = !session.acpSessionId
-            ? this.host.call("transcript.list", { sessionId: session.id }).catch(() => [])
-            : Promise.resolve([]);
+          const checkpointsPromise =
+            !session.acpSessionId || isCrossBackendInitialStage
+              ? this.host.call("context.listCheckpoints", { sessionId: session.id }).catch(() => [])
+              : Promise.resolve([]);
+          const priorBlocksPromise =
+            !session.acpSessionId || isCrossBackendInitialStage
+              ? this.host.call("transcript.list", { sessionId: session.id }).catch(() => [])
+              : Promise.resolve([]);
           const skillsPromise = skillMatch
             ? this.extensions.listSkills(effectiveWorkspacePath).catch(() => [])
             : Promise.resolve([]);
@@ -4066,7 +4475,7 @@ export class AgentBridge {
 
           const [userMcpServers, activeProfile] = await Promise.all([
             this.getCachedUserMcpServers(session.projectId),
-            isAntigravityBackend ? this.getActiveProfileRecord() : Promise.resolve(null),
+            needsInitialAntigravity ? this.getActiveProfileRecord() : Promise.resolve(null),
           ]);
           const builtInMcpServers = this.getBuiltInMcpServers?.(input.sessionId) ?? [];
           const existingMcpNames = new Set(userMcpServers.map((s) => s.name.trim().toLowerCase()));
@@ -4080,8 +4489,32 @@ export class AgentBridge {
             cfg.systemPrompt,
           );
 
-          let ensureStartedPromise: ReturnType<AcpSessionPool["ensureStarted"]>;
-          if (isAntigravityBackend) {
+          let ensureStartedPromise: Promise<{
+            runtime: AcpSessionRuntime;
+            started?: Awaited<ReturnType<AcpSessionPool["ensureStarted"]>>["started"] | null;
+            fromStandby?: boolean;
+            fromProjectStandby?: boolean;
+          }>;
+          if (isCrossBackendInitialStage) {
+            ensureStartedPromise = this.ensureOrchestratorRoleRuntime({
+              sessionId: session.id,
+              sessionBackendId: sessionBackend.id,
+              targetBackend: initialPlannerBackend,
+              cwd,
+              additionalDirs: effectiveAdditionalDirs,
+              mcpServers,
+              systemPromptAppend,
+              cfg,
+              activeProfile,
+              resolvedAgyPath,
+              effectiveWorkspacePath,
+            }).then((rt) => ({
+              runtime: rt,
+              started: null,
+              fromStandby: false,
+              fromProjectStandby: false,
+            }));
+          } else if (isAntigravityBackend) {
             const profile = activeProfile!;
             const profileDir = this.resolveProfileDir(profile.slug);
             // Clean up any legacy managed agent manifests once per profile (avoids sync fs I/O on every turn).
@@ -4130,6 +4563,7 @@ export class AgentBridge {
             const spawnOverride = resolveBackendSpawnSpec(sessionBackend, {
               networkProxy: cfg.networkProxy,
               profilesRootDir: path.join(this.userDataDir, "backend-profiles"),
+              bridgesRootDir: this.bridgesRootDir,
             });
             ensureStartedPromise = this.pool.ensureStarted({
               sessionId: input.sessionId,
@@ -4149,12 +4583,13 @@ export class AgentBridge {
               projectStandbyKey: null,
               callbacks: this.makeCallbacks(
                 effectiveWorkspacePath ? [effectiveWorkspacePath, ...effectiveAdditionalDirs] : [],
+                { backendKind: sessionBackend.kind },
               ),
             });
           }
 
           const [
-            { runtime, started, fromStandby, fromProjectStandby },
+            { runtime: primaryRuntime, started, fromStandby, fromProjectStandby },
             instSnap,
             memories,
             checkpoints,
@@ -4272,8 +4707,16 @@ export class AgentBridge {
           }
 
           // Apply model / thought level ONLY when different from the runtime's active selection
-          // Honors inline `@agent:<slug>` subagent model override when specified.
-          const desiredRawModel = activeSubagent?.model ?? session.modelId ?? cfg.defaultModelId;
+          // Honors inline `@agent:<slug>` subagent model override when specified (scoped to compatible backend).
+          const subagentModelCompatible = Boolean(
+            activeSubagent?.model &&
+              (isAntigravityBackend ||
+                Boolean(opts?.overrideSubagent) ||
+                activeSubagent.backendId === sessionBackend.id),
+          );
+          const desiredRawModel = subagentModelCompatible
+            ? activeSubagent!.model
+            : effectiveFallbackRawModel;
           const isCustomOrchSessionTurn =
             !activeSubagent &&
             !session.parentSessionId &&
@@ -4281,19 +4724,44 @@ export class AgentBridge {
             isCustomOrchestratorModel(desiredRawModel);
           const realModelTarget = this.resolveRealModelTarget(
             desiredRawModel,
-            session.thoughtLevel ?? cfg.defaultThoughtLevel,
+            session.thoughtLevel ?? (isAntigravityBackend ? cfg.defaultThoughtLevel : null),
             cfg,
             session.id,
             "planner",
+            sessionBackend.id,
           );
           const orchPair = isCustomOrchSessionTurn ? realModelTarget.orchestratorPair : null;
           const orchestratorModeEnabled = Boolean(orchPair && !orchPair.isSingleModelDegenerate);
-          const desiredModel =
-            orchestratorModeEnabled && orchPair
-              ? orchPair.planner.modelId
-              : realModelTarget.modelId;
+          let runtime = primaryRuntime;
 
           if (orchestratorModeEnabled && orchPair) {
+            const plannerBackend = orchPair.planner.backendId
+              ? this.resolveBackendById(orchPair.planner.backendId, cfg)
+              : sessionBackend;
+            const executorBackend = orchPair.executor.backendId
+              ? this.resolveBackendById(orchPair.executor.backendId, cfg)
+              : sessionBackend;
+            const roleRuntimes = new Map<string, AcpSessionRuntime>(
+              isCrossBackendInitialStage
+                ? [[initialPlannerBackend.id, primaryRuntime]]
+                : [[sessionBackend.id, primaryRuntime]],
+            );
+            if (plannerBackend.id !== sessionBackend.id && !roleRuntimes.has(plannerBackend.id)) {
+              runtime = await this.ensureOrchestratorRoleRuntime({
+                sessionId: session.id,
+                sessionBackendId: sessionBackend.id,
+                targetBackend: plannerBackend,
+                cwd,
+                additionalDirs: effectiveAdditionalDirs,
+                mcpServers,
+                systemPromptAppend,
+                cfg,
+                activeProfile,
+                resolvedAgyPath,
+                effectiveWorkspacePath,
+              });
+              roleRuntimes.set(plannerBackend.id, runtime);
+            }
             acc.orchestratorState = {
               pair: orchPair,
               phase: "planning",
@@ -4303,20 +4771,40 @@ export class AgentBridge {
               userSteeredDuringExec: false,
               planReadOnlyBlocked: false,
               planReadOnlyRecoveryCount: 0,
+              activeBackendId: plannerBackend.id,
+              plannerBackend,
+              executorBackend,
+              roleRuntimes,
+              initializedBackends: new Set<string>([plannerBackend.id]),
               pendingHandoff: null,
             };
           }
 
-          if (desiredModel && desiredModel !== runtime.currentModel) {
+          const isActiveStageAgy =
+            orchestratorModeEnabled && orchPair
+              ? acc.orchestratorState?.plannerBackend.kind === "antigravity"
+              : isAntigravityBackend;
+
+          const desiredModel =
+            orchestratorModeEnabled && orchPair
+              ? orchPair.planner.modelId
+              : realModelTarget.modelId;
+
+          if (
+            desiredModel &&
+            desiredModel.trim().length > 0 &&
+            desiredModel !== runtime.currentModel
+          ) {
             await runtime.setModel(desiredModel).catch(() => {});
           }
-          acc.modelId = runtime.currentModel ?? desiredModel ?? acc.modelId;
+          acc.modelId = runtime.currentModel ?? (desiredModel || acc.modelId);
           const discoveredModels =
             runtime.availableModels.length > 0 ? runtime.availableModels : (started?.models ?? []);
-          const modelCatalog =
-            discoveredModels.length > 0
+          const modelCatalog = isActiveStageAgy
+            ? discoveredModels.length > 0
               ? mergeNormalizedModelCatalog(discoveredModels, cfg.cachedModels)
-              : cfg.cachedModels.map(normalizeModelOption);
+              : cfg.cachedModels.map(normalizeModelOption)
+            : discoveredModels.map(normalizeModelOption);
           const activeModelObj = modelCatalog.find(
             (m) => m.id === (runtime.currentModel ?? desiredModel),
           );
@@ -4347,10 +4835,13 @@ export class AgentBridge {
                 ? realModelTarget.thoughtLevel
                 : isActiveOrch
                   ? null
-                  : (resolveModelThought(activeSubagent?.thoughtLevel) ??
-                    resolveModelThought(session.thoughtLevel) ??
-                    resolveModelThought(cfg.defaultThoughtLevel) ??
-                    balancedDefaultThought);
+                  : isActiveStageAgy
+                    ? (resolveModelThought(activeSubagent?.thoughtLevel) ??
+                      resolveModelThought(session.thoughtLevel) ??
+                      resolveModelThought(cfg.defaultThoughtLevel) ??
+                      balancedDefaultThought)
+                    : (resolveModelThought(activeSubagent?.thoughtLevel) ??
+                      resolveModelThought(session.thoughtLevel));
           if (!isActiveOrch && desiredThought && desiredThought !== runtime.currentThought) {
             await runtime.setThoughtLevel(desiredThought).catch(() => {});
             // Persist settled default thought level back to SQLite when not temporarily overridden
@@ -4411,7 +4902,9 @@ export class AgentBridge {
           }
 
           const resumedExistingSession = Boolean(
-            session.acpSessionId && (!started || started.acpSessionId === session.acpSessionId),
+            !isCrossBackendInitialStage &&
+              session.acpSessionId &&
+              (!started || started.acpSessionId === session.acpSessionId),
           );
           const isSubsequentTurn = resumedExistingSession;
           // Always inject static context on first turn only and deduplicate workspace AGENTS.md
@@ -4665,7 +5158,33 @@ export class AgentBridge {
                     : `⚡ Plan ready — handing off to Executor: ${st.pair.planner.label} → ${st.pair.executor.label}`;
                   await this.emitOrchestratorPhaseNotice(acc, noticeText);
 
-                  if (st.pair.executor.modelId !== runtime.currentModel) {
+                  if (st.executorBackend.id !== st.activeBackendId) {
+                    let nextRuntime = st.roleRuntimes.get(st.executorBackend.id);
+                    if (!nextRuntime || !nextRuntime.isRunning) {
+                      nextRuntime = await this.ensureOrchestratorRoleRuntime({
+                        sessionId: session.id,
+                        sessionBackendId: sessionBackend.id,
+                        targetBackend: st.executorBackend,
+                        cwd,
+                        additionalDirs: effectiveAdditionalDirs,
+                        mcpServers,
+                        systemPromptAppend,
+                        cfg,
+                        activeProfile,
+                        resolvedAgyPath,
+                        effectiveWorkspacePath,
+                      });
+                      st.roleRuntimes.set(st.executorBackend.id, nextRuntime);
+                    }
+                    runtime = nextRuntime;
+                    st.activeBackendId = st.executorBackend.id;
+                  }
+
+                  if (
+                    st.pair.executor.modelId &&
+                    st.pair.executor.modelId.trim().length > 0 &&
+                    st.pair.executor.modelId !== runtime.currentModel
+                  ) {
                     await runtime.setModel(st.pair.executor.modelId).catch(() => {});
                   }
                   if (
@@ -4679,7 +5198,9 @@ export class AgentBridge {
                   st.reviewDueTriggered = false;
                   st.userSteeredDuringExec = false;
                   st.planReadOnlyBlocked = false;
-                  acc.modelId = runtime.currentModel ?? st.pair.executor.modelId;
+                  acc.modelId =
+                    runtime.currentModel ??
+                    (st.pair.executor.modelId || st.executorBackend.label);
 
                   this.emitEvent({
                     type: "runtime_status",
@@ -4696,13 +5217,54 @@ export class AgentBridge {
                     locale: cfg.locale,
                     reviewCadenceCalls: ORCHESTRATOR_REVIEW_CADENCE_CALLS,
                   });
+                  if (!st.initializedBackends.has(st.executorBackend.id)) {
+                    st.initializedBackends.add(st.executorBackend.id);
+                    const contextHeader = isZhLocale
+                      ? `[跨后端上下文接力]\n用户原始请求：${workingText}${
+                          effectiveCompactionSummary
+                            ? `\n前序会话摘要：${effectiveCompactionSummary.slice(0, 1500)}`
+                            : ""
+                        }\n\n---\n\n`
+                      : `[CROSS-BACKEND HANDOFF CONTEXT]\nOriginal user request: ${workingText}${
+                          effectiveCompactionSummary
+                            ? `\nPrior session summary: ${effectiveCompactionSummary.slice(0, 1500)}`
+                            : ""
+                        }\n\n---\n\n`;
+                    nextPromptText = `${contextHeader}${nextPromptText}`;
+                  }
                 } else {
                   const noticeText = isZhLocale
                     ? `🔄 交回规划复核：${st.pair.executor.label} → ${st.pair.planner.label}`
                     : `🔄 Returning to Planner for review: ${st.pair.executor.label} → ${st.pair.planner.label}`;
                   await this.emitOrchestratorPhaseNotice(acc, noticeText);
 
-                  if (st.pair.planner.modelId !== runtime.currentModel) {
+                  if (st.plannerBackend.id !== st.activeBackendId) {
+                    let nextRuntime = st.roleRuntimes.get(st.plannerBackend.id);
+                    if (!nextRuntime || !nextRuntime.isRunning) {
+                      nextRuntime = await this.ensureOrchestratorRoleRuntime({
+                        sessionId: session.id,
+                        sessionBackendId: sessionBackend.id,
+                        targetBackend: st.plannerBackend,
+                        cwd,
+                        additionalDirs: effectiveAdditionalDirs,
+                        mcpServers,
+                        systemPromptAppend,
+                        cfg,
+                        activeProfile,
+                        resolvedAgyPath,
+                        effectiveWorkspacePath,
+                      });
+                      st.roleRuntimes.set(st.plannerBackend.id, nextRuntime);
+                    }
+                    runtime = nextRuntime;
+                    st.activeBackendId = st.plannerBackend.id;
+                  }
+
+                  if (
+                    st.pair.planner.modelId &&
+                    st.pair.planner.modelId.trim().length > 0 &&
+                    st.pair.planner.modelId !== runtime.currentModel
+                  ) {
                     await runtime.setModel(st.pair.planner.modelId).catch(() => {});
                   }
                   if (
@@ -4717,7 +5279,9 @@ export class AgentBridge {
                   st.reviewDueTriggered = false;
                   st.userSteeredDuringExec = false;
                   st.planReadOnlyBlocked = false;
-                  acc.modelId = runtime.currentModel ?? st.pair.planner.modelId;
+                  acc.modelId =
+                    runtime.currentModel ??
+                    (st.pair.planner.modelId || st.plannerBackend.label);
 
                   this.emitEvent({
                     type: "runtime_status",
@@ -4735,6 +5299,21 @@ export class AgentBridge {
                     reviewReason: pending.reason,
                     userSteered: hadUserSteer,
                   });
+                  if (!st.initializedBackends.has(st.plannerBackend.id)) {
+                    st.initializedBackends.add(st.plannerBackend.id);
+                    const contextHeader = isZhLocale
+                      ? `[跨后端上下文接力]\n用户原始请求：${workingText}${
+                          effectiveCompactionSummary
+                            ? `\n前序会话摘要：${effectiveCompactionSummary.slice(0, 1500)}`
+                            : ""
+                        }\n\n---\n\n`
+                      : `[CROSS-BACKEND HANDOFF CONTEXT]\nOriginal user request: ${workingText}${
+                          effectiveCompactionSummary
+                            ? `\nPrior session summary: ${effectiveCompactionSummary.slice(0, 1500)}`
+                            : ""
+                        }\n\n---\n\n`;
+                    nextPromptText = `${contextHeader}${nextPromptText}`;
+                  }
                 }
 
                 if (acc.cancelled || acc.finalized) break;
@@ -4863,7 +5442,6 @@ export class AgentBridge {
 
             break;
           }
-          acc.orchestratorState = undefined;
 
           this.logger?.log(
             "acp",
@@ -4960,6 +5538,11 @@ export class AgentBridge {
 
     this.activeTurns.delete(acc.sessionId);
     this.clearPendingInteractionsForSession(acc.sessionId);
+    const hadOrchState = Boolean(acc.orchestratorState);
+    acc.orchestratorState = undefined;
+    if (hadOrchState) {
+      await this.pool.closeSessionSlotsByPrefix(`${acc.sessionId}::orch::`).catch(() => {});
+    }
     if (status === "completed") {
       this.clearRateLimitForModel(acc.modelId);
     }
@@ -5255,6 +5838,7 @@ export class AgentBridge {
     // so the next turn (including any queued prompt below) spawns with fresh settings.
     if (this.staleRuntimeSessions.delete(acc.sessionId)) {
       await this.pool.closeSession(acc.sessionId).catch(() => {});
+      await this.pool.closeSessionSlotsByPrefix(`${acc.sessionId}::orch::`).catch(() => {});
     }
 
     // Drain queued prompts for this session; only fire `notify_when_idle` once the session
@@ -5319,6 +5903,7 @@ export class AgentBridge {
             `Turn ${active.turnId} did not settle within ${CANCEL_FORCE_SETTLE_MS}ms after cancel (session=${sessionId}); force-closing ACP session handle and finalizing as cancelled.`,
           );
           void this.pool.closeSession(sessionId).catch(() => {});
+          void this.pool.closeSessionSlotsByPrefix(`${sessionId}::orch::`).catch(() => {});
           void this.finalizeTurn(active, "cancelled", undefined, "cancelled").catch(() => {});
         }, CANCEL_FORCE_SETTLE_MS);
         timer.unref?.();
@@ -5332,7 +5917,7 @@ export class AgentBridge {
     }
     // Reject pending permissions/asks for this session so the runtime unblocks cleanly
     this.clearPendingInteractionsForSession(sessionId);
-    const runtime = this.pool.get(sessionId);
+    const runtime = this.getActiveTurnRuntime(sessionId);
     if (runtime) {
       let cancelTimeout: ReturnType<typeof setTimeout> | null = null;
       try {
@@ -5357,6 +5942,7 @@ export class AgentBridge {
     this.onSessionClosed?.(sessionId);
     await this.cancelTurn(sessionId);
     await this.pool.closeSession(sessionId);
+    await this.pool.closeSessionSlotsByPrefix(`${sessionId}::orch::`).catch(() => {});
   }
 
   async shutdown(): Promise<void> {
@@ -5432,7 +6018,12 @@ export class AgentBridge {
       .catch(() => {});
   }
 
-  private makeCallbacks(allowedRoots: string[] = []) {
+  private makeCallbacks(
+    allowedRoots: string[] = [],
+    options?: { backendKind?: AgentBackendKind; isAuxiliarySlot?: boolean },
+  ) {
+    const backendKind = options?.backendKind ?? "antigravity";
+    const isAuxiliarySlot = Boolean(options?.isAuxiliarySlot);
     return {
       onEvent: (event: AcpNormalizedEvent) => {
         // Hold `turn_completed` until finalizeTurn() finishes flushing blocks & `turn.finish` to SQLite,
@@ -5447,6 +6038,12 @@ export class AgentBridge {
               acc.activeDecodeMs = Math.max(acc.activeDecodeMs, Math.round(event.activeDecodeMs));
             }
           }
+          return;
+        }
+        if (event.type === "config_options_updated" && backendKind !== "antigravity") {
+          return;
+        }
+        if (event.type === "available_commands_updated" && isAuxiliarySlot) {
           return;
         }
         let outgoingEvent: AcpNormalizedEvent = event;
@@ -5602,7 +6199,7 @@ export class AgentBridge {
             st.handoffCount < MAX_ORCHESTRATOR_HANDOFFS - 1
           ) {
             st.reviewDueTriggered = true;
-            const runtime = this.pool.get(input.sessionId);
+            const runtime = this.getActiveTurnRuntime(input.sessionId);
             if (runtime?.isRunning && runtime.canSteer) {
               const reviewSteerPrompt = `[plan review due] 已累计执行超过 ${ORCHESTRATOR_REVIEW_CADENCE_CALLS} 次工具调用。请在本批工具完成后检查进度：若计划步骤与校验均已全部完成，请直接向用户汇报最终结果；若仍有未完成步骤或阻塞，请立即调用 orchestrator_enter_plan({ reason }) 交回 Planner 复核。`;
               const steerPromise = runtime
