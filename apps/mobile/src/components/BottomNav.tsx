@@ -53,7 +53,7 @@ export function BottomNav({
               type="button"
               onClick={() => onSelectTab(item.id)}
               aria-current={active ? "page" : undefined}
-              className={`relative flex flex-col items-center justify-center gap-1 transition-colors active:opacity-75 ${
+              className={`relative flex flex-col items-center justify-center gap-1 rounded-[10px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)] enabled:active:scale-[0.96] ${
                 active ? "text-[var(--accent-brand)]" : "text-[var(--text-muted)]"
               }`}
             >

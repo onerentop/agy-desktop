@@ -169,6 +169,7 @@ export function SessionDrawer({
 
   const approvalCountsBySession = useMemo(() => {
     const map = new Map<string, number>();
+    if (!open) return map;
     const bump = (sid: string) => map.set(sid, (map.get(sid) ?? 0) + 1);
     for (const p of approvals.permissions) bump(p.sessionId);
     for (const a of approvals.asks) bump(a.sessionId);
@@ -176,13 +177,14 @@ export function SessionDrawer({
       if (pl.status === "pending") bump(pl.sessionId);
     }
     return map;
-  }, [approvals]);
+  }, [open, approvals]);
 
   const projectById = useMemo(() => {
     const map = new Map<string, Project>();
+    if (!open) return map;
     for (const p of projects) map.set(p.id, p);
     return map;
-  }, [projects]);
+  }, [open, projects]);
 
   const isSessionRunning = useCallback(
     (s: Session) =>
@@ -193,6 +195,7 @@ export function SessionDrawer({
   // Build Desktop-identical parent-child subagent session tree
   const childrenByParentId = useMemo(() => {
     const map = new Map<string, Session[]>();
+    if (!open) return map;
     for (const s of sessions) {
       if (s.parentSessionId && !s.isScheduled && !s.archived) {
         const list = map.get(s.parentSessionId);
@@ -204,15 +207,16 @@ export function SessionDrawer({
       list.sort((a, b) => a.createdAt - b.createdAt);
     }
     return map;
-  }, [sessions]);
+  }, [open, sessions]);
 
   const activeAncestorIds = useMemo(
-    () => collectAncestorIds(sessions, activeSessionId),
-    [sessions, activeSessionId],
+    () => (open ? collectAncestorIds(sessions, activeSessionId) : new Set<string>()),
+    [open, sessions, activeSessionId],
   );
 
   const subagentSummaryByParentId = useMemo(() => {
     const summary = new Map<string, { total: number; running: number; pending: number }>();
+    if (!open) return summary;
     const compute = (
       id: string,
       visited: Set<string>,
@@ -242,7 +246,7 @@ export function SessionDrawer({
       }
     }
     return summary;
-  }, [sessions, childrenByParentId, isSessionRunning, approvalCountsBySession]);
+  }, [open, sessions, childrenByParentId, isSessionRunning, approvalCountsBySession]);
 
   const doesSessionOrDescendantMatch = useCallback(
     (s: Session, visited = new Set<string>()): boolean => {
@@ -297,9 +301,25 @@ export function SessionDrawer({
     totalArchivedCount,
     orphanProjectGroups,
     sessionsByProjectId,
+    projectStatsById,
     totalRootCount,
     visibleRootCount,
   } = useMemo(() => {
+    if (!open) {
+      return {
+        visibleProjects: [] as Project[],
+        pinnedSessions: [] as Session[],
+        tempSessions: [] as Session[],
+        archivedSessions: [] as Session[],
+        totalArchivedCount: 0,
+        orphanProjectGroups: [] as Array<{ id: string; title: string; items: Session[] }>,
+        sessionsByProjectId: new Map<string, Session[]>(),
+        projectStatsById: new Map<string, { runningCount: number; waitingCount: number }>(),
+        totalRootCount: 0,
+        visibleRootCount: 0,
+      };
+    }
+
     const activeNonArchivedIdSet = new Set<string>();
     for (const s of sessions) {
       if (!s.isScheduled && !s.archived) activeNonArchivedIdSet.add(s.id);
@@ -333,11 +353,23 @@ export function SessionDrawer({
     );
 
     const byProj = new Map<string, Session[]>();
+    const statsByProj = new Map<string, { runningCount: number; waitingCount: number }>();
     for (const s of filteredRoots) {
       if (!s.projectId || s.pinned) continue;
       const list = byProj.get(s.projectId);
       if (list) list.push(s);
       else byProj.set(s.projectId, [s]);
+
+      const sub = subagentSummaryByParentId.get(s.id);
+      const runDelta = (isSessionRunning(s) ? 1 : 0) + (sub?.running ?? 0);
+      const waitDelta = (approvalCountsBySession.get(s.id) ?? 0) + (sub?.pending ?? 0);
+      const existing = statsByProj.get(s.projectId);
+      if (existing) {
+        existing.runningCount += runDelta;
+        existing.waitingCount += waitDelta;
+      } else {
+        statsByProj.set(s.projectId, { runningCount: runDelta, waitingCount: waitDelta });
+      }
     }
     for (const [pid, list] of byProj.entries()) {
       byProj.set(pid, sortSessions(list, sortMode));
@@ -378,10 +410,22 @@ export function SessionDrawer({
       totalArchivedCount: rawArchived.length,
       orphanProjectGroups: orphans,
       sessionsByProjectId: byProj,
+      projectStatsById: statsByProj,
       totalRootCount: rootRegular.length,
       visibleRootCount: filteredRoots.length,
     };
-  }, [sessions, projects, projectById, sortMode, normalizedQuery, doesSessionOrDescendantMatch]);
+  }, [
+    open,
+    sessions,
+    projects,
+    projectById,
+    sortMode,
+    normalizedQuery,
+    doesSessionOrDescendantMatch,
+    isSessionRunning,
+    subagentSummaryByParentId,
+    approvalCountsBySession,
+  ]);
 
   const hasVisibleArchived = archivedSessions.length > 0 && (showArchived || Boolean(normalizedQuery));
   const matchedSearchCount = visibleRootCount + archivedSessions.length;
@@ -441,7 +485,7 @@ export function SessionDrawer({
                 e.stopPropagation();
                 toggleTreeExpanded(sess.id);
               }}
-              className="-ml-1 flex h-5 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+              className="-ml-1 flex h-8 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
             >
               {expanded ? (
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -532,7 +576,7 @@ export function SessionDrawer({
 
           <div className="flex shrink-0 items-center gap-0.5">
             {pendingCount > 0 ? (
-              <span className="flex h-[17px] min-w-[17px] shrink-0 items-center justify-center rounded-full bg-[var(--status-warning)] px-1 text-[10px] font-bold leading-none text-white">
+              <span className="flex h-[17px] min-w-[17px] shrink-0 items-center justify-center rounded-full bg-[var(--status-warning)] px-1 text-[10px] font-bold leading-none text-[var(--text-on-warning,#131316)]">
                 {pendingCount > 99 ? "99+" : pendingCount}
               </span>
             ) : null}
@@ -547,7 +591,7 @@ export function SessionDrawer({
                 e.stopPropagation();
                 setActionSessionId(sess.id);
               }}
-              className="ml-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)]"
+              className="ml-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)] enabled:active:scale-[0.96]"
             >
               <MoreHorizontal className="h-3.5 w-3.5" />
             </button>
@@ -582,6 +626,8 @@ export function SessionDrawer({
 
       <aside
         aria-label="项目与会话列表"
+        aria-hidden={!open}
+        inert={!open || undefined}
         className={`safe-pt safe-pb hairline-r drawer-spring fixed inset-y-0 left-0 z-40 flex w-[min(86vw,312px)] flex-col bg-[var(--bg-sidebar)] shadow-[var(--shadow-float)] lg:static lg:z-auto lg:w-[276px] lg:shrink-0 lg:translate-x-0 lg:shadow-none ${
           open ? "translate-x-0" : "-translate-x-full"
         }`}
@@ -594,7 +640,7 @@ export function SessionDrawer({
               onClose();
               onOpenNewSession(null);
             }}
-            className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-[11px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[13px] font-semibold text-[var(--text-primary)] shadow-[var(--shadow-card)] transition active:scale-[0.985]"
+            className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-[11px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[13px] font-semibold text-[var(--text-primary)] shadow-[var(--shadow-card)] transition enabled:active:scale-[0.96]"
           >
             <Plus className="h-4 w-4 shrink-0 text-[var(--accent-brand)]" />
             <span className="truncate">新建会话</span>
@@ -606,7 +652,7 @@ export function SessionDrawer({
               aria-label="排序会话"
               title={`当前排序：${SORT_LABELS[sortMode]}`}
               onClick={() => setSortMenuOpen((o) => !o)}
-              className={`inline-flex h-9 w-9 items-center justify-center rounded-[11px] transition-colors ${
+              className={`inline-flex h-9 w-9 items-center justify-center rounded-[11px] transition enabled:active:scale-[0.96] ${
                 sortMenuOpen
                   ? "bg-[var(--bg-active)] text-[var(--accent-brand)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -627,7 +673,7 @@ export function SessionDrawer({
                       type="button"
                       role="menuitem"
                       onClick={() => handleChangeSort(mode)}
-                      className={`flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left transition-colors ${
+                      className={`flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left transition enabled:active:scale-[0.96] ${
                         sortMode === mode
                           ? "bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -655,7 +701,7 @@ export function SessionDrawer({
             }}
             disabled={syncing}
             aria-label="刷新会话列表"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] enabled:active:scale-[0.96] disabled:opacity-45"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
           </button>
@@ -664,7 +710,7 @@ export function SessionDrawer({
             type="button"
             onClick={onClose}
             aria-label="收起抽屉"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] lg:hidden"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] enabled:active:scale-[0.96] lg:hidden"
           >
             <X className="h-4 w-4" />
           </button>
@@ -672,98 +718,92 @@ export function SessionDrawer({
 
         {/* Search Bar */}
         <div className="px-2.5 pb-2 pt-2">
-          <div className="flex h-8.5 items-center gap-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 transition-colors focus-within:border-[var(--accent-brand)] focus-within:bg-[var(--bg-surface)]">
+          <div className="flex min-h-[38px] items-center gap-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 transition-colors focus-within:border-[var(--accent-brand)] focus-within:bg-[var(--bg-surface)] focus-within:ring-2 focus-within:ring-[var(--accent-brand)]/25">
             <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             <input
               type="search"
+              enterKeyHint="search"
+              autoComplete="off"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={`搜索 ${totalRootCount > 0 ? `${totalRootCount} 个` : ""}会话…`}
               aria-label="搜索会话"
-              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+              className="min-w-0 flex-1 bg-transparent text-[16px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus-visible:outline-none"
             />
             {query ? (
               <button
                 type="button"
                 onClick={() => setQuery("")}
                 aria-label="清空搜索"
-                className="inline-flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-active)] text-[var(--text-secondary)] active:opacity-75"
+                className="-mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--bg-active)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96]"
               >
-                <X className="h-3 w-3" />
+                <X className="h-3.5 w-3.5" />
               </button>
             ) : null}
           </div>
         </div>
 
         {/* Scrollable Desktop-identical Sections: Pinned -> Projects -> Temporary */}
-        <div className="no-scrollbar flex-1 overflow-y-auto px-2 pb-6 pt-1">
-          {normalizedQuery ? (
-            <div className="mb-2 px-2 text-[11px] text-[var(--text-muted)]">
-              匹配 {matchedSearchCount} / {totalSearchCount} 个会话
-            </div>
-          ) : null}
-
-          {pinnedSessions.length === 0 &&
-          visibleProjects.length === 0 &&
-          orphanProjectGroups.length === 0 &&
-          tempSessions.length === 0 &&
-          !hasVisibleArchived ? (
-            <div className="px-3 py-10 text-center text-[12.5px] text-[var(--text-muted)]">
-              {normalizedQuery
-                ? `未找到包含「${query.trim()}」的会话`
-                : "暂无远程会话，点击上方「新建会话」开始任务。"}
-            </div>
-          ) : (
+        <div className="no-scrollbar flex-1 overflow-y-auto overscroll-contain px-2 pb-6 pt-1">
+          {!open ? null : (
             <>
-              {/* Global PINNED Section */}
-              {pinnedSessions.length > 0 ? (
-                <div className="mb-3">
-                  <div className="mb-1 flex items-center justify-between px-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    <span>已置顶</span>
-                    <span className="font-mono tabular-nums">{pinnedSessions.length}</span>
-                  </div>
-                  <div className="flex flex-col gap-0.5">
-                    {pinnedSessions.map((sess) =>
-                      renderSessionRow(sess, { showProjectSub: true, keyPrefix: "pinned" }),
-                    )}
-                  </div>
+              {normalizedQuery ? (
+                <div className="mb-2 px-2 text-[11px] text-[var(--text-muted)]">
+                  匹配 {matchedSearchCount} / {totalSearchCount} 个会话
                 </div>
               ) : null}
 
-              {/* PROJECTS Section (collapsible with running/pending indicators & tree rail) */}
-              {visibleProjects.length > 0 || orphanProjectGroups.length > 0 ? (
-                <div className="mb-3">
-                  <div className="mb-1 flex items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    <span>项目</span>
-                    <span className="font-mono tabular-nums">
-                      {visibleProjects.length + orphanProjectGroups.length}
-                    </span>
-                  </div>
+              {pinnedSessions.length === 0 &&
+              visibleProjects.length === 0 &&
+              orphanProjectGroups.length === 0 &&
+              tempSessions.length === 0 &&
+              !hasVisibleArchived ? (
+                <div className="px-3 py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+                  {normalizedQuery
+                    ? `未找到包含「${query.trim()}」的会话`
+                    : "暂无远程会话，点击上方「新建会话」开始任务。"}
+                </div>
+              ) : (
+                <>
+                  {/* Global PINNED Section */}
+                  {pinnedSessions.length > 0 ? (
+                    <div className="mb-3">
+                      <div className="mb-1 flex items-center justify-between px-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        <span>已置顶</span>
+                        <span className="font-mono tabular-nums">{pinnedSessions.length}</span>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {pinnedSessions.map((sess) =>
+                          renderSessionRow(sess, { showProjectSub: true, keyPrefix: "pinned" }),
+                        )}
+                      </div>
+                    </div>
+                  ) : null}
 
-                  <div className="flex flex-col gap-1">
-                    {visibleProjects.map((proj) => {
-                      const isCollapsed = !normalizedQuery && Boolean(collapsedProjects[proj.id]);
-                      const projSessions = sessionsByProjectId.get(proj.id) ?? [];
-                      const showAll = Boolean(expandedLimits[proj.id]) || Boolean(normalizedQuery);
-                      const visibleSessions = showAll
-                        ? projSessions
-                        : projSessions.slice(0, PAGE_LIMIT);
-                      const hiddenCount = projSessions.length - visibleSessions.length;
+                  {/* PROJECTS Section (collapsible with running/pending indicators & tree rail) */}
+                  {visibleProjects.length > 0 || orphanProjectGroups.length > 0 ? (
+                    <div className="mb-3">
+                      <div className="mb-1 flex items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        <span>项目</span>
+                        <span className="font-mono tabular-nums">
+                          {visibleProjects.length + orphanProjectGroups.length}
+                        </span>
+                      </div>
 
-                      const runningCount = projSessions.reduce(
-                        (acc, s) =>
-                          acc +
-                          (isSessionRunning(s) ? 1 : 0) +
-                          (subagentSummaryByParentId.get(s.id)?.running ?? 0),
-                        0,
-                      );
-                      const waitingCount = projSessions.reduce(
-                        (acc, s) =>
-                          acc +
-                          (approvalCountsBySession.get(s.id) ?? 0) +
-                          (subagentSummaryByParentId.get(s.id)?.pending ?? 0),
-                        0,
-                      );
+                      <div className="flex flex-col gap-1">
+                        {visibleProjects.map((proj) => {
+                          const isCollapsed = !normalizedQuery && Boolean(collapsedProjects[proj.id]);
+                          const projSessions = sessionsByProjectId.get(proj.id) ?? [];
+                          const showAll =
+                            Boolean(expandedLimits[proj.id]) || Boolean(normalizedQuery);
+                          const visibleSessions = showAll
+                            ? projSessions
+                            : projSessions.slice(0, PAGE_LIMIT);
+                          const hiddenCount = projSessions.length - visibleSessions.length;
+
+                          const stats = projectStatsById.get(proj.id);
+                          const runningCount = stats?.runningCount ?? 0;
+                          const waitingCount = stats?.waitingCount ?? 0;
 
                       return (
                         <div key={proj.id}>
@@ -823,7 +863,7 @@ export function SessionDrawer({
                                   onClose();
                                   onOpenNewSession(proj.id);
                                 }}
-                                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--accent-brand)]"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--accent-brand)] enabled:active:scale-[0.96]"
                               >
                                 <Plus className="h-3.5 w-3.5" />
                               </button>
@@ -886,7 +926,7 @@ export function SessionDrawer({
                         onClose();
                         onOpenNewSession(null);
                       }}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--accent-brand)]"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--accent-brand)] enabled:active:scale-[0.96]"
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
@@ -964,6 +1004,8 @@ export function SessionDrawer({
               ) : null}
             </>
           )}
+            </>
+          )}
         </div>
 
         {/* Compact Host Footer + Archived Toggle */}
@@ -981,7 +1023,7 @@ export function SessionDrawer({
               type="button"
               onClick={() => setShowArchived((v) => !v)}
               aria-pressed={showArchived}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition active:scale-95 ${
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition enabled:active:scale-[0.96] ${
                 showArchived
                   ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand-text)]"
                   : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"

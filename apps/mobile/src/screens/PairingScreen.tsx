@@ -381,7 +381,7 @@ export function PairingScreen({
               type="button"
               onClick={onCancel}
               aria-label="返回"
-              className="porcelain-icon-btn inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] transition hover:text-[var(--text-primary)] active:scale-95"
+              className="porcelain-icon-btn inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] transition hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
             >
               <ArrowLeft className="h-[18px] w-[18px]" />
             </button>
@@ -426,7 +426,7 @@ export function PairingScreen({
               setAuthTab("cloud");
               setErrorMsg(null);
             }}
-            className={`flex h-9 items-center justify-center gap-1.5 rounded-[11px] text-[12.5px] font-semibold transition ${
+            className={`flex h-9 items-center justify-center gap-1.5 rounded-[11px] text-[12.5px] font-semibold transition enabled:active:scale-[0.96] ${
               authTab === "cloud"
                 ? "bg-[var(--accent-brand)] text-white shadow-[var(--shadow-cta)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -443,7 +443,7 @@ export function PairingScreen({
               setAuthTab("direct");
               setErrorMsg(null);
             }}
-            className={`flex h-9 items-center justify-center gap-1.5 rounded-[11px] text-[12.5px] font-semibold transition ${
+            className={`flex h-9 items-center justify-center gap-1.5 rounded-[11px] text-[12.5px] font-semibold transition enabled:active:scale-[0.96] ${
               authTab === "direct"
                 ? "bg-[var(--accent-brand)] text-white shadow-[var(--shadow-cta)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -475,7 +475,7 @@ export function PairingScreen({
                       disabled={relayLoading}
                       onClick={() => void refreshRelayHosts()}
                       aria-label="刷新云端电脑"
-                      className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[10px] active:scale-95 disabled:opacity-50"
+                      className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[10px] transition enabled:active:scale-[0.96] disabled:opacity-50"
                     >
                       <RefreshCw
                         className={`h-3.5 w-3.5 ${relayLoading ? "animate-spin text-[var(--accent-brand)]" : ""}`}
@@ -488,7 +488,7 @@ export function PairingScreen({
                         showToast("已退出云端账号", "default");
                       }}
                       aria-label="退出云端账号"
-                      className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[10px] text-[var(--text-muted)] hover:text-[var(--status-error)] active:scale-95"
+                      className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[10px] text-[var(--text-muted)] transition hover:text-[var(--status-error)] enabled:active:scale-[0.96]"
                     >
                       <LogOut className="h-3.5 w-3.5" />
                     </button>
@@ -505,7 +505,7 @@ export function PairingScreen({
                 ) : null}
 
                 {relayHosts.length === 0 ? (
-                  <div className="rounded-[14px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3.5 py-5 text-center">
+                  <div className="rounded-[12px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3.5 py-5 text-center">
                     <p className="m-0 text-[12.5px] font-semibold text-[var(--text-primary)]">
                       {relayLoading ? "正在查找在线电脑…" : "暂未发现绑定的电脑"}
                     </p>
@@ -514,7 +514,7 @@ export function PairingScreen({
                     </p>
                   </div>
                 ) : (
-                  <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-[14px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
+                  <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
                     {relayHosts.map((item) => {
                       const isConnecting = connectingRelayHostId === item.hostId;
                       return (
@@ -523,7 +523,7 @@ export function PairingScreen({
                           type="button"
                           disabled={!item.online || Boolean(connectingRelayHostId)}
                           onClick={() => void handleRelayConnectHost(item)}
-                          className="flex w-full items-center justify-between gap-2.5 px-3 py-3 text-left transition hover:bg-[var(--bg-hover)] active:opacity-80 disabled:opacity-55"
+                          className="flex w-full items-center justify-between gap-2.5 px-3 py-3 text-left transition hover:bg-[var(--bg-hover)] enabled:active:scale-[0.96] disabled:opacity-55"
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
                             <span
@@ -597,7 +597,7 @@ export function PairingScreen({
                       value={relayUrl}
                       onChange={(e) => setRelayUrl(e.target.value)}
                       placeholder="https://relay.example.com"
-                      className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 font-mono text-[13px] text-[var(--text-primary)] outline-none transition-colors placeholder:font-sans placeholder:text-[12.5px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
+                      className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 font-mono text-[16px] text-[var(--text-primary)] transition-colors placeholder:font-sans placeholder:text-[13px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
                     />
                   </div>
 
@@ -618,7 +618,7 @@ export function PairingScreen({
                         value={relayUsername}
                         onChange={(e) => setRelayUsername(e.target.value)}
                         placeholder="输入你的账号"
-                        className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 text-[13.5px] text-[var(--text-primary)] outline-none transition-colors placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
+                        className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 text-[16px] text-[var(--text-primary)] transition-colors placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
                       />
                     </div>
 
@@ -636,7 +636,7 @@ export function PairingScreen({
                         value={relayPassword}
                         onChange={(e) => setRelayPassword(e.target.value)}
                         placeholder="输入登录密码"
-                        className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 text-[13.5px] text-[var(--text-primary)] outline-none transition-colors placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
+                        className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 text-[16px] text-[var(--text-primary)] transition-colors placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
                       />
                     </div>
                   </div>
@@ -665,7 +665,7 @@ export function PairingScreen({
                     disabled={
                       relayLoading || !relayUrl.trim() || !relayUsername.trim() || !relayPassword
                     }
-                    className="btn-cobalt flex h-11 w-full items-center justify-center gap-2 rounded-[13px] px-4 text-[14px] font-semibold transition active:scale-[0.985] disabled:opacity-40"
+                    className="btn-cobalt flex h-11 w-full items-center justify-center gap-2 rounded-[12px] px-4 text-[14px] font-semibold transition enabled:active:scale-[0.96] disabled:opacity-40"
                   >
                     {relayLoading ? (
                       <>
@@ -712,7 +712,7 @@ export function PairingScreen({
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
                 placeholder="http://192.168.1.10:39393 或 https://xxx.trycloudflare.com"
-                className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 font-mono text-[13px] text-[var(--text-primary)] outline-none transition-colors placeholder:font-sans placeholder:text-[12.5px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
+                className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 font-mono text-[16px] text-[var(--text-primary)] transition-colors placeholder:font-sans placeholder:text-[13px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
               />
             </div>
 
@@ -739,9 +739,9 @@ export function PairingScreen({
                     return (
                       <div
                         key={idx}
-                        className={`flex h-12 items-center justify-center rounded-[12px] border font-mono text-[20px] font-bold tabular-nums transition-all ${
+                        className={`flex h-12 items-center justify-center rounded-[12px] border font-mono text-[20px] font-bold tabular-nums transition-[border-color,box-shadow,background-color] ${
                           isActiveSlot
-                            ? "border-[var(--accent-brand)] bg-[var(--bg-surface)] text-[var(--accent-brand)] shadow-[0_0_0_3px_rgba(37,99,235,0.14)]"
+                            ? "border-[var(--accent-brand)] bg-[var(--bg-surface)] text-[var(--accent-brand)] ring-[3px] ring-[var(--accent-brand-soft)] focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
                             : isFilled
                               ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
                               : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
@@ -776,7 +776,7 @@ export function PairingScreen({
                     if (errorMsg) setErrorMsg(null);
                   }}
                   aria-label="6 位一次性配对码"
-                  className="absolute inset-0 h-full w-full cursor-text opacity-0"
+                  className="absolute inset-0 h-full w-full cursor-text text-[16px] opacity-0"
                 />
               </div>
             </div>
@@ -793,7 +793,7 @@ export function PairingScreen({
             <button
               type="submit"
               disabled={submitting || !baseUrl.trim() || code.length !== 6}
-              className="btn-cobalt flex h-11 w-full items-center justify-center gap-2 rounded-[13px] px-4 text-[14px] font-semibold transition active:scale-[0.985] disabled:opacity-40"
+              className="btn-cobalt flex h-11 w-full items-center justify-center gap-2 rounded-[12px] px-4 text-[14px] font-semibold transition enabled:active:scale-[0.96] disabled:opacity-40"
             >
               {submitting ? (
                 <>
@@ -818,7 +818,7 @@ export function PairingScreen({
                 disabled={submitting}
                 aria-label="粘贴配对链接"
                 title="粘贴配对链接"
-                className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-3 py-3 text-center transition active:scale-[0.97] disabled:opacity-45"
+                className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-3 py-3 text-center transition enabled:active:scale-[0.96] disabled:opacity-45"
               >
                 <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
                   <ClipboardPaste className="h-4 w-4" />
@@ -834,7 +834,7 @@ export function PairingScreen({
                 disabled={submitting || scanning}
                 aria-label="原生扫码"
                 title="原生扫码"
-                className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-3 py-3 text-center transition active:scale-[0.97] disabled:opacity-45"
+                className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-3 py-3 text-center transition enabled:active:scale-[0.96] disabled:opacity-45"
               >
                 <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[var(--bg-subtle)] text-[var(--text-primary)]">
                   {scanning ? (
@@ -864,12 +864,12 @@ export function PairingScreen({
                     value={manualLinkText}
                     onChange={(e) => setManualLinkText(e.target.value)}
                     placeholder="http://192.168.1.x:39393/#code=123456"
-                    className="h-9 flex-1 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 font-mono text-[12px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)]"
+                    className="h-10 flex-1 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 font-mono text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
                   />
                   <button
                     type="button"
                     onClick={() => void handleApplyManualLink()}
-                    className="btn-cobalt h-9 shrink-0 rounded-[10px] px-3.5 text-[12px] font-semibold transition active:opacity-85"
+                    className="btn-cobalt h-10 shrink-0 rounded-[10px] px-3.5 text-[12px] font-semibold transition enabled:active:scale-[0.96]"
                   >
                     解析
                   </button>
@@ -884,7 +884,7 @@ export function PairingScreen({
               type="button"
               onClick={() => setAdvancedOpen((v) => !v)}
               aria-expanded={advancedOpen}
-              className="flex w-full items-center justify-between rounded-[10px] px-1 py-1.5 text-[12px] font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+              className="flex w-full items-center justify-between rounded-[10px] px-1 py-1.5 text-[12px] font-medium text-[var(--text-muted)] transition hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
             >
               <span>更多选项（主机备注 / 本机设备名）</span>
               <ChevronDown
@@ -909,7 +909,7 @@ export function PairingScreen({
                     value={hostName}
                     onChange={(e) => setHostName(e.target.value)}
                     placeholder="公司 Mac / 家用台式"
-                    className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)]"
+                    className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
                   />
                 </div>
 
@@ -926,7 +926,7 @@ export function PairingScreen({
                     value={deviceLabel}
                     onChange={(e) => setDeviceLabel(e.target.value)}
                     placeholder="我的 iPhone / Android"
-                    className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-[12.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)]"
+                    className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
                   />
                 </div>
               </div>
@@ -962,7 +962,7 @@ export function PairingScreen({
                       type="button"
                       onClick={() => void handleQuickConnectHost(host)}
                       disabled={isSwitching}
-                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left active:opacity-80 disabled:opacity-60"
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left transition enabled:active:scale-[0.96] disabled:opacity-60"
                     >
                       <span
                         className={`h-2 w-2 shrink-0 rounded-full ${
@@ -1004,7 +1004,7 @@ export function PairingScreen({
                         onClick={() => void handleProbe(host.id)}
                         disabled={isProbing}
                         aria-label={`测速 ${host.name}`}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-[9px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-[9px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
                       >
                         {isProbing ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-brand)]" />
@@ -1019,7 +1019,7 @@ export function PairingScreen({
                           showToast(`已移除主机 ${host.name}`, "default");
                         }}
                         aria-label={`删除 ${host.name}`}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-[9px] text-[var(--text-muted)] transition hover:bg-[var(--status-error-soft)] hover:text-[var(--status-error)]"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-[9px] text-[var(--text-muted)] transition hover:bg-[var(--status-error-soft)] hover:text-[var(--status-error)] enabled:active:scale-[0.96]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>

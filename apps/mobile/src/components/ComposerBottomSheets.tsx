@@ -83,7 +83,7 @@ export function AttachmentPickerSheet({
             type="button"
             aria-label="关闭"
             onClick={onClose}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -96,7 +96,7 @@ export function AttachmentPickerSheet({
               onClose();
               onPickGallery();
             }}
-            className="flex flex-col items-center gap-2 rounded-[16px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-4 transition active:scale-95"
+            className="flex flex-col items-center gap-2 rounded-[16px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-4 transition enabled:active:scale-[0.96]"
           >
             <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
               <ImageIcon className="h-5 w-5" />
@@ -110,7 +110,7 @@ export function AttachmentPickerSheet({
               onClose();
               onPickCamera();
             }}
-            className="flex flex-col items-center gap-2 rounded-[16px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-4 transition active:scale-95"
+            className="flex flex-col items-center gap-2 rounded-[16px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-4 transition enabled:active:scale-[0.96]"
           >
             <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--status-success-soft)] text-[var(--status-success-fg)]">
               <Camera className="h-5 w-5" />
@@ -124,7 +124,7 @@ export function AttachmentPickerSheet({
               onClose();
               onPickDocument();
             }}
-            className="flex flex-col items-center gap-2 rounded-[16px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-4 transition active:scale-95"
+            className="flex flex-col items-center gap-2 rounded-[16px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-4 transition enabled:active:scale-[0.96]"
           >
             <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--status-warning-soft)] text-[var(--status-warning-fg)]">
               <FileText className="h-5 w-5" />
@@ -190,13 +190,13 @@ export function ModePermissionSheet({
             type="button"
             aria-label="关闭"
             onClick={onClose}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="max-h-[calc(82vh-68px)] space-y-4 overflow-y-auto px-4 py-3.5">
+        <div className="max-h-[calc(82vh-68px)] space-y-4 overflow-y-auto overscroll-contain px-4 py-3.5">
           <div>
             <div className="mb-2 text-[11.5px] font-semibold text-[var(--text-muted)]">
               协作模式
@@ -209,7 +209,7 @@ export function ModePermissionSheet({
                     key={item.value}
                     type="button"
                     onClick={() => onChangeMode(item.value)}
-                    className={`flex flex-col items-start gap-1 rounded-[14px] border p-2.5 text-left transition active:scale-[0.98] ${
+                    className={`flex flex-col items-start gap-1 rounded-[14px] border p-2.5 text-left transition enabled:active:scale-[0.96] ${
                       selected
                         ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)]"
                         : "border-[var(--border-hairline)] bg-[var(--bg-subtle)]"
@@ -251,7 +251,7 @@ export function ModePermissionSheet({
                     type="button"
                     disabled={locked}
                     onClick={() => onChangePermission(item.value)}
-                    className={`flex items-center justify-between gap-2 rounded-[13px] border px-3 py-2.5 text-left transition active:scale-[0.99] disabled:opacity-45 ${
+                    className={`flex items-center justify-between gap-2 rounded-[13px] border px-3 py-2.5 text-left transition enabled:active:scale-[0.96] disabled:opacity-45 ${
                       selected
                         ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)]"
                         : "border-[var(--border-hairline)] bg-[var(--bg-subtle)]"
@@ -431,13 +431,13 @@ export function ModelPickerSheet({
             type="button"
             aria-label="关闭"
             onClick={onClose}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="max-h-[calc(82vh-68px)] space-y-3.5 overflow-y-auto px-4 py-3.5">
+        <div className="max-h-[calc(82vh-68px)] space-y-3.5 overflow-y-auto overscroll-contain px-4 py-3.5">
           {isCustomOrch && effectivePair ? (
             <div className="space-y-2.5 rounded-[14px] border border-[var(--border-accent)] bg-[var(--bg-subtle)] p-3">
               <div className="flex items-center justify-between gap-2">
@@ -458,7 +458,7 @@ export function ModelPickerSheet({
                         resetSessionOverride: true,
                       })
                     }
-                    className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] active:scale-95"
+                    className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition enabled:active:scale-[0.96]"
                   >
                     恢复默认
                   </button>
@@ -473,6 +473,7 @@ export function ModelPickerSheet({
                     </span>
                     <select
                       aria-label="Orchestrator 模型（Planner）"
+                      autoComplete="off"
                       value={plannerComboKey}
                       disabled={!onUpdateOrchestratorSettings}
                       onChange={(e) => {
@@ -486,7 +487,7 @@ export function ModelPickerSheet({
                           resetSessionOverride: true,
                         });
                       }}
-                      className="h-9 w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[12.5px] font-medium text-[var(--text-primary)] outline-none"
+                      className="h-10 w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[16px] font-medium text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
                     >
                       {orchComboOptions.map((opt) => (
                         <option key={opt.key} value={opt.key}>
@@ -502,6 +503,7 @@ export function ModelPickerSheet({
                     </span>
                     <select
                       aria-label="Executor 模型"
+                      autoComplete="off"
                       value={executorComboKey}
                       disabled={!onUpdateOrchestratorSettings}
                       onChange={(e) => {
@@ -514,7 +516,7 @@ export function ModelPickerSheet({
                           },
                         });
                       }}
-                      className="h-9 w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[12.5px] font-medium text-[var(--text-primary)] outline-none"
+                      className="h-10 w-full rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[16px] font-medium text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
                     >
                       {orchComboOptions.map((opt) => (
                         <option key={opt.key} value={opt.key}>
@@ -539,7 +541,7 @@ export function ModelPickerSheet({
                 <button
                   type="button"
                   onClick={() => onSelectModel(CUSTOM_ORCHESTRATOR_MODEL_ID, null)}
-                  className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--accent-brand)]"
+                  className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--accent-brand)] transition enabled:active:scale-[0.96]"
                 >
                   切换至可配置双模型 Orchestrator →
                 </button>
@@ -559,7 +561,7 @@ export function ModelPickerSheet({
                       key={lvl.value}
                       type="button"
                       onClick={() => onSelectThoughtLevel(lvl.value)}
-                      className={`rounded-full border px-3 py-1 text-[12px] font-semibold transition active:scale-95 ${
+                      className={`rounded-full border px-3 py-1 text-[12px] font-semibold transition enabled:active:scale-[0.96] ${
                         active
                           ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
                           : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
@@ -574,14 +576,16 @@ export function ModelPickerSheet({
           ) : null}
 
           {selectableModels.length > 5 ? (
-            <div className="flex h-9 items-center gap-2 rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5">
+            <div className="flex h-10 items-center gap-2 rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5">
               <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
               <input
                 type="search"
+                aria-label="筛选模型"
+                autoComplete="off"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="筛选模型…"
-                className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+                className="min-w-0 flex-1 rounded-[6px] bg-transparent text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
               />
             </div>
           ) : null}
@@ -616,7 +620,7 @@ export function ModelPickerSheet({
                         onClose();
                       }
                     }}
-                    className={`flex items-center justify-between gap-2 rounded-[13px] border px-3 py-2.5 text-left transition active:scale-[0.99] ${
+                    className={`flex items-center justify-between gap-2 rounded-[13px] border px-3 py-2.5 text-left transition enabled:active:scale-[0.96] ${
                       selected
                         ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)]"
                         : "border-[var(--border-hairline)] bg-[var(--bg-subtle)]"

@@ -32,7 +32,7 @@ import {
   Volume2,
   Wifi,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { QuotaSummaryPanel } from "../components/QuotaSheet.tsx";
 import { showToast } from "../components/ToastHost.tsx";
 import { createApiClient } from "../services/apiClient.ts";
@@ -102,6 +102,32 @@ function getLatencyTextClass(ms: number | null | undefined): string {
   return "text-[var(--status-error-fg)]";
 }
 
+type MobileCapabilityKey = keyof ReturnType<typeof useMobileStore.getState>["capabilities"];
+
+const CAPABILITY_ITEMS: ReadonlyArray<{ key: MobileCapabilityKey; label: string }> = [
+  { key: "projects", label: "项目" },
+  { key: "models", label: "模型" },
+  { key: "createSession", label: "新建会话" },
+  { key: "updateSession", label: "配置更新" },
+  { key: "diff", label: "只读 Diff" },
+  { key: "plans", label: "Plan" },
+  { key: "approvals", label: "审批" },
+  { key: "translateThought", label: "中文思考" },
+  { key: "voiceTranscribe", label: "语音听写" },
+  { key: "voiceSynthesize", label: "神经音色" },
+  { key: "attachments", label: "附件上传" },
+  { key: "quota", label: "额度查询" },
+  { key: "promptQueue", label: "排队引导" },
+  { key: "contextPicker", label: "上下文补全" },
+  { key: "snapshots", label: "快照回滚" },
+  { key: "files", label: "文件浏览" },
+  { key: "bgProcesses", label: "后台日志" },
+  { key: "worktree", label: "Worktree" },
+  { key: "gitCommit", label: "Git 提交" },
+  { key: "preview", label: "本地预览" },
+  { key: "visualRenders", label: "内联图表" },
+];
+
 export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const hosts = useMobileStore((s) => s.hosts);
   const activeHostId = useMobileStore((s) => s.activeHostId);
@@ -166,8 +192,28 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
     null,
   );
   const [liveTesting, setLiveTesting] = useState(false);
+  const liveTestTimerRef = useRef<number | null>(null);
   const [e2eeFingerprints, setE2eeFingerprints] = useState<Record<string, string>>({});
   const attemptedE2eeKeysRef = useRef<Set<string>>(new Set());
+
+  const clearLiveTestTimer = useCallback(() => {
+    if (liveTestTimerRef.current !== null) {
+      window.clearTimeout(liveTestTimerRef.current);
+      liveTestTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearLiveTestTimer();
+    };
+  }, [clearLiveTestTimer]);
+
+  useEffect(() => {
+    if (notificationPrefs.liveActivity === false) {
+      clearLiveTestTimer();
+    }
+  }, [notificationPrefs.liveActivity, clearLiveTestTimer]);
 
   const mobileBridge = getMobileBridge();
   const isAndroidNative = mobileBridge.mode === "native" && mobileBridge.platform === "android";
@@ -332,31 +378,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
     }
   };
 
-  const capabilityItems: Array<{ key: keyof typeof capabilities; label: string }> = [
-    { key: "projects", label: "项目" },
-    { key: "models", label: "模型" },
-    { key: "createSession", label: "新建会话" },
-    { key: "updateSession", label: "配置更新" },
-    { key: "diff", label: "只读 Diff" },
-    { key: "plans", label: "Plan" },
-    { key: "approvals", label: "审批" },
-    { key: "translateThought", label: "中文思考" },
-    { key: "voiceTranscribe", label: "语音听写" },
-    { key: "voiceSynthesize", label: "神经音色" },
-    { key: "attachments", label: "附件上传" },
-    { key: "quota", label: "额度查询" },
-    { key: "promptQueue", label: "排队引导" },
-    { key: "contextPicker", label: "上下文补全" },
-    { key: "snapshots", label: "快照回滚" },
-    { key: "files", label: "文件浏览" },
-    { key: "bgProcesses", label: "后台日志" },
-    { key: "worktree", label: "Worktree" },
-    { key: "gitCommit", label: "Git 提交" },
-    { key: "preview", label: "本地预览" },
-    { key: "visualRenders", label: "内联图表" },
-  ];
-
-  const enabledCapCount = capabilityItems.filter((item) => Boolean(capabilities[item.key])).length;
+  const enabledCapCount = CAPABILITY_ITEMS.filter((item) => Boolean(capabilities[item.key])).length;
 
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg-canvas)] px-4 py-4">
@@ -383,7 +405,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               <button
                 type="button"
                 onClick={() => setTheme("light")}
-                className={`inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-semibold transition ${
+                className={`inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-semibold transition enabled:active:scale-[0.96] ${
                   theme === "light"
                     ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
                     : "text-[var(--text-muted)]"
@@ -395,7 +417,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               <button
                 type="button"
                 onClick={() => setTheme("dark")}
-                className={`inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-semibold transition ${
+                className={`inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-[11.5px] font-semibold transition enabled:active:scale-[0.96] ${
                   theme === "dark"
                     ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)]"
                     : "text-[var(--text-muted)]"
@@ -441,7 +463,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                   key={item.id}
                   type="button"
                   onClick={() => setPalette(item.id)}
-                  className={`flex items-center gap-2.5 rounded-[11px] border px-2.5 py-2 text-left transition active:scale-[0.98] ${
+                  className={`flex items-center gap-2.5 rounded-[11px] border px-2.5 py-2 text-left transition enabled:active:scale-[0.96] ${
                     active
                       ? "border-[var(--accent-neutral)] bg-[var(--bg-active)] text-[var(--text-primary)]"
                       : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
@@ -494,7 +516,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
             <button
               type="button"
               onClick={() => setVoiceEngine("desktop")}
-              className={`inline-flex h-8 items-center justify-center gap-1 rounded-[8px] px-2 text-[11.5px] font-semibold transition ${
+              className={`inline-flex h-8 items-center justify-center gap-1 rounded-[8px] px-2 text-[11.5px] font-semibold transition enabled:active:scale-[0.96] ${
                 voiceEngine === "desktop"
                   ? "bg-[var(--bg-surface)] text-[var(--accent-brand)] shadow-[var(--shadow-card)]"
                   : "text-[var(--text-muted)]"
@@ -506,7 +528,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
             <button
               type="button"
               onClick={() => setVoiceEngine("device")}
-              className={`inline-flex h-8 items-center justify-center gap-1 rounded-[8px] px-2 text-[11.5px] font-semibold transition ${
+              className={`inline-flex h-8 items-center justify-center gap-1 rounded-[8px] px-2 text-[11.5px] font-semibold transition enabled:active:scale-[0.96] ${
                 voiceEngine === "device"
                   ? "bg-[var(--bg-surface)] text-[var(--accent-brand)] shadow-[var(--shadow-card)]"
                   : "text-[var(--text-muted)]"
@@ -532,7 +554,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                   key={item.code}
                   type="button"
                   onClick={() => setVoiceLanguage(item.code)}
-                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition active:scale-95 ${
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition enabled:active:scale-[0.96] ${
                     voiceLanguage === item.code
                       ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
                       : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
@@ -568,7 +590,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
             <button
               type="button"
               onClick={() => setTtsPickerOpen((v) => !v)}
-              className="flex h-9 w-full items-center justify-between gap-2 rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 text-[12px] text-[var(--text-primary)] active:scale-[0.99]"
+              className="flex h-9 w-full items-center justify-between gap-2 rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 text-[12px] text-[var(--text-primary)] transition enabled:active:scale-[0.96]"
             >
               <span className="flex min-w-0 items-center gap-1.5 truncate">
                 {shouldUseDesktopNeuralVoice(voiceTtsVoice) ? (
@@ -639,7 +661,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                               preset.id,
                             )
                           }
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--accent-brand)] active:scale-95"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--accent-brand)] transition enabled:active:scale-[0.96]"
                         >
                           <Volume2
                             className={`h-3.5 w-3.5 ${playingThis ? "animate-pulse" : ""}`}
@@ -685,7 +707,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                   key={rate}
                   type="button"
                   onClick={() => setVoiceTtsRate(rate)}
-                  className={`rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium transition active:scale-95 ${
+                  className={`rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium transition enabled:active:scale-[0.96] ${
                     Math.abs(voiceTtsRate - rate) < 0.05
                       ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
                       : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
@@ -702,7 +724,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                     getMobileVoiceSampleText(voiceTtsVoice, voiceLanguage),
                   )
                 }
-                className="ml-1 inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--text-primary)] active:scale-95"
+                className="ml-1 inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--text-primary)] transition enabled:active:scale-[0.96]"
               >
                 <Volume2 className="h-3 w-3 text-[var(--accent-brand)]" />
                 <span>{speakingBlockId === "__voice_preview__" ? "停止" : "试听"}</span>
@@ -859,7 +881,9 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                       .then((res) => {
                         if (res.ok) {
                           showToast("已发送流体云演示通知，请查看顶部状态栏或锁屏", "success");
-                          window.setTimeout(() => {
+                          clearLiveTestTimer();
+                          liveTestTimerRef.current = window.setTimeout(() => {
+                            liveTestTimerRef.current = null;
                             void mobileBridge
                               .updateLiveActivity?.({
                                 phase: "completed",
@@ -890,7 +914,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                       })
                       .finally(() => setLiveTesting(false));
                   }}
-                  className="inline-flex h-7.5 items-center gap-1 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] active:scale-95 disabled:opacity-45"
+                  className="inline-flex h-7.5 items-center gap-1 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] transition enabled:active:scale-[0.96] disabled:opacity-45"
                 >
                   <Sparkles className="h-3 w-3 text-[var(--accent-brand)]" />
                   <span>{liveTesting ? "发送中…" : "测试流体云"}</span>
@@ -905,7 +929,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                       }
                     });
                   }}
-                  className="inline-flex h-7.5 items-center gap-1 rounded-[9px] border border-[var(--border-accent)] bg-[var(--accent-brand-soft)] px-2.5 text-[11px] font-medium text-[var(--accent-brand)] active:scale-95"
+                  className="inline-flex h-7.5 items-center gap-1 rounded-[9px] border border-[var(--border-accent)] bg-[var(--accent-brand-soft)] px-2.5 text-[11px] font-medium text-[var(--accent-brand)] transition enabled:active:scale-[0.96]"
                 >
                   <Bell className="h-3 w-3" />
                   <span>去开启流体云权限</span>
@@ -952,7 +976,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                 onChange={(e) => setBarkPush((prev) => ({ ...prev, barkUrl: e.target.value }))}
                 placeholder="https://api.day.app/你的Key（或自建 Bark 地址）"
                 aria-label="Bark 推送 URL"
-                className="h-9 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 font-mono text-[12px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
+                className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 font-mono text-[16px] text-[var(--text-primary)] placeholder:text-[13px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
               />
 
               <div className="flex items-center justify-between gap-2">
@@ -994,7 +1018,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                         })
                         .finally(() => setBarkTesting(false));
                     }}
-                    className="inline-flex h-8 items-center gap-1 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] active:scale-95 disabled:opacity-45"
+                    className="inline-flex h-8 items-center gap-1 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition enabled:active:scale-[0.96] disabled:opacity-45"
                   >
                     <Send className="h-3 w-3" />
                     <span>{barkTesting ? "发送中…" : "测试"}</span>
@@ -1029,7 +1053,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                         })
                         .finally(() => setBarkSaving(false));
                     }}
-                    className="btn-cobalt inline-flex h-8 items-center rounded-[10px] px-3 text-[11.5px] font-semibold active:scale-95 disabled:opacity-45"
+                    className="btn-cobalt inline-flex h-8 items-center rounded-[10px] px-3 text-[11.5px] font-semibold transition enabled:active:scale-[0.96] disabled:opacity-45"
                   >
                     <span>{barkSaving ? "保存中…" : "保存"}</span>
                   </button>
@@ -1082,7 +1106,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-medium text-[var(--text-muted)]">延迟与能力</span>
               <span className="rounded-full bg-[var(--accent-brand-soft)] px-2 py-0.5 font-mono text-[10px] font-bold text-[var(--accent-brand)]">
-                {enabledCapCount}/{capabilityItems.length}
+                {enabledCapCount}/{CAPABILITY_ITEMS.length}
               </span>
             </div>
             <div className="mt-2.5">
@@ -1094,7 +1118,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                   : "未测速"}
               </div>
               <div className="mt-1 truncate text-[11.5px] text-[var(--text-muted)]">
-                服务端已启能力 {enabledCapCount}/{capabilityItems.length}
+                服务端已启能力 {enabledCapCount}/{CAPABILITY_ITEMS.length}
               </div>
             </div>
           </div>
@@ -1109,7 +1133,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
             <button
               type="button"
               onClick={() => onOpenPairNew()}
-              className="inline-flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-semibold text-[var(--accent-brand)] transition hover:bg-[var(--accent-brand-soft)] active:scale-95"
+              className="inline-flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-semibold text-[var(--accent-brand)] transition hover:bg-[var(--accent-brand-soft)] enabled:active:scale-[0.96]"
             >
               <Plus className="h-3.5 w-3.5 stroke-[2.3]" />
               <span>新增主机</span>
@@ -1142,7 +1166,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                       });
                     }}
                     aria-label="刷新云端主机"
-                    className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[9px] active:scale-95 disabled:opacity-50"
+                    className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[9px] transition enabled:active:scale-[0.96] disabled:opacity-50"
                   >
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${relayLoading ? "animate-spin text-[var(--accent-brand)]" : ""}`}
@@ -1155,7 +1179,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                       showToast("已退出云端中继账号", "default");
                     }}
                     aria-label="退出云端账号"
-                    className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[9px] text-[var(--text-muted)] hover:text-[var(--status-error)] active:scale-95"
+                    className="porcelain-icon-btn inline-flex h-8 w-8 items-center justify-center rounded-[9px] text-[var(--text-muted)] transition hover:text-[var(--status-error)] enabled:active:scale-[0.96]"
                   >
                     <LogOut className="h-3.5 w-3.5" />
                   </button>
@@ -1208,7 +1232,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                               showToast(err instanceof Error ? err.message : String(err), "error");
                             });
                         }}
-                        className="shrink-0 rounded-[8px] bg-[var(--accent-brand-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-brand)] active:opacity-80 disabled:opacity-45"
+                        className="shrink-0 rounded-[8px] bg-[var(--accent-brand-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-brand)] transition enabled:active:scale-[0.96] disabled:opacity-45"
                       >
                         {rh.online ? "直连" : "离线"}
                       </button>
@@ -1225,7 +1249,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               <button
                 type="button"
                 onClick={() => onOpenPairNew()}
-                className="btn-cobalt mt-3 inline-flex h-9 items-center gap-1.5 rounded-[11px] px-4 text-[12.5px] font-semibold active:scale-95"
+                className="btn-cobalt mt-3 inline-flex h-9 items-center gap-1.5 rounded-[11px] px-4 text-[12.5px] font-semibold transition enabled:active:scale-[0.96]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>配对第一台主机</span>
@@ -1264,7 +1288,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                         type="button"
                         onClick={() => void handleSelectHost(host)}
                         disabled={isSwitching}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left active:opacity-80 disabled:opacity-60"
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left transition enabled:active:scale-[0.96] disabled:opacity-60"
                       >
                         <span className={`h-2 w-2 shrink-0 rounded-full ${rowDotClass}`} />
                         <span className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
@@ -1322,7 +1346,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                             disabled={isSwitching}
                             aria-label={host.token ? `切换至 ${host.name}` : `配对 ${host.name}`}
                             title={host.token ? "切换主机" : "去配对"}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
                           >
                             {isSwitching ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-brand)]" />
@@ -1338,7 +1362,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                           disabled={isProbing}
                           aria-label={`测速 ${host.name}`}
                           title="连通测速"
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
                         >
                           {isProbing ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-brand)]" />
@@ -1352,7 +1376,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                           onClick={() => onOpenPairNew({ baseUrl: host.baseUrl, name: host.name })}
                           aria-label={`重新配对 ${host.name}`}
                           title="重新配对"
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
                         >
                           <KeyRound className="h-3.5 w-3.5" />
                         </button>
@@ -1365,7 +1389,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                           }}
                           aria-label={`删除 ${host.name}`}
                           title="删除主机"
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-muted)] transition hover:bg-[var(--status-error-soft)] hover:text-[var(--status-error)]"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--text-muted)] transition hover:bg-[var(--status-error-soft)] hover:text-[var(--status-error)] enabled:active:scale-[0.96]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1469,11 +1493,11 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[12.5px] text-[var(--text-secondary)]">服务端能力</span>
                 <span className="font-mono text-[11px] font-semibold text-[var(--accent-brand)]">
-                  {enabledCapCount}/{capabilityItems.length}
+                  {enabledCapCount}/{CAPABILITY_ITEMS.length}
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {capabilityItems.map((item) => {
+                {CAPABILITY_ITEMS.map((item) => {
                   const enabled = Boolean(capabilities[item.key]);
                   return (
                     <span
@@ -1507,7 +1531,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                 void syncAll().then(() => showToast("已同步全部远程状态", "success"));
               }}
               disabled={syncing || !activeHost?.token}
-              className="porcelain-card flex h-10 items-center justify-center gap-1.5 rounded-[12px] px-3 text-[12.5px] font-semibold text-[var(--text-primary)] transition active:scale-[0.98] disabled:opacity-40"
+              className="porcelain-card flex h-10 items-center justify-center gap-1.5 rounded-[12px] px-3 text-[12.5px] font-semibold text-[var(--text-primary)] transition enabled:active:scale-[0.96] disabled:opacity-40"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 text-[var(--accent-brand)] ${syncing ? "animate-spin" : ""}`}
@@ -1522,7 +1546,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                 showToast("已触发实时通道重连", "default");
               }}
               disabled={!activeHost?.token}
-              className="porcelain-card flex h-10 items-center justify-center gap-1.5 rounded-[12px] px-3 text-[12.5px] font-semibold text-[var(--text-primary)] transition active:scale-[0.98] disabled:opacity-40"
+              className="porcelain-card flex h-10 items-center justify-center gap-1.5 rounded-[12px] px-3 text-[12.5px] font-semibold text-[var(--text-primary)] transition enabled:active:scale-[0.96] disabled:opacity-40"
             >
               <Wifi className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
               <span>重连实时流</span>
@@ -1534,7 +1558,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               type="button"
               onClick={() => void handleLogout()}
               disabled={loggingOut}
-              className="flex h-10 w-full items-center justify-center gap-1.5 rounded-[12px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-4 text-[12.5px] font-semibold text-[var(--status-error-fg)] transition active:scale-[0.985] disabled:opacity-45"
+              className="flex h-10 w-full items-center justify-center gap-1.5 rounded-[12px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-4 text-[12.5px] font-semibold text-[var(--status-error-fg)] transition enabled:active:scale-[0.96] disabled:opacity-45"
             >
               {loggingOut ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

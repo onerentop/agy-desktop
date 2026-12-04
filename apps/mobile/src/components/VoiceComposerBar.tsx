@@ -381,9 +381,17 @@ export function VoiceDictationTray({
   return (
     <div className="mx-auto mb-2 w-full max-w-2xl">
       {phase === "recording" ? (
-        <div className="porcelain-card animate-fade-in rounded-[18px] border border-[var(--border-accent)] bg-[var(--bg-surface)] px-3 py-2.5 shadow-[var(--shadow-card)]">
+        <div
+          role="status"
+          aria-live="polite"
+          className="porcelain-card animate-fade-in rounded-[18px] border border-[var(--border-accent)] bg-[var(--bg-surface)] px-3 py-2.5 shadow-[var(--shadow-card)]"
+        >
           {partialText ? (
-            <div className="mb-2 rounded-[10px] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12.5px] leading-relaxed text-[var(--text-primary)]">
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-2 rounded-[10px] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12.5px] leading-relaxed text-[var(--text-primary)]"
+            >
               {partialText}
             </div>
           ) : null}
@@ -411,9 +419,10 @@ export function VoiceDictationTray({
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
+                aria-label="切换听写语言"
                 onClick={controller.cycleLanguage}
                 title="点击切换听写语言"
-                className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] active:scale-95"
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] transition enabled:active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
               >
                 {activeEngine === "desktop" ? (
                   <Cloud className="h-3 w-3 text-[var(--accent-brand)]" />
@@ -427,7 +436,7 @@ export function VoiceDictationTray({
                 type="button"
                 aria-label="取消录音"
                 onClick={() => void controller.cancel()}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)] transition active:scale-95"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)] transition enabled:active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -436,7 +445,7 @@ export function VoiceDictationTray({
                 type="button"
                 aria-label="完成并填入草稿"
                 onClick={() => void controller.finish()}
-                className="btn-cobalt inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition active:scale-95"
+                className="btn-cobalt inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition enabled:active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
               >
                 <Check className="h-3.5 w-3.5 stroke-[2.5]" />
                 <span>填入</span>
@@ -453,7 +462,11 @@ export function VoiceDictationTray({
           </div>
         </div>
       ) : phase === "transcribing" ? (
-        <div className="porcelain-card animate-fade-in flex items-center justify-between gap-2 rounded-[16px] border border-[var(--border-accent)] bg-[var(--accent-brand-soft)] px-3.5 py-2 text-[12px] font-medium text-[var(--accent-brand-text)]">
+        <div
+          role="status"
+          aria-live="polite"
+          className="porcelain-card animate-fade-in flex items-center justify-between gap-2 rounded-[16px] border border-[var(--border-accent)] bg-[var(--accent-brand-soft)] px-3.5 py-2 text-[12px] font-medium text-[var(--accent-brand-text)]"
+        >
           <span className="inline-flex items-center gap-2">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
             <span>正在通过桌面端高精度引擎转写语音…</span>
@@ -470,7 +483,7 @@ export function VoiceDictationTray({
               <button
                 type="button"
                 onClick={onSwitchToDevice}
-                className="rounded-full border border-[var(--status-error-border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--text-primary)] active:scale-95"
+                className="rounded-full border border-[var(--status-error-border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--text-primary)] transition enabled:active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
               >
                 切本机识别
               </button>
@@ -479,7 +492,7 @@ export function VoiceDictationTray({
               type="button"
               aria-label="关闭语音提示"
               onClick={controller.clearError}
-              className="rounded-full p-0.5 opacity-75 hover:opacity-100"
+              className="rounded-full p-0.5 opacity-75 transition hover:opacity-100 enabled:active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -513,7 +526,7 @@ export function VoiceMicButton({
           void controller.start();
         }
       }}
-      className={`inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:opacity-40 ${
+      className={`inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full transition enabled:active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] disabled:opacity-40 ${
         isRecording
           ? "border border-[var(--status-error-border)] bg-[var(--status-error-soft)] text-[var(--status-error)]"
           : isTranscribing

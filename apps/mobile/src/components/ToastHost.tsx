@@ -72,12 +72,13 @@ export function ToastHost() {
 
   const activeMeta = toast ? toneMeta[toast.tone] : null;
   const Icon = activeMeta?.Icon ?? Info;
+  const isError = toast?.tone === "error";
 
   return (
     <div
       className="pointer-events-none fixed inset-x-0 top-[calc(var(--safe-top)+62px)] z-[90] flex justify-center px-4"
-      role="status"
-      aria-live="polite"
+      role={isError ? "alert" : "status"}
+      aria-live={isError ? "assertive" : "polite"}
     >
       {toast && activeMeta ? (
         <div

@@ -95,7 +95,7 @@ export function TopBar({
             type="button"
             onClick={onToggleDrawer}
             aria-label="打开项目与会话列表"
-            className="porcelain-icon-btn relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] transition hover:text-[var(--text-primary)] active:scale-95 lg:hidden"
+            className="porcelain-icon-btn relative inline-flex h-10 w-10 min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-[11px] transition hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] enabled:active:scale-[0.96] lg:hidden"
           >
             <Menu className="h-[18px] w-[18px] stroke-[1.9]" />
             {pendingApprovalCount > 0 ? (
@@ -109,7 +109,7 @@ export function TopBar({
             <button
               type="button"
               onClick={handleStatusClick}
-              className="flex min-h-[38px] min-w-0 flex-1 flex-col justify-center rounded-[10px] px-1 text-left transition-colors active:bg-[var(--bg-hover)]"
+              className="flex min-h-[40px] min-w-0 flex-1 flex-col justify-center rounded-[10px] px-1 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] active:bg-[var(--bg-hover)] enabled:active:scale-[0.96]"
             >
               <div className="truncate text-[14.5px] font-bold leading-tight tracking-[-0.015em] text-[var(--text-primary)]">
                 {tabTitles.chat}
@@ -162,7 +162,7 @@ export function TopBar({
               onClick={onOpenQuota}
               aria-label="查看模型额度"
               title="查看模型剩余额度"
-              className={`porcelain-icon-btn inline-flex h-9 items-center gap-1 rounded-[11px] px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${quotaToneClass}`}
+              className={`porcelain-icon-btn inline-flex h-10 min-h-[40px] items-center gap-1 rounded-[11px] px-2.5 text-[11.5px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] enabled:active:scale-[0.96] ${quotaToneClass}`}
             >
               <Gauge className="h-3.5 w-3.5 shrink-0" />
               <span className="font-mono tabular-nums">
@@ -178,7 +178,7 @@ export function TopBar({
               showToast(theme === "light" ? "已切换至深夜模式" : "已切换至晨雾瓷白", "default");
             }}
             aria-label={theme === "light" ? "切换深夜模式" : "切换晨雾瓷白"}
-            className="porcelain-icon-btn inline-flex h-9 w-9 items-center justify-center rounded-[11px] transition hover:text-[var(--text-primary)] active:scale-95"
+            className="porcelain-icon-btn inline-flex h-10 w-10 min-h-[40px] min-w-[40px] items-center justify-center rounded-[11px] transition hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] enabled:active:scale-[0.96]"
           >
             {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
           </button>
@@ -187,7 +187,7 @@ export function TopBar({
             type="button"
             onClick={onOpenNewSession}
             aria-label="新建会话"
-            className="porcelain-icon-btn inline-flex h-9 w-9 items-center justify-center rounded-[11px] transition hover:text-[var(--accent-brand)] active:scale-95"
+            className="porcelain-icon-btn inline-flex h-10 w-10 min-h-[40px] min-w-[40px] items-center justify-center rounded-[11px] transition hover:text-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] enabled:active:scale-[0.96]"
           >
             <Plus className="h-[18px] w-[18px] stroke-[2.1]" />
           </button>

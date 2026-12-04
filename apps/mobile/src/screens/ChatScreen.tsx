@@ -39,7 +39,11 @@ import {
 import {
   type ChangeEvent,
   Fragment,
+  lazy,
+  memo,
+  Suspense,
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -65,7 +69,6 @@ import {
   MobileProcessDisclosure,
 } from "../components/MobileProcessDisclosure.tsx";
 import { MobileToolImageGallery } from "../components/MobileToolImageGallery.tsx";
-import { SessionTopologySheet } from "../components/MobileTopologyGraph.tsx";
 import { PromptQueueBar } from "../components/PromptQueueBar.tsx";
 import { showToast } from "../components/ToastHost.tsx";
 import { TodoListSheet, TodoProgressStrip } from "../components/TodoListSheet.tsx";
@@ -97,6 +100,12 @@ import {
 
 export { isLikelyEnglishThought, normalizeLegacyTurnBlockOrder };
 
+const LazySessionTopologySheet = lazy(() =>
+  import("../components/MobileTopologyGraph.tsx").then((m) => ({
+    default: m.SessionTopologySheet,
+  })),
+);
+
 interface ChatScreenProps {
   controlsOpen: boolean;
   onToggleControls?: () => void;
@@ -117,7 +126,28 @@ function buildQuoteExcerpt(rawText: string): string {
     .join("\n");
 }
 
-function TranscriptBlockView({
+const LiveStreamBubble = memo(function LiveStreamBubble({
+  text,
+  active,
+}: {
+  text: string;
+  active: boolean;
+}) {
+  const deferredText = useDeferredValue(text);
+  return (
+    <div className="min-w-0 py-0.5">
+      <MarkdownView text={deferredText} />
+      {active ? (
+        <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-brand-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-brand)]">
+          <span className="animate-agy-breathe h-1.5 w-1.5 rounded-full bg-[var(--accent-brand)]" />
+          <span>正在输出…</span>
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+const TranscriptBlockView = memo(function TranscriptBlockView({
   block,
   onQuote,
   searchMatched = false,
@@ -128,15 +158,15 @@ function TranscriptBlockView({
   searchMatched?: boolean;
   searchCurrent?: boolean;
 }) {
-  const speakingBlockId = useMobileStore((s) => s.speakingBlockId);
+  const isSpeakingThis = useMobileStore((s) => s.speakingBlockId === block.id);
   const speakBlock = useMobileStore((s) => s.speakBlock);
   const [copied, setCopied] = useState(false);
   const payload = (block.payload ?? {}) as Record<string, unknown>;
 
   const highlightRing = searchCurrent
-    ? "rounded-[14px] ring-2 ring-[var(--accent-brand)] bg-[var(--accent-brand-soft)]/35 px-2 py-1"
+    ? "rounded-[14px] ring-2 ring-[var(--accent-brand)] bg-[var(--accent-brand-soft)]/35"
     : searchMatched
-      ? "rounded-[14px] ring-1 ring-[var(--status-warning)]/60 bg-[var(--status-warning-soft)]/35 px-2 py-1"
+      ? "rounded-[14px] ring-1 ring-[var(--status-warning)]/60 bg-[var(--status-warning-soft)]/35"
       : "";
 
   if (block.kind === "text") {
@@ -169,7 +199,7 @@ function TranscriptBlockView({
       return (
         <div
           data-block-id={block.id}
-          className={`flex flex-col items-end gap-1.5 pt-1 transition-all ${highlightRing}`}
+          className={`flex flex-col items-end gap-1.5 pt-1 transition-[box-shadow,background-color] [content-visibility:auto] ${highlightRing}`}
         >
           {imageAttachments.length > 0 ? (
             <MobileToolImageGallery
@@ -195,7 +225,7 @@ function TranscriptBlockView({
           {text ? (
             <div className="selectable-content max-w-[85%] rounded-[20px] rounded-br-[6px] bg-[var(--user-bubble-bg)] px-4 py-2.5 text-[14.5px] leading-[1.56] tracking-[-0.005em] whitespace-pre-wrap break-words text-[var(--user-bubble-fg)] shadow-[var(--shadow-user)]">
               {isSteered ? (
-                <span className="mr-1.5 inline-flex items-center rounded-full bg-amber-500/20 px-2 py-0.5 align-middle text-[10px] font-semibold text-amber-200">
+                <span className="mr-1.5 inline-flex items-center rounded-full border border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] px-2 py-0.5 align-middle text-[10px] font-semibold text-[var(--status-warning-fg)]">
                   引导
                 </span>
               ) : null}
@@ -210,7 +240,7 @@ function TranscriptBlockView({
       return (
         <div
           data-block-id={block.id}
-          className={`flex items-center gap-3 py-1 text-[11.5px] text-[var(--text-muted)] ${highlightRing}`}
+          className={`flex items-center gap-3 py-1 text-[11.5px] text-[var(--text-muted)] transition-[box-shadow,background-color] [content-visibility:auto] ${highlightRing}`}
         >
           <span className="hairline-t h-px flex-1" />
           <span className="shrink-0">{text}</span>
@@ -218,7 +248,6 @@ function TranscriptBlockView({
         </div>
       );
     }
-    const isSpeakingThis = speakingBlockId === block.id;
     const handleCopy = async () => {
       const bridge = getMobileBridge();
       const ok = bridge.copyText ? await bridge.copyText(text) : false;
@@ -231,14 +260,17 @@ function TranscriptBlockView({
       }
     };
     return (
-      <div data-block-id={block.id} className={`min-w-0 py-0.5 transition-all ${highlightRing}`}>
+      <div
+        data-block-id={block.id}
+        className={`min-w-0 py-0.5 transition-[box-shadow,background-color] [content-visibility:auto] ${highlightRing}`}
+      >
         <MarkdownView text={text} />
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             aria-label={isSpeakingThis ? "停止朗读" : "朗读回复"}
             onClick={() => void speakBlock(block.id, text)}
-            className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[10.5px] font-medium transition active:scale-95 ${
+            className={`inline-flex min-h-[28px] items-center gap-1 rounded-full border px-2.5 text-[10.5px] font-medium transition enabled:active:scale-[0.96] ${
               isSpeakingThis
                 ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
                 : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -261,7 +293,7 @@ function TranscriptBlockView({
             type="button"
             aria-label="复制回复"
             onClick={() => void handleCopy()}
-            className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 text-[10.5px] font-medium text-[var(--text-muted)] transition active:scale-95 hover:text-[var(--text-primary)]"
+            className="inline-flex min-h-[28px] items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 text-[10.5px] font-medium text-[var(--text-muted)] transition enabled:active:scale-[0.96] hover:text-[var(--text-primary)]"
           >
             {copied ? (
               <>
@@ -281,7 +313,7 @@ function TranscriptBlockView({
               type="button"
               aria-label="引用回复"
               onClick={() => onQuote(text)}
-              className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 text-[10.5px] font-medium text-[var(--text-muted)] transition active:scale-95 hover:text-[var(--text-primary)]"
+              className="inline-flex min-h-[28px] items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 text-[10.5px] font-medium text-[var(--text-muted)] transition enabled:active:scale-[0.96] hover:text-[var(--text-primary)]"
             >
               <Quote className="h-3 w-3" />
               <span>引用</span>
@@ -294,7 +326,7 @@ function TranscriptBlockView({
 
   if (block.kind === "compaction") {
     return (
-      <div className="flex items-center gap-3 py-1 text-[11.5px] text-[var(--text-muted)]">
+      <div className="flex items-center gap-3 py-1 text-[11.5px] text-[var(--text-muted)] [content-visibility:auto]">
         <span className="hairline-t h-px flex-1" />
         <span className="shrink-0">上下文已压缩摘要</span>
         <span className="hairline-t h-px flex-1" />
@@ -305,14 +337,14 @@ function TranscriptBlockView({
   const errMsg = payload.message ?? payload.error;
   if (typeof errMsg === "string" && errMsg.trim()) {
     return (
-      <div className="rounded-[14px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[var(--status-error-fg)]">
+      <div className="rounded-[14px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[var(--status-error-fg)] [content-visibility:auto]">
         {errMsg}
       </div>
     );
   }
 
   return null;
-}
+});
 
 export function ChatScreen({
   controlsOpen,
@@ -411,7 +443,7 @@ export function ChatScreen({
       ev.target.value = "";
       if (files.length === 0) return;
 
-      const existingCount = (attachmentsBySession[draftKey] ?? []).length;
+      const existingCount = (useMobileStore.getState().attachmentsBySession[draftKey] ?? []).length;
       const availableSlots = Math.max(0, MAX_MOBILE_ATTACHMENTS - existingCount);
       if (availableSlots === 0) {
         showToast(`单次最多添加 ${MAX_MOBILE_ATTACHMENTS} 个附件`, "warn");
@@ -422,69 +454,77 @@ export function ChatScreen({
         showToast(`已截取前 ${selected.length} 个附件（上限 ${MAX_MOBILE_ATTACHMENTS} 个）`, "warn");
       }
 
-      for (const file of selected) {
-        const localId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const now = Date.now();
+      const tasks = selected.map((file, idx) => {
+        const localId = `att_${now}_${idx}_${Math.random().toString(36).slice(2, 7)}`;
         const isImg =
           (file.type || "").startsWith("image/") ||
           /\.(png|jpe?g|webp|gif|bmp|heic)$/i.test(file.name);
-        setSessionAttachments(draftKey, (prev) => [
-          ...prev,
-          {
+        return {
+          file,
+          localId,
+          placeholder: {
             localId,
             remoteId: null,
             name: file.name || (isImg ? "图片.jpg" : "附件"),
-            type: isImg ? "image" : "file",
+            type: (isImg ? "image" : "file") as "image" | "file",
             sizeBytes: file.size,
             uploading: true,
           },
-        ]);
+        };
+      });
 
-        try {
-          const prepared = await prepareFileForMobileUpload(file);
-          setSessionAttachments(draftKey, (prev) =>
-            prev.map((item) =>
-              item.localId === localId
-                ? {
-                    ...item,
-                    name: prepared.name,
-                    sizeBytes: prepared.sizeBytes,
-                    previewDataUrl: prepared.previewDataUrl,
-                  }
-                : item,
-            ),
-          );
+      setSessionAttachments(draftKey, (prev) => [...prev, ...tasks.map((t) => t.placeholder)]);
 
-          const uploaded = await uploadAttachment({
-            name: prepared.name,
-            mimeType: prepared.mimeType,
-            dataBase64: prepared.dataBase64,
-            type: prepared.type,
-          });
-          setSessionAttachments(draftKey, (prev) =>
-            prev.map((item) =>
-              item.localId === localId
-                ? {
-                    ...item,
-                    remoteId: uploaded.id,
-                    name: uploaded.name,
-                    sizeBytes: uploaded.sizeBytes,
-                    uploading: false,
-                  }
-                : item,
-            ),
-          );
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          showToast(msg || "附件上传失败", "error");
-          setSessionAttachments(draftKey, (prev) =>
-            prev.map((item) =>
-              item.localId === localId ? { ...item, uploading: false, error: msg } : item,
-            ),
-          );
-        }
-      }
+      await Promise.allSettled(
+        tasks.map(async ({ file, localId }) => {
+          try {
+            const prepared = await prepareFileForMobileUpload(file);
+            setSessionAttachments(draftKey, (prev) =>
+              prev.map((item) =>
+                item.localId === localId
+                  ? {
+                      ...item,
+                      name: prepared.name,
+                      sizeBytes: prepared.sizeBytes,
+                      previewDataUrl: prepared.previewDataUrl,
+                    }
+                  : item,
+              ),
+            );
+
+            const uploaded = await uploadAttachment({
+              name: prepared.name,
+              mimeType: prepared.mimeType,
+              dataBase64: prepared.dataBase64,
+              type: prepared.type,
+            });
+            setSessionAttachments(draftKey, (prev) =>
+              prev.map((item) =>
+                item.localId === localId
+                  ? {
+                      ...item,
+                      remoteId: uploaded.id,
+                      name: uploaded.name,
+                      sizeBytes: uploaded.sizeBytes,
+                      uploading: false,
+                    }
+                  : item,
+              ),
+            );
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            showToast(msg || "附件上传失败", "error");
+            setSessionAttachments(draftKey, (prev) =>
+              prev.map((item) =>
+                item.localId === localId ? { ...item, uploading: false, error: msg } : item,
+              ),
+            );
+          }
+        }),
+      );
     },
-    [attachmentsBySession, draftKey, setSessionAttachments, uploadAttachment],
+    [draftKey, setSessionAttachments, uploadAttachment],
   );
 
   const voiceDictation = useVoiceDictation({
@@ -512,10 +552,12 @@ export function ChatScreen({
     [liveStream],
   );
 
+  const hasLiveText = Boolean(liveStream.text);
+
   const showLiveArea =
     liveStream.active ||
     liveStream.settling ||
-    Boolean(liveStream.text) ||
+    hasLiveText ||
     effectiveLiveTimeline.length > 0;
 
   const mergedLiveEntries = useMemo(() => {
@@ -549,7 +591,7 @@ export function ChatScreen({
       ? filterSupersededLiveBlocks(transcript.blocks, {
           activeRunningTurnId,
           hasLiveProcess: liveProcessEntries.length > 0 || liveVisualRenders.length > 0,
-          hasLiveText: Boolean(liveStream.text),
+          hasLiveText,
         })
       : transcript.blocks;
     return projectMobileTranscriptSegments(filtered, {
@@ -562,7 +604,7 @@ export function ChatScreen({
     activeRunningTurnId,
     liveProcessEntries.length,
     liveVisualRenders.length,
-    liveStream.text,
+    hasLiveText,
   ]);
 
   const sessionPlans = useMemo(
@@ -685,6 +727,7 @@ export function ChatScreen({
     programmaticScrollUntilRef.current = performance.now() + 200;
     setAutoScroll(true);
     setTopologySheetOpen(false);
+    setSearchMatchIdx(0);
   }, [activeSessionId]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: resize textarea whenever draft text changes
@@ -890,13 +933,14 @@ export function ChatScreen({
 
   const handleQuoteBlock = useCallback(
     (text: string) => {
+      const currentDraft = useMobileStore.getState().draftsBySession[draftKey] ?? "";
       const quoted = `${buildQuoteExcerpt(text)}\n\n`;
-      const next = promptValue.trim() ? `${quoted}${promptValue}` : quoted;
+      const next = currentDraft.trim() ? `${quoted}${currentDraft}` : quoted;
       setSessionDraft(draftKey, next);
       setCursorPos(next.length);
       focusComposerAt(next.length);
     },
-    [promptValue, setSessionDraft, draftKey, focusComposerAt],
+    [setSessionDraft, draftKey, focusComposerAt],
   );
 
   const transcriptTodos = transcript.todos ?? [];
@@ -920,10 +964,6 @@ export function ChatScreen({
   const safeSearchIndex =
     matchedBlockIds.length > 0 ? searchMatchIdx % matchedBlockIds.length : 0;
   const activeSearchBlockId = matchedBlockIds[safeSearchIndex] ?? null;
-
-  useEffect(() => {
-    setSearchMatchIdx(0);
-  }, [normalizedSearch, activeSessionId]);
 
   useEffect(() => {
     if (!activeSearchBlockId || !msgListRef.current) return;
@@ -1021,7 +1061,7 @@ export function ChatScreen({
               <button
                 type="button"
                 onClick={() => onJumpToSession(sessionFamily.rootSessionId)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] active:scale-95"
+                className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] transition enabled:active:scale-[0.96]"
               >
                 <ArrowLeft className="h-3 w-3" />
                 <span>主会话</span>
@@ -1054,7 +1094,7 @@ export function ChatScreen({
           <button
             type="button"
             onClick={() => setTopologySheetOpen(true)}
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-accent)] bg-[var(--accent-brand-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-brand-text)] transition active:scale-95"
+            className="inline-flex min-h-[28px] shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-accent)] bg-[var(--accent-brand-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-brand-text)] transition enabled:active:scale-[0.96]"
           >
             <span>拓扑图</span>
             <ChevronRight className="h-3 w-3" />
@@ -1070,19 +1110,26 @@ export function ChatScreen({
         searchOpen ? (
           <div
             data-testid="chat-search-bar"
-            className="hairline-b flex min-h-[40px] shrink-0 items-center gap-1.5 bg-[var(--bg-surface)] px-3 py-1.5"
+            className="hairline-b flex min-h-[44px] shrink-0 items-center gap-1.5 bg-[var(--bg-surface)] px-3 py-1.5"
           >
             <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             <input
               type="search"
               autoFocus
+              autoComplete="off"
+              enterKeyHint="search"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSearchMatchIdx(0);
+              }}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Escape") {
                   e.preventDefault();
                   setSearchOpen(false);
                   setSearchQuery("");
+                  setSearchMatchIdx(0);
                 } else if (e.key === "Enter" && matchedBlockIds.length > 0) {
                   e.preventDefault();
                   setSearchMatchIdx((i) =>
@@ -1094,7 +1141,7 @@ export function ChatScreen({
               }}
               placeholder="搜索当前对话消息…"
               aria-label="搜索当前对话"
-              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+              className="min-w-0 flex-1 rounded-[8px] bg-transparent px-1 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40"
             />
             {normalizedSearch ? (
               <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)] tabular-nums">
@@ -1114,7 +1161,7 @@ export function ChatScreen({
                     : 0,
                 )
               }
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] disabled:opacity-35"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] disabled:opacity-35"
             >
               <ChevronUp className="h-3.5 w-3.5" />
             </button>
@@ -1127,7 +1174,7 @@ export function ChatScreen({
                   matchedBlockIds.length > 0 ? (i + 1) % matchedBlockIds.length : 0,
                 )
               }
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] disabled:opacity-35"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] disabled:opacity-35"
             >
               <ChevronDown className="h-3.5 w-3.5" />
             </button>
@@ -1137,14 +1184,15 @@ export function ChatScreen({
               onClick={() => {
                 setSearchOpen(false);
                 setSearchQuery("");
+                setSearchMatchIdx(0);
               }}
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
         ) : (
-          <div className="hairline-b flex min-h-[30px] shrink-0 items-center justify-between gap-2 bg-[var(--bg-surface)]/75 px-3 py-1">
+          <div className="hairline-b flex min-h-[34px] shrink-0 items-center justify-between gap-2 bg-[var(--bg-surface)]/75 px-3 py-1">
             <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
               {activeProjectName ? (
                 <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-[var(--text-secondary)]">
@@ -1166,7 +1214,7 @@ export function ChatScreen({
                   type="button"
                   onClick={() => setSearchOpen(true)}
                   aria-label="搜索当前对话"
-                  className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] transition active:scale-95"
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition enabled:active:scale-[0.96]"
                 >
                   <Search className="h-3 w-3 text-[var(--text-muted)]" />
                   <span>搜索对话</span>
@@ -1183,7 +1231,7 @@ export function ChatScreen({
                     }
                   }}
                   aria-label="打开工作区工具"
-                  className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] transition active:scale-95"
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition enabled:active:scale-[0.96]"
                 >
                   <FolderCode className="h-3 w-3 text-[var(--accent-brand)]" />
                   <span>工作区工具</span>
@@ -1239,7 +1287,7 @@ export function ChatScreen({
                 <button
                   type="button"
                   onClick={onOpenNewSession}
-                  className="btn-cobalt mt-5 inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-5 text-[13px] font-semibold transition active:scale-[0.98]"
+                  className="btn-cobalt mt-5 inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-5 text-[13px] font-semibold transition enabled:active:scale-[0.96]"
                 >
                   <Plus className="h-4 w-4 stroke-[2.3]" />
                   <span>新建远程会话</span>
@@ -1347,15 +1395,7 @@ export function ChatScreen({
                     ))}
 
                     {liveStream.text ? (
-                      <div className="min-w-0 py-0.5">
-                        <MarkdownView text={liveStream.text} />
-                        {liveStream.active ? (
-                          <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-brand-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-brand)]">
-                            <span className="animate-agy-breathe h-1.5 w-1.5 rounded-full bg-[var(--accent-brand)]" />
-                            <span>正在输出…</span>
-                          </div>
-                        ) : null}
-                      </div>
+                      <LiveStreamBubble text={liveStream.text} active={liveStream.active} />
                     ) : liveStream.active &&
                       liveProcessEntries.length === 0 &&
                       liveVisualRenders.length === 0 ? (
@@ -1381,7 +1421,7 @@ export function ChatScreen({
               setAutoScroll(true);
               scrollToBottom();
             }}
-            className="porcelain-card absolute bottom-3 right-3.5 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--accent-brand)] shadow-[var(--shadow-float)] transition active:scale-95"
+            className="porcelain-card absolute bottom-3 right-3.5 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--accent-brand)] shadow-[var(--shadow-float)] transition enabled:active:scale-[0.96]"
           >
             <ArrowDown className="h-4 w-4" />
           </button>
@@ -1399,7 +1439,7 @@ export function ChatScreen({
               <button
                 type="button"
                 onClick={() => setPlanHistoryOpen((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] active:scale-95"
+                className="inline-flex min-h-[28px] items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition enabled:active:scale-[0.96]"
               >
                 <FileText className="h-3 w-3 text-[var(--accent-brand)]" />
                 <span>方案历史 ({sessionPlans.length})</span>
@@ -1488,7 +1528,7 @@ export function ChatScreen({
                     <img
                       src={att.previewDataUrl}
                       alt={att.name}
-                      className="h-8 w-8 shrink-0 rounded-[7px] object-cover"
+                      className="h-8 w-8 shrink-0 rounded-[7px] object-cover outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
                     />
                   ) : (
                     <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[7px] bg-[var(--bg-surface)] text-[var(--accent-brand)]">
@@ -1514,7 +1554,7 @@ export function ChatScreen({
                     type="button"
                     aria-label={`移除附件 ${att.name}`}
                     onClick={() => handleRemoveAttachment(att.localId)}
-                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-surface)] text-[var(--text-muted)] active:scale-90"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--bg-surface)] text-[var(--text-muted)] transition enabled:active:scale-[0.96]"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -1527,6 +1567,9 @@ export function ChatScreen({
           <textarea
             ref={textareaRef}
             rows={1}
+            aria-label="输入消息"
+            autoComplete="off"
+            enterKeyHint="send"
             value={promptValue}
             onChange={(e) => {
               setSessionDraft(draftKey, e.target.value);
@@ -1537,6 +1580,7 @@ export function ChatScreen({
             onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart ?? promptValue.length)}
             onSelect={(e) => setCursorPos(e.currentTarget.selectionStart ?? promptValue.length)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (
                 (e.ctrlKey || e.metaKey) &&
                 e.key === "Enter" &&
@@ -1553,7 +1597,7 @@ export function ChatScreen({
                   : "输入或语音听写指令（支持 @文件 /命令）…"
                 : "请先选择或新建会话…"
             }
-            className="min-h-[34px] max-h-[132px] w-full resize-none border-0 bg-transparent px-1 py-[4px] text-[14.5px] leading-[1.48] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+            className="min-h-[34px] max-h-[132px] w-full resize-none rounded-[8px] border-0 bg-transparent px-1 py-[4px] text-[16px] leading-[1.48] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40"
           />
 
           {/* Unified Bottom Action Bar: Left (+ Attachment, @, /, Snippets, Mode/Perm, Model) | Right (Mic, Send/Queue/Stop) */}
@@ -1571,7 +1615,7 @@ export function ChatScreen({
                   }
                   setAttachmentSheetOpen(true);
                 }}
-                className="inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition active:scale-95 disabled:opacity-40"
+                className="inline-flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] disabled:opacity-40"
               >
                 <Paperclip className="h-[15px] w-[15px]" />
               </button>
@@ -1582,7 +1626,7 @@ export function ChatScreen({
                 aria-label="引用项目文件"
                 title="输入 @ 检索项目文件"
                 onClick={() => handleInsertTriggerPrefix("@")}
-                className="inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition active:scale-95 disabled:opacity-40"
+                className="inline-flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] disabled:opacity-40"
               >
                 <AtSign className="h-[14px] w-[14px]" />
               </button>
@@ -1593,7 +1637,7 @@ export function ChatScreen({
                 aria-label="命令与 Skills"
                 title="输入 / 呼出命令与 Skills"
                 onClick={() => handleInsertTriggerPrefix("/")}
-                className="inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition active:scale-95 disabled:opacity-40"
+                className="inline-flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] disabled:opacity-40"
               >
                 <Slash className="h-[13.5px] w-[13.5px]" />
               </button>
@@ -1604,7 +1648,7 @@ export function ChatScreen({
                 aria-label="快捷指令"
                 title="常用快捷指令模板"
                 onClick={() => setSnippetsSheetOpen(true)}
-                className="inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--accent-brand)] transition active:scale-95 disabled:opacity-40"
+                className="inline-flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--accent-brand)] transition enabled:active:scale-[0.96] disabled:opacity-40"
               >
                 <Zap className="h-[14px] w-[14px]" />
               </button>
@@ -1615,7 +1659,7 @@ export function ChatScreen({
                     type="button"
                     aria-label="切换模式与权限"
                     onClick={() => setModeSheetOpen(true)}
-                    className={`inline-flex h-[32px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-semibold transition active:scale-95 ${
+                    className={`inline-flex h-[36px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-semibold transition enabled:active:scale-[0.96] ${
                       activeSession.mode === "plan"
                         ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
                         : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-primary)]"
@@ -1633,7 +1677,7 @@ export function ChatScreen({
                     type="button"
                     aria-label="切换模型与思考深度"
                     onClick={() => setModelSheetOpen(true)}
-                    className="inline-flex h-[32px] max-w-[152px] shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition active:scale-95"
+                    className="inline-flex h-[36px] max-w-[152px] shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition enabled:active:scale-[0.96]"
                   >
                     <SlidersHorizontal className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                     <span className="truncate">{shortModelName}</span>
@@ -1654,7 +1698,7 @@ export function ChatScreen({
                     aria-label="停止生成"
                     title="停止生成"
                     onClick={() => void handleCancelTurn()}
-                    className="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full border border-[var(--status-error-border)] bg-[var(--status-error-soft)] text-[var(--status-error)] transition active:scale-95 disabled:opacity-45"
+                    className="inline-flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-full border border-[var(--status-error-border)] bg-[var(--status-error-soft)] text-[var(--status-error)] transition enabled:active:scale-[0.96] disabled:opacity-45"
                   >
                     {cancelling ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -1670,7 +1714,7 @@ export function ChatScreen({
                       aria-label="加入发送队列"
                       title="加入发送队列"
                       onClick={() => void handleSendPrompt()}
-                      className="btn-cobalt inline-flex h-[34px] shrink-0 items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition active:scale-95 disabled:opacity-45"
+                      className="btn-cobalt inline-flex h-[36px] shrink-0 items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition enabled:active:scale-[0.96] disabled:opacity-45"
                     >
                       {sending ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1695,7 +1739,7 @@ export function ChatScreen({
                   aria-label="发送"
                   title="发送"
                   onClick={() => void handleSendPrompt()}
-                  className="btn-cobalt inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full transition active:scale-95 disabled:bg-[var(--bg-active)] disabled:text-[var(--text-muted)] disabled:shadow-none"
+                  className="btn-cobalt inline-flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-full transition enabled:active:scale-[0.96] disabled:bg-[var(--bg-active)] disabled:text-[var(--text-muted)] disabled:shadow-none"
                 >
                   {sending ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -1771,20 +1815,24 @@ export function ChatScreen({
         </>
       ) : null}
 
-      <SessionTopologySheet
-        open={topologySheetOpen}
-        onClose={() => setTopologySheetOpen(false)}
-        family={sessionFamily}
-        runningSessionIds={runningSessionIds}
-        activeSessionId={activeSessionId}
-        pendingApprovalCountBySession={pendingApprovalCountBySession}
-        onSelectSession={onJumpToSession}
-        onStopSession={(sid) => {
-          void cancelTurn(sid)
-            .then(() => showToast("已发送停止子智能体信号", "default"))
-            .catch((err) => showToast(err instanceof Error ? err.message : String(err), "error"));
-        }}
-      />
+      {topologySheetOpen ? (
+        <Suspense fallback={null}>
+          <LazySessionTopologySheet
+            open={topologySheetOpen}
+            onClose={() => setTopologySheetOpen(false)}
+            family={sessionFamily}
+            runningSessionIds={runningSessionIds}
+            activeSessionId={activeSessionId}
+            pendingApprovalCountBySession={pendingApprovalCountBySession}
+            onSelectSession={onJumpToSession}
+            onStopSession={(sid) => {
+              void cancelTurn(sid)
+                .then(() => showToast("已发送停止子智能体信号", "default"))
+                .catch((err) => showToast(err instanceof Error ? err.message : String(err), "error"));
+            }}
+          />
+        </Suspense>
+      ) : null}
 
       <TodoListSheet
         open={todoSheetOpen}

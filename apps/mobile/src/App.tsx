@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { BottomNav } from "./components/BottomNav.tsx";
 import { NewSessionModal } from "./components/NewSessionModal.tsx";
 import { QuotaSheet } from "./components/QuotaSheet.tsx";
@@ -6,18 +6,27 @@ import { SessionActionSheet } from "./components/SessionActionSheet.tsx";
 import { SessionDrawer } from "./components/SessionDrawer.tsx";
 import { ToastHost } from "./components/ToastHost.tsx";
 import { type MobileTabId, TopBar } from "./components/TopBar.tsx";
-import {
-  WorkspaceToolsSheet,
-  type WorkspaceToolTab,
-} from "./components/WorkspaceToolsSheet.tsx";
-import { ApprovalsScreen } from "./screens/ApprovalsScreen.tsx";
+import type { WorkspaceToolTab } from "./components/WorkspaceToolsSheet.tsx";
 import { ChatScreen } from "./screens/ChatScreen.tsx";
-import { DiffScreen } from "./screens/DiffScreen.tsx";
-import { HostsScreen } from "./screens/HostsScreen.tsx";
 import { PairingScreen } from "./screens/PairingScreen.tsx";
 import { getMobileBridge } from "./services/nativeBridge.ts";
 import { parseAppOpenLink, parsePairInput } from "./services/pairLinkParser.ts";
 import { useMobileStore } from "./stores/mobileStore.ts";
+
+const ApprovalsScreen = lazy(() =>
+  import("./screens/ApprovalsScreen.tsx").then((m) => ({ default: m.ApprovalsScreen })),
+);
+const DiffScreen = lazy(() =>
+  import("./screens/DiffScreen.tsx").then((m) => ({ default: m.DiffScreen })),
+);
+const HostsScreen = lazy(() =>
+  import("./screens/HostsScreen.tsx").then((m) => ({ default: m.HostsScreen })),
+);
+const WorkspaceToolsSheet = lazy(() =>
+  import("./components/WorkspaceToolsSheet.tsx").then((m) => ({
+    default: m.WorkspaceToolsSheet,
+  })),
+);
 
 interface PairPresetState {
   baseUrl?: string;
@@ -200,12 +209,16 @@ export function App() {
               onOpenNewSession={() => openNewSessionFor(null)}
             />
           </div>
-          {activeTab === "approvals" ? (
-            <ApprovalsScreen onJumpToSession={handleSelectSession} />
-          ) : activeTab === "diff" ? (
-            <DiffScreen onJumpToChat={() => setActiveTab("chat")} />
-          ) : activeTab === "hosts" ? (
-            <HostsScreen onOpenPairNew={(preset) => setPairOverlay(preset ?? {})} />
+          {activeTab !== "chat" ? (
+            <Suspense fallback={null}>
+              {activeTab === "approvals" ? (
+                <ApprovalsScreen onJumpToSession={handleSelectSession} />
+              ) : activeTab === "diff" ? (
+                <DiffScreen onJumpToChat={() => setActiveTab("chat")} />
+              ) : activeTab === "hosts" ? (
+                <HostsScreen onOpenPairNew={(preset) => setPairOverlay(preset ?? {})} />
+              ) : null}
+            </Suspense>
           ) : null}
         </main>
 
@@ -226,19 +239,23 @@ export function App() {
 
       <QuotaSheet open={quotaSheetOpen} onClose={() => setQuotaSheetOpen(false)} />
 
-      <WorkspaceToolsSheet
-        open={workspaceToolsOpen}
-        initialTab={workspaceToolsTab}
-        onClose={() => setWorkspaceToolsOpen(false)}
-        onInsertFileRef={(relPath) => {
-          const draftKey = useMobileStore.getState().activeSessionId ?? "__none__";
-          setSessionDraft(draftKey, (prev) => {
-            const needsSpace = prev.length > 0 && !/\s$/.test(prev);
-            return `${prev}${needsSpace ? " " : ""}@${relPath} `;
-          });
-          setActiveTab("chat");
-        }}
-      />
+      {workspaceToolsOpen ? (
+        <Suspense fallback={null}>
+          <WorkspaceToolsSheet
+            open={workspaceToolsOpen}
+            initialTab={workspaceToolsTab}
+            onClose={() => setWorkspaceToolsOpen(false)}
+            onInsertFileRef={(relPath) => {
+              const draftKey = useMobileStore.getState().activeSessionId ?? "__none__";
+              setSessionDraft(draftKey, (prev) => {
+                const needsSpace = prev.length > 0 && !/\s$/.test(prev);
+                return `${prev}${needsSpace ? " " : ""}@${relPath} `;
+              });
+              setActiveTab("chat");
+            }}
+          />
+        </Suspense>
+      ) : null}
 
       <SessionActionSheet
         session={activeSessionActionsOpen ? activeSession : null}

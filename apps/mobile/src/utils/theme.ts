@@ -45,6 +45,7 @@ function readInitialPalette(): QuietLuxuryPalette {
 }
 
 let activePalette: QuietLuxuryPalette = readInitialPalette();
+let hasAppliedInitialTheme = false;
 
 export function applyDocumentTheme(
   theme: MobileThemeMode,
@@ -53,6 +54,18 @@ export function applyDocumentTheme(
   activePalette = palette;
   if (typeof document === "undefined") return;
   const root = document.documentElement;
+  const prevTheme = root.getAttribute("data-theme");
+  const prevPalette = root.getAttribute("data-palette");
+  const isRealChange = hasAppliedInitialTheme && (prevTheme !== theme || prevPalette !== palette);
+  hasAppliedInitialTheme = true;
+
+  let freezeStyle: HTMLStyleElement | null = null;
+  if (isRealChange && document.head && typeof document.createElement === "function") {
+    freezeStyle = document.createElement("style");
+    freezeStyle.textContent = "*,*::before,*::after{transition:none !important}";
+    document.head.appendChild(freezeStyle);
+  }
+
   root.setAttribute("data-theme", theme);
   root.setAttribute("data-palette", palette);
   root.classList.toggle("dark", theme === "dark");
@@ -64,6 +77,20 @@ export function applyDocumentTheme(
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
     meta.setAttribute("content", bg);
+  }
+
+  if (freezeStyle) {
+    void document.body?.offsetHeight;
+    const styleToRemove = freezeStyle;
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          styleToRemove.remove();
+        });
+      });
+    } else {
+      styleToRemove.remove();
+    }
   }
 }
 

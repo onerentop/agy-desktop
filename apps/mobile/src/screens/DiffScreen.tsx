@@ -16,7 +16,7 @@ import {
   Send,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { showToast } from "../components/ToastHost.tsx";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import {
@@ -156,7 +156,7 @@ function annotateDiffRows(lines: ParsedDiffLine[]): AnnotatedDiffRow[] {
   });
 }
 
-function DiffFileCard({
+const DiffFileCard = memo(function DiffFileCard({
   entry,
   parsed,
   expanded,
@@ -166,7 +166,7 @@ function DiffFileCard({
   entry: WorkingTreeDiffEntry;
   parsed: { lines: ParsedDiffLine[]; stats: DiffLineStats };
   expanded: boolean;
-  onToggle: () => void;
+  onToggle: (relPath: string) => void;
   onAnnotate: (target: DiffAnnotationTarget) => void;
 }) {
   const statusMeta = getDiffStatusMeta(entry.status);
@@ -188,7 +188,7 @@ function DiffFileCard({
       <div className="flex min-h-[46px] w-full items-center justify-between gap-1.5 px-3 py-2">
         <button
           type="button"
-          onClick={onToggle}
+          onClick={() => onToggle(entry.relPath)}
           aria-expanded={expanded}
           title={entry.relPath}
           className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left transition-opacity active:opacity-75"
@@ -267,7 +267,7 @@ function DiffFileCard({
       </div>
 
       {expanded ? (
-        <div className="selectable-content hairline-t overflow-x-auto bg-[var(--bg-code)] py-1 font-mono text-[12px] leading-[1.55]">
+        <div className="selectable-content hairline-t overflow-x-auto bg-[var(--bg-code)] py-1 font-mono text-[12px] leading-[1.55] [content-visibility:auto]">
           {isEmptyDiff ? (
             <div className="px-3 py-2.5 text-[11.5px] text-[var(--text-muted)]">
               （二进制文件或无文本差异）
@@ -344,9 +344,297 @@ function DiffFileCard({
       ) : null}
     </div>
   );
-}
+});
 
 const COMMIT_PREFIXES = ["feat: ", "fix: ", "refactor: ", "chore: "];
+
+function useSheetDialogFocus(
+  open: boolean,
+  dialogRef: RefObject<HTMLDivElement | null>,
+  onClose: () => void,
+) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) return;
+    const prevFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const dialogEl = dialogRef.current;
+      if (!dialogEl) return;
+      const firstFocusable = dialogEl.querySelector<HTMLElement>(
+        'textarea:not([disabled]), input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      (firstFocusable ?? dialogEl).focus();
+    });
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("keydown", onKeyDown);
+      if (prevFocused && prevFocused.isConnected) {
+        prevFocused.focus();
+      }
+    };
+  }, [open, dialogRef]);
+}
+
+function DiffAnnotateSheet({
+  target,
+  activeSessionId,
+  onClose,
+  onSubmitPrompt,
+  onJumpToChat,
+}: {
+  target: DiffAnnotationTarget;
+  activeSessionId: string | null;
+  onClose: () => void;
+  onSubmitPrompt: (text: string, sessionId: string) => Promise<unknown>;
+  onJumpToChat?: () => void;
+}) {
+  const [annotateComment, setAnnotateComment] = useState("");
+  const [sendingAnnotation, setSendingAnnotation] = useState(false);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+
+  useSheetDialogFocus(true, sheetRef, onClose);
+
+  const handleSendAnnotation = async () => {
+    if (!activeSessionId || sendingAnnotation) return;
+    const comment = annotateComment.trim();
+    if (!comment) {
+      showToast("请填写修改建议", "warn");
+      return;
+    }
+    const targetRef = target.lineNumber
+      ? `@${target.relPath}:${target.lineNumber}`
+      : `@${target.relPath}`;
+    const codeQuote = target.codeLine?.trim() ? `\n> ${target.codeLine.trim()}\n` : "";
+    const promptText = `请针对 ${targetRef} 修改：${codeQuote}\n${comment}`;
+
+    setSendingAnnotation(true);
+    try {
+      await onSubmitPrompt(promptText, activeSessionId);
+      setAnnotateComment("");
+      onClose();
+      showToast("已将批注发送给 Agent", "success");
+      onJumpToChat?.();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSendingAnnotation(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
+      <div
+        ref={sheetRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="批注并回传 Agent"
+        data-testid="diff-comment-sheet"
+        onClick={(e) => e.stopPropagation()}
+        className="max-h-[82vh] w-full max-w-xl overflow-y-auto overscroll-contain rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] focus-visible:outline-none"
+      >
+        <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="m-0 text-[15px] font-bold text-[var(--text-primary)]">
+              添加代码批注
+            </h3>
+            <p className="m-0 truncate font-mono text-[11.5px] text-[var(--accent-brand)]">
+              @{target.relPath}
+              {target.lineNumber ? `:${target.lineNumber}` : ""}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭批注"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {target.codeLine ? (
+          <pre className="m-0 mb-2.5 overflow-x-auto overscroll-contain rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-code)] px-3 py-2 font-mono text-[11.5px] text-[var(--text-secondary)]">
+            {target.codeLine}
+          </pre>
+        ) : null}
+
+        <textarea
+          rows={3}
+          value={annotateComment}
+          onChange={(e) => setAnnotateComment(e.target.value)}
+          placeholder="输入需要 Agent 修改的具体意见…"
+          aria-label="代码批注意见"
+          className="w-full overscroll-contain rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-[16px] leading-[1.5] text-[var(--text-primary)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
+        />
+
+        <button
+          type="button"
+          disabled={sendingAnnotation || !annotateComment.trim()}
+          onClick={() => void handleSendAnnotation()}
+          className="btn-cobalt mt-3 inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-[13px] text-[13.5px] font-semibold transition enabled:active:scale-[0.96] disabled:opacity-45"
+        >
+          {sendingAnnotation ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Send className="h-4 w-4" />
+          )}
+          <span>发送给 Agent</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function DiffCommitSheet({
+  activeSessionId,
+  branchName,
+  dirtyCount,
+  onClose,
+  onCommitGit,
+  onCommitted,
+}: {
+  activeSessionId: string | null;
+  branchName: string;
+  dirtyCount: number;
+  onClose: () => void;
+  onCommitGit: (
+    message: string,
+    files: string[] | undefined,
+    sessionId: string,
+  ) => Promise<{ ok: boolean; commitHash?: string; error?: string }>;
+  onCommitted: () => void;
+}) {
+  const [commitMessage, setCommitMessage] = useState("");
+  const [committing, setCommitting] = useState(false);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+
+  useSheetDialogFocus(true, sheetRef, onClose);
+
+  const handleCommit = async () => {
+    if (!activeSessionId || committing) return;
+    const msg = commitMessage.trim();
+    if (!msg) {
+      showToast("请输入提交说明（Commit Message）", "warn");
+      return;
+    }
+    setCommitting(true);
+    try {
+      const res = await onCommitGit(msg, undefined, activeSessionId);
+      if (res.ok) {
+        showToast(
+          res.commitHash ? `已提交变更 (${res.commitHash.slice(0, 7)})` : "已提交工作区变更",
+          "success",
+        );
+        setCommitMessage("");
+        onClose();
+        onCommitted();
+      } else {
+        showToast(res.error || "Git 提交失败", "error");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
+      <div
+        ref={sheetRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="提交工作区变更"
+        data-testid="git-commit-sheet"
+        onClick={(e) => e.stopPropagation()}
+        className="max-h-[82vh] w-full max-w-xl overflow-y-auto overscroll-contain rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] focus-visible:outline-none"
+      >
+        <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div>
+            <h3 className="m-0 text-[15px] font-bold text-[var(--text-primary)]">提交 Git 变更</h3>
+            <p className="m-0 text-[11px] text-[var(--text-muted)]">
+              分支 {branchName} · {dirtyCount} 个改动文件
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭提交弹窗"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          {COMMIT_PREFIXES.map((prefix) => (
+            <button
+              key={prefix}
+              type="button"
+              onClick={() =>
+                setCommitMessage((prev) =>
+                  prev.startsWith(prefix)
+                    ? prev
+                    : `${prefix}${prev.replace(/^(feat|fix|refactor|chore):\s*/i, "")}`,
+                )
+              }
+              className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-[11px] font-medium text-[var(--text-secondary)] transition enabled:active:scale-[0.96]"
+            >
+              {prefix.trim()}
+            </button>
+          ))}
+        </div>
+
+        <textarea
+          rows={3}
+          maxLength={500}
+          value={commitMessage}
+          onChange={(e) => setCommitMessage(e.target.value)}
+          placeholder="输入 Commit Message（例如：fix: 修复移动端回滚提示）"
+          aria-label="Commit Message"
+          className="w-full overscroll-contain rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-[16px] leading-[1.5] text-[var(--text-primary)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
+        />
+
+        <button
+          type="button"
+          disabled={committing || !commitMessage.trim()}
+          onClick={() => void handleCommit()}
+          className="btn-cobalt mt-3 inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-[13px] text-[13.5px] font-semibold transition enabled:active:scale-[0.96] disabled:opacity-45"
+        >
+          {committing ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <GitCommitHorizontal className="h-4 w-4" />
+          )}
+          <span>提交变更</span>
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
   const activeSessionId = useMobileStore((s) => s.activeSessionId);
@@ -360,13 +648,8 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
 
   const [expandedPaths, setExpandedPaths] = useState<Record<string, boolean>>({});
   const [annotateTarget, setAnnotateTarget] = useState<DiffAnnotationTarget | null>(null);
-  const [annotateComment, setAnnotateComment] = useState("");
-  const [sendingAnnotation, setSendingAnnotation] = useState(false);
 
-  const annotateSheetRef = useRef<HTMLDivElement | null>(null);
   const snapshotsSheetRef = useRef<HTMLDivElement | null>(null);
-  const commitSheetRef = useRef<HTMLDivElement | null>(null);
-  const prevFocusedRef = useRef<HTMLElement | null>(null);
 
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [snapshotsLoading, setSnapshotsLoading] = useState(false);
@@ -375,11 +658,11 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
   const [rollingBackTurnId, setRollingBackTurnId] = useState<string | null>(null);
 
   const [commitOpen, setCommitOpen] = useState(false);
-  const [commitMessage, setCommitMessage] = useState("");
-  const [committing, setCommitting] = useState(false);
 
   const entries = diff.entries;
   const status = diff.status;
+  const entriesLengthRef = useRef(entries.length);
+  entriesLengthRef.current = entries.length;
 
   const loadSnapshots = useCallback(async () => {
     if (!activeSessionId || !capabilities.snapshots) return;
@@ -401,54 +684,14 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
     }
   }, [snapshotsOpen, loadSnapshots]);
 
-  const activeSheet: "annotate" | "snapshots" | "commit" | null = annotateTarget
-    ? "annotate"
-    : snapshotsOpen
-      ? "snapshots"
-      : commitOpen
-        ? "commit"
-        : null;
+  const closeSnapshots = useCallback(() => setSnapshotsOpen(false), []);
+  const closeAnnotate = useCallback(() => setAnnotateTarget(null), []);
+  const closeCommit = useCallback(() => setCommitOpen(false), []);
+  const handleCommitted = useCallback(() => {
+    void loadDiff({ silent: false });
+  }, [loadDiff]);
 
-  useEffect(() => {
-    if (!activeSheet) return;
-    prevFocusedRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-
-    const dialogEl =
-      activeSheet === "annotate"
-        ? annotateSheetRef.current
-        : activeSheet === "snapshots"
-          ? snapshotsSheetRef.current
-          : commitSheetRef.current;
-
-    const rafId = window.requestAnimationFrame(() => {
-      if (!dialogEl) return;
-      const firstFocusable = dialogEl.querySelector<HTMLElement>(
-        'textarea:not([disabled]), input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      (firstFocusable ?? dialogEl).focus();
-    });
-
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        if (activeSheet === "annotate") setAnnotateTarget(null);
-        else if (activeSheet === "snapshots") setSnapshotsOpen(false);
-        else if (activeSheet === "commit") setCommitOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.removeEventListener("keydown", onKeyDown);
-      const prev = prevFocusedRef.current;
-      prevFocusedRef.current = null;
-      if (prev && prev.isConnected) {
-        prev.focus();
-      }
-    };
-  }, [activeSheet]);
+  useSheetDialogFocus(snapshotsOpen && !annotateTarget, snapshotsSheetRef, closeSnapshots);
 
   const groupedTurnSnapshots = useMemo(() => {
     const map = new Map<
@@ -473,35 +716,6 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
     return Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
   }, [snapshots]);
 
-  const handleSendAnnotation = async () => {
-    if (!annotateTarget || !activeSessionId || sendingAnnotation) return;
-    const comment = annotateComment.trim();
-    if (!comment) {
-      showToast("请填写修改建议", "warn");
-      return;
-    }
-    const targetRef = annotateTarget.lineNumber
-      ? `@${annotateTarget.relPath}:${annotateTarget.lineNumber}`
-      : `@${annotateTarget.relPath}`;
-    const codeQuote = annotateTarget.codeLine?.trim()
-      ? `\n> ${annotateTarget.codeLine.trim()}\n`
-      : "";
-    const promptText = `请针对 ${targetRef} 修改：${codeQuote}\n${comment}`;
-
-    setSendingAnnotation(true);
-    try {
-      await sendPrompt(promptText, activeSessionId);
-      setAnnotateTarget(null);
-      setAnnotateComment("");
-      showToast("已将批注发送给 Agent", "success");
-      onJumpToChat?.();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "error");
-    } finally {
-      setSendingAnnotation(false);
-    }
-  };
-
   const handleConfirmRollback = async (turnId: string) => {
     if (!activeSessionId || rollingBackTurnId) return;
     setRollingBackTurnId(turnId);
@@ -519,34 +733,6 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setRollingBackTurnId(null);
-    }
-  };
-
-  const handleCommit = async () => {
-    if (!activeSessionId || committing) return;
-    const msg = commitMessage.trim();
-    if (!msg) {
-      showToast("请输入提交说明（Commit Message）", "warn");
-      return;
-    }
-    setCommitting(true);
-    try {
-      const res = await commitSessionGit(msg, undefined, activeSessionId);
-      if (res.ok) {
-        showToast(
-          res.commitHash ? `已提交变更 (${res.commitHash.slice(0, 7)})` : "已提交工作区变更",
-          "success",
-        );
-        setCommitMessage("");
-        setCommitOpen(false);
-        void loadDiff({ silent: false });
-      } else {
-        showToast(res.error || "Git 提交失败", "error");
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "error");
-    } finally {
-      setCommitting(false);
     }
   };
 
@@ -575,12 +761,19 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
     return entries.length === 1;
   };
 
-  const togglePath = (relPath: string) => {
-    setExpandedPaths((prev) => ({
-      ...prev,
-      [relPath]: !isExpanded(relPath),
-    }));
-  };
+  const togglePath = useCallback((relPath: string) => {
+    setExpandedPaths((prev) => {
+      const current = prev[relPath] !== undefined ? prev[relPath] : entriesLengthRef.current === 1;
+      return {
+        ...prev,
+        [relPath]: !current,
+      };
+    });
+  }, []);
+
+  const handleAnnotate = useCallback((target: DiffAnnotationTarget) => {
+    setAnnotateTarget(target);
+  }, []);
 
   const expandAll = (open: boolean) => {
     const next: Record<string, boolean> = {};
@@ -732,11 +925,8 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
                 entry={entry}
                 parsed={parsed}
                 expanded={isExpanded(entry.relPath)}
-                onToggle={() => togglePath(entry.relPath)}
-                onAnnotate={(target) => {
-                  setAnnotateTarget(target);
-                  setAnnotateComment("");
-                }}
+                onToggle={togglePath}
+                onAnnotate={handleAnnotate}
               />
             ))
           )}
@@ -745,78 +935,20 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
 
       {/* Line/File Diff Annotation Bottom Sheet (#3) */}
       {annotateTarget ? (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 backdrop-blur-[2px]"
-          onClick={() => setAnnotateTarget(null)}
-        >
-          <div
-            ref={annotateSheetRef}
-            tabIndex={-1}
-            role="dialog"
-            aria-modal="true"
-            aria-label="批注并回传 Agent"
-            data-testid="diff-comment-sheet"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] outline-none"
-          >
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
-            <div className="mb-2.5 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h3 className="m-0 text-[15px] font-bold text-[var(--text-primary)]">
-                  添加代码批注
-                </h3>
-                <p className="m-0 truncate font-mono text-[11.5px] text-[var(--accent-brand)]">
-                  @{annotateTarget.relPath}
-                  {annotateTarget.lineNumber ? `:${annotateTarget.lineNumber}` : ""}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAnnotateTarget(null)}
-                aria-label="关闭批注"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {annotateTarget.codeLine ? (
-              <pre className="m-0 mb-2.5 overflow-x-auto rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-code)] px-3 py-2 font-mono text-[11.5px] text-[var(--text-secondary)]">
-                {annotateTarget.codeLine}
-              </pre>
-            ) : null}
-
-            <textarea
-              rows={3}
-              value={annotateComment}
-              onChange={(e) => setAnnotateComment(e.target.value)}
-              placeholder="输入需要 Agent 修改的具体意见…"
-              aria-label="代码批注意见"
-              className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-[13px] leading-[1.5] text-[var(--text-primary)] outline-none focus:border-[var(--accent-brand)]"
-            />
-
-            <button
-              type="button"
-              disabled={sendingAnnotation || !annotateComment.trim()}
-              onClick={() => void handleSendAnnotation()}
-              className="btn-cobalt mt-3 inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-[13px] text-[13.5px] font-semibold transition active:scale-[0.985] disabled:opacity-45"
-            >
-              {sendingAnnotation ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Send className="h-4 w-4" />
-              )}
-              <span>发送给 Agent</span>
-            </button>
-          </div>
-        </div>
+        <DiffAnnotateSheet
+          target={annotateTarget}
+          activeSessionId={activeSessionId}
+          onClose={closeAnnotate}
+          onSubmitPrompt={sendPrompt}
+          onJumpToChat={onJumpToChat}
+        />
       ) : null}
 
       {/* Turn Snapshots Rollback Sheet (#3) */}
       {snapshotsOpen ? (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 backdrop-blur-[2px]"
-          onClick={() => setSnapshotsOpen(false)}
+          onClick={closeSnapshots}
         >
           <div
             ref={snapshotsSheetRef}
@@ -826,7 +958,7 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
             aria-label="按轮次快照回滚"
             data-testid="snapshots-sheet"
             onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[78vh] w-full max-w-xl flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] outline-none"
+            className="flex max-h-[78vh] w-full max-w-xl flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] focus-visible:outline-none"
           >
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
             <div className="mb-3 flex items-center justify-between gap-2">
@@ -840,15 +972,15 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
               </div>
               <button
                 type="button"
-                onClick={() => setSnapshotsOpen(false)}
+                onClick={closeSnapshots}
                 aria-label="关闭快照列表"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex flex-1 flex-col gap-2 overflow-y-auto pb-1">
+            <div className="flex flex-1 flex-col gap-2 overflow-y-auto overscroll-contain pb-1">
               {snapshotsLoading ? (
                 <div className="flex items-center justify-center gap-2 py-8 text-[12.5px] text-[var(--text-muted)]">
                   <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-brand)]" />
@@ -941,82 +1073,14 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
 
       {/* Lightweight Git Commit Sheet (#7) */}
       {commitOpen ? (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 backdrop-blur-[2px]"
-          onClick={() => setCommitOpen(false)}
-        >
-          <div
-            ref={commitSheetRef}
-            tabIndex={-1}
-            role="dialog"
-            aria-modal="true"
-            aria-label="提交工作区变更"
-            data-testid="git-commit-sheet"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] outline-none"
-          >
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div>
-                <h3 className="m-0 text-[15px] font-bold text-[var(--text-primary)]">
-                  提交 Git 变更
-                </h3>
-                <p className="m-0 text-[11px] text-[var(--text-muted)]">
-                  分支 {status?.branch || "当前分支"} · {status?.dirtyCount ?? entries.length} 个改动文件
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCommitOpen(false)}
-                aria-label="关闭提交弹窗"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="mb-2 flex flex-wrap gap-1.5">
-              {COMMIT_PREFIXES.map((prefix) => (
-                <button
-                  key={prefix}
-                  type="button"
-                  onClick={() =>
-                    setCommitMessage((prev) =>
-                      prev.startsWith(prefix) ? prev : `${prefix}${prev.replace(/^(feat|fix|refactor|chore):\s*/i, "")}`,
-                    )
-                  }
-                  className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-[11px] font-medium text-[var(--text-secondary)] active:scale-95"
-                >
-                  {prefix.trim()}
-                </button>
-              ))}
-            </div>
-
-            <textarea
-              rows={3}
-              maxLength={500}
-              value={commitMessage}
-              onChange={(e) => setCommitMessage(e.target.value)}
-              placeholder="输入 Commit Message（例如：fix: 修复移动端回滚提示）"
-              aria-label="Commit Message"
-              className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-[13px] leading-[1.5] text-[var(--text-primary)] outline-none focus:border-[var(--accent-brand)]"
-            />
-
-            <button
-              type="button"
-              disabled={committing || !commitMessage.trim()}
-              onClick={() => void handleCommit()}
-              className="btn-cobalt mt-3 inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-[13px] text-[13.5px] font-semibold transition active:scale-[0.985] disabled:opacity-45"
-            >
-              {committing ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <GitCommitHorizontal className="h-4 w-4" />
-              )}
-              <span>提交变更</span>
-            </button>
-          </div>
-        </div>
+        <DiffCommitSheet
+          activeSessionId={activeSessionId}
+          branchName={status?.branch || "当前分支"}
+          dirtyCount={status?.dirtyCount ?? entries.length}
+          onClose={closeCommit}
+          onCommitGit={commitSessionGit}
+          onCommitted={handleCommitted}
+        />
       ) : null}
     </div>
   );

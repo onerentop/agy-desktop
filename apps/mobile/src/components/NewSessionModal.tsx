@@ -190,13 +190,13 @@ export function NewSessionModal({
             type="button"
             onClick={onClose}
             aria-label="取消"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="max-h-[78vh] space-y-4 overflow-y-auto px-4 pb-4">
+        <div className="max-h-[78vh] space-y-4 overflow-y-auto overscroll-contain px-4 pb-4">
           <label className="block space-y-1.5">
             <span className="block text-[12px] font-semibold text-[var(--text-secondary)]">
               所属项目
@@ -206,7 +206,7 @@ export function NewSessionModal({
               <select
                 value={effectiveProjectId}
                 onChange={(e) => setProjectId(e.target.value)}
-                className="h-11 w-full appearance-none rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] pl-9 pr-9 text-[13.5px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
+                className="h-11 w-full appearance-none rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] pl-9 pr-9 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus-visible:border-[var(--accent-brand)] focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/30"
               >
                 <option value="">通用会话（无项目目录）</option>
                 {activeProjects.map((p) => (
@@ -248,7 +248,7 @@ export function NewSessionModal({
                   aria-label="启用 Git Worktree 隔离分支"
                   disabled={!canEnableWorktree || probingWorktree}
                   onClick={() => setUseWorktree((v) => !v)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-40 ${
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition enabled:active:scale-[0.96] disabled:opacity-40 ${
                     useWorktree ? "bg-[var(--accent-brand)]" : "bg-[var(--bg-active)]"
                   }`}
                 >
@@ -263,11 +263,15 @@ export function NewSessionModal({
               {useWorktree && canEnableWorktree ? (
                 <input
                   type="text"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={worktreeBranch}
                   onChange={(e) => setWorktreeBranch(e.target.value)}
                   placeholder={`基础分支名（可选，默认 ${worktreeProbe?.currentBranch || "当前分支"}）`}
                   aria-label="Worktree 基础分支名"
-                  className="h-9 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-[12px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)]"
+                  className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-[16px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:border-[var(--accent-brand)] focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/30"
                 />
               ) : null}
             </div>
@@ -279,10 +283,11 @@ export function NewSessionModal({
             </span>
             <input
               type="text"
+              autoComplete="off"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="例如：排查线上支付回调"
-              className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 text-[13.5px] text-[var(--text-primary)] outline-none transition-colors placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
+              className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 text-[16px] text-[var(--text-primary)] outline-none transition-colors placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus-visible:border-[var(--accent-brand)] focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/30"
             />
           </label>
 
@@ -298,7 +303,7 @@ export function NewSessionModal({
                   aria-label="初始模型"
                   value={effectiveModelId}
                   onChange={(e) => setModelId(e.target.value)}
-                  className="h-11 w-full appearance-none rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] pl-9 pr-9 text-[13.5px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)]"
+                  className="h-11 w-full appearance-none rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] pl-9 pr-9 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus-visible:border-[var(--accent-brand)] focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/30"
                 >
                   <option value="">跟随桌面默认模型</option>
                   {selectableModels.map((m) => (
@@ -325,7 +330,7 @@ export function NewSessionModal({
                     type="button"
                     onClick={() => setMode(item.value)}
                     aria-pressed={selected}
-                    className={`h-8 rounded-[9px] text-[12.5px] transition ${
+                    className={`h-8 rounded-[9px] text-[12.5px] transition enabled:active:scale-[0.96] ${
                       selected
                         ? "bg-[var(--bg-surface)] font-bold text-[var(--accent-brand)] shadow-[var(--shadow-card)]"
                         : "font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -353,7 +358,7 @@ export function NewSessionModal({
                     disabled={locked}
                     onClick={() => setPermissionMode(item.value)}
                     aria-pressed={selected}
-                    className={`flex flex-col items-start gap-0.5 rounded-[12px] border px-3 py-2 text-left transition ${
+                    className={`flex flex-col items-start gap-0.5 rounded-[12px] border px-3 py-2 text-left transition enabled:active:scale-[0.96] ${
                       locked
                         ? "cursor-not-allowed border-[var(--border-hairline)] bg-[var(--bg-subtle)] opacity-50"
                         : selected
@@ -382,7 +387,7 @@ export function NewSessionModal({
             <button
               type="submit"
               disabled={submitting}
-              className="btn-cobalt inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-[13px] px-4 text-[14px] font-semibold transition active:scale-[0.985] disabled:opacity-45"
+              className="btn-cobalt inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-[13px] px-4 text-[14px] font-semibold transition enabled:active:scale-[0.96] disabled:opacity-45"
             >
               {submitting ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

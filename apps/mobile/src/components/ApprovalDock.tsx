@@ -19,8 +19,10 @@ export function ApprovalDock() {
 
   return (
     <section
+      role="region"
+      aria-live="polite"
       aria-label="待处理审批"
-      className="hairline-t max-h-[42dvh] shrink-0 space-y-2.5 overflow-y-auto bg-[var(--bg-glass)] px-3.5 py-2.5 backdrop-blur-md"
+      className="hairline-t max-h-[42dvh] shrink-0 space-y-2.5 overflow-y-auto overscroll-contain bg-[var(--bg-glass)] px-3.5 py-2.5 backdrop-blur-md"
     >
       {pendingPermissions.map((req) => (
         <PermissionApprovalCard key={req.requestId} request={req} onRespond={respondPermission} />

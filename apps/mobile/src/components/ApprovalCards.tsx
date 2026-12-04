@@ -40,7 +40,7 @@ function SessionJumpHeader({ sessionTitle, onJumpToSession }: SessionLinkProps) 
         <button
           type="button"
           onClick={onJumpToSession}
-          className="inline-flex h-7 shrink-0 items-center gap-0.5 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11px] font-semibold text-[var(--accent-brand)] transition active:opacity-80"
+          className="inline-flex h-7 shrink-0 items-center gap-0.5 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11px] font-semibold text-[var(--accent-brand)] transition active:opacity-80 enabled:active:scale-[0.96]"
         >
           <span>进入会话</span>
           <ArrowUpRight className="h-3 w-3" />
@@ -101,7 +101,12 @@ export function PermissionApprovalCard({
   const riskLabel = risk === "high" ? "高风险" : risk === "medium" ? "中风险" : "低风险";
 
   return (
-    <div className="porcelain-card overflow-hidden rounded-[16px] border border-[var(--border-subtle)]">
+    <div
+      role="region"
+      aria-live="polite"
+      aria-label="权限审批"
+      className="porcelain-card overflow-hidden rounded-[16px] border border-[var(--border-subtle)]"
+    >
       {/* Header */}
       <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/55 px-3.5 py-3">
         <SessionJumpHeader sessionTitle={sessionTitle} onJumpToSession={onJumpToSession} />
@@ -135,12 +140,12 @@ export function PermissionApprovalCard({
       {/* Body */}
       {hasRawInput ? (
         <div className="px-3.5 py-2.5">
-          <details className="group overflow-hidden rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
+          <details className="group overflow-hidden rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
             <summary className="flex min-h-[34px] cursor-pointer list-none items-center justify-between px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
               <span>查看工具入参</span>
               <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-150 group-open:rotate-180" />
             </summary>
-            <pre className="selectable-content hairline-t m-0 max-h-48 overflow-auto bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-[1.5] text-[var(--code-block-fg)]">
+            <pre className="selectable-content hairline-t m-0 max-h-48 overflow-auto overscroll-contain bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-[1.5] text-[var(--code-block-fg)]">
               {JSON.stringify(request.rawInput, null, 2).slice(0, 1800)}
             </pre>
           </details>
@@ -155,7 +160,7 @@ export function PermissionApprovalCard({
           onClick={() =>
             void handleDecision("deny", findOptionId(["reject_once", "reject_always"]))
           }
-          className="inline-flex min-h-[36px] shrink-0 items-center justify-center gap-1 rounded-[10px] border border-[var(--status-error-border)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--status-error-fg)] transition active:opacity-85 disabled:opacity-40"
+          className="inline-flex min-h-[36px] shrink-0 items-center justify-center gap-1 rounded-[10px] border border-[var(--status-error-border)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--status-error-fg)] transition enabled:active:scale-[0.96] disabled:opacity-40"
         >
           <X className="h-3.5 w-3.5" />
           <span>拒绝</span>
@@ -164,7 +169,7 @@ export function PermissionApprovalCard({
           type="button"
           disabled={submitting}
           onClick={() => void handleDecision("allow_session", findOptionId(["allow_always"]))}
-          className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-primary)] transition active:opacity-85 disabled:opacity-40"
+          className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-primary)] transition enabled:active:scale-[0.96] disabled:opacity-40"
         >
           <ShieldCheck className="h-3.5 w-3.5" />
           <span>本会话允许</span>
@@ -173,7 +178,7 @@ export function PermissionApprovalCard({
           type="button"
           disabled={submitting}
           onClick={() => void handleDecision("allow_once", findOptionId(["allow_once"]))}
-          className="btn-cobalt inline-flex min-h-[36px] flex-1 items-center justify-center gap-1 rounded-[10px] px-3 text-[12px] font-semibold transition active:scale-[0.985] disabled:opacity-40"
+          className="btn-cobalt inline-flex min-h-[36px] flex-1 items-center justify-center gap-1 rounded-[10px] px-3 text-[12px] font-semibold transition enabled:active:scale-[0.96] disabled:opacity-40"
         >
           <Check className="h-3.5 w-3.5" />
           <span>允许一次</span>
@@ -215,7 +220,12 @@ export function PlanApprovalCard({
   };
 
   return (
-    <div className="porcelain-card overflow-hidden rounded-[16px] border border-[var(--border-subtle)]">
+    <div
+      role="region"
+      aria-live="polite"
+      aria-label="计划审批"
+      className="porcelain-card overflow-hidden rounded-[16px] border border-[var(--border-subtle)]"
+    >
       {/* Header */}
       <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/55 px-3.5 py-3">
         <SessionJumpHeader sessionTitle={sessionTitle} onJumpToSession={onJumpToSession} />
@@ -241,13 +251,13 @@ export function PlanApprovalCard({
       <div className="px-3.5 py-2.5">
         <details
           open
-          className="group overflow-hidden rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)]"
+          className="group overflow-hidden rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)]"
         >
           <summary className="flex min-h-[34px] cursor-pointer list-none items-center justify-between px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
             <span>展开 / 收起执行计划</span>
             <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-150 group-open:rotate-180" />
           </summary>
-          <div className="hairline-t max-h-60 overflow-y-auto bg-[var(--bg-surface)] px-3 py-2.5">
+          <div className="hairline-t max-h-60 overflow-y-auto overscroll-contain bg-[var(--bg-surface)] px-3 py-2.5">
             <MarkdownView text={plan.planMarkdown} className="text-[13.5px]" />
           </div>
         </details>
@@ -258,10 +268,12 @@ export function PlanApprovalCard({
         <label className="flex items-center justify-between gap-2 text-[11.5px] font-medium text-[var(--text-secondary)]">
           <span className="shrink-0">批准后执行权限</span>
           <select
+            aria-label="批准后执行权限"
+            autoComplete="off"
             value={permissionMode}
             disabled={submitting}
             onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}
-            className="min-h-[34px] min-w-0 flex-1 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none transition focus:border-[var(--accent-brand)] disabled:opacity-40"
+            className="min-h-[40px] min-w-0 flex-1 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[16px] text-[var(--text-primary)] outline-none transition focus:border-[var(--accent-brand)] focus-visible:border-[var(--accent-brand)] focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/30 disabled:opacity-40"
           >
             <option value="ask">Ask（逐次确认）</option>
             <option value="accept-edits">Accept Edits（推荐）</option>
@@ -277,7 +289,7 @@ export function PlanApprovalCard({
             type="button"
             disabled={submitting}
             onClick={() => void handleResolve("rejected")}
-            className="min-h-[36px] flex-1 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition active:opacity-85 disabled:opacity-40"
+            className="min-h-[36px] flex-1 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-semibold text-[var(--text-secondary)] transition enabled:active:scale-[0.96] disabled:opacity-40"
           >
             拒绝计划
           </button>
@@ -285,7 +297,7 @@ export function PlanApprovalCard({
             type="button"
             disabled={submitting}
             onClick={() => void handleResolve("approved")}
-            className="btn-cobalt inline-flex min-h-[36px] flex-1 items-center justify-center gap-1 rounded-[10px] px-3 text-[12px] font-semibold transition active:scale-[0.985] disabled:opacity-40"
+            className="btn-cobalt inline-flex min-h-[36px] flex-1 items-center justify-center gap-1 rounded-[10px] px-3 text-[12px] font-semibold transition enabled:active:scale-[0.96] disabled:opacity-40"
           >
             <Check className="h-3.5 w-3.5" />
             <span>批准并执行</span>
@@ -355,7 +367,12 @@ export function AskApprovalCard({
   };
 
   return (
-    <div className="porcelain-card overflow-hidden rounded-[16px] border border-[var(--border-subtle)]">
+    <div
+      role="region"
+      aria-live="polite"
+      aria-label="智能体提问"
+      className="porcelain-card overflow-hidden rounded-[16px] border border-[var(--border-subtle)]"
+    >
       {/* Header */}
       <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/55 px-3.5 py-3">
         <SessionJumpHeader sessionTitle={sessionTitle} onJumpToSession={onJumpToSession} />
@@ -394,7 +411,7 @@ export function AskApprovalCard({
               type="button"
               disabled={submitting}
               onClick={() => handleOptionClick(opt.optionId)}
-              className={`flex min-h-[42px] w-full items-center gap-2.5 rounded-[12px] border px-3 py-2 text-left transition active:scale-[0.99] disabled:opacity-40 ${
+              className={`flex min-h-[42px] w-full items-center gap-2.5 rounded-[10px] border px-3 py-2 text-left transition enabled:active:scale-[0.96] disabled:opacity-40 ${
                 isSelected
                   ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)]"
                   : parsed.recommended
@@ -453,7 +470,7 @@ export function AskApprovalCard({
 
         {/* Custom answer option */}
         <div
-          className={`rounded-[12px] border px-3 py-2 transition ${
+          className={`rounded-[10px] border px-3 py-2 transition ${
             useCustom
               ? "border-solid border-[var(--accent-brand)] bg-[var(--bg-subtle)]/75"
               : "border-dashed border-[var(--border-subtle)] bg-transparent"
@@ -463,7 +480,7 @@ export function AskApprovalCard({
             type="button"
             disabled={submitting}
             onClick={() => setUseCustom((v) => !v)}
-            className="flex w-full items-center gap-2.5 text-left text-[13px] font-medium text-[var(--text-secondary)]"
+            className="flex w-full items-center gap-2.5 text-left text-[13px] font-medium text-[var(--text-secondary)] transition enabled:active:scale-[0.96]"
           >
             <PenLine className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
             <span className={useCustom ? "text-[var(--text-primary)]" : ""}>自定义回答…</span>
@@ -472,17 +489,20 @@ export function AskApprovalCard({
           {useCustom ? (
             <input
               type="text"
+              aria-label="自定义回复"
+              autoComplete="off"
               disabled={submitting}
               value={customAnswer}
               onChange={(e) => setCustomAnswer(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter" && !e.shiftKey && canSubmit) {
                   e.preventDefault();
                   handleSubmit();
                 }
               }}
               placeholder="输入自定义回复…"
-              className="mt-2 min-h-[38px] w-full rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] disabled:opacity-40"
+              className="mt-2 min-h-[42px] w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[16px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:border-[var(--accent-brand)] focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/30 disabled:opacity-40"
             />
           ) : null}
         </div>
@@ -494,7 +514,7 @@ export function AskApprovalCard({
           type="button"
           disabled={submitting}
           onClick={() => void submitAnswer({ optionIds: [] })}
-          className="min-h-[34px] rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-medium text-[var(--text-secondary)] transition active:opacity-85 disabled:opacity-40"
+          className="min-h-[34px] rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[12px] font-medium text-[var(--text-secondary)] transition enabled:active:scale-[0.96] disabled:opacity-40"
         >
           跳过 / 拒绝
         </button>
@@ -504,7 +524,7 @@ export function AskApprovalCard({
             type="button"
             disabled={submitting || !canSubmit}
             onClick={handleSubmit}
-            className="btn-cobalt min-h-[34px] rounded-[9px] px-3.5 text-[12px] font-semibold transition active:scale-[0.985] disabled:opacity-40"
+            className="btn-cobalt min-h-[34px] rounded-[10px] px-3.5 text-[12px] font-semibold transition enabled:active:scale-[0.96] disabled:opacity-40"
           >
             {request.multiSelect && request.options.length > 0
               ? `提交已选选项 (${selectedIds.length})`
@@ -556,7 +576,7 @@ export function ResolvedPlanPill({ plan }: { plan: PlanApproval }) {
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition active:opacity-85"
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition enabled:active:scale-[0.96]"
       >
         <div className="flex min-w-0 items-center gap-1.5">
           <ChevronDown
@@ -583,7 +603,7 @@ export function ResolvedPlanPill({ plan }: { plan: PlanApproval }) {
         </div>
       </button>
       {expanded ? (
-        <div className="hairline-t max-h-64 overflow-y-auto bg-[var(--bg-subtle)]/40 px-3 py-2.5">
+        <div className="hairline-t max-h-64 overflow-y-auto overscroll-contain bg-[var(--bg-subtle)]/40 px-3 py-2.5">
           {plan.artifactSha256 ? (
             <div className="mb-1.5 font-mono text-[10px] text-[var(--text-muted)]">
               校验 {plan.artifactSha256.slice(0, 10)}
