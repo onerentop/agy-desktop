@@ -9,6 +9,7 @@ coverage/
 
 # Local Runtime Data
 .ref/
+.spec-workflow/
 .trellis/
 *.sqlite
 *.sqlite-wal

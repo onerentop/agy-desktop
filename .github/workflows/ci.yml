@@ -38,6 +38,11 @@ jobs:
       - name: Typecheck all TypeScript packages
         run: pnpm run typecheck
 
+      - name: Run architecture & design-system gates
+        run: |
+          pnpm run lint:arch
+          node scripts/lint-design-system.mjs --strict
+
       - name: Run non-host package tests
         run: |
           pnpm --filter @agy-desktop/shared test

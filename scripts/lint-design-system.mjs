@@ -4,7 +4,10 @@ import path from "node:path";
 const rootDir = process.cwd();
 const globalsCssPath = path.join(rootDir, "apps", "desktop", "src", "styles", "globals.css");
 const prismCssPath = path.join(rootDir, "apps", "desktop", "src", "styles", "prism.css");
-const featuresDir = path.join(rootDir, "apps", "desktop", "src", "features");
+const scanDirs = [
+  path.join(rootDir, "apps", "desktop", "src", "features"),
+  path.join(rootDir, "apps", "desktop", "src", "components"),
+];
 const strictMode = process.argv.includes("--strict");
 
 function parseHexRgb(hex) {
@@ -148,16 +151,16 @@ if (fs.existsSync(prismCssPath)) {
 const hardcodedViolations = [];
 const colorRegex = /(#[0-9a-fA-F]{3,8}\b|\brgba?\()/;
 const fixedPaletteRegex =
-  /\b(?:bg|text|border)-(?:white|black|indigo|amber|emerald|rose|sky)(?:-\d{2,3})?(?:\/\d{1,3})?\b/g;
+  /\b(?:bg|text|border)-(?:white|black|indigo|amber|emerald|rose|sky|blue|violet)(?:-\d{2,3})?(?:\/\d{1,3})?\b/g;
 const fixedPaletteByFile = new Map();
 let fixedPaletteTotal = 0;
 
-function walkFeatures(dir) {
+function walkSourceDir(dir) {
   if (!fs.existsSync(dir)) return;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      walkFeatures(full);
+      walkSourceDir(full);
     } else if (/\.(ts|tsx)$/.test(entry.name)) {
       const content = fs.readFileSync(full, "utf8");
       if (content.includes("design-lint-ignore-file")) continue;
@@ -184,20 +187,24 @@ function walkFeatures(dir) {
   }
 }
 
-walkFeatures(featuresDir);
+for (const dir of scanDirs) {
+  walkSourceDir(dir);
+}
 console.log(
-  `[design-lint] Hardcoded color scan: ${hardcodedViolations.length} occurrence(s) in features/.`,
+  `[design-lint] Hardcoded color scan: ${hardcodedViolations.length} occurrence(s) in features/ & components/.`,
 );
 if (fixedPaletteTotal > 0) {
   console.warn(
-    `[design-lint] Advisory (non-blocking) Tailwind fixed-palette class scan: ${fixedPaletteTotal} occurrence(s) across ${fixedPaletteByFile.size} file(s) in features/.`,
+    `[design-lint] Advisory (non-blocking) Tailwind fixed-palette class scan: ${fixedPaletteTotal} occurrence(s) across ${fixedPaletteByFile.size} file(s) in features/ & components/.`,
   );
   const topFiles = [...fixedPaletteByFile.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
   for (const [file, count] of topFiles) {
     console.warn(`  - ${file}: ${count}`);
   }
 } else {
-  console.log("[design-lint] Tailwind fixed-palette class scan: 0 occurrence(s) in features/.");
+  console.log(
+    "[design-lint] Tailwind fixed-palette class scan: 0 occurrence(s) in features/ & components/.",
+  );
 }
 if ((hardcodedViolations.length > 0 || fixedPaletteTotal > 0) && strictMode) {
   for (const v of hardcodedViolations.slice(0, 30)) {
