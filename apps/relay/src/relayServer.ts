@@ -133,10 +133,35 @@ function sendJson(
   res.end(payload);
 }
 
-function setCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
-  const origin = req.headers.origin;
-  if (typeof origin === "string" && origin.trim()) {
-    res.setHeader("Access-Control-Allow-Origin", origin.trim());
+function isOriginAllowed(origin: string, allowedHosts: ReadonlySet<string>): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  const host = parsed.host.toLowerCase();
+  return allowedHosts.has(hostname) || allowedHosts.has(host);
+}
+
+function setCorsHeaders(
+  req: IncomingMessage,
+  res: ServerResponse,
+  allowedHosts?: ReadonlySet<string>,
+): void {
+  const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+  const enforceAllowlist = Boolean(allowedHosts && allowedHosts.size > 0);
+  if (enforceAllowlist && allowedHosts) {
+    res.setHeader("Vary", "Origin");
+    if (origin && isOriginAllowed(origin, allowedHosts)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+    }
+  } else if (origin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
   } else {
     res.setHeader("Access-Control-Allow-Origin", "*");
@@ -201,6 +226,7 @@ export class AgyRelayServer {
   private readonly publicBaseUrl: string;
   private readonly trustProxy: boolean;
   private readonly allowedHosts: Set<string>;
+  private readonly hasWildcardAllowedHost: boolean;
   private readonly allowRegistration: boolean;
   private readonly requestTimeoutMs: number;
   readonly authStore: RelayAuthStore;
@@ -217,11 +243,9 @@ export class AgyRelayServer {
     this.requestedPort = options.port ?? 8787;
     this.publicBaseUrl = (options.publicBaseUrl ?? "").trim().replace(/\/+$/, "");
     this.trustProxy = options.trustProxy === true;
-    this.allowedHosts = new Set(
-      (options.allowedHosts ?? [])
-        .map((h) => h.trim().toLowerCase())
-        .filter((h) => isValidHostHeader(h)),
-    );
+    const rawAllowedHosts = (options.allowedHosts ?? []).map((h) => h.trim().toLowerCase());
+    this.hasWildcardAllowedHost = rawAllowedHosts.includes("*");
+    this.allowedHosts = new Set(rawAllowedHosts.filter((h) => isValidHostHeader(h)));
     this.allowRegistration = options.allowRegistration ?? true;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_TUNNEL_TIMEOUT_MS;
     this.authStore = new RelayAuthStore({
@@ -394,6 +418,14 @@ export class AgyRelayServer {
     const parsedUrl = new URL(req.url ?? "/", "http://relay.local");
     if (parsedUrl.pathname !== "/relay/agent/ws") {
       socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+    const enforceOriginAllowlist = !this.hasWildcardAllowedHost && this.allowedHosts.size > 0;
+    if (origin && enforceOriginAllowlist && !isOriginAllowed(origin, this.allowedHosts)) {
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
     }
@@ -666,7 +698,7 @@ export class AgyRelayServer {
   }
 
   private async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    setCorsHeaders(req, res);
+    setCorsHeaders(req, res, this.hasWildcardAllowedHost ? undefined : this.allowedHosts);
     const method = (req.method ?? "GET").toUpperCase();
     if (method === "OPTIONS") {
       res.writeHead(204);

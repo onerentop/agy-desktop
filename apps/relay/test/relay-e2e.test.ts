@@ -408,4 +408,152 @@ describe("AGY Relay End-to-End Tunnel (Auth, Tenant Isolation, HTTP & SSE)", () 
     expect(closeCode).toBe(1002);
     expect(ws2.isOpen).toBe(false);
   });
+
+  it("enforces CORS Origin allowlist when allowedHosts is configured without wildcard", async () => {
+    // 1. Non-empty allowedHosts without "*" restricts Access-Control-Allow-Origin by Origin hostname
+    relay = new AgyRelayServer({
+      host: "127.0.0.1",
+      port: 0,
+      allowedHosts: ["relay.example.com"],
+    });
+    const addr = await relay.start();
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const allowedRes = await fetch(`${base}/relay/health`, {
+      headers: { Origin: "https://relay.example.com" },
+    });
+    expect(allowedRes.status).toBe(200);
+    expect(allowedRes.headers.get("access-control-allow-origin")).toBe("https://relay.example.com");
+    expect(allowedRes.headers.get("vary")).toBe("Origin");
+
+    const allowedWithPortRes = await fetch(`${base}/relay/health`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://RELAY.EXAMPLE.COM:8443" },
+    });
+    expect(allowedWithPortRes.status).toBe(204);
+    expect(allowedWithPortRes.headers.get("access-control-allow-origin")).toBe(
+      "https://RELAY.EXAMPLE.COM:8443",
+    );
+
+    const disallowedRes = await fetch(`${base}/relay/health`, {
+      headers: { Origin: "https://evil.example.net" },
+    });
+    expect(disallowedRes.status).toBe(200);
+    expect(disallowedRes.headers.get("access-control-allow-origin")).toBeNull();
+
+    const suffixSpoofRes = await fetch(`${base}/relay/health`, {
+      headers: { Origin: "https://relay.example.com.evil.net" },
+    });
+    expect(suffixSpoofRes.headers.get("access-control-allow-origin")).toBeNull();
+
+    const malformedOriginRes = await fetch(`${base}/relay/health`, {
+      headers: { Origin: "not-a-valid-url" },
+    });
+    expect(malformedOriginRes.headers.get("access-control-allow-origin")).toBeNull();
+
+    const noOriginRes = await fetch(`${base}/relay/health`);
+    expect(noOriginRes.headers.get("access-control-allow-origin")).toBeNull();
+
+    // 2. Empty allowedHosts keeps legacy permissive CORS behavior
+    await relay.stop();
+    relay = new AgyRelayServer({
+      host: "127.0.0.1",
+      port: 0,
+      allowedHosts: [],
+    });
+    const addrOpen = await relay.start();
+    const baseOpen = `http://127.0.0.1:${addrOpen.port}`;
+
+    const openOriginRes = await fetch(`${baseOpen}/relay/health`, {
+      headers: { Origin: "https://any-client.example.org" },
+    });
+    expect(openOriginRes.headers.get("access-control-allow-origin")).toBe(
+      "https://any-client.example.org",
+    );
+
+    const openNoOriginRes = await fetch(`${baseOpen}/relay/health`);
+    expect(openNoOriginRes.headers.get("access-control-allow-origin")).toBe("*");
+
+    // 3. allowedHosts containing "*" also preserves wildcard CORS compatibility
+    await relay.stop();
+    relay = new AgyRelayServer({
+      host: "127.0.0.1",
+      port: 0,
+      allowedHosts: ["relay.example.com", "*"],
+    });
+    const addrWild = await relay.start();
+    const baseWild = `http://127.0.0.1:${addrWild.port}`;
+
+    const wildOriginRes = await fetch(`${baseWild}/relay/health`, {
+      headers: { Origin: "https://another-client.example.org" },
+    });
+    expect(wildOriginRes.headers.get("access-control-allow-origin")).toBe(
+      "https://another-client.example.org",
+    );
+  });
+
+  it("enforces Origin allowlist on WebSocket upgrade while permitting native clients without Origin", async () => {
+    relay = new AgyRelayServer({
+      host: "127.0.0.1",
+      port: 0,
+      allowedHosts: ["relay.example.com"],
+      seedAdmin: { username: "wsadmin", password: "ws-password-123" },
+    });
+    const addr = await relay.start();
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const loginRes = await fetch(`${base}/relay/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Connection: "close" },
+      body: JSON.stringify({ username: "wsadmin", password: "ws-password-123" }),
+    });
+    expect(loginRes.status).toBe(200);
+    const { token } = (await loginRes.json()) as { token: string };
+
+    const attemptUpgrade = (origin?: string): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const headers: Record<string, string> = {
+          Connection: "Upgrade",
+          Upgrade: "websocket",
+          "Sec-WebSocket-Version": "13",
+          "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+          Authorization: `Bearer ${token}`,
+        };
+        if (origin !== undefined) {
+          headers.Origin = origin;
+        }
+        const req = http.request({
+          host: "127.0.0.1",
+          port: addr.port,
+          path: "/relay/agent/ws",
+          agent: false,
+          headers,
+        });
+        req.once("upgrade", (res, socket) => {
+          const status = res.statusCode ?? 101;
+          // Send masked RFC 6455 close frame (FIN=1, opcode=0x8, MASK=1, len=0) so server closes cleanly
+          socket.resume();
+          socket.end(Buffer.from([0x88, 0x80, 0x00, 0x00, 0x00, 0x00]));
+          socket.once("close", () => resolve(status));
+        });
+        req.once("response", (res) => {
+          const status = res.statusCode ?? 0;
+          res.resume();
+          res.socket?.destroy();
+          resolve(status);
+        });
+        req.once("error", reject);
+        req.end();
+      });
+
+    // Disallowed Origin must be rejected with 403 even with a valid Bearer token
+    expect(await attemptUpgrade("https://evil.example.net")).toBe(403);
+    expect(await attemptUpgrade("https://relay.example.com.evil.net")).toBe(403);
+
+    // Allowed Origin succeeds with 101 Switching Protocols
+    expect(await attemptUpgrade("https://relay.example.com")).toBe(101);
+
+    // Native desktop WS clients without Origin header remain permitted
+    expect(await attemptUpgrade(undefined)).toBe(101);
+  });
 });
