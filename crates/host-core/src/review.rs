@@ -536,7 +536,7 @@ pub fn working_tree_diff(project_path: &str) -> Result<Vec<WorkingTreeDiffEntry>
         .lines()
         .take(MAX_SNAPSHOT_FILES)
     {
-        if line.len() < 4 {
+        if line.len() < 4 || !line.is_char_boundary(2) || !line.is_char_boundary(3) {
             continue;
         }
         let code = &line[..2];

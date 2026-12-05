@@ -180,7 +180,7 @@ fn list_conflict_files(cwd: &Path) -> Vec<String> {
     }
     if let Ok((true, out, _)) = run_git(cwd, &["status", "--porcelain"]) {
         for line in out.lines() {
-            if line.len() >= 4 {
+            if line.len() >= 4 && line.is_char_boundary(2) && line.is_char_boundary(3) {
                 let code = &line[0..2];
                 if matches!(code, "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD") {
                     let path = line[3..].trim();
