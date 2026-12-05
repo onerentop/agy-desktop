@@ -1,117 +1,41 @@
 import {
+  type AgentBackendStatus,
   type AttachmentInput,
-  buildSelectableModelCatalog,
-  formatAgyEffortLabel,
+  type CustomMode,
   formatSessionContextUri,
-  isAnyOrchestratorModel,
-  isCloudOrchestratorModel,
-  isConfiguredProviderInstance,
-  isCustomOrchestratorModel,
   type PermissionMode,
   parseSessionContextRefs,
-  type QueuedPromptItem,
-  resolveBackendModelCatalog,
-  resolveEffectiveOrchestratorPair,
   type Session,
   type SessionMode,
   stripSessionContextRefTokens,
 } from "@agy-desktop/shared";
-import {
-  ArrowUp,
-  ChevronDown,
-  ClipboardList,
-  FileText,
-  Folder,
-  Link2,
-  MessageSquare,
-  Mic,
-  Paperclip,
-  Plus,
-  Search,
-  Settings,
-  Shield,
-  Sparkles,
-  Square,
-  X,
-  Zap,
-} from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FileAttachmentCard } from "../../components/FileAttachmentCard.tsx";
-import { ImageAttachmentThumb } from "../../components/ImageAttachmentThumb.tsx";
 import { extractFollowUpSuggestions } from "../../lib/followUpSuggestions.ts";
 import { buildImageGenerationPrompt } from "../../lib/imageControlUtils.ts";
 import { extractEmbeddedClipboardImages } from "../../lib/richClipboard.ts";
 import { insertTextAtCursor } from "../../lib/voiceState.ts";
-import { type SessionDraft, useAppStore } from "../../stores/appStore.ts";
+import { useAppStore } from "../../stores/appStore.ts";
 import { PrismComposerMascots } from "../prism/index.ts";
-import { getProviderShortBadge } from "../settings/index.ts";
 import { VoiceOverlay } from "../voice/index.ts";
-import { ContextUsagePopover } from "./ContextUsagePopover.tsx";
-import { ImageGenPopover } from "./ImageGenPopover.tsx";
-import { ModelPickerPopover } from "./ModelPickerPopover.tsx";
-import { PromptCachePill } from "./PromptCachePill.tsx";
-
-const BUILTIN_SLASH_COMMANDS: Array<{ name: string; description: string }> = [
-  { name: "new", description: "Start a new session" },
-  { name: "compact", description: "Compact context into a checkpoint (/compact)" },
-  {
-    name: "rewind",
-    description: "Rewind chat and/or workspace files to a previous turn (/rewind)",
-  },
-  { name: "image", description: "Generate or edit an image with aspect ratio & style controls" },
-  { name: "plan", description: "Switch to Plan mode (/plan [prompt])" },
-  { name: "goal", description: "Switch to Goal mode (/goal [prompt])" },
-  { name: "agent", description: "Switch to Agent mode (/agent [prompt])" },
-  { name: "clear", description: "Start a fresh session context" },
-];
-
-type OpenPopover =
-  | null
-  | "mode"
-  | "perm"
-  | "model"
-  | "context"
-  | "clipboard"
-  | "imageGen"
-  | "backend";
-
-interface LargeTextChip {
-  id: string;
-  text: string;
-  expanded: boolean;
-}
-
-interface SessionContextChip {
-  key: string;
-  sessionId: string;
-  blockId?: string;
-  title: string;
-  uri: string;
-}
-
-const EMPTY_DRAFT: SessionDraft = { text: "", attachments: [] };
-const EMPTY_QUEUED_PROMPTS: QueuedPromptItem[] = [];
-const EMPTY_INPUT_HISTORY: string[] = [];
-const EMPTY_CLIPBOARD_HISTORY: string[] = [];
-
-interface SlashMatchItem {
-  name: string;
-  description?: string;
-  group: "commands" | "skills";
-}
-
-interface AtMatchItem {
-  value: string;
-  label: string;
-  description?: string;
-  group: "subagents" | "sessions" | "folders" | "files";
-  sessionId?: string;
-}
-
-const EMPTY_SLASH_MATCHES: SlashMatchItem[] = [];
-const EMPTY_AT_MATCHES: AtMatchItem[] = [];
-const AT_SEARCH_DEBOUNCE_MS = 140;
+import { ComposerChipsBar } from "./components/ComposerChipsBar.tsx";
+import { ComposerQueueBar } from "./components/ComposerQueueBar.tsx";
+import { ComposerSuggestionPopover } from "./components/ComposerSuggestionPopover.tsx";
+import { ComposerToolbar } from "./components/ComposerToolbar.tsx";
+import {
+  createLargeTextChip,
+  EMPTY_CLIPBOARD_HISTORY,
+  EMPTY_DRAFT,
+  EMPTY_INPUT_HISTORY,
+  EMPTY_QUEUED_PROMPTS,
+  type LargeTextChip,
+  mergeUniqueAttachments,
+  readFileAsBase64,
+  type SessionContextChip,
+  SLASH_MODE_ALIAS_MAP,
+} from "./composerUtils.ts";
+import { useComposerMenus } from "./hooks/useComposerMenus.ts";
+import { useComposerModelState } from "./hooks/useComposerModelState.ts";
 
 export const Composer = memo(function Composer({
   session,
@@ -125,25 +49,12 @@ export const Composer = memo(function Composer({
   maxWidth?: number;
 }) {
   const { t } = useTranslation();
-  const defaultBackendId = useAppStore((s) => s.config.defaultBackendId);
-  const agentBackends = useAppStore((s) => s.config.agentBackends);
   const voiceEnabled = useAppStore((s) => Boolean(s.config.voice?.enabled));
-  const sessionOrchOverride = useAppStore(
-    (s) => s.config.sessionOrchestratorOverrides?.[session.id] ?? null,
-  );
-  const learnedBackendModelOptions = useAppStore((s) => s.config.learnedBackendModelOptions);
-  const orchestratorSettings = useAppStore((s) => s.config.orchestratorSettings);
-  const cachedCliModelLabels = useAppStore((s) => s.config.cachedCliModelLabels);
-  const defaultModelId = useAppStore((s) => s.config.defaultModelId);
-  const defaultThoughtLevel = useAppStore((s) => s.config.defaultThoughtLevel);
   const fontScale = useAppStore((s) => s.config.fontScale);
   const locale = useAppStore((s) => s.config.locale);
   const enterToSend = useAppStore((s) => s.config.enterToSend);
   const showFollowUpSuggestions = useAppStore((s) => s.config.showFollowUpSuggestions);
   const clipboardHistory = useAppStore((s) => s.config.clipboardHistory ?? EMPTY_CLIPBOARD_HISTORY);
-  const models = useAppStore((s) => s.models);
-  const backendModels = useAppStore((s) => s.backendModels);
-  const backends = useAppStore((s) => s.backends);
   const jumpToSessionBlock = useAppStore((s) => s.jumpToSessionBlock);
   const availableCommands = useAppStore((s) => s.availableCommands);
   const skills = useAppStore((s) => s.skills);
@@ -189,44 +100,14 @@ export const Composer = memo(function Composer({
   const compactSession = useAppStore((s) => s.compactSession);
   const isCompacting = useAppStore((s) => s.compactingSessions[session.id] === true);
 
-  const effectiveBackendId = session.backendId ?? defaultBackendId ?? "antigravity";
-  const persistedBackendIds = useMemo(
-    () => new Set((agentBackends ?? []).map((b) => b.id)),
-    [agentBackends],
-  );
-  const enabledConfiguredProviders = useMemo(
-    () => backends.filter((b) => isConfiguredProviderInstance(b, persistedBackendIds) && b.enabled),
-    [backends, persistedBackendIds],
-  );
-  const availableBackends = useMemo(
-    () => enabledConfiguredProviders.filter((b) => b.available),
-    [enabledConfiguredProviders],
-  );
-  const activeBackend = useMemo(
-    () => backends.find((b) => b.id === effectiveBackendId) ?? null,
-    [backends, effectiveBackendId],
-  );
-  const showBackendChip =
-    enabledConfiguredProviders.length >= 2 || effectiveBackendId !== "antigravity";
+  const modelState = useComposerModelState(session);
   const isBlankSession = !hasAnyBlocks && !isRunning;
+
   const [largeTexts, setLargeTexts] = useState<LargeTextChip[]>([]);
   const [sessionChips, setSessionChips] = useState<SessionContextChip[]>([]);
-  const [clipboardQuery, setClipboardQuery] = useState("");
   const [dictatingRequested, setDictatingRequested] = useState(false);
   const dictating = dictatingRequested && voiceEnabled && !lockedByPendingPlan;
   const [steeringQueueId, setSteeringQueueId] = useState<string | null>(null);
-
-  const text = draft.text;
-  const attachments = draft.attachments;
-
-  const [slashIndex, setSlashIndex] = useState(0);
-  const [slashDismissed, setSlashDismissed] = useState(false);
-
-  const [atFileMatches, setAtFileMatches] = useState<AtMatchItem[]>(EMPTY_AT_MATCHES);
-  const [fileIndex, setFileIndex] = useState(0);
-  const [fileDismissed, setFileDismissed] = useState(false);
-
-  const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const [historyCursor, setHistoryCursor] = useState<number | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
@@ -234,187 +115,18 @@ export const Composer = memo(function Composer({
   const wasEmptyBeforeCompRef = useRef(false);
   const sendingRef = useRef(false);
 
-  const backendLabels = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const b of backends) {
-      map[b.id] = b.label;
-    }
-    return map;
-  }, [backends]);
+  const text = draft.text;
+  const attachments = draft.attachments;
 
-  const isAgySessionBackend = effectiveBackendId === "antigravity";
-  const resolvedBackendModelsMap = useMemo(() => {
-    const map: Record<string, typeof models> = {};
-    for (const b of backends) {
-      map[b.id] = resolveBackendModelCatalog({
-        backendId: b.id,
-        backendKind: b.kind,
-        agyModels: models,
-        cachedBackendModels: backendModels,
-        customModels: b.customModels,
-        learnedOptions: learnedBackendModelOptions?.[b.id],
-      });
-    }
-    if (!map[effectiveBackendId]) {
-      map[effectiveBackendId] = resolveBackendModelCatalog({
-        backendId: effectiveBackendId,
-        backendKind: activeBackend?.kind ?? null,
-        agyModels: models,
-        cachedBackendModels: backendModels,
-        customModels: activeBackend?.customModels,
-        learnedOptions: learnedBackendModelOptions?.[effectiveBackendId],
-      });
-    }
-    return map;
-  }, [
-    backends,
-    models,
-    backendModels,
-    effectiveBackendId,
-    activeBackend?.kind,
-    activeBackend?.customModels,
-    learnedBackendModelOptions,
-  ]);
-  const currentBackendModels = resolvedBackendModelsMap[effectiveBackendId] ?? [];
-  const agyOnlyModelIdSet = useMemo(
-    () => new Set(models.filter((m) => !isCustomOrchestratorModel(m)).map((m) => m.id)),
-    [models],
-  );
-  const effectiveSessionModelId =
-    !isAgySessionBackend &&
-    session.modelId &&
-    !isCustomOrchestratorModel(session.modelId) &&
-    !currentBackendModels.some((m) => m.id === session.modelId) &&
-    (isCloudOrchestratorModel(session.modelId) || agyOnlyModelIdSet.has(session.modelId))
-      ? null
-      : session.modelId;
-
-  const selectableModels = useMemo(() => {
-    const fullCatalog = buildSelectableModelCatalog(
-      models,
-      orchestratorSettings,
-      sessionOrchOverride,
-      cachedCliModelLabels,
-      {
-        sessionBackendId: effectiveBackendId,
-        backendLabels,
-      },
-    );
-    if (isAgySessionBackend) {
-      return fullCatalog;
-    }
-    const orchItems = fullCatalog.filter((m) => isCustomOrchestratorModel(m));
-    const nonAgyCatalog = [...orchItems, ...currentBackendModels];
-    if (
-      effectiveSessionModelId &&
-      !isCustomOrchestratorModel(effectiveSessionModelId) &&
-      !nonAgyCatalog.some((m) => m.id === effectiveSessionModelId)
-    ) {
-      nonAgyCatalog.push({
-        id: effectiveSessionModelId,
-        name: effectiveSessionModelId,
-        thoughtLevels: [],
-      });
-    }
-    return nonAgyCatalog;
-  }, [
-    models,
-    currentBackendModels,
-    orchestratorSettings,
-    sessionOrchOverride,
-    cachedCliModelLabels,
-    effectiveBackendId,
-    backendLabels,
-    isAgySessionBackend,
-    effectiveSessionModelId,
-  ]);
-  const activeModel = useMemo(() => {
-    if (isAgySessionBackend) {
-      return (
-        selectableModels.find((m) => m.id === (effectiveSessionModelId ?? defaultModelId)) ??
-        selectableModels[0] ??
-        null
-      );
-    }
-    const targetId =
-      effectiveSessionModelId ??
-      (isCustomOrchestratorModel(defaultModelId) ? defaultModelId : null);
-    return targetId ? (selectableModels.find((m) => m.id === targetId) ?? null) : null;
-  }, [isAgySessionBackend, selectableModels, effectiveSessionModelId, defaultModelId]);
-  const defaultModelChipLabel = isAgySessionBackend
-    ? t("defaultModelLabel")
-    : t("backendDefaultModelLabel");
-  const isCustomOrch = isCustomOrchestratorModel(activeModel);
-  const isCloudOrch = isCloudOrchestratorModel(activeModel);
-  const isOrchestratorModel = isAnyOrchestratorModel(activeModel);
-  const defaultBackendThoughtLevels = useMemo(
-    () => currentBackendModels.find((m) => m.thoughtLevels.length > 0)?.thoughtLevels ?? [],
-    [currentBackendModels],
-  );
-  const thoughtLevels = isOrchestratorModel
-    ? []
-    : isAgySessionBackend
-      ? (activeModel?.thoughtLevels ?? [])
-      : activeModel
-        ? activeModel.thoughtLevels
-        : defaultBackendThoughtLevels;
-  const activeThought = isAgySessionBackend
-    ? (thoughtLevels.find((l) => l.value === (session.thoughtLevel ?? defaultThoughtLevel)) ??
-      thoughtLevels[0] ??
-      null)
-    : session.thoughtLevel
-      ? (thoughtLevels.find((l) => l.value === session.thoughtLevel) ?? {
-          value: session.thoughtLevel,
-          label: formatAgyEffortLabel(session.thoughtLevel),
-        })
-      : null;
-  const effectiveOrchPair = useMemo(
-    () =>
-      resolveEffectiveOrchestratorPair({
-        models,
-        settings: orchestratorSettings,
-        sessionOverride: sessionOrchOverride,
-        cliLabels: cachedCliModelLabels,
-        sessionBackendId: effectiveBackendId,
-        backendLabels,
-        backendModels: resolvedBackendModelsMap,
-      }),
-    [
-      models,
-      orchestratorSettings,
-      sessionOrchOverride,
-      cachedCliModelLabels,
-      effectiveBackendId,
-      backendLabels,
-      resolvedBackendModelsMap,
-    ],
-  );
-  const orchestratorModels = useMemo(
-    () =>
-      isCustomOrch && effectiveOrchPair
-        ? {
-            plannerModelId: effectiveOrchPair.planner.modelId,
-            executorModelId: effectiveOrchPair.executor.modelId,
-          }
-        : undefined,
-    [isCustomOrch, effectiveOrchPair?.planner.modelId, effectiveOrchPair?.executor.modelId],
-  );
-  const compactPlannerBadge = useMemo(() => {
-    if (!effectiveOrchPair) return t("orchestratorCustomBadge");
-    const { modelName, thoughtLevel } = effectiveOrchPair.planner;
-    const shortName =
-      modelName
-        .replace(/^Gemini\s+\d+(?:\.\d+)?\s+/i, "")
-        .replace(/^Claude\s+/i, "")
-        .trim() || modelName;
-    const effort = thoughtLevel ? formatAgyEffortLabel(thoughtLevel) : "";
-    return effort ? `${shortName} · ${effort}` : shortName;
-  }, [effectiveOrchPair, t]);
   const hasContent =
     text.trim().length > 0 ||
     attachments.length > 0 ||
     largeTexts.length > 0 ||
     sessionChips.length > 0;
+
+  const focusTextarea = useCallback(() => {
+    textareaRef.current?.focus();
+  }, []);
 
   const setText = useCallback(
     (next: string | ((prev: string) => string)) => {
@@ -434,40 +146,6 @@ export const Composer = memo(function Composer({
     [session.id, setSessionDraft],
   );
 
-  // Merge builtin commands with ACP discovered commands
-  const mergedCommands = useMemo(() => {
-    const map = new Map<string, { name: string; description?: string }>();
-    for (const c of BUILTIN_SLASH_COMMANDS) map.set(c.name, c);
-    for (const c of availableCommands) map.set(c.name, c);
-    return [...map.values()];
-  }, [availableCommands]);
-
-  // Auto-resize textarea 3-12 lines for a comfortable default editing area
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el || text.length < 0) return;
-    el.style.height = "auto";
-    const lineHeight = 22.75 * (fontScale || 1);
-    const minHeight = Math.round(lineHeight * 3);
-    const maxHeight = Math.round(lineHeight * 12 + 8);
-    el.style.height = `${Math.max(minHeight, Math.min(el.scrollHeight, maxHeight))}px`;
-  }, [text, fontScale]);
-
-  // Reset transient states when switching sessions
-  useEffect(() => {
-    if (session.id) {
-      setOpenPopover(null);
-      setHistoryCursor(null);
-      setSlashDismissed(false);
-      setFileDismissed(false);
-      setAtFileMatches(EMPTY_AT_MATCHES);
-      setLargeTexts([]);
-      setSessionChips([]);
-      setClipboardQuery("");
-      setDictatingRequested(false);
-    }
-  }, [session.id]);
-
   const addSessionChip = useCallback(
     (refSessionId: string, refBlockId?: string, overrideTitle?: string) => {
       const cleanSid = refSessionId.trim();
@@ -484,6 +162,45 @@ export const Composer = memo(function Composer({
     },
     [session.id],
   );
+
+  const menus = useComposerMenus({
+    session,
+    projectPath,
+    lockedByPendingPlan,
+    text,
+    availableCommands,
+    skills,
+    subagents,
+    models: modelState.models,
+    clipboardHistory,
+    setText,
+    addSessionChip,
+    focusTextarea,
+  });
+
+  const { resetMenusForSession } = menus;
+
+  // Auto-resize textarea 3-12 lines for a comfortable default editing area
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || text.length < 0) return;
+    el.style.height = "auto";
+    const lineHeight = 22.75 * (fontScale || 1);
+    const minHeight = Math.round(lineHeight * 3);
+    const maxHeight = Math.round(lineHeight * 12 + 8);
+    el.style.height = `${Math.max(minHeight, Math.min(el.scrollHeight, maxHeight))}px`;
+  }, [text, fontScale]);
+
+  // Reset transient states when switching sessions
+  useEffect(() => {
+    if (session.id) {
+      resetMenusForSession();
+      setHistoryCursor(null);
+      setLargeTexts([]);
+      setSessionChips([]);
+      setDictatingRequested(false);
+    }
+  }, [session.id, resetMenusForSession]);
 
   // Consume external text insertions (e.g., Insert @path or cross-session URI from Work Panel)
   useEffect(() => {
@@ -504,172 +221,6 @@ export const Composer = memo(function Composer({
       textareaRef.current?.focus();
     }
   }, [composerInsertText, consumeComposerInsertText, setText, addSessionChip]);
-
-  // Close custom popovers on outside click / Escape
-  useEffect(() => {
-    if (!openPopover) return;
-    const onPointerDown = (ev: MouseEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (target?.closest("[data-composer-popover]")) return;
-      setOpenPopover(null);
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        setOpenPopover(null);
-      }
-    };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [openPopover]);
-
-  // Derive `/` slash commands + enabled skills synchronously during render
-  const slashMatches = useMemo<SlashMatchItem[]>(() => {
-    if (lockedByPendingPlan || slashDismissed || !text.startsWith("/") || text.includes(" ")) {
-      return EMPTY_SLASH_MATCHES;
-    }
-    const q = text.slice(1).toLowerCase();
-    const cmdHits = mergedCommands
-      .filter((c) => c.name.toLowerCase().includes(q))
-      .slice(0, 6)
-      .map((c) => ({ ...c, group: "commands" as const }));
-    const skillHits = skills
-      .filter(
-        (sk) =>
-          sk.enabled &&
-          (`skill:${sk.name}`.toLowerCase().includes(q) ||
-            sk.name.toLowerCase().includes(q) ||
-            sk.description.toLowerCase().includes(q)),
-      )
-      .slice(0, 8)
-      .map((sk) => ({
-        name: `skill:${sk.name}`,
-        description: sk.description,
-        group: "skills" as const,
-      }));
-    return [...cmdHits, ...skillHits];
-  }, [lockedByPendingPlan, slashDismissed, text, mergedCommands, skills]);
-
-  const activeSlashIndex =
-    slashMatches.length > 0 ? Math.min(slashIndex, slashMatches.length - 1) : 0;
-
-  // Detect `@` mention query synchronously
-  const activeAtQuery = useMemo(() => {
-    if (lockedByPendingPlan || fileDismissed || slashMatches.length > 0) return null;
-    const atMatch = /@([^\s@]*)$/.exec(text);
-    return atMatch ? (atMatch[1] ?? "").toLowerCase() : null;
-  }, [lockedByPendingPlan, fileDismissed, slashMatches.length, text]);
-
-  // Derive synchronous `@` matches (subagents + sessions)
-  const syncAtMatches = useMemo<AtMatchItem[]>(() => {
-    if (activeAtQuery === null) return EMPTY_AT_MATCHES;
-    const scopeRank = (scope?: string) => (scope === "project" ? 3 : scope === "global" ? 2 : 1);
-    const dedupedSubs = new Map<string, (typeof subagents)[number]>();
-    for (const sub of subagents) {
-      if (!sub.enabled) continue;
-      const key = sub.slug.toLowerCase();
-      const prev = dedupedSubs.get(key);
-      if (!prev || scopeRank(sub.scope) >= scopeRank(prev.scope)) {
-        dedupedSubs.set(key, sub);
-      }
-    }
-    const subHits = [...dedupedSubs.values()]
-      .filter(
-        (sub) =>
-          `agent:${sub.slug}`.toLowerCase().includes(activeAtQuery) ||
-          sub.slug.toLowerCase().includes(activeAtQuery) ||
-          sub.name.toLowerCase().includes(activeAtQuery),
-      )
-      .slice(0, 8)
-      .map((sub) => {
-        const modelName = sub.model
-          ? (models.find((m) => m.id === sub.model)?.name ?? sub.model)
-          : null;
-        return {
-          value: `agent:${sub.slug}`,
-          label: `@agent:${sub.slug}`,
-          description: modelName ? `${sub.name} · ${modelName}` : sub.name,
-          group: "subagents" as const,
-        };
-      });
-
-    const sessionHits = useAppStore
-      .getState()
-      .sessions.filter((s) => {
-        if (s.id === session.id || s.archived) return false;
-        if (!activeAtQuery) return true;
-        return (
-          `session:${s.id}`.toLowerCase().includes(activeAtQuery) ||
-          s.title.toLowerCase().includes(activeAtQuery) ||
-          s.id.toLowerCase().includes(activeAtQuery) ||
-          "session".includes(activeAtQuery)
-        );
-      })
-      .sort((a, b) => {
-        const aSame = a.projectId === session.projectId ? 1 : 0;
-        const bSame = b.projectId === session.projectId ? 1 : 0;
-        if (aSame !== bSame) return bSame - aSame;
-        return b.updatedAt - a.updatedAt;
-      })
-      .slice(0, 6)
-      .map((s) => ({
-        value: `session:${s.id}`,
-        label: s.title,
-        description: s.worktreeBranch ? `branch: ${s.worktreeBranch}` : s.id.slice(0, 8),
-        group: "sessions" as const,
-        sessionId: s.id,
-      }));
-
-    return [...subHits, ...sessionHits];
-  }, [activeAtQuery, subagents, models, session.id, session.projectId]);
-
-  // Debounced workspace file/folder search IPC for `@` mentions with stale-request cancellation
-  useEffect(() => {
-    if (activeAtQuery === null || !projectPath) {
-      setAtFileMatches((prev) => (prev.length === 0 ? prev : EMPTY_AT_MATCHES));
-      return;
-    }
-
-    let active = true;
-    const timer = window.setTimeout(() => {
-      void Promise.all([
-        window.agyDesktop.files.searchDirs(projectPath, activeAtQuery, 6).catch(() => []),
-        window.agyDesktop.files.searchNames(projectPath, activeAtQuery, 10).catch(() => []),
-      ]).then(([dirs, files]) => {
-        if (!active) return;
-        const folderHits: AtMatchItem[] = dirs.map((relDir) => ({
-          value: relDir,
-          label: relDir,
-          group: "folders" as const,
-        }));
-        const fileHits: AtMatchItem[] = files.map((relPath) => ({
-          value: relPath,
-          label: relPath,
-          group: "files" as const,
-        }));
-        setAtFileMatches([...folderHits, ...fileHits]);
-        setFileIndex(0);
-      });
-    }, AT_SEARCH_DEBOUNCE_MS);
-
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [activeAtQuery, projectPath]);
-
-  const atMatches = useMemo<AtMatchItem[]>(() => {
-    if (activeAtQuery === null) return EMPTY_AT_MATCHES;
-    if (atFileMatches.length === 0) return syncAtMatches;
-    if (syncAtMatches.length === 0) return atFileMatches;
-    return [...syncAtMatches, ...atFileMatches];
-  }, [activeAtQuery, syncAtMatches, atFileMatches]);
-
-  const activeFileIndex = atMatches.length > 0 ? Math.min(fileIndex, atMatches.length - 1) : 0;
 
   const handleSend = async (opts?: { steer?: boolean; overrideText?: string }) => {
     if (lockedByPendingPlan || sendingRef.current) return;
@@ -705,7 +256,7 @@ export const Composer = memo(function Composer({
           if (cmd === "image") {
             if (!rest) {
               setText("");
-              setOpenPopover("imageGen");
+              menus.setOpenPopover("imageGen");
               return;
             }
             payloadText = buildImageGenerationPrompt({
@@ -744,15 +295,7 @@ export const Composer = memo(function Composer({
             return;
           }
 
-          const modeMap: Record<string, SessionMode> = {
-            plan: "plan",
-            "plan-mode": "plan",
-            goal: "goal",
-            "goal-mode": "goal",
-            agent: "agent",
-            "agent-mode": "agent",
-          };
-          const targetMode = modeMap[cmd];
+          const targetMode = SLASH_MODE_ALIAS_MAP[cmd];
           if (targetMode) {
             await updateSession({ id: session.id, mode: targetMode, customModeId: null });
             const modeLabel =
@@ -770,7 +313,7 @@ export const Composer = memo(function Composer({
             pushInputHistory(session.id, trimmed);
             const payloadAttachments = [...attachments];
             clearSessionDraft(session.id);
-            setAtFileMatches(EMPTY_AT_MATCHES);
+            menus.clearAtFileMatches();
             const optimisticId = !isRunning
               ? beginOptimisticSend(session.id, rest, payloadAttachments)
               : null;
@@ -804,7 +347,7 @@ export const Composer = memo(function Composer({
       setLargeTexts([]);
       setSessionChips([]);
       setHistoryCursor(null);
-      setAtFileMatches(EMPTY_AT_MATCHES);
+      menus.clearAtFileMatches();
 
       const optimisticId = !isRunning
         ? beginOptimisticSend(session.id, payloadText, payloadAttachments)
@@ -843,10 +386,7 @@ export const Composer = memo(function Composer({
     if (lockedByPendingPlan) return;
     const picked = await window.agyDesktop.agent.pickAttachments();
     if (picked.length > 0) {
-      setAttachments((prev) => {
-        const seen = new Set(prev.map((a) => a.path));
-        return [...prev, ...picked.filter((a) => !seen.has(a.path))];
-      });
+      setAttachments((prev) => mergeUniqueAttachments(prev, picked));
     }
   };
 
@@ -895,14 +435,7 @@ export const Composer = memo(function Composer({
         }
         if (plain.length > 600) {
           e.preventDefault();
-          setLargeTexts((prev) => [
-            ...prev,
-            {
-              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-              text: plain,
-              expanded: false,
-            },
-          ]);
+          setLargeTexts((prev) => [...prev, createLargeTextChip(plain)]);
         }
       }
       return;
@@ -914,14 +447,7 @@ export const Composer = memo(function Composer({
     if (plain && plain.trim().length > 0) {
       recordClipboardEntry(plain);
       if (plain.length > 600) {
-        setLargeTexts((prev) => [
-          ...prev,
-          {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            text: plain,
-            expanded: false,
-          },
-        ]);
+        setLargeTexts((prev) => [...prev, createLargeTextChip(plain)]);
       } else {
         const el = textareaRef.current;
         const start = el?.selectionStart ?? text.length;
@@ -964,16 +490,7 @@ export const Composer = memo(function Composer({
 
     const results = await Promise.all(
       imageFiles.map(async (file) => {
-        const base64 = await new Promise<string | null>((resolve) => {
-          const reader = new FileReader();
-          reader.onload = () => {
-            const result = typeof reader.result === "string" ? reader.result : "";
-            const idx = result.indexOf(",");
-            resolve(idx >= 0 ? result.slice(idx + 1) : null);
-          };
-          reader.onerror = () => resolve(null);
-          reader.readAsDataURL(file);
-        });
+        const base64 = await readFileAsBase64(file);
         if (!base64) return null;
         try {
           return await window.agyDesktop.agent.savePastedImage({
@@ -1015,10 +532,7 @@ export const Composer = memo(function Composer({
     try {
       const inspected = await window.agyDesktop.agent.inspectDroppedFiles(paths);
       if (inspected.length > 0) {
-        setAttachments((prev) => {
-          const seen = new Set(prev.map((a) => a.path));
-          return [...prev, ...inspected.filter((a) => !seen.has(a.path))];
-        });
+        setAttachments((prev) => mergeUniqueAttachments(prev, inspected));
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
@@ -1029,74 +543,8 @@ export const Composer = memo(function Composer({
     // Critical IME guard: never intercept Enter/Escape/Arrows during CJK composition
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
 
-    // 1. Slash command popover keyboard navigation
-    if (slashMatches.length > 0) {
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        setSlashIndex((i) => (Math.min(i, slashMatches.length - 1) + 1) % slashMatches.length);
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setSlashIndex(
-          (i) =>
-            (Math.min(i, slashMatches.length - 1) - 1 + slashMatches.length) % slashMatches.length,
-        );
-        return;
-      }
-      if (e.key === "Enter" || e.key === "Tab") {
-        e.preventDefault();
-        const picked = slashMatches[activeSlashIndex];
-        if (picked) {
-          setText(`/${picked.name} `);
-          setSlashIndex(0);
-        }
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setSlashDismissed(true);
-        return;
-      }
-    }
-
-    // 2. @ subagent & file mention popover keyboard navigation
-    if (atMatches.length > 0) {
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        setFileIndex((i) => (Math.min(i, atMatches.length - 1) + 1) % atMatches.length);
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setFileIndex(
-          (i) => (Math.min(i, atMatches.length - 1) - 1 + atMatches.length) % atMatches.length,
-        );
-        return;
-      }
-      if (e.key === "Enter" || e.key === "Tab") {
-        e.preventDefault();
-        const picked = atMatches[activeFileIndex];
-        if (picked) {
-          if (picked.group === "sessions" && picked.sessionId) {
-            setText((prev) => prev.replace(/@([^\s@]*)$/, ""));
-            addSessionChip(picked.sessionId, undefined, picked.label);
-          } else {
-            setText((prev) => prev.replace(/@([^\s@]*)$/, `@${picked.value} `));
-          }
-          setFileIndex(0);
-          setAtFileMatches(EMPTY_AT_MATCHES);
-        }
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setFileDismissed(true);
-        return;
-      }
-    }
+    // 1 & 2. Slash command / @ mention popover keyboard navigation
+    if (menus.handleSuggestionKeyDown(e)) return;
 
     // 3. History recall when draft is empty (or already browsing history)
     if (inputHistory.length > 0 && (text === "" || historyCursor !== null)) {
@@ -1152,6 +600,64 @@ export const Composer = memo(function Composer({
     }
   };
 
+  const handleSteerQueued = (itemId: string) => {
+    if (steeringQueueId) return;
+    setSteeringQueueId(itemId);
+    void steerQueuedPrompt(session.id, itemId)
+      .then((res) => {
+        if (!res.ok && res.reason === "steer_unavailable") {
+          showToast(t("steerFallbackQueued"), "info");
+        }
+      })
+      .catch((err) => {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      })
+      .finally(() => {
+        setSteeringQueueId((cur) => (cur === itemId ? null : cur));
+      });
+  };
+
+  const handleSwitchBackend = async (b: AgentBackendStatus) => {
+    if (isRunning) {
+      showToast(t("backendChipRunningDisabled"), "error");
+      return;
+    }
+    try {
+      await switchSessionBackend(session.id, b.id);
+      if (b.id !== "antigravity") {
+        void refreshBackendModels(b.id).catch(() => {});
+      }
+      showToast(
+        isBlankSession
+          ? t("backendSwitchedBlankToast", { label: b.label })
+          : t("backendSwitchedCarryContextToast", { label: b.label }),
+        "info",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const handleCreateSessionWithOtherBackend = async () => {
+    const nextBackend =
+      modelState.availableBackends.find((b) => b.id !== modelState.effectiveBackendId) ??
+      modelState.activeBackend;
+    try {
+      await createSession(session.projectId, {
+        reuseEmpty: false,
+        backendId: nextBackend?.id ?? modelState.effectiveBackendId,
+      });
+      showToast(
+        t("backendNewSessionCreatedToast", {
+          label: nextBackend?.label ?? modelState.effectiveBackendId,
+        }),
+        "info",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
   const activeCustomMode = session.customModeId
     ? (customModes.find((m) => m.id === session.customModeId) ?? null)
     : null;
@@ -1171,13 +677,6 @@ export const Composer = memo(function Composer({
     return extractFollowUpSuggestions(lastAssistantText);
   }, [showFollowUpSuggestions, isRunning, lockedByPendingPlan, lastAssistantText]);
 
-  const filteredClipboard = useMemo(() => {
-    const q = clipboardQuery.trim().toLowerCase();
-    const list = clipboardHistory;
-    if (!q) return list;
-    return list.filter((item) => item.toLowerCase().includes(q));
-  }, [clipboardHistory, clipboardQuery]);
-
   const permLabel =
     session.permissionMode === "accept-edits"
       ? t("permAcceptEdits")
@@ -1186,10 +685,6 @@ export const Composer = memo(function Composer({
         : session.permissionMode === "full-access"
           ? t("permFullAccess")
           : t("permAsk");
-
-  const handleClosePopover = useCallback(() => {
-    setOpenPopover(null);
-  }, []);
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Drag-and-drop file zone wrapping composer
@@ -1205,194 +700,26 @@ export const Composer = memo(function Composer({
       style={{ maxWidth }}
       className="relative mx-auto w-full"
     >
-      {/* Smart Follow-up Suggestions */}
-      {followUpSuggestions.length > 0 && (
-        <div className="mb-2 flex flex-wrap items-center gap-1.5">
-          <span className="text-[10.5px] font-medium text-[var(--text-muted)]">
-            {t("followUpLabel")}:
-          </span>
-          {followUpSuggestions.map((suggestion) => (
-            <button
-              key={suggestion}
-              type="button"
-              onClick={() => void handleSend({ overrideText: suggestion })}
-              className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              {suggestion}
-            </button>
-          ))}
-        </div>
-      )}
-      {/* Queued Prompts Bar */}
-      {queuedPrompts.length > 0 && (
-        <div className="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/95 px-3 py-2 text-xs shadow-xs backdrop-blur-sm">
-          <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)]">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--prism-1)]" />
-              <span>{t("queuedPromptsTitle", { count: queuedPrompts.length })}</span>
-            </span>
-            <span className="text-[10.5px] text-[var(--text-muted)]">{t("steerHint")}</span>
-          </div>
-          <div className="flex flex-col gap-1">
-            {queuedPrompts.map((item) => {
-              const isSteeringThis = steeringQueueId === item.id;
-              return (
-                <div
-                  key={item.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)] px-2.5 py-1.5 transition-colors hover:border-[var(--border-strong)]"
-                >
-                  <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
-                    {item.text || `[${item.attachments.length} attachment(s)]`}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={isSteeringThis || lockedByPendingPlan}
-                      title={t("steerQueuedNow")}
-                      onClick={() => {
-                        if (steeringQueueId) return;
-                        setSteeringQueueId(item.id);
-                        void steerQueuedPrompt(session.id, item.id)
-                          .then((res) => {
-                            if (!res.ok && res.reason === "steer_unavailable") {
-                              showToast(t("steerFallbackQueued"), "info");
-                            }
-                          })
-                          .catch((err) => {
-                            showToast(err instanceof Error ? err.message : String(err), "error");
-                          })
-                          .finally(() => {
-                            setSteeringQueueId((cur) => (cur === item.id ? null : cur));
-                          });
-                      }}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--status-warning)]/35 bg-[var(--status-warning)]/10 px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--status-warning)] transition-colors hover:bg-[var(--status-warning)]/20 disabled:opacity-40"
-                    >
-                      <Zap className="h-2.5 w-2.5" />
-                      <span>{t("steerSend")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isSteeringThis}
-                      title={t("removeFromQueue")}
-                      aria-label={t("removeFromQueue")}
-                      onClick={() => void removeQueuedPrompt(session.id, item.id)}
-                      className="shrink-0 rounded-md p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)] disabled:opacity-40"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      <ComposerQueueBar
+        followUpSuggestions={followUpSuggestions}
+        queuedPrompts={queuedPrompts}
+        steeringQueueId={steeringQueueId}
+        lockedByPendingPlan={lockedByPendingPlan}
+        onSelectFollowUp={(suggestion) => void handleSend({ overrideText: suggestion })}
+        onSteerQueued={handleSteerQueued}
+        onRemoveQueued={(itemId) => void removeQueuedPrompt(session.id, itemId)}
+      />
 
-      {/* Slash Command & Skills Popover */}
-      {slashMatches.length > 0 && (
-        <div className="absolute bottom-full left-0 z-30 mb-2 max-h-72 w-80 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
-          {(["commands", "skills"] as const).map((groupKey) => {
-            const items = slashMatches
-              .map((cmd, idx) => ({ cmd, idx }))
-              .filter((entry) => entry.cmd.group === groupKey);
-            if (items.length === 0) return null;
-            return (
-              <div key={groupKey} className="mb-1 last:mb-0">
-                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  {groupKey === "commands" ? t("paletteCommands") : t("skillSlashGroup")}
-                </div>
-                {items.map(({ cmd, idx }) => (
-                  <button
-                    key={cmd.name}
-                    type="button"
-                    onMouseEnter={() => setSlashIndex(idx)}
-                    onClick={() => {
-                      setText(`/${cmd.name} `);
-                      setSlashIndex(0);
-                      textareaRef.current?.focus();
-                    }}
-                    className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                      idx === activeSlashIndex
-                        ? "bg-[var(--bg-active)]"
-                        : "hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    <span className="font-mono font-medium text-[var(--text-primary)]">
-                      /{cmd.name}
-                    </span>
-                    {cmd.description && (
-                      <span className="line-clamp-1 text-[11px] text-[var(--text-muted)]">
-                        {cmd.description}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* @ Subagent, Session, Folder & File Mention Popover */}
-      {atMatches.length > 0 && (
-        <div className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-96 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md">
-          {(["subagents", "sessions", "folders", "files"] as const).map((groupKey) => {
-            const items = atMatches
-              .map((entry, idx) => ({ entry, idx }))
-              .filter((x) => x.entry.group === groupKey);
-            if (items.length === 0) return null;
-            return (
-              <div key={groupKey} className="mb-1 last:mb-0">
-                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  {groupKey === "subagents"
-                    ? t("subagentAtGroup")
-                    : groupKey === "sessions"
-                      ? t("composerAtSessionsGroup")
-                      : groupKey === "folders"
-                        ? t("atFoldersGroup")
-                        : t("files")}
-                </div>
-                {items.map(({ entry, idx }) => (
-                  <button
-                    key={`${entry.group}:${entry.value}`}
-                    type="button"
-                    onMouseEnter={() => setFileIndex(idx)}
-                    onClick={() => {
-                      if (entry.group === "sessions" && entry.sessionId) {
-                        setText((prev) => prev.replace(/@([^\s@]*)$/, ""));
-                        addSessionChip(entry.sessionId, undefined, entry.label);
-                      } else {
-                        setText((prev) => prev.replace(/@([^\s@]*)$/, `@${entry.value} `));
-                      }
-                      setFileIndex(0);
-                      setAtFileMatches(EMPTY_AT_MATCHES);
-                      textareaRef.current?.focus();
-                    }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors ${
-                      idx === activeFileIndex
-                        ? "bg-[var(--bg-active)]"
-                        : "hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5 truncate font-mono">
-                      {groupKey === "folders" && <Folder className="h-3 w-3 shrink-0 opacity-70" />}
-                      {groupKey === "sessions" && (
-                        <MessageSquare className="h-3 w-3 shrink-0 text-[var(--prism-1)]" />
-                      )}
-                      <span className="truncate">{entry.label}</span>
-                    </span>
-                    {entry.description && (
-                      <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
-                        {entry.description}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <ComposerSuggestionPopover
+        slashMatches={menus.slashMatches}
+        activeSlashIndex={menus.activeSlashIndex}
+        onHoverSlashIndex={menus.setSlashIndex}
+        onSelectSlashMatch={(cmd) => menus.selectSlashMatch(cmd, true)}
+        atMatches={menus.atMatches}
+        activeFileIndex={menus.activeFileIndex}
+        onHoverFileIndex={menus.setFileIndex}
+        onSelectAtMatch={(entry) => menus.selectAtMatch(entry, true)}
+      />
 
       {/* Floating Command Capsule */}
       <div
@@ -1405,8 +732,12 @@ export const Composer = memo(function Composer({
       >
         <PrismComposerMascots
           isRunning={isRunning}
-          activeModelId={activeModel?.id ?? null}
-          obscured={openPopover !== null || slashMatches.length > 0 || atMatches.length > 0}
+          activeModelId={modelState.activeModel?.id ?? null}
+          obscured={
+            menus.openPopover !== null ||
+            menus.slashMatches.length > 0 ||
+            menus.atMatches.length > 0
+          }
         />
         {isDraggingOver && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-[var(--ds-bg-popover)]/90 text-xs font-medium text-[var(--text-primary)] backdrop-blur-sm">
@@ -1414,141 +745,30 @@ export const Composer = memo(function Composer({
           </div>
         )}
 
-        {/* Cross-Session Context Chips (T3 Code inspired) */}
-        {sessionChips.length > 0 && (
-          <div className="mb-2 flex flex-wrap items-center gap-1.5">
-            {sessionChips.map((chip) => (
-              <div
-                key={chip.key}
-                title={t("composerSessionChipHint")}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--prism-1)]/35 bg-[var(--prism-chip-bg)] px-2.5 py-0.5 text-[11px] text-[var(--prism-1)] transition-colors hover:border-[var(--prism-1)]/55 hover:bg-[var(--prism-1)]/20"
-              >
-                <button
-                  type="button"
-                  onClick={() => void jumpToSessionBlock(chip.sessionId, chip.blockId)}
-                  className="inline-flex min-w-0 items-center gap-1 text-left hover:underline"
-                >
-                  <Link2 className="h-3 w-3 shrink-0 text-[var(--prism-1)]" />
-                  <span className="max-w-[180px] truncate font-medium">{chip.title}</span>
-                  {chip.blockId && (
-                    <span className="shrink-0 rounded-full bg-[var(--prism-1)]/20 px-1.5 py-px text-[9.5px] font-medium text-[var(--prism-1)]">
-                      {t("composerSessionChipFocused")}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  disabled={lockedByPendingPlan}
-                  aria-label={t("remove")}
-                  onClick={() =>
-                    setSessionChips((prev) => prev.filter((item) => item.key !== chip.key))
-                  }
-                  className="rounded-full p-0.5 text-[var(--prism-1)]/75 transition-colors hover:bg-[var(--prism-1)]/20 hover:text-[var(--prism-1)] disabled:opacity-40"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* LargeTextPreview Chips (>600 char pastes) */}
-        {largeTexts.length > 0 && (
-          <div className="mb-2 flex flex-col gap-1.5">
-            {largeTexts.map((chip) => {
-              const linesCount = chip.text.split(/\r?\n/).length;
-              return (
-                <div
-                  key={chip.id}
-                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/85 px-2.5 py-1.5 text-[11px]"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                      <FileText className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                      <span>
-                        {t("largeTextChipLabel", { chars: chip.text.length, lines: linesCount })}
-                      </span>
-                    </span>
-                    <div className="flex items-center gap-0.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setLargeTexts((prev) =>
-                            prev.map((c) =>
-                              c.id === chip.id ? { ...c, expanded: !c.expanded } : c,
-                            ),
-                          )
-                        }
-                        className="rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        {chip.expanded ? t("largeTextCollapse") : t("largeTextExpand")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setText((prev) => (prev ? `${prev}\n${chip.text}` : chip.text));
-                          setLargeTexts((prev) => prev.filter((c) => c.id !== chip.id));
-                        }}
-                        className="rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        {t("largeTextToPlain")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setLargeTexts((prev) => prev.filter((c) => c.id !== chip.id))
-                        }
-                        className="rounded-md p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  </div>
-                  {chip.expanded && (
-                    <pre className="selectable-content mt-1.5 max-h-36 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
-                      {chip.text}
-                    </pre>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Attachments Chips & Image Thumbnails */}
-        {attachments.length > 0 && (
-          <div className="mb-2 flex flex-wrap items-center gap-1.5">
-            {attachments.map((att) =>
-              att.type === "image" ? (
-                <ImageAttachmentThumb
-                  key={att.path}
-                  attachment={att}
-                  workspacePath={projectPath}
-                  variant="composer"
-                  onRemove={
-                    lockedByPendingPlan
-                      ? undefined
-                      : () =>
-                          setAttachments((prev) => prev.filter((item) => item.path !== att.path))
-                  }
-                />
-              ) : (
-                <FileAttachmentCard
-                  key={att.path}
-                  attachment={att}
-                  workspacePath={projectPath}
-                  variant="composer"
-                  onRemove={
-                    lockedByPendingPlan
-                      ? undefined
-                      : () =>
-                          setAttachments((prev) => prev.filter((item) => item.path !== att.path))
-                  }
-                />
-              ),
-            )}
-          </div>
-        )}
+        <ComposerChipsBar
+          projectPath={projectPath}
+          lockedByPendingPlan={lockedByPendingPlan}
+          sessionChips={sessionChips}
+          largeTexts={largeTexts}
+          attachments={attachments}
+          onJumpToSessionBlock={(sid, bid) => void jumpToSessionBlock(sid, bid)}
+          onRemoveSessionChip={(key) =>
+            setSessionChips((prev) => prev.filter((item) => item.key !== key))
+          }
+          onToggleLargeTextExpand={(id) =>
+            setLargeTexts((prev) =>
+              prev.map((c) => (c.id === id ? { ...c, expanded: !c.expanded } : c)),
+            )
+          }
+          onConvertLargeTextToPlain={(chip) => {
+            setText((prev) => (prev ? `${prev}\n${chip.text}` : chip.text));
+            setLargeTexts((prev) => prev.filter((c) => c.id !== chip.id));
+          }}
+          onRemoveLargeText={(id) => setLargeTexts((prev) => prev.filter((c) => c.id !== id))}
+          onRemoveAttachment={(path) =>
+            setAttachments((prev) => prev.filter((item) => item.path !== path))
+          }
+        />
 
         {dictating && (
           <VoiceOverlay
@@ -1577,10 +797,7 @@ export const Composer = memo(function Composer({
           onChange={(e) => {
             setText(e.target.value);
             setHistoryCursor(null);
-            setSlashDismissed(false);
-            setSlashIndex(0);
-            setFileDismissed(false);
-            setFileIndex(0);
+            menus.resetSuggestionsOnInputChange();
           }}
           onCompositionStart={() => {
             wasEmptyBeforeCompRef.current = text.length === 0;
@@ -1588,7 +805,7 @@ export const Composer = memo(function Composer({
           onCompositionEnd={(e) => {
             if (wasEmptyBeforeCompRef.current && e.currentTarget.value === "、") {
               setText("/");
-              setSlashDismissed(false);
+              menus.setSlashDismissed(false);
             }
           }}
           onPaste={(e) => void handlePaste(e)}
@@ -1598,578 +815,82 @@ export const Composer = memo(function Composer({
         />
 
         {/* Control Bar (Custom Anchored Menus, zero native <select>) */}
-        <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-[var(--border-subtle)]/80 pt-2">
-          <div className="flex min-w-0 shrink items-center gap-0.5">
-            <button
-              type="button"
-              disabled={lockedByPendingPlan}
-              onClick={() => void handlePickAttachments()}
-              title={t("attachFiles")}
-              aria-label={t("attachFiles")}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-            >
-              <Paperclip className="h-3.5 w-3.5" />
-            </button>
-
-            {voiceEnabled && (
-              <button
-                type="button"
-                disabled={lockedByPendingPlan}
-                onClick={() => setDictatingRequested(!dictating)}
-                title={dictating ? t("voiceMicStop") : t("voiceMicStart")}
-                aria-label={dictating ? t("voiceMicStop") : t("voiceMicStart")}
-                aria-pressed={dictating}
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${
-                  dictating
-                    ? "bg-[var(--status-running)]/15 text-[var(--status-running)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <Mic className="h-3.5 w-3.5" />
-              </button>
-            )}
-
-            {/* Clipboard History Popover */}
-            <div className="relative shrink-0" data-composer-popover>
-              <button
-                type="button"
-                disabled={lockedByPendingPlan}
-                aria-haspopup="dialog"
-                aria-expanded={openPopover === "clipboard"}
-                aria-label={t("clipboardHistoryTitle", {
-                  count: clipboardHistory.length,
-                })}
-                onClick={() => {
-                  setClipboardQuery("");
-                  setOpenPopover(openPopover === "clipboard" ? null : "clipboard");
-                }}
-                title={t("clipboardHistoryTitle", {
-                  count: clipboardHistory.length,
-                })}
-                className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${
-                  openPopover === "clipboard"
-                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <ClipboardList className="h-3.5 w-3.5" />
-              </button>
-              {openPopover === "clipboard" && (
-                <div
-                  role="dialog"
-                  aria-label={t("clipboardHistoryTitle", {
-                    count: clipboardHistory.length,
-                  })}
-                  className="absolute bottom-full left-0 z-40 mb-2 w-80 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
-                >
-                  <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-2 text-[11px]">
-                    <span className="font-semibold text-[var(--text-primary)]">
-                      {t("clipboardHistoryTitle", {
-                        count: clipboardHistory.length,
-                      })}
-                    </span>
-                    {clipboardHistory.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => void updateConfig({ clipboardHistory: [] })}
-                        className="text-[10.5px] text-[var(--text-muted)] transition-colors hover:text-[var(--status-error)]"
-                      >
-                        {t("clipboardHistoryClear")}
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
-                    <Search className="h-3 w-3 text-[var(--text-muted)]" />
-                    <input
-                      type="text"
-                      autoComplete="off"
-                      aria-label={t("clipboardHistorySearch")}
-                      value={clipboardQuery}
-                      onChange={(e) => setClipboardQuery(e.target.value)}
-                      placeholder={t("clipboardHistorySearch")}
-                      className="min-w-0 flex-1 rounded-md bg-transparent px-1 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
-                    />
-                  </div>
-                  <div className="max-h-56 overflow-y-auto p-1">
-                    {filteredClipboard.length === 0 ? (
-                      <div className="px-3 py-4 text-center text-xs text-[var(--text-muted)]">
-                        {t("clipboardHistoryEmpty")}
-                      </div>
-                    ) : (
-                      filteredClipboard.map((entry) => (
-                        <button
-                          key={entry}
-                          type="button"
-                          onClick={() => {
-                            setText((prev) => (prev ? `${prev}\n${entry}` : entry));
-                            setOpenPopover(null);
-                            textareaRef.current?.focus();
-                          }}
-                          className="mb-0.5 line-clamp-2 w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        >
-                          {entry}
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Image Generation Controls Popover (/image) */}
-            <ImageGenPopover
-              open={openPopover === "imageGen"}
-              disabled={lockedByPendingPlan}
-              initialPrompt={text}
-              hasReferenceImages={attachments.some((a) => a.type === "image")}
-              onToggle={() => setOpenPopover(openPopover === "imageGen" ? null : "imageGen")}
-              onClose={handleClosePopover}
-              onSubmitPrompt={(built) => void handleSend({ overrideText: built })}
-              onFillPrompt={(built) => {
-                setText(built);
-                textareaRef.current?.focus();
-              }}
-            />
-
-            <div className="mx-1 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
-
-            {/* Mode Chip (Built-in + Custom Modes) */}
-            <div className="relative shrink-0" data-composer-popover>
-              <button
-                type="button"
-                disabled={lockedByPendingPlan}
-                aria-haspopup="menu"
-                aria-expanded={openPopover === "mode"}
-                onClick={() => setOpenPopover(openPopover === "mode" ? null : "mode")}
-                className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium transition-colors disabled:opacity-40 ${
-                  openPopover === "mode"
-                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                    : activeCustomMode || session.mode !== "agent"
-                      ? "bg-[var(--prism-chip-bg)] text-[var(--prism-1)] hover:bg-[var(--prism-1)]/20"
-                      : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                }`}
-              >
-                <span className="max-w-[88px] truncate">{modeLabel}</span>
-                <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
-              </button>
-              {openPopover === "mode" && (
-                <div
-                  role="menu"
-                  className="absolute bottom-full left-0 z-40 mb-2 max-h-80 w-64 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
-                >
-                  {(
-                    [
-                      ["agent", "modeAgent", "modeAgentDesc"],
-                      ["plan", "modePlan", "modePlanDesc"],
-                      ["goal", "modeGoal", "modeGoalDesc"],
-                    ] as Array<[SessionMode, string, string]>
-                  ).map(([mode, titleKey, descKey]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenPopover(null);
-                        void updateSession({ id: session.id, mode, customModeId: null });
-                      }}
-                      className={`flex w-full flex-col items-start rounded-lg px-2.5 py-2 text-left transition-colors ${
-                        !session.customModeId && session.mode === mode
-                          ? "bg-[var(--bg-active)]"
-                          : "hover:bg-[var(--bg-hover)]"
-                      }`}
-                    >
-                      <span className="text-xs font-medium text-[var(--text-primary)]">
-                        {t(titleKey)}
-                      </span>
-                      <span className="text-[11px] text-[var(--text-secondary)]">{t(descKey)}</span>
-                    </button>
-                  ))}
-                  {customModes.length > 0 && (
-                    <>
-                      <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        {t("modesCustomGroup")}
-                      </div>
-                      {customModes.map((cm) => (
-                        <button
-                          key={cm.id}
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setOpenPopover(null);
-                            void updateSession({
-                              id: session.id,
-                              mode: "agent",
-                              customModeId: cm.id,
-                              ...(cm.permissionMode ? { permissionMode: cm.permissionMode } : {}),
-                            });
-                          }}
-                          className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left transition-colors ${
-                            session.customModeId === cm.id
-                              ? "bg-[var(--bg-active)]"
-                              : "hover:bg-[var(--bg-hover)]"
-                          }`}
-                        >
-                          <span className="text-xs font-medium text-[var(--text-primary)]">
-                            {cm.name}
-                          </span>
-                          {cm.description && (
-                            <span className="line-clamp-1 text-[11px] text-[var(--text-secondary)]">
-                              {cm.description}
-                            </span>
-                          )}
-                        </button>
-                      ))}
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Permission Chip */}
-            <div className="relative min-w-0 shrink" data-composer-popover>
-              <button
-                type="button"
-                disabled={lockedByPendingPlan}
-                aria-haspopup="menu"
-                aria-expanded={openPopover === "perm"}
-                title={session.mode === "goal" ? t("permGoalHint") : permLabel}
-                onClick={() => setOpenPopover(openPopover === "perm" ? null : "perm")}
-                className={`inline-flex h-7 max-w-full items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
-                  openPopover === "perm"
-                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <Shield className="h-3 w-3 shrink-0 opacity-75" />
-                <span className="truncate">{permLabel}</span>
-                <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
-              </button>
-              {openPopover === "perm" && (
-                <div
-                  role="menu"
-                  className="absolute bottom-full left-0 z-40 mb-2 w-52 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
-                >
-                  {session.mode === "goal" && (
-                    <div className="mb-1 rounded-lg bg-[var(--status-warning)]/10 px-2.5 py-1.5 text-[10.5px] text-[var(--status-warning)]">
-                      {t("permGoalHint")}
-                    </div>
-                  )}
-                  {(
-                    [
-                      ["ask", "permAsk"],
-                      ["accept-edits", "permAcceptEdits"],
-                      ["auto", "permAuto"],
-                      ["full-access", "permFullAccess"],
-                    ] as Array<[PermissionMode, string]>
-                  ).map(([perm, labelKey]) => (
-                    <button
-                      key={perm}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenPopover(null);
-                        void updateSession({ id: session.id, permissionMode: perm });
-                      }}
-                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                        session.permissionMode === perm
-                          ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      <span>{t(labelKey)}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="flex min-w-0 shrink items-center gap-1">
-            {/* Ephemeral Prompt Cache TTL Countdown */}
-            <PromptCachePill
-              sessionId={session.id}
-              modelId={activeModel?.id ?? effectiveSessionModelId}
-              isRunning={isRunning}
-            />
-
-            {/* Context Usage Ring, Live Token Speed & Inspector Popover */}
-            <div className="shrink-0">
-              <ContextUsagePopover
-                sessionId={session.id}
-                modelId={activeModel?.id ?? effectiveSessionModelId}
-                orchestratorModels={orchestratorModels}
-                open={openPopover === "context"}
-                onToggle={() => setOpenPopover(openPopover === "context" ? null : "context")}
-                onClose={handleClosePopover}
-              />
-            </div>
-
-            {/* Quick Mid-Thread Agent Backend Switcher (adjacent to Model picker) */}
-            {showBackendChip && (
-              <div className="relative shrink-0" data-composer-popover>
-                <button
-                  type="button"
-                  disabled={lockedByPendingPlan || isRunning}
-                  aria-haspopup="menu"
-                  aria-expanded={openPopover === "backend"}
-                  title={
-                    isRunning
-                      ? t("backendChipRunningDisabled")
-                      : isBlankSession
-                        ? t("backendChipTitleBlank", {
-                            label: activeBackend?.label ?? effectiveBackendId,
-                          })
-                        : t("backendChipTitleActive", {
-                            label: activeBackend?.label ?? effectiveBackendId,
-                          })
-                  }
-                  onClick={() => setOpenPopover(openPopover === "backend" ? null : "backend")}
-                  className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
-                    openPopover === "backend"
-                      ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                      : effectiveBackendId !== "antigravity"
-                        ? "border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <span className="inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded bg-[var(--bg-hover)] px-1 font-mono text-[9.5px] font-semibold text-[var(--text-secondary)]">
-                    {getProviderShortBadge(activeBackend?.kind ?? "antigravity")}
-                  </span>
-                  <span className="max-w-[84px] truncate">
-                    {activeBackend?.label ?? effectiveBackendId}
-                  </span>
-                  <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
-                </button>
-                {openPopover === "backend" && (
-                  <div
-                    role="menu"
-                    className="absolute right-0 bottom-full z-40 mb-2 w-64 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
-                  >
-                    <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      {isBlankSession ? t("backendMenuTitleBlank") : t("backendMenuTitleSwitch")}
-                    </div>
-                    {(enabledConfiguredProviders.length > 0
-                      ? enabledConfiguredProviders
-                      : backends
-                    ).map((b) => {
-                      const isCurrent = b.id === effectiveBackendId;
-                      return (
-                        <button
-                          key={b.id}
-                          type="button"
-                          role="menuitem"
-                          disabled={!b.available || (!isCurrent && isRunning)}
-                          onClick={async () => {
-                            setOpenPopover(null);
-                            if (isCurrent) return;
-                            if (isRunning) {
-                              showToast(t("backendChipRunningDisabled"), "error");
-                              return;
-                            }
-                            try {
-                              await switchSessionBackend(session.id, b.id);
-                              if (b.id !== "antigravity") {
-                                void refreshBackendModels(b.id).catch(() => {});
-                              }
-                              showToast(
-                                isBlankSession
-                                  ? t("backendSwitchedBlankToast", { label: b.label })
-                                  : t("backendSwitchedCarryContextToast", { label: b.label }),
-                                "info",
-                              );
-                            } catch (err) {
-                              showToast(err instanceof Error ? err.message : String(err), "error");
-                            }
-                          }}
-                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors disabled:opacity-40 ${
-                            isCurrent
-                              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                          }`}
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span
-                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                b.available
-                                  ? "bg-[var(--status-success)]"
-                                  : "bg-[var(--text-muted)]"
-                              }`}
-                            />
-                            <span className="inline-flex h-4 min-w-[20px] shrink-0 items-center justify-center rounded bg-[var(--bg-hover)] px-1 font-mono text-[9.5px] font-semibold text-[var(--text-secondary)]">
-                              {getProviderShortBadge(b.kind)}
-                            </span>
-                            <span className="truncate">{b.label}</span>
-                          </span>
-                          <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                            {isCurrent ? t("backendCurrentBadge") : b.kind}
-                          </span>
-                        </button>
-                      );
-                    })}
-                    {!isBlankSession && (
-                      <>
-                        <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={async () => {
-                            setOpenPopover(null);
-                            const nextBackend =
-                              availableBackends.find((b) => b.id !== effectiveBackendId) ??
-                              activeBackend;
-                            try {
-                              await createSession(session.projectId, {
-                                reuseEmpty: false,
-                                backendId: nextBackend?.id ?? effectiveBackendId,
-                              });
-                              showToast(
-                                t("backendNewSessionCreatedToast", {
-                                  label: nextBackend?.label ?? effectiveBackendId,
-                                }),
-                                "info",
-                              );
-                            } catch (err) {
-                              showToast(err instanceof Error ? err.message : String(err), "error");
-                            }
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        >
-                          <Plus className="h-3 w-3" />
-                          <span>{t("backendNewSessionWithOther")}</span>
-                        </button>
-                      </>
-                    )}
-                    <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenPopover(null);
-                        openSettings("models-auth");
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      <Settings className="h-3 w-3" />
-                      <span>{t("backendManageAction")}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Combined Model × Reasoning Chip */}
-            <div className="relative min-w-0 shrink" data-composer-popover>
-              <button
-                type="button"
-                disabled={lockedByPendingPlan}
-                aria-haspopup="dialog"
-                aria-expanded={openPopover === "model"}
-                title={activeModel?.name ?? defaultModelChipLabel}
-                onClick={() => setOpenPopover(openPopover === "model" ? null : "model")}
-                className={`inline-flex h-7 max-w-[195px] min-w-0 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
-                  openPopover === "model"
-                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                    : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                }`}
-              >
-                <Sparkles className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
-                <span className="truncate font-medium">
-                  {activeModel?.name ?? defaultModelChipLabel}
-                </span>
-                {isCustomOrch ? (
-                  <span className="shrink-0 rounded-md bg-[var(--accent-neutral)]/15 px-1.5 py-px text-[10px] font-medium text-[var(--accent-neutral)]">
-                    {compactPlannerBadge}
-                  </span>
-                ) : isCloudOrch ? (
-                  <span className="shrink-0 rounded-md bg-[var(--bg-hover)] px-1.5 py-px text-[10px] font-medium text-[var(--text-secondary)]">
-                    {t("cloudOrchestratorBadge")}
-                  </span>
-                ) : (
-                  activeThought && (
-                    <span className="shrink-0 rounded-md bg-[var(--bg-hover)] px-1.5 py-px text-[10px] font-medium text-[var(--text-secondary)]">
-                      {activeThought.label}
-                    </span>
-                  )
-                )}
-                <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
-              </button>
-
-              {openPopover === "model" && (
-                <ModelPickerPopover
-                  session={session}
-                  effectiveBackendId={effectiveBackendId}
-                  activeBackend={activeBackend}
-                  isAgySessionBackend={isAgySessionBackend}
-                  effectiveSessionModelId={effectiveSessionModelId}
-                  selectableModels={selectableModels}
-                  activeModel={activeModel}
-                  defaultModelChipLabel={defaultModelChipLabel}
-                  isCustomOrch={isCustomOrch}
-                  isCloudOrch={isCloudOrch}
-                  thoughtLevels={thoughtLevels}
-                  activeThought={activeThought}
-                  effectiveOrchPair={effectiveOrchPair}
-                  sessionOrchOverride={sessionOrchOverride}
-                  enabledConfiguredProviders={enabledConfiguredProviders}
-                  resolvedBackendModelsMap={resolvedBackendModelsMap}
-                  backendLabels={backendLabels}
-                  isRunning={isRunning}
-                  onClose={handleClosePopover}
-                />
-              )}
-            </div>
-
-            {/* Stop / Send primary action logic */}
-            {isRunning && !hasContent ? (
-              <button
-                type="button"
-                onClick={() => void handleStop()}
-                title={t("stop")}
-                className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--status-error)]/30 bg-[var(--status-error)]/12 px-2.5 text-xs font-medium text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/20"
-              >
-                <Square className="h-3 w-3 fill-current" />
-                <span>{t("stop")}</span>
-              </button>
-            ) : (
-              <>
-                {isRunning && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void handleStop()}
-                      title={t("stop")}
-                      aria-label={t("stop")}
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--status-error)]/35 bg-[var(--status-error)]/10 text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/20"
-                    >
-                      <Square className="h-3 w-3 fill-current" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleSend({ steer: true })}
-                      disabled={lockedByPendingPlan || !hasContent}
-                      title={t("steerHint")}
-                      className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--status-warning)]/35 bg-[var(--status-warning)]/12 px-2.5 text-xs font-medium text-[var(--status-warning)] transition-colors hover:bg-[var(--status-warning)]/20 disabled:opacity-30"
-                    >
-                      <Zap className="h-3 w-3" />
-                      <span>{t("steerSend")}</span>
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleSend()}
-                  disabled={lockedByPendingPlan || !hasContent}
-                  title={isRunning ? `${t("queueSend")} (${t("steerHint")})` : t("send")}
-                  aria-label={isRunning ? `${t("queueSend")} (${t("steerHint")})` : t("send")}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-neutral)] text-[var(--accent-contrast)] shadow-xs transition-[opacity,transform] hover:opacity-90 active:scale-95 disabled:opacity-30 disabled:active:scale-100"
-                >
-                  <ArrowUp className="h-4 w-4" />
-                </button>
-              </>
-            )}
-          </div>
-        </div>
+        <ComposerToolbar
+          session={session}
+          lockedByPendingPlan={lockedByPendingPlan}
+          isRunning={isRunning}
+          isBlankSession={isBlankSession}
+          hasContent={hasContent}
+          text={text}
+          hasReferenceImages={attachments.some((a) => a.type === "image")}
+          voiceEnabled={voiceEnabled}
+          dictating={dictating}
+          openPopover={menus.openPopover}
+          setOpenPopover={menus.setOpenPopover}
+          onClosePopover={menus.handleClosePopover}
+          clipboardHistory={clipboardHistory}
+          clipboardQuery={menus.clipboardQuery}
+          filteredClipboard={menus.filteredClipboard}
+          onClipboardQueryChange={menus.setClipboardQuery}
+          onClearClipboardHistory={() => void updateConfig({ clipboardHistory: [] })}
+          onInsertClipboardEntry={(entry) => {
+            setText((prev) => (prev ? `${prev}\n${entry}` : entry));
+            menus.setOpenPopover(null);
+            textareaRef.current?.focus();
+          }}
+          onPickAttachments={() => void handlePickAttachments()}
+          onToggleDictating={() => setDictatingRequested(!dictating)}
+          onSubmitImageGenPrompt={(built) => void handleSend({ overrideText: built })}
+          onFillImageGenPrompt={(built) => {
+            setText(built);
+            textareaRef.current?.focus();
+          }}
+          customModes={customModes}
+          activeCustomMode={activeCustomMode}
+          modeLabel={modeLabel}
+          permLabel={permLabel}
+          onSelectBuiltinMode={(mode: SessionMode) =>
+            void updateSession({ id: session.id, mode, customModeId: null })
+          }
+          onSelectCustomMode={(cm: CustomMode) =>
+            void updateSession({
+              id: session.id,
+              mode: "agent",
+              customModeId: cm.id,
+              ...(cm.permissionMode ? { permissionMode: cm.permissionMode } : {}),
+            })
+          }
+          onSelectPermissionMode={(perm: PermissionMode) =>
+            void updateSession({ id: session.id, permissionMode: perm })
+          }
+          backends={modelState.backends}
+          enabledConfiguredProviders={modelState.enabledConfiguredProviders}
+          availableBackends={modelState.availableBackends}
+          activeBackend={modelState.activeBackend}
+          effectiveBackendId={modelState.effectiveBackendId}
+          showBackendChip={modelState.showBackendChip}
+          isAgySessionBackend={modelState.isAgySessionBackend}
+          effectiveSessionModelId={modelState.effectiveSessionModelId}
+          selectableModels={modelState.selectableModels}
+          activeModel={modelState.activeModel}
+          defaultModelChipLabel={modelState.defaultModelChipLabel}
+          isCustomOrch={modelState.isCustomOrch}
+          isCloudOrch={modelState.isCloudOrch}
+          thoughtLevels={modelState.thoughtLevels}
+          activeThought={modelState.activeThought}
+          effectiveOrchPair={modelState.effectiveOrchPair}
+          orchestratorModels={modelState.orchestratorModels}
+          sessionOrchOverride={modelState.sessionOrchOverride}
+          resolvedBackendModelsMap={modelState.resolvedBackendModelsMap}
+          backendLabels={modelState.backendLabels}
+          compactPlannerBadge={modelState.compactPlannerBadge}
+          onSwitchBackend={(b) => void handleSwitchBackend(b)}
+          onCreateSessionWithOtherBackend={() => void handleCreateSessionWithOtherBackend()}
+          onOpenBackendSettings={() => openSettings("models-auth")}
+          onStop={() => void handleStop()}
+          onSteerSend={() => void handleSend({ steer: true })}
+          onSend={() => void handleSend()}
+        />
       </div>
     </div>
   );
