@@ -89,8 +89,7 @@ export function WorkspaceToolsSheet({
   const isRelayHost = useMemo(() => {
     if (!activeHost) return false;
     return (
-      /\/t\/[^/]+$/i.test(activeHost.baseUrl) ||
-      (activeHost.deviceLabel ?? "").includes("Relay")
+      /\/t\/[^/]+$/i.test(activeHost.baseUrl) || (activeHost.deviceLabel ?? "").includes("Relay")
     );
   }, [activeHost]);
 

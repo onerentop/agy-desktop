@@ -265,9 +265,7 @@ export function PreviewTabContent({
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                onClick={() =>
-                  setPreviewViewport((v) => (v === "mobile" ? "desktop" : "mobile"))
-                }
+                onClick={() => setPreviewViewport((v) => (v === "mobile" ? "desktop" : "mobile"))}
                 aria-label={previewViewport === "mobile" ? "切换桌面视口" : "切换手机视口"}
                 title={previewViewport === "mobile" ? "手机视口" : "桌面视口"}
                 className={`inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] ${FOCUS_RING_CLS}`}

@@ -1,11 +1,11 @@
 import crypto from "node:crypto";
-import * as Lark from "@larksuiteoapi/node-sdk";
 import type {
   BotGatewayConfig,
   BotInboundMessage,
   BotTestResult,
   PendingPermissionRequest,
 } from "@agy-desktop/shared";
+import * as Lark from "@larksuiteoapi/node-sdk";
 import { proxyFetch } from "../networkProxy.ts";
 import { type BotChannelAdapter, parseFeishuEvent, splitBotMessageChunks } from "./parsers.ts";
 import {

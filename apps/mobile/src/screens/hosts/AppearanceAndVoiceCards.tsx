@@ -16,7 +16,10 @@ import {
   Volume2,
 } from "lucide-react";
 import { useState } from "react";
-import { getMobileVoiceSampleText, shouldUseDesktopNeuralVoice } from "../../services/voiceService.ts";
+import {
+  getMobileVoiceSampleText,
+  shouldUseDesktopNeuralVoice,
+} from "../../services/voiceService.ts";
 import { useMobileStore } from "../../stores/mobileStore.ts";
 import type { VoiceLanguageCode } from "../../types/mobile.ts";
 import { useThemeStore } from "../../utils/theme.ts";

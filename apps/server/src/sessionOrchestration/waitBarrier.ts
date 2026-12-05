@@ -123,10 +123,7 @@ export async function awaitPendingSyncChildrenForParent(
   }
   ctx.pruneOldCompletedTasks();
 
-  if (
-    stillRunningItems.length === 0 &&
-    settledItems.every((item) => item.status === "cancelled")
-  ) {
+  if (stillRunningItems.length === 0 && settledItems.every((item) => item.status === "cancelled")) {
     return null;
   }
 

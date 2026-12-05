@@ -34,11 +34,11 @@ import {
   SESSION_ORCHESTRATION_MCP_TOOLS,
 } from "./mcp/orchestrationToolSchemas.ts";
 import {
+  type OrchestrationBarrierContext,
   awaitPendingSyncChildrenForParent as runAwaitPendingSyncChildrenForParent,
   cancelWaitingTasksForParent as runCancelWaitingTasksForParent,
   markChildSessionCancelled as runMarkChildSessionCancelled,
   maybeAutoWakeParent as runMaybeAutoWakeParent,
-  type OrchestrationBarrierContext,
 } from "./sessionOrchestration/waitBarrier.ts";
 import {
   executeDelegateTask,
@@ -242,23 +242,37 @@ export class SessionOrchestrationMcpService {
     try {
       switch (name) {
         case "delegate_task":
-          return this.ok(await executeDelegateTask(this.getDispatchContext(), callerSessionId, args, signal));
+          return this.ok(
+            await executeDelegateTask(this.getDispatchContext(), callerSessionId, args, signal),
+          );
         case "task_status":
           return this.ok(await executeTaskStatus(this.getDispatchContext(), callerSessionId, args));
         case "task_cancel":
           return this.ok(await executeTaskCancel(this.getDispatchContext(), callerSessionId, args));
         case "session_list":
-          return this.ok(await executeSessionList(this.getSessionControlContext(), callerSessionId, args));
+          return this.ok(
+            await executeSessionList(this.getSessionControlContext(), callerSessionId, args),
+          );
         case "session_read":
-          return this.ok(await executeSessionRead(this.getSessionControlContext(), callerSessionId, args));
+          return this.ok(
+            await executeSessionRead(this.getSessionControlContext(), callerSessionId, args),
+          );
         case "session_send":
-          return this.ok(await executeSessionSend(this.getSessionControlContext(), callerSessionId, args));
+          return this.ok(
+            await executeSessionSend(this.getSessionControlContext(), callerSessionId, args),
+          );
         case "session_wait":
-          return this.ok(await executeSessionWait(this.getSessionControlContext(), callerSessionId, args));
+          return this.ok(
+            await executeSessionWait(this.getSessionControlContext(), callerSessionId, args),
+          );
         case "session_launch":
-          return this.ok(await executeSessionLaunch(this.getSessionControlContext(), callerSessionId, args));
+          return this.ok(
+            await executeSessionLaunch(this.getSessionControlContext(), callerSessionId, args),
+          );
         case "session_interrupt":
-          return this.ok(await executeSessionInterrupt(this.getSessionControlContext(), callerSessionId, args));
+          return this.ok(
+            await executeSessionInterrupt(this.getSessionControlContext(), callerSessionId, args),
+          );
         case "team_task_create":
           return this.ok(await executeTeamTaskCreate(this.getTeamContext(), callerSessionId, args));
         case "team_task_list":
@@ -270,7 +284,9 @@ export class SessionOrchestrationMcpService {
         case "team_claim_files":
           return this.ok(await executeTeamClaimFiles(this.getTeamContext(), callerSessionId, args));
         case "team_release_files":
-          return this.ok(await executeTeamReleaseFiles(this.getTeamContext(), callerSessionId, args));
+          return this.ok(
+            await executeTeamReleaseFiles(this.getTeamContext(), callerSessionId, args),
+          );
         default:
           return {
             content: [{ type: "text", text: `Unknown orchestration tool: ${name}` }],

@@ -5,11 +5,7 @@ import type {
   PendingPermissionRequest,
 } from "@agy-desktop/shared";
 import { proxyFetch } from "../networkProxy.ts";
-import {
-  type BotChannelAdapter,
-  parseTelegramUpdate,
-  splitBotMessageChunks,
-} from "./parsers.ts";
+import { type BotChannelAdapter, parseTelegramUpdate, splitBotMessageChunks } from "./parsers.ts";
 
 export class TelegramBotAdapter implements BotChannelAdapter {
   readonly kind = "telegram" as const;

@@ -113,10 +113,7 @@ export function PairedHostsSection({
           {relayHosts.length > 0 ? (
             <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
               {relayHosts.map((rh) => (
-                <div
-                  key={rh.hostId}
-                  className="flex items-center justify-between gap-2 px-3 py-2"
-                >
+                <div key={rh.hostId} className="flex items-center justify-between gap-2 px-3 py-2">
                   <div className="flex min-w-0 items-center gap-2">
                     <Monitor className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                     <span

@@ -1,5 +1,6 @@
 import {
   type AttachmentInput,
+  type CustomSubagent,
   formatAgyEffortLabel,
   type ModelOption,
   type PermissionMode,
@@ -8,7 +9,6 @@ import {
   type Session,
   type SessionMode,
   type SkillEntry,
-  type CustomSubagent,
 } from "@agy-desktop/shared";
 import type { SessionDraft } from "../../stores/appStore.ts";
 

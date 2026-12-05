@@ -287,8 +287,7 @@ export function TerminalTabContent({
                       {selectedTerminal?.title?.trim() || selectedTerminal?.shell || "Shell"}
                     </span>
                     {selectedTerminal &&
-                    (typeof selectedTerminal.exitCode === "number" ||
-                      !selectedTerminal.running) ? (
+                    (typeof selectedTerminal.exitCode === "number" || !selectedTerminal.running) ? (
                       <span
                         data-testid="terminal-exit-badge"
                         className={`shrink-0 rounded-full border px-1.5 py-px font-mono text-[10px] font-semibold ${
@@ -325,7 +324,9 @@ export function TerminalTabContent({
 
                 {selectedTerminal?.detectedPorts && selectedTerminal.detectedPorts.length > 0 ? (
                   <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto overscroll-contain pt-0.5">
-                    <span className="shrink-0 text-[10.5px] text-[var(--text-muted)]">监听端口</span>
+                    <span className="shrink-0 text-[10.5px] text-[var(--text-muted)]">
+                      监听端口
+                    </span>
                     {selectedTerminal.detectedPorts.map((port) => (
                       <button
                         key={`term-port-${port}`}

@@ -1,6 +1,5 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import * as Lark from "@larksuiteoapi/node-sdk";
 import type {
   BotChannelKind,
   BotGatewayConfig,
@@ -8,6 +7,7 @@ import type {
   BotInboundMessage,
   BotTestResult,
 } from "@agy-desktop/shared";
+import * as Lark from "@larksuiteoapi/node-sdk";
 import type { AgentBridge } from "./agentBridge.ts";
 import {
   DEFAULT_BOT_GATEWAY_CONFIG,

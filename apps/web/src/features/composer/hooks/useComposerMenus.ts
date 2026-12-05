@@ -1,4 +1,4 @@
-import type { ModelOption, Session, SkillEntry, CustomSubagent } from "@agy-desktop/shared";
+import type { CustomSubagent, ModelOption, Session, SkillEntry } from "@agy-desktop/shared";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAppStore } from "../../../stores/appStore.ts";
 import {

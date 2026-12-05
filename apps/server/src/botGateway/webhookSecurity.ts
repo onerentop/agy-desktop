@@ -76,7 +76,11 @@ function expandIpv6ToWords(rawIp: string): number[] | null {
 }
 
 function isBlockedIpAddress(rawIp: string): boolean {
-  const cleaned = rawIp.trim().replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  const cleaned =
+    rawIp
+      .trim()
+      .replace(/^\[|\]$/g, "")
+      .split("%")[0] ?? "";
   const ipVersion = net.isIP(cleaned);
   if (ipVersion === 4) {
     const parts = cleaned.split(".").map((n) => Number.parseInt(n, 10));
@@ -129,9 +133,7 @@ export interface PinnedHttpsWebhookTarget {
  * does not target localhost/.local/private IP literals, and resolves via DNS only to public IPs.
  * Returns the parsed URL alongside a validated pinned IP address & family to prevent DNS rebinding TOCTOU.
  */
-export async function assertSafeHttpsWebhookUrl(
-  rawUrl: string,
-): Promise<PinnedHttpsWebhookTarget> {
+export async function assertSafeHttpsWebhookUrl(rawUrl: string): Promise<PinnedHttpsWebhookTarget> {
   const trimmed = rawUrl.trim();
   let parsed: URL;
   try {
@@ -150,11 +152,7 @@ export async function assertSafeHttpsWebhookUrl(
   if (!hostname) {
     throw new Error("Webhook URL missing hostname");
   }
-  if (
-    hostname === "localhost" ||
-    hostname.endsWith(".localhost") ||
-    hostname.endsWith(".local")
-  ) {
+  if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) {
     throw new Error("Webhook URL host is not allowed");
   }
 
