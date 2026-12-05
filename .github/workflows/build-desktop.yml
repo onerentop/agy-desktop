@@ -80,9 +80,16 @@ jobs:
             }
           }
           Invoke-Step "typecheck @agy-desktop/shared" { pnpm --filter @agy-desktop/shared typecheck }
+          Invoke-Step "typecheck @agy-desktop/client-runtime" { pnpm --filter @agy-desktop/client-runtime typecheck }
           Invoke-Step "typecheck @agy-desktop/antigravity-acp" { pnpm --filter @agy-desktop/antigravity-acp typecheck }
+          Invoke-Step "typecheck @agy-desktop/server" { pnpm --filter @agy-desktop/server typecheck }
+          Invoke-Step "typecheck @agy-desktop/web" { pnpm --filter @agy-desktop/web typecheck }
           Invoke-Step "typecheck @agy-desktop/desktop" { pnpm --filter @agy-desktop/desktop typecheck }
           Invoke-Step "build Rust host-core (debug for tests)" { pnpm run build:host }
+          Invoke-Step "build @agy-desktop/server (for headless tests)" { pnpm --filter @agy-desktop/server build }
+          Invoke-Step "test @agy-desktop/client-runtime" { pnpm --filter @agy-desktop/client-runtime test }
+          Invoke-Step "test @agy-desktop/web" { pnpm --filter @agy-desktop/web test }
+          Invoke-Step "test @agy-desktop/server" { pnpm --filter @agy-desktop/server test }
           Invoke-Step "test @agy-desktop/desktop" { pnpm --filter @agy-desktop/desktop test }
           Invoke-Step "test Rust host-core" { cargo test --manifest-path Cargo.toml -p host-core }
 
@@ -96,8 +103,10 @@ jobs:
           }
           Get-Item $hostBin | Select-Object FullName, Length
 
-      - name: Build @agy-desktop/desktop (electron-vite)
-        run: pnpm --filter @agy-desktop/desktop build
+      - name: Build @agy-desktop/mobile & @agy-desktop/desktop (electron-vite)
+        run: |
+          pnpm --filter @agy-desktop/mobile build
+          pnpm --filter @agy-desktop/desktop build
 
       - name: Package Windows EXE (electron-builder)
         shell: pwsh

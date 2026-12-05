@@ -2,11 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 
 const rootDir = process.cwd();
-const globalsCssPath = path.join(rootDir, "apps", "desktop", "src", "styles", "globals.css");
-const prismCssPath = path.join(rootDir, "apps", "desktop", "src", "styles", "prism.css");
+const globalsCssPath = path.join(rootDir, "apps", "web", "src", "styles", "globals.css");
+const prismCssPath = path.join(rootDir, "apps", "web", "src", "styles", "prism.css");
 const scanDirs = [
-  path.join(rootDir, "apps", "desktop", "src", "features"),
-  path.join(rootDir, "apps", "desktop", "src", "components"),
+  path.join(rootDir, "apps", "web", "src", "features"),
+  path.join(rootDir, "apps", "web", "src", "components"),
 ];
 const strictMode = process.argv.includes("--strict");
 

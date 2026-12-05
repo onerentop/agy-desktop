@@ -13,50 +13,45 @@ const DEFAULT_MAX_LINES = 1200;
  * Any unlisted production source file exceeding DEFAULT_MAX_LINES fails CI.
  */
 const LEGACY_LINE_LIMITS = {
-  "apps/desktop/electron/main/agentBridge.ts": 4600,
-  "apps/desktop/electron/main/lanWebUiServer.ts": 2850,
-  "apps/desktop/src/features/chat/ChatPane.tsx": 2650,
+  "apps/server/src/agentBridge.ts": 4600,
+  "apps/server/src/lanWebUiServer.ts": 2850,
+  "apps/web/src/features/chat/ChatPane.tsx": 2650,
   "crates/host-core/src/computer_macos.rs": 2600,
   "crates/host-core/src/permissions.rs": 2450,
-  "apps/desktop/src/features/settings/AuthModelsSection.tsx": 2400,
-  "apps/desktop/electron/main/computerUseService.ts": 2400,
-  "apps/desktop/electron/main/extensionsService.ts": 2300,
-  "apps/desktop/src/features/composer/Composer.tsx": 2250,
+  "apps/web/src/features/settings/AuthModelsSection.tsx": 2400,
+  "apps/server/src/computerUseService.ts": 2400,
+  "apps/server/src/extensionsService.ts": 2300,
+  "apps/web/src/features/composer/Composer.tsx": 2250,
   "packages/antigravity-acp/src/session.ts": 2050,
   "packages/antigravity-acp/src/providerQuotas.ts": 2050,
-  "apps/desktop/src/lib/locales/en.ts": 2050,
+  "apps/web/src/lib/locales/en.ts": 2050,
   "apps/desktop/electron/main/previewView.ts": 2000,
-  "apps/desktop/src/features/sidebar/Sidebar.tsx": 2000,
+  "apps/web/src/features/sidebar/Sidebar.tsx": 2000,
   "crates/host-core/src/computer_native.rs": 2000,
-  "apps/desktop/src/lib/locales/zh-CN.ts": 2000,
+  "apps/web/src/lib/locales/zh-CN.ts": 2000,
   "apps/mobile/src/screens/ChatScreen.tsx": 1950,
-  "apps/desktop/src/features/work-panel/ReviewTab.tsx": 1900,
-  "apps/desktop/src/features/review-queue/ReviewQueuePage.tsx": 1850,
+  "apps/web/src/features/work-panel/ReviewTab.tsx": 1900,
+  "apps/web/src/features/review-queue/ReviewQueuePage.tsx": 1850,
   "apps/mobile/src/components/WorkspaceToolsSheet.tsx": 1800,
   "crates/host-core/src/handlers/computer_execute.rs": 1800,
   "apps/desktop/electron/main/index.ts": 1750,
-  "apps/desktop/src/features/extensions/ExtensionsCenter.tsx": 1750,
+  "apps/web/src/features/extensions/ExtensionsCenter.tsx": 1750,
   "crates/host-core/src/review.rs": 1750,
   "apps/mobile/src/screens/HostsScreen.tsx": 1650,
-  "apps/desktop/src/features/settings/SettingsDialog.tsx": 1650,
+  "apps/web/src/features/settings/SettingsDialog.tsx": 1650,
   "packages/shared/src/ipc.ts": 1650,
-  "apps/desktop/electron/main/sessionOrchestrationMcp.ts": 1650,
-  "apps/desktop/electron/main/botGatewayService.ts": 1600,
-  "apps/desktop/src/features/settings/providers/ProviderInstanceDetail.tsx": 1600,
-  "apps/desktop/electron/main/remote/spa/scriptRender.ts": 1600,
-  "apps/desktop/src/features/work-panel/GitDeliveryPanel.tsx": 1550,
-  "apps/desktop/src/features/scheduled/ScheduledPage.tsx": 1550,
-  "apps/desktop/electron/main/remote/spa/stylesBase.ts": 1550,
-  "apps/desktop/electron/main/remote/spa/stylesComponents.ts": 1550,
-  "apps/desktop/src/features/chat/SubagentChatCard.tsx": 1500,
-  "apps/desktop/electron/main/remote/spa/scriptOrchestration.ts": 1500,
+  "apps/server/src/sessionOrchestrationMcp.ts": 1650,
+  "apps/server/src/botGatewayService.ts": 1600,
+  "apps/web/src/features/settings/providers/ProviderInstanceDetail.tsx": 1600,
+  "apps/web/src/features/work-panel/GitDeliveryPanel.tsx": 1550,
+  "apps/web/src/features/scheduled/ScheduledPage.tsx": 1550,
+  "apps/web/src/features/chat/SubagentChatCard.tsx": 1500,
   "packages/antigravity-acp/src/backends.ts": 1450,
-  "apps/desktop/src/features/work-panel/WorkersTab.tsx": 1450,
-  "apps/desktop/src/lib/contextUsageMetrics.ts": 1400,
-  "apps/desktop/src/features/work-panel/SessionsHubPanel.tsx": 1400,
-  "apps/desktop/src/features/work-panel/FilesTab.tsx": 1400,
-  "apps/desktop/electron/main/remote/spa/scriptNetwork.ts": 1400,
-  "apps/desktop/src/features/settings/LanWebUiSection.tsx": 1350,
+  "apps/web/src/features/work-panel/WorkersTab.tsx": 1450,
+  "apps/web/src/lib/contextUsageMetrics.ts": 1400,
+  "apps/web/src/features/work-panel/SessionsHubPanel.tsx": 1400,
+  "apps/web/src/features/work-panel/FilesTab.tsx": 1400,
+  "apps/web/src/features/settings/LanWebUiSection.tsx": 1350,
 };
 
 /**
@@ -137,6 +132,14 @@ function checkWorkspaceDag() {
             `Reverse layer dependency forbidden: ${pkgName} (${info.relPath}) -> ${depName} (${targetInfo.relPath})`,
           );
         }
+        if (
+          pkgName === "@agy-desktop/server" &&
+          (depName === "@agy-desktop/desktop" || depName === "@agy-desktop/web")
+        ) {
+          failures.push(
+            `Server decoupling violation: ${pkgName} (${info.relPath}) must not depend on ${depName} (${targetInfo.relPath})`,
+          );
+        }
       }
     }
   }
@@ -210,13 +213,13 @@ function extractRelativeImports(content) {
 
 function checkDesktopFeatureBoundaries() {
   const failures = [];
-  const desktopSrcDir = path.join(rootDir, "apps", "desktop", "src");
-  const featuresDir = path.join(desktopSrcDir, "features");
-  const sharedLayerDirs = [path.join(desktopSrcDir, "components"), path.join(desktopSrcDir, "lib")];
+  const webSrcDir = path.join(rootDir, "apps", "web", "src");
+  const featuresDir = path.join(webSrcDir, "features");
+  const sharedLayerDirs = [path.join(webSrcDir, "components"), path.join(webSrcDir, "lib")];
   const tsSkipDirs = new Set(["__tests__", "test", "tests"]);
   const isProdTs = (name) => /\.(ts|tsx)$/.test(name) && !/(\.test\.|\.spec\.|_test\.)/.test(name);
 
-  // 2a. Cross-feature deep import check in apps/desktop/src/features/**
+  // 2a. Cross-feature deep import check in apps/web/src/features/**
   const featureFiles = walkFiles(featuresDir, { skipDirs: tsSkipDirs, fileFilter: isProdTs });
   for (const file of featureFiles) {
     const content = fs.readFileSync(file, "utf8");
@@ -485,6 +488,166 @@ function checkFileSizeRatchet() {
 }
 
 // ============================================================================
+// 5. Single-Protocol Control-Plane Guard (Unified ipcMain.handle Enforcement)
+// ============================================================================
+function checkSingleProtocolGuard() {
+  const failures = [];
+  const scanDirs = [
+    path.join(rootDir, "apps", "server", "src"),
+    path.join(rootDir, "apps", "desktop", "electron", "main"),
+  ];
+  const allowedRelPath = "apps/desktop/electron/main/ipcBridge.ts";
+
+  const tsFiles = [];
+  for (const dir of scanDirs) {
+    if (!fs.existsSync(dir)) {
+      console.error(`[arch-lint] FAIL (Single Protocol Guard) Missing ${relToRoot(dir)}`);
+      return 1;
+    }
+    walkFiles(
+      dir,
+      {
+        skipDirs: new Set(["__tests__", "test", "tests"]),
+        fileFilter: (name) => name.endsWith(".ts") && !/(\.test\.|\.spec\.|_test\.)/.test(name),
+      },
+      tsFiles,
+    );
+  }
+
+  const handleCallRe = /\bipcMain\.handle\s*\(/g;
+  const unifiedChannelRe = /\bipcMain\.handle\s*\(\s*AGY_RPC_IPC_CHANNEL\b/;
+  const matches = [];
+
+  for (const file of tsFiles) {
+    const rel = relToRoot(file);
+    const content = fs.readFileSync(file, "utf8");
+    const lines = content.split(/\r?\n/);
+
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx];
+      const trimmed = line.trim();
+      if (trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
+      handleCallRe.lastIndex = 0;
+      for (const _m of line.matchAll(handleCallRe)) {
+        const isUnified = rel === allowedRelPath && unifiedChannelRe.test(line);
+        matches.push({ rel, line: idx + 1, text: trimmed, isUnified });
+        if (!isUnified) {
+          failures.push(
+            `${rel}:${idx + 1}: forbidden raw ipcMain.handle(...) outside unified AGY_RPC_IPC_CHANNEL dispatcher ("${trimmed}")`,
+          );
+        }
+      }
+    }
+  }
+
+  const unifiedMatches = matches.filter((m) => m.isUnified);
+  if (unifiedMatches.length !== 1) {
+    failures.push(
+      `Expected exactly 1 unified ipcMain.handle(AGY_RPC_IPC_CHANNEL, ...) registration in ${allowedRelPath}, found ${unifiedMatches.length}`,
+    );
+  }
+
+  if (failures.length === 0) {
+    console.log(
+      `[arch-lint] OK Single-protocol guard: ${tsFiles.length} main-process file(s) scanned, exactly 1 unified ipcMain.handle(AGY_RPC_IPC_CHANNEL) in ${allowedRelPath}.`,
+    );
+  } else {
+    for (const msg of failures) {
+      console.error(`[arch-lint] FAIL (Single Protocol Guard) ${msg}`);
+    }
+  }
+  return failures.length;
+}
+
+// ============================================================================
+// 6. Server Zero-Electron Guard (Pure Node @agy-desktop/server Enforcement)
+// ============================================================================
+function checkServerZeroElectronGuard() {
+  const failures = [];
+  const serverDir = path.join(rootDir, "apps", "server");
+  const serverSrcDir = path.join(serverDir, "src");
+  const serverPkgPath = path.join(serverDir, "package.json");
+  const serverViteCfgPath = path.join(serverDir, "vite.config.ts");
+
+  if (!fs.existsSync(serverSrcDir)) {
+    console.error(`[arch-lint] FAIL (Server Zero-Electron) Missing ${relToRoot(serverSrcDir)}`);
+    return 1;
+  }
+
+  const srcFiles = walkFiles(serverSrcDir, {
+    skipDirs: new Set(["__tests__", "test", "tests"]),
+    fileFilter: (name) =>
+      /\.(ts|tsx|js|mjs|cjs)$/.test(name) && !/(\.test\.|\.spec\.|_test\.)/.test(name),
+  });
+
+  const staticElectronRe = /\b(?:import|export)\b[^"'`]*?\bfrom\s*["']electron["']/;
+  const sideEffectElectronRe = /^\s*import\s+["']electron["']/;
+  const dynamicElectronRe = /\b(?:import|require)\s*\(\s*["']electron["']\s*\)/;
+  const globalNamespaceRe = /\bElectron\.[A-Z]/;
+
+  for (const file of srcFiles) {
+    const rel = relToRoot(file);
+    const content = fs.readFileSync(file, "utf8");
+    const lines = content.split(/\r?\n/);
+
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx];
+      const trimmed = line.trim();
+      if (trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
+
+      if (
+        staticElectronRe.test(line) ||
+        sideEffectElectronRe.test(line) ||
+        dynamicElectronRe.test(line)
+      ) {
+        failures.push(
+          `${rel}:${idx + 1}: forbidden "electron" import in @agy-desktop/server ("${trimmed}")`,
+        );
+      } else if (globalNamespaceRe.test(line)) {
+        failures.push(
+          `${rel}:${idx + 1}: forbidden global Electron.* type reference in @agy-desktop/server ("${trimmed}")`,
+        );
+      }
+    }
+  }
+
+  if (fs.existsSync(serverPkgPath)) {
+    const pkg = JSON.parse(fs.readFileSync(serverPkgPath, "utf8"));
+    for (const sectionName of [
+      "dependencies",
+      "devDependencies",
+      "peerDependencies",
+      "optionalDependencies",
+    ]) {
+      const section = pkg[sectionName];
+      if (section && typeof section === "object" && "electron" in section) {
+        failures.push(`apps/server/package.json: forbidden "electron" entry in ${sectionName}`);
+      }
+    }
+  }
+
+  if (fs.existsSync(serverViteCfgPath)) {
+    const viteCfg = fs.readFileSync(serverViteCfgPath, "utf8");
+    if (/\belectron\s*:\s*/.test(viteCfg)) {
+      failures.push(
+        `apps/server/vite.config.ts: forbidden "electron" alias (server must remain pure Node)`,
+      );
+    }
+  }
+
+  if (failures.length === 0) {
+    console.log(
+      `[arch-lint] OK Server zero-Electron guard: ${srcFiles.length} server source file(s), package.json & vite.config.ts verified, 0 Electron reference(s).`,
+    );
+  } else {
+    for (const msg of failures) {
+      console.error(`[arch-lint] FAIL (Server Zero-Electron) ${msg}`);
+    }
+  }
+  return failures.length;
+}
+
+// ============================================================================
 // Main Entrypoint
 // ============================================================================
 let totalFailures = 0;
@@ -492,6 +655,8 @@ totalFailures += checkWorkspaceDag();
 totalFailures += checkDesktopFeatureBoundaries();
 totalFailures += checkRpcContract();
 totalFailures += checkFileSizeRatchet();
+totalFailures += checkSingleProtocolGuard();
+totalFailures += checkServerZeroElectronGuard();
 
 if (totalFailures > 0) {
   console.error(`[arch-lint] Failed with ${totalFailures} architecture violation(s).`);

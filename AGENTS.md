@@ -28,10 +28,13 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 | 路径 | 包名 / Crate | 技术栈与职责 |
 | :--- | :--- | :--- |
-| `apps/desktop` | `@agy-desktop/desktop` | Electron 45 + React 19.3 + Vite 8 + Tailwind v4 + Zustand 5 桌面端 |
-| `apps/mobile` | `@agy-desktop/mobile` | Capacitor 6 + React 19.3 + Vite 8 + Tailwind v4 + Zustand 5 移动端 |
-| `apps/relay` | `apps/relay` | 零依赖反向隧道中继服务 |
-| `packages/shared` | `@agy-desktop/shared` | Zod v4 共享领域模型、IPC / JSON-RPC / ACP 契约 |
+| `apps/desktop` | `@agy-desktop/desktop` | Electron 45 纯桌面壳（窗口、托盘、BrowserView、Preload、打包），组装 `@agy-desktop/server` + `@agy-desktop/web` |
+| `apps/server` | `@agy-desktop/server` | 独立 Node 控制面服务端（`agy-server` CLI、ACP 桥接、LAN WebUI HTTP/SSE、单端 `ControlPlaneRouter`），零依赖桌面壳与 Web |
+| `apps/web` | `@agy-desktop/web` | React 19.3 + Vite 8 + Tailwind v4 + Zustand 5 独立 Web Thin Client（零依赖 Electron，同时服务桌面渲染层与浏览器） |
+| `apps/mobile` | `@agy-desktop/mobile` | Capacitor 6 + React 19.3 + Vite 8 + Tailwind v4 + Zustand 5 移动端 Thin Client |
+| `apps/relay` | `@agy-desktop/relay` | 零依赖反向隧道中继服务 |
+| `packages/shared` | `@agy-desktop/shared` | Zod v4 共享领域模型、IPC / JSON-RPC / ACP / ControlPlane 唯一契约源 |
+| `packages/client-runtime` | `@agy-desktop/client-runtime` | 跨端连接目标、HTTP+SSE Transport 与控制面 RPC 运行时（供 `apps/web` 与 `apps/mobile` 共享） |
 | `packages/antigravity-acp` | `@agy-desktop/antigravity-acp` | ACP stdio 运行时桥接、环境清洗与事件归一化 |
 | `crates/host-core` | `host-core` | Rust + SQLite v15 独占写者、Git Review 与原生能力 |
 
@@ -106,8 +109,10 @@ cargo clippy --manifest-path Cargo.toml --all-targets -- -D warnings
 
 按本次改动涉及范围执行对应验证，全部通过后再交付：
 
-- **仅改 `apps/desktop`**：`pnpm --filter @agy-desktop/desktop typecheck && pnpm --filter @agy-desktop/desktop test && pnpm --filter @agy-desktop/desktop build && node scripts/lint-design-system.mjs --strict`
+- **仅改 `apps/web`**：`pnpm --filter @agy-desktop/web typecheck && pnpm --filter @agy-desktop/web test && pnpm --filter @agy-desktop/web build && node scripts/lint-design-system.mjs --strict`
+- **仅改 `apps/server`**：`pnpm --filter @agy-desktop/server typecheck && pnpm --filter @agy-desktop/server build && pnpm --filter @agy-desktop/server test && pnpm run lint:arch`
+- **仅改 `apps/desktop`**：`pnpm --filter @agy-desktop/desktop typecheck && pnpm --filter @agy-desktop/desktop test && pnpm --filter @agy-desktop/desktop build && pnpm run lint:arch`
 - **仅改 `apps/mobile`**：`pnpm --filter @agy-desktop/mobile typecheck && pnpm --filter @agy-desktop/mobile test && pnpm --filter @agy-desktop/mobile build && node scripts/lint-design-system.mjs --strict`
-- **改 `packages/shared` 或 `packages/antigravity-acp`**：`pnpm typecheck && pnpm test`
+- **改 `packages/shared`、`packages/client-runtime` 或 `packages/antigravity-acp`**：`pnpm typecheck && pnpm test`
 - **改 `crates/host-core`**：`cargo test --manifest-path Cargo.toml && cargo clippy --manifest-path Cargo.toml --all-targets -- -D warnings`
-- **任意改动收尾**：执行 `pnpm lint` 确保 Biome 检查零报错。
+- **任意改动收尾**：执行 `pnpm lint` 与 `pnpm run lint:arch` 确保 Biome 与架构门禁零报错。

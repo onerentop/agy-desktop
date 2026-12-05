@@ -46,12 +46,16 @@ jobs:
       - name: Run non-host package tests
         run: |
           pnpm --filter @agy-desktop/shared test
+          pnpm --filter @agy-desktop/client-runtime test
           pnpm --filter @agy-desktop/antigravity-acp test
+          pnpm --filter @agy-desktop/web test
           pnpm --filter @agy-desktop/mobile test
           pnpm --filter @agy-desktop/relay test
 
-      - name: Build mobile & relay bundles
+      - name: Build server, web, mobile & relay bundles
         run: |
+          pnpm --filter @agy-desktop/server build
+          pnpm --filter @agy-desktop/web build
           pnpm --filter @agy-desktop/mobile build
           pnpm --filter @agy-desktop/relay build
 
@@ -90,8 +94,13 @@ jobs:
       - name: Build Rust host-core (debug for desktop integration tests)
         run: pnpm run build:host
 
-      - name: Run desktop unit & integration tests
-        run: pnpm --filter @agy-desktop/desktop test
+      - name: Build standalone server bundle (for headless integration tests)
+        run: pnpm --filter @agy-desktop/server build
+
+      - name: Run server & desktop unit/integration tests
+        run: |
+          pnpm --filter @agy-desktop/server test
+          pnpm --filter @agy-desktop/desktop test
 
       - name: Build desktop bundle
         run: pnpm --filter @agy-desktop/desktop build
