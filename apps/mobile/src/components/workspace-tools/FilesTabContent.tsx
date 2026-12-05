@@ -63,7 +63,11 @@ export function FilesTabContent({
     [],
   );
 
+  const prevSessionIdRef = useRef<string | null>(activeSessionId);
+
   useEffect(() => {
+    if (prevSessionIdRef.current === activeSessionId) return;
+    prevSessionIdRef.current = activeSessionId;
     treeReqSeqRef.current += 1;
     fileReadSeqRef.current += 1;
     setTreeLoading(false);
@@ -178,10 +182,18 @@ export function FilesTabContent({
     [fileTree, normalizedFilter],
   );
 
-  const codeLines = useMemo(
-    () => (selectedFile ? selectedFile.content.replace(/\r\n?/g, "\n").split("\n") : []),
-    [selectedFile],
-  );
+  const codeLines = useMemo(() => {
+    if (!selectedFile) return [];
+    const pathPrefix = selectedFile.path;
+    return selectedFile.content
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map((text, index) => ({
+        key: `${pathPrefix}:${index + 1}`,
+        lineNumber: index + 1,
+        text,
+      }));
+  }, [selectedFile]);
 
   const renderTreeNodes = (nodes: FileTreeNode[], depth = 0) =>
     nodes.map((node) => {
@@ -311,16 +323,16 @@ export function FilesTabContent({
           ) : null}
 
           <div className="selectable-content flex-1 overflow-auto overscroll-contain rounded-[13px] border border-[var(--border-hairline)] bg-[var(--bg-code)] py-2 font-mono text-[11.5px] leading-[1.58]">
-            {codeLines.map((line, idx) => (
-              <div key={`line-${idx + 1}`} className="flex min-w-max">
+            {codeLines.map((row) => (
+              <div key={row.key} className="flex min-w-max">
                 <span
                   aria-hidden="true"
                   className="w-11 shrink-0 select-none border-r border-[var(--border-hairline)] pr-2 text-right text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
-                  {idx + 1}
+                  {row.lineNumber}
                 </span>
                 <span className="whitespace-pre px-3 text-[var(--text-primary)]">
-                  {line || " "}
+                  {row.text || " "}
                 </span>
               </div>
             ))}

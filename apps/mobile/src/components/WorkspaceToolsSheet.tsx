@@ -1,5 +1,5 @@
 import { FolderOpen, Globe, Monitor, Terminal, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEscapeToClose } from "../hooks/useEscapeToClose.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import { BgProcessesTabContent } from "./workspace-tools/BgProcessesTabContent.tsx";
@@ -95,8 +95,11 @@ export function WorkspaceToolsSheet({
 
   const [activeTab, setActiveTab] = useState<WorkspaceToolTab>(initialTab);
   const [pendingPreviewPort, setPendingPreviewPort] = useState<PendingPreviewPort | null>(null);
+  const prevSessionIdRef = useRef<string | null>(activeSessionId);
 
   useEffect(() => {
+    if (prevSessionIdRef.current === activeSessionId) return;
+    prevSessionIdRef.current = activeSessionId;
     setPendingPreviewPort(null);
   }, [activeSessionId]);
 
@@ -120,17 +123,20 @@ export function WorkspaceToolsSheet({
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--bg-scrim)] backdrop-blur-[2px]"
-      onClick={onClose}
-    >
+    <div className="fixed inset-0 z-50 flex items-end justify-center">
+      <button
+        type="button"
+        aria-label="关闭工作区工具"
+        tabIndex={-1}
+        onClick={onClose}
+        className="fixed inset-0 bg-[var(--bg-scrim)] backdrop-blur-[2px]"
+      />
       <div
         role="dialog"
         aria-modal="true"
         aria-label="工作区工具"
         data-testid="workspace-tools-sheet"
-        onClick={(e) => e.stopPropagation()}
-        className="animate-sheet-up flex h-[86dvh] w-full max-w-2xl flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 safe-px pb-[max(16px,env(safe-area-inset-bottom))] pt-2.5 shadow-[var(--shadow-float)]"
+        className="animate-sheet-up relative z-10 flex h-[86dvh] w-full max-w-2xl flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 safe-px pb-[max(16px,env(safe-area-inset-bottom))] pt-2.5 shadow-[var(--shadow-float)]"
       >
         <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
 

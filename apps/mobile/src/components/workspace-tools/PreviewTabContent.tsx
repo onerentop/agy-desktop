@@ -65,7 +65,11 @@ export function PreviewTabContent({
     [],
   );
 
+  const prevSessionIdRef = useRef<string | null>(activeSessionId);
+
   useEffect(() => {
+    if (prevSessionIdRef.current === activeSessionId) return;
+    prevSessionIdRef.current = activeSessionId;
     previewListSeqRef.current += 1;
     previewTargetSeqRef.current += 1;
     setPreviewLoading(false);

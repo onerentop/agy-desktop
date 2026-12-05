@@ -38,7 +38,11 @@ export function BgProcessesTabContent({
     [],
   );
 
+  const prevSessionIdRef = useRef<string | null>(activeSessionId);
+
   useEffect(() => {
+    if (prevSessionIdRef.current === activeSessionId) return;
+    prevSessionIdRef.current = activeSessionId;
     bgListSeqRef.current += 1;
     bgOutputSeqRef.current += 1;
     setBgLoading(false);
