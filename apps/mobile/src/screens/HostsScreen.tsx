@@ -38,7 +38,7 @@ import { showToast } from "../components/ToastHost.tsx";
 import { createApiClient } from "../services/apiClient.ts";
 import { getMobileBridge } from "../services/nativeBridge.ts";
 import { getMobileVoiceSampleText, shouldUseDesktopNeuralVoice } from "../services/voiceService.ts";
-import { useMobileStore } from "../stores/mobileStore.ts";
+import { hasHostAuth, useMobileStore } from "../stores/mobileStore.ts";
 import type {
   HostConnectionKind,
   HostProfile,
@@ -219,7 +219,8 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const isAndroidNative = mobileBridge.mode === "native" && mobileBridge.platform === "android";
 
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? null;
-  const canRemotePush = Boolean(capabilities.remotePush && activeHost?.token);
+  const activeHostAuthed = hasHostAuth(activeHost);
+  const canRemotePush = Boolean(capabilities.remotePush && activeHostAuthed);
 
   useEffect(() => {
     if (!isAndroidNative || !mobileBridge.getLiveActivityStatus) return;
@@ -280,7 +281,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   }, [hosts, relayHosts]);
 
   useEffect(() => {
-    if (!canRemotePush || !activeHost?.baseUrl || !activeHost.token) return;
+    if (!canRemotePush || !activeHost?.baseUrl || !activeHostAuthed) return;
     let cancelled = false;
     setBarkLoading(true);
     const client = createApiClient({
@@ -307,7 +308,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
     };
   }, [
     canRemotePush,
-    activeHost?.id,
+    activeHostAuthed,
     activeHost?.baseUrl,
     activeHost?.token,
     activeHost?.e2eePublicKey,
@@ -350,7 +351,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
       showToast("当前已连接该主机", "default");
       return;
     }
-    if (!host.token) {
+    if (!hasHostAuth(host)) {
       onOpenPairNew({ baseUrl: host.baseUrl, name: host.name });
       return;
     }
@@ -995,9 +996,9 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={barkTesting || !barkPush.barkUrl.trim() || !activeHost?.token}
+                    disabled={barkTesting || !barkPush.barkUrl.trim() || !activeHostAuthed}
                     onClick={() => {
-                      if (!activeHost?.baseUrl || !activeHost.token) return;
+                      if (!activeHost?.baseUrl || !activeHostAuthed) return;
                       setBarkTesting(true);
                       const client = createApiClient({
                         baseUrl: activeHost.baseUrl,
@@ -1025,9 +1026,9 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                   </button>
                   <button
                     type="button"
-                    disabled={barkSaving || !activeHost?.token}
+                    disabled={barkSaving || !activeHostAuthed}
                     onClick={() => {
-                      if (!activeHost?.baseUrl || !activeHost.token) return;
+                      if (!activeHost?.baseUrl || !activeHostAuthed) return;
                       setBarkSaving(true);
                       const client = createApiClient({
                         baseUrl: activeHost.baseUrl,
@@ -1530,7 +1531,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               onClick={() => {
                 void syncAll().then(() => showToast("已同步全部远程状态", "success"));
               }}
-              disabled={syncing || !activeHost?.token}
+              disabled={syncing || !activeHostAuthed}
               className="porcelain-card flex h-10 items-center justify-center gap-1.5 rounded-[12px] px-3 text-[12.5px] font-semibold text-[var(--text-primary)] transition enabled:active:scale-[0.96] disabled:opacity-40"
             >
               <RefreshCw
@@ -1545,7 +1546,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
                 reconnectSse();
                 showToast("已触发实时通道重连", "default");
               }}
-              disabled={!activeHost?.token}
+              disabled={!activeHostAuthed}
               className="porcelain-card flex h-10 items-center justify-center gap-1.5 rounded-[12px] px-3 text-[12.5px] font-semibold text-[var(--text-primary)] transition enabled:active:scale-[0.96] disabled:opacity-40"
             >
               <Wifi className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
@@ -1553,7 +1554,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
             </button>
           </div>
 
-          {activeHost?.token ? (
+          {activeHostAuthed ? (
             <button
               type="button"
               onClick={() => void handleLogout()}

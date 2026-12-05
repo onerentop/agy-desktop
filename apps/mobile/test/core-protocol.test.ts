@@ -18,15 +18,16 @@ import {
   parsePairInput,
 } from "../src/services/pairLinkParser.ts";
 import { computeReconnectDelayMs, SseManager } from "../src/services/sseManager.ts";
-import type { MobileSseEvent } from "../src/types/mobile.ts";
 import {
   DEFAULT_BUILTIN_SNIPPETS,
+  hasHostAuth,
   MOBILE_DRAFTS_STORAGE_KEY,
   MOBILE_HOSTS_STORAGE_KEY,
   MOBILE_SNIPPETS_STORAGE_KEY,
   resetMobileStoreForTest,
   useMobileStore,
 } from "../src/stores/mobileStore.ts";
+import type { MobileSseEvent } from "../src/types/mobile.ts";
 
 class MemoryStorage implements Storage {
   private map = new Map<string, string>();
@@ -646,6 +647,22 @@ describe("mobileStore", () => {
           },
         });
       }
+      if (req.method === "POST" && url.pathname === "/api/rpc") {
+        const rpc = JSON.parse(req.body ?? "{}") as { method?: string; args?: unknown[] };
+        if (rpc.method === "projects:list") {
+          return jsonRes({ ok: true, result: [makeProject("proj-1", "agy-desktop")] });
+        }
+        if (rpc.method === "sessions:list") {
+          return jsonRes({
+            ok: true,
+            result: [makeSession("sess-1", "First"), makeSession("sess-2", "Second")],
+          });
+        }
+        if (rpc.method === "agent:respondPermission") {
+          return jsonRes({ error: "Permission request is already being processed" }, 409);
+        }
+        return jsonRes({ ok: false, error: { code: "NOT_FOUND", message: "Not found" } }, 404);
+      }
       if (req.method === "GET" && url.pathname === "/api/projects") {
         return jsonRes([makeProject("proj-1", "agy-desktop")]);
       }
@@ -1133,7 +1150,10 @@ describe("Stage 2 Mobile Data Layer (Persisted Drafts/Snippets, Lifecycle Notifi
       if (req.method === "GET" && url.pathname === "/api/sessions/sess-s2/snapshots") {
         return jsonRes({ snapshots: [] });
       }
-      if (req.method === "POST" && url.pathname === "/api/sessions/sess-s2/snapshots/turn-1/rollback") {
+      if (
+        req.method === "POST" &&
+        url.pathname === "/api/sessions/sess-s2/snapshots/turn-1/rollback"
+      ) {
         return jsonRes({ ok: true, rolledBackPaths: ["src/App.tsx"] });
       }
       if (req.method === "GET" && url.pathname === "/api/sessions/sess-s2/todos") {
@@ -1335,6 +1355,22 @@ describe("Stage 2 Mobile Data Layer (Persisted Drafts/Snippets, Lifecycle Notifi
       }
       if (req.method === "GET" && url.pathname === "/api/sessions") {
         return jsonRes({ sessions: [] });
+      }
+      if (req.method === "POST" && url.pathname === "/api/rpc") {
+        const rpc = JSON.parse(req.body ?? "{}") as { method?: string; args?: unknown[] };
+        if (rpc.method === "projects:list") {
+          return jsonRes({ ok: true, result: [makeProject("proj-1", "agy-desktop")] });
+        }
+        if (rpc.method === "sessions:list") {
+          return jsonRes({
+            ok: true,
+            result: [makeSession("sess-1", "First"), makeSession("sess-2", "Second")],
+          });
+        }
+        if (rpc.method === "agent:respondPermission") {
+          return jsonRes({ error: "Permission request is already being processed" }, 409);
+        }
+        return jsonRes({ ok: false, error: { code: "NOT_FOUND", message: "Not found" } }, 404);
       }
       if (req.method === "GET" && url.pathname === "/api/projects") {
         return jsonRes({ projects: [] });
@@ -1539,7 +1575,8 @@ describe("Stage 2 Mobile Data Layer (Persisted Drafts/Snippets, Lifecycle Notifi
       let closeCount = 0;
       let reconnectSyncCalls = 0;
       const pauseListeners = new Set<() => void>();
-      const sseHandlers: Array<{ onOpen: () => void; onEvent: (e: string, d: string) => void }> = [];
+      const sseHandlers: Array<{ onOpen: () => void; onEvent: (e: string, d: string) => void }> =
+        [];
 
       const mock = createMockBridge((req) => {
         if (req.url.includes("/api/events/ticket")) {
@@ -1728,5 +1765,361 @@ describe("Stage 2 Mobile Data Layer (Persisted Drafts/Snippets, Lifecycle Notifi
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Unified Control-Plane RPC, rpc_event SSE & Same-Origin Cookie Auth", () => {
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", new MemoryStorage());
+    resetMobileStoreForTest();
+  });
+
+  afterEach(() => {
+    resetMobileStoreForTest();
+    setMobileBridgeForTest(null);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("allows same-origin cookie mode (token: null) across store guards, sessions, transcript, diff, approvals, computer status, and sendPrompt", async () => {
+    const origin = "http://192.168.1.88:39393";
+    vi.stubGlobal("window", { location: { origin, protocol: "http:", href: `${origin}/` } });
+
+    expect(hasHostAuth({ baseUrl: origin, token: null })).toBe(true);
+    expect(hasHostAuth({ baseUrl: "http://192.168.1.99:39393", token: null })).toBe(false);
+    expect(hasHostAuth({ baseUrl: "http://192.168.1.99:39393", token: "tok-1" })).toBe(true);
+
+    const seenAuthHeaders: Array<string | undefined> = [];
+    const seenRpcMethods: string[] = [];
+
+    const mock = createMockBridge((req) => {
+      seenAuthHeaders.push(req.headers?.Authorization);
+      const url = new URL(req.url);
+      if (req.method === "GET" && url.pathname === "/api/status") {
+        return jsonRes({
+          ok: true,
+          deviceId: "cookie-dev-1",
+          label: "Same-Origin Browser",
+          pairedAt: 1,
+          allowRemoteFullAccess: true,
+          capabilities: {
+            projects: true,
+            models: false,
+            createSession: true,
+            updateSession: true,
+            diff: true,
+            plans: true,
+            approvals: true,
+            computerUse: true,
+          },
+        });
+      }
+      if (req.method === "POST" && url.pathname === "/api/rpc") {
+        const rpc = JSON.parse(req.body ?? "{}") as { method: string; args?: unknown[] };
+        seenRpcMethods.push(rpc.method);
+        if (rpc.method === "projects:list") {
+          return jsonRes({ ok: true, result: [makeProject("p-cookie", "same-origin")] });
+        }
+        if (rpc.method === "sessions:list") {
+          return jsonRes({ ok: true, result: [makeSession("sess-cookie", "同源会话")] });
+        }
+        if (rpc.method === "agent:sendPrompt") {
+          return jsonRes({ ok: true, result: { turnId: "turn-cookie-1" } });
+        }
+        return jsonRes({ ok: false, error: { code: "NOT_FOUND", message: "Not found" } }, 404);
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions/sess-cookie/transcript") {
+        return jsonRes({
+          session: makeSession("sess-cookie", "同源会话"),
+          blocks: [],
+          pendingPermissions: [],
+          pendingAsks: [],
+          pendingPlans: [],
+          isRunning: false,
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/sessions/sess-cookie/diff") {
+        return jsonRes({
+          status: { isGitRepo: true, branch: "main", dirtyCount: 2 },
+          entries: [{ relPath: "src/App.tsx", status: "modified", diff: "+ok" }],
+          projectPath: "/repo",
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/approvals") {
+        return jsonRes({ permissions: [], asks: [], plans: [] });
+      }
+      if (req.method === "GET" && url.pathname === "/api/computer/status") {
+        return jsonRes({
+          policy: { enabled: true, defaultMaxSteps: 10, defaultTtlSeconds: 60, activeGrant: null },
+          pendingGrantPrompt: null,
+          lastActionLabel: "ready",
+          emergencyShortcut: "Ctrl+Shift+Esc",
+        });
+      }
+      if (req.method === "POST" && url.pathname === "/api/events/ticket") {
+        return jsonRes({ ticket: "tkt-cookie-1", expiresInMs: 30_000 });
+      }
+      return jsonRes({ ok: true });
+    });
+    setMobileBridgeForTest(mock.bridge);
+
+    const host = useMobileStore.getState().addOrUpdateHost({
+      name: "Same Origin",
+      baseUrl: origin,
+      token: null,
+    });
+    useMobileStore.setState({ activeHostId: host.id });
+
+    const connected = await useMobileStore.getState().connectActiveHost();
+    expect(connected).toBe(true);
+    expect(useMobileStore.getState().projects).toHaveLength(1);
+    expect(useMobileStore.getState().sessions).toHaveLength(1);
+    expect(useMobileStore.getState().activeSessionId).toBe("sess-cookie");
+    expect(useMobileStore.getState().transcript.session?.id).toBe("sess-cookie");
+
+    await useMobileStore.getState().loadDiff({ sessionId: "sess-cookie" });
+    expect(useMobileStore.getState().diff.status?.dirtyCount).toBe(2);
+
+    const compStatus = await useMobileStore.getState().refreshComputerStatus();
+    expect(compStatus?.policy.enabled).toBe(true);
+
+    const sendRes = await useMobileStore.getState().sendPrompt("你好，同源 Cookie 模式");
+    expect(sendRes).toEqual({ ok: true, turnId: "turn-cookie-1" });
+
+    // No Bearer header sent when token is null
+    expect(seenAuthHeaders.every((h) => h === undefined)).toBe(true);
+    expect(seenRpcMethods).toContain("projects:list");
+    expect(seenRpcMethods).toContain("sessions:list");
+    expect(seenRpcMethods).toContain("agent:sendPrompt");
+  });
+
+  it("consumes unified control-plane rpc_event frames and deduplicates dual-source agy + rpc_event frames", async () => {
+    vi.useFakeTimers();
+    const mock = createMockBridge((req) => {
+      if (req.url.endsWith("/api/events/ticket")) {
+        return jsonRes({ ticket: "tkt-rpc-sse", expiresInMs: 30_000 });
+      }
+      return jsonRes({ ok: true });
+    });
+
+    const received: MobileSseEvent[] = [];
+    const apiClient = createApiClient({
+      baseUrl: "http://127.0.0.1:39393",
+      token: "tok-rpc-sse",
+      bridge: mock.bridge,
+    });
+
+    const manager = new SseManager({
+      apiClient,
+      bridge: mock.bridge,
+      randomFn: () => 0,
+      callbacks: {
+        onStatusChange: () => {},
+        onEvent: (ev) => received.push(ev),
+        onReconnectSync: () => {},
+        onUnauthorized: () => {},
+      },
+    });
+
+    manager.start();
+    await vi.runOnlyPendingTimersAsync();
+    const conn = mock.sseConnections[0];
+    expect(conn).toBeDefined();
+    conn?.emitOpen();
+
+    // 1. agent:event via rpc_event + duplicate legacy agy frame -> dispatched once
+    const deltaPayload = { type: "text_delta", sessionId: "s1", turnId: "t1", delta: "RPC stream" };
+    conn?.emitEvent("rpc_event", JSON.stringify({ channel: "agent:event", payload: deltaPayload }));
+    conn?.emitEvent("agy", JSON.stringify(deltaPayload));
+
+    // 2. sessions:updated via rpc_event
+    conn?.emitEvent("rpc_event", JSON.stringify({ channel: "sessions:updated", payload: {} }));
+
+    // 3. computer:policyChanged via rpc_event + duplicate agy frame -> dispatched once
+    const policyPayload = {
+      policy: { enabled: true, defaultMaxSteps: 8, defaultTtlSeconds: 60, activeGrant: null },
+      lastActionLabel: "click",
+    };
+    conn?.emitEvent(
+      "rpc_event",
+      JSON.stringify({ channel: "computer:policyChanged", payload: policyPayload }),
+    );
+    conn?.emitEvent("agy", JSON.stringify({ type: "computer_policy_changed", ...policyPayload }));
+
+    // 4. computer:grantNeeded via rpc_event
+    conn?.emitEvent(
+      "rpc_event",
+      JSON.stringify({
+        channel: "computer:grantNeeded",
+        payload: {
+          sessionId: "s1",
+          toolName: "computer_click",
+          code: "GRANT_REQUIRED",
+          reason: "需要授权",
+          timestamp: 12345,
+        },
+      }),
+    );
+
+    // 5. terminal:data & terminal:exit via rpc_event
+    conn?.emitEvent(
+      "rpc_event",
+      JSON.stringify({
+        channel: "terminal:data",
+        payload: { id: "term-rpc", chunk: "ok\n", seq: 7 },
+      }),
+    );
+    conn?.emitEvent(
+      "rpc_event",
+      JSON.stringify({
+        channel: "terminal:exit",
+        payload: { id: "term-rpc", exitCode: 0 },
+      }),
+    );
+
+    expect(received.map((e) => e.type)).toEqual([
+      "text_delta",
+      "sessions_updated",
+      "computer_policy_changed",
+      "computer_grant_needed",
+      "terminal_data",
+      "terminal_exit",
+    ]);
+    manager.stop();
+  });
+
+  it("routes control-plane methods through POST /api/rpc with adapters and falls back to REST on REMOTE_READ_ONLY", async () => {
+    const rpcCalls: Array<{ method: string; args: unknown[] }> = [];
+    const restCalls: string[] = [];
+    let readOnlyMode = false;
+
+    const mockPlan: PlanApproval = {
+      id: "plan-rpc-1",
+      sessionId: "s-rpc",
+      turnId: "t-rpc",
+      kind: "plan",
+      version: 1,
+      title: "RPC Plan",
+      planMarkdown: "## Plan",
+      status: "approved",
+      approvedPermissionMode: "accept-edits",
+      artifactRelPath: null,
+      artifactSha256: null,
+      executionState: "queued",
+      createdAt: 1,
+      resolvedAt: 2,
+    };
+
+    const mock = createMockBridge((req) => {
+      const url = new URL(req.url);
+      if (req.method === "POST" && url.pathname === "/api/rpc") {
+        const parsed = JSON.parse(req.body ?? "{}") as { method: string; args: unknown[] };
+        rpcCalls.push(parsed);
+        if (readOnlyMode && parsed.method === "agent:sendPrompt") {
+          return jsonRes(
+            {
+              ok: false,
+              error: {
+                code: "REMOTE_READ_ONLY",
+                message: 'RPC method "agent:sendPrompt" requires remote full access.',
+              },
+            },
+            403,
+          );
+        }
+        switch (parsed.method) {
+          case "projects:list":
+            return jsonRes({ ok: true, result: [makeProject("p-rpc", "rpc-proj")] });
+          case "sessions:list":
+            return jsonRes({ ok: true, result: [makeSession("s-rpc", "RPC Session")] });
+          case "sessions:create":
+            return jsonRes({ ok: true, result: makeSession("s-new", "Created via RPC") });
+          case "sessions:update":
+            return jsonRes({ ok: true, result: makeSession("s-new", "Updated via RPC") });
+          case "sessions:delete":
+            return jsonRes({ ok: true, result: null });
+          case "agent:sendPrompt":
+            return jsonRes({ ok: true, result: { turnId: "turn-rpc-1" } });
+          case "agent:cancelTurn":
+            return jsonRes({ ok: true, result: null });
+          case "agent:respondPermission":
+            return jsonRes({ ok: true, result: { ok: true } });
+          case "agent:respondAsk":
+            return jsonRes({ ok: true, result: { ok: true } });
+          case "agent:resolvePlan":
+            return jsonRes({ ok: true, result: mockPlan });
+          case "bg:list":
+            return jsonRes({ ok: true, result: [] });
+          case "bg:getOutput":
+            return jsonRes({ ok: true, result: { output: "bg-ok", truncated: false } });
+          case "bg:stop":
+            return jsonRes({ ok: true, result: { ok: true } });
+          case "computer:getPolicyState":
+            return jsonRes({
+              ok: true,
+              result: {
+                enabled: true,
+                defaultMaxSteps: 12,
+                defaultTtlSeconds: 120,
+                activeGrant: null,
+              },
+            });
+          default:
+            return jsonRes({ ok: false, error: { code: "NOT_FOUND", message: "Unknown" } }, 404);
+        }
+      }
+
+      restCalls.push(`${req.method} ${url.pathname}`);
+      if (req.method === "POST" && url.pathname === "/api/sessions/s-rpc/prompt") {
+        return jsonRes({ ok: true, turnId: "turn-rest-fallback" });
+      }
+      return jsonRes({ error: "Not found" }, 404);
+    });
+
+    const client = createApiClient({
+      baseUrl: "http://127.0.0.1:39393",
+      token: "tok-rpc",
+      bridge: mock.bridge,
+    });
+
+    expect((await client.listProjects())[0]?.id).toBe("p-rpc");
+    expect((await client.listSessions(true))[0]?.id).toBe("s-rpc");
+    expect((await client.createSession({ projectId: "p-rpc", title: "Created via RPC" })).id).toBe(
+      "s-new",
+    );
+    expect((await client.updateSession("s-new", { title: "Updated via RPC" })).title).toBe(
+      "Updated via RPC",
+    );
+    expect(await client.deleteSession("s-new")).toEqual({ ok: true, id: "s-new" });
+    expect(await client.sendPrompt("s-rpc", "hello rpc")).toEqual({
+      ok: true,
+      turnId: "turn-rpc-1",
+    });
+    expect(await client.cancelTurn("s-rpc")).toEqual({ ok: true });
+    expect(await client.respondPermission("perm-1", { decision: "allow_once" })).toEqual({
+      ok: true,
+    });
+    expect(await client.respondAsk("ask-1", { optionIds: ["a"] })).toEqual({ ok: true });
+    expect((await client.resolvePlan("plan-rpc-1", { decision: "approved" })).plan.id).toBe(
+      "plan-rpc-1",
+    );
+    expect(await client.listBgProcesses("s-rpc")).toEqual([]);
+    expect(await client.getBgOutput("bg-1")).toEqual({
+      id: "bg-1",
+      output: "bg-ok",
+      truncated: false,
+    });
+    expect(await client.stopBgProcess("bg-1")).toEqual({ ok: true, id: "bg-1" });
+    expect((await client.getComputerPolicyState()).defaultMaxSteps).toBe(12);
+    expect(restCalls).toHaveLength(0);
+
+    // Verify REMOTE_READ_ONLY (403) falls back cleanly to controlled REST endpoint
+    readOnlyMode = true;
+    expect(await client.sendPrompt("s-rpc", "fallback test")).toEqual({
+      ok: true,
+      turnId: "turn-rest-fallback",
+    });
+    expect(restCalls).toEqual(["POST /api/sessions/s-rpc/prompt"]);
+    expect(rpcCalls.map((c) => c.method)).toContain("computer:getPolicyState");
   });
 });

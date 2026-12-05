@@ -311,13 +311,22 @@ export interface SseTicketResponse {
   expiresInMs: number;
 }
 
+export interface RemoteBackendOption {
+  id: string;
+  kind: string;
+  label: string;
+  enabled: boolean;
+}
+
 export interface ModelsResponse {
   models: ModelOption[];
+  backendModels?: Record<string, ModelOption[]>;
   defaultModelId: string | null;
   defaultThoughtLevel: string | null;
   orchestratorSettings?: OrchestratorSettings;
   sessionOrchestratorOverrides?: Record<string, SessionOrchestratorOverride>;
   cliModelLabels?: CliModelLabel[];
+  backends?: RemoteBackendOption[];
 }
 
 export interface UpdateOrchestratorSettingsPayload {

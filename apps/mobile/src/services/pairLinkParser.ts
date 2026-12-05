@@ -1,3 +1,4 @@
+import { normalizeServerBaseUrl } from "@agy-desktop/client-runtime";
 import type { HostConnectionKind, ParsedPairInput } from "../types/mobile.ts";
 
 const SIX_DIGIT_RE = /^\d{6}$/;
@@ -47,39 +48,22 @@ export function normalizePairingCode(raw: string | null | undefined): string | n
 
 /**
  * Normalizes a host address into a canonical http(s) Base URL without trailing slash, query, or hash.
+ * Delegates canonicalization to `@agy-desktop/client-runtime`'s `normalizeServerBaseUrl`.
  */
 export function normalizeBaseUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    throw new Error("主机地址不能为空");
-  }
-
-  let candidate = trimmed;
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
-    const looksHttps =
-      /\.trycloudflare\.com(?:\/|$)/i.test(candidate) || /:443(?:\/|$)/.test(candidate);
-    candidate = `${looksHttps ? "https" : "http"}://${candidate}`;
-  }
-
-  let parsed: URL;
   try {
-    parsed = new URL(candidate);
-  } catch {
+    return normalizeServerBaseUrl(rawUrl, { allowEmpty: false });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/cannot be empty/i.test(msg)) {
+      throw new Error("主机地址不能为空");
+    }
+    if (/unsupported server protocol/i.test(msg)) {
+      const proto = msg.split(":").slice(1).join(":").trim();
+      throw new Error(`不支持的协议：${proto || rawUrl}，仅支持 http:// 或 https://`);
+    }
     throw new Error(`无效的主机地址：${rawUrl}`);
   }
-
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`不支持的协议：${parsed.protocol}，仅支持 http:// 或 https://`);
-  }
-  if (!parsed.hostname) {
-    throw new Error(`主机地址缺少域名或 IP：${rawUrl}`);
-  }
-
-  const cleanPath = parsed.pathname.replace(/\/+$/, "");
-  if (cleanPath && cleanPath !== "/") {
-    return `${parsed.origin}${cleanPath}`;
-  }
-  return parsed.origin;
 }
 
 /**

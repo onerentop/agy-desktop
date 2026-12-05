@@ -25,6 +25,7 @@ import { createWorkspaceSlice } from "./slices/workspaceSlice.ts";
 export {
   DEFAULT_BUILTIN_SNIPPETS,
   DEFAULT_NOTIFICATION_PREFS,
+  hasHostAuth,
   MOBILE_DRAFTS_STORAGE_KEY,
   MOBILE_HOSTS_STORAGE_KEY,
   MOBILE_NOTIFY_PREFS_STORAGE_KEY,

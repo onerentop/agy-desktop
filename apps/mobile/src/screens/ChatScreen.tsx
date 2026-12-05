@@ -16,6 +16,7 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  Cpu,
   FileText,
   FolderCode,
   FolderGit2,
@@ -59,8 +60,8 @@ import {
 } from "../components/ComposerAssistOverlay.tsx";
 import {
   AttachmentPickerSheet,
-  ModePermissionSheet,
   ModelPickerSheet,
+  ModePermissionSheet,
 } from "../components/ComposerBottomSheets.tsx";
 import { ComputerUseBanner } from "../components/ComputerUseBanner.tsx";
 import { MarkdownView } from "../components/MarkdownView.tsx";
@@ -355,9 +356,13 @@ export function ChatScreen({
   onOpenNewSession,
 }: ChatScreenProps) {
   const activeSessionId = useMobileStore((s) => s.activeSessionId);
-  const sessions = useMobileStore((s) => s.sessions);
+  const activeSessionFromList = useMobileStore((s) =>
+    s.activeSessionId ? (s.sessions.find((item) => item.id === s.activeSessionId) ?? null) : null,
+  );
   const projects = useMobileStore((s) => s.projects);
   const models = useMobileStore((s) => s.models);
+  const backendModels = useMobileStore((s) => s.backendModels);
+  const backends = useMobileStore((s) => s.backends);
   const defaultModelId = useMobileStore((s) => s.defaultModelId);
   const orchestratorSettings = useMobileStore((s) => s.orchestratorSettings);
   const sessionOrchestratorOverrides = useMobileStore((s) => s.sessionOrchestratorOverrides);
@@ -378,6 +383,7 @@ export function ChatScreen({
   const attachmentsBySession = useMobileStore((s) => s.attachmentsBySession);
 
   const updateSession = useMobileStore((s) => s.updateSession);
+  const switchSessionBackend = useMobileStore((s) => s.switchSessionBackend);
   const updateOrchestratorSettings = useMobileStore((s) => s.updateOrchestratorSettings);
   const sendPrompt = useMobileStore((s) => s.sendPrompt);
   const uploadAttachment = useMobileStore((s) => s.uploadAttachment);
@@ -388,8 +394,9 @@ export function ChatScreen({
   const setSessionAttachments = useMobileStore((s) => s.setSessionAttachments);
   const clearSessionComposer = useMobileStore((s) => s.clearSessionComposer);
 
-  const activeSession =
-    transcript.session ?? sessions.find((s) => s.id === activeSessionId) ?? null;
+  const activeSession = transcript.session ?? activeSessionFromList;
+  const enabledBackends = useMemo(() => backends.filter((b) => b.enabled), [backends]);
+  const [switchingBackend, setSwitchingBackend] = useState(false);
   const activeProjectName = useMemo(() => {
     if (!activeSession) return null;
     if (!activeSession.projectId) return "临时会话";
@@ -451,7 +458,10 @@ export function ChatScreen({
       }
       const selected = files.slice(0, availableSlots);
       if (files.length > selected.length) {
-        showToast(`已截取前 ${selected.length} 个附件（上限 ${MAX_MOBILE_ATTACHMENTS} 个）`, "warn");
+        showToast(
+          `已截取前 ${selected.length} 个附件（上限 ${MAX_MOBILE_ATTACHMENTS} 个）`,
+          "warn",
+        );
       }
 
       const now = Date.now();
@@ -555,10 +565,7 @@ export function ChatScreen({
   const hasLiveText = Boolean(liveStream.text);
 
   const showLiveArea =
-    liveStream.active ||
-    liveStream.settling ||
-    hasLiveText ||
-    effectiveLiveTimeline.length > 0;
+    liveStream.active || liveStream.settling || hasLiveText || effectiveLiveTimeline.length > 0;
 
   const mergedLiveEntries = useMemo(() => {
     if (!showLiveArea) return [];
@@ -644,11 +651,11 @@ export function ChatScreen({
     if (activeSessionId && (transcript.isRunning || liveStream.active)) {
       set.add(activeSessionId);
     }
-    for (const s of sessions) {
+    for (const s of useMobileStore.getState().sessions) {
       if (s.workerStatus === "running") set.add(s.id);
     }
     return set;
-  }, [sessions, activeSessionId, transcript.isRunning, liveStream.active]);
+  }, [activeSessionId, transcript.isRunning, liveStream.active]);
 
   const pendingApprovalCountBySession = useMemo(() => {
     const map: Record<string, number> = {};
@@ -669,12 +676,12 @@ export function ChatScreen({
   const sessionFamily = useMemo(
     () =>
       buildSessionFamilyTree({
-        sessions,
+        sessions: useMobileStore.getState().sessions,
         activeSessionId,
         runningSessionIds,
         pendingApprovalCountBySession,
       }),
-    [sessions, activeSessionId, runningSessionIds, pendingApprovalCountBySession],
+    [activeSessionId, runningSessionIds, pendingApprovalCountBySession],
   );
 
   const scrollToBottom = useCallback(() => {
@@ -839,7 +846,9 @@ export function ChatScreen({
     [promptValue, cursorPos],
   );
   const assistTrigger =
-    rawAssistTrigger && assistDismissedAt === `${rawAssistTrigger.kind}:${rawAssistTrigger.query}:${rawAssistTrigger.end}`
+    rawAssistTrigger &&
+    assistDismissedAt ===
+      `${rawAssistTrigger.kind}:${rawAssistTrigger.query}:${rawAssistTrigger.end}`
       ? null
       : rawAssistTrigger;
 
@@ -952,7 +961,9 @@ export function ChatScreen({
     for (const seg of visibleSegments) {
       if (seg.type !== "block") continue;
       if (seg.block.kind !== "text") continue;
-      const rawText = String((seg.block.payload as Record<string, unknown> | undefined)?.text ?? "");
+      const rawText = String(
+        (seg.block.payload as Record<string, unknown> | undefined)?.text ?? "",
+      );
       if (rawText.toLowerCase().includes(normalizedSearch)) {
         ids.push(seg.block.id);
       }
@@ -961,8 +972,7 @@ export function ChatScreen({
   }, [searchOpen, normalizedSearch, visibleSegments]);
 
   const matchedBlockIdSet = useMemo(() => new Set(matchedBlockIds), [matchedBlockIds]);
-  const safeSearchIndex =
-    matchedBlockIds.length > 0 ? searchMatchIdx % matchedBlockIds.length : 0;
+  const safeSearchIndex = matchedBlockIds.length > 0 ? searchMatchIdx % matchedBlockIds.length : 0;
   const activeSearchBlockId = matchedBlockIds[safeSearchIndex] ?? null;
 
   useEffect(() => {
@@ -982,20 +992,38 @@ export function ChatScreen({
     transcript.isRunning && hasComposerPayload && canPromptQueue,
   );
 
+  const activeBackendId = activeSession?.backendId ?? "antigravity";
+  const activeBackendModels = useMemo(() => {
+    if (activeBackendId && activeBackendId !== "antigravity") {
+      const targetModels = backendModels[activeBackendId];
+      if (targetModels && targetModels.length > 0) {
+        return targetModels;
+      }
+    }
+    return models;
+  }, [activeBackendId, backendModels, models]);
+
   const activeSessionOverride = activeSession
     ? (sessionOrchestratorOverrides[activeSession.id] ?? null)
     : null;
   const selectableModels = useMemo(
     () =>
-      supportsCustomOrchestrator
+      supportsCustomOrchestrator && activeBackendId === "antigravity"
         ? buildSelectableModelCatalog(
-            models,
+            activeBackendModels,
             orchestratorSettings,
             activeSessionOverride,
             cliModelLabels,
           )
-        : models,
-    [supportsCustomOrchestrator, models, orchestratorSettings, activeSessionOverride, cliModelLabels],
+        : activeBackendModels,
+    [
+      supportsCustomOrchestrator,
+      activeBackendId,
+      activeBackendModels,
+      orchestratorSettings,
+      activeSessionOverride,
+      cliModelLabels,
+    ],
   );
   const selectedModel =
     selectableModels.find((m) => m.id === (activeSession?.modelId ?? defaultModelId)) ??
@@ -1009,11 +1037,7 @@ export function ChatScreen({
     : "模型";
 
   const modeDisplayLabel =
-    activeSession?.mode === "plan"
-      ? "Plan"
-      : activeSession?.mode === "goal"
-        ? "Goal"
-        : "Agent";
+    activeSession?.mode === "plan" ? "Plan" : activeSession?.mode === "goal" ? "Goal" : "Agent";
 
   const permissionShortLabel =
     activeSession?.permissionMode === "full-access"
@@ -1106,7 +1130,11 @@ export function ChatScreen({
       <TodoProgressStrip todos={transcriptTodos} onOpenSheet={() => setTodoSheetOpen(true)} />
 
       {/* Compact In-Session Search & Workspace Tools Bar (#8) */}
-      {activeSessionId && (searchOpen || transcript.blocks.length > 0 || onOpenWorkspaceTools || hasWorkspaceToolsCap) ? (
+      {activeSessionId &&
+      (searchOpen ||
+        transcript.blocks.length > 0 ||
+        onOpenWorkspaceTools ||
+        hasWorkspaceToolsCap) ? (
         searchOpen ? (
           <div
             data-testid="chat-search-bar"
@@ -1673,6 +1701,54 @@ export function ChatScreen({
                     <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                   </button>
 
+                  {enabledBackends.length >= 2 ? (
+                    <button
+                      type="button"
+                      disabled={transcript.isRunning || switchingBackend}
+                      aria-label="切换会话后端"
+                      title={
+                        transcript.isRunning
+                          ? "当前轮次运行中，请先停止再切换后端"
+                          : "点击一键切换当前会话 Agent 后端（自动携带上下文）"
+                      }
+                      onClick={() => {
+                        if (!activeSessionId || transcript.isRunning || switchingBackend) return;
+                        const currentId =
+                          activeSession.backendId ?? enabledBackends[0]?.id ?? "antigravity";
+                        const curIdx = enabledBackends.findIndex((b) => b.id === currentId);
+                        const nextBackend =
+                          enabledBackends[
+                            (curIdx + 1 + enabledBackends.length) % enabledBackends.length
+                          ];
+                        if (!nextBackend || nextBackend.id === currentId) return;
+                        setSwitchingBackend(true);
+                        void switchSessionBackend(activeSessionId, nextBackend.id)
+                          .then(() => {
+                            showToast(
+                              `已切换至 ${nextBackend.label}，下一轮将自动携带当前上下文继续`,
+                              "success",
+                            );
+                          })
+                          .catch((err) => {
+                            showToast(err instanceof Error ? err.message : String(err), "error");
+                          })
+                          .finally(() => {
+                            setSwitchingBackend(false);
+                          });
+                      }}
+                      className="inline-flex h-[36px] max-w-[132px] shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition enabled:active:scale-[0.96] disabled:opacity-45"
+                    >
+                      <Cpu className="h-3 w-3 shrink-0 text-[var(--accent-brand)]" />
+                      <span className="truncate">
+                        {enabledBackends.find(
+                          (b) => b.id === (activeSession.backendId ?? enabledBackends[0]?.id),
+                        )?.label ??
+                          activeSession.backendId ??
+                          "Antigravity"}
+                      </span>
+                    </button>
+                  ) : null}
+
                   <button
                     type="button"
                     aria-label="切换模型与思考深度"
@@ -1780,10 +1856,12 @@ export function ChatScreen({
 
           <ModelPickerSheet
             open={modelSheetOpen}
-            models={models}
+            models={activeBackendModels}
             selectedModelId={activeSession.modelId ?? defaultModelId ?? ""}
             selectedThoughtLevel={activeSession.thoughtLevel ?? ""}
-            supportsCustomOrchestrator={supportsCustomOrchestrator}
+            supportsCustomOrchestrator={
+              supportsCustomOrchestrator && activeBackendId === "antigravity"
+            }
             orchestratorSettings={orchestratorSettings}
             sessionOrchestratorOverride={activeSessionOverride}
             cliModelLabels={cliModelLabels}
@@ -1828,7 +1906,9 @@ export function ChatScreen({
             onStopSession={(sid) => {
               void cancelTurn(sid)
                 .then(() => showToast("已发送停止子智能体信号", "default"))
-                .catch((err) => showToast(err instanceof Error ? err.message : String(err), "error"));
+                .catch((err) =>
+                  showToast(err instanceof Error ? err.message : String(err), "error"),
+                );
             }}
           />
         </Suspense>

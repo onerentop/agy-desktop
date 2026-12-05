@@ -9,7 +9,13 @@ import type {
   RespondAskPayload,
   RespondPermissionPayload,
 } from "../../types/mobile.ts";
-import { countApprovals, EMPTY_APPROVALS, EMPTY_DIFF, EMPTY_QUOTA } from "./helpers.ts";
+import {
+  countApprovals,
+  EMPTY_APPROVALS,
+  EMPTY_DIFF,
+  EMPTY_QUOTA,
+  hasHostAuth,
+} from "./helpers.ts";
 import {
   ensureClientForActiveHost,
   getActiveHost,
@@ -35,7 +41,7 @@ export const createWorkspaceSlice: MobileSliceCreator<WorkspaceSlice> = (set, ge
   async loadQuota(options) {
     const force = Boolean(options?.force);
     const silent = Boolean(options?.silent);
-    if (!mobileRuntime.activeApiClient && !getActiveHost(get)?.token) return;
+    if (!mobileRuntime.activeApiClient && !hasHostAuth(getActiveHost(get))) return;
     const reqSeq = mobileRuntime.hostConnectSeq;
     const targetHostId = get().activeHostId;
     if (!silent) {
@@ -74,7 +80,7 @@ export const createWorkspaceSlice: MobileSliceCreator<WorkspaceSlice> = (set, ge
     const targetSid = options?.sessionId ?? get().activeSessionId;
     if (!targetSid || !get().capabilities.diff) return;
     const host = getActiveHost(get);
-    if (!host?.token) return;
+    if (!hasHostAuth(host)) return;
 
     const reqId = ++mobileRuntime.diffReqSeq;
     if (!options?.silent) {
@@ -112,7 +118,7 @@ export const createWorkspaceSlice: MobileSliceCreator<WorkspaceSlice> = (set, ge
 
   async loadApprovals(): Promise<ApprovalsSnapshot> {
     const host = getActiveHost(get);
-    if (!host?.token || !get().capabilities.approvals) {
+    if (!host || !hasHostAuth(host) || !get().capabilities.approvals) {
       return get().approvals;
     }
     const reqSeq = mobileRuntime.hostConnectSeq;
@@ -193,7 +199,7 @@ export const createWorkspaceSlice: MobileSliceCreator<WorkspaceSlice> = (set, ge
 
   async refreshComputerStatus(): Promise<MobileComputerStatusResponse | null> {
     const host = getActiveHost(get);
-    if (!host?.token || !get().capabilities.computerUse) {
+    if (!host || !hasHostAuth(host) || !get().capabilities.computerUse) {
       return null;
     }
     const reqSeq = mobileRuntime.hostConnectSeq;

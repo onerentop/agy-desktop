@@ -8,6 +8,7 @@ import type { HostProfile, HostProfileInput } from "../../types/mobile.ts";
 import {
   createHostId,
   deletePersistedDraftsForHost,
+  hasHostAuth,
   loadPersistedDraftsForHost,
   loadPersistedHosts,
   loadPersistedRelay,
@@ -207,14 +208,14 @@ export const createHostSlice: MobileSliceCreator<HostSlice> = (set, get) => {
         lastError: null,
       });
 
-      if (target?.token && options?.autoConnect !== false) {
+      if (hasHostAuth(target) && options?.autoConnect !== false) {
         await get().connectActiveHost();
       }
     },
 
     setHostPreferDirectLan(hostId: string, enabled: boolean) {
       updateHostRecord(set, hostId, { preferDirectLan: Boolean(enabled) });
-      if (get().activeHostId === hostId && get().hosts.find((h) => h.id === hostId)?.token) {
+      if (get().activeHostId === hostId && hasHostAuth(get().hosts.find((h) => h.id === hostId))) {
         void get().connectActiveHost({ forcePrimary: !enabled });
       }
     },

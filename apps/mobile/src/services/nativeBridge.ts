@@ -1,3 +1,4 @@
+import { isSameOriginUrl } from "@agy-desktop/client-runtime";
 import { App as CapacitorApp } from "@capacitor/app";
 import { Capacitor, type PluginListenerHandle, registerPlugin } from "@capacitor/core";
 import type {
@@ -326,10 +327,12 @@ function createWebBridge(): MobileBridge {
       const timeoutMs = request.timeoutMs ?? 15_000;
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
+        const sameOrigin = isSameOriginUrl(request.url);
         const res = await globalThis.fetch(request.url, {
           method: request.method,
           headers: request.headers,
           body: request.body,
+          credentials: sameOrigin ? "include" : "omit",
           signal: controller.signal,
         });
         const body = await res.text();
@@ -359,7 +362,8 @@ function createWebBridge(): MobileBridge {
         };
       }
 
-      const es = new EventSourceCtor(options.url);
+      const sameOrigin = isSameOriginUrl(options.url);
+      const es = new EventSourceCtor(options.url, { withCredentials: sameOrigin });
       let closed = false;
 
       const handleOpen = () => {
@@ -370,6 +374,16 @@ function createWebBridge(): MobileBridge {
         if (closed) return;
         const data = (ev as MessageEvent<string>).data;
         options.onEvent("agy", typeof data === "string" ? data : String(data ?? ""));
+      };
+      const handleRpcEvent = (ev: Event) => {
+        if (closed) return;
+        const data = (ev as MessageEvent<string>).data;
+        options.onEvent("rpc_event", typeof data === "string" ? data : String(data ?? ""));
+      };
+      const handleAgentEvent = (ev: Event) => {
+        if (closed) return;
+        const data = (ev as MessageEvent<string>).data;
+        options.onEvent("agent_event", typeof data === "string" ? data : String(data ?? ""));
       };
       const handleConnected = (ev: Event) => {
         if (closed) return;
@@ -389,6 +403,8 @@ function createWebBridge(): MobileBridge {
         if (closed) return;
         closed = true;
         es.removeEventListener("agy", handleAgy);
+        es.removeEventListener("rpc_event", handleRpcEvent);
+        es.removeEventListener("agent_event", handleAgentEvent);
         es.removeEventListener("connected", handleConnected);
         es.removeEventListener("heartbeat", handleHeartbeat);
         es.removeEventListener("ping", handleHeartbeat);
@@ -407,6 +423,8 @@ function createWebBridge(): MobileBridge {
       es.onmessage = handleMessage;
       es.onerror = handleError;
       es.addEventListener("agy", handleAgy);
+      es.addEventListener("rpc_event", handleRpcEvent);
+      es.addEventListener("agent_event", handleAgentEvent);
       es.addEventListener("connected", handleConnected);
       es.addEventListener("heartbeat", handleHeartbeat);
       es.addEventListener("ping", handleHeartbeat);
@@ -929,7 +947,9 @@ function createNativeBridge(): MobileBridge {
         });
       } catch (err) {
         if (isPluginMethodUnimplemented(err)) {
-          throw new Error("当前安装包版本暂不支持原生文件导出，请更新最新客户端或先使用「复制对话内容」");
+          throw new Error(
+            "当前安装包版本暂不支持原生文件导出，请更新最新客户端或先使用「复制对话内容」",
+          );
         }
         throw err;
       }

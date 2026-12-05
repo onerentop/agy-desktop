@@ -1,12 +1,26 @@
+import {
+  type ControlPlaneSseClient,
+  createControlPlaneSseClient,
+  DualSourceSseDeduplicator,
+  type EventSourceLike,
+} from "@agy-desktop/client-runtime";
 import { decryptE2eeText, isE2eeEnvelope } from "@agy-desktop/shared";
 import type { ConnectionStatus, MobileSseEvent } from "../types/mobile.ts";
-import { type MobileApiClient, MobileApiError } from "./apiClient.ts";
+import type { ActiveE2eeContext, MobileApiClient } from "./apiClient.ts";
 import { getMobileBridge, type MobileBridge, type SseSubscriptionHandle } from "./nativeBridge.ts";
 
 const MAX_BACKOFF_MS = 15_000;
 const BASE_BACKOFF_MS = 1_000;
 const MAX_JITTER_MS = 400;
 const DEFAULT_SSE_LIVENESS_TIMEOUT_MS = 45_000;
+
+const DUAL_SOURCE_MAPPED_TYPES: ReadonlySet<string> = new Set([
+  "sessions_updated",
+  "computer_policy_changed",
+  "computer_grant_needed",
+  "terminal_data",
+  "terminal_exit",
+]);
 
 /**
  * Computes exponential backoff delay: 1s -> 2s -> 4s -> 8s -> 15s (capped) + random jitter.
@@ -19,6 +33,98 @@ export function computeReconnectDelayMs(
   const base = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** safeAttempt);
   const jitter = Math.floor(Math.max(0, Math.min(0.9999, randomFn())) * MAX_JITTER_MS);
   return base + jitter;
+}
+
+/**
+ * Maps unified control-plane `rpc_event` (channel + payload) and legacy `agent:event`
+ * payloads into `MobileSseEvent`.
+ */
+export function mapControlPlaneEventToMobileSseEvent(
+  channel: string,
+  payload: unknown,
+): MobileSseEvent | null {
+  if (channel === "agent:event") {
+    if (
+      payload &&
+      typeof payload === "object" &&
+      "type" in payload &&
+      typeof (payload as { type?: unknown }).type === "string"
+    ) {
+      return payload as MobileSseEvent;
+    }
+    return null;
+  }
+
+  if (channel === "sessions:updated") {
+    return { type: "sessions_updated" } as MobileSseEvent;
+  }
+
+  if (!payload || typeof payload !== "object") {
+    return null;
+  }
+  const rec = payload as Record<string, unknown>;
+
+  if (channel === "computer:policyChanged") {
+    return {
+      type: "computer_policy_changed",
+      ...rec,
+    } as MobileSseEvent;
+  }
+
+  if (channel === "computer:grantNeeded") {
+    return {
+      type: "computer_grant_needed",
+      ...rec,
+    } as MobileSseEvent;
+  }
+
+  if (channel === "terminal:data") {
+    if (typeof rec.id === "string" && typeof rec.chunk === "string") {
+      return {
+        type: "terminal_data",
+        id: rec.id,
+        chunk: rec.chunk,
+        ...(typeof rec.seq === "number" ? { seq: rec.seq } : {}),
+      };
+    }
+    return null;
+  }
+
+  if (channel === "terminal:exit") {
+    if (typeof rec.id === "string") {
+      return {
+        type: "terminal_exit",
+        id: rec.id,
+        exitCode: typeof rec.exitCode === "number" ? rec.exitCode : null,
+      };
+    }
+    return null;
+  }
+
+  return null;
+}
+
+function normalizeFetchHeaders(headers?: HeadersInit): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!headers) return out;
+  if (headers instanceof Headers) {
+    headers.forEach((value, key) => {
+      out[key] = value;
+    });
+    return out;
+  }
+  if (Array.isArray(headers)) {
+    for (const [key, value] of headers) {
+      out[key] = value;
+    }
+    return out;
+  }
+  for (const [key, value] of Object.entries(headers)) {
+    if (value !== undefined) {
+      out[key] = String(value);
+    }
+  }
+  return out;
 }
 
 export interface SseManagerCallbacks {
@@ -44,12 +150,13 @@ export class SseManager {
   private readonly apiClient: MobileApiClient;
   private readonly callbacks: SseManagerCallbacks;
   private readonly bridge: MobileBridge;
-  private readonly randomFn: () => number;
+  private readonly randomFn?: () => number;
   private readonly isOnlineFn: () => boolean;
   private readonly livenessTimeoutMs: number;
   private readonly backgroundGraceMs: number;
   private readonly silentReconnectMs: number;
   private readonly shouldKeepAliveInBackground: () => boolean;
+  private readonly channelDedup = new DualSourceSseDeduplicator();
 
   private connectSeq = 0;
   private reconnectAttempt = 0;
@@ -57,7 +164,7 @@ export class SseManager {
   private livenessTimer: ReturnType<typeof setTimeout> | null = null;
   private pauseGraceTimer: ReturnType<typeof setTimeout> | null = null;
   private silentStatusTimer: ReturnType<typeof setTimeout> | null = null;
-  private activeHandle: SseSubscriptionHandle | null = null;
+  private activeClient: ControlPlaneSseClient | null = null;
   private resumeUnsubscribe: (() => void) | null = null;
   private pauseUnsubscribe: (() => void) | null = null;
   private inBackground = false;
@@ -71,7 +178,7 @@ export class SseManager {
     this.apiClient = options.apiClient;
     this.callbacks = options.callbacks;
     this.bridge = options.bridge ?? getMobileBridge();
-    this.randomFn = options.randomFn ?? Math.random;
+    this.randomFn = options.randomFn;
     this.isOnlineFn =
       options.isOnlineFn ??
       (() => (typeof navigator !== "undefined" ? navigator.onLine !== false : true));
@@ -110,13 +217,7 @@ export class SseManager {
     this.clearReconnectTimer();
     this.clearLivenessTimer();
     this.clearSilentStatusTimer();
-    const handle = this.activeHandle;
-    this.activeHandle = null;
-    if (handle) {
-      void handle.close().catch(() => {
-        // ignore
-      });
-    }
+    this.closeActiveClient();
   }
 
   private scheduleBackgroundPause(): void {
@@ -181,6 +282,15 @@ export class SseManager {
     this.stopInternal(true);
   }
 
+  private closeActiveClient(): void {
+    const client = this.activeClient;
+    this.activeClient = null;
+    if (client) {
+      client.close();
+    }
+    this.channelDedup.clear();
+  }
+
   private stopInternal(emitDisconnected: boolean): void {
     this.running = false;
     this.inBackground = false;
@@ -199,13 +309,7 @@ export class SseManager {
       this.resumeUnsubscribe();
       this.resumeUnsubscribe = null;
     }
-    const handle = this.activeHandle;
-    this.activeHandle = null;
-    if (handle) {
-      void handle.close().catch(() => {
-        // ignore
-      });
-    }
+    this.closeActiveClient();
     if (emitDisconnected) {
       this.setStatus("disconnected");
     }
@@ -255,117 +359,145 @@ export class SseManager {
     this.callbacks.onStatusChange(next, detail);
   }
 
-  private async connect(): Promise<void> {
-    if (!this.running) return;
-    const seq = ++this.connectSeq;
-    this.clearReconnectTimer();
-
-    const prevHandle = this.activeHandle;
-    this.activeHandle = null;
-    if (prevHandle) {
-      await prevHandle.close().catch(() => {
-        // ignore
-      });
-    }
-    if (!this.running || seq !== this.connectSeq) return;
-
+  private handleUnauthorized(message: string): void {
+    this.running = false;
+    this.clearPauseGraceTimer();
     this.clearSilentStatusTimer();
-    if (this.silentReconnectMs > 0 && this.pendingResumeSync && this.everConnected) {
-      this.silentStatusTimer = setTimeout(() => {
-        this.silentStatusTimer = null;
-        if (!this.running || seq !== this.connectSeq || this.status === "live") return;
-        this.setStatus("reconnecting");
-      }, this.silentReconnectMs);
-    } else {
-      this.setStatus(this.everConnected ? "reconnecting" : "connecting");
-    }
+    this.clearReconnectTimer();
+    this.clearLivenessTimer();
+    this.closeActiveClient();
+    this.setStatus("unauthorized", message);
+    this.callbacks.onUnauthorized(message);
+  }
 
-    let ticket: string;
-    try {
-      const issued = await this.apiClient.issueSseTicket();
-      ticket = issued?.ticket ?? "";
-    } catch (err) {
-      if (!this.running || seq !== this.connectSeq) return;
-      if (err instanceof MobileApiError && err.code === "unauthorized") {
-        this.running = false;
-        this.setStatus("unauthorized", err.message);
-        this.callbacks.onUnauthorized(err.message);
-        return;
+  private createBridgeFetchImpl(): typeof fetch {
+    const bridge = this.bridge;
+    return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method?.toUpperCase() ?? "POST") as
+        | "GET"
+        | "POST"
+        | "PATCH"
+        | "DELETE"
+        | "PUT"
+        | "HEAD";
+      const headers = normalizeFetchHeaders(init?.headers);
+      headers.Accept = headers.Accept ?? "application/json";
+      if (method === "POST" && !headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
       }
-      this.scheduleReconnect(err instanceof Error ? err.message : String(err));
-      return;
-    }
+      const res = await bridge.fetch({
+        url,
+        method,
+        headers,
+        body: typeof init?.body === "string" ? init.body : method === "POST" ? "{}" : undefined,
+        timeoutMs: 15_000,
+      });
+      const responseHeaders = new Headers(res.headers);
+      return {
+        ok: res.status >= 200 && res.status < 300,
+        status: res.status,
+        headers: responseHeaders,
+        text: async () => res.body,
+        json: async () => JSON.parse(res.body) as unknown,
+      } as Response;
+    }) as typeof fetch;
+  }
 
-    if (!this.running || seq !== this.connectSeq) return;
-    if (!ticket) {
-      this.scheduleReconnect("服务端未返回有效 SSE 票据");
-      return;
-    }
-
-    const e2eeCtx = this.apiClient.isE2eeEnabled()
-      ? await this.apiClient.getE2eeContext().catch(() => null)
-      : null;
-    if (!this.running || seq !== this.connectSeq) return;
-
-    const sseUrl = e2eeCtx
-      ? `${this.apiClient.baseUrl}/api/events?ticket=${encodeURIComponent(ticket)}&e2eePub=${encodeURIComponent(e2eeCtx.clientPublicKey)}`
-      : `${this.apiClient.baseUrl}/api/events?ticket=${encodeURIComponent(ticket)}`;
-    const sseId = `agy-sse-${seq}`;
-    let erroredBeforeResolve = false;
+  private createBridgeEventSource(
+    seq: number,
+    url: string,
+    e2eeCtx: ActiveE2eeContext | null,
+    onLiveSignal: () => void,
+    onUnauthorizedStream: (message: string) => void,
+  ): EventSourceLike {
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+    let closed = false;
+    let opened = false;
+    let handle: SseSubscriptionHandle | null = null;
     let decryptChain = Promise.resolve();
 
-    const markLiveAndSync = () => {
-      this.clearSilentStatusTimer();
-      const wasReconnect =
-        this.everConnected || this.reconnectAttempt > 0 || this.pendingResumeSync;
-      this.pendingResumeSync = false;
-      this.everConnected = true;
-      this.reconnectAttempt = 0;
-      this.setStatus("live");
-      this.resetLivenessWatchdog(seq);
-      if (wasReconnect) {
-        this.callbacks.onReconnectSync();
+    const targetUrl = e2eeCtx
+      ? `${url}${url.includes("?") ? "&" : "?"}e2eePub=${encodeURIComponent(e2eeCtx.clientPublicKey)}`
+      : url;
+    const sseId = `agy-sse-${seq}-${Math.random().toString(36).slice(2, 7)}`;
+
+    const emitToListeners = (eventName: string, data: string): void => {
+      const targetName = eventName === "message" ? "agy" : eventName;
+      const set = listeners.get(targetName);
+      if (!set || set.size === 0) return;
+      const ev = { type: targetName, data } as unknown as Event;
+      for (const listener of set) {
+        try {
+          listener(ev);
+        } catch {
+          // Isolate listener errors
+        }
       }
     };
 
-    const dispatchDecodedEvent = (eventName: string, data: string) => {
-      if (!this.running || seq !== this.connectSeq) return;
+    const es: EventSourceLike = {
+      onopen: null,
+      onerror: null,
+      addEventListener(type: string, listener: (ev: Event) => void): void {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(listener);
+      },
+      close(): void {
+        if (closed) return;
+        closed = true;
+        const current = handle;
+        handle = null;
+        if (current) {
+          void current.close().catch(() => {
+            // ignore
+          });
+        }
+      },
+    };
+
+    const dispatchDecodedFrame = (eventName: string, data: string): void => {
+      if (closed || !this.running || seq !== this.connectSeq) return;
       if (eventName === "connected") {
-        if (this.status !== "live") {
-          markLiveAndSync();
+        if (!opened) {
+          opened = true;
+          es.onopen?.({ type: "open" } as Event);
+        } else {
+          onLiveSignal();
         }
         return;
       }
-      if (eventName !== "agy" && eventName !== "message") return;
-      try {
-        const parsed = JSON.parse(data) as MobileSseEvent;
-        if (parsed && typeof parsed === "object" && "type" in parsed) {
-          this.callbacks.onEvent(parsed);
-        }
-      } catch {
-        // Ignore malformed JSON frames
+      if (eventName === "heartbeat" || eventName === "ping") {
+        return;
       }
+      emitToListeners(eventName, data);
     };
 
-    try {
-      const handle = await this.bridge.openSse({
+    void this.bridge
+      .openSse({
         id: sseId,
-        url: sseUrl,
+        url: targetUrl,
         headers: {
           Accept: "text/event-stream",
           "Cache-Control": "no-cache",
         },
         onOpen: () => {
-          if (!this.running || seq !== this.connectSeq) return;
-          markLiveAndSync();
+          if (closed || !this.running || seq !== this.connectSeq) return;
+          opened = true;
+          es.onopen?.({ type: "open" } as Event);
         },
         onEvent: (eventName, data) => {
-          if (!this.running || seq !== this.connectSeq) return;
+          if (closed || !this.running || seq !== this.connectSeq) return;
           this.resetLivenessWatchdog(seq);
           if (eventName === "e2ee" && e2eeCtx) {
             decryptChain = decryptChain
               .then(async () => {
-                if (!this.running || seq !== this.connectSeq) return;
+                if (closed || !this.running || seq !== this.connectSeq) return;
                 const env = JSON.parse(data) as unknown;
                 if (!isE2eeEnvelope(env)) return;
                 const plainFrame = await decryptE2eeText(
@@ -383,7 +515,7 @@ export class SseManager {
                   }
                 }
                 if (dataLines.length > 0) {
-                  dispatchDecodedEvent(innerEvent, dataLines.join("\n"));
+                  dispatchDecodedFrame(innerEvent, dataLines.join("\n"));
                 }
               })
               .catch(() => {
@@ -391,63 +523,142 @@ export class SseManager {
               });
             return;
           }
-          dispatchDecodedEvent(eventName, data);
+          dispatchDecodedFrame(eventName, data);
         },
         onError: (message, status) => {
-          if (!this.running || seq !== this.connectSeq) return;
-          erroredBeforeResolve = true;
-          this.clearLivenessTimer();
-          const current = this.activeHandle;
-          this.activeHandle = null;
-          if (current) {
-            void current.close().catch(() => {
-              // ignore
-            });
-          }
+          if (closed || !this.running || seq !== this.connectSeq) return;
+          es.close();
           if (status === 401) {
-            this.running = false;
-            this.setStatus("unauthorized", message);
-            this.callbacks.onUnauthorized(message);
+            onUnauthorizedStream(message);
             return;
           }
-          this.scheduleReconnect(message);
+          es.onerror?.(new Error(message) as unknown as Event);
         },
+      })
+      .then((openedHandle) => {
+        if (closed || !this.running || seq !== this.connectSeq) {
+          void openedHandle.close().catch(() => {
+            // ignore
+          });
+          return;
+        }
+        handle = openedHandle;
+      })
+      .catch((err) => {
+        if (closed || !this.running || seq !== this.connectSeq) return;
+        es.close();
+        es.onerror?.((err instanceof Error ? err : new Error(String(err))) as unknown as Event);
       });
 
-      if (
-        !this.running ||
-        seq !== this.connectSeq ||
-        erroredBeforeResolve ||
-        this.status === "disconnected" ||
-        this.status === "unauthorized" ||
-        this.status === "offline"
-      ) {
-        await handle.close().catch(() => {
-          // ignore
-        });
-        return;
-      }
-      this.activeHandle = handle;
-    } catch (err) {
-      if (!this.running || seq !== this.connectSeq) return;
-      this.scheduleReconnect(err instanceof Error ? err.message : String(err));
-    }
+    return es;
   }
 
-  private scheduleReconnect(reason?: string): void {
+  private async connect(): Promise<void> {
     if (!this.running) return;
-    this.clearSilentStatusTimer();
-    const online = this.isOnlineFn();
-    this.setStatus(online ? "reconnecting" : "offline", reason);
-
-    const delayMs = computeReconnectDelayMs(this.reconnectAttempt, this.randomFn);
-    this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 5);
+    const seq = ++this.connectSeq;
     this.clearReconnectTimer();
-    const expectedSeq = this.connectSeq;
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      if (!this.running || expectedSeq !== this.connectSeq) return;
-      void this.connect();
-    }, delayMs);
+    this.closeActiveClient();
+
+    this.clearSilentStatusTimer();
+    if (this.silentReconnectMs > 0 && this.pendingResumeSync && this.everConnected) {
+      this.silentStatusTimer = setTimeout(() => {
+        this.silentStatusTimer = null;
+        if (!this.running || seq !== this.connectSeq || this.status === "live") return;
+        this.setStatus("reconnecting");
+      }, this.silentReconnectMs);
+    } else {
+      this.setStatus(this.everConnected ? "reconnecting" : "connecting");
+    }
+
+    const e2eeCtx = this.apiClient.isE2eeEnabled()
+      ? await this.apiClient.getE2eeContext().catch(() => null)
+      : null;
+    if (!this.running || seq !== this.connectSeq) return;
+
+    const markLiveAndSync = () => {
+      if (!this.running || seq !== this.connectSeq) return;
+      this.clearSilentStatusTimer();
+      const wasReconnect =
+        this.everConnected || this.reconnectAttempt > 0 || this.pendingResumeSync;
+      this.pendingResumeSync = false;
+      this.everConnected = true;
+      this.reconnectAttempt = 0;
+      this.setStatus("live");
+      this.resetLivenessWatchdog(seq);
+      if (wasReconnect) {
+        this.callbacks.onReconnectSync();
+      }
+    };
+
+    const client = createControlPlaneSseClient({
+      baseUrl: this.apiClient.baseUrl,
+      token: this.apiClient.getToken(),
+      maxReconnectDelayMs: MAX_BACKOFF_MS,
+      fetchImpl: this.createBridgeFetchImpl(),
+      eventSourceFactory: (url) =>
+        this.createBridgeEventSource(
+          seq,
+          url,
+          e2eeCtx,
+          () => {
+            if (this.status !== "live") {
+              markLiveAndSync();
+            }
+          },
+          (message) => {
+            if (!this.running || seq !== this.connectSeq) return;
+            this.handleUnauthorized(message);
+          },
+        ),
+      onOpen: () => {
+        markLiveAndSync();
+      },
+      onEvent: (channel, payload) => {
+        if (!this.running || seq !== this.connectSeq) return;
+        const mapped = mapControlPlaneEventToMobileSseEvent(channel, payload);
+        if (!mapped) return;
+        if (DUAL_SOURCE_MAPPED_TYPES.has(mapped.type)) {
+          const source = channel === "agent:event" ? "agy" : "rpc";
+          const key = JSON.stringify(mapped);
+          if (!this.channelDedup.shouldDispatch(source, key)) {
+            return;
+          }
+        }
+        this.callbacks.onEvent(mapped);
+      },
+      onAuthRequired: () => {
+        if (!this.running || seq !== this.connectSeq) return;
+        this.handleUnauthorized("认证已失效，请重新配对设备");
+      },
+      onError: (err) => {
+        if (!this.running || seq !== this.connectSeq) return;
+        this.clearLivenessTimer();
+        this.clearSilentStatusTimer();
+        const reason = err instanceof Error ? err.message : err ? String(err) : undefined;
+        const online = this.isOnlineFn();
+        this.setStatus(online ? "reconnecting" : "offline", reason);
+
+        if (this.randomFn) {
+          // Deterministic backoff scheduling when a custom randomFn is provided (e.g. unit tests)
+          client.close();
+          if (this.activeClient === client) {
+            this.activeClient = null;
+          }
+          const delayMs = computeReconnectDelayMs(this.reconnectAttempt, this.randomFn);
+          this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 5);
+          this.clearReconnectTimer();
+          this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            if (!this.running || seq !== this.connectSeq) return;
+            void this.connect();
+          }, delayMs);
+        } else {
+          this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 5);
+        }
+      },
+    });
+
+    this.activeClient = client;
+    client.start();
   }
 }

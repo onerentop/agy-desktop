@@ -11,6 +11,7 @@ import type { SendPromptResponse } from "../../types/mobile.ts";
 import {
   EMPTY_LIVE_STREAM,
   EMPTY_TRANSCRIPT,
+  hasHostAuth,
   loadPersistedDraftsForHost,
   loadPersistedHosts,
   MAX_PERSISTED_DRAFT_CHARS,
@@ -87,7 +88,7 @@ export const createChatSlice: MobileSliceCreator<ChatSlice> = (set, get) => {
       const targetSid = sessionId ?? get().activeSessionId;
       if (!targetSid) return;
       const host = getActiveHost(get);
-      if (!host?.token) return;
+      if (!hasHostAuth(host)) return;
 
       const reqId = ++mobileRuntime.transcriptReqSeq;
       const client = ensureClientForActiveHost(get);

@@ -33,6 +33,7 @@ import type {
   NotificationPrefs,
   PreviewContentResponse,
   QuotaViewState,
+  RemoteBackendOption,
   RemotePreviewTarget,
   RemoteServerCapabilities,
   RemoteSkillSummary,
@@ -149,11 +150,13 @@ export interface SessionSlice {
   // Workspace metadata & sessions
   projects: Project[];
   models: ModelOption[];
+  backendModels: Record<string, ModelOption[]>;
   defaultModelId: string | null;
   defaultThoughtLevel: string | null;
   orchestratorSettings: OrchestratorSettings | null;
   sessionOrchestratorOverrides: Record<string, SessionOrchestratorOverride>;
   cliModelLabels: CliModelLabel[];
+  backends: RemoteBackendOption[];
   sessions: Session[];
   activeSessionId: string | null;
   syncing: boolean;
@@ -169,6 +172,7 @@ export interface SessionSlice {
   ) => Promise<UpdateOrchestratorSettingsResponse>;
   deleteSession: (sessionId: string) => Promise<void>;
   forkSession: (sessionId: string, title?: string) => Promise<Session>;
+  switchSessionBackend: (sessionId: string, backendId: string) => Promise<Session>;
   fetchSessionMarkdown: (sessionId: string) => Promise<{ title: string; markdown: string }>;
   compactSession: (focus?: string, sessionId?: string) => Promise<void>;
   listSessionSkills: (sessionId?: string) => Promise<RemoteSkillSummary[]>;

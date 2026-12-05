@@ -34,18 +34,12 @@ describe("Phase 2b — Mobile voice approval parsing & high-risk guard", () => {
   });
 
   it("blocks destructive/high-risk commands from hands-free voice approval", () => {
-    expect(
-      isHighRiskApprovalRequest("run_command", { command: "rm -rf /tmp/project" }),
-    ).toBe(true);
+    expect(isHighRiskApprovalRequest("run_command", { command: "rm -rf /tmp/project" })).toBe(true);
     expect(
       isHighRiskApprovalRequest("run_command", { command: "git push origin main --force" }),
     ).toBe(true);
-    expect(
-      isHighRiskApprovalRequest("sql_exec", { sql: "DROP TABLE users;" }),
-    ).toBe(true);
-    expect(
-      isHighRiskApprovalRequest("run_command", { command: "pnpm test" }),
-    ).toBe(false);
+    expect(isHighRiskApprovalRequest("sql_exec", { sql: "DROP TABLE users;" })).toBe(true);
+    expect(isHighRiskApprovalRequest("run_command", { command: "pnpm test" })).toBe(false);
   });
 
   it("appends terminal_data and terminal_exit SSE events into live terminal buffers", () => {
@@ -137,6 +131,37 @@ describe("Phase 2b — Mobile voice approval parsing & high-risk guard", () => {
       async fetch(req: NativeFetchRequest): Promise<NativeFetchResponse> {
         requests.push(req);
         const url = new URL(req.url);
+
+        if (req.method === "POST" && url.pathname === "/api/rpc") {
+          const rpc = JSON.parse(req.body ?? "{}") as { method?: string; args?: unknown[] };
+          if (rpc.method === "terminal:create") {
+            return {
+              status: 200,
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                ok: true,
+                result: {
+                  id: "term-inc",
+                  cwd: "/repo/.worktrees/sess-1",
+                  shell: "zsh",
+                  title: "Worktree Shell",
+                  sessionId: "sess-1",
+                  running: true,
+                  startedAt: 1_700_000_000_000,
+                  seq: 0,
+                  detectedPorts: [],
+                },
+              }),
+            };
+          }
+          if (rpc.method === "terminal:writeRaw") {
+            return {
+              status: 200,
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ ok: true, result: { ok: true } }),
+            };
+          }
+        }
 
         if (req.method === "POST" && url.pathname === "/api/terminals") {
           return {
@@ -239,10 +264,13 @@ describe("Phase 2b — Mobile voice approval parsing & high-risk guard", () => {
     });
     useMobileStore.setState({ activeHostId: host.id });
 
-    // 1. createTerminal forwards { sessionId }
+    // 1. createTerminal forwards { sessionId } via unified /api/rpc
     const created = await useMobileStore.getState().createTerminal({ sessionId: "sess-1" });
     expect(created.sessionId).toBe("sess-1");
-    expect(JSON.parse(requests[0]?.body ?? "{}")).toEqual({ sessionId: "sess-1" });
+    expect(JSON.parse(requests[0]?.body ?? "{}")).toEqual({
+      method: "terminal:create",
+      args: [{ sessionId: "sess-1" }],
+    });
 
     // 2. First incremental fetch has no local seq -> omits sinceSeq & writes full output
     await useMobileStore.getState().getTerminalOutput("term-inc", { incremental: true });
@@ -285,8 +313,11 @@ describe("Phase 2b — Mobile voice approval parsing & high-risk guard", () => {
     expect(useMobileStore.getState().terminalBuffers["term-inc"]).toBe("restarted clean\n");
     expect(useMobileStore.getState().terminalSeqs["term-inc"]).toBe(42);
 
-    // 5. writeTerminalRaw sends { data, raw: true }
+    // 5. writeTerminalRaw forwards [id, data] via terminal:writeRaw RPC
     await useMobileStore.getState().writeTerminalRaw("term-inc", "\x1b[A");
-    expect(JSON.parse(requests[4]?.body ?? "{}")).toEqual({ data: "\x1b[A", raw: true });
+    expect(JSON.parse(requests[4]?.body ?? "{}")).toEqual({
+      method: "terminal:writeRaw",
+      args: ["term-inc", "\x1b[A"],
+    });
   });
 });

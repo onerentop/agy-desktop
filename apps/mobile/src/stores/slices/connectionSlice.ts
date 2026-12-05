@@ -1,3 +1,4 @@
+import { detectBrowserSameOriginUrl } from "@agy-desktop/client-runtime";
 import { createApiClient, type MobileApiClient, MobileApiError } from "../../services/apiClient.ts";
 import {
   canProbeDirectLan,
@@ -8,14 +9,18 @@ import {
 } from "../../services/directRouteResolver.ts";
 import { hasActiveKeepAliveWorkload } from "../../services/liveActivityController.ts";
 import { getMobileBridge } from "../../services/nativeBridge.ts";
-import { inferConnectionKind, normalizeBaseUrl } from "../../services/pairLinkParser.ts";
+import {
+  inferConnectionKind,
+  normalizeBaseUrl,
+  suggestHostName,
+} from "../../services/pairLinkParser.ts";
 import { computeReconnectDelayMs, SseManager } from "../../services/sseManager.ts";
 import {
   DEFAULT_REMOTE_CAPABILITIES,
   type HostConnectionKind,
   type RemoteServerCapabilities,
 } from "../../types/mobile.ts";
-import { getDefaultDeviceLabel } from "./helpers.ts";
+import { getDefaultDeviceLabel, hasHostAuth } from "./helpers.ts";
 import {
   clearOfflineReconnect,
   clearOfflineReconnectTimer,
@@ -29,9 +34,64 @@ import {
   stopActiveSse,
   updateHostRecord,
 } from "./runtime.ts";
-import type { ConnectionSlice, MobileSliceCreator } from "./types.ts";
+import type { ConnectionSlice, MobileSliceCreator, MobileStoreState } from "./types.ts";
+
+/**
+ * Detect the browser same-origin host URL when running as a plain Web Thin Client
+ * (non-Capacitor native mode) over http(s). Returns null in native apps or SSR/Node.
+ */
+export function detectWebSameOriginUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  const bridge = getMobileBridge();
+  if (bridge.mode !== "web") return null;
+  return detectBrowserSameOriginUrl();
+}
+
+/**
+ * Zero-config Web Thin Client bootstrap:
+ * When a non-Capacitor browser visits `/app/` or `/` with no saved hosts,
+ * register `window.location.origin` as the default same-origin host and
+ * silently probe `/api/status` so an existing HttpOnly session cookie connects immediately.
+ */
+export async function bootstrapSameOriginWebHost(get: () => MobileStoreState): Promise<boolean> {
+  const sameOriginUrl = detectWebSameOriginUrl();
+  if (!sameOriginUrl) return false;
+
+  const state = get();
+  if (state.hosts.length > 0 || state.activeHostId) return false;
+
+  const host = state.addOrUpdateHost({
+    baseUrl: sameOriginUrl,
+    name: suggestHostName(sameOriginUrl),
+    connectionKind: inferConnectionKind(sameOriginUrl),
+    token: null,
+  });
+
+  try {
+    const bridge = getMobileBridge();
+    const probeClient = createApiClient({
+      baseUrl: sameOriginUrl,
+      token: null,
+      bridge,
+      defaultTimeoutMs: 4_000,
+    });
+    await probeClient.getStatus();
+    if (get().activeHostId === host.id && get().connectionStatus === "disconnected") {
+      return await get().connectActiveHost();
+    }
+    return true;
+  } catch {
+    // Silent fallback: keep the prefilled same-origin host for one-step pairing
+    return false;
+  }
+}
 
 export const createConnectionSlice: MobileSliceCreator<ConnectionSlice> = (set, get) => {
+  if (detectWebSameOriginUrl()) {
+    queueMicrotask(() => {
+      void bootstrapSameOriginWebHost(get);
+    });
+  }
   const startSseForHostConnection = (params: {
     seq: number;
     hostId: string;
@@ -157,14 +217,16 @@ export const createConnectionSlice: MobileSliceCreator<ConnectionSlice> = (set, 
       mobileRuntime.offlineRetryTimer = null;
       if (expectedSeq !== mobileRuntime.hostConnectSeq) return;
       if (get().connectionStatus !== "offline") return;
-      if (!getActiveHost(get)?.token) return;
+      const active = getActiveHost(get);
+      if (!hasHostAuth(active)) return;
       void get().connectActiveHost();
     }, delayMs);
 
     if (!mobileRuntime.offlineResumeUnsubscribe) {
       mobileRuntime.offlineResumeUnsubscribe = getMobileBridge().onAppResume(() => {
         if (get().connectionStatus !== "offline") return;
-        if (!getActiveHost(get)?.token) return;
+        const active = getActiveHost(get);
+        if (!hasHostAuth(active)) return;
         mobileRuntime.offlineRetryAttempt = 0;
         clearOfflineReconnectTimer();
         void get().connectActiveHost();
@@ -304,7 +366,7 @@ export const createConnectionSlice: MobileSliceCreator<ConnectionSlice> = (set, 
 
     async connectActiveHost(options?: { forcePrimary?: boolean }): Promise<boolean> {
       const host = getActiveHost(get);
-      if (!host?.token) {
+      if (!host || !hasHostAuth(host)) {
         set({
           connectionStatus: "unauthorized",
           connectionError: "该主机尚未配对，请输入配对码完成配对",
@@ -501,11 +563,13 @@ export const createConnectionSlice: MobileSliceCreator<ConnectionSlice> = (set, 
               if (seq === mobileRuntime.hostConnectSeq) {
                 set({
                   models: res.models,
+                  backendModels: res.backendModels ?? {},
                   defaultModelId: res.defaultModelId,
                   defaultThoughtLevel: res.defaultThoughtLevel,
                   orchestratorSettings: res.orchestratorSettings ?? null,
                   sessionOrchestratorOverrides: res.sessionOrchestratorOverrides ?? {},
                   cliModelLabels: res.cliModelLabels ?? [],
+                  backends: res.backends ?? [],
                 });
               }
             })
@@ -632,7 +696,7 @@ export const createConnectionSlice: MobileSliceCreator<ConnectionSlice> = (set, 
 
     async logoutActiveHost(revoke = true) {
       const host = getActiveHost(get);
-      if (host?.token) {
+      if (host && hasHostAuth(host)) {
         try {
           const client = ensureClientForActiveHost(get);
           await client.logout(revoke);

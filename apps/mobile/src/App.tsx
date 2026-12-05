@@ -11,7 +11,7 @@ import { ChatScreen } from "./screens/ChatScreen.tsx";
 import { PairingScreen } from "./screens/PairingScreen.tsx";
 import { getMobileBridge } from "./services/nativeBridge.ts";
 import { parseAppOpenLink, parsePairInput } from "./services/pairLinkParser.ts";
-import { useMobileStore } from "./stores/mobileStore.ts";
+import { hasHostAuth, useMobileStore } from "./stores/mobileStore.ts";
 
 const ApprovalsScreen = lazy(() =>
   import("./screens/ApprovalsScreen.tsx").then((m) => ({ default: m.ApprovalsScreen })),
@@ -80,7 +80,7 @@ export function App() {
     bootedRef.current = true;
     const state = useMobileStore.getState();
     const current = state.hosts.find((h) => h.id === state.activeHostId);
-    if (current?.token && state.connectionStatus === "disconnected") {
+    if (hasHostAuth(current) && state.connectionStatus === "disconnected") {
       void connectActiveHost();
     }
   }, [connectActiveHost]);
@@ -137,7 +137,7 @@ export function App() {
     void selectSession(sessionId);
   };
 
-  const needsInitialPairing = !activeHost?.token || connectionStatus === "unauthorized";
+  const needsInitialPairing = !hasHostAuth(activeHost) || connectionStatus === "unauthorized";
 
   if (pairOverlay !== null) {
     return (

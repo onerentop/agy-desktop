@@ -1,26 +1,16 @@
-import {
-  type BackgroundTaskSummary,
-  decryptE2eeJson,
-  deriveE2eeSharedKey,
-  type E2eeCryptoKey,
-  type E2eeKeyPairSerialized,
-  type E2eeRpcRequestPayload,
-  type E2eeRpcResponsePayload,
-  encryptE2eeJson,
-  generateE2eeKeyPair,
-  isE2eeCryptoAvailable,
-  isE2eeEnvelope,
-  isValidE2eePublicKey,
-  type PlanApproval,
-  type Project,
-  type QueuedPromptItem,
-  type QuotaStatus,
-  type RemotePushConfig,
-  type ReviewSnapshot,
-  type RollbackResult,
-  type Session,
-  type SessionTodo,
-  type WorktreeProbeResult,
+import { extractControlPlaneErrorMessage } from "@agy-desktop/client-runtime";
+import type {
+  BackgroundTaskSummary,
+  PlanApproval,
+  Project,
+  QueuedPromptItem,
+  QuotaStatus,
+  RemotePushConfig,
+  ReviewSnapshot,
+  RollbackResult,
+  Session,
+  SessionTodo,
+  WorktreeProbeResult,
 } from "@agy-desktop/shared";
 import type {
   ApprovalsSnapshot,
@@ -29,7 +19,6 @@ import type {
   CreateSessionPayload,
   DirectBootstrapResponse,
   GitCommitResponse,
-  MobileApiErrorCode,
   MobileComputerStatusResponse,
   MobileComputerUsePolicyState,
   ModelsResponse,
@@ -60,395 +49,30 @@ import type {
   VisualRenderContentResponse,
   VoiceTranscribeResponse,
 } from "../types/mobile.ts";
-import { getMobileBridge, type MobileBridge } from "./nativeBridge.ts";
-import { normalizeBaseUrl } from "./pairLinkParser.ts";
+import {
+  type ActiveE2eeContext,
+  classifyHttpStatus,
+  deriveMobileDeviceName,
+  extractRelayHostIdFromBaseUrl,
+  getOrCreateMobileE2eeKeyPair,
+  getStableMobileDeviceId,
+  type MobileApiClientOptions,
+  MobileApiError,
+  MobileApiTransportBase,
+  parseJsonSafe,
+  shouldAttachDeviceIdentityHeaders,
+} from "./apiClientTransport.ts";
 
-const MOBILE_DEVICE_ID_STORAGE_KEY = "agy.mobile.device_id.v1";
-const MOBILE_E2EE_KEYPAIR_STORAGE_KEY = "agy.mobile.e2ee.keypair.v1";
-let fallbackMobileDeviceId: string | null = null;
-let cachedMobileE2eeKeyPair: E2eeKeyPairSerialized | null = null;
-let mobileE2eeKeyPairPromise: Promise<E2eeKeyPairSerialized | null> | null = null;
+export {
+  type ActiveE2eeContext,
+  extractRelayHostIdFromBaseUrl,
+  getOrCreateMobileE2eeKeyPair,
+  getStableMobileDeviceId,
+  type MobileApiClientOptions,
+  MobileApiError,
+};
 
-export async function getOrCreateMobileE2eeKeyPair(): Promise<E2eeKeyPairSerialized | null> {
-  if (!isE2eeCryptoAvailable()) return null;
-  if (cachedMobileE2eeKeyPair) return cachedMobileE2eeKeyPair;
-  try {
-    if (typeof globalThis.localStorage !== "undefined") {
-      const raw = globalThis.localStorage.getItem(MOBILE_E2EE_KEYPAIR_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<E2eeKeyPairSerialized>;
-        if (
-          typeof parsed.publicKey === "string" &&
-          isValidE2eePublicKey(parsed.publicKey) &&
-          typeof parsed.privateKey === "string" &&
-          parsed.privateKey.length > 40
-        ) {
-          cachedMobileE2eeKeyPair = {
-            publicKey: parsed.publicKey,
-            privateKey: parsed.privateKey,
-          };
-          return cachedMobileE2eeKeyPair;
-        }
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-  if (!mobileE2eeKeyPairPromise) {
-    mobileE2eeKeyPairPromise = (async () => {
-      const generated = await generateE2eeKeyPair();
-      cachedMobileE2eeKeyPair = generated;
-      try {
-        if (typeof globalThis.localStorage !== "undefined") {
-          globalThis.localStorage.setItem(
-            MOBILE_E2EE_KEYPAIR_STORAGE_KEY,
-            JSON.stringify(generated),
-          );
-        }
-      } catch {
-        // ignore storage errors
-      }
-      return generated;
-    })().finally(() => {
-      mobileE2eeKeyPairPromise = null;
-    });
-  }
-  return mobileE2eeKeyPairPromise;
-}
-
-export function extractRelayHostIdFromBaseUrl(baseUrl: string): string | null {
-  try {
-    const parsed = new URL(baseUrl);
-    const match = /^\/t\/([^/]+)\/?$/.exec(parsed.pathname);
-    return match?.[1] ? decodeURIComponent(match[1]) : null;
-  } catch {
-    return null;
-  }
-}
-
-function generateDeviceId(): string {
-  try {
-    if (typeof globalThis.crypto?.randomUUID === "function") {
-      return `mob_${globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-    }
-  } catch {
-    // ignore
-  }
-  const partA = Math.random().toString(16).slice(2, 10);
-  const partB = Date.now().toString(16).slice(-8);
-  return `mob_${partA}${partB}`;
-}
-
-export function getStableMobileDeviceId(): string {
-  try {
-    if (typeof globalThis.localStorage !== "undefined") {
-      const existing = globalThis.localStorage.getItem(MOBILE_DEVICE_ID_STORAGE_KEY)?.trim();
-      if (existing && /^[a-zA-Z0-9._:-]{6,64}$/.test(existing)) {
-        return existing;
-      }
-      const created = generateDeviceId();
-      globalThis.localStorage.setItem(MOBILE_DEVICE_ID_STORAGE_KEY, created);
-      return created;
-    }
-  } catch {
-    // ignore storage restrictions
-  }
-  if (!fallbackMobileDeviceId) {
-    fallbackMobileDeviceId = generateDeviceId();
-  }
-  return fallbackMobileDeviceId;
-}
-
-function deriveMobileDeviceName(bridge: MobileBridge): string {
-  const ua = typeof globalThis.navigator?.userAgent === "string" ? globalThis.navigator.userAgent : "";
-  if (bridge.platform === "ios") {
-    return /ipad/i.test(ua) ? "AGY iPad" : "AGY iPhone";
-  }
-  if (bridge.platform === "android") {
-    return "AGY Android";
-  }
-  if (/iphone/i.test(ua)) return "AGY iPhone";
-  if (/ipad/i.test(ua)) return "AGY iPad";
-  if (/android/i.test(ua)) return "AGY Android";
-  return "AGY Mobile";
-}
-
-function shouldAttachDeviceIdentityHeaders(bridge: MobileBridge, targetUrl: string): boolean {
-  if (bridge.mode === "native") return true;
-  if (typeof globalThis.window === "undefined" || !globalThis.window.location?.origin) {
-    return false;
-  }
-  try {
-    const parsed = new URL(targetUrl, globalThis.window.location.href);
-    return parsed.origin === globalThis.window.location.origin;
-  } catch {
-    return false;
-  }
-}
-
-export class MobileApiError extends Error {
-  readonly status: number;
-  readonly code: MobileApiErrorCode;
-  readonly retryAfterSec?: number;
-  readonly details?: unknown;
-
-  constructor(options: {
-    message: string;
-    status: number;
-    code: MobileApiErrorCode;
-    retryAfterSec?: number;
-    details?: unknown;
-  }) {
-    super(options.message);
-    this.name = "MobileApiError";
-    this.status = options.status;
-    this.code = options.code;
-    this.retryAfterSec = options.retryAfterSec;
-    this.details = options.details;
-  }
-}
-
-function classifyHttpStatus(status: number): MobileApiErrorCode {
-  if (status === 401) return "unauthorized";
-  if (status === 403) return "forbidden";
-  if (status === 409) return "conflict";
-  if (status === 429) return "rate_limited";
-  if (status === 400) return "bad_request";
-  if (status === 404) return "not_found";
-  if (status === 501) return "not_implemented";
-  if (status >= 500) return "server_error";
-  return "unknown";
-}
-
-function parseJsonSafe(raw: string): unknown {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    return JSON.parse(trimmed) as unknown;
-  } catch {
-    return null;
-  }
-}
-
-function extractErrorMessage(parsed: unknown, fallback: string): string {
-  if (parsed && typeof parsed === "object" && "error" in parsed) {
-    const val = (parsed as { error?: unknown }).error;
-    if (typeof val === "string" && val.trim()) {
-      return val.trim();
-    }
-  }
-  return fallback;
-}
-
-export interface MobileApiClientOptions {
-  baseUrl: string;
-  token?: string | null;
-  bridge?: MobileBridge;
-  defaultTimeoutMs?: number;
-  e2eeHostPublicKey?: string | null;
-  relayHostId?: string | null;
-}
-
-export interface ActiveE2eeContext {
-  hostId: string;
-  clientPublicKey: string;
-  sharedKey: E2eeCryptoKey;
-}
-
-export class MobileApiClient {
-  readonly baseUrl: string;
-  private token: string | null;
-  private readonly bridge: MobileBridge;
-  private readonly defaultTimeoutMs: number;
-  private readonly e2eeHostPublicKey: string | null;
-  private readonly relayHostId: string | null;
-  private e2eeContextPromise: Promise<ActiveE2eeContext | null> | null = null;
-
-  constructor(options: MobileApiClientOptions) {
-    this.baseUrl = normalizeBaseUrl(options.baseUrl);
-    this.token = options.token?.trim() || null;
-    this.bridge = options.bridge ?? getMobileBridge();
-    this.defaultTimeoutMs = options.defaultTimeoutMs ?? 15_000;
-    this.e2eeHostPublicKey =
-      options.e2eeHostPublicKey && isValidE2eePublicKey(options.e2eeHostPublicKey)
-        ? options.e2eeHostPublicKey.trim()
-        : null;
-    this.relayHostId =
-      options.relayHostId?.trim() || extractRelayHostIdFromBaseUrl(this.baseUrl);
-  }
-
-  isE2eeEnabled(): boolean {
-    return Boolean(this.e2eeHostPublicKey && this.relayHostId && isE2eeCryptoAvailable());
-  }
-
-  getE2eeHostPublicKey(): string | null {
-    return this.e2eeHostPublicKey;
-  }
-
-  async getE2eeContext(): Promise<ActiveE2eeContext | null> {
-    if (!this.isE2eeEnabled() || !this.e2eeHostPublicKey || !this.relayHostId) {
-      return null;
-    }
-    if (!this.e2eeContextPromise) {
-      const peerPub = this.e2eeHostPublicKey;
-      const hostId = this.relayHostId;
-      this.e2eeContextPromise = (async () => {
-        const keyPair = await getOrCreateMobileE2eeKeyPair();
-        if (!keyPair) return null;
-        const sharedKey = await deriveE2eeSharedKey(keyPair.privateKey, peerPub, hostId);
-        return {
-          hostId,
-          clientPublicKey: keyPair.publicKey,
-          sharedKey,
-        };
-      })().catch(() => {
-        this.e2eeContextPromise = null;
-        return null;
-      });
-    }
-    return this.e2eeContextPromise;
-  }
-
-  getToken(): string | null {
-    return this.token;
-  }
-
-  setToken(token: string | null): void {
-    this.token = token?.trim() || null;
-  }
-
-  private async request<T>(
-    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
-    path: string,
-    options?: {
-      body?: unknown;
-      auth?: boolean;
-      timeoutMs?: number;
-      e2ee?: boolean;
-    },
-  ): Promise<T> {
-    const url = `${this.baseUrl}${path}`;
-    const useAuth = options?.auth !== false;
-    const headers: Record<string, string> = {
-      Accept: "application/json",
-      "X-AGY-Remote": "1",
-    };
-
-    if (shouldAttachDeviceIdentityHeaders(this.bridge, url)) {
-      headers["X-AGY-Device-Id"] = getStableMobileDeviceId();
-      headers["X-AGY-Device-Name"] = deriveMobileDeviceName(this.bridge);
-    }
-
-    if (useAuth && this.token) {
-      headers.Authorization = `Bearer ${this.token}`;
-    }
-
-    let serializedBody: string | undefined;
-    if (options?.body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      serializedBody = JSON.stringify(options.body);
-    }
-
-    const e2eeCtx = options?.e2ee === false ? null : await this.getE2eeContext();
-    let res: { status: number; headers: Record<string, string>; body: string };
-    try {
-      if (e2eeCtx) {
-        const innerHeaders: Record<string, string> = {};
-        for (const [k, v] of Object.entries(headers)) {
-          if (k.toLowerCase() !== "authorization") innerHeaders[k] = v;
-        }
-        const innerReq: E2eeRpcRequestPayload = {
-          method,
-          path,
-          headers: innerHeaders,
-          ...(serializedBody !== undefined ? { body: serializedBody, bodyEncoding: "utf8" } : {}),
-        };
-        const envelope = await encryptE2eeJson(
-          e2eeCtx.sharedKey,
-          e2eeCtx.clientPublicKey,
-          innerReq,
-          `req:${e2eeCtx.hostId}`,
-        );
-        const outerHeaders: Record<string, string> = {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-          "X-AGY-Remote": "1",
-          "X-AGY-E2EE": "1",
-          "X-AGY-Client-PubKey": e2eeCtx.clientPublicKey,
-          ...(useAuth && this.token ? { Authorization: `Bearer ${this.token}` } : {}),
-        };
-        const rawRes = await this.bridge.fetch({
-          url: `${this.baseUrl}/api/e2ee/rpc`,
-          method: "POST",
-          headers: outerHeaders,
-          body: JSON.stringify(envelope),
-          timeoutMs: options?.timeoutMs ?? this.defaultTimeoutMs,
-        });
-        const maybeEnv = parseJsonSafe(rawRes.body);
-        if (rawRes.status >= 200 && rawRes.status < 300 && isE2eeEnvelope(maybeEnv)) {
-          const decrypted = await decryptE2eeJson<E2eeRpcResponsePayload>(
-            e2eeCtx.sharedKey,
-            maybeEnv,
-            `res:${e2eeCtx.hostId}`,
-          );
-          res = {
-            status: decrypted.status,
-            headers: decrypted.headers ?? {},
-            body: decrypted.body ?? "",
-          };
-        } else {
-          res = rawRes;
-        }
-      } else {
-        res = await this.bridge.fetch({
-          url,
-          method,
-          headers,
-          body: serializedBody,
-          timeoutMs: options?.timeoutMs ?? this.defaultTimeoutMs,
-        });
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const isTimeout = /timeout|timed out|abort/i.test(msg);
-      throw new MobileApiError({
-        message: msg || "无法连接到 AGY Desktop 主机",
-        status: 0,
-        code: isTimeout ? "timeout" : "network",
-      });
-    }
-
-    const parsed = parseJsonSafe(res.body);
-
-    if (res.status < 200 || res.status >= 300) {
-      const code = classifyHttpStatus(res.status);
-      const retryRaw = res.headers["retry-after"];
-      const retryAfterSec =
-        retryRaw && /^\d+$/.test(retryRaw.trim())
-          ? Number.parseInt(retryRaw.trim(), 10)
-          : undefined;
-      const defaultMsg =
-        code === "unauthorized"
-          ? "认证已失效，请重新配对设备"
-          : code === "forbidden"
-            ? "请求被主机安全策略拒绝"
-            : code === "conflict"
-              ? "该操作正在处理中，请稍候刷新"
-              : code === "rate_limited"
-                ? `请求过于频繁${retryAfterSec ? `，请 ${retryAfterSec} 秒后重试` : ""}`
-                : `请求失败 (HTTP ${res.status})`;
-
-      throw new MobileApiError({
-        message: extractErrorMessage(parsed, defaultMsg),
-        status: res.status,
-        code,
-        retryAfterSec,
-        details: parsed,
-      });
-    }
-
-    return parsed as T;
-  }
+export class MobileApiClient extends MobileApiTransportBase {
 
   async pair(code: string, label?: string): Promise<PairResponse> {
     const res = await this.request<PairResponse>("POST", "/api/pair", {
@@ -507,22 +131,32 @@ export class MobileApiClient {
   }
 
   async listProjects(): Promise<Project[]> {
-    const res = await this.request<Project[]>("GET", "/api/projects");
-    return Array.isArray(res) ? res : [];
+    return this.requestRpcWithRestFallback<Project[], Project[]>(
+      "projects:list",
+      [false],
+      (res) => (Array.isArray(res) ? res : []),
+      async () => {
+        const res = await this.request<Project[]>("GET", "/api/projects");
+        return Array.isArray(res) ? res : [];
+      },
+    );
   }
 
   async listModels(): Promise<ModelsResponse> {
     const res = await this.request<ModelsResponse>("GET", "/api/models");
     return {
       models: Array.isArray(res?.models) ? res.models : [],
+      ...(res?.backendModels && typeof res.backendModels === "object"
+        ? { backendModels: res.backendModels }
+        : {}),
       defaultModelId: res?.defaultModelId ?? null,
       defaultThoughtLevel: res?.defaultThoughtLevel ?? null,
       ...(res?.orchestratorSettings ? { orchestratorSettings: res.orchestratorSettings } : {}),
-      ...(res?.sessionOrchestratorOverrides &&
-      typeof res.sessionOrchestratorOverrides === "object"
+      ...(res?.sessionOrchestratorOverrides && typeof res.sessionOrchestratorOverrides === "object"
         ? { sessionOrchestratorOverrides: res.sessionOrchestratorOverrides }
         : {}),
       ...(Array.isArray(res?.cliModelLabels) ? { cliModelLabels: res.cliModelLabels } : {}),
+      ...(Array.isArray(res?.backends) ? { backends: res.backends } : {}),
     };
   }
 
@@ -535,34 +169,97 @@ export class MobileApiClient {
   }
 
   async listSessions(includeArchived = false): Promise<Session[]> {
-    const query = includeArchived ? "?includeArchived=1" : "";
-    const res = await this.request<Session[]>("GET", `/api/sessions${query}`);
-    return Array.isArray(res) ? res : [];
+    return this.requestRpcWithRestFallback<Session[], Session[]>(
+      "sessions:list",
+      [undefined, includeArchived],
+      (res) => (Array.isArray(res) ? res : []),
+      async () => {
+        const query = includeArchived ? "?includeArchived=1" : "";
+        const res = await this.request<Session[]>("GET", `/api/sessions${query}`);
+        return Array.isArray(res) ? res : [];
+      },
+    );
   }
 
   async createSession(input: CreateSessionPayload): Promise<Session> {
-    return this.request<Session>("POST", "/api/sessions", {
-      body: input,
-    });
+    if (input.worktree) {
+      return this.request<Session>("POST", "/api/sessions", {
+        body: input,
+      });
+    }
+    const rpcInput: Record<string, unknown> = {
+      projectId: input.projectId ?? null,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.mode !== undefined ? { mode: input.mode } : {}),
+      ...(input.permissionMode !== undefined ? { permissionMode: input.permissionMode } : {}),
+      ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
+      ...(input.thoughtLevel !== undefined ? { thoughtLevel: input.thoughtLevel } : {}),
+    };
+    return this.requestRpcWithRestFallback<Session, Session>(
+      "sessions:create",
+      [rpcInput],
+      (res) => res,
+      () =>
+        this.request<Session>("POST", "/api/sessions", {
+          body: input,
+        }),
+    );
   }
 
   async updateSession(sessionId: string, patch: UpdateSessionPayload): Promise<Session> {
-    return this.request<Session>("PATCH", `/api/sessions/${encodeURIComponent(sessionId)}`, {
-      body: patch,
-    });
+    return this.requestRpcWithRestFallback<Session, Session>(
+      "sessions:update",
+      [{ id: sessionId, ...patch }],
+      (res) => res,
+      () =>
+        this.request<Session>("PATCH", `/api/sessions/${encodeURIComponent(sessionId)}`, {
+          body: patch,
+        }),
+    );
   }
 
   async deleteSession(sessionId: string): Promise<{ ok: true; id: string }> {
-    return this.request<{ ok: true; id: string }>(
-      "DELETE",
-      `/api/sessions/${encodeURIComponent(sessionId)}`,
+    return this.requestRpcWithRestFallback<unknown, { ok: true; id: string }>(
+      "sessions:delete",
+      [sessionId],
+      () => ({ ok: true, id: sessionId }),
+      () =>
+        this.request<{ ok: true; id: string }>(
+          "DELETE",
+          `/api/sessions/${encodeURIComponent(sessionId)}`,
+        ),
     );
   }
 
   async forkSession(sessionId: string, title?: string): Promise<Session> {
-    return this.request<Session>("POST", `/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
-      body: title?.trim() ? { title: title.trim() } : {},
-    });
+    const trimmedTitle = title?.trim();
+    return this.requestRpcWithRestFallback<Session, Session>(
+      "sessions:fork",
+      trimmedTitle ? [sessionId, trimmedTitle] : [sessionId],
+      (res) => res,
+      () =>
+        this.request<Session>("POST", `/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
+          body: trimmedTitle ? { title: trimmedTitle } : {},
+        }),
+    );
+  }
+
+  async switchSessionBackend(sessionId: string, backendId: string): Promise<Session> {
+    return this.requestRpcWithRestFallback<Session, Session>(
+      "sessions:switchBackend",
+      [{ sessionId, backendId }],
+      (res) => res,
+      async () => {
+        const res = await this.request<{ session: Session }>(
+          "POST",
+          `/api/sessions/${encodeURIComponent(sessionId)}/backend`,
+          {
+            body: { backendId },
+          },
+        );
+        return res.session;
+      },
+    );
   }
 
   async getTranscript(sessionId: string): Promise<SessionTranscriptResponse> {
@@ -605,15 +302,34 @@ export class MobileApiClient {
     text: string,
     attachmentIds?: string[],
   ): Promise<SendPromptResponse> {
-    return this.request<SendPromptResponse>(
-      "POST",
-      `/api/sessions/${encodeURIComponent(sessionId)}/prompt`,
-      {
-        body: {
-          text,
-          ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
+    if (attachmentIds && attachmentIds.length > 0) {
+      return this.request<SendPromptResponse>(
+        "POST",
+        `/api/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        {
+          body: { text, attachmentIds },
         },
-      },
+      );
+    }
+    return this.requestRpcWithRestFallback<
+      { turnId?: string; queued?: boolean },
+      SendPromptResponse
+    >(
+      "agent:sendPrompt",
+      [{ sessionId, text }],
+      (res) => ({
+        ok: true,
+        turnId: typeof res?.turnId === "string" ? res.turnId : "",
+        ...(typeof res?.queued === "boolean" ? { queued: res.queued } : {}),
+      }),
+      () =>
+        this.request<SendPromptResponse>(
+          "POST",
+          `/api/sessions/${encodeURIComponent(sessionId)}/prompt`,
+          {
+            body: { text },
+          },
+        ),
     );
   }
 
@@ -636,10 +352,16 @@ export class MobileApiClient {
   }
 
   async cancelTurn(sessionId: string): Promise<{ ok: true }> {
-    return this.request<{ ok: true }>(
-      "POST",
-      `/api/sessions/${encodeURIComponent(sessionId)}/cancel`,
-      { body: {} },
+    return this.requestRpcWithRestFallback<unknown, { ok: true }>(
+      "agent:cancelTurn",
+      [sessionId],
+      () => ({ ok: true }),
+      () =>
+        this.request<{ ok: true }>(
+          "POST",
+          `/api/sessions/${encodeURIComponent(sessionId)}/cancel`,
+          { body: {} },
+        ),
     );
   }
 
@@ -656,25 +378,70 @@ export class MobileApiClient {
     requestId: string,
     payload: RespondPermissionPayload,
   ): Promise<{ ok: true }> {
-    return this.request<{ ok: true }>("POST", `/api/permissions/${encodeURIComponent(requestId)}`, {
-      body: payload,
-    });
+    return this.requestRpcWithRestFallback<unknown, { ok: true }>(
+      "agent:respondPermission",
+      [
+        {
+          requestId,
+          decision: payload.decision,
+          ...(payload.optionId ? { optionId: payload.optionId } : {}),
+        },
+      ],
+      () => ({ ok: true }),
+      () =>
+        this.request<{ ok: true }>("POST", `/api/permissions/${encodeURIComponent(requestId)}`, {
+          body: payload,
+        }),
+    );
   }
 
   async respondAsk(requestId: string, payload: RespondAskPayload): Promise<{ ok: true }> {
-    return this.request<{ ok: true }>("POST", `/api/asks/${encodeURIComponent(requestId)}`, {
-      body: payload,
-    });
+    return this.requestRpcWithRestFallback<unknown, { ok: true }>(
+      "agent:respondAsk",
+      [
+        {
+          requestId,
+          optionIds: Array.isArray(payload.optionIds) ? payload.optionIds : [],
+          ...(payload.customAnswer !== undefined ? { customAnswer: payload.customAnswer } : {}),
+        },
+      ],
+      () => ({ ok: true }),
+      () =>
+        this.request<{ ok: true }>("POST", `/api/asks/${encodeURIComponent(requestId)}`, {
+          body: payload,
+        }),
+    );
   }
 
   async resolvePlan(
     approvalId: string,
     payload: ResolvePlanPayload,
   ): Promise<{ ok: true; plan: PlanApproval }> {
-    return this.request<{ ok: true; plan: PlanApproval }>(
-      "POST",
-      `/api/plans/${encodeURIComponent(approvalId)}/resolve`,
-      { body: payload },
+    return this.requestRpcWithRestFallback<
+      PlanApproval | { ok?: boolean; plan: PlanApproval },
+      { ok: true; plan: PlanApproval }
+    >(
+      "agent:resolvePlan",
+      [
+        {
+          approvalId,
+          decision: payload.decision,
+          ...(payload.permissionMode ? { permissionMode: payload.permissionMode } : {}),
+        },
+      ],
+      (res) => {
+        const plan =
+          res && typeof res === "object" && "plan" in res && res.plan
+            ? res.plan
+            : (res as PlanApproval);
+        return { ok: true, plan };
+      },
+      () =>
+        this.request<{ ok: true; plan: PlanApproval }>(
+          "POST",
+          `/api/plans/${encodeURIComponent(approvalId)}/resolve`,
+          { body: payload },
+        ),
     );
   }
 
@@ -710,11 +477,7 @@ export class MobileApiClient {
     };
   }
 
-  async synthesizeVoice(input: {
-    text: string;
-    voice?: string;
-    rate?: number;
-  }): Promise<{
+  async synthesizeVoice(input: { text: string; voice?: string; rate?: number }): Promise<{
     ok: boolean;
     audioBase64?: string;
     mimeType?: string;
@@ -760,17 +523,32 @@ export class MobileApiClient {
   }
 
   async removeQueuedPrompt(sessionId: string, itemId: string): Promise<{ ok: true }> {
-    return this.request<{ ok: true }>(
-      "DELETE",
-      `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+    return this.requestRpcWithRestFallback<unknown, { ok: true }>(
+      "agent:removeQueuedPrompt",
+      [sessionId, itemId],
+      () => ({ ok: true }),
+      () =>
+        this.request<{ ok: true }>(
+          "DELETE",
+          `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+        ),
     );
   }
 
   async steerQueuedPrompt(sessionId: string, itemId: string): Promise<SteerPromptResponse> {
-    return this.request<SteerPromptResponse>(
-      "POST",
-      `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}/steer`,
-      { body: {} },
+    return this.requestRpcWithRestFallback<{ turnId?: string } | null, SteerPromptResponse>(
+      "agent:steerQueuedPrompt",
+      [sessionId, itemId],
+      (res) => ({
+        ok: true,
+        ...(typeof res?.turnId === "string" ? { turnId: res.turnId } : {}),
+      }),
+      () =>
+        this.request<SteerPromptResponse>(
+          "POST",
+          `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}/steer`,
+          { body: {} },
+        ),
     );
   }
 
@@ -802,23 +580,38 @@ export class MobileApiClient {
   }
 
   async compactSession(sessionId: string, focus?: string): Promise<{ ok: true }> {
-    return this.request<{ ok: true }>(
-      "POST",
-      `/api/sessions/${encodeURIComponent(sessionId)}/compact`,
-      {
-        body: focus?.trim() ? { focus: focus.trim() } : {},
-        timeoutMs: 60_000,
-      },
+    const trimmedFocus = focus?.trim();
+    return this.requestRpcWithRestFallback<unknown, { ok: true }>(
+      "context:compact",
+      trimmedFocus ? [sessionId, { focus: trimmedFocus }] : [sessionId],
+      () => ({ ok: true }),
+      () =>
+        this.request<{ ok: true }>(
+          "POST",
+          `/api/sessions/${encodeURIComponent(sessionId)}/compact`,
+          {
+            body: trimmedFocus ? { focus: trimmedFocus } : {},
+            timeoutMs: 60_000,
+          },
+        ),
+      { timeoutMs: 60_000 },
     );
   }
 
   // #3 Per-Turn Snapshots & Rollback
   async listTurnSnapshots(sessionId: string): Promise<ReviewSnapshot[]> {
-    const res = await this.request<{ snapshots?: ReviewSnapshot[] }>(
-      "GET",
-      `/api/sessions/${encodeURIComponent(sessionId)}/snapshots`,
+    return this.requestRpcWithRestFallback<ReviewSnapshot[], ReviewSnapshot[]>(
+      "review:listTurnSnapshots",
+      [sessionId],
+      (res) => (Array.isArray(res) ? res : []),
+      async () => {
+        const res = await this.request<{ snapshots?: ReviewSnapshot[] }>(
+          "GET",
+          `/api/sessions/${encodeURIComponent(sessionId)}/snapshots`,
+        );
+        return Array.isArray(res?.snapshots) ? res.snapshots : [];
+      },
     );
-    return Array.isArray(res?.snapshots) ? res.snapshots : [];
   }
 
   async rollbackTurnSnapshot(sessionId: string, turnId: string): Promise<RollbackResult> {
@@ -837,11 +630,18 @@ export class MobileApiClient {
 
   // #4 Session Todos
   async listSessionTodos(sessionId: string): Promise<SessionTodo[]> {
-    const res = await this.request<{ todos?: SessionTodo[] }>(
-      "GET",
-      `/api/sessions/${encodeURIComponent(sessionId)}/todos`,
+    return this.requestRpcWithRestFallback<SessionTodo[], SessionTodo[]>(
+      "todos:list",
+      [sessionId],
+      (res) => (Array.isArray(res) ? res : []),
+      async () => {
+        const res = await this.request<{ todos?: SessionTodo[] }>(
+          "GET",
+          `/api/sessions/${encodeURIComponent(sessionId)}/todos`,
+        );
+        return Array.isArray(res?.todos) ? res.todos : [];
+      },
     );
-    return Array.isArray(res?.todos) ? res.todos : [];
   }
 
   // #5 Read-only Workspace File Tree & File Preview
@@ -895,31 +695,53 @@ export class MobileApiClient {
 
   // #6 Background Processes
   async listBgProcesses(sessionId: string, all = false): Promise<BackgroundTaskSummary[]> {
-    const qs = all ? "?all=1" : "";
-    const res = await this.request<{ processes?: BackgroundTaskSummary[] }>(
-      "GET",
-      `/api/sessions/${encodeURIComponent(sessionId)}/bg${qs}`,
+    return this.requestRpcWithRestFallback<BackgroundTaskSummary[], BackgroundTaskSummary[]>(
+      "bg:list",
+      all ? [] : [sessionId],
+      (res) => (Array.isArray(res) ? res : []),
+      async () => {
+        const qs = all ? "?all=1" : "";
+        const res = await this.request<{ processes?: BackgroundTaskSummary[] }>(
+          "GET",
+          `/api/sessions/${encodeURIComponent(sessionId)}/bg${qs}`,
+        );
+        return Array.isArray(res?.processes) ? res.processes : [];
+      },
     );
-    return Array.isArray(res?.processes) ? res.processes : [];
   }
 
   async getBgOutput(id: string): Promise<BgOutputResponse> {
-    const res = await this.request<BgOutputResponse>(
-      "GET",
-      `/api/bg/${encodeURIComponent(id)}/output`,
+    return this.requestRpcWithRestFallback<Partial<BgOutputResponse>, BgOutputResponse>(
+      "bg:getOutput",
+      [id],
+      (res) => ({
+        id: typeof res?.id === "string" ? res.id : id,
+        output: typeof res?.output === "string" ? res.output : "",
+        truncated: Boolean(res?.truncated),
+      }),
+      async () => {
+        const res = await this.request<BgOutputResponse>(
+          "GET",
+          `/api/bg/${encodeURIComponent(id)}/output`,
+        );
+        return {
+          id: typeof res?.id === "string" ? res.id : id,
+          output: typeof res?.output === "string" ? res.output : "",
+          truncated: Boolean(res?.truncated),
+        };
+      },
     );
-    return {
-      id: typeof res?.id === "string" ? res.id : id,
-      output: typeof res?.output === "string" ? res.output : "",
-      truncated: Boolean(res?.truncated),
-    };
   }
 
   async stopBgProcess(id: string): Promise<{ ok: true; id: string }> {
-    return this.request<{ ok: true; id: string }>(
-      "POST",
-      `/api/bg/${encodeURIComponent(id)}/stop`,
-      { body: {} },
+    return this.requestRpcWithRestFallback<unknown, { ok: true; id: string }>(
+      "bg:stop",
+      [id],
+      () => ({ ok: true, id }),
+      () =>
+        this.request<{ ok: true; id: string }>("POST", `/api/bg/${encodeURIComponent(id)}/stop`, {
+          body: {},
+        }),
     );
   }
 
@@ -984,10 +806,21 @@ export class MobileApiClient {
         body.sessionId = input.sessionId.trim();
       }
     }
-    const res = await this.request<{ terminal: RemoteTerminalSummary }>("POST", "/api/terminals", {
-      body,
-    });
-    return res.terminal;
+    return this.requestRpcWithRestFallback<RemoteTerminalSummary, RemoteTerminalSummary>(
+      "terminal:create",
+      [Object.keys(body).length > 0 ? body : undefined],
+      (res) => res,
+      async () => {
+        const res = await this.request<{ terminal: RemoteTerminalSummary }>(
+          "POST",
+          "/api/terminals",
+          {
+            body,
+          },
+        );
+        return res.terminal;
+      },
+    );
   }
 
   async getTerminalOutput(
@@ -1011,25 +844,53 @@ export class MobileApiClient {
   }
 
   async writeTerminal(id: string, data: string, options?: { raw?: boolean }): Promise<void> {
-    await this.request("POST", `/api/terminals/${encodeURIComponent(id)}/write`, {
-      body: options?.raw ? { data, raw: true } : { data },
-    });
+    await this.requestRpcWithRestFallback<unknown, void>(
+      options?.raw ? "terminal:writeRaw" : "terminal:write",
+      [id, data],
+      () => undefined,
+      async () => {
+        await this.request("POST", `/api/terminals/${encodeURIComponent(id)}/write`, {
+          body: options?.raw ? { data, raw: true } : { data },
+        });
+      },
+    );
   }
 
   async interruptTerminal(id: string): Promise<void> {
-    await this.request("POST", `/api/terminals/${encodeURIComponent(id)}/write`, {
-      body: { interrupt: true },
-    });
+    await this.requestRpcWithRestFallback<unknown, void>(
+      "terminal:interrupt",
+      [id],
+      () => undefined,
+      async () => {
+        await this.request("POST", `/api/terminals/${encodeURIComponent(id)}/write`, {
+          body: { interrupt: true },
+        });
+      },
+    );
   }
 
   async clearTerminalBuffer(id: string): Promise<void> {
-    await this.request("POST", `/api/terminals/${encodeURIComponent(id)}/write`, {
-      body: { clear: true },
-    });
+    await this.requestRpcWithRestFallback<unknown, void>(
+      "terminal:clearBuffer",
+      [id],
+      () => undefined,
+      async () => {
+        await this.request("POST", `/api/terminals/${encodeURIComponent(id)}/write`, {
+          body: { clear: true },
+        });
+      },
+    );
   }
 
   async closeTerminal(id: string): Promise<void> {
-    await this.request("DELETE", `/api/terminals/${encodeURIComponent(id)}`);
+    await this.requestRpcWithRestFallback<unknown, void>(
+      "terminal:close",
+      [id],
+      () => undefined,
+      async () => {
+        await this.request("DELETE", `/api/terminals/${encodeURIComponent(id)}`);
+      },
+    );
   }
 
   buildPreviewProxyUrl(port: number, subPath = "/", ticket?: string): string {
@@ -1075,7 +936,7 @@ export class MobileApiClient {
     if (res.status < 200 || res.status >= 300) {
       const parsed = parseJsonSafe(res.body);
       throw new MobileApiError({
-        message: extractErrorMessage(parsed, `预览加载失败 (HTTP ${res.status})`),
+        message: extractControlPlaneErrorMessage(parsed, `预览加载失败 (HTTP ${res.status})`),
         status: res.status,
         code: classifyHttpStatus(res.status),
         details: parsed,
@@ -1107,6 +968,21 @@ export class MobileApiClient {
     };
   }
 
+  async getComputerPolicyState(): Promise<MobileComputerUsePolicyState> {
+    return this.requestRpcWithRestFallback<
+      MobileComputerUsePolicyState,
+      MobileComputerUsePolicyState
+    >(
+      "computer:getPolicyState",
+      [],
+      (res) => res,
+      async () => {
+        const res = await this.getComputerStatus();
+        return res.policy;
+      },
+    );
+  }
+
   async getComputerStatus(): Promise<MobileComputerStatusResponse> {
     return this.request<MobileComputerStatusResponse>("GET", "/api/computer/status");
   }
@@ -1116,18 +992,48 @@ export class MobileApiClient {
     maxSteps?: number;
     ttlSeconds?: number;
   }): Promise<{ ok: boolean; policy: MobileComputerUsePolicyState }> {
-    return this.request<{ ok: boolean; policy: MobileComputerUsePolicyState }>(
-      "POST",
-      "/api/computer/grant",
-      { body: input ?? {} },
+    return this.requestRpcWithRestFallback<
+      MobileComputerUsePolicyState | { ok?: boolean; policy: MobileComputerUsePolicyState },
+      { ok: boolean; policy: MobileComputerUsePolicyState }
+    >(
+      "computer:requestGrant",
+      [input ?? {}],
+      (res) => {
+        const policy =
+          res && typeof res === "object" && "policy" in res && res.policy
+            ? res.policy
+            : (res as MobileComputerUsePolicyState);
+        return { ok: true, policy };
+      },
+      () =>
+        this.request<{ ok: boolean; policy: MobileComputerUsePolicyState }>(
+          "POST",
+          "/api/computer/grant",
+          { body: input ?? {} },
+        ),
     );
   }
 
   async emergencyStopComputer(): Promise<{ ok: boolean; policy: MobileComputerUsePolicyState }> {
-    return this.request<{ ok: boolean; policy: MobileComputerUsePolicyState }>(
-      "POST",
-      "/api/computer/emergency-stop",
-      { body: {} },
+    return this.requestRpcWithRestFallback<
+      MobileComputerUsePolicyState | { ok?: boolean; policy: MobileComputerUsePolicyState },
+      { ok: boolean; policy: MobileComputerUsePolicyState }
+    >(
+      "computer:emergencyStop",
+      [],
+      (res) => {
+        const policy =
+          res && typeof res === "object" && "policy" in res && res.policy
+            ? res.policy
+            : (res as MobileComputerUsePolicyState);
+        return { ok: true, policy };
+      },
+      () =>
+        this.request<{ ok: boolean; policy: MobileComputerUsePolicyState }>(
+          "POST",
+          "/api/computer/emergency-stop",
+          { body: {} },
+        ),
     );
   }
 }

@@ -58,7 +58,15 @@ describe("Direct LAN auto-upgrade & iOS URLSession connection pooling", () => {
             label: "Other PC",
             pairedAt: 1,
             allowRemoteFullAccess: false,
-            capabilities: { projects: true, models: true, createSession: true, updateSession: true, diff: true, plans: true, approvals: true },
+            capabilities: {
+              projects: true,
+              models: true,
+              createSession: true,
+              updateSession: true,
+              diff: true,
+              plans: true,
+              approvals: true,
+            },
           });
         }
         if (req.url.startsWith("http://100.64.0.9:39393")) {
@@ -68,7 +76,15 @@ describe("Direct LAN auto-upgrade & iOS URLSession connection pooling", () => {
             label: "AGY iPhone (直连)",
             pairedAt: 1,
             allowRemoteFullAccess: false,
-            capabilities: { projects: true, models: true, createSession: true, updateSession: true, diff: true, plans: true, approvals: true },
+            capabilities: {
+              projects: true,
+              models: true,
+              createSession: true,
+              updateSession: true,
+              diff: true,
+              plans: true,
+              approvals: true,
+            },
           });
         }
         throw new Error("unreachable");
@@ -163,6 +179,16 @@ describe("Direct LAN auto-upgrade & iOS URLSession connection pooling", () => {
           });
         }
 
+        if (req.method === "POST" && req.url.endsWith("/api/rpc")) {
+          const rpc = JSON.parse(req.body ?? "{}") as { method?: string };
+          if (rpc.method === "sessions:list") {
+            return makeJsonResponse({ ok: true, result: [] });
+          }
+          return makeJsonResponse(
+            { ok: false, error: { code: "NOT_FOUND", message: "Not found" } },
+            404,
+          );
+        }
         if (req.url.endsWith("/api/sessions")) {
           return makeJsonResponse([]);
         }
@@ -218,8 +244,20 @@ describe("Direct LAN auto-upgrade & iOS URLSession connection pooling", () => {
     // Subsequent API calls via ensureClientForActiveHost must stay on the upgraded LAN route
     requestedUrls.length = 0;
     await useMobileStore.getState().syncAll();
-    expect(requestedUrls.some((u) => u.includes("http://192.168.124.26:39393/api/sessions"))).toBe(true);
-    expect(requestedUrls.some((u) => u.includes("https://agy.topren.top/t/host-1/api/sessions"))).toBe(false);
+    expect(
+      requestedUrls.some(
+        (u) =>
+          u.includes("http://192.168.124.26:39393/api/rpc") ||
+          u.includes("http://192.168.124.26:39393/api/sessions"),
+      ),
+    ).toBe(true);
+    expect(
+      requestedUrls.some(
+        (u) =>
+          u.includes("https://agy.topren.top/t/host-1/api/rpc") ||
+          u.includes("https://agy.topren.top/t/host-1/api/sessions"),
+      ),
+    ).toBe(false);
   });
 
   it("never blocks connectActiveHost or probeHostLatency when LAN direct route hangs (away from home / no Local Network permission)", async () => {
@@ -258,6 +296,16 @@ describe("Direct LAN auto-upgrade & iOS URLSession connection pooling", () => {
               directBootstrap: true,
             },
           });
+        }
+        if (req.method === "POST" && req.url.endsWith("/api/rpc")) {
+          const rpc = JSON.parse(req.body ?? "{}") as { method?: string };
+          if (rpc.method === "sessions:list") {
+            return makeJsonResponse({ ok: true, result: [] });
+          }
+          return makeJsonResponse(
+            { ok: false, error: { code: "NOT_FOUND", message: "Not found" } },
+            404,
+          );
         }
         if (req.url.endsWith("/api/sessions")) {
           return makeJsonResponse([]);

@@ -1,3 +1,4 @@
+import { isSameOriginUrl } from "@agy-desktop/client-runtime";
 import { getMobileBridge } from "../../services/nativeBridge.ts";
 import type { RelayAccountSession } from "../../services/relayClient.ts";
 import type {
@@ -498,6 +499,19 @@ export function upsertToolCall(
 
 export function countApprovals(snapshot: ApprovalsSnapshot): number {
   return snapshot.permissions.length + snapshot.asks.length + snapshot.plans.length;
+}
+
+export function hasHostAuth(
+  host: Pick<HostProfile, "baseUrl" | "token"> | null | undefined,
+  currentOrigin?: string | null,
+): boolean {
+  if (!host) return false;
+  if (host.token?.trim()) return true;
+  if (!host.baseUrl) return false;
+  if (currentOrigin !== undefined) {
+    return isSameOriginUrl(host.baseUrl, currentOrigin);
+  }
+  return isSameOriginUrl(host.baseUrl);
 }
 
 export function getDefaultDeviceLabel(): string {

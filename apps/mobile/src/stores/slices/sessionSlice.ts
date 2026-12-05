@@ -11,6 +11,7 @@ import {
   EMPTY_DIFF,
   EMPTY_LIVE_STREAM,
   EMPTY_TRANSCRIPT,
+  hasHostAuth,
   savePersistedDraftsForHost,
 } from "./helpers.ts";
 import {
@@ -25,11 +26,13 @@ import type { MobileSliceCreator, SessionSlice } from "./types.ts";
 export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) => ({
   projects: [],
   models: [],
+  backendModels: {},
   defaultModelId: null,
   defaultThoughtLevel: null,
   orchestratorSettings: null,
   sessionOrchestratorOverrides: {},
   cliModelLabels: [],
+  backends: [],
   sessions: [],
   activeSessionId: null,
   syncing: false,
@@ -84,7 +87,7 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
 
   async loadSessions(): Promise<Session[]> {
     const host = getActiveHost(get);
-    if (!host?.token) return [];
+    if (!host || !hasHostAuth(host)) return [];
     const reqSeq = mobileRuntime.hostConnectSeq;
     const targetHostId = host.id;
     const client = ensureClientForActiveHost(get);
@@ -202,6 +205,39 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
     }));
     await get().selectSession(forked.id);
     return forked;
+  },
+
+  async switchSessionBackend(sessionId: string, backendId: string): Promise<Session> {
+    const client = ensureClientForActiveHost(get);
+    const updated = await client.switchSessionBackend(sessionId, backendId);
+    set((state) => ({
+      sessions: state.sessions.map((s) => (s.id === updated.id ? updated : s)),
+      transcript:
+        state.transcript.session?.id === updated.id
+          ? { ...state.transcript, session: updated }
+          : state.transcript,
+    }));
+    if (get().activeSessionId === updated.id) {
+      void get().loadTranscript(updated.id);
+    }
+    if (get().capabilities.models) {
+      try {
+        const res = await client.listModels();
+        set({
+          models: res.models,
+          backendModels: res.backendModels ?? {},
+          defaultModelId: res.defaultModelId,
+          defaultThoughtLevel: res.defaultThoughtLevel,
+          orchestratorSettings: res.orchestratorSettings ?? null,
+          sessionOrchestratorOverrides: res.sessionOrchestratorOverrides ?? {},
+          cliModelLabels: res.cliModelLabels ?? [],
+          backends: res.backends ?? [],
+        });
+      } catch {
+        // Non-fatal: keep cached model catalog if refresh fails
+      }
+    }
+    return updated;
   },
 
   async fetchSessionMarkdown(sessionId: string): Promise<{ title: string; markdown: string }> {

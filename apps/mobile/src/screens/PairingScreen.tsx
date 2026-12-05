@@ -23,7 +23,7 @@ import {
   parsePairInput,
 } from "../services/pairLinkParser.ts";
 import type { RelayRemoteHost } from "../services/relayClient.ts";
-import { useMobileStore } from "../stores/mobileStore.ts";
+import { hasHostAuth, useMobileStore } from "../stores/mobileStore.ts";
 import type { HostConnectionKind, HostProfile } from "../types/mobile.ts";
 import { formatRelativeTime } from "../utils/format.ts";
 
@@ -333,7 +333,7 @@ export function PairingScreen({
   };
 
   const handleQuickConnectHost = async (host: HostProfile) => {
-    if (!host.token) {
+    if (!hasHostAuth(host)) {
       setBaseUrl(host.baseUrl);
       setHostName(host.name);
       setErrorMsg("该主机暂无有效配对凭证，请输入 6 位配对码重新配对");
@@ -510,7 +510,8 @@ export function PairingScreen({
                       {relayLoading ? "正在查找在线电脑…" : "暂未发现绑定的电脑"}
                     </p>
                     <p className="m-0 mt-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-                      在电脑端打开「设置 → 局域网 WebUI → 云端中继」登录同一账号后，点击右上角刷新即可直连。
+                      在电脑端打开「设置 → 局域网 WebUI →
+                      云端中继」登录同一账号后，点击右上角刷新即可直连。
                     </p>
                   </div>
                 ) : (
@@ -684,255 +685,255 @@ export function PairingScreen({
             )}
           </div>
         ) : (
-        /* Primary Pairing Flow (LAN / Tailscale / Direct QR) */
-        <form onSubmit={handleSubmit} className="space-y-3.5">
-          <div className="porcelain-card space-y-4 rounded-[20px] p-4">
-            {/* Host URL input */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="pair-base-url"
-                  className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-secondary)]"
-                >
-                  <Link2 className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
-                  <span>桌面端主机地址</span>
-                </label>
-                {inferredKind ? (
-                  <span className="rounded-full bg-[var(--accent-brand-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent-brand)]">
-                    {getShortKindBadge(inferredKind)}
-                  </span>
-                ) : null}
-              </div>
-              <input
-                id="pair-base-url"
-                type="url"
-                inputMode="url"
-                autoCapitalize="none"
-                autoCorrect="off"
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="http://192.168.1.10:39393 或 https://xxx.trycloudflare.com"
-                className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 font-mono text-[16px] text-[var(--text-primary)] transition-colors placeholder:font-sans placeholder:text-[13px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
-              />
-            </div>
-
-            {/* 6-digit OTP visual slots */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="pair-code-input"
-                  className="text-[12px] font-semibold text-[var(--text-secondary)]"
-                >
-                  6 位一次性配对码
-                </label>
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  桌面端「设置 → 远程控制」
-                </span>
-              </div>
-
-              <div className="relative">
-                <div className="grid grid-cols-6 gap-2" aria-hidden="true">
-                  {OTP_SLOTS.map((idx) => {
-                    const digit = code[idx] ?? "";
-                    const isActiveSlot = codeFocused && idx === activeOtpIndex;
-                    const isFilled = digit.length > 0;
-                    return (
-                      <div
-                        key={idx}
-                        className={`flex h-12 items-center justify-center rounded-[12px] border font-mono text-[20px] font-bold tabular-nums transition-[border-color,box-shadow,background-color] ${
-                          isActiveSlot
-                            ? "border-[var(--accent-brand)] bg-[var(--bg-surface)] text-[var(--accent-brand)] ring-[3px] ring-[var(--accent-brand-soft)] focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
-                            : isFilled
-                              ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
-                              : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
-                        }`}
-                      >
-                        {digit ? (
-                          <span>{digit}</span>
-                        ) : isActiveSlot ? (
-                          <span className="animate-agy-pulse h-5 w-[2px] rounded-full bg-[var(--accent-brand)]" />
-                        ) : (
-                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--border-strong)]" />
-                        )}
-                      </div>
-                    );
-                  })}
+          /* Primary Pairing Flow (LAN / Tailscale / Direct QR) */
+          <form onSubmit={handleSubmit} className="space-y-3.5">
+            <div className="porcelain-card space-y-4 rounded-[20px] p-4">
+              {/* Host URL input */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="pair-base-url"
+                    className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-secondary)]"
+                  >
+                    <Link2 className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+                    <span>桌面端主机地址</span>
+                  </label>
+                  {inferredKind ? (
+                    <span className="rounded-full bg-[var(--accent-brand-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent-brand)]">
+                      {getShortKindBadge(inferredKind)}
+                    </span>
+                  ) : null}
                 </div>
-
                 <input
-                  ref={codeInputRef}
-                  id="pair-code-input"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  value={code}
-                  onFocus={() => setCodeFocused(true)}
-                  onBlur={() => setCodeFocused(false)}
-                  onPaste={handleCodePaste}
-                  onChange={(e) => {
-                    const digits = e.target.value.replace(/\D/g, "").slice(0, 6);
-                    setCode(digits);
-                    if (errorMsg) setErrorMsg(null);
-                  }}
-                  aria-label="6 位一次性配对码"
-                  className="absolute inset-0 h-full w-full cursor-text text-[16px] opacity-0"
+                  id="pair-base-url"
+                  type="url"
+                  inputMode="url"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="http://192.168.1.10:39393 或 https://xxx.trycloudflare.com"
+                  className="h-11 w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 font-mono text-[16px] text-[var(--text-primary)] transition-colors placeholder:font-sans placeholder:text-[13px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
                 />
               </div>
-            </div>
 
-            {errorMsg ? (
-              <div
-                role="alert"
-                className="animate-fade-in rounded-[12px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-error-fg)]"
-              >
-                {errorMsg}
+              {/* 6-digit OTP visual slots */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="pair-code-input"
+                    className="text-[12px] font-semibold text-[var(--text-secondary)]"
+                  >
+                    6 位一次性配对码
+                  </label>
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    桌面端「设置 → 远程控制」
+                  </span>
+                </div>
+
+                <div className="relative">
+                  <div className="grid grid-cols-6 gap-2" aria-hidden="true">
+                    {OTP_SLOTS.map((idx) => {
+                      const digit = code[idx] ?? "";
+                      const isActiveSlot = codeFocused && idx === activeOtpIndex;
+                      const isFilled = digit.length > 0;
+                      return (
+                        <div
+                          key={idx}
+                          className={`flex h-12 items-center justify-center rounded-[12px] border font-mono text-[20px] font-bold tabular-nums transition-[border-color,box-shadow,background-color] ${
+                            isActiveSlot
+                              ? "border-[var(--accent-brand)] bg-[var(--bg-surface)] text-[var(--accent-brand)] ring-[3px] ring-[var(--accent-brand-soft)] focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
+                              : isFilled
+                                ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                          }`}
+                        >
+                          {digit ? (
+                            <span>{digit}</span>
+                          ) : isActiveSlot ? (
+                            <span className="animate-agy-pulse h-5 w-[2px] rounded-full bg-[var(--accent-brand)]" />
+                          ) : (
+                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--border-strong)]" />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <input
+                    ref={codeInputRef}
+                    id="pair-code-input"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    value={code}
+                    onFocus={() => setCodeFocused(true)}
+                    onBlur={() => setCodeFocused(false)}
+                    onPaste={handleCodePaste}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, "").slice(0, 6);
+                      setCode(digits);
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    aria-label="6 位一次性配对码"
+                    className="absolute inset-0 h-full w-full cursor-text text-[16px] opacity-0"
+                  />
+                </div>
               </div>
-            ) : null}
 
-            <button
-              type="submit"
-              disabled={submitting || !baseUrl.trim() || code.length !== 6}
-              className="btn-cobalt flex h-11 w-full items-center justify-center gap-2 rounded-[12px] px-4 text-[14px] font-semibold transition enabled:active:scale-[0.96] disabled:opacity-40"
-            >
-              {submitting ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>正在配对并同步…</span>
-                </>
-              ) : (
-                <>
-                  <ShieldCheck className="h-4 w-4 stroke-[2.2]" />
-                  <span>配对并连接</span>
-                </>
-              )}
-            </button>
-          </div>
-
-          {/* 2-Tile Porcelain Quick Actions */}
-          <div className="space-y-2.5">
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => void handlePasteLink()}
-                disabled={submitting}
-                aria-label="粘贴配对链接"
-                title="粘贴配对链接"
-                className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-3 py-3 text-center transition enabled:active:scale-[0.96] disabled:opacity-45"
-              >
-                <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
-                  <ClipboardPaste className="h-4 w-4" />
-                </span>
-                <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
-                  粘贴链接
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleScanQr()}
-                disabled={submitting || scanning}
-                aria-label="原生扫码"
-                title="原生扫码"
-                className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-3 py-3 text-center transition enabled:active:scale-[0.96] disabled:opacity-45"
-              >
-                <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[var(--bg-subtle)] text-[var(--text-primary)]">
-                  {scanning ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-brand)]" />
-                  ) : (
-                    <QrCode className="h-4 w-4" />
-                  )}
-                </span>
-                <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
-                  原生扫码
-                </span>
-              </button>
-            </div>
-
-            {manualLinkOpen ? (
-              <div className="porcelain-card animate-fade-in rounded-[15px] p-3">
-                <label
-                  className="block text-[11.5px] font-medium text-[var(--text-secondary)]"
-                  htmlFor="manual-pair-link"
+              {errorMsg ? (
+                <div
+                  role="alert"
+                  className="animate-fade-in rounded-[12px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-error-fg)]"
                 >
-                  粘贴完整配对链接（支持 #code / ?code / agy://pair）
-                </label>
-                <div className="mt-2 flex gap-2">
-                  <input
-                    id="manual-pair-link"
-                    type="text"
-                    value={manualLinkText}
-                    onChange={(e) => setManualLinkText(e.target.value)}
-                    placeholder="http://192.168.1.x:39393/#code=123456"
-                    className="h-10 flex-1 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 font-mono text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handleApplyManualLink()}
-                    className="btn-cobalt h-10 shrink-0 rounded-[10px] px-3.5 text-[12px] font-semibold transition enabled:active:scale-[0.96]"
-                  >
-                    解析
-                  </button>
+                  {errorMsg}
                 </div>
+              ) : null}
+
+              <button
+                type="submit"
+                disabled={submitting || !baseUrl.trim() || code.length !== 6}
+                className="btn-cobalt flex h-11 w-full items-center justify-center gap-2 rounded-[12px] px-4 text-[14px] font-semibold transition enabled:active:scale-[0.96] disabled:opacity-40"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>正在配对并同步…</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="h-4 w-4 stroke-[2.2]" />
+                    <span>配对并连接</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* 2-Tile Porcelain Quick Actions */}
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handlePasteLink()}
+                  disabled={submitting}
+                  aria-label="粘贴配对链接"
+                  title="粘贴配对链接"
+                  className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-3 py-3 text-center transition enabled:active:scale-[0.96] disabled:opacity-45"
+                >
+                  <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
+                    <ClipboardPaste className="h-4 w-4" />
+                  </span>
+                  <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                    粘贴链接
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleScanQr()}
+                  disabled={submitting || scanning}
+                  aria-label="原生扫码"
+                  title="原生扫码"
+                  className="porcelain-card flex flex-col items-center justify-center gap-1.5 rounded-[15px] px-3 py-3 text-center transition enabled:active:scale-[0.96] disabled:opacity-45"
+                >
+                  <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[var(--bg-subtle)] text-[var(--text-primary)]">
+                    {scanning ? (
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-brand)]" />
+                    ) : (
+                      <QrCode className="h-4 w-4" />
+                    )}
+                  </span>
+                  <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                    原生扫码
+                  </span>
+                </button>
               </div>
-            ) : null}
-          </div>
 
-          {/* Collapsible optional metadata */}
-          <div>
-            <button
-              type="button"
-              onClick={() => setAdvancedOpen((v) => !v)}
-              aria-expanded={advancedOpen}
-              className="flex w-full items-center justify-between rounded-[10px] px-1 py-1.5 text-[12px] font-medium text-[var(--text-muted)] transition hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
-            >
-              <span>更多选项（主机备注 / 本机设备名）</span>
-              <ChevronDown
-                className={`h-3.5 w-3.5 transition-transform duration-200 ${
-                  advancedOpen ? "rotate-180 text-[var(--accent-brand)]" : ""
-                }`}
-              />
-            </button>
-
-            {advancedOpen ? (
-              <div className="porcelain-card animate-fade-in mt-1.5 grid grid-cols-2 gap-2.5 rounded-[15px] p-3">
-                <div className="space-y-1">
+              {manualLinkOpen ? (
+                <div className="porcelain-card animate-fade-in rounded-[15px] p-3">
                   <label
-                    htmlFor="pair-host-name"
-                    className="block text-[11px] font-medium text-[var(--text-muted)]"
+                    className="block text-[11.5px] font-medium text-[var(--text-secondary)]"
+                    htmlFor="manual-pair-link"
                   >
-                    主机备注（可选）
+                    粘贴完整配对链接（支持 #code / ?code / agy://pair）
                   </label>
-                  <input
-                    id="pair-host-name"
-                    type="text"
-                    value={hostName}
-                    onChange={(e) => setHostName(e.target.value)}
-                    placeholder="公司 Mac / 家用台式"
-                    className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
-                  />
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      id="manual-pair-link"
+                      type="text"
+                      value={manualLinkText}
+                      onChange={(e) => setManualLinkText(e.target.value)}
+                      placeholder="http://192.168.1.x:39393/#code=123456"
+                      className="h-10 flex-1 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 font-mono text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleApplyManualLink()}
+                      className="btn-cobalt h-10 shrink-0 rounded-[10px] px-3.5 text-[12px] font-semibold transition enabled:active:scale-[0.96]"
+                    >
+                      解析
+                    </button>
+                  </div>
                 </div>
+              ) : null}
+            </div>
 
-                <div className="space-y-1">
-                  <label
-                    htmlFor="pair-device-label"
-                    className="block text-[11px] font-medium text-[var(--text-muted)]"
-                  >
-                    本机设备名（可选）
-                  </label>
-                  <input
-                    id="pair-device-label"
-                    type="text"
-                    value={deviceLabel}
-                    onChange={(e) => setDeviceLabel(e.target.value)}
-                    placeholder="我的 iPhone / Android"
-                    className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
-                  />
+            {/* Collapsible optional metadata */}
+            <div>
+              <button
+                type="button"
+                onClick={() => setAdvancedOpen((v) => !v)}
+                aria-expanded={advancedOpen}
+                className="flex w-full items-center justify-between rounded-[10px] px-1 py-1.5 text-[12px] font-medium text-[var(--text-muted)] transition hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
+              >
+                <span>更多选项（主机备注 / 本机设备名）</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                    advancedOpen ? "rotate-180 text-[var(--accent-brand)]" : ""
+                  }`}
+                />
+              </button>
+
+              {advancedOpen ? (
+                <div className="porcelain-card animate-fade-in mt-1.5 grid grid-cols-2 gap-2.5 rounded-[15px] p-3">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="pair-host-name"
+                      className="block text-[11px] font-medium text-[var(--text-muted)]"
+                    >
+                      主机备注（可选）
+                    </label>
+                    <input
+                      id="pair-host-name"
+                      type="text"
+                      value={hostName}
+                      onChange={(e) => setHostName(e.target.value)}
+                      placeholder="公司 Mac / 家用台式"
+                      className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="pair-device-label"
+                      className="block text-[11px] font-medium text-[var(--text-muted)]"
+                    >
+                      本机设备名（可选）
+                    </label>
+                    <input
+                      id="pair-device-label"
+                      type="text"
+                      value={deviceLabel}
+                      onChange={(e) => setDeviceLabel(e.target.value)}
+                      placeholder="我的 iPhone / Android"
+                      className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--accent-brand-soft)]"
+                    />
+                  </div>
                 </div>
-              </div>
-            ) : null}
-          </div>
-        </form>
+              ) : null}
+            </div>
+          </form>
         )}
 
         {/* Saved Hosts Compact Switcher */}
