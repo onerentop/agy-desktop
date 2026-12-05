@@ -253,7 +253,8 @@ const STANDALONE_AGY_ACP_SERVER_RE = /^agy[_-]acp[_-]server(?:\.(?:exe|cmd|bat))
  */
 export function isStandaloneAgyAcpServerBinary(binaryPath: string | null | undefined): boolean {
   if (!binaryPath) return false;
-  const base = path.basename(binaryPath.trim());
+  // Use win32.basename so both `/` and `\` separators are handled consistently across Linux/macOS/Windows.
+  const base = path.win32.basename(binaryPath.trim());
   return STANDALONE_AGY_ACP_SERVER_RE.test(base);
 }
 
