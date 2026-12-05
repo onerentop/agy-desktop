@@ -87,9 +87,9 @@ function buildTrayIconPng(): Buffer {
 function loadAppTrayIcon(): Electron.NativeImage {
   const candidates = [
     path.join(__dirname, "../renderer/tray-icon.png"),
-    path.resolve(__dirname, "../../public/tray-icon.png"),
+    path.resolve(__dirname, "../../../web/public/tray-icon.png"),
     path.join(__dirname, "../renderer/icon.png"),
-    path.resolve(__dirname, "../../public/icon.png"),
+    path.resolve(__dirname, "../../../web/public/icon.png"),
     path.resolve(__dirname, "../../build/icon.png"),
   ];
   for (const candidate of candidates) {

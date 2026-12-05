@@ -3,56 +3,65 @@ import { enableCompileCache } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { mergeBackendConfigs } from "@agy-desktop/antigravity-acp";
+import { AgentBridge } from "@agy-desktop/server/agentBridge";
+import { BuiltInBrowserMcpServer } from "@agy-desktop/server/builtInBrowserMcp";
+import { ComputerUseService } from "@agy-desktop/server/computerUseService";
+import { readEffectiveDataDir } from "@agy-desktop/server/dataRelocation";
+import { DiagnosticsLogger } from "@agy-desktop/server/diagnosticsLogger";
+import { ExtensionsService } from "@agy-desktop/server/extensionsService";
+import { RustHostClient } from "@agy-desktop/server/hostClient";
+import { registerIpcHandlers, resolveLocalImageToDataUrl } from "@agy-desktop/server/ipc";
+import { LanWebUiServer, type RemotePreviewTarget } from "@agy-desktop/server/lanWebUiServer";
+import { configureGlobalHooksDir } from "@agy-desktop/server/lifecycleHooksService";
+import { applyElectronProxy } from "@agy-desktop/server/networkProxy";
+import { OrchestratorService } from "@agy-desktop/server/orchestratorService";
+import { RelayTunnelClient } from "@agy-desktop/server/relayClient";
+import { RemoteSshService } from "@agy-desktop/server/remoteSshService";
+import { SchedulerService } from "@agy-desktop/server/schedulerService";
+import { SecretStore } from "@agy-desktop/server/secrets";
+import { SessionOrchestrationMcpService } from "@agy-desktop/server/sessionOrchestrationMcp";
+import { TeamCoordinationService } from "@agy-desktop/server/teamCoordinationService";
+import { InteractiveTerminalService } from "@agy-desktop/server/terminalService";
+import { ThoughtTranslatorService } from "@agy-desktop/server/thoughtTranslator";
+import { VaultSyncService } from "@agy-desktop/server/vaultSyncService";
+import { VisualRenderStore } from "@agy-desktop/server/visualRenderStore";
+import { VoiceService } from "@agy-desktop/server/voiceService";
+import { configureWorkspaceTrustStore } from "@agy-desktop/server/workspaceTrustService";
+import { runWorktreeSetup } from "@agy-desktop/server/worktreeSetupService";
 import {
   type AcpNormalizedEvent,
   type CloseBehavior,
   isCustomOrchestratorModel,
   type LauncherAction,
+  type ModelOption,
   type PrismPalette,
+  resolveBackendModelCatalog,
 } from "@agy-desktop/shared";
 import { app, type BrowserWindow, crashReporter, net, protocol, session } from "electron";
-import { AgentBridge } from "./agentBridge.ts";
 import {
   APP_DISPLAY_NAME,
   APP_USER_MODEL_ID,
   registerWindowsAppUserModelIdentity,
 } from "./appBranding.ts";
 import { AutostartService, parseHeadlessCliFlag } from "./autostartService.ts";
-import { BuiltInBrowserMcpServer } from "./builtInBrowserMcp.ts";
-import { ComputerUseService } from "./computerUseService.ts";
+import { ComputerUseOverlayHud } from "./computerUseOverlay.ts";
 import { DaemonRuntimeController } from "./daemonRuntime.ts";
-import { readEffectiveDataDir } from "./dataRelocation.ts";
-import { DiagnosticsLogger } from "./diagnosticsLogger.ts";
-import { ExtensionsService } from "./extensionsService.ts";
-import { RustHostClient } from "./hostClient.ts";
-import { registerIpcHandlers, resolveLocalImageToDataUrl } from "./ipc.ts";
-import { LanWebUiServer, type RemotePreviewTarget } from "./lanWebUiServer.ts";
+import { bindDesktopControlPlaneIpc, initDesktopHostPlatformRuntime } from "./ipcBridge.ts";
 import { LauncherService } from "./launcherService.ts";
-import { configureGlobalHooksDir } from "./lifecycleHooksService.ts";
 import { LocalAppsService } from "./localApps.ts";
-import { applyElectronProxy } from "./networkProxy.ts";
 import { NotificationService } from "./notificationService.ts";
-import { OrchestratorService } from "./orchestratorService.ts";
 import { PowerService } from "./powerService.ts";
 import { PREVIEW_ARTIFACT_SCHEME, PreviewArtifactRegistry } from "./previewArtifactProtocol.ts";
 import { PreviewViewManager } from "./previewView.ts";
-import { RelayTunnelClient } from "./relayClient.ts";
-import { RemoteSshService } from "./remoteSshService.ts";
-import { SchedulerService } from "./schedulerService.ts";
-import { SecretStore } from "./secrets.ts";
+import { RemoteControlPlaneProxy } from "./remoteControlPlaneProxy.ts";
 import { installSessionSecurityPolicies, PREVIEW_SESSION_PARTITION } from "./security.ts";
-import { SessionOrchestrationMcpService } from "./sessionOrchestrationMcp.ts";
+import { buildSessionExportHtml, exportSessionHtmlToBinary } from "./sessionExportRender.ts";
 import { applyTaskbarUnreadBadge } from "./taskbarBadge.ts";
-import { TeamCoordinationService } from "./teamCoordinationService.ts";
-import { InteractiveTerminalService } from "./terminalService.ts";
-import { ThoughtTranslatorService } from "./thoughtTranslator.ts";
 import { TrayService } from "./trayService.ts";
-import { VaultSyncService } from "./vaultSyncService.ts";
-import { VisualRenderStore } from "./visualRenderStore.ts";
-import { VoiceService } from "./voiceService.ts";
-import { createMainWindow } from "./window.ts";
-import { configureWorkspaceTrustStore } from "./workspaceTrustService.ts";
-import { runWorktreeSetup } from "./worktreeSetupService.ts";
+import { applyWindowTheme, createMainWindow } from "./window.ts";
+
+// Inject real Electron platform capabilities into the pure-Node server runtime before any service boots
+initDesktopHostPlatformRuntime();
 
 // Persist V8 bytecode compilation cache across launches (Node 22+ / Electron 45+)
 try {
@@ -288,6 +297,7 @@ app
         mainWindow.webContents.send("agent:event", event);
       }
       lanWebUiServer?.broadcastEvent(event);
+      lanWebUiServer?.broadcastControlPlaneEvent("agent:event", event);
     };
 
     const flushPendingDelta = () => {
@@ -576,6 +586,7 @@ app
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send("voice:modelProgress", ev);
         }
+        lanWebUiServer?.broadcastControlPlaneEvent("voice:modelProgress", ev);
       },
     });
     voiceServiceInstance = voiceService;
@@ -587,18 +598,21 @@ app
       host: activeHost,
       settingsFilePath: path.join(userDataDir, "data", "computer-use-settings.json"),
       enableRuntimeOverlays: true,
+      createOverlayHud: (hooks) => new ComputerUseOverlayHud(hooks),
     });
     computerUse.onPolicyChanged((ev) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("computer:policyChanged", ev);
       }
       lanWebUiServer?.broadcastComputerPolicyChanged(ev);
+      lanWebUiServer?.broadcastControlPlaneEvent("computer:policyChanged", ev);
     });
     computerUse.onGrantNeeded((ev) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("computer:grantNeeded", ev);
       }
       lanWebUiServer?.broadcastComputerGrantNeeded(ev);
+      lanWebUiServer?.broadcastControlPlaneEvent("computer:grantNeeded", ev);
     });
     const computerUseHydratePromise = computerUse.hydratePersistedSettings().catch(() => {});
     hostClient.setOnRespawn(() => {
@@ -720,6 +734,7 @@ app
           chunk: payload.chunk,
           seq: payload.seq,
         });
+        lanWebUiServer?.broadcastControlPlaneEvent("terminal:data", payload);
       },
       onExit: (payload) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -730,11 +745,13 @@ app
           id: payload.id,
           exitCode: payload.exitCode,
         });
+        lanWebUiServer?.broadcastControlPlaneEvent("terminal:exit", payload);
       },
       onPortDetected: (payload) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send("terminal:portDetected", payload);
         }
+        lanWebUiServer?.broadcastControlPlaneEvent("terminal:portDetected", payload);
       },
     });
 
@@ -854,14 +871,27 @@ app
       listProjects: () => activeHost.call("project.list", { includeArchived: false }),
       listModels: async () => {
         const latestCfg = await activeAgent.getConfig();
+        const mergedBackends = mergeBackendConfigs(latestCfg.agentBackends);
+        const backendModels: Record<string, ModelOption[]> = {};
+        for (const b of mergedBackends) {
+          backendModels[b.id] = resolveBackendModelCatalog({
+            backendId: b.id,
+            backendKind: b.kind,
+            agyModels: latestCfg.cachedModels ?? [],
+            cachedBackendModels: latestCfg.cachedBackendModels ?? {},
+            customModels: b.customModels,
+            learnedOptions: latestCfg.learnedBackendModelOptions?.[b.id],
+          });
+        }
         return {
           models: latestCfg.cachedModels ?? [],
+          backendModels,
           defaultModelId: latestCfg.defaultModelId ?? null,
           defaultThoughtLevel: latestCfg.defaultThoughtLevel ?? null,
           orchestratorSettings: latestCfg.orchestratorSettings,
           sessionOrchestratorOverrides: latestCfg.sessionOrchestratorOverrides ?? {},
           cliModelLabels: latestCfg.cachedCliModelLabels ?? [],
-          backends: mergeBackendConfigs(latestCfg.agentBackends).map((b) => ({
+          backends: mergedBackends.map((b) => ({
             id: b.id,
             kind: b.kind,
             label: b.label,
@@ -970,6 +1000,7 @@ app
         void refreshTray();
         return forked;
       },
+      switchSessionBackend: (input) => activeAgent.switchSessionBackend(input),
       resolvePlan: (input) => activeAgent.resolvePlan(input),
       getSessionDiff: async (sessionId) => {
         const projectPath = await resolveSessionProjectPath(sessionId);
@@ -1475,6 +1506,11 @@ app
       },
     });
 
+    const remoteControlPlaneProxy = new RemoteControlPlaneProxy({
+      secrets,
+      getWindow: () => mainWindow,
+      diagnosticsLogger,
+    });
     const ipcHandles = registerIpcHandlers({
       getWindow: () => mainWindow,
       host: hostClient,
@@ -1518,6 +1554,14 @@ app
       terminalService: terminalServiceInstance,
       daemonRuntime: daemonRuntimeInstance,
       autostartService: autostartServiceInstance,
+      remoteControlPlaneProxy,
+      applyWindowTheme: (_win, theme, prismPalette) => {
+        applyWindowTheme(mainWindow, theme, prismPalette);
+      },
+      exportSessionBinary: async (session, blocks, format, outPath) => {
+        const html = buildSessionExportHtml(session, blocks);
+        await exportSessionHtmlToBinary(html, format, outPath);
+      },
       thoughtTranslator: activeThoughtTranslator,
       defaultDataDir: defaultUserDataDir,
       activeDataDir: userDataDir,
@@ -1528,6 +1572,12 @@ app
         void notificationService.notify(input);
       },
     });
+    bindDesktopControlPlaneIpc({
+      router: ipcHandles.router,
+      remoteControlPlaneProxy,
+      onDispose: ipcHandles.dispose,
+    });
+    lanWebUiServer.setControlPlaneRouter(ipcHandles.router);
     stopIssueTriggerService = ipcHandles.stopIssueTriggers;
 
     // Wait only for config + MCP port binding in parallel before proxy/prewarm & window creation

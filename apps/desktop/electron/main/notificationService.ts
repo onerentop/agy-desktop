@@ -1,7 +1,7 @@
+import type { RustHostClient } from "@agy-desktop/server/hostClient";
 import type { AcpNormalizedEvent, NotificationKind } from "@agy-desktop/shared";
 import { type BrowserWindow, Notification } from "electron";
 import { ensureDiskAppIcon, loadAppIconImage } from "./appBranding.ts";
-import type { RustHostClient } from "./hostClient.ts";
 
 /**
  * Converts Markdown-formatted assistant replies into clean, readable plain text suitable

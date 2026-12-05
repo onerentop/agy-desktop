@@ -1,7 +1,7 @@
 import http from "node:http";
 import { Duplex } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
-import { RelayTunnelClient } from "../../desktop/electron/main/relayClient.ts";
+import { RelayTunnelClient } from "../../server/src/relayClient.ts";
 import { AgyRelayServer } from "../src/relayServer.ts";
 import { SimpleWebSocket } from "../src/wsServer.ts";
 

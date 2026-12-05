@@ -11,7 +11,7 @@ const DISK_ICON_FILENAME = "app-icon.png";
 function getIconCandidates(): string[] {
   return [
     path.join(__dirname, "../renderer/icon.png"),
-    path.resolve(__dirname, "../../public/icon.png"),
+    path.resolve(__dirname, "../../../web/public/icon.png"),
     path.resolve(__dirname, "../../build/icon.png"),
     path.resolve(__dirname, "../../build/icon.ico"),
   ];

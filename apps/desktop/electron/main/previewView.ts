@@ -3,6 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type {
+  BrowserScreenshotResult,
+  BrowserSnapshotElement,
+  BrowserSnapshotResult,
+  DesktopPreviewBrowserControllerPort as PreviewBrowserController,
+} from "@agy-desktop/server/desktopHostPorts";
+import { isWithinRoot } from "@agy-desktop/server/securityPolicy";
+import type {
   OpenPreviewHtmlInput,
   PreviewBounds,
   PreviewChoiceSelection,
@@ -21,6 +28,14 @@ import {
 } from "./previewArtifactProtocol.ts";
 import { PREVIEW_SESSION_PARTITION } from "./security.ts";
 
+export {
+  type BrowserScreenshotResult,
+  type BrowserSnapshotElement,
+  type BrowserSnapshotResult,
+  isWithinRoot,
+  type PreviewBrowserController,
+};
+
 const TITLEBAR_HEIGHT = 46;
 const HOT_RELOAD_DEBOUNCE_MS = 250;
 const DEFAULT_NAV_TIMEOUT_MS = 15_000;
@@ -28,109 +43,6 @@ const DEFAULT_WAIT_TIMEOUT_MS = 10_000;
 const DEFAULT_SNAPSHOT_MAX_TEXT = 12_000;
 const DEFAULT_SNAPSHOT_MAX_ELEMENTS = 120;
 const EVAL_RESULT_MAX_CHARS = 32_000;
-
-export interface BrowserSnapshotElement {
-  ref: string;
-  tag: string;
-  role?: string;
-  name?: string;
-  type?: string;
-  value?: string;
-  placeholder?: string;
-  href?: string;
-  disabled?: boolean;
-  rect: { x: number; y: number; width: number; height: number };
-}
-
-export interface BrowserSnapshotResult {
-  tabId: string;
-  url: string;
-  title: string;
-  isLoading: boolean;
-  viewport: {
-    width: number;
-    height: number;
-    scrollX: number;
-    scrollY: number;
-    scrollHeight: number;
-  };
-  text: string;
-  elements: BrowserSnapshotElement[];
-}
-
-export interface BrowserScreenshotResult {
-  tabId: string;
-  url: string;
-  title: string;
-  mimeType: "image/png";
-  dataBase64: string;
-  width: number;
-  height: number;
-}
-
-export interface PreviewBrowserController {
-  getState(): PreviewTabsState;
-  openForAutomation(input?: {
-    url?: string;
-    html?: string;
-    filePath?: string;
-    title?: string;
-    newTab?: boolean;
-    timeoutMs?: number;
-  }): Promise<PreviewTabState>;
-  navigateAndWait(input: {
-    url: string;
-    tabId?: string;
-    timeoutMs?: number;
-  }): Promise<PreviewTabState>;
-  snapshot(input?: {
-    tabId?: string;
-    maxTextChars?: number;
-    maxElements?: number;
-  }): Promise<BrowserSnapshotResult>;
-  click(input: {
-    ref?: string;
-    selector?: string;
-    x?: number;
-    y?: number;
-    tabId?: string;
-  }): Promise<{ ok: boolean; clicked?: string; url: string; title: string }>;
-  typeText(input: {
-    ref?: string;
-    selector?: string;
-    text: string;
-    clear?: boolean;
-    submit?: boolean;
-    tabId?: string;
-  }): Promise<{ ok: boolean; url: string; title: string }>;
-  pressKey(input: {
-    key: string;
-    tabId?: string;
-  }): Promise<{ ok: boolean; url: string; title: string }>;
-  scroll(input: {
-    deltaY?: number;
-    deltaX?: number;
-    selector?: string;
-    tabId?: string;
-  }): Promise<{ ok: boolean; scrollX: number; scrollY: number; scrollHeight: number }>;
-  waitFor(input: {
-    text?: string;
-    selector?: string;
-    urlIncludes?: string;
-    timeoutMs?: number;
-    tabId?: string;
-  }): Promise<{ ok: boolean; matched: boolean; url: string; title: string }>;
-  screenshot(input?: { tabId?: string }): Promise<BrowserScreenshotResult>;
-  evaluate(input: {
-    expression: string;
-    tabId?: string;
-  }): Promise<{ value: unknown; truncated?: boolean }>;
-  goBack(tabId?: string): void;
-  goForward(tabId?: string): void;
-  reload(tabId?: string): void;
-  closeTab(tabId: string): PreviewTabsState;
-  waitForAttachment(timeoutMs?: number): Promise<boolean>;
-}
 
 const BLOCKED_PREVIEW_HOSTS = new Set([
   "169.254.169.254",
@@ -190,27 +102,6 @@ export function sanitizePreviewUrl(raw: string): string {
     // ignore invalid URL
   }
   return "about:blank";
-}
-
-/**
- * Strictly checks whether `candidatePath` resides inside `rootPath` (using realpath when existing),
- * rejecting `..` traversal, out-of-root paths, and symlink escapes.
- */
-export function isWithinRoot(rootPath: string, candidatePath: string): boolean {
-  if (!rootPath.trim() || !candidatePath.trim()) return false;
-  let rootReal: string;
-  let targetReal: string;
-  try {
-    rootReal = fs.realpathSync(path.resolve(rootPath));
-    targetReal = fs.realpathSync(path.resolve(candidatePath));
-  } catch {
-    const rootAbs = path.resolve(rootPath);
-    const targetAbs = path.resolve(candidatePath);
-    const rel = path.relative(rootAbs, targetAbs);
-    return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-  }
-  const rel = path.relative(rootReal, targetReal);
-  return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 /**

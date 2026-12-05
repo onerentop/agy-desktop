@@ -1,14 +1,19 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import {
+  isPathWithinAllowedRoot,
+  normalizeLocalPreviewFilePath,
+  UNC_PATH_RE,
+} from "@agy-desktop/server/securityPolicy";
 import type { PreviewChoiceSelection } from "@agy-desktop/shared";
 import type { Session } from "electron";
+
+export { isPathWithinAllowedRoot, normalizeLocalPreviewFilePath, UNC_PATH_RE };
 
 export const PREVIEW_ARTIFACT_SCHEME = "agy-preview";
 export const PREVIEW_ARTIFACT_HOST = "artifact";
 export const CHOICE_CONSOLE_PREFIX = "__AGY_CHOICE__:";
-export const UNC_PATH_RE = /^(\\\\|\/\/)/;
 const MAX_REGISTERED_ARTIFACTS = 64;
 
 const ALLOWED_SUBRESOURCE_MIME: Record<string, string> = {
@@ -35,57 +40,6 @@ interface RegisteredPreviewArtifact {
   managedTempFile: boolean;
   entryFileName?: string;
   contentType?: string;
-}
-
-/**
- * Checks whether `candidatePath` stays strictly inside `rootPath` (using realpath when existing)
- * to prevent `..` traversal and symlink escapes.
- */
-export function isPathWithinAllowedRoot(rootPath: string, candidatePath: string): boolean {
-  if (!rootPath.trim() || !candidatePath.trim()) return false;
-  let rootReal: string;
-  let targetReal: string;
-  try {
-    rootReal = fs.realpathSync(path.resolve(rootPath));
-    targetReal = fs.realpathSync(path.resolve(candidatePath));
-  } catch {
-    const rootAbs = path.resolve(rootPath);
-    const targetAbs = path.resolve(candidatePath);
-    const rel = path.relative(rootAbs, targetAbs);
-    return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-  }
-  const rel = path.relative(rootReal, targetReal);
-  return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-}
-
-export function normalizeLocalPreviewFilePath(rawPath: string): string {
-  let cleaned = rawPath.trim().replace(/#.*$/, "");
-  if (!cleaned) return "";
-  if (UNC_PATH_RE.test(cleaned)) {
-    return "";
-  }
-  if (/^file:\/\//i.test(cleaned)) {
-    try {
-      const parsed = new URL(cleaned);
-      if (parsed.hostname && parsed.hostname.toLowerCase() !== "localhost") {
-        return "";
-      }
-      cleaned = fileURLToPath(parsed);
-    } catch {
-      return "";
-    }
-  }
-  if (UNC_PATH_RE.test(cleaned)) {
-    return "";
-  }
-  if (/^\/[A-Za-z]:\//.test(cleaned)) {
-    cleaned = cleaned.slice(1);
-  }
-  const resolved = path.resolve(cleaned);
-  if (UNC_PATH_RE.test(resolved)) {
-    return "";
-  }
-  return resolved;
 }
 
 export function isPreviewArtifactUrl(rawUrl: string): boolean {

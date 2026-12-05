@@ -1,0 +1,438 @@
+import type { NotificationKind, Session } from "@agy-desktop/shared";
+import { BotGatewayService } from "./botGatewayService.ts";
+import { ControlPlaneRouter } from "./controlPlaneRouter.ts";
+import {
+  assertAllowedWorkspaceRoot,
+  cancelAllWorkspaceChecks,
+  createGitPullRequest,
+  getGitPrStatus,
+  runWorkspaceChecks,
+} from "./gitDeliveryService.ts";
+import { dialog, net } from "./hostPlatform.ts";
+import { registerAgentHandlers } from "./ipc/agentHandlers.ts";
+import { registerBackendHandlers } from "./ipc/backendHandlers.ts";
+import { registerConfigHandlers } from "./ipc/configHandlers.ts";
+import {
+  assertTrustedIpcSender,
+  createTrustedHandler,
+  type IpcHandlerContext,
+  type RegisterIpcHandlersDeps,
+  type StartIssueWorktreeSessionInput,
+  type StartIssueWorktreeSessionResult,
+} from "./ipc/context.ts";
+import { registerExtensionsHandlers } from "./ipc/extensionsHandlers.ts";
+import { registerFileHandlers } from "./ipc/fileHandlers.ts";
+import { registerGitReviewHandlers } from "./ipc/gitReviewHandlers.ts";
+import {
+  resolveLocalImageToDataUrl,
+  revertSingleGitHunk,
+  sanitizeGenUiExternalHtml,
+  validateWorktreeFolderPath,
+} from "./ipc/helpers.ts";
+import { registerOrchestrationHandlers } from "./ipc/orchestrationHandlers.ts";
+import { registerProjectHandlers } from "./ipc/projectHandlers.ts";
+import { registerRemoteHandlers } from "./ipc/remoteHandlers.ts";
+import { registerSessionHandlers } from "./ipc/sessionHandlers.ts";
+import {
+  buildIssueBootstrapPrompt,
+  buildIssueBranchSlug,
+  IssueTrackerService,
+} from "./issueTrackerService.ts";
+import { buildTriggeredIssuePrompt, IssueTriggerService } from "./issueTriggerService.ts";
+import { McpRugPullGuard } from "./mcpRugPullGuard.ts";
+import { PrAutoFixService } from "./prAutoFixService.ts";
+import { ReviewQueueService } from "./reviewQueueService.ts";
+import { InteractiveTerminalService } from "./terminalService.ts";
+import { ThoughtTranslatorService } from "./thoughtTranslator.ts";
+import { runWorktreeSetup } from "./worktreeSetupService.ts";
+
+export type { RegisterIpcHandlersDeps };
+export {
+  assertTrustedIpcSender,
+  resolveLocalImageToDataUrl,
+  revertSingleGitHunk,
+  sanitizeGenUiExternalHtml,
+  validateWorktreeFolderPath,
+};
+
+export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
+  router: ControlPlaneRouter;
+  startIssueTriggers: () => void;
+  stopIssueTriggers: () => void;
+  dispose: () => void;
+} {
+  const {
+    getWindow,
+    host,
+    agent,
+    extensions,
+    scheduler,
+    orchestrator,
+    preview,
+    launcher,
+    localApps,
+    power,
+    vaultSync,
+    secrets,
+    lanWebUi,
+    relayClient,
+    voiceService,
+    remoteSsh,
+    computerUse,
+    teamCoordination,
+    visualRenderStore,
+    diagnosticsLogger,
+    defaultDataDir,
+    activeDataDir,
+    onRespondCloseRequest,
+    onRefreshTray,
+    onSyncTaskbarBadge,
+    onNotify,
+  } = deps;
+
+  const mcpRugPullGuard = new McpRugPullGuard(activeDataDir);
+  extensions.setMcpRugPullGuard(mcpRugPullGuard);
+
+  const prAutoFix = new PrAutoFixService({
+    activeDataDir,
+    host,
+    agent,
+    getActiveRunningPaths: () => agent.getActiveWorkspacePaths(),
+  });
+  prAutoFix.start();
+
+  const botGateway = new BotGatewayService({ activeDataDir, host, agent, secrets });
+  botGateway.start();
+  lanWebUi.setBotInboundHandler((kind, payload) => botGateway.handleInbound(kind, payload));
+
+  const collectAllowedHookProjectRoots = async (): Promise<string[]> => {
+    const roots = new Set<string>();
+    // Fail-closed: never swallow host RPC errors into an empty allowlist
+    const [projects, sessions] = await Promise.all([
+      host.call("project.list", { includeArchived: true }),
+      host.call("session.list", { includeArchived: true }),
+    ]);
+    for (const p of projects) {
+      if (p.rootPath) roots.add(p.rootPath);
+      for (const r of p.roots ?? []) {
+        if (r.path) roots.add(r.path);
+      }
+    }
+    for (const s of sessions) {
+      if (s.worktreePath) roots.add(s.worktreePath);
+    }
+    return [...roots];
+  };
+
+  const resolveVerifiedDeliveryWorkspace = async (projectPath: string): Promise<string> => {
+    const allowedRoots = await collectAllowedHookProjectRoots();
+    return assertAllowedWorkspaceRoot(projectPath, allowedRoots);
+  };
+
+  const recordAudit = (
+    category: string,
+    action: string,
+    summary: string,
+    detail: Record<string, unknown> = {},
+    severity: "info" | "warn" | "error" = "info",
+    sessionId?: string | null,
+  ) => {
+    void host
+      .call("audit.record", {
+        category,
+        action,
+        summary,
+        detail,
+        severity,
+        sessionId: sessionId ?? null,
+      })
+      .catch(() => {});
+  };
+
+  const pickFolderDialog = async (title: string): Promise<string | null> => {
+    const win = getWindow();
+    const res = win
+      ? await dialog.showOpenDialog(win, { properties: ["openDirectory"], title })
+      : await dialog.showOpenDialog({ properties: ["openDirectory"], title });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0] ?? null;
+  };
+
+  const router = new ControlPlaneRouter({
+    onWarning: (msg) => diagnosticsLogger?.log("main", "warn", msg),
+  });
+  const handleTrusted = createTrustedHandler(router);
+
+  const approvedImageAttachmentPaths = new Set<string>();
+  const approvedFileAttachmentPaths = new Set<string>();
+
+  const thoughtTranslator =
+    deps.thoughtTranslator ??
+    new ThoughtTranslatorService({
+      fetcher: (url, init) => net.fetch(url, init),
+    });
+
+  const authTerminalExitListeners = new Set<
+    (ev: { id: string; exitCode: number | null }) => void
+  >();
+  const terminalService =
+    deps.terminalService ??
+    new InteractiveTerminalService({
+      onData: (payload) => {
+        const win = getWindow();
+        if (win && !win.isDestroyed()) {
+          win.webContents.send("terminal:data", payload);
+        }
+        lanWebUi?.broadcastTerminalEvent({
+          type: "terminal_data",
+          id: payload.id,
+          chunk: payload.chunk,
+          seq: payload.seq,
+        });
+        lanWebUi?.broadcastControlPlaneEvent("terminal:data", payload);
+      },
+      onExit: (payload) => {
+        const win = getWindow();
+        if (win && !win.isDestroyed()) {
+          win.webContents.send("terminal:exit", payload);
+        }
+        lanWebUi?.broadcastTerminalEvent({
+          type: "terminal_exit",
+          id: payload.id,
+          exitCode: payload.exitCode,
+        });
+        lanWebUi?.broadcastControlPlaneEvent("terminal:exit", payload);
+        for (const listener of authTerminalExitListeners) {
+          try {
+            listener(payload);
+          } catch {
+            // ignore listener error
+          }
+        }
+      },
+      onPortDetected: (payload) => {
+        const win = getWindow();
+        if (win && !win.isDestroyed()) {
+          win.webContents.send("terminal:portDetected", payload);
+        }
+        lanWebUi?.broadcastControlPlaneEvent("terminal:portDetected", payload);
+      },
+    });
+
+  const issueTracker = new IssueTrackerService({ secrets });
+
+  const startIssueWorktreeSession = async (
+    input: StartIssueWorktreeSessionInput,
+  ): Promise<StartIssueWorktreeSessionResult> => {
+    const allowedRoots = await collectAllowedHookProjectRoots();
+    const verifiedPath = assertAllowedWorkspaceRoot(input.projectPath, allowedRoots);
+    const sessionTitle = `${input.issue.key} ${input.issue.title}`.trim().slice(0, 80);
+    let createdSession: Session;
+    let worktreeCreated = false;
+    let warning: string | undefined;
+
+    if (input.createWorktree !== false) {
+      try {
+        const wtRes = await host.call("worktree.create", {
+          projectId: input.projectId,
+          projectPath: verifiedPath,
+          sessionTitle,
+          branchName: buildIssueBranchSlug(input.issue),
+          ...(input.backendId !== undefined ? { backendId: input.backendId } : {}),
+          ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
+        });
+        createdSession = wtRes.session;
+        worktreeCreated = Boolean(wtRes.session.worktreePath);
+        if (wtRes.session.worktreePath) {
+          void runWorktreeSetup({
+            projectPath: verifiedPath,
+            worktreePath: wtRes.session.worktreePath,
+            branch: wtRes.session.worktreeBranch,
+            onLog: (level, msg) => diagnosticsLogger?.log("main", level, msg),
+          }).catch(() => {});
+        }
+      } catch (err) {
+        warning = `创建隔离 Worktree 失败，已回退为普通会话：${err instanceof Error ? err.message : String(err)}`;
+        createdSession = await host.call("session.create", {
+          projectId: input.projectId,
+          title: sessionTitle,
+          ...(input.backendId !== undefined ? { backendId: input.backendId } : {}),
+          ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
+        });
+      }
+    } else {
+      createdSession = await host.call("session.create", {
+        projectId: input.projectId,
+        title: sessionTitle,
+        ...(input.backendId !== undefined ? { backendId: input.backendId } : {}),
+        ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
+      });
+    }
+
+    const issueRef = {
+      provider: input.issue.provider,
+      id: input.issue.id,
+      ...(typeof input.issue.number === "number" ? { number: input.issue.number } : {}),
+      key: input.issue.key,
+      title: input.issue.title,
+      url: input.issue.url,
+    };
+    createdSession = await host.call("session.setIssueRef", {
+      id: createdSession.id,
+      issueRef,
+    });
+
+    const promptText = input.promptTemplate?.trim()
+      ? buildTriggeredIssuePrompt(input.issue, input.promptTemplate)
+      : buildIssueBootstrapPrompt(input.issue);
+    if (input.autoSendPrompt !== false) {
+      void agent.sendPrompt({ sessionId: createdSession.id, text: promptText }).catch((err) => {
+        diagnosticsLogger?.log(
+          "main",
+          "warn",
+          `Issue auto-send prompt failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+    }
+    void onRefreshTray();
+    return {
+      session: createdSession,
+      worktreeCreated,
+      promptText,
+      ...(warning ? { warning } : {}),
+    };
+  };
+
+  const issueTriggerService = new IssueTriggerService({
+    host,
+    issueTracker,
+    startIssueWorktreeSession,
+    sendPromptToSession: (sessionId, prompt) => agent.sendPrompt({ sessionId, text: prompt }),
+    runWorkspaceChecks,
+    createPullRequest: createGitPullRequest,
+    onNotify: (note) => {
+      const mappedKind: NotificationKind =
+        note.kind === "warning" || note.kind === "error"
+          ? "turn_error"
+          : note.kind === "success"
+            ? "turn_completed"
+            : "info";
+      onNotify?.({
+        kind: mappedKind,
+        title: note.title,
+        body: note.body,
+        sessionId: note.sessionId ?? null,
+        alwaysRecord: true,
+      });
+    },
+    logger: diagnosticsLogger,
+  });
+
+  const unsubIssueTriggerTurnFinished = agent.onTurnFinished((ev) => {
+    void issueTriggerService.handleSessionTurnFinished(ev).catch((err) => {
+      diagnosticsLogger?.log(
+        "issue-trigger",
+        "error",
+        `handleSessionTurnFinished failed for session=${ev.sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  });
+
+  const reviewQueueService = new ReviewQueueService({
+    host,
+    runWorkspaceChecks,
+    createPullRequest: createGitPullRequest,
+    getPrStatus: getGitPrStatus,
+    sendPromptToSession: (sessionId, prompt) => agent.sendPrompt({ sessionId, text: prompt }),
+    hasPendingApprovals: (sessionId) =>
+      agent.getPendingPermissionsForSession(sessionId).length > 0 ||
+      agent.getPendingAsksForSession(sessionId).length > 0,
+    logger: diagnosticsLogger,
+  });
+
+  const ctx: IpcHandlerContext = {
+    deps,
+    getWindow,
+    host,
+    agent,
+    extensions,
+    scheduler,
+    orchestrator,
+    preview,
+    launcher,
+    localApps,
+    power,
+    vaultSync,
+    secrets,
+    lanWebUi,
+    relayClient,
+    voiceService,
+    remoteSsh,
+    computerUse,
+    teamCoordination,
+    visualRenderStore,
+    diagnosticsLogger,
+    defaultDataDir,
+    activeDataDir,
+    onRespondCloseRequest,
+    onRefreshTray,
+    onSyncTaskbarBadge,
+    onNotify,
+    applyWindowTheme: deps.applyWindowTheme,
+    exportSessionBinary: deps.exportSessionBinary,
+    mcpRugPullGuard,
+    prAutoFix,
+    botGateway,
+    thoughtTranslator,
+    terminalService,
+    authTerminalExitListeners,
+    issueTracker,
+    issueTriggerService,
+    reviewQueueService,
+    approvedImageAttachmentPaths,
+    approvedFileAttachmentPaths,
+    handleTrusted,
+    collectAllowedHookProjectRoots,
+    resolveVerifiedDeliveryWorkspace,
+    recordAudit,
+    pickFolderDialog,
+    startIssueWorktreeSession,
+  };
+
+  registerConfigHandlers(ctx);
+  registerBackendHandlers(ctx);
+  registerProjectHandlers(ctx);
+  registerGitReviewHandlers(ctx);
+  registerFileHandlers(ctx);
+  registerSessionHandlers(ctx);
+  registerAgentHandlers(ctx);
+  registerOrchestrationHandlers(ctx);
+  registerExtensionsHandlers(ctx);
+  registerRemoteHandlers(ctx);
+
+  let disposed = false;
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    unsubIssueTriggerTurnFinished();
+    issueTriggerService.stop();
+    terminalService.disposeAll();
+    cancelAllWorkspaceChecks();
+    computerUse.dispose();
+    prAutoFix.dispose();
+    botGateway.dispose();
+  };
+
+  return {
+    router,
+    startIssueTriggers: () => {
+      issueTriggerService.start();
+    },
+    stopIssueTriggers: () => {
+      unsubIssueTriggerTurnFinished();
+      issueTriggerService.stop();
+    },
+    dispose,
+  };
+}

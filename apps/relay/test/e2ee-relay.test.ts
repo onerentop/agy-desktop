@@ -9,7 +9,7 @@ import {
   generateE2eeKeyPair,
   isE2eeEnvelope,
 } from "../../../packages/shared/src/e2ee.ts";
-import { RelayTunnelClient } from "../../desktop/electron/main/relayClient.ts";
+import { RelayTunnelClient } from "../../server/src/relayClient.ts";
 import { AgyRelayServer } from "../src/relayServer.ts";
 
 describe("Relay E2EE End-to-End Blind Tunnel", () => {
