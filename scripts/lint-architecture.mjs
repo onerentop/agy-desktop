@@ -8,51 +8,10 @@ const DEFAULT_MAX_LINES = 1200;
 
 /**
  * Baseline ratchet for pre-existing large production source files.
- * Files listed here may shrink over time (and should be tightened or removed
- * once below DEFAULT_MAX_LINES), but must not grow past their ceiling.
- * Any unlisted production source file exceeding DEFAULT_MAX_LINES fails CI.
+ * All 39 legacy oversized files have graduated to <= DEFAULT_MAX_LINES (1200 lines).
+ * Any production source file exceeding DEFAULT_MAX_LINES now fails CI unconditionally.
  */
-const LEGACY_LINE_LIMITS = {
-  "apps/server/src/agentBridge.ts": 4600,
-  "apps/server/src/lanWebUiServer.ts": 2850,
-  "apps/web/src/features/chat/ChatPane.tsx": 2650,
-  "crates/host-core/src/computer_macos.rs": 2600,
-  "crates/host-core/src/permissions.rs": 2450,
-  "apps/web/src/features/settings/AuthModelsSection.tsx": 2400,
-  "apps/server/src/computerUseService.ts": 2400,
-  "apps/server/src/extensionsService.ts": 2300,
-  "apps/web/src/features/composer/Composer.tsx": 2250,
-  "packages/antigravity-acp/src/session.ts": 2050,
-  "packages/antigravity-acp/src/providerQuotas.ts": 2050,
-  "apps/web/src/lib/locales/en.ts": 2050,
-  "apps/desktop/electron/main/previewView.ts": 2000,
-  "apps/web/src/features/sidebar/Sidebar.tsx": 2000,
-  "crates/host-core/src/computer_native.rs": 2000,
-  "apps/web/src/lib/locales/zh-CN.ts": 2000,
-  "apps/mobile/src/screens/ChatScreen.tsx": 1950,
-  "apps/web/src/features/work-panel/ReviewTab.tsx": 1900,
-  "apps/web/src/features/review-queue/ReviewQueuePage.tsx": 1850,
-  "apps/mobile/src/components/WorkspaceToolsSheet.tsx": 1800,
-  "crates/host-core/src/handlers/computer_execute.rs": 1800,
-  "apps/desktop/electron/main/index.ts": 1750,
-  "apps/web/src/features/extensions/ExtensionsCenter.tsx": 1750,
-  "crates/host-core/src/review.rs": 1750,
-  "apps/mobile/src/screens/HostsScreen.tsx": 1650,
-  "apps/web/src/features/settings/SettingsDialog.tsx": 1650,
-  "packages/shared/src/ipc.ts": 1650,
-  "apps/server/src/sessionOrchestrationMcp.ts": 1650,
-  "apps/server/src/botGatewayService.ts": 1600,
-  "apps/web/src/features/settings/providers/ProviderInstanceDetail.tsx": 1600,
-  "apps/web/src/features/work-panel/GitDeliveryPanel.tsx": 1550,
-  "apps/web/src/features/scheduled/ScheduledPage.tsx": 1550,
-  "apps/web/src/features/chat/SubagentChatCard.tsx": 1500,
-  "packages/antigravity-acp/src/backends.ts": 1450,
-  "apps/web/src/features/work-panel/WorkersTab.tsx": 1450,
-  "apps/web/src/lib/contextUsageMetrics.ts": 1400,
-  "apps/web/src/features/work-panel/SessionsHubPanel.tsx": 1400,
-  "apps/web/src/features/work-panel/FilesTab.tsx": 1400,
-  "apps/web/src/features/settings/LanWebUiSection.tsx": 1350,
-};
+const LEGACY_LINE_LIMITS = {};
 
 /**
  * RPC methods explicitly exempted because they are one-way notifications
