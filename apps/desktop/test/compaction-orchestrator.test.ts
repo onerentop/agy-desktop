@@ -10,21 +10,21 @@ vi.mock("electron", () => ({
   },
 }));
 
-import { AgentBridge } from "../electron/main/agentBridge.ts";
+import { AgentBridge } from "../../server/src/agentBridge.ts";
 import {
   buildCompactionLlmPrompt,
   buildCompactionSummary,
   deduplicateCompactionPaths,
   estimateTokens,
   sanitizeLlmCompactionSummary,
-} from "../electron/main/compaction.ts";
-import type { ExtensionsService } from "../electron/main/extensionsService.ts";
-import type { RustHostClient } from "../electron/main/hostClient.ts";
-import { OrchestratorService } from "../electron/main/orchestratorService.ts";
-import { buildEffectivePrompt } from "../electron/main/promptContext.ts";
-import type { SecretStore } from "../electron/main/secrets.ts";
-import { filterWorkerInspectorBlocks } from "../src/features/work-panel/workerInspectorUtils.ts";
-import { i18n } from "../src/lib/i18n.ts";
+} from "../../server/src/compaction.ts";
+import type { ExtensionsService } from "../../server/src/extensionsService.ts";
+import type { RustHostClient } from "../../server/src/hostClient.ts";
+import { OrchestratorService } from "../../server/src/orchestratorService.ts";
+import { buildEffectivePrompt } from "../../server/src/promptContext.ts";
+import type { SecretStore } from "../../server/src/secrets.ts";
+import { filterWorkerInspectorBlocks } from "../../web/src/features/work-panel/workerInspectorUtils.ts";
+import { i18n } from "../../web/src/lib/i18n.ts";
 
 describe("Batch 4 compaction & prompt context continuity", () => {
   it("builds deterministic compaction summary only from blocks after the latest compaction divider", () => {

@@ -7,21 +7,21 @@ import {
   doesHookMatch,
   loadLifecycleHooks,
   runLifecycleHooks,
-} from "../electron/main/lifecycleHooksService.ts";
-import { killProcessTree } from "../electron/main/processTree.ts";
+} from "../../server/src/lifecycleHooksService.ts";
+import { killProcessTree } from "../../server/src/processTree.ts";
 import {
   loadWorktreeSetupConfig,
   runWorktreeSetup,
-} from "../electron/main/worktreeSetupService.ts";
+} from "../../server/src/worktreeSetupService.ts";
 import {
   formatHunkRevertPrompt,
   formatInlineReviewPrompt,
   parseUnifiedDiff,
-} from "../src/features/work-panel/diffReviewUtils.ts";
+} from "../../web/src/features/work-panel/diffReviewUtils.ts";
 import {
   formatConsoleErrorsPrompt,
   formatPickedElementPrompt,
-} from "../src/features/work-panel/previewPromptUtils.ts";
+} from "../../web/src/features/work-panel/previewPromptUtils.ts";
 
 const tempDirs: string[] = [];
 

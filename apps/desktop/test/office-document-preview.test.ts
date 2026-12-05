@@ -17,13 +17,13 @@ import {
   renderPresentationPreviewHtml,
   renderSpreadsheetPreviewHtml,
   renderWordPreviewHtml,
-} from "../electron/main/officePreviewHtml.ts";
+} from "../../server/src/officePreviewHtml.ts";
 import { PreviewArtifactRegistry } from "../electron/main/previewArtifactProtocol.ts";
 import {
   classifyFileAttachment,
   isPreviewableDocumentPath,
   resolveMarkdownDocumentLink,
-} from "../src/features/chat/FileAttachmentCard.tsx";
+} from "../../web/src/features/chat/FileAttachmentCard.tsx";
 
 /**
  * Minimal standard ZIP builder (DEFLATE method 8) used strictly in tests to synthesize

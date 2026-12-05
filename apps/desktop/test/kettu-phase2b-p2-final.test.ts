@@ -9,15 +9,15 @@ import {
   parseFeishuEvent,
   parseTelegramUpdate,
   splitBotMessageChunks,
-} from "../electron/main/botGatewayService.ts";
+} from "../../server/src/botGatewayService.ts";
 import { buildComputerUseEdgeGlowHtml } from "../electron/main/computerUseOverlay.ts";
-import { ExtensionsService } from "../electron/main/extensionsService.ts";
+import { ExtensionsService } from "../../server/src/extensionsService.ts";
 import {
   canonicalizeJson,
   computeMcpToolDigest,
   diffMcpToolSnapshots,
   McpRugPullGuard,
-} from "../electron/main/mcpRugPullGuard.ts";
+} from "../../server/src/mcpRugPullGuard.ts";
 import {
   evaluateAutoFixGuard,
   extractGhErrorSummary,
@@ -25,7 +25,7 @@ import {
   parseGhLatestOpenPrJson,
   parseGhPrChecksJson,
   PrAutoFixService,
-} from "../electron/main/prAutoFixService.ts";
+} from "../../server/src/prAutoFixService.ts";
 
 const tempRoots: string[] = [];
 

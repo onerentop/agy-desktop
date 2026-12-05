@@ -3,67 +3,89 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Session } from "@agy-desktop/shared";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type HostDesktopCapturerSource,
+  type HostNativeImage,
+  registerHostPlatformRuntime,
+  resetHostPlatformRuntime,
+} from "../../server/src/hostPlatform.ts";
 import {
   normalizeCjkAutolinks,
   sanitizeExternalHref,
   stripProtocolMarkers,
-} from "../src/lib/protocolMarkers.ts";
+} from "../../web/src/lib/protocolMarkers.ts";
 
 vi.mock("electron", () => ({
   app: { dock: { setBadge: vi.fn() } },
-  net: {},
-  desktopCapturer: {
-    getSources: vi.fn(async () => [
-      {
-        id: "screen:0:0",
-        name: "Entire Screen",
-        thumbnail: { toDataURL: () => "data:image/png;base64,iVBORw0KGgo=" },
-      },
-    ]),
-  },
   nativeImage: { createFromBuffer: vi.fn(() => ({})) },
-  safeStorage: {
-    isEncryptionAvailable: () => false,
-    encryptString: (v: string) => Buffer.from(v, "utf8"),
-    decryptString: (b: Buffer) => b.toString("utf8"),
-  },
-  shell: { openExternal: vi.fn(async () => {}) },
 }));
 
-import { ComputerUseService } from "../electron/main/computerUseService.ts";
-import { RustHostClient } from "../electron/main/hostClient.ts";
-import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
+const desktopCapturerGetSourcesMock = vi.fn(
+  async (): Promise<HostDesktopCapturerSource[]> => [
+    {
+      id: "screen:0:0",
+      name: "Entire Screen",
+      thumbnail: { toDataURL: () => "data:image/png;base64,iVBORw0KGgo=" } as HostNativeImage,
+    },
+  ],
+);
+
+import { ComputerUseService } from "../../server/src/computerUseService.ts";
+import { RustHostClient } from "../../server/src/hostClient.ts";
+import { LanWebUiServer } from "../../server/src/lanWebUiServer.ts";
 import {
   computeMaxModelDownloadBytes,
   LOCAL_VOICE_MODEL_CATALOG,
   LocalVoiceEngine,
   parsePcm16WavToFloat32,
   validateVoiceModelDownloadUrl,
-} from "../electron/main/localVoiceEngine.ts";
-import { encodeQrMatrix, generateQrSvg } from "../electron/main/qrCodeSvg.ts";
+} from "../../server/src/localVoiceEngine.ts";
+import { encodeQrMatrix, generateQrSvg } from "../../server/src/qrCodeSvg.ts";
 import {
   buildSshArgs,
   escapeRemoteShellPath,
   parseProbeOutput,
   RemoteSshService,
-} from "../electron/main/remoteSshService.ts";
-import { SecretStore } from "../electron/main/secrets.ts";
-import { createUnreadBadgePng } from "../electron/main/taskbarBadge.ts";
-import { isValidWavBuffer, validateSttEndpoint } from "../electron/main/voiceService.ts";
-import { downsamplePcm, encodePcm16Wav, normalizeAndPadPcm } from "../src/lib/audioWav.ts";
+} from "../../server/src/remoteSshService.ts";
+import { SecretStore } from "../../server/src/secrets.ts";
+import { isValidWavBuffer, validateSttEndpoint } from "../../server/src/voiceService.ts";
+import { downsamplePcm, encodePcm16Wav, normalizeAndPadPcm } from "../../web/src/lib/audioWav.ts";
 import {
   createInitialLiveVoiceState,
   insertTextAtCursor,
   stripMarkdownForSpeech,
   transitionLiveVoice,
-} from "../src/lib/voiceState.ts";
+} from "../../web/src/lib/voiceState.ts";
+import { createUnreadBadgePng } from "../electron/main/taskbarBadge.ts";
 
 describe("Batch 9: LAN WebUI, Voice, SSH Remote Hosts, Computer Use & Taskbar Badge", () => {
   let activeServer: LanWebUiServer | null = null;
   const tempDirs: string[] = [];
 
+  beforeEach(() => {
+    desktopCapturerGetSourcesMock.mockReset();
+    desktopCapturerGetSourcesMock.mockResolvedValue([
+      {
+        id: "screen:0:0",
+        name: "Entire Screen",
+        thumbnail: { toDataURL: () => "data:image/png;base64,iVBORw0KGgo=" } as HostNativeImage,
+      },
+    ]);
+    registerHostPlatformRuntime({
+      desktopCapturer: {
+        getSources: desktopCapturerGetSourcesMock,
+      },
+      shell: {
+        openExternal: vi.fn(async () => {}),
+        openPath: vi.fn(async () => ""),
+        showItemInFolder: vi.fn(),
+      },
+    });
+  });
+
   afterEach(async () => {
+    resetHostPlatformRuntime();
     if (activeServer) {
       await activeServer.stop();
       activeServer = null;
@@ -143,6 +165,7 @@ describe("Batch 9: LAN WebUI, Voice, SSH Remote Hosts, Computer Use & Taskbar Ba
       onAudit: (action, summary) => {
         auditCalls.push({ action, summary });
       },
+      preferMobileWebDist: false,
     });
 
     const started = await activeServer.start(0);
@@ -153,13 +176,16 @@ describe("Batch 9: LAN WebUI, Voice, SSH Remote Hosts, Computer Use & Taskbar Ba
 
     const base = `http://127.0.0.1:${started.port}`;
 
-    // Verify built-in SPA escapes pairErr and renders PendingAskRequest title & prompt
-    const spaHtml = await (await fetch(`${base}/`)).text();
-    expect(spaHtml).toContain("escapeHtml(errMsg)");
-    expect(spaHtml).toContain("a.title");
-    expect(spaHtml).toContain("a.prompt");
-    expect(spaHtml).toContain("data-ask-custom");
-    expect(spaHtml).not.toContain("a.question");
+    // Verify fallback HTML (when mobile-web dist hosting is disabled) serves the hardened control-plane landing page without legacy inline JS
+    const spaRes = await fetch(`${base}/`);
+    expect(spaRes.status).toBe(200);
+    expect(spaRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(spaRes.headers.get("x-content-type-options")).toBe("nosniff");
+    const spaHtml = await spaRes.text();
+    expect(spaHtml).toContain("AGY Desktop Control Plane");
+    expect(spaHtml).toContain("POST /api/rpc");
+    expect(spaHtml).toContain("/desktop/");
+    expect(spaHtml).not.toContain("<script");
 
     // Verify refreshPairingCode logs correct action/summary order
     const refreshed = activeServer.refreshPairingCode();
@@ -627,9 +653,7 @@ describe("Batch 9: LAN WebUI, Voice, SSH Remote Hosts, Computer Use & Taskbar Ba
   });
 
   it("blocks full-screen ComputerUseService screenshot when a blacklisted window is visible", async () => {
-    const { desktopCapturer } = await import("electron");
-    const getSourcesMock = vi.mocked(desktopCapturer.getSources);
-    getSourcesMock.mockResolvedValueOnce([
+    desktopCapturerGetSourcesMock.mockResolvedValueOnce([
       {
         id: "screen:0:0",
         name: "Entire Screen",

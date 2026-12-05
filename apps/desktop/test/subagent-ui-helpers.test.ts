@@ -1,22 +1,22 @@
 import type { CustomSubagent, Session, TranscriptBlock, Turn } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
-import { evaluateSubagentToolPolicy } from "../electron/main/builtinSubagents.ts";
+import { evaluateSubagentToolPolicy } from "../../server/src/builtinSubagents.ts";
 import {
   extractInlineSubagentMention,
   parseDelegatedWakeupMessage,
   parseSubagentDelegation,
   resolveEffectiveSubagentStatus,
-} from "../src/features/chat/SubagentChatCard.tsx";
+} from "../../web/src/features/chat/SubagentChatCard.tsx";
 import {
   createDuplicateSlug,
   normalizeSubagentSlug,
   sanitizeSubagentSlugInput,
-} from "../src/features/settings/SubagentsSection.tsx";
+} from "../../web/src/features/settings/SubagentsSection.tsx";
 import {
   dedupeSubagentsByScope,
   extractWorkerInspectorData,
-} from "../src/features/work-panel/workerInspectorUtils.ts";
-import type { LiveToolCall } from "../src/stores/appStore.ts";
+} from "../../web/src/features/work-panel/workerInspectorUtils.ts";
+import type { LiveToolCall } from "../../web/src/stores/appStore.ts";
 
 function makeTool(overrides: Partial<LiveToolCall> = {}): LiveToolCall {
   return {

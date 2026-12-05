@@ -2,44 +2,73 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ComputerDisplayMetrics, ComputerScreenshotMeta } from "@agy-desktop/shared";
-import { desktopCapturer } from "electron";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type HostDesktopCapturerSource,
+  type HostNativeImage,
+  registerHostPlatformRuntime,
+  resetHostPlatformRuntime,
+} from "../../server/src/hostPlatform.ts";
 
 vi.mock("electron", () => ({
-  desktopCapturer: {
-    getSources: vi.fn(async () => []),
-  },
-  globalShortcut: {
-    isRegistered: vi.fn(() => false),
-    register: vi.fn(() => true),
-    unregister: vi.fn(),
-  },
-  screen: {
-    getPrimaryDisplay: vi.fn(() => ({
-      scaleFactor: 1.5,
-      size: { width: 1707, height: 960 },
-      workArea: { x: 0, y: 0, width: 1707, height: 920 },
-    })),
-  },
-  shell: {
-    openExternal: vi.fn(async () => {}),
-  },
-  nativeImage: {
-    createFromBitmap: vi.fn((buf: Buffer, size: { width: number; height: number }) => ({
-      getSize: () => size,
-      toBitmap: () => buf,
-      toJPEG: () => Buffer.from("fake-jpeg-som-bytes"),
-      toDataURL: () => "data:image/png;base64,SOM_ANNOTATED",
-    })),
-  },
   BrowserWindow: vi.fn(),
 }));
 
-import {
-  buildComputerUseHudHtml,
-  escapeHudHtml,
-  HUD_EMERGENCY_STOP_URL,
-} from "../electron/main/computerUseOverlay.ts";
+const desktopCapturerGetSourcesMock = vi.fn(
+  async (_options: unknown): Promise<HostDesktopCapturerSource[]> => [],
+);
+
+beforeEach(() => {
+  desktopCapturerGetSourcesMock.mockReset();
+  desktopCapturerGetSourcesMock.mockResolvedValue([]);
+  registerHostPlatformRuntime({
+    desktopCapturer: {
+      getSources: desktopCapturerGetSourcesMock,
+    },
+    globalShortcut: {
+      isRegistered: vi.fn(() => false),
+      register: vi.fn(() => true),
+      unregister: vi.fn(),
+      unregisterAll: vi.fn(),
+    },
+    screen: {
+      getPrimaryDisplay: vi.fn(() => ({
+        id: 0,
+        scaleFactor: 1.5,
+        size: { width: 1707, height: 960 },
+        bounds: { x: 0, y: 0, width: 1707, height: 960 },
+        workArea: { x: 0, y: 0, width: 1707, height: 920 },
+      })),
+      getAllDisplays: vi.fn(() => []),
+      getCursorScreenPoint: vi.fn(() => ({ x: 0, y: 0 })),
+    },
+    shell: {
+      openExternal: vi.fn(async () => {}),
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+    },
+    nativeImage: {
+      createEmpty: vi.fn(() => ({}) as HostNativeImage),
+      createFromPath: vi.fn(() => ({}) as HostNativeImage),
+      createFromBuffer: vi.fn(() => ({}) as HostNativeImage),
+      createFromDataURL: vi.fn(() => ({}) as HostNativeImage),
+      createFromBitmap: vi.fn(
+        (buf: Buffer, size: { width: number; height: number }) =>
+          ({
+            isEmpty: () => false,
+            getSize: () => size,
+            toBitmap: () => buf,
+            toPNG: () => Buffer.alloc(0),
+            toJPEG: () => Buffer.from("fake-jpeg-som-bytes"),
+            toDataURL: () => "data:image/png;base64,SOM_ANNOTATED",
+            crop: () => ({}) as HostNativeImage,
+            resize: () => ({}) as HostNativeImage,
+          }) as HostNativeImage,
+      ),
+    },
+  });
+});
+
 import {
   ComputerUseService,
   computeSafeCropRect,
@@ -47,12 +76,17 @@ import {
   formatComputerScreenshotMetaLines,
   isNativeComputerUseSupported,
   mapCoordinatesToPhysicalScreen,
-} from "../electron/main/computerUseService.ts";
+} from "../../server/src/computerUseService.ts";
 import {
   buildSomMarksFromUiTree,
   renderSomOverlayOnBgraBitmap,
-} from "../electron/main/computerUseSom.ts";
-import { RustHostClient } from "../electron/main/hostClient.ts";
+} from "../../server/src/computerUseSom.ts";
+import { RustHostClient } from "../../server/src/hostClient.ts";
+import {
+  buildComputerUseHudHtml,
+  escapeHudHtml,
+  HUD_EMERGENCY_STOP_URL,
+} from "../electron/main/computerUseOverlay.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 
@@ -82,6 +116,7 @@ function resolveHostBinary(): string {
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  resetHostPlatformRuntime();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -524,7 +559,7 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
       expect(invalidWindowZoom.check.code).toBe("invalid_input");
       expect(invalidWindowZoom.check.remainingSteps).toBe(4);
 
-      vi.mocked(desktopCapturer.getSources).mockResolvedValueOnce([
+      desktopCapturerGetSourcesMock.mockResolvedValueOnce([
         {
           id: "screen:0:0",
           name: "Entire Screen",
@@ -546,7 +581,7 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
       expect(missingWinShot.check.remainingSteps).toBe(4);
 
       // Single-window screenshot succeeds and leaves region as null (never spoof full-screen physicalRegion)
-      vi.mocked(desktopCapturer.getSources).mockResolvedValueOnce([
+      desktopCapturerGetSourcesMock.mockResolvedValueOnce([
         {
           id: "screen:0:0",
           name: "Entire Screen",
@@ -583,7 +618,7 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
       // 5c. Full-screen screenshot requests ONLY types:["screen"] (no background window thumbnails)
       // and encodes JPEG(80) when `toJPEG` is available; `annotate: true` still consumes exactly 1 step (3 -> 2).
       const somBitmap = Buffer.alloc(1440 * 900 * 4, 255);
-      const getSourcesMock = vi.mocked(desktopCapturer.getSources);
+      const getSourcesMock = desktopCapturerGetSourcesMock;
       getSourcesMock.mockClear();
       getSourcesMock.mockResolvedValueOnce([
         {
@@ -638,7 +673,7 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
     const rawBgra = Buffer.alloc(64 * 36 * 4, 255);
     fs.writeFileSync(bgraPath, rawBgra);
 
-    const getSourcesMock = vi.mocked(desktopCapturer.getSources);
+    const getSourcesMock = desktopCapturerGetSourcesMock;
     getSourcesMock.mockClear();
 
     const mockHost = {
@@ -767,7 +802,7 @@ describe("Computer Use coordinate scaling, HUD safety, and native host-core inte
     fs.writeFileSync(bgraPath, Buffer.alloc(64 * 36 * 4, 255));
 
     const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    const getSourcesMock = vi.mocked(desktopCapturer.getSources);
+    const getSourcesMock = desktopCapturerGetSourcesMock;
     getSourcesMock.mockClear();
 
     try {

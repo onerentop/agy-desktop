@@ -15,12 +15,12 @@ vi.mock("electron", () => ({
 import {
   BUILT_IN_BROWSER_MCP_NAME,
   BuiltInBrowserMcpServer,
-} from "../electron/main/builtInBrowserMcp.ts";
-import { resolveLocalImageToDataUrl, sanitizeGenUiExternalHtml } from "../electron/main/ipc.ts";
+} from "../../server/src/builtInBrowserMcp.ts";
+import { resolveLocalImageToDataUrl, sanitizeGenUiExternalHtml } from "../../server/src/ipc.ts";
 import { hasUnsafeWinCmdMetachars, LocalAppsService } from "../electron/main/localApps.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
-import { importExternalSessionsToHost } from "../electron/main/sessionImport.ts";
-import { markdownUrlTransform } from "../src/lib/protocolMarkers.ts";
+import { importExternalSessionsToHost } from "../../server/src/sessionImport.ts";
+import { markdownUrlTransform } from "../../web/src/lib/protocolMarkers.ts";
 
 function createMockController(): PreviewBrowserController {
   return {

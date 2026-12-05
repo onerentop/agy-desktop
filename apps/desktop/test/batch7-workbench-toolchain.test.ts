@@ -20,14 +20,14 @@ import {
   deriveRepoFolderName,
   sanitizeCloneFolderName,
   validateGitCloneUrl,
-} from "../electron/main/gitClone.ts";
+} from "../../server/src/gitClone.ts";
 import {
   buildShortcutAppId,
   buildWorkspaceLaunchArgs,
   LocalAppsService,
   parseShortcutDisplayName,
 } from "../electron/main/localApps.ts";
-import { listPluginCatalog, materializeCatalogPlugin } from "../electron/main/pluginCatalog.ts";
+import { listPluginCatalog, materializeCatalogPlugin } from "../../server/src/pluginCatalog.ts";
 import {
   isAllowedPreviewNavigation,
   isWithinRoot,
@@ -39,7 +39,7 @@ import {
   extractZipSafely,
   parseZipEntries,
   validateSafeZipEntryPath,
-} from "../electron/main/zipInstall.ts";
+} from "../../server/src/zipInstall.ts";
 
 const tempDirs: string[] = [];
 

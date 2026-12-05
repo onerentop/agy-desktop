@@ -21,14 +21,14 @@ import {
   isOrchestratorPlanBlockedTool,
   ORCHESTRATOR_REVIEW_CADENCE_CALLS,
   resolveAutomaticOrchestratorHandoff,
-} from "../electron/main/agentBridge.ts";
+} from "../../server/src/agentBridge.ts";
 import {
   BuiltInBrowserMcpServer,
   MCP_TOOL_CALL_NAME,
   ORCHESTRATOR_ENTER_PLAN_TOOL_NAME,
   ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
   selectMcpToolsForSession,
-} from "../electron/main/builtInBrowserMcp.ts";
+} from "../../server/src/builtInBrowserMcp.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import {
   buildEffectivePrompt,
@@ -38,25 +38,25 @@ import {
   evaluateModeRunGate,
   resolveFileLineReferences,
   resolvePostTurnModeRunAction,
-} from "../electron/main/promptContext.ts";
+} from "../../server/src/promptContext.ts";
 import {
   injectPluginCsp,
   MAX_STORED_BYTES,
   MAX_TOTAL_PLUGIN_STORAGE_BYTES,
   writePluginStorage,
-} from "../src/features/extensions/SandboxedPluginFrame.tsx";
-import { computeDisplayModeRunElapsedMs } from "../src/features/modes/ModeRunStatusBar.tsx";
+} from "../../web/src/features/extensions/SandboxedPluginFrame.tsx";
+import { computeDisplayModeRunElapsedMs } from "../../web/src/features/modes/ModeRunStatusBar.tsx";
 import {
   extractFollowUpSuggestions,
   generateFollowUpSuggestions,
-} from "../src/lib/followUpSuggestions.ts";
+} from "../../web/src/lib/followUpSuggestions.ts";
 import {
   buildGenUiSrcDoc,
   enforceHtmlCsp,
   GENUI_SANDBOX_CSP,
   isGenUiLanguage,
-} from "../src/lib/genUiUtils.ts";
-import { stripProtocolMarkers } from "../src/lib/protocolMarkers.ts";
+} from "../../web/src/lib/genUiUtils.ts";
+import { stripProtocolMarkers } from "../../web/src/lib/protocolMarkers.ts";
 
 describe("Batch 6 engine & UX utilities", () => {
   const mcpServers: BuiltInBrowserMcpServer[] = [];

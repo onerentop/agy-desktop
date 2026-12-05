@@ -27,12 +27,15 @@ files:
   - "!**/*.map"
 
 # Native Rust host-core binary expected at process.resourcesPath/bin/agy-desktop-host-core(.exe)
+# Built mobile web client expected at process.resourcesPath/mobile-web
 extraResources:
   - from: "../../target/release"
     to: "bin"
     filter:
       - "agy-desktop-host-core"
       - "agy-desktop-host-core.exe"
+  - from: "../mobile/dist"
+    to: "mobile-web"
 
 # Electron Fuses hardening (Electron 45 / electron-builder 26 native support)
 # Note: grantFileProtocolExtraPrivileges remains enabled while renderer loads via loadFile().

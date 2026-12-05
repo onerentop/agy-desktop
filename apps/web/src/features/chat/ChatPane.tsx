@@ -320,11 +320,20 @@ function ProjectHeroSwitcher({ activeProjectName }: { activeProjectName: string 
 
 export function ChatPane() {
   const { t } = useTranslation();
-  const config = useAppStore((s) => s.config);
+  const chatMaxWidth = useAppStore((s) => s.config.chatMaxWidth);
+  const cachedModels = useAppStore((s) => s.config.cachedModels);
+  const showThinking = useAppStore((s) => s.config.showThinking);
+  const autoCollapseThinking = useAppStore((s) => s.config.autoCollapseThinking);
+  const autoTranslateThinking = useAppStore((s) => s.config.autoTranslateThinking);
+  const enableRadialMenu = useAppStore((s) => s.config.enableRadialMenu);
+  const defaultModelId = useAppStore((s) => s.config.defaultModelId);
+  const locale = useAppStore((s) => s.config.locale);
   const authStatus = useAppStore((s) => s.authStatus);
   const binaryStatus = useAppStore((s) => s.binaryStatus);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
-  const sessions = useAppStore((s) => s.sessions);
+  const activeSession = useAppStore((s) =>
+    s.activeSessionId ? (s.sessions.find((item) => item.id === s.activeSessionId) ?? null) : null,
+  );
   const allProjects = useAppStore((s) => s.allProjects);
   const turns = useAppStore((s) => s.turns);
   const blocks = useAppStore((s) => s.blocks);
@@ -405,7 +414,7 @@ export function ChatPane() {
   );
 
   const [dragWidth, setDragWidth] = useState<number | null>(null);
-  const liveChatWidth = dragWidth ?? config.chatMaxWidth ?? 760;
+  const liveChatWidth = dragWidth ?? chatMaxWidth ?? 760;
   const [radialPos, setRadialPos] = useState<{ x: number; y: number } | null>(null);
   const [showBookmarksOnly, setShowBookmarksOnly] = useState(false);
   const [rewindTarget, setRewindTarget] = useState<RewindTarget | null>(null);
@@ -439,12 +448,6 @@ export function ChatPane() {
   } | null>(null);
   const pendingScrollAdjustRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
 
-  const sessionById = useMemo(() => {
-    const map = new Map<string, Session>();
-    for (const s of sessions) map.set(s.id, s);
-    return map;
-  }, [sessions]);
-  const activeSession = activeSessionId ? (sessionById.get(activeSessionId) ?? null) : null;
   const activeProject = activeSession?.projectId
     ? (allProjects.find((p) => p.id === activeSession.projectId) ?? null)
     : null;
@@ -511,8 +514,8 @@ export function ChatPane() {
   const bookmarkedSet = useMemo(() => new Set(bookmarkedBlockIds), [bookmarkedBlockIds]);
 
   const availableModelCatalog = useMemo<ModelOption[]>(
-    () => (models.length > 0 ? models : config.cachedModels),
-    [models, config.cachedModels],
+    () => (models.length > 0 ? models : cachedModels),
+    [models, cachedModels],
   );
 
   useEffect(() => {
@@ -702,7 +705,7 @@ export function ChatPane() {
     const built = buildProcessEntries(processEntries, {
       projectPath: effectiveWorkspacePath,
       turnSettled: !isRunning,
-      showThinking: config.showThinking,
+      showThinking,
     });
     return built.entries.length > 0;
   }, [
@@ -710,7 +713,7 @@ export function ChatPane() {
     isRunning,
     blocks,
     activeRunningTurnId,
-    config.showThinking,
+    showThinking,
     effectiveWorkspacePath,
   ]);
 
@@ -731,9 +734,9 @@ export function ChatPane() {
       projectTranscriptSegments(visibleBlocks, {
         projectPath: effectiveWorkspacePath,
         turnById,
-        showThinking: config.showThinking,
+        showThinking,
       }),
-    [visibleBlocks, effectiveWorkspacePath, turnById, config.showThinking],
+    [visibleBlocks, effectiveWorkspacePath, turnById, showThinking],
   );
 
   const findSegmentIndexForBlockId = useCallback(
@@ -1202,7 +1205,7 @@ export function ChatPane() {
           ref={scrollRef}
           onScroll={updateScrollMetrics}
           onContextMenu={(e) => {
-            if (!config.enableRadialMenu) return;
+            if (!enableRadialMenu) return;
             const target = e.target as HTMLElement | null;
             if (target?.closest("button, a, input, textarea, pre, code, .selectable-content")) {
               return;
@@ -1306,7 +1309,7 @@ export function ChatPane() {
                   activeSessionId={activeSession.id}
                   activeSessionModelId={activeSession.modelId}
                   activeSessionPermissionMode={activeSession.permissionMode}
-                  defaultModelId={config.defaultModelId}
+                  defaultModelId={defaultModelId}
                   visibleSegments={transcriptWindow.visibleSegments}
                   anchoredResolvedPlans={anchoredResolvedPlans}
                   showBookmarksOnly={showBookmarksOnly}
@@ -1316,14 +1319,11 @@ export function ChatPane() {
                   userTextByTurnId={userTextByTurnId}
                   userBlockByTurnId={userBlockByTurnId}
                   snapshotTurnIds={snapshotTurnIds}
-                  sessionById={sessionById}
                   highlightBlockId={highlightBlockId}
                   isRunning={isRunning}
                   effectiveWorkspacePath={effectiveWorkspacePath}
-                  autoCollapseThinking={config.autoCollapseThinking}
-                  autoTranslateThinking={
-                    config.locale === "zh-CN" && config.autoTranslateThinking !== false
-                  }
+                  autoCollapseThinking={autoCollapseThinking}
+                  autoTranslateThinking={locale === "zh-CN" && autoTranslateThinking !== false}
                   resolvedIsDark={resolvedIsDark}
                   availableModelCatalog={availableModelCatalog}
                   subagents={subagents}
@@ -1359,11 +1359,9 @@ export function ChatPane() {
                     isRunning={isRunning}
                     hasBlockingInteraction={hasBlockingInteraction}
                     effectiveWorkspacePath={effectiveWorkspacePath}
-                    showThinking={config.showThinking}
-                    autoCollapseThinking={config.autoCollapseThinking}
-                    autoTranslateThinking={
-                      config.locale === "zh-CN" && config.autoTranslateThinking !== false
-                    }
+                    showThinking={showThinking}
+                    autoCollapseThinking={autoCollapseThinking}
+                    autoTranslateThinking={locale === "zh-CN" && autoTranslateThinking !== false}
                     resolvedIsDark={resolvedIsDark}
                     onOpenFile={openFileInWorkPanel}
                     onLiveContentChange={handleLiveContentChange}
@@ -1467,7 +1465,7 @@ export function ChatPane() {
         />
       </div>
 
-      {radialPos && config.enableRadialMenu && (
+      {radialPos && enableRadialMenu && (
         <RadialMenu
           x={radialPos.x}
           y={radialPos.y}
@@ -1487,7 +1485,7 @@ export function ChatPane() {
       <SelectionQuoteBar
         containerRef={scrollRef}
         disabled={isRunning}
-        locale={config.locale}
+        locale={locale}
         onQuote={(quoteBlock) => insertComposerText(quoteBlock)}
         onSendPrompt={(prompt) => void handleSelectionDirectSend(prompt)}
         onAskSideChat={(text) => openSideChatWithQuote(activeSession.id, text)}
@@ -1823,7 +1821,6 @@ interface TranscriptSegmentListProps {
   userTextByTurnId: Map<string, string>;
   userBlockByTurnId: Map<string, string>;
   snapshotTurnIds: Set<string>;
-  sessionById: Map<string, Session>;
   highlightBlockId: string | null;
   isRunning: boolean;
   effectiveWorkspacePath: string | null;
@@ -1855,6 +1852,35 @@ interface TranscriptSegmentListProps {
   onContinueAfterError: () => Promise<void>;
 }
 
+const SessionRefChip = memo(function SessionRefChip({
+  sessionId,
+  blockId,
+  onJumpToSessionBlock,
+}: {
+  sessionId: string;
+  blockId?: string;
+  onJumpToSessionBlock: AppStoreState["jumpToSessionBlock"];
+}) {
+  const { t } = useTranslation();
+  const title = useAppStore((s) => s.sessions.find((item) => item.id === sessionId)?.title ?? null);
+  return (
+    <button
+      type="button"
+      title={t("crossSessionRefBadgeTooltip")}
+      onClick={() => void onJumpToSessionBlock(sessionId, blockId)}
+      className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--status-approval-border)] bg-[var(--status-approval-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-approval)] transition-colors hover:border-[var(--status-approval)] hover:bg-[var(--status-approval)]/15"
+    >
+      <Link2 className="h-3 w-3 shrink-0 text-[var(--status-approval)]" />
+      <span className="max-w-[200px] truncate">{title ?? sessionId.slice(0, 12)}</span>
+      {blockId && (
+        <span className="shrink-0 rounded-full bg-[var(--status-approval-soft)] px-1.5 py-px text-[9.5px] font-medium text-[var(--status-approval)]">
+          {t("composerSessionChipFocused")}
+        </span>
+      )}
+    </button>
+  );
+});
+
 const TranscriptSegmentList = memo(function TranscriptSegmentList({
   activeSessionId,
   activeSessionModelId,
@@ -1869,7 +1895,6 @@ const TranscriptSegmentList = memo(function TranscriptSegmentList({
   userTextByTurnId,
   userBlockByTurnId,
   snapshotTurnIds,
-  sessionById,
   highlightBlockId,
   isRunning,
   effectiveWorkspacePath,
@@ -2232,30 +2257,14 @@ const TranscriptSegmentList = memo(function TranscriptSegmentList({
                         <div className="selectable-content max-w-[85%] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] shadow-2xs">
                           {sessionRefs.length > 0 && (
                             <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                              {sessionRefs.map((ref) => {
-                                const refSess = sessionById.get(ref.sessionId);
-                                return (
-                                  <button
-                                    key={`${ref.sessionId}:${ref.blockId ?? ""}`}
-                                    type="button"
-                                    title={t("crossSessionRefBadgeTooltip")}
-                                    onClick={() =>
-                                      void onJumpToSessionBlock(ref.sessionId, ref.blockId)
-                                    }
-                                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--status-approval-border)] bg-[var(--status-approval-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-approval)] transition-colors hover:border-[var(--status-approval)] hover:bg-[var(--status-approval)]/15"
-                                  >
-                                    <Link2 className="h-3 w-3 shrink-0 text-[var(--status-approval)]" />
-                                    <span className="max-w-[200px] truncate">
-                                      {refSess?.title ?? ref.sessionId.slice(0, 12)}
-                                    </span>
-                                    {ref.blockId && (
-                                      <span className="shrink-0 rounded-full bg-[var(--status-approval-soft)] px-1.5 py-px text-[9.5px] font-medium text-[var(--status-approval)]">
-                                        {t("composerSessionChipFocused")}
-                                      </span>
-                                    )}
-                                  </button>
-                                );
-                              })}
+                              {sessionRefs.map((ref) => (
+                                <SessionRefChip
+                                  key={`${ref.sessionId}:${ref.blockId ?? ""}`}
+                                  sessionId={ref.sessionId}
+                                  blockId={ref.blockId}
+                                  onJumpToSessionBlock={onJumpToSessionBlock}
+                                />
+                              ))}
                             </div>
                           )}
                           {inlineSub && (

@@ -1,5 +1,6 @@
 import { isCustomOrchestratorModel } from "@agy-desktop/shared";
 import { i18n } from "../../lib/i18n.ts";
+import { isRemoteHttpTransportMode } from "../../lib/transport/agyTransport.ts";
 import {
   DEFAULT_WORK_PANEL_STATE,
   isSessionKnown,
@@ -112,8 +113,11 @@ export const createSessionSlice: AppSliceCreator<SessionSlice> = (set, get) => (
     // Guard against stale response if user switched again quickly (including A -> B -> A)
     if (reqSeq !== storeRuntime.transcriptLoadSeq || get().activeSessionId !== sessionId) return;
 
-    // Speculatively pre-attach a warm standby ACP process while the user reads or types
-    void window.agyDesktop.agent.preattachSession?.(sessionId)?.catch?.(() => {});
+    // Speculatively pre-attach a warm standby ACP process only in local desktop mode
+    // (avoids triggering 403 / audit noise against remote read-only servers).
+    if (!isRemoteHttpTransportMode()) {
+      void window.agyDesktop.agent.preattachSession?.(sessionId)?.catch?.(() => {});
+    }
 
     const session = get().sessions.find((s) => s.id === sessionId);
     const proj = session?.projectId
@@ -368,6 +372,9 @@ export const createSessionSlice: AppSliceCreator<SessionSlice> = (set, get) => (
     set((s) => ({
       sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item)),
     }));
+    if (get().activeSessionId === updated.id) {
+      void get().refreshActiveTranscript();
+    }
     return updated;
   },
 

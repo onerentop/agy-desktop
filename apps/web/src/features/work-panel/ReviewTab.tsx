@@ -6,6 +6,9 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  ChevronUp,
   Columns2,
   GitBranch,
   GitCommit,
@@ -18,20 +21,30 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Space,
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { highlightCodeLazy } from "../../lib/lazyHighlight.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import {
   buildSingleHunkPatch,
+  countDiffStats,
+  type DiffViewMode,
+  extractShikiLineHtmls,
   formatHunkRevertPrompt,
   formatInlineReviewPrompt,
   type InlineDiffComment,
+  inferLanguageFromPath,
+  loadDiffViewMode,
+  loadIgnoreWhitespace,
   type ParsedDiffHunk,
   parseUnifiedDiff,
+  saveDiffViewMode,
+  saveIgnoreWhitespace,
+  splitFilePath,
 } from "./diffReviewUtils.ts";
 import {
   GitBranchSwitcherBar,
@@ -41,77 +54,24 @@ import {
 } from "./GitDeliveryPanel.tsx";
 import { buildSplitDiffRows } from "./splitDiffUtils.ts";
 
-type DiffViewMode = "unified" | "split";
-
-function countDiffStats(diffText: string): { add: number; del: number } {
-  let add = 0;
-  let del = 0;
-  for (const line of diffText.split("\n")) {
-    if (line.startsWith("+") && !line.startsWith("+++")) add += 1;
-    else if (line.startsWith("-") && !line.startsWith("---")) del += 1;
-  }
-  return { add, del };
+interface DiffLinesSummary {
+  hunkCount: number;
+  collapsedCount: number;
+  hiddenWhitespaceLines: number;
 }
 
-function splitFilePath(relPath: string): { fileName: string; dirPath: string } {
-  const normalized = relPath.replace(/\\/g, "/");
-  const idx = normalized.lastIndexOf("/");
-  if (idx === -1) return { fileName: normalized, dirPath: "" };
-  return {
-    fileName: normalized.slice(idx + 1),
-    dirPath: normalized.slice(0, idx),
-  };
+interface HunkFoldCommand {
+  action: "collapse" | "expand";
+  nonce: number;
 }
 
-function inferLanguageFromPath(relPath: string): string {
-  const lower = relPath.toLowerCase();
-  const dot = lower.lastIndexOf(".");
-  if (dot === -1) return "text";
-  const ext = lower.slice(dot + 1);
-  const map: Record<string, string> = {
-    ts: "typescript",
-    tsx: "tsx",
-    js: "javascript",
-    jsx: "jsx",
-    mjs: "javascript",
-    cjs: "javascript",
-    rs: "rust",
-    py: "python",
-    json: "json",
-    md: "markdown",
-    css: "css",
-    scss: "scss",
-    html: "html",
-    xml: "xml",
-    yaml: "yaml",
-    yml: "yaml",
-    toml: "toml",
-    sh: "bash",
-    bash: "bash",
-    ps1: "powershell",
-    sql: "sql",
-    go: "go",
-    java: "java",
-    kt: "kotlin",
-    c: "c",
-    cpp: "cpp",
-    h: "c",
-    hpp: "cpp",
-  };
-  return map[ext] ?? "text";
-}
-
-function extractShikiLineHtmls(shikiHtml: string | null): string[] | null {
-  if (!shikiHtml) return null;
-  const codeMatch = shikiHtml.match(/<code[^>]*>([\s\S]*?)<\/code>/);
-  if (!codeMatch) return null;
-  const inner = codeMatch[1] ?? "";
-  const lines: string[] = [];
-  const lineRe = /<span class="line">([\s\S]*?)<\/span>(?=\n|$)/g;
-  for (let m = lineRe.exec(inner); m !== null; m = lineRe.exec(inner)) {
-    lines.push(m[1] ?? "");
-  }
-  return lines.length > 0 ? lines : null;
+function renderDiffStatPair(add: number, del: number, sizeClass = "text-[10px]") {
+  return (
+    <span className={`shrink-0 font-mono ${sizeClass} tabular-nums`}>
+      <span className="text-[var(--status-success)]">+{add}</span>{" "}
+      <span className="text-[var(--status-error)]">-{del}</span>
+    </span>
+  );
 }
 
 function getStatusDotClass(status: string): string {
@@ -126,6 +86,35 @@ function getStatusCodeClass(status: string): string {
   return "text-[var(--status-warning)]";
 }
 
+function IgnoreWhitespaceButton({
+  active,
+  onToggle,
+  compact,
+  isZh,
+}: {
+  active: boolean;
+  onToggle: () => void;
+  compact: boolean;
+  isZh: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onToggle}
+      title={isZh ? "忽略纯空白字符差异" : "Ignore whitespace-only changes"}
+      className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-1 text-[10.5px] transition-colors ${
+        active
+          ? "border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      }`}
+    >
+      <Space className="h-3 w-3 shrink-0" />
+      {!compact && <span>{isZh ? "忽略空白" : "Ignore WS"}</span>}
+    </button>
+  );
+}
+
 function DiffModeSwitch({
   viewMode,
   onChange,
@@ -136,42 +125,39 @@ function DiffModeSwitch({
   compact?: boolean;
 }) {
   const { t } = useTranslation();
+  const items: ReadonlyArray<{ mode: DiffViewMode; label: string; Icon: typeof AlignJustify }> = [
+    { mode: "unified", label: t("diffViewUnified"), Icon: AlignJustify },
+    { mode: "split", label: t("diffViewSplit"), Icon: Columns2 },
+  ];
   return (
     <div className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[10.5px]">
-      <button
-        type="button"
-        title={t("diffViewUnified")}
-        onClick={() => onChange("unified")}
-        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
-          viewMode === "unified"
-            ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-        }`}
-      >
-        <AlignJustify className="h-3 w-3" />
-        {!compact && <span>{t("diffViewUnified")}</span>}
-      </button>
-      <button
-        type="button"
-        title={t("diffViewSplit")}
-        onClick={() => onChange("split")}
-        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
-          viewMode === "split"
-            ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-        }`}
-      >
-        <Columns2 className="h-3 w-3" />
-        {!compact && <span>{t("diffViewSplit")}</span>}
-      </button>
+      {items.map(({ mode, label, Icon }) => (
+        <button
+          key={mode}
+          type="button"
+          title={label}
+          onClick={() => onChange(mode)}
+          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+            viewMode === mode
+              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Icon className="h-3 w-3" />
+          {!compact && <span>{label}</span>}
+        </button>
+      ))}
     </div>
   );
 }
 
-function DiffLinesView({
+const DiffLinesView = memo(function DiffLinesView({
   diff,
   relPath,
   viewMode,
+  ignoreWhitespace,
+  foldCommand,
+  onSummaryChange,
   comments,
   onAddComment,
   onRemoveComment,
@@ -180,14 +166,21 @@ function DiffLinesView({
   diff: string;
   relPath: string;
   viewMode: DiffViewMode;
+  ignoreWhitespace: boolean;
+  foldCommand: HunkFoldCommand | null;
+  onSummaryChange?: (summary: DiffLinesSummary) => void;
   comments: InlineDiffComment[];
   onAddComment: (item: Omit<InlineDiffComment, "id">) => void;
   onRemoveComment: (id: string) => void;
   onRevertHunk?: (hunk: ParsedDiffHunk) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = i18n.language.startsWith("zh");
   const resolvedIsDark = useAppStore((s) => s.resolvedIsDark);
-  const parsed = useMemo(() => parseUnifiedDiff(diff), [diff]);
+  const parsed = useMemo(
+    () => parseUnifiedDiff(diff, { ignoreWhitespace }),
+    [diff, ignoreWhitespace],
+  );
   const [draftTarget, setDraftTarget] = useState<{
     lineId: string;
     lineNo: number;
@@ -197,6 +190,7 @@ function DiffLinesView({
   const [draftText, setDraftText] = useState("");
   const [reviewedHunks, setReviewedHunks] = useState<Record<number, boolean>>({});
   const [highlightedByLineId, setHighlightedByLineId] = useState<Record<string, string>>({});
+  const lastFoldNonceRef = useRef(0);
 
   useEffect(() => {
     if (relPath) {
@@ -205,6 +199,33 @@ function DiffLinesView({
       setReviewedHunks({});
     }
   }, [relPath]);
+
+  useEffect(() => {
+    if (!foldCommand || foldCommand.nonce === lastFoldNonceRef.current) return;
+    lastFoldNonceRef.current = foldCommand.nonce;
+    if (foldCommand.action === "expand") {
+      setReviewedHunks({});
+      return;
+    }
+    const next: Record<number, boolean> = {};
+    for (const hunk of parsed.hunks) {
+      next[hunk.index] = true;
+    }
+    setReviewedHunks(next);
+  }, [foldCommand, parsed.hunks]);
+
+  useEffect(() => {
+    if (!onSummaryChange) return;
+    let collapsedCount = 0;
+    for (const hunk of parsed.hunks) {
+      if (reviewedHunks[hunk.index]) collapsedCount += 1;
+    }
+    onSummaryChange({
+      hunkCount: parsed.hunks.length,
+      collapsedCount,
+      hiddenWhitespaceLines: parsed.hiddenWhitespaceLines,
+    });
+  }, [onSummaryChange, parsed.hunks, parsed.hiddenWhitespaceLines, reviewedHunks]);
 
   // Lazily syntax-highlight all code lines of this diff in a single batched Shiki call
   useEffect(() => {
@@ -289,6 +310,74 @@ function DiffLinesView({
     return `${prefix}${rawContent}` || " ";
   };
 
+  const renderCommentsAndDraft = (
+    items: InlineDiffComment[],
+    isDraftHere: boolean,
+    submitLabelKey: "diffAddCommentBtn" | "diffSaveComment",
+  ) => (
+    <>
+      {items.map((item) => (
+        <div
+          key={item.id}
+          className="mx-3 my-1 flex items-start justify-between gap-2 rounded-lg border border-[var(--accent-neutral)]/40 bg-[var(--bg-surface)] px-2.5 py-1.5 font-sans text-[11.5px] text-[var(--text-primary)]"
+        >
+          <div className="min-w-0 flex-1">
+            <span className="mr-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+              {item.side === "old" ? `old L${item.lineNo}` : `L${item.lineNo}`}
+            </span>
+            <span className="whitespace-pre-wrap">{item.comment}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRemoveComment(item.id)}
+            title={t("delete")}
+            className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      ))}
+      {isDraftHere && (
+        <div className="mx-3 my-1.5 rounded-lg border border-[var(--accent-neutral)] bg-[var(--bg-surface)] p-2 font-sans">
+          <textarea
+            rows={2}
+            value={draftText}
+            onChange={(e) => setDraftText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setDraftTarget(null);
+              } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                submitDraft();
+              }
+            }}
+            placeholder={t("diffCommentPlaceholder")}
+            className="w-full resize-none rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+          />
+          <div className="mt-1.5 flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setDraftTarget(null)}
+              className="rounded px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            >
+              {t("cancel")}
+            </button>
+            <button
+              type="button"
+              disabled={!draftText.trim()}
+              onClick={submitDraft}
+              className="rounded bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+            >
+              {t(submitLabelKey)}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div className="flex flex-col divide-y divide-[var(--border-subtle)]/70 font-mono text-[11.5px]">
       {parsed.hunks.map((hunk) => {
@@ -317,6 +406,20 @@ function DiffLinesView({
                 <span className="shrink-0 tabular-nums text-[var(--status-error)]">
                   -{hunk.delCount}
                 </span>
+                {(hunk.hiddenWhitespaceCount ?? 0) > 0 && (
+                  <span
+                    className="shrink-0 rounded bg-[var(--bg-surface)] px-1 py-px text-[9.5px] text-[var(--text-muted)]"
+                    title={
+                      isZh
+                        ? `已忽略 ${hunk.hiddenWhitespaceCount} 行纯空白变更`
+                        : `${hunk.hiddenWhitespaceCount} whitespace-only lines folded`
+                    }
+                  >
+                    {isZh
+                      ? `已隐藏 ${hunk.hiddenWhitespaceCount} 空白`
+                      : `${hunk.hiddenWhitespaceCount} ws`}
+                  </span>
+                )}
               </button>
               <div className="flex shrink-0 items-center gap-1 font-sans">
                 <button
@@ -385,143 +488,72 @@ function DiffLinesView({
 
                   return (
                     <div key={row.key}>
-                      <div className="grid min-w-[540px] grid-cols-2 divide-x divide-[var(--border-subtle)]/70 leading-relaxed">
-                        {/* Left (Old) column */}
-                        <div className={`group flex min-w-0 items-start ${leftCls}`}>
-                          <div className="flex w-12 shrink-0 select-none items-center justify-end gap-0.5 pr-1.5 text-[10px] text-[var(--text-muted)]/80 tabular-nums">
-                            {leftLine && leftLine.oldLineNo !== null && leftLine.kind === "del" ? (
-                              <button
-                                type="button"
-                                title={t("diffAddInlineComment")}
-                                onClick={() => {
-                                  if (leftLine.oldLineNo === null) return;
-                                  setDraftTarget({
-                                    lineId: leftLine.id,
-                                    lineNo: leftLine.oldLineNo,
-                                    side: "old",
-                                    codeLine: leftLine.content,
-                                  });
-                                  setDraftText("");
-                                }}
-                                className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded bg-[var(--accent-neutral)] text-[var(--accent-contrast)] opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-                              >
-                                <Plus className="h-2.5 w-2.5" />
-                              </button>
-                            ) : (
-                              <span className="w-3.5 shrink-0" />
-                            )}
-                            <span className="w-7 text-right">{leftLine?.oldLineNo ?? ""}</span>
+                      <div
+                        className={`grid min-w-[540px] grid-cols-2 divide-x divide-[var(--border-subtle)]/70 leading-relaxed ${
+                          row.whitespaceOnly ? "opacity-75" : ""
+                        }`}
+                      >
+                        {(
+                          [
+                            {
+                              side: "old" as const,
+                              line: leftLine,
+                              cls: leftCls,
+                              lineNo: leftLine?.oldLineNo ?? null,
+                              canComment: Boolean(
+                                leftLine && leftLine.oldLineNo !== null && leftLine.kind === "del",
+                              ),
+                              prefix: leftLine?.kind === "del" ? "-" : " ",
+                            },
+                            {
+                              side: "new" as const,
+                              line: rightLine,
+                              cls: rightCls,
+                              lineNo: rightLine?.newLineNo ?? null,
+                              canComment: Boolean(
+                                rightLine &&
+                                  rightLine.newLineNo !== null &&
+                                  rightLine.kind !== "meta",
+                              ),
+                              prefix: rightLine?.kind === "add" ? "+" : " ",
+                            },
+                          ] as const
+                        ).map(({ side, line, cls, lineNo, canComment, prefix }) => (
+                          <div key={side} className={`group flex min-w-0 items-start ${cls}`}>
+                            <div className="flex w-12 shrink-0 select-none items-center justify-end gap-0.5 pr-1.5 text-[10px] text-[var(--text-muted)]/80 tabular-nums">
+                              {canComment && line && lineNo !== null ? (
+                                <button
+                                  type="button"
+                                  title={t("diffAddInlineComment")}
+                                  onClick={() => {
+                                    setDraftTarget({
+                                      lineId: line.id,
+                                      lineNo,
+                                      side,
+                                      codeLine: line.content,
+                                    });
+                                    setDraftText("");
+                                  }}
+                                  className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded bg-[var(--accent-neutral)] text-[var(--accent-contrast)] opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                                >
+                                  <Plus className="h-2.5 w-2.5" />
+                                </button>
+                              ) : (
+                                <span className="w-3.5 shrink-0" />
+                              )}
+                              <span className="w-7 text-right">{lineNo ?? ""}</span>
+                            </div>
+                            <span className="selectable-content min-w-0 flex-1 overflow-x-hidden pr-2 whitespace-pre text-[var(--text-primary)]">
+                              {line ? renderCodeCellContent(line.id, prefix, line.content) : " "}
+                            </span>
                           </div>
-                          <span className="selectable-content min-w-0 flex-1 overflow-x-hidden pr-2 whitespace-pre text-[var(--text-primary)]">
-                            {leftLine
-                              ? renderCodeCellContent(
-                                  leftLine.id,
-                                  leftLine.kind === "del" ? "-" : " ",
-                                  leftLine.content,
-                                )
-                              : " "}
-                          </span>
-                        </div>
-
-                        {/* Right (New) column */}
-                        <div className={`group flex min-w-0 items-start ${rightCls}`}>
-                          <div className="flex w-12 shrink-0 select-none items-center justify-end gap-0.5 pr-1.5 text-[10px] text-[var(--text-muted)]/80 tabular-nums">
-                            {rightLine &&
-                            rightLine.newLineNo !== null &&
-                            rightLine.kind !== "meta" ? (
-                              <button
-                                type="button"
-                                title={t("diffAddInlineComment")}
-                                onClick={() => {
-                                  if (rightLine.newLineNo === null) return;
-                                  setDraftTarget({
-                                    lineId: rightLine.id,
-                                    lineNo: rightLine.newLineNo,
-                                    side: "new",
-                                    codeLine: rightLine.content,
-                                  });
-                                  setDraftText("");
-                                }}
-                                className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded bg-[var(--accent-neutral)] text-[var(--accent-contrast)] opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-                              >
-                                <Plus className="h-2.5 w-2.5" />
-                              </button>
-                            ) : (
-                              <span className="w-3.5 shrink-0" />
-                            )}
-                            <span className="w-7 text-right">{rightLine?.newLineNo ?? ""}</span>
-                          </div>
-                          <span className="selectable-content min-w-0 flex-1 overflow-x-hidden pr-2 whitespace-pre text-[var(--text-primary)]">
-                            {rightLine
-                              ? renderCodeCellContent(
-                                  rightLine.id,
-                                  rightLine.kind === "add" ? "+" : " ",
-                                  rightLine.content,
-                                )
-                              : " "}
-                          </span>
-                        </div>
+                        ))}
                       </div>
 
-                      {rowComments.map((item) => (
-                        <div
-                          key={item.id}
-                          className="mx-3 my-1 flex items-start justify-between gap-2 rounded-lg border border-[var(--accent-neutral)]/40 bg-[var(--bg-surface)] px-2.5 py-1.5 font-sans text-[11.5px] text-[var(--text-primary)]"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <span className="mr-1.5 font-mono text-[10px] text-[var(--text-muted)]">
-                              {item.side === "old" ? `old L${item.lineNo}` : `L${item.lineNo}`}
-                            </span>
-                            <span className="whitespace-pre-wrap">{item.comment}</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => onRemoveComment(item.id)}
-                            title={t("delete")}
-                            className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </div>
-                      ))}
-
-                      {isDraftHere && (
-                        <div className="mx-3 my-1.5 rounded-lg border border-[var(--accent-neutral)] bg-[var(--bg-surface)] p-2 font-sans">
-                          <textarea
-                            rows={2}
-                            value={draftText}
-                            onChange={(e) => setDraftText(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                              if (e.key === "Escape") {
-                                e.preventDefault();
-                                setDraftTarget(null);
-                              } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                                e.preventDefault();
-                                submitDraft();
-                              }
-                            }}
-                            placeholder={t("diffCommentPlaceholder")}
-                            className="w-full resize-none rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-                          />
-                          <div className="mt-1.5 flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setDraftTarget(null)}
-                              className="rounded px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                            >
-                              {t("cancel")}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!draftText.trim()}
-                              onClick={submitDraft}
-                              className="rounded bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
-                            >
-                              {t("diffAddCommentBtn")}
-                            </button>
-                          </div>
-                        </div>
+                      {renderCommentsAndDraft(
+                        rowComments,
+                        Boolean(isDraftHere),
+                        "diffAddCommentBtn",
                       )}
                     </div>
                   );
@@ -551,7 +583,9 @@ function DiffLinesView({
                   return (
                     <div key={line.id}>
                       <div
-                        className={`group flex items-start leading-relaxed hover:brightness-110 ${rowCls}`}
+                        className={`group flex items-start leading-relaxed hover:brightness-110 ${rowCls} ${
+                          line.whitespaceOnly ? "opacity-75" : ""
+                        }`}
                       >
                         <div className="flex w-14 shrink-0 select-none items-center justify-end gap-1 pr-1.5 text-[10px] text-[var(--text-muted)]/80 tabular-nums">
                           {canComment ? (
@@ -593,66 +627,7 @@ function DiffLinesView({
                         </span>
                       </div>
 
-                      {lineComments.map((item) => (
-                        <div
-                          key={item.id}
-                          className="mx-3 my-1 flex items-start justify-between gap-2 rounded-lg border border-[var(--accent-neutral)]/40 bg-[var(--bg-surface)] px-2.5 py-1.5 font-sans text-[11.5px] text-[var(--text-primary)]"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <span className="mr-1.5 font-mono text-[10px] text-[var(--text-muted)]">
-                              {item.side === "old" ? `old L${item.lineNo}` : `L${item.lineNo}`}
-                            </span>
-                            <span className="whitespace-pre-wrap">{item.comment}</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => onRemoveComment(item.id)}
-                            title={t("delete")}
-                            className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </div>
-                      ))}
-
-                      {isDraftHere && (
-                        <div className="mx-3 my-1.5 rounded-lg border border-[var(--accent-neutral)] bg-[var(--bg-surface)] p-2 font-sans">
-                          <textarea
-                            rows={2}
-                            value={draftText}
-                            onChange={(e) => setDraftText(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                              if (e.key === "Escape") {
-                                e.preventDefault();
-                                setDraftTarget(null);
-                              } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                                e.preventDefault();
-                                submitDraft();
-                              }
-                            }}
-                            placeholder={t("diffCommentPlaceholder")}
-                            className="w-full resize-none rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-                          />
-                          <div className="mt-1.5 flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setDraftTarget(null)}
-                              className="rounded px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                            >
-                              {t("cancel")}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!draftText.trim()}
-                              onClick={submitDraft}
-                              className="rounded bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
-                            >
-                              {t("diffSaveComment")}
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                      {renderCommentsAndDraft(lineComments, isDraftHere, "diffSaveComment")}
                     </div>
                   );
                 })}
@@ -663,7 +638,7 @@ function DiffLinesView({
       })}
     </div>
   );
-}
+});
 
 /**
  * T3-Code-inspired Minimal Industrial Review Tab:
@@ -681,7 +656,8 @@ export function ReviewTab({
   projectPath: string | null;
   mainProjectPath: string | null;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = i18n.language.startsWith("zh");
   const sessionId = session?.id ?? null;
   const turns = useAppStore((s) => s.turns);
   const worktreeStatusBySession = useAppStore((s) => s.worktreeStatusBySession);
@@ -694,7 +670,14 @@ export function ReviewTab({
 
   const [panelTab, setPanelTab] = useState<"diff" | "delivery" | "issues" | "history">("diff");
   const [subMode, setSubMode] = useState<"turns" | "working">("turns");
-  const [diffViewMode, setDiffViewMode] = useState<DiffViewMode>("unified");
+  const [diffViewMode, setDiffViewMode] = useState<DiffViewMode>(loadDiffViewMode);
+  const [ignoreWhitespace, setIgnoreWhitespace] = useState<boolean>(loadIgnoreWhitespace);
+  const [foldCommand, setFoldCommand] = useState<HunkFoldCommand | null>(null);
+  const [diffSummary, setDiffSummary] = useState<DiffLinesSummary>({
+    hunkCount: 0,
+    collapsedCount: 0,
+    hiddenWhitespaceLines: 0,
+  });
   const [snapshots, setSnapshots] = useState<ReviewSnapshot[]>([]);
   const [workingDiffs, setWorkingDiffs] = useState<WorkingTreeDiffEntry[]>([]);
   const [isGitRepo, setIsGitRepo] = useState<boolean>(true);
@@ -709,6 +692,40 @@ export function ReviewTab({
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const loadSeqRef = useRef(0);
+  const activeRelPathRef = useRef<string | null>(null);
+
+  const handleDiffViewModeChange = useCallback((mode: DiffViewMode) => {
+    setDiffViewMode(mode);
+    saveDiffViewMode(mode);
+  }, []);
+
+  const handleToggleIgnoreWhitespace = useCallback(() => {
+    setIgnoreWhitespace((prev) => {
+      const next = !prev;
+      saveIgnoreWhitespace(next);
+      return next;
+    });
+  }, []);
+
+  const handleDiffSummaryChange = useCallback((summary: DiffLinesSummary) => {
+    setDiffSummary((prev) =>
+      prev.hunkCount === summary.hunkCount &&
+      prev.collapsedCount === summary.collapsedCount &&
+      prev.hiddenWhitespaceLines === summary.hiddenWhitespaceLines
+        ? prev
+        : summary,
+    );
+  }, []);
+
+  const allHunksCollapsed =
+    diffSummary.hunkCount > 0 && diffSummary.collapsedCount >= diffSummary.hunkCount;
+
+  const handleToggleFoldAllHunks = useCallback(() => {
+    setFoldCommand((prev) => ({
+      action: allHunksCollapsed ? "expand" : "collapse",
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  }, [allHunksCollapsed]);
 
   // Detect wide/maximized pane for automatic Master-Detail layout vs narrow Drawer navigation
   useEffect(() => {
@@ -735,13 +752,16 @@ export function ReviewTab({
     }
   }, [sessionId]);
 
-  const handleAddInlineComment = (item: Omit<InlineDiffComment, "id">) => {
-    setInlineComments((prev) => [...prev, { ...item, id: `dc-${Date.now()}-${prev.length}` }]);
-  };
+  const handleAddInlineComment = useCallback(
+    (item: Omit<InlineDiffComment, "id">) =>
+      setInlineComments((prev) => [...prev, { ...item, id: `dc-${Date.now()}-${prev.length}` }]),
+    [],
+  );
 
-  const handleRemoveInlineComment = (id: string) => {
-    setInlineComments((prev) => prev.filter((c) => c.id !== id));
-  };
+  const handleRemoveInlineComment = useCallback(
+    (id: string) => setInlineComments((prev) => prev.filter((c) => c.id !== id)),
+    [],
+  );
 
   const handleDispatchInlineReview = async (sendImmediately: boolean) => {
     const prompt = formatInlineReviewPrompt(inlineComments);
@@ -806,43 +826,55 @@ export function ReviewTab({
     void load();
   }, [load]);
 
-  const handleRevertHunk = async (relPath: string, hunk: ParsedDiffHunk) => {
-    if (projectPath && isGitRepo) {
-      const patch = buildSingleHunkPatch(relPath, hunk);
-      try {
-        const res = await window.agyDesktop.review.revertHunk({
-          projectPath,
-          relPath,
-          patch,
-        });
-        if (res.ok) {
-          showToast(t("diffHunkRevertedToast", { path: relPath }), "success");
-          await load();
+  const handleRevertHunk = useCallback(
+    async (relPath: string, hunk: ParsedDiffHunk) => {
+      if (projectPath && isGitRepo) {
+        const patch = buildSingleHunkPatch(relPath, hunk);
+        try {
+          const res = await window.agyDesktop.review.revertHunk({
+            projectPath,
+            relPath,
+            patch,
+          });
+          if (res.ok) {
+            showToast(t("diffHunkRevertedToast", { path: relPath }), "success");
+            await load();
+            return;
+          }
+          const prompt = formatHunkRevertPrompt(relPath, hunk);
+          insertComposerText(prompt);
+          showToast(
+            t("diffHunkRevertConflictToast", { error: res.error || "patch conflict" }),
+            "info",
+          );
+          return;
+        } catch (err) {
+          const prompt = formatHunkRevertPrompt(relPath, hunk);
+          insertComposerText(prompt);
+          showToast(
+            t("diffHunkRevertConflictToast", {
+              error: err instanceof Error ? err.message : String(err),
+            }),
+            "info",
+          );
           return;
         }
-        const prompt = formatHunkRevertPrompt(relPath, hunk);
-        insertComposerText(prompt);
-        showToast(
-          t("diffHunkRevertConflictToast", { error: res.error || "patch conflict" }),
-          "info",
-        );
-        return;
-      } catch (err) {
-        const prompt = formatHunkRevertPrompt(relPath, hunk);
-        insertComposerText(prompt);
-        showToast(
-          t("diffHunkRevertConflictToast", {
-            error: err instanceof Error ? err.message : String(err),
-          }),
-          "info",
-        );
-        return;
       }
-    }
-    const prompt = formatHunkRevertPrompt(relPath, hunk);
-    insertComposerText(prompt);
-    showToast(t("diffHunkRevertInsertedToast"), "info");
-  };
+      const prompt = formatHunkRevertPrompt(relPath, hunk);
+      insertComposerText(prompt);
+      showToast(t("diffHunkRevertInsertedToast"), "info");
+    },
+    [insertComposerText, isGitRepo, load, projectPath, showToast, t],
+  );
+
+  const handleRevertActiveHunk = useCallback(
+    (hunk: ParsedDiffHunk) => {
+      const relPath = activeRelPathRef.current;
+      if (!relPath) return;
+      void handleRevertHunk(relPath, hunk);
+    },
+    [handleRevertHunk],
+  );
 
   const turnById = useMemo(() => {
     const map = new Map<string, Turn>();
@@ -913,18 +945,23 @@ export function ReviewTab({
     return { add, del };
   }, [workingDiffs, workingStatsByPath]);
 
-  if (!projectPath) {
-    return (
-      <div className="flex h-full items-center justify-center p-4 text-xs text-[var(--text-secondary)]">
-        {t("noWorkspaceTemp")}
-      </div>
-    );
-  }
+  const navigableIds = useMemo<string[]>(() => {
+    if (subMode === "working") {
+      return workingDiffs.map((w) => w.relPath);
+    }
+    const ids: string[] = [];
+    for (const group of groupedTurns) {
+      for (const snap of group.items) {
+        ids.push(snap.id);
+      }
+    }
+    return ids;
+  }, [groupedTurns, subMode, workingDiffs]);
 
-  if (!isGitRepo) {
+  if (!projectPath || !isGitRepo) {
     return (
       <div className="flex h-full items-center justify-center p-4 text-xs text-[var(--text-secondary)]">
-        {t("notGitRepo")}
+        {!projectPath ? t("noWorkspaceTemp") : t("notGitRepo")}
       </div>
     );
   }
@@ -1179,7 +1216,9 @@ export function ReviewTab({
   };
 
   const renderDiffDetailPane = (showBackButton: boolean) => {
+    const activeItemId = activeSnap?.id ?? activeWorking?.relPath ?? null;
     const activeRelPath = activeSnap?.relPath ?? activeWorking?.relPath ?? null;
+    activeRelPathRef.current = activeRelPath;
     const activeStatus = activeSnap?.op ?? activeWorking?.status ?? "modified";
     const activeDiffText = activeSnap
       ? activeSnap.diffHunks.join("\n") || "(empty diff)"
@@ -1197,11 +1236,26 @@ export function ReviewTab({
     }
 
     const { fileName, dirPath } = splitFilePath(activeRelPath);
+    const activeNavIndex = activeItemId ? navigableIds.indexOf(activeItemId) : -1;
+    const totalNavCount = navigableIds.length;
+    const canGoPrev = activeNavIndex > 0;
+    const canGoNext = activeNavIndex >= 0 && activeNavIndex < totalNavCount - 1;
+    const handleNavigateFile = (delta: -1 | 1) => {
+      const targetId = navigableIds[activeNavIndex + delta];
+      if (targetId) setSelectedId(targetId);
+    };
+    const foldLabel = allHunksCollapsed
+      ? isZh
+        ? "展开全部 Hunk"
+        : "Expand all hunks"
+      : isZh
+        ? "折叠全部 Hunk"
+        : "Collapse all hunks";
 
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
         {/* Diff Detail Top Bar */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-2">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-2">
           <div className="flex min-w-0 items-center gap-1.5">
             {showBackButton && (
               <button
@@ -1227,16 +1281,82 @@ export function ReviewTab({
                 </span>
               )}
             </div>
-            <span className="shrink-0 font-mono text-[10px] tabular-nums">
-              <span className="text-[var(--status-success)]">+{activeStats.add}</span>{" "}
-              <span className="text-[var(--status-error)]">-{activeStats.del}</span>
-            </span>
+            {renderDiffStatPair(activeStats.add, activeStats.del)}
+            {ignoreWhitespace && diffSummary.hiddenWhitespaceLines > 0 && (
+              <span className="shrink-0 rounded bg-[var(--ds-tile)] px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-[var(--text-muted)]">
+                {isZh
+                  ? `已隐藏 ${diffSummary.hiddenWhitespaceLines} 行空白`
+                  : `${diffSummary.hiddenWhitespaceLines} ws hidden`}
+              </span>
+            )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
+            {totalNavCount > 1 && activeNavIndex >= 0 && (
+              <div className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[10px]">
+                <button
+                  type="button"
+                  disabled={!canGoPrev}
+                  onClick={() => handleNavigateFile(-1)}
+                  title={isZh ? "上一个变更文件" : "Previous changed file"}
+                  aria-label={isZh ? "上一个变更文件" : "Previous changed file"}
+                  className="rounded p-0.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                >
+                  <ChevronUp className="h-3 w-3" />
+                </button>
+                <span className="px-1 font-mono tabular-nums text-[var(--text-muted)]">
+                  {activeNavIndex + 1} / {totalNavCount}
+                </span>
+                <button
+                  type="button"
+                  disabled={!canGoNext}
+                  onClick={() => handleNavigateFile(1)}
+                  title={isZh ? "下一个变更文件" : "Next changed file"}
+                  aria-label={isZh ? "下一个变更文件" : "Next changed file"}
+                  className="rounded p-0.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                >
+                  <ChevronDown className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+
+            <IgnoreWhitespaceButton
+              active={ignoreWhitespace}
+              onToggle={handleToggleIgnoreWhitespace}
+              compact={!isWidePane}
+              isZh={isZh}
+            />
+
+            {diffSummary.hunkCount > 0 && (
+              <button
+                type="button"
+                onClick={handleToggleFoldAllHunks}
+                title={foldLabel}
+                aria-label={foldLabel}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                {allHunksCollapsed ? (
+                  <ChevronsUpDown className="h-3 w-3 shrink-0" />
+                ) : (
+                  <ChevronsDownUp className="h-3 w-3 shrink-0" />
+                )}
+                {isWidePane && (
+                  <span>
+                    {allHunksCollapsed
+                      ? isZh
+                        ? "全部展开"
+                        : "Expand all"
+                      : isZh
+                        ? "全部折叠"
+                        : "Collapse all"}
+                  </span>
+                )}
+              </button>
+            )}
+
             <DiffModeSwitch
               viewMode={diffViewMode}
-              onChange={setDiffViewMode}
+              onChange={handleDiffViewModeChange}
               compact={!isWidePane}
             />
 
@@ -1274,10 +1394,13 @@ export function ReviewTab({
             diff={activeDiffText}
             relPath={activeRelPath}
             viewMode={diffViewMode}
+            ignoreWhitespace={ignoreWhitespace}
+            foldCommand={foldCommand}
+            onSummaryChange={handleDiffSummaryChange}
             comments={inlineComments}
             onAddComment={handleAddInlineComment}
             onRemoveComment={handleRemoveInlineComment}
-            onRevertHunk={(hunk) => handleRevertHunk(activeRelPath, hunk)}
+            onRevertHunk={handleRevertActiveHunk}
           />
         </div>
 
@@ -1387,10 +1510,7 @@ export function ReviewTab({
             <span>{t("selectAllFiles")}</span>
           </label>
           <div className="flex items-center gap-2">
-            <span className="font-mono text-[10px] tabular-nums">
-              <span className="text-[var(--status-success)]">+{totalWorkingStats.add}</span>{" "}
-              <span className="text-[var(--status-error)]">-{totalWorkingStats.del}</span>
-            </span>
+            {renderDiffStatPair(totalWorkingStats.add, totalWorkingStats.del)}
             <span className="text-[10.5px] text-[var(--text-muted)]">
               {t("selectedFilesCount", {
                 selected: selectedWorkingPaths.length,
@@ -1421,10 +1541,7 @@ export function ReviewTab({
                         <span className="font-semibold text-[var(--text-primary)]">
                           {t("turnLabel", { seq: seqLabel })}
                         </span>
-                        <span className="font-mono text-[10px] tabular-nums">
-                          <span className="text-[var(--status-success)]">+{group.add}</span>{" "}
-                          <span className="text-[var(--status-error)]">-{group.del}</span>
-                        </span>
+                        {renderDiffStatPair(group.add, group.del)}
                       </div>
                       <div className="flex items-center gap-1">
                         <button
@@ -1520,10 +1637,7 @@ export function ReviewTab({
                                   {fileCommentCount}
                                 </span>
                               )}
-                              <span className="font-mono text-[10.5px] tabular-nums">
-                                <span className="text-[var(--status-success)]">+{stats.add}</span>{" "}
-                                <span className="text-[var(--status-error)]">-{stats.del}</span>
-                              </span>
+                              {renderDiffStatPair(stats.add, stats.del, "text-[10.5px]")}
                               {snap.rolledBack ? (
                                 <span className="rounded bg-[var(--ds-tile)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                                   {t("rolledBackTag")}
@@ -1618,10 +1732,7 @@ export function ReviewTab({
                           {fileCommentCount}
                         </span>
                       )}
-                      <span className="font-mono text-[10.5px] tabular-nums">
-                        <span className="text-[var(--status-success)]">+{stats.add}</span>{" "}
-                        <span className="text-[var(--status-error)]">-{stats.del}</span>
-                      </span>
+                      {renderDiffStatPair(stats.add, stats.del, "text-[10.5px]")}
                       <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100" />
                     </div>
                   </button>
@@ -1643,20 +1754,18 @@ export function ReviewTab({
   const handleDispatchDeliveryPrompt = (prompt: string) => {
     const trimmed = prompt.trim();
     if (!trimmed) return;
-    if (sessionId) {
-      void window.agyDesktop.agent
-        .sendPrompt({ sessionId, text: trimmed })
-        .then(() => {
-          showToast(t("gitDeliveryPromptSentToast"), "success");
-        })
-        .catch(() => {
-          insertComposerText(trimmed);
-          showToast(t("gitDeliveryPromptInsertedToast"), "info");
-        });
-    } else {
+    if (!sessionId) {
       insertComposerText(trimmed);
       showToast(t("gitDeliveryPromptInsertedToast"), "info");
+      return;
     }
+    void window.agyDesktop.agent
+      .sendPrompt({ sessionId, text: trimmed })
+      .then(() => showToast(t("gitDeliveryPromptSentToast"), "success"))
+      .catch(() => {
+        insertComposerText(trimmed);
+        showToast(t("gitDeliveryPromptInsertedToast"), "info");
+      });
   };
 
   return (
@@ -1669,58 +1778,32 @@ export function ReviewTab({
         <GitBranchSwitcherBar projectPath={projectPath} onBranchChanged={() => void load()} />
       )}
 
-      {/* Primary Delivery Mode Switch: Diff | Delivery & PR | Commit History */}
+      {/* Primary Delivery Mode Switch: Diff | Delivery & PR | Issues | Commit History */}
       {isGitRepo && projectPath && (
         <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5">
           <div className="inline-flex min-w-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => setPanelTab("diff")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
-                panelTab === "diff"
-                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <GitCommit className="h-3 w-3" />
-              <span className="truncate">{t("gitTabDiff")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPanelTab("delivery")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
-                panelTab === "delivery"
-                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <GitPullRequest className="h-3 w-3" />
-              <span className="truncate">{t("gitTabDelivery")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPanelTab("issues")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
-                panelTab === "issues"
-                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <GitBranch className="h-3 w-3" />
-              <span className="truncate">工单</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPanelTab("history")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
-                panelTab === "history"
-                  ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <History className="h-3 w-3" />
-              <span className="truncate">{t("gitTabHistory")}</span>
-            </button>
+            {(
+              [
+                { id: "diff", label: t("gitTabDiff"), Icon: GitCommit },
+                { id: "delivery", label: t("gitTabDelivery"), Icon: GitPullRequest },
+                { id: "issues", label: "工单", Icon: GitBranch },
+                { id: "history", label: t("gitTabHistory"), Icon: History },
+              ] as const
+            ).map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setPanelTab(id)}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+                  panelTab === id
+                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Icon className="h-3 w-3" />
+                <span className="truncate">{label}</span>
+              </button>
+            ))}
           </div>
         </div>
       )}
@@ -1748,46 +1831,41 @@ export function ReviewTab({
           {/* Single-Row Minimal Industrial Toolbar */}
           <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-2">
             <div className="inline-flex min-w-0 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => {
-                  setSubMode("turns");
-                  setSelectedId(null);
-                }}
-                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
-                  subMode === "turns"
-                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <span className="truncate">{t("turnHistory")}</span>
-                <span className="font-mono text-[10px] opacity-75 tabular-nums">
-                  {snapshots.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSubMode("working");
-                  setSelectedId(null);
-                }}
-                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
-                  subMode === "working"
-                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <span className="truncate">{t("workingTree")}</span>
-                <span className="font-mono text-[10px] opacity-75 tabular-nums">
-                  {workingDiffs.length}
-                </span>
-              </button>
+              {(
+                [
+                  { mode: "turns", label: t("turnHistory"), count: snapshots.length },
+                  { mode: "working", label: t("workingTree"), count: workingDiffs.length },
+                ] as const
+              ).map(({ mode, label, count }) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => {
+                    setSubMode(mode);
+                    setSelectedId(null);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+                    subMode === mode
+                      ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <span className="truncate">{label}</span>
+                  <span className="font-mono text-[10px] opacity-75 tabular-nums">{count}</span>
+                </button>
+              ))}
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
+              <IgnoreWhitespaceButton
+                active={ignoreWhitespace}
+                onToggle={handleToggleIgnoreWhitespace}
+                compact={!isWidePane}
+                isZh={isZh}
+              />
               <DiffModeSwitch
                 viewMode={diffViewMode}
-                onChange={setDiffViewMode}
+                onChange={handleDiffViewModeChange}
                 compact={!isWidePane}
               />
               <button

@@ -3,15 +3,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BuiltInBrowserMcpServer,
   selectMcpToolsForSession,
-} from "../electron/main/builtInBrowserMcp.ts";
+} from "../../server/src/builtInBrowserMcp.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import {
   assertTargetWithinCallerLimits,
   McpSessionTokenRegistry,
   resolveDelegatedModes,
   SessionOrchestrationMcpService,
-} from "../electron/main/sessionOrchestrationMcp.ts";
-import { formatWorkerDisplayName } from "../src/features/work-panel/workerInspectorUtils.ts";
+} from "../../server/src/sessionOrchestrationMcp.ts";
+import { formatWorkerDisplayName } from "../../web/src/features/work-panel/workerInspectorUtils.ts";
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {
   const now = Date.now();

@@ -8,6 +8,7 @@ export interface SplitDiffRow {
   key: string;
   left: ParsedDiffLine | null;
   right: ParsedDiffLine | null;
+  whitespaceOnly?: boolean;
 }
 
 /**
@@ -27,7 +28,12 @@ export function buildSplitDiffRows(lines: readonly ParsedDiffLine[]): SplitDiffR
       continue;
     }
     if (cur.kind === "context" || cur.kind === "meta") {
-      rows.push({ key: `ctx:${cur.id}`, left: cur, right: cur });
+      rows.push({
+        key: `ctx:${cur.id}`,
+        left: cur,
+        right: cur,
+        whitespaceOnly: cur.whitespaceOnly,
+      });
       i += 1;
       continue;
     }

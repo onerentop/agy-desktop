@@ -25,18 +25,18 @@ vi.mock("electron", () => ({
   WebContentsView: class MockWebContentsView {},
 }));
 
-import { BuiltInBrowserMcpServer } from "../electron/main/builtInBrowserMcp.ts";
-import { ComputerUseService } from "../electron/main/computerUseService.ts";
-import { computeStorageInfo, relocateDataDir } from "../electron/main/dataRelocation.ts";
-import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
+import { BuiltInBrowserMcpServer } from "../../server/src/builtInBrowserMcp.ts";
+import { ComputerUseService } from "../../server/src/computerUseService.ts";
+import { computeStorageInfo, relocateDataDir } from "../../server/src/dataRelocation.ts";
+import { LanWebUiServer } from "../../server/src/lanWebUiServer.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import {
   buildEffectivePrompt,
   inferModeRunStage,
   resolvePostTurnModeRunAction,
-} from "../electron/main/promptContext.ts";
-import { buildSshArgs, escapeRemoteShellPath } from "../electron/main/remoteSshService.ts";
-import { SecretStore } from "../electron/main/secrets.ts";
+} from "../../server/src/promptContext.ts";
+import { buildSshArgs, escapeRemoteShellPath } from "../../server/src/remoteSshService.ts";
+import { SecretStore } from "../../server/src/secrets.ts";
 
 const tempDirs: string[] = [];
 const activeServers: Array<{ stop: () => Promise<unknown> }> = [];

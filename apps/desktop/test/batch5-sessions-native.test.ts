@@ -3,12 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import type { Project, Session, TranscriptBlock, Turn } from "@agy-desktop/shared";
 import { describe, expect, it, vi } from "vitest";
-import type { RustHostClient } from "../electron/main/hostClient.ts";
+import type { RustHostClient } from "../../server/src/hostClient.ts";
 import {
   formatSessionAsJson,
   formatSessionAsMarkdown,
   sanitizeExportFilename,
-} from "../electron/main/sessionExport.ts";
+} from "../../server/src/sessionExport.ts";
 import {
   importExternalSessionsToHost,
   parseAntigravityCliSession,
@@ -17,7 +17,7 @@ import {
   parseOpenCodeJson,
   parsePiJsonl,
   scanLocalExternalSessions,
-} from "../electron/main/sessionImport.ts";
+} from "../../server/src/sessionImport.ts";
 import {
   findKeybindingConflict,
   formatKeybindingDisplay,
@@ -26,7 +26,7 @@ import {
   resolveKeybinding,
   shouldMatchCommandPaletteFallbackAlias,
   toElectronAccelerator,
-} from "../src/lib/keybindings.ts";
+} from "../../web/src/lib/keybindings.ts";
 
 describe("Batch 5 session export (Markdown & JSON)", () => {
   const sampleSession: Session = {

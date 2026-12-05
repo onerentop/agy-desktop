@@ -5,11 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BuiltInBrowserMcpServer,
   validateMcpHttpSecurityHeaders,
-} from "../electron/main/builtInBrowserMcp.ts";
-import { ComputerUseService } from "../electron/main/computerUseService.ts";
-import { assertTrustedIpcSender, resolveLocalImageToDataUrl } from "../electron/main/ipc.ts";
-import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
-import { PrAutoFixService } from "../electron/main/prAutoFixService.ts";
+} from "../../server/src/builtInBrowserMcp.ts";
+import { ComputerUseService } from "../../server/src/computerUseService.ts";
+import { assertTrustedIpcSender, resolveLocalImageToDataUrl } from "../../server/src/ipc.ts";
+import { LanWebUiServer } from "../../server/src/lanWebUiServer.ts";
+import { PrAutoFixService } from "../../server/src/prAutoFixService.ts";
 import { normalizeLocalPreviewFilePath } from "../electron/main/previewArtifactProtocol.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import { sanitizePreviewUrl } from "../electron/main/previewView.ts";
@@ -20,7 +20,7 @@ import {
   isAppRendererOrigin,
   PREVIEW_SESSION_PARTITION,
 } from "../electron/main/security.ts";
-import { buildGenUiSrcDoc, enforceHtmlCsp, GENUI_SANDBOX_CSP } from "../src/lib/genUiUtils.ts";
+import { buildGenUiSrcDoc, enforceHtmlCsp, GENUI_SANDBOX_CSP } from "../../web/src/lib/genUiUtils.ts";
 
 function createMinimalBrowserController(): PreviewBrowserController {
   const tab = {
@@ -613,6 +613,21 @@ describe("Security Hardening: Electron Permissions, CSP, MCP Headers, GenUI & LA
       expect(() =>
         assertTrustedIpcSender({ senderFrame: { url: "file:///tmp/evil.html" } }),
       ).toThrow(/rejected/i);
+
+      // Dev mode: assertTrustedIpcSender accepts ELECTRON_RENDERER_URL origin and rejects others
+      process.env.ELECTRON_RENDERER_URL = "http://localhost:5173";
+      expect(() =>
+        assertTrustedIpcSender({ senderFrame: { url: "http://localhost:5173/" } }),
+      ).not.toThrow();
+      expect(() =>
+        assertTrustedIpcSender({ senderFrame: { url: "http://localhost:5173/?view=launcher" } }),
+      ).not.toThrow();
+      expect(() =>
+        assertTrustedIpcSender({ senderFrame: { url: "http://localhost:5174/" } }),
+      ).toThrow(/rejected/i);
+      expect(() =>
+        assertTrustedIpcSender({ senderFrame: { url: "https://evil.example/" } }),
+      ).toThrow(/rejected/i);
     } finally {
       if (prevDevUrl === undefined) delete process.env.ELECTRON_RENDERER_URL;
       else process.env.ELECTRON_RENDERER_URL = prevDevUrl;
@@ -646,7 +661,8 @@ describe("Security Hardening: Electron Permissions, CSP, MCP Headers, GenUI & LA
     const base = `http://127.0.0.1:${status.port}`;
 
     const spaHtml = await (await fetch(`${base}/`)).text();
-    expect(spaHtml).toContain("escapeHtml(b.role)");
+    expect(spaHtml).toContain("<!doctype html>");
+    expect(spaHtml).not.toContain("allow-same-origin");
 
     // Cross-origin pairing rejected with 403
     const crossOriginPair = await fetch(`${base}/api/pair`, {

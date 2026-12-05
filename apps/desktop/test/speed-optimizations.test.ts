@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isMutatingToolCall, settleTodosOnTurnEnd } from "../electron/main/agentBridge.ts";
+import { isMutatingToolCall, settleTodosOnTurnEnd } from "../../server/src/agentBridge.ts";
 import {
   BuiltInBrowserMcpServer,
   MCP_TOOL_CALL_NAME,
@@ -7,14 +7,14 @@ import {
   ORCHESTRATOR_ENTER_PLAN_TOOL_NAME,
   ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
   selectMcpToolsForSession,
-} from "../electron/main/builtInBrowserMcp.ts";
+} from "../../server/src/builtInBrowserMcp.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import {
   buildEffectivePrompt,
   hasStrictOutputConstraint,
   isTrivialQuickPrompt,
-} from "../electron/main/promptContext.ts";
-import { McpSessionTokenRegistry } from "../electron/main/sessionOrchestrationMcp.ts";
+} from "../../server/src/promptContext.ts";
+import { McpSessionTokenRegistry } from "../../server/src/sessionOrchestrationMcp.ts";
 
 describe("speed optimization helpers", () => {
   const servers: BuiltInBrowserMcpServer[] = [];

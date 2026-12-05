@@ -2,6 +2,8 @@ import type { RemoteDirEntry, RemoteHost, RemoteHostAuthKind } from "@agy-deskto
 import {
   CheckCircle2,
   FolderOpen,
+  Globe,
+  Laptop,
   Link2,
   Plus,
   RefreshCw,
@@ -11,6 +13,12 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  getActiveTransportInfo,
+  switchToLocalElectron,
+  switchToRemoteServer,
+} from "../../lib/transport/agyTransport.ts";
+import { pairWithRemoteServer } from "../../lib/transport/connectionTarget.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 
 export function RemoteHostsSection() {
@@ -19,6 +27,16 @@ export function RemoteHostsSection() {
   const refreshRemoteHosts = useAppStore((s) => s.refreshRemoteHosts);
   const refreshProjectsAndSessions = useAppStore((s) => s.refreshProjectsAndSessions);
   const showToast = useAppStore((s) => s.showToast);
+
+  const transportInfo = getActiveTransportInfo();
+  const isRemoteControlPlane = transportInfo.mode === "http";
+  const currentRemoteUrl =
+    transportInfo.baseUrl ||
+    (typeof window !== "undefined" && window.location?.origin ? window.location.origin : "");
+
+  const [cpServerUrl, setCpServerUrl] = useState(transportInfo.baseUrl);
+  const [cpPairingCode, setCpPairingCode] = useState("");
+  const [cpConnecting, setCpConnecting] = useState(false);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -155,8 +173,107 @@ export function RemoteHostsSection() {
     }
   };
 
+  const handleConnectControlPlane = async () => {
+    const trimmedUrl = cpServerUrl.trim();
+    const trimmedCode = cpPairingCode.trim();
+    if (!trimmedUrl || !trimmedCode) return;
+    setCpConnecting(true);
+    try {
+      const deviceName = transportInfo.isElectron ? "AGY Desktop" : "AGY Web Client";
+      const paired = await pairWithRemoteServer(trimmedUrl, trimmedCode, deviceName);
+      showToast(t("cpSwitchedRemoteToast", { url: paired.baseUrl }), "success");
+      switchToRemoteServer(paired.baseUrl, paired.token, paired.label);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setCpConnecting(false);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-4">
+      {/* Control Plane Connection Mode (Local Electron IPC vs Remote AGY Server) */}
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+              {isRemoteControlPlane ? (
+                <Globe className="h-4 w-4 text-[var(--status-info)]" />
+              ) : (
+                <Laptop className="h-4 w-4 text-[var(--status-success)]" />
+              )}
+              <span>{t("cpSectionTitle")}</span>
+            </div>
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">{t("cpSectionSubtitle")}</p>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+              isRemoteControlPlane
+                ? "border-[var(--status-info-border)] bg-[var(--status-info-soft)] text-[var(--status-info)]"
+                : "border-[var(--status-success-border)] bg-[var(--status-success-soft)] text-[var(--status-success)]"
+            }`}
+          >
+            {isRemoteControlPlane ? t("cpModeRemoteBadge") : t("cpModeLocalBadge")}
+          </span>
+        </div>
+
+        <div className="mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[var(--text-secondary)]">{t("cpCurrentEndpointLabel")}</span>
+            <span className="font-mono text-[11.5px] text-[var(--text-primary)]">
+              {isRemoteControlPlane ? currentRemoteUrl : t("cpLocalIpcEndpoint")}
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <label className="flex flex-col gap-1 text-xs sm:col-span-2">
+            <span className="text-[var(--text-secondary)]">{t("cpServerUrlLabel")}</span>
+            <input
+              type="url"
+              value={cpServerUrl}
+              onChange={(e) => setCpServerUrl(e.target.value)}
+              placeholder="http://192.168.1.50:3890"
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs">
+            <span className="text-[var(--text-secondary)]">{t("cpPairingCodeLabel")}</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={12}
+              value={cpPairingCode}
+              onChange={(e) => setCpPairingCode(e.target.value)}
+              placeholder={t("cpPairingCodePlaceholder")}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs tracking-widest text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+            />
+          </label>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={cpConnecting || !cpServerUrl.trim() || !cpPairingCode.trim()}
+            onClick={() => void handleConnectControlPlane()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+          >
+            <Globe className="h-3.5 w-3.5" />
+            <span>{cpConnecting ? t("cpConnecting") : t("cpSwitchToRemoteBtn")}</span>
+          </button>
+          {transportInfo.isElectron && isRemoteControlPlane && (
+            <button
+              type="button"
+              onClick={() => switchToLocalElectron()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Laptop className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              <span>{t("cpSwitchToLocalBtn")}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
       <div>
         <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
           <Server className="h-4 w-4 text-[var(--text-secondary)]" />

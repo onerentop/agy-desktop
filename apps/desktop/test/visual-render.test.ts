@@ -17,16 +17,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BuiltInBrowserMcpServer,
   selectMcpToolsForSession,
-} from "../electron/main/builtInBrowserMcp.ts";
-import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
+} from "../../server/src/builtInBrowserMcp.ts";
+import { LanWebUiServer } from "../../server/src/lanWebUiServer.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
-import { buildEffectivePrompt } from "../electron/main/promptContext.ts";
-import { VisualRenderStore } from "../electron/main/visualRenderStore.ts";
+import { buildEffectivePrompt } from "../../server/src/promptContext.ts";
+import { VisualRenderStore } from "../../server/src/visualRenderStore.ts";
 import {
   partitionLiveVisualRenders,
   projectTranscriptSegments,
-} from "../src/features/chat/turnProcessModel.ts";
-import { buildGenUiSrcDoc, enforceHtmlCsp, GENUI_SANDBOX_CSP } from "../src/lib/genUiUtils.ts";
+} from "../../web/src/features/chat/turnProcessModel.ts";
+import { buildGenUiSrcDoc, enforceHtmlCsp, GENUI_SANDBOX_CSP } from "../../web/src/lib/genUiUtils.ts";
 
 // Valid 1x1 transparent PNG
 const SAMPLE_PNG_BASE64 =
@@ -577,7 +577,7 @@ describe("Visual Replies Stage 1 — shared visualRender, VisualRenderStore, MCP
     expect(enforceHtmlCsp("<head></head><body>hi</body>")).toContain(GENUI_SANDBOX_CSP);
 
     for (const rel of ["src/features/chat/VisualRenderCard.tsx", "src/components/GenUiCard.tsx"]) {
-      const src = fs.readFileSync(path.resolve(process.cwd(), rel), "utf8");
+      const src = fs.readFileSync(path.resolve(import.meta.dirname, "../../web", rel), "utf8");
       expect(src, `${rel} must never use allow-same-origin`).not.toContain("allow-same-origin");
       const sandboxes = [...src.matchAll(/sandbox="([^"]*)"/g)].map((m) => m[1]);
       expect(sandboxes.length).toBeGreaterThanOrEqual(2);

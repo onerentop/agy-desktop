@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { canonicalizeMcpTools, compactMcpToolText } from "../electron/main/builtInBrowserMcp.ts";
-import { highlightCodeLazy, normalizeHighlightLanguage } from "../src/lib/lazyHighlight.ts";
+import { canonicalizeMcpTools, compactMcpToolText } from "../../server/src/builtInBrowserMcp.ts";
+import { highlightCodeLazy, normalizeHighlightLanguage } from "../../web/src/lib/lazyHighlight.ts";
 import {
   computeTranscriptWindow,
   evaluateCompactionSuggestion,
   splitStableMarkdownBlocks,
-} from "../src/lib/markdownStreaming.ts";
+} from "../../web/src/lib/markdownStreaming.ts";
 
 describe("Streaming Markdown block splitting & compaction suggestion", () => {
   it("splits completed top-level Markdown blocks while keeping fenced code and math intact", () => {

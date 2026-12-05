@@ -1830,6 +1830,28 @@ export const zhCN = {
   sshEmpty: "尚未登记 SSH 远程主机。",
   sshBadgePrefix: "SSH",
 
+  // Control Plane Thin Client & Web Pairing
+  cpSectionTitle: "控制面连接模式（本机内核 / 远程 AGY Server）",
+  cpSectionSubtitle:
+    "支持在本机 Electron IPC 内核与远程 AGY Server（HTTP + SSE Thin Client）之间一键切换",
+  cpModeLocalBadge: "本机内核 (IPC)",
+  cpModeRemoteBadge: "远程 AGY Server",
+  cpCurrentEndpointLabel: "当前连接目标",
+  cpLocalIpcEndpoint: "本机 Electron IPC 内核",
+  cpGateTitle: "连接到 AGY 控制面服务器",
+  cpGateSubtitle: "请输入 AGY Server 地址与 6 位一次性配对码以完成鉴权。",
+  cpProbingServer: "正在检测 AGY Server 连接状态…",
+  cpServerUrlLabel: "远程 Server 地址",
+  cpPairingCodeLabel: "6 位配对码",
+  cpPairingCodePlaceholder: "123456",
+  cpConnectBtn: "配对并连接",
+  cpConnecting: "连接中…",
+  cpSwitchToRemoteBtn: "一键连接远程 Server",
+  cpSwitchToLocalBtn: "切回本机内核",
+  cpSwitchedRemoteToast: "已连接远程 AGY Server：{{url}}",
+  cpAuthExpired: "会话已失效或未鉴权，请重新输入配对码。",
+  cpCodeRequired: "请输入 6 位配对码。",
+
   computerTitle: "桌面感知与窗口聚焦引擎（Desktop Vision & Focus）",
   computerSubtitle:
     "支持受控截屏、窗口枚举、窗口切焦与打开链接（不含系统级鼠标键盘模拟）；配备 Rust 进程硬黑名单、自我目标防护与限时限步租约",
@@ -1892,4 +1914,17 @@ export const zhCN = {
   auditCategoryLan: "局域网",
   auditCategoryRemote: "远程 SSH",
   auditCategoryComputer: "Computer Use",
+
+  // Mid-thread backend switcher
+  backendChipTitleBlank: "当前后端：{{label}}（点击切换）",
+  backendChipTitleActive: "当前会话后端：{{label}}（支持会话中途切换并携带上下文）",
+  backendChipRunningDisabled: "当前轮次运行中，请先停止后再切换后端",
+  backendMenuTitleBlank: "选择本次会话后端",
+  backendMenuTitleSwitch: "切换当前会话后端（保留上下文）",
+  backendCurrentBadge: "当前",
+  backendSwitchedBlankToast: "已切换至 {{label}}",
+  backendSwitchedCarryContextToast: "已切换至 {{label}}，下一轮将自动携带当前上下文继续",
+  backendNewSessionWithOther: "用其他后端新建空白会话",
+  backendNewSessionCreatedToast: "已使用 {{label}} 新建空白会话",
+  backendManageAction: "管理 ACP 运行时后端...",
 };

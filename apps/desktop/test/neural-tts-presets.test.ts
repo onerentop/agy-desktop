@@ -9,13 +9,13 @@ import {
   SYSTEM_DEFAULT_TTS_VOICE_ID,
 } from "@agy-desktop/shared";
 import { describe, expect, it, vi } from "vitest";
-import { LanWebUiServer } from "../electron/main/lanWebUiServer.ts";
+import { LanWebUiServer } from "../../server/src/lanWebUiServer.ts";
 import {
   formatEdgeTtsRate,
   resolveEdgeShortVoiceName,
   VoiceService,
-} from "../electron/main/voiceService.ts";
-import { getVoiceSampleText, shouldUseNeuralTtsVoice } from "../src/features/voice/ttsPlayer.ts";
+} from "../../server/src/voiceService.ts";
+import { getVoiceSampleText, shouldUseNeuralTtsVoice } from "../../web/src/features/voice/ttsPlayer.ts";
 
 describe("Preset Neural TTS Voices & VoiceService.synthesizeSpeech", () => {
   it("exposes 12 unique preset neural voices including Mandarin, dialects, Cantonese, Taiwan, and English", () => {

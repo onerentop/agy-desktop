@@ -4,14 +4,14 @@ import path from "node:path";
 import type { Session, TranscriptBlock } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
 import { buildSessionExportHtml } from "../electron/main/sessionExportRender.ts";
-import { searchWorkspaceContent } from "../electron/main/workspaceContentSearch.ts";
+import { searchWorkspaceContent } from "../../server/src/workspaceContentSearch.ts";
 import {
   buildQuoteMarkdown,
   buildSelectionActionPrompt,
-} from "../src/features/chat/SelectionQuoteBar.tsx";
-import { parseUnifiedDiff } from "../src/features/work-panel/diffReviewUtils.ts";
-import { buildSplitDiffRows } from "../src/features/work-panel/splitDiffUtils.ts";
-import { parseAnsiSegments, stripAnsiCodes } from "../src/features/work-panel/TerminalDrawer.tsx";
+} from "../../web/src/features/chat/SelectionQuoteBar.tsx";
+import { parseUnifiedDiff } from "../../web/src/features/work-panel/diffReviewUtils.ts";
+import { buildSplitDiffRows } from "../../web/src/features/work-panel/splitDiffUtils.ts";
+import { parseAnsiSegments, stripAnsiCodes } from "../../web/src/features/work-panel/TerminalDrawer.tsx";
 
 describe("P0-1: Selection quote / ask / translate helpers", () => {
   it("quotes multi-line selections cleanly as Markdown blockquotes", () => {

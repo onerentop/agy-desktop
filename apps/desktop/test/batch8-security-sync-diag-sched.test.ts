@@ -25,12 +25,12 @@ import {
   relocateDataDirAsync,
   resetDataDirToDefault,
   validateRelocationTarget,
-} from "../electron/main/dataRelocation.ts";
+} from "../../server/src/dataRelocation.ts";
 import {
   DiagnosticsLogger,
   redactLogLine,
   scanCrashDumps,
-} from "../electron/main/diagnosticsLogger.ts";
+} from "../../server/src/diagnosticsLogger.ts";
 import {
   assertSafeMcpProbeUrl,
   ExtensionsService,
@@ -38,8 +38,8 @@ import {
   normalizeAndValidateProjectSkillRelPath,
   resolveInsideDir,
   resolveWindowsExecutableFromPath,
-} from "../electron/main/extensionsService.ts";
-import { checkConcurrencyBudget } from "../electron/main/orchestratorService.ts";
+} from "../../server/src/extensionsService.ts";
+import { checkConcurrencyBudget } from "../../server/src/orchestratorService.ts";
 import {
   assertSafeS3EndpointUrl,
   buildS3ObjectUrl,
@@ -49,16 +49,16 @@ import {
   pushVaultToS3,
   signS3Request,
   testS3Connection,
-} from "../electron/main/s3SigV4.ts";
-import { McpRugPullGuard } from "../electron/main/mcpRugPullGuard.ts";
-import { VaultSyncService } from "../electron/main/vaultSyncService.ts";
+} from "../../server/src/s3SigV4.ts";
+import { McpRugPullGuard } from "../../server/src/mcpRugPullGuard.ts";
+import { VaultSyncService } from "../../server/src/vaultSyncService.ts";
 import {
   createZipBuffer,
   extractZipSafely,
   MAX_ZIP_ARCHIVE_BYTES,
   validateSafeZipEntryPath,
-} from "../electron/main/zipInstall.ts";
-import { computeScheduleStats, projectCalendarMonth } from "../src/lib/scheduleCalendar.ts";
+} from "../../server/src/zipInstall.ts";
+import { computeScheduleStats, projectCalendarMonth } from "../../web/src/lib/scheduleCalendar.ts";
 
 const tempDirs: string[] = [];
 

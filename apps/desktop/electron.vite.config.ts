@@ -24,10 +24,11 @@ export default defineConfig({
     build: {
       minify: true,
       sourcemap: false,
-      externalizeDeps: {
-        exclude: ["@agy-desktop/shared"],
-      },
+      // Sandboxed Electron preload scripts may ONLY require("electron"); never emit
+      // external require("<npm-pkg>") calls (e.g. require("zod")) into out/preload/index.cjs.
+      externalizeDeps: false,
       rollupOptions: {
+        external: ["electron"],
         input: {
           index: resolve(__dirname, "electron/preload/index.ts"),
         },
@@ -39,14 +40,15 @@ export default defineConfig({
     },
   },
   renderer: {
-    root: resolve(__dirname, "."),
+    root: resolve(__dirname, "../web"),
     build: {
+      outDir: resolve(__dirname, "out/renderer"),
       minify: true,
       sourcemap: false,
       target: "chrome134",
       rolldownOptions: {
         input: {
-          index: resolve(__dirname, "index.html"),
+          index: resolve(__dirname, "../web/index.html"),
         },
         output: {
           codeSplitting: {

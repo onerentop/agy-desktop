@@ -1,5 +1,6 @@
 import type { AppConfig, PluginReview, PrismPalette, QuotaStatus } from "@agy-desktop/shared";
 import { i18n } from "../../lib/i18n.ts";
+import { isRemoteHttpTransportMode } from "../../lib/transport/agyTransport.ts";
 import {
   applyDocumentTheme,
   applyFontScale,
@@ -79,7 +80,9 @@ export const createConfigSlice: AppSliceCreator<ConfigSlice> = (set, get) => ({
       void get().refreshQuotaStatus();
       void get().refreshNotifications();
       void get().refreshCustomModes();
-      void get().refreshLocalApps();
+      if (!isRemoteHttpTransportMode()) {
+        void get().refreshLocalApps();
+      }
       void get().refreshRemoteHosts();
       void get().refreshComputerPolicy();
       void get().loadBackends();
@@ -338,6 +341,10 @@ export const createConfigSlice: AppSliceCreator<ConfigSlice> = (set, get) => ({
   },
 
   refreshLocalApps: async (forceRefresh = false) => {
+    if (isRemoteHttpTransportMode()) {
+      set({ localApps: [] });
+      return;
+    }
     const localApps = await window.agyDesktop.localApps.list(forceRefresh).catch(() => []);
     set({ localApps });
   },

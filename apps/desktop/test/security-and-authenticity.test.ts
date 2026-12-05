@@ -9,42 +9,42 @@ import {
   isAcceptEditsAllowedToolCall,
   isDangerousAutoToolCall,
   resolveEffectiveSubagentPermissionMode,
-} from "../electron/main/agentBridge.ts";
-import { BotGatewayService } from "../electron/main/botGatewayService.ts";
-import { buildPriorHistoryReplay } from "../electron/main/compaction.ts";
+} from "../../server/src/agentBridge.ts";
+import { BotGatewayService } from "../../server/src/botGatewayService.ts";
+import { buildPriorHistoryReplay } from "../../server/src/compaction.ts";
 import {
   isBlockedDarwinFocusTarget,
   matchesBlockedProcessOrWindow,
-} from "../electron/main/computerUseService.ts";
-import { resolveRunnerInvocation } from "../electron/main/gitDeliveryService.ts";
-import { revertSingleGitHunk, validateWorktreeFolderPath } from "../electron/main/ipc.ts";
+} from "../../server/src/computerUseService.ts";
+import { resolveRunnerInvocation } from "../../server/src/gitDeliveryService.ts";
+import { revertSingleGitHunk, validateWorktreeFolderPath } from "../../server/src/ipc.ts";
 import {
   configureGlobalHooksDir,
   loadLifecycleHooks,
   resolveGlobalHooksPath,
-} from "../electron/main/lifecycleHooksService.ts";
+} from "../../server/src/lifecycleHooksService.ts";
 import { stripMarkdownForNotification } from "../electron/main/notificationService.ts";
-import { buildPrAutoFixPrompt } from "../electron/main/prAutoFixService.ts";
+import { buildPrAutoFixPrompt } from "../../server/src/prAutoFixService.ts";
 import { isAllowedPreviewNavigation, isBlockedPreviewHost } from "../electron/main/previewView.ts";
 import {
   buildAutoTitleLlmPrompt,
   buildEffectivePrompt,
   formatMemoriesWithBudget,
   sanitizeLlmAutoTitle,
-} from "../electron/main/promptContext.ts";
-import { RelayTunnelClient } from "../electron/main/relayClient.ts";
-import { SecretStore } from "../electron/main/secrets.ts";
+} from "../../server/src/promptContext.ts";
+import { RelayTunnelClient } from "../../server/src/relayClient.ts";
+import { SecretStore } from "../../server/src/secrets.ts";
 import { isAppRendererOrigin } from "../electron/main/security.ts";
 import {
   configureWorkspaceTrustStore,
   revokeWorkspaceScriptTrust,
   trustWorkspaceScript,
-} from "../electron/main/workspaceTrustService.ts";
-import { runWorktreeSetup } from "../electron/main/worktreeSetupService.ts";
+} from "../../server/src/workspaceTrustService.ts";
+import { runWorktreeSetup } from "../../server/src/worktreeSetupService.ts";
 import {
   buildSingleHunkPatch,
   parseUnifiedDiff,
-} from "../src/features/work-panel/diffReviewUtils.ts";
+} from "../../web/src/features/work-panel/diffReviewUtils.ts";
 
 const tempDirs: string[] = [];
 

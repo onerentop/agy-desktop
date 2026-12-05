@@ -20,7 +20,6 @@ import {
   ArrowUp,
   ChevronDown,
   ClipboardList,
-  Cpu,
   FileText,
   Folder,
   Link2,
@@ -46,6 +45,7 @@ import { extractEmbeddedClipboardImages } from "../../lib/richClipboard.ts";
 import { insertTextAtCursor } from "../../lib/voiceState.ts";
 import { type SessionDraft, useAppStore } from "../../stores/appStore.ts";
 import { PrismComposerMascots } from "../prism/index.ts";
+import { getProviderShortBadge } from "../settings/index.ts";
 import { VoiceOverlay } from "../voice/index.ts";
 import { ContextUsagePopover } from "./ContextUsagePopover.tsx";
 import { ImageGenPopover } from "./ImageGenPopover.tsx";
@@ -93,6 +93,7 @@ interface SessionContextChip {
 const EMPTY_DRAFT: SessionDraft = { text: "", attachments: [] };
 const EMPTY_QUEUED_PROMPTS: QueuedPromptItem[] = [];
 const EMPTY_INPUT_HISTORY: string[] = [];
+const EMPTY_CLIPBOARD_HISTORY: string[] = [];
 
 interface SlashMatchItem {
   name: string;
@@ -124,11 +125,25 @@ export const Composer = memo(function Composer({
   maxWidth?: number;
 }) {
   const { t } = useTranslation();
-  const config = useAppStore((s) => s.config);
+  const defaultBackendId = useAppStore((s) => s.config.defaultBackendId);
+  const agentBackends = useAppStore((s) => s.config.agentBackends);
+  const voiceEnabled = useAppStore((s) => Boolean(s.config.voice?.enabled));
+  const sessionOrchOverride = useAppStore(
+    (s) => s.config.sessionOrchestratorOverrides?.[session.id] ?? null,
+  );
+  const learnedBackendModelOptions = useAppStore((s) => s.config.learnedBackendModelOptions);
+  const orchestratorSettings = useAppStore((s) => s.config.orchestratorSettings);
+  const cachedCliModelLabels = useAppStore((s) => s.config.cachedCliModelLabels);
+  const defaultModelId = useAppStore((s) => s.config.defaultModelId);
+  const defaultThoughtLevel = useAppStore((s) => s.config.defaultThoughtLevel);
+  const fontScale = useAppStore((s) => s.config.fontScale);
+  const locale = useAppStore((s) => s.config.locale);
+  const enterToSend = useAppStore((s) => s.config.enterToSend);
+  const showFollowUpSuggestions = useAppStore((s) => s.config.showFollowUpSuggestions);
+  const clipboardHistory = useAppStore((s) => s.config.clipboardHistory ?? EMPTY_CLIPBOARD_HISTORY);
   const models = useAppStore((s) => s.models);
   const backendModels = useAppStore((s) => s.backendModels);
   const backends = useAppStore((s) => s.backends);
-  const sessions = useAppStore((s) => s.sessions);
   const jumpToSessionBlock = useAppStore((s) => s.jumpToSessionBlock);
   const availableCommands = useAppStore((s) => s.availableCommands);
   const skills = useAppStore((s) => s.skills);
@@ -157,6 +172,7 @@ export const Composer = memo(function Composer({
   const recordClipboardEntry = useAppStore((s) => s.recordClipboardEntry);
   const createSession = useAppStore((s) => s.createSession);
   const switchSessionBackend = useAppStore((s) => s.switchSessionBackend);
+  const refreshBackendModels = useAppStore((s) => s.refreshBackendModels);
   const openSettings = useAppStore((s) => s.openSettings);
   const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
   const showToast = useAppStore((s) => s.showToast);
@@ -173,10 +189,10 @@ export const Composer = memo(function Composer({
   const compactSession = useAppStore((s) => s.compactSession);
   const isCompacting = useAppStore((s) => s.compactingSessions[session.id] === true);
 
-  const effectiveBackendId = session.backendId ?? config.defaultBackendId ?? "antigravity";
+  const effectiveBackendId = session.backendId ?? defaultBackendId ?? "antigravity";
   const persistedBackendIds = useMemo(
-    () => new Set((config.agentBackends ?? []).map((b) => b.id)),
-    [config.agentBackends],
+    () => new Set((agentBackends ?? []).map((b) => b.id)),
+    [agentBackends],
   );
   const enabledConfiguredProviders = useMemo(
     () => backends.filter((b) => isConfiguredProviderInstance(b, persistedBackendIds) && b.enabled),
@@ -190,13 +206,14 @@ export const Composer = memo(function Composer({
     () => backends.find((b) => b.id === effectiveBackendId) ?? null,
     [backends, effectiveBackendId],
   );
-  const showBackendChip = effectiveBackendId !== "antigravity" || availableBackends.length > 1;
+  const showBackendChip =
+    enabledConfiguredProviders.length >= 2 || effectiveBackendId !== "antigravity";
   const isBlankSession = !hasAnyBlocks && !isRunning;
   const [largeTexts, setLargeTexts] = useState<LargeTextChip[]>([]);
   const [sessionChips, setSessionChips] = useState<SessionContextChip[]>([]);
   const [clipboardQuery, setClipboardQuery] = useState("");
   const [dictatingRequested, setDictatingRequested] = useState(false);
-  const dictating = dictatingRequested && Boolean(config.voice?.enabled) && !lockedByPendingPlan;
+  const dictating = dictatingRequested && voiceEnabled && !lockedByPendingPlan;
   const [steeringQueueId, setSteeringQueueId] = useState<string | null>(null);
 
   const text = draft.text;
@@ -225,7 +242,6 @@ export const Composer = memo(function Composer({
     return map;
   }, [backends]);
 
-  const sessionOrchOverride = config.sessionOrchestratorOverrides?.[session.id] ?? null;
   const isAgySessionBackend = effectiveBackendId === "antigravity";
   const resolvedBackendModelsMap = useMemo(() => {
     const map: Record<string, typeof models> = {};
@@ -236,7 +252,7 @@ export const Composer = memo(function Composer({
         agyModels: models,
         cachedBackendModels: backendModels,
         customModels: b.customModels,
-        learnedOptions: config.learnedBackendModelOptions?.[b.id],
+        learnedOptions: learnedBackendModelOptions?.[b.id],
       });
     }
     if (!map[effectiveBackendId]) {
@@ -246,7 +262,7 @@ export const Composer = memo(function Composer({
         agyModels: models,
         cachedBackendModels: backendModels,
         customModels: activeBackend?.customModels,
-        learnedOptions: config.learnedBackendModelOptions?.[effectiveBackendId],
+        learnedOptions: learnedBackendModelOptions?.[effectiveBackendId],
       });
     }
     return map;
@@ -257,7 +273,7 @@ export const Composer = memo(function Composer({
     effectiveBackendId,
     activeBackend?.kind,
     activeBackend?.customModels,
-    config.learnedBackendModelOptions,
+    learnedBackendModelOptions,
   ]);
   const currentBackendModels = resolvedBackendModelsMap[effectiveBackendId] ?? [];
   const agyOnlyModelIdSet = useMemo(
@@ -276,9 +292,9 @@ export const Composer = memo(function Composer({
   const selectableModels = useMemo(() => {
     const fullCatalog = buildSelectableModelCatalog(
       models,
-      config.orchestratorSettings,
+      orchestratorSettings,
       sessionOrchOverride,
-      config.cachedCliModelLabels,
+      cachedCliModelLabels,
       {
         sessionBackendId: effectiveBackendId,
         backendLabels,
@@ -304,9 +320,9 @@ export const Composer = memo(function Composer({
   }, [
     models,
     currentBackendModels,
-    config.orchestratorSettings,
+    orchestratorSettings,
     sessionOrchOverride,
-    config.cachedCliModelLabels,
+    cachedCliModelLabels,
     effectiveBackendId,
     backendLabels,
     isAgySessionBackend,
@@ -315,16 +331,16 @@ export const Composer = memo(function Composer({
   const activeModel = useMemo(() => {
     if (isAgySessionBackend) {
       return (
-        selectableModels.find((m) => m.id === (effectiveSessionModelId ?? config.defaultModelId)) ??
+        selectableModels.find((m) => m.id === (effectiveSessionModelId ?? defaultModelId)) ??
         selectableModels[0] ??
         null
       );
     }
     const targetId =
       effectiveSessionModelId ??
-      (isCustomOrchestratorModel(config.defaultModelId) ? config.defaultModelId : null);
+      (isCustomOrchestratorModel(defaultModelId) ? defaultModelId : null);
     return targetId ? (selectableModels.find((m) => m.id === targetId) ?? null) : null;
-  }, [isAgySessionBackend, selectableModels, effectiveSessionModelId, config.defaultModelId]);
+  }, [isAgySessionBackend, selectableModels, effectiveSessionModelId, defaultModelId]);
   const defaultModelChipLabel = isAgySessionBackend
     ? t("defaultModelLabel")
     : t("backendDefaultModelLabel");
@@ -343,9 +359,7 @@ export const Composer = memo(function Composer({
         ? activeModel.thoughtLevels
         : defaultBackendThoughtLevels;
   const activeThought = isAgySessionBackend
-    ? (thoughtLevels.find(
-        (l) => l.value === (session.thoughtLevel ?? config.defaultThoughtLevel),
-      ) ??
+    ? (thoughtLevels.find((l) => l.value === (session.thoughtLevel ?? defaultThoughtLevel)) ??
       thoughtLevels[0] ??
       null)
     : session.thoughtLevel
@@ -358,18 +372,18 @@ export const Composer = memo(function Composer({
     () =>
       resolveEffectiveOrchestratorPair({
         models,
-        settings: config.orchestratorSettings,
+        settings: orchestratorSettings,
         sessionOverride: sessionOrchOverride,
-        cliLabels: config.cachedCliModelLabels,
+        cliLabels: cachedCliModelLabels,
         sessionBackendId: effectiveBackendId,
         backendLabels,
         backendModels: resolvedBackendModelsMap,
       }),
     [
       models,
-      config.orchestratorSettings,
+      orchestratorSettings,
       sessionOrchOverride,
-      config.cachedCliModelLabels,
+      cachedCliModelLabels,
       effectiveBackendId,
       backendLabels,
       resolvedBackendModelsMap,
@@ -433,11 +447,11 @@ export const Composer = memo(function Composer({
     const el = textareaRef.current;
     if (!el || text.length < 0) return;
     el.style.height = "auto";
-    const lineHeight = 22.75 * (config.fontScale || 1);
+    const lineHeight = 22.75 * (fontScale || 1);
     const minHeight = Math.round(lineHeight * 3);
     const maxHeight = Math.round(lineHeight * 12 + 8);
     el.style.height = `${Math.max(minHeight, Math.min(el.scrollHeight, maxHeight))}px`;
-  }, [text, config.fontScale]);
+  }, [text, fontScale]);
 
   // Reset transient states when switching sessions
   useEffect(() => {
@@ -459,7 +473,7 @@ export const Composer = memo(function Composer({
       const cleanSid = refSessionId.trim();
       if (!cleanSid || cleanSid === session.id) return false;
       const key = refBlockId ? `${cleanSid}#${refBlockId}` : cleanSid;
-      const matched = sessions.find((s) => s.id === cleanSid);
+      const matched = useAppStore.getState().sessions.find((s) => s.id === cleanSid);
       const title = overrideTitle?.trim() || matched?.title || cleanSid.slice(0, 12);
       const uri = formatSessionContextUri(cleanSid, refBlockId);
       setSessionChips((prev) => {
@@ -468,7 +482,7 @@ export const Composer = memo(function Composer({
       });
       return true;
     },
-    [session.id, sessions],
+    [session.id],
   );
 
   // Consume external text insertions (e.g., Insert @path or cross-session URI from Work Panel)
@@ -583,8 +597,9 @@ export const Composer = memo(function Composer({
         };
       });
 
-    const sessionHits = sessions
-      .filter((s) => {
+    const sessionHits = useAppStore
+      .getState()
+      .sessions.filter((s) => {
         if (s.id === session.id || s.archived) return false;
         if (!activeAtQuery) return true;
         return (
@@ -610,7 +625,7 @@ export const Composer = memo(function Composer({
       }));
 
     return [...subHits, ...sessionHits];
-  }, [activeAtQuery, subagents, models, sessions, session.id, session.projectId]);
+  }, [activeAtQuery, subagents, models, session.id, session.projectId]);
 
   // Debounced workspace file/folder search IPC for `@` mentions with stale-request cancellation
   useEffect(() => {
@@ -699,7 +714,7 @@ export const Composer = memo(function Composer({
               style: "auto",
               referenceRole: "edit",
               hasReferenceImages: attachments.some((a) => a.type === "image"),
-              locale: config.locale,
+              locale,
             });
           }
 
@@ -850,9 +865,10 @@ export const Composer = memo(function Composer({
         if (pastedRefs.length > 0) {
           e.preventDefault();
           const titles: string[] = [];
+          const currentSessions = useAppStore.getState().sessions;
           for (const r of pastedRefs) {
             addSessionChip(r.sessionId, r.blockId);
-            const matched = sessions.find((s) => s.id === r.sessionId);
+            const matched = currentSessions.find((s) => s.id === r.sessionId);
             titles.push(matched?.title ?? r.sessionId.slice(0, 10));
           }
           // If the pasted text is a full clipboard handoff dump (`> agy-context://...`), absorb it into the live chip
@@ -1112,7 +1128,7 @@ export const Composer = memo(function Composer({
     //    - Shift+Ctrl+Enter / Shift+Cmd+Enter steers when Ctrl+Enter is configured as normal send
     if (e.key === "Enter" && isRunning) {
       const isAltSteer = e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey;
-      const isCtrlSteer = config.enterToSend
+      const isCtrlSteer = enterToSend
         ? (e.ctrlKey || e.metaKey) && !e.altKey
         : (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey;
       if (isAltSteer || isCtrlSteer) {
@@ -1124,7 +1140,7 @@ export const Composer = memo(function Composer({
 
     // 5. Enter-to-send preference
     if (e.key === "Enter") {
-      if (config.enterToSend) {
+      if (enterToSend) {
         if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
           void handleSend();
@@ -1149,18 +1165,18 @@ export const Composer = memo(function Composer({
         : t("modeAgent");
 
   const followUpSuggestions = useMemo(() => {
-    if (!config.showFollowUpSuggestions || isRunning || lockedByPendingPlan || !lastAssistantText) {
+    if (!showFollowUpSuggestions || isRunning || lockedByPendingPlan || !lastAssistantText) {
       return [];
     }
     return extractFollowUpSuggestions(lastAssistantText);
-  }, [config.showFollowUpSuggestions, isRunning, lockedByPendingPlan, lastAssistantText]);
+  }, [showFollowUpSuggestions, isRunning, lockedByPendingPlan, lastAssistantText]);
 
   const filteredClipboard = useMemo(() => {
     const q = clipboardQuery.trim().toLowerCase();
-    const list = config.clipboardHistory ?? [];
+    const list = clipboardHistory;
     if (!q) return list;
     return list.filter((item) => item.toLowerCase().includes(q));
-  }, [config.clipboardHistory, clipboardQuery]);
+  }, [clipboardHistory, clipboardQuery]);
 
   const permLabel =
     session.permissionMode === "accept-edits"
@@ -1595,7 +1611,7 @@ export const Composer = memo(function Composer({
               <Paperclip className="h-3.5 w-3.5" />
             </button>
 
-            {config.voice?.enabled && (
+            {voiceEnabled && (
               <button
                 type="button"
                 disabled={lockedByPendingPlan}
@@ -1621,14 +1637,14 @@ export const Composer = memo(function Composer({
                 aria-haspopup="dialog"
                 aria-expanded={openPopover === "clipboard"}
                 aria-label={t("clipboardHistoryTitle", {
-                  count: (config.clipboardHistory ?? []).length,
+                  count: clipboardHistory.length,
                 })}
                 onClick={() => {
                   setClipboardQuery("");
                   setOpenPopover(openPopover === "clipboard" ? null : "clipboard");
                 }}
                 title={t("clipboardHistoryTitle", {
-                  count: (config.clipboardHistory ?? []).length,
+                  count: clipboardHistory.length,
                 })}
                 className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${
                   openPopover === "clipboard"
@@ -1642,17 +1658,17 @@ export const Composer = memo(function Composer({
                 <div
                   role="dialog"
                   aria-label={t("clipboardHistoryTitle", {
-                    count: (config.clipboardHistory ?? []).length,
+                    count: clipboardHistory.length,
                   })}
                   className="absolute bottom-full left-0 z-40 mb-2 w-80 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
                 >
                   <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-2 text-[11px]">
                     <span className="font-semibold text-[var(--text-primary)]">
                       {t("clipboardHistoryTitle", {
-                        count: (config.clipboardHistory ?? []).length,
+                        count: clipboardHistory.length,
                       })}
                     </span>
-                    {(config.clipboardHistory ?? []).length > 0 && (
+                    {clipboardHistory.length > 0 && (
                       <button
                         type="button"
                         onClick={() => void updateConfig({ clipboardHistory: [] })}
@@ -1867,140 +1883,6 @@ export const Composer = memo(function Composer({
                 </div>
               )}
             </div>
-
-            {/* Multi-ACP Backend Badge & Switcher */}
-            {showBackendChip && (
-              <div className="relative shrink-0" data-composer-popover>
-                <button
-                  type="button"
-                  disabled={lockedByPendingPlan}
-                  aria-haspopup="menu"
-                  aria-expanded={openPopover === "backend"}
-                  title={
-                    isBlankSession
-                      ? `当前 ACP 后端：${activeBackend?.label ?? effectiveBackendId}（点击切换）`
-                      : `当前会话 ACP 后端：${activeBackend?.label ?? effectiveBackendId}（支持会话内无缝切换）`
-                  }
-                  onClick={() => setOpenPopover(openPopover === "backend" ? null : "backend")}
-                  className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
-                    openPopover === "backend"
-                      ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                      : effectiveBackendId !== "antigravity"
-                        ? "border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <Cpu className="h-3 w-3 shrink-0 opacity-75" />
-                  <span className="max-w-[96px] truncate">
-                    {activeBackend?.label ?? effectiveBackendId}
-                  </span>
-                  <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
-                </button>
-                {openPopover === "backend" && (
-                  <div
-                    role="menu"
-                    className="absolute bottom-full left-0 z-40 mb-2 w-64 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
-                  >
-                    <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      {isBlankSession ? "选择本次会话 ACP 后端" : "切换当前会话 ACP 后端"}
-                    </div>
-                    {(availableBackends.length > 0 ? availableBackends : backends).map((b) => {
-                      const isCurrent = b.id === effectiveBackendId;
-                      return (
-                        <button
-                          key={b.id}
-                          type="button"
-                          role="menuitem"
-                          disabled={!b.available || (!isCurrent && isRunning)}
-                          onClick={async () => {
-                            setOpenPopover(null);
-                            if (isCurrent) return;
-                            if (isRunning) {
-                              showToast("当前会话正在运行中，请先停止当前轮次再切换后端", "error");
-                              return;
-                            }
-                            try {
-                              await switchSessionBackend(session.id, b.id);
-                              showToast(
-                                isBlankSession
-                                  ? `已切换至 ${b.label}`
-                                  : `已将当前会话切换至 ${b.label}，下一轮将自动携带历史上下文续跑`,
-                                "info",
-                              );
-                            } catch (err) {
-                              showToast(err instanceof Error ? err.message : String(err), "error");
-                            }
-                          }}
-                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors disabled:opacity-40 ${
-                            isCurrent
-                              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                          }`}
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span
-                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                b.available
-                                  ? "bg-[var(--status-success)]"
-                                  : "bg-[var(--text-muted)]"
-                              }`}
-                            />
-                            <span className="truncate">{b.label}</span>
-                          </span>
-                          <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                            {isCurrent ? "当前" : b.kind}
-                          </span>
-                        </button>
-                      );
-                    })}
-                    {!isBlankSession && (
-                      <>
-                        <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={async () => {
-                            setOpenPopover(null);
-                            const nextBackend =
-                              availableBackends.find((b) => b.id !== effectiveBackendId) ??
-                              activeBackend;
-                            try {
-                              await createSession(session.projectId, {
-                                reuseEmpty: false,
-                                backendId: nextBackend?.id ?? effectiveBackendId,
-                              });
-                              showToast(
-                                `已使用 ${nextBackend?.label ?? effectiveBackendId} 新建空白会话`,
-                                "info",
-                              );
-                            } catch (err) {
-                              showToast(err instanceof Error ? err.message : String(err), "error");
-                            }
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        >
-                          <Plus className="h-3 w-3" />
-                          <span>用其他后端新建空白会话</span>
-                        </button>
-                      </>
-                    )}
-                    <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenPopover(null);
-                        openSettings("models-auth");
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      <Settings className="h-3 w-3" />
-                      <span>管理 ACP 运行时后端...</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
 
           <div className="flex min-w-0 shrink items-center gap-1">
@@ -2022,6 +1904,159 @@ export const Composer = memo(function Composer({
                 onClose={handleClosePopover}
               />
             </div>
+
+            {/* Quick Mid-Thread Agent Backend Switcher (adjacent to Model picker) */}
+            {showBackendChip && (
+              <div className="relative shrink-0" data-composer-popover>
+                <button
+                  type="button"
+                  disabled={lockedByPendingPlan || isRunning}
+                  aria-haspopup="menu"
+                  aria-expanded={openPopover === "backend"}
+                  title={
+                    isRunning
+                      ? t("backendChipRunningDisabled")
+                      : isBlankSession
+                        ? t("backendChipTitleBlank", {
+                            label: activeBackend?.label ?? effectiveBackendId,
+                          })
+                        : t("backendChipTitleActive", {
+                            label: activeBackend?.label ?? effectiveBackendId,
+                          })
+                  }
+                  onClick={() => setOpenPopover(openPopover === "backend" ? null : "backend")}
+                  className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
+                    openPopover === "backend"
+                      ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                      : effectiveBackendId !== "antigravity"
+                        ? "border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <span className="inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded bg-[var(--bg-hover)] px-1 font-mono text-[9.5px] font-semibold text-[var(--text-secondary)]">
+                    {getProviderShortBadge(activeBackend?.kind ?? "antigravity")}
+                  </span>
+                  <span className="max-w-[84px] truncate">
+                    {activeBackend?.label ?? effectiveBackendId}
+                  </span>
+                  <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+                </button>
+                {openPopover === "backend" && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 bottom-full z-40 mb-2 w-64 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                  >
+                    <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      {isBlankSession ? t("backendMenuTitleBlank") : t("backendMenuTitleSwitch")}
+                    </div>
+                    {(enabledConfiguredProviders.length > 0
+                      ? enabledConfiguredProviders
+                      : backends
+                    ).map((b) => {
+                      const isCurrent = b.id === effectiveBackendId;
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          role="menuitem"
+                          disabled={!b.available || (!isCurrent && isRunning)}
+                          onClick={async () => {
+                            setOpenPopover(null);
+                            if (isCurrent) return;
+                            if (isRunning) {
+                              showToast(t("backendChipRunningDisabled"), "error");
+                              return;
+                            }
+                            try {
+                              await switchSessionBackend(session.id, b.id);
+                              if (b.id !== "antigravity") {
+                                void refreshBackendModels(b.id).catch(() => {});
+                              }
+                              showToast(
+                                isBlankSession
+                                  ? t("backendSwitchedBlankToast", { label: b.label })
+                                  : t("backendSwitchedCarryContextToast", { label: b.label }),
+                                "info",
+                              );
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : String(err), "error");
+                            }
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors disabled:opacity-40 ${
+                            isCurrent
+                              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                b.available
+                                  ? "bg-[var(--status-success)]"
+                                  : "bg-[var(--text-muted)]"
+                              }`}
+                            />
+                            <span className="inline-flex h-4 min-w-[20px] shrink-0 items-center justify-center rounded bg-[var(--bg-hover)] px-1 font-mono text-[9.5px] font-semibold text-[var(--text-secondary)]">
+                              {getProviderShortBadge(b.kind)}
+                            </span>
+                            <span className="truncate">{b.label}</span>
+                          </span>
+                          <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                            {isCurrent ? t("backendCurrentBadge") : b.kind}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {!isBlankSession && (
+                      <>
+                        <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={async () => {
+                            setOpenPopover(null);
+                            const nextBackend =
+                              availableBackends.find((b) => b.id !== effectiveBackendId) ??
+                              activeBackend;
+                            try {
+                              await createSession(session.projectId, {
+                                reuseEmpty: false,
+                                backendId: nextBackend?.id ?? effectiveBackendId,
+                              });
+                              showToast(
+                                t("backendNewSessionCreatedToast", {
+                                  label: nextBackend?.label ?? effectiveBackendId,
+                                }),
+                                "info",
+                              );
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : String(err), "error");
+                            }
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>{t("backendNewSessionWithOther")}</span>
+                        </button>
+                      </>
+                    )}
+                    <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenPopover(null);
+                        openSettings("models-auth");
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <Settings className="h-3 w-3" />
+                      <span>{t("backendManageAction")}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Combined Model × Reasoning Chip */}
             <div className="relative min-w-0 shrink" data-composer-popover>

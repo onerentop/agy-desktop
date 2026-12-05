@@ -4,11 +4,11 @@ import path from "node:path";
 import type { AcpSessionRuntime } from "@agy-desktop/antigravity-acp";
 import { type AppConfig, AppConfigSchema, type McpServer } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentBridge } from "../electron/main/agentBridge.ts";
-import { ExtensionsService } from "../electron/main/extensionsService.ts";
-import type { RustHostClient } from "../electron/main/hostClient.ts";
-import { McpRugPullGuard } from "../electron/main/mcpRugPullGuard.ts";
-import type { SecretStore } from "../electron/main/secrets.ts";
+import { AgentBridge } from "../../server/src/agentBridge.ts";
+import { ExtensionsService } from "../../server/src/extensionsService.ts";
+import type { RustHostClient } from "../../server/src/hostClient.ts";
+import { McpRugPullGuard } from "../../server/src/mcpRugPullGuard.ts";
+import type { SecretStore } from "../../server/src/secrets.ts";
 import {
   buildAppCspHeader,
   getDefaultAppRendererIndexFileUrl,
@@ -107,10 +107,11 @@ describe("Security Guards & ACP Hot-Reload", () => {
     });
 
     it("guarantees visual sandbox iframes never grant allow-same-origin", () => {
+      const webRoot = path.resolve(DESKTOP_ROOT, "../web");
       const iframeFiles = [
-        path.join(DESKTOP_ROOT, "src/features/chat/VisualRenderCard.tsx"),
-        path.join(DESKTOP_ROOT, "src/components/GenUiCard.tsx"),
-        path.join(DESKTOP_ROOT, "src/features/extensions/SandboxedPluginFrame.tsx"),
+        path.join(webRoot, "src/features/chat/VisualRenderCard.tsx"),
+        path.join(webRoot, "src/components/GenUiCard.tsx"),
+        path.join(webRoot, "src/features/extensions/SandboxedPluginFrame.tsx"),
       ];
 
       for (const filePath of iframeFiles) {

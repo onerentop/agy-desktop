@@ -1888,6 +1888,28 @@ export const en = {
   sshEmpty: "No SSH remote hosts registered yet.",
   sshBadgePrefix: "SSH",
 
+  // Control Plane Thin Client & Web Pairing
+  cpSectionTitle: "Control Plane Connection Mode",
+  cpSectionSubtitle:
+    "Switch between the local Electron kernel (IPC) and a remote AGY Server (HTTP + SSE Thin Client)",
+  cpModeLocalBadge: "Local Kernel (IPC)",
+  cpModeRemoteBadge: "Remote AGY Server",
+  cpCurrentEndpointLabel: "Active Control Plane",
+  cpLocalIpcEndpoint: "Local Electron IPC",
+  cpGateTitle: "Connect to AGY Control Plane",
+  cpGateSubtitle: "Enter your AGY Server URL and one-time 6-digit pairing code to continue.",
+  cpProbingServer: "Checking AGY Server connection…",
+  cpServerUrlLabel: "AGY Server URL",
+  cpPairingCodeLabel: "6-Digit Pairing Code",
+  cpPairingCodePlaceholder: "123456",
+  cpConnectBtn: "Pair & Connect",
+  cpConnecting: "Connecting…",
+  cpSwitchToRemoteBtn: "Connect Remote Server",
+  cpSwitchToLocalBtn: "Switch Back to Local Kernel",
+  cpSwitchedRemoteToast: "Connected to remote AGY Server: {{url}}",
+  cpAuthExpired: "Session expired or unauthorized. Please pair again.",
+  cpCodeRequired: "Please enter the 6-digit pairing code.",
+
   computerTitle: "Desktop Vision & Window Focus Engine",
   computerSubtitle:
     "Guarded screen capture, window listing, window focus, and URL opening (no OS mouse/keyboard simulation); enforced by Rust process blacklist, Self-Target Guard, and step/TTL leases",
@@ -1950,4 +1972,18 @@ export const en = {
   auditCategoryLan: "LAN",
   auditCategoryRemote: "Remote SSH",
   auditCategoryComputer: "Computer Use",
+
+  // Mid-thread backend switcher
+  backendChipTitleBlank: "Current backend: {{label}} (click to switch)",
+  backendChipTitleActive: "Session backend: {{label}} (switch mid-thread with context handoff)",
+  backendChipRunningDisabled: "Stop the current turn before switching agent backend",
+  backendMenuTitleBlank: "Choose Session Backend",
+  backendMenuTitleSwitch: "Switch Session Backend (Carry Context)",
+  backendCurrentBadge: "Active",
+  backendSwitchedBlankToast: "Switched to {{label}}",
+  backendSwitchedCarryContextToast:
+    "Switched to {{label}} — next turn will automatically carry over current context",
+  backendNewSessionWithOther: "New blank session with another backend",
+  backendNewSessionCreatedToast: "Created blank session with {{label}}",
+  backendManageAction: "Manage ACP backends...",
 };

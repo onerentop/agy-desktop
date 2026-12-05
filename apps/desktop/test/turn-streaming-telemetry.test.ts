@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { applyUsageUpdatedToTurnAccumulator } from "../electron/main/agentBridge.ts";
+import { applyUsageUpdatedToTurnAccumulator } from "../../server/src/agentBridge.ts";
 import {
   computeContextUsageStaticSnapshot,
   computeTurnTokensPerSecond,
   createEmptySessionTelemetry,
   finalizeContextInspectorView,
   formatTtftCompact,
-} from "../src/lib/contextUsageMetrics.ts";
+} from "../../web/src/lib/contextUsageMetrics.ts";
 
 describe("turn streaming telemetry metrics", () => {
   it("applies anti-spike guards in computeTurnTokensPerSecond and sums reasoning + output", () => {

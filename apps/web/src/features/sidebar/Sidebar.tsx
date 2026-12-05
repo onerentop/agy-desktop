@@ -1,4 +1,10 @@
-import type { Project, RemoteHost, Session, WorktreeProbeResult } from "@agy-desktop/shared";
+import type {
+  Project,
+  RemoteHost,
+  Session,
+  WorktreeProbeResult,
+  WorktreeStatus,
+} from "@agy-desktop/shared";
 import type { TFunction } from "i18next";
 import {
   Activity,
@@ -42,7 +48,16 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { collectAncestorIds } from "../../lib/sessionTreeUtils.ts";
 import { type SessionSortMode, useAppStore } from "../../stores/appStore.ts";
@@ -100,6 +115,654 @@ function sortSessions(list: Session[], sortMode: SessionSortMode): Session[] {
   return copy;
 }
 
+function toggleSidebarView(
+  mainView: string,
+  target: "board" | "projects" | "scheduled" | "review-queue" | "extensions",
+) {
+  const s = useAppStore.getState();
+  if (target === "board") return mainView === "board" ? s.closeBoard() : s.openBoard();
+  if (target === "projects")
+    return mainView === "projects" ? s.closeProjectsPage() : s.openProjectsPage();
+  if (target === "scheduled")
+    return mainView === "scheduled" ? s.closeScheduled() : s.openScheduled();
+  if (target === "review-queue")
+    return mainView === "review-queue" ? s.closeReviewQueue() : s.openReviewQueue("queue");
+  return mainView === "extensions" ? s.closeExtensions() : s.openExtensions();
+}
+
+function buildFooterNavItems(opts: {
+  mainView: string;
+  showScheduledNav: boolean;
+  boardBadgeCount: number;
+  reviewQueueCount: number;
+  isZh: boolean;
+  t: TFunction;
+}) {
+  const { mainView, showScheduledNav, boardBadgeCount, reviewQueueCount, isZh, t } = opts;
+  return [
+    {
+      key: "board",
+      show: true,
+      active: mainView === "board",
+      label: isZh ? "活动看板" : "Activity Board",
+      title: "Activity Board & Usage",
+      onClick: () => toggleSidebarView(mainView, "board"),
+      Icon: Activity,
+      badge: boardBadgeCount,
+      collapsedBadgeCls: "bg-[var(--status-running)]",
+      expandedBadgeCls: "bg-[var(--status-running)]/15 text-[var(--status-running)]",
+    },
+    {
+      key: "projects",
+      show: true,
+      active: mainView === "projects",
+      label: t("projects"),
+      title: t("projectsWorkbenchTitle"),
+      onClick: () => toggleSidebarView(mainView, "projects"),
+      Icon: FolderGit2,
+      badge: 0,
+    },
+    {
+      key: "scheduled",
+      show: showScheduledNav,
+      active: mainView === "scheduled",
+      label: t("scheduled"),
+      title: t("scheduled"),
+      onClick: () => toggleSidebarView(mainView, "scheduled"),
+      Icon: CalendarClock,
+      badge: 0,
+    },
+    {
+      key: "review-queue",
+      show: true,
+      active: mainView === "review-queue",
+      label: isZh ? "审阅队列" : "Review Queue",
+      title: isZh ? "审阅队列" : "Review Queue",
+      onClick: () => toggleSidebarView(mainView, "review-queue"),
+      Icon: Inbox,
+      badge: reviewQueueCount,
+      collapsedBadgeCls: "bg-[var(--status-warning)]",
+      expandedBadgeCls: "bg-[var(--status-warning)]/20 text-[var(--status-warning)]",
+    },
+    {
+      key: "extensions",
+      show: true,
+      active: mainView === "extensions",
+      label: t("extensions"),
+      title: t("extensions"),
+      onClick: () => toggleSidebarView(mainView, "extensions"),
+      Icon: Puzzle,
+      badge: 0,
+    },
+  ].filter((item) => item.show);
+}
+
+const MENU_ITEM_CLS =
+  "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]";
+const MENU_ITEM_DISABLED_CLS = `${MENU_ITEM_CLS} disabled:opacity-40`;
+
+interface SessionRowUiActions {
+  toggleTreeExpanded: (sessionId: string) => void;
+  startHover: (sess: Session, rect: DOMRect) => void;
+  clearHover: () => void;
+  openContextMenu: (menuKey: string) => void;
+  toggleMenu: (menuKey: string, isCurrentlyOpen: boolean) => void;
+  closeMenu: () => void;
+  startRename: (menuKey: string, title: string) => void;
+  setRenameDraft: (value: string) => void;
+  commitRename: (sess: Session) => void;
+  cancelRename: () => void;
+  armDeleteConfirm: (sessionId: string) => void;
+  clearDeleteConfirm: () => void;
+}
+
+interface SessionRowProps {
+  session: Session;
+  menuKey: string;
+  depth: number;
+  showProjectSub: boolean;
+  projectName: string;
+  projectRootPath: string | null;
+  isSelected: boolean;
+  isRunning: boolean;
+  pendingCount: number;
+  sidebarRunningIndicators: boolean;
+  subagentCount: number;
+  subagentRunningCount: number;
+  hasChildren: boolean;
+  expanded: boolean;
+  isMenuOpen: boolean;
+  isRenaming: boolean;
+  confirmDelete: boolean;
+  renameDraft: string;
+  renameInputRef: RefObject<HTMLInputElement | null>;
+  wtStatus: WorktreeStatus | undefined;
+  uiActions: SessionRowUiActions;
+  children?: ReactNode;
+}
+
+const SessionRow = memo(function SessionRow({
+  session: sess,
+  menuKey,
+  depth,
+  showProjectSub,
+  projectName,
+  projectRootPath,
+  isSelected,
+  isRunning,
+  pendingCount,
+  sidebarRunningIndicators,
+  subagentCount,
+  subagentRunningCount,
+  hasChildren,
+  expanded,
+  isMenuOpen,
+  isRenaming,
+  confirmDelete,
+  renameDraft,
+  renameInputRef,
+  wtStatus,
+  uiActions,
+  children,
+}: SessionRowProps) {
+  const { t, i18n } = useTranslation();
+  const isChildNode = depth > 0;
+  const isWorktree = Boolean(sess.worktreePath);
+  const wtActive = isWorktree && sess.worktreeStatus !== "cleaned";
+  const wtHasConflict = Boolean(wtActive && wtStatus && wtStatus.conflictFiles.length > 0);
+  const wtMissing = Boolean(wtActive && wtStatus && !wtStatus.exists);
+  const wtBehind = wtActive && wtStatus ? wtStatus.behind : 0;
+  const hasMetaLine = Boolean(
+    showProjectSub ||
+      isWorktree ||
+      wtBehind > 0 ||
+      subagentCount > 0 ||
+      sess.archived ||
+      (isChildNode && sess.workerRole),
+  );
+
+  const handleSyncWorktree = async () => {
+    if (!projectRootPath || !sess.worktreePath || !sess.worktreeBaseBranch) return;
+    uiActions.closeMenu();
+    const store = useAppStore.getState();
+    try {
+      const res = await window.agyDesktop.worktree.sync(
+        projectRootPath,
+        sess.worktreePath,
+        sess.worktreeBaseBranch,
+      );
+      await store.refreshWorktreeStatus(sess.id);
+      if (res.ok) {
+        store.showToast(t("wtSyncedSuccess"), "success");
+      } else {
+        store.showToast(res.conflicted ? t("wtSyncConflict") : res.message, "error");
+      }
+    } catch (err) {
+      store.showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  return (
+    <div className="flex flex-col">
+      <div
+        className={`group relative flex items-center justify-between gap-1 rounded-xl border px-2 py-1.5 text-[12.5px] transition-colors ${
+          isSelected
+            ? "border-[var(--border-subtle)] bg-[var(--bg-active)] text-[var(--text-primary)]"
+            : "border-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)]/70 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        } ${sess.archived ? "opacity-65" : ""}`}
+      >
+        {isSelected && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-2 bottom-2 left-0.5 w-[2.5px] rounded-full bg-[var(--text-primary)]/75"
+          />
+        )}
+
+        {isRenaming ? (
+          <input
+            ref={renameInputRef}
+            type="text"
+            maxLength={80}
+            autoComplete="off"
+            aria-label={i18n.language.startsWith("zh") ? "重命名会话" : "Rename session"}
+            value={renameDraft}
+            onChange={(e) => uiActions.setRenameDraft(e.target.value)}
+            onBlur={() => uiActions.commitRename(sess)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                uiActions.commitRename(sess);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                uiActions.cancelRename();
+              }
+            }}
+            className="w-full rounded-lg bg-[var(--ds-tile)] px-2 py-0.5 text-[12.5px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
+          />
+        ) : (
+          <>
+            {hasChildren && (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                aria-label={
+                  expanded
+                    ? t("subagentCollapseChildren")
+                    : t("subagentExpandChildren", { count: subagentCount })
+                }
+                title={
+                  expanded
+                    ? t("subagentCollapseChildren")
+                    : t("subagentExpandChildren", { count: subagentCount })
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  uiActions.toggleTreeExpanded(sess.id);
+                }}
+                className="mt-[3px] -ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+              >
+                {expanded ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" />
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void useAppStore.getState().selectSession(sess.id)}
+              onMouseEnter={(ev) => {
+                uiActions.startHover(sess, ev.currentTarget.getBoundingClientRect());
+              }}
+              onMouseLeave={uiActions.clearHover}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                uiActions.openContextMenu(menuKey);
+              }}
+              className="flex min-w-0 flex-1 items-start gap-2 pl-0.5 text-left"
+            >
+              {/* Status Breathing Dot */}
+              <span className="mt-[6px] flex h-2 w-2 shrink-0 items-center justify-center">
+                {sidebarRunningIndicators && pendingCount > 0 ? (
+                  <span
+                    title={t("waitingCount", { count: pendingCount })}
+                    className="h-1.5 w-1.5 rounded-full bg-[var(--status-approval)] ring-2 ring-[var(--status-approval)]/25"
+                  />
+                ) : sidebarRunningIndicators && isRunning ? (
+                  <span
+                    title={t("runningCount", { count: 1 })}
+                    className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--status-running)] ring-2 ring-[var(--status-running)]/25"
+                  />
+                ) : (
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      isSelected ? "bg-[var(--text-primary)]/65" : "bg-[var(--text-muted)]/40"
+                    }`}
+                  />
+                )}
+              </span>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`truncate leading-snug ${isChildNode ? "text-[11.5px]" : ""} ${
+                      isSelected ? "font-medium text-[var(--text-primary)]" : ""
+                    }`}
+                  >
+                    {sess.title}
+                  </span>
+                </div>
+
+                {hasMetaLine && (
+                  <div className="mt-0.5 flex items-center gap-1.5 overflow-hidden text-[10px] text-[var(--text-muted)]">
+                    {isChildNode && sess.workerRole && (
+                      <span className="max-w-[100px] shrink-0 truncate rounded bg-[var(--ds-tile)] px-1 py-px text-[9.5px] text-[var(--text-secondary)]">
+                        {sess.workerRole}
+                      </span>
+                    )}
+                    {showProjectSub && <span className="truncate">{projectName}</span>}
+                    {isWorktree && (
+                      <span
+                        title={sess.worktreeBranch ?? undefined}
+                        className={`inline-flex max-w-[110px] shrink-0 items-center gap-0.5 rounded px-1 py-px font-mono text-[9.5px] font-medium ${
+                          wtMissing || wtHasConflict
+                            ? "bg-[var(--status-error)]/15 text-[var(--status-error)]"
+                            : sess.worktreeStatus === "merged"
+                              ? "bg-[var(--status-success)]/15 text-[var(--status-success)]"
+                              : sess.worktreeStatus === "cleaned"
+                                ? "bg-[var(--ds-tile)] text-[var(--text-muted)]"
+                                : "bg-[var(--status-running)]/12 text-[var(--status-running)]"
+                        }`}
+                      >
+                        <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                        <span className="truncate">
+                          {wtMissing
+                            ? t("wtBadgeMissing")
+                            : wtHasConflict
+                              ? t("wtBadgeConflict")
+                              : sess.worktreeStatus === "merged"
+                                ? t("wtBadgeMerged")
+                                : sess.worktreeStatus === "cleaned"
+                                  ? t("wtBadgeCleaned")
+                                  : sess.worktreeBranch || t("wtBadgeIsolated")}
+                        </span>
+                      </span>
+                    )}
+                    {wtBehind > 0 && !wtMissing && (
+                      <span className="shrink-0 rounded bg-[var(--status-warning)]/15 px-1 py-px font-mono text-[9.5px] text-[var(--status-warning)]">
+                        ↓{wtBehind}
+                      </span>
+                    )}
+                    {subagentCount > 0 && (
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-px font-mono text-[9.5px] ${
+                          subagentRunningCount > 0
+                            ? "bg-[var(--status-running)]/12 font-medium text-[var(--status-running)]"
+                            : "bg-[var(--ds-tile)] text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        <Bot className="h-2.5 w-2.5 opacity-80" />
+                        <span>
+                          {subagentRunningCount > 0
+                            ? `${subagentRunningCount}/${subagentCount}`
+                            : subagentCount}
+                        </span>
+                      </span>
+                    )}
+                    {sess.archived && (
+                      <span className="shrink-0 rounded bg-[var(--ds-tile)] px-1 py-px text-[9.5px] text-[var(--text-muted)]">
+                        {t("archivedTag")}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </button>
+
+            <div className="flex shrink-0 items-center gap-0.5">
+              {pendingCount > 0 && sidebarRunningIndicators && (
+                <span className="mr-0.5 rounded-full bg-[var(--status-approval)]/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--status-approval)]">
+                  {pendingCount}
+                </span>
+              )}
+
+              {/* Rest state: crisp relative timestamp */}
+              <span
+                className={`text-[10.5px] tabular-nums text-[var(--text-muted)] transition-opacity ${
+                  isMenuOpen ? "opacity-0" : "group-hover:opacity-0 group-focus-within:opacity-0"
+                }`}
+              >
+                {formatRelativeTime(sess.updatedAt, t)}
+              </span>
+
+              {/* Hover / Focus Quick Actions: Pin / Copy Ref / More */}
+              <div
+                className={`absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-0.5 rounded-lg pl-1 transition-opacity ${
+                  isSelected
+                    ? "bg-[var(--bg-active)]"
+                    : "bg-[var(--bg-sidebar)] group-hover:bg-[var(--bg-hover)]"
+                } ${
+                  isMenuOpen
+                    ? "opacity-100 pointer-events-auto"
+                    : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
+                }`}
+              >
+                <button
+                  type="button"
+                  title={sess.pinned ? t("unpin") : t("pin")}
+                  aria-label={sess.pinned ? t("unpin") : t("pin")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void useAppStore
+                      .getState()
+                      .updateSession({ id: sess.id, pinned: !sess.pinned });
+                  }}
+                  className={`rounded-md p-1 transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] ${
+                    sess.pinned ? "text-[var(--status-warning)]" : "text-[var(--text-muted)]"
+                  }`}
+                >
+                  {sess.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+                </button>
+                <button
+                  type="button"
+                  title={t("copySessionRefTooltip")}
+                  aria-label={t("copySessionRef")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void useAppStore.getState().copySessionRef(sess.id);
+                  }}
+                  className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--status-approval)]"
+                >
+                  <Link2 className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  data-sidebar-menu
+                  aria-label="Session actions"
+                  aria-expanded={isMenuOpen}
+                  aria-haspopup="menu"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    uiActions.toggleMenu(menuKey, isMenuOpen);
+                  }}
+                  className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {isMenuOpen && (
+          <div
+            data-sidebar-menu
+            role="menu"
+            className="absolute top-full right-1 z-40 mt-1 w-44 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => uiActions.startRename(menuKey, sess.title)}
+              className={MENU_ITEM_CLS}
+            >
+              <Pencil className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              <span>{t("rename")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                uiActions.closeMenu();
+                void useAppStore.getState().updateSession({ id: sess.id, pinned: !sess.pinned });
+              }}
+              className={MENU_ITEM_CLS}
+            >
+              {sess.pinned ? (
+                <PinOff className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              ) : (
+                <Pin className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              )}
+              <span>{sess.pinned ? t("unpin") : t("pin")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={isRunning}
+              onClick={() => {
+                uiActions.closeMenu();
+                void useAppStore.getState().forkSession(sess.id);
+              }}
+              className={MENU_ITEM_DISABLED_CLS}
+            >
+              <GitFork className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              <span>{t("createBranch")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={isSelected}
+              onClick={() => {
+                uiActions.closeMenu();
+                useAppStore.getState().openSplitSession(sess.id);
+              }}
+              className={MENU_ITEM_DISABLED_CLS}
+            >
+              <Columns2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              <span>{i18n.language.startsWith("zh") ? "右侧分屏打开" : "Split Right"}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                uiActions.closeMenu();
+                void useAppStore.getState().copySessionRef(sess.id);
+              }}
+              title={t("copySessionRefTooltip")}
+              className={MENU_ITEM_CLS}
+            >
+              <Link2 className="h-3.5 w-3.5 text-[var(--status-approval)]" />
+              <span>{t("copySessionRef")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                uiActions.closeMenu();
+                void useAppStore.getState().copySessionContext(sess.id);
+              }}
+              title={t("copySessionContextTooltip")}
+              className={MENU_ITEM_CLS}
+            >
+              <ClipboardCopy className="h-3.5 w-3.5 text-[var(--status-success)]" />
+              <span>{t("copySessionContext")}</span>
+            </button>
+            {(
+              [
+                ["markdown", t("exportMarkdown"), FileText, "text-[var(--text-secondary)]"],
+                ["json", t("exportJson"), FileCode, "text-[var(--text-secondary)]"],
+                ["pdf", t("exportPdf"), FileText, "text-[var(--status-error)]"],
+                ["png", t("exportPng"), ImageIcon, "text-[var(--prism-2)]"],
+              ] as const
+            ).map(([fmt, label, Icon, cls]) => (
+              <button
+                key={fmt}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  uiActions.closeMenu();
+                  void useAppStore.getState().exportSession(sess.id, fmt);
+                }}
+                className={MENU_ITEM_CLS}
+              >
+                <Icon className={`h-3.5 w-3.5 ${cls}`} />
+                <span>{label}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                uiActions.closeMenu();
+                void useAppStore
+                  .getState()
+                  .updateSession({ id: sess.id, archived: !sess.archived });
+              }}
+              className={MENU_ITEM_CLS}
+            >
+              {sess.archived ? (
+                <ArchiveRestore className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              ) : (
+                <Archive className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              )}
+              <span>{sess.archived ? t("restore") : t("archive")}</span>
+            </button>
+            {wtActive && sess.worktreePath && (
+              <>
+                <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={wtMissing}
+                  onClick={() => {
+                    uiActions.closeMenu();
+                    useAppStore.getState().openWorktreeMergeModal(sess.id);
+                  }}
+                  className={MENU_ITEM_DISABLED_CLS}
+                >
+                  <GitMerge className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  <span>{t("wtMergeIntoProject")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={wtMissing}
+                  onClick={() => void handleSyncWorktree()}
+                  className={MENU_ITEM_DISABLED_CLS}
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  <span>{t("wtSyncFromProject")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={wtMissing}
+                  onClick={() => {
+                    uiActions.closeMenu();
+                    if (sess.worktreePath) {
+                      void window.agyDesktop.worktree.openFolder(sess.worktreePath);
+                    }
+                  }}
+                  className={MENU_ITEM_DISABLED_CLS}
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  <span>{t("wtOpenFolder")}</span>
+                </button>
+              </>
+            )}
+            <div className="my-1 h-px bg-[var(--border-subtle)]" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                // Deleting an unmerged active isolated session requires explicit worktree cleanup confirmation
+                if (
+                  isWorktree &&
+                  sess.worktreeStatus !== "merged" &&
+                  sess.worktreeStatus !== "cleaned"
+                ) {
+                  uiActions.closeMenu();
+                  uiActions.clearDeleteConfirm();
+                  useAppStore.getState().openWorktreeDeleteModal(sess.id);
+                  return;
+                }
+                if (confirmDelete) {
+                  uiActions.closeMenu();
+                  uiActions.clearDeleteConfirm();
+                  void useAppStore.getState().deleteSession(sess.id);
+                } else {
+                  uiActions.armDeleteConfirm(sess.id);
+                }
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                confirmDelete
+                  ? "bg-[var(--status-error)]/15 font-medium text-[var(--status-error)]"
+                  : "text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
+              }`}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{confirmDelete ? t("confirmDelete") : t("delete")}</span>
+            </button>
+          </div>
+        )}
+      </div>
+      {expanded && children}
+    </div>
+  );
+});
+
 export function Sidebar() {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   return sidebarCollapsed ? <CollapsedSidebar /> : <ExpandedSidebar />;
@@ -107,33 +770,27 @@ export function Sidebar() {
 
 function CollapsedSidebar() {
   const { t, i18n } = useTranslation();
-  const config = useAppStore((s) => s.config);
+  const showScheduledNav = useAppStore((s) => s.config.showScheduledNav);
   const mainView = useAppStore((s) => s.mainView);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const reviewQueueCount = useAppStore((s) => s.reviewQueueCount);
   const boardBadgeCount = useBoardBadgeCount();
 
-  const createSession = useAppStore((s) => s.createSession);
-  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
-  const openProjectDialog = useAppStore((s) => s.openProjectDialog);
-  const openBoard = useAppStore((s) => s.openBoard);
-  const closeBoard = useAppStore((s) => s.closeBoard);
-  const openProjectsPage = useAppStore((s) => s.openProjectsPage);
-  const closeProjectsPage = useAppStore((s) => s.closeProjectsPage);
-  const openScheduled = useAppStore((s) => s.openScheduled);
-  const closeScheduled = useAppStore((s) => s.closeScheduled);
-  const openReviewQueue = useAppStore((s) => s.openReviewQueue);
-  const closeReviewQueue = useAppStore((s) => s.closeReviewQueue);
-  const openExtensions = useAppStore((s) => s.openExtensions);
-  const closeExtensions = useAppStore((s) => s.closeExtensions);
-  const openSettings = useAppStore((s) => s.openSettings);
+  const footerNavItems = buildFooterNavItems({
+    mainView,
+    showScheduledNav,
+    boardBadgeCount,
+    reviewQueueCount,
+    isZh: i18n.language.startsWith("zh"),
+    t,
+  });
 
   return (
     <aside className="prism-sidebar flex w-[48px] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] py-2.5">
       <div className="flex flex-col items-center gap-1.5">
         <button
           type="button"
-          onClick={() => void createSession(null, { reuseEmpty: true })}
+          onClick={() => void useAppStore.getState().createSession(null, { reuseEmpty: true })}
           title={t("newSession")}
           aria-label={t("newSession")}
           className="flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
@@ -142,7 +799,7 @@ function CollapsedSidebar() {
         </button>
         <button
           type="button"
-          onClick={() => setCommandPaletteOpen(true)}
+          onClick={() => useAppStore.getState().setCommandPaletteOpen(true)}
           title={t("search")}
           aria-label={t("search")}
           className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -151,7 +808,7 @@ function CollapsedSidebar() {
         </button>
         <button
           type="button"
-          onClick={() => void openProjectDialog()}
+          onClick={() => void useAppStore.getState().openProjectDialog()}
           title={t("addProject")}
           aria-label={t("addProject")}
           className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -160,91 +817,35 @@ function CollapsedSidebar() {
         </button>
       </div>
       <div className="flex flex-col items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => (mainView === "board" ? closeBoard() : openBoard())}
-          title="Activity Board & Usage"
-          aria-label="Activity Board & Usage"
-          className={`relative flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-            mainView === "board"
-              ? "border border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <Activity className="h-4 w-4" />
-          {boardBadgeCount > 0 && (
-            <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-running)] px-1 text-[9px] font-semibold text-[var(--status-contrast)]">
-              {boardBadgeCount > 9 ? "9+" : boardBadgeCount}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => (mainView === "projects" ? closeProjectsPage() : openProjectsPage())}
-          title={t("projectsWorkbenchTitle")}
-          aria-label={t("projectsWorkbenchTitle")}
-          className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-            mainView === "projects"
-              ? "border border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <FolderGit2 className="h-4 w-4" />
-        </button>
-        {config.showScheduledNav && (
+        {footerNavItems.map(({ key, active, title, onClick, Icon, badge, collapsedBadgeCls }) => (
           <button
+            key={key}
             type="button"
-            onClick={() => (mainView === "scheduled" ? closeScheduled() : openScheduled())}
-            title={t("scheduled")}
-            aria-label={t("scheduled")}
-            className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-              mainView === "scheduled"
+            onClick={onClick}
+            title={title}
+            aria-label={title}
+            className={`relative flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+              active
                 ? "border border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <CalendarClock className="h-4 w-4" />
+            <Icon className="h-4 w-4" />
+            {badge > 0 && (
+              <span
+                className={`absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full ${collapsedBadgeCls} px-1 text-[9px] font-semibold text-[var(--status-contrast)]`}
+              >
+                {badge > 9 ? "9+" : badge}
+              </span>
+            )}
           </button>
-        )}
+        ))}
         <button
           type="button"
-          onClick={() =>
-            mainView === "review-queue" ? closeReviewQueue() : openReviewQueue("queue")
-          }
-          title={i18n.language.startsWith("zh") ? "审阅队列" : "Review Queue"}
-          aria-label={i18n.language.startsWith("zh") ? "审阅队列" : "Review Queue"}
-          className={`relative flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-            mainView === "review-queue"
-              ? "border border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <Inbox className="h-4 w-4" />
-          {reviewQueueCount > 0 && (
-            <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--status-warning)] px-1 text-[9px] font-semibold text-[var(--status-contrast)]">
-              {reviewQueueCount > 9 ? "9+" : reviewQueueCount}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => (mainView === "extensions" ? closeExtensions() : openExtensions())}
-          title={t("extensions")}
-          aria-label={t("extensions")}
-          className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-            mainView === "extensions"
-              ? "border border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <Puzzle className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          onClick={() => openSettings()}
+          onClick={() => useAppStore.getState().openSettings()}
           title={t("settings")}
           aria-label={t("settings")}
-          className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+          className={`relative flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
             settingsOpen
               ? "border border-transparent bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -260,7 +861,8 @@ function CollapsedSidebar() {
 function ExpandedSidebar() {
   const { t, i18n } = useTranslation();
   const sidebarWidth = useAppStore((s) => s.sidebarWidth);
-  const config = useAppStore((s) => s.config);
+  const sidebarRunningIndicators = useAppStore((s) => s.config.sidebarRunningIndicators);
+  const showScheduledNav = useAppStore((s) => s.config.showScheduledNav);
   const projects = useAppStore((s) => s.projects);
   const allProjects = useAppStore((s) => s.allProjects);
   const sessions = useAppStore((s) => s.sessions);
@@ -275,39 +877,19 @@ function ExpandedSidebar() {
   const pendingPermissionsBySession = useAppStore((s) => s.pendingPermissionsBySession);
   const pendingAsksBySession = useAppStore((s) => s.pendingAsksBySession);
 
-  const selectSession = useAppStore((s) => s.selectSession);
-  const openSplitSession = useAppStore((s) => s.openSplitSession);
   const createSession = useAppStore((s) => s.createSession);
-  const deleteSession = useAppStore((s) => s.deleteSession);
-  const forkSession = useAppStore((s) => s.forkSession);
-  const exportSession = useAppStore((s) => s.exportSession);
-  const copySessionRef = useAppStore((s) => s.copySessionRef);
-  const copySessionContext = useAppStore((s) => s.copySessionContext);
   const updateSession = useAppStore((s) => s.updateSession);
   const openProjectDialog = useAppStore((s) => s.openProjectDialog);
   const openProjectEditor = useAppStore((s) => s.openProjectEditor);
   const openInstructionsModal = useAppStore((s) => s.openInstructionsModal);
   const openMemoryModal = useAppStore((s) => s.openMemoryModal);
-  const openExtensions = useAppStore((s) => s.openExtensions);
-  const closeExtensions = useAppStore((s) => s.closeExtensions);
-  const openProjectsPage = useAppStore((s) => s.openProjectsPage);
-  const closeProjectsPage = useAppStore((s) => s.closeProjectsPage);
   const setCloneModalOpen = useAppStore((s) => s.setCloneModalOpen);
   const localApps = useAppStore((s) => s.localApps);
   const remoteHosts = useAppStore((s) => s.remoteHosts);
-  const openScheduled = useAppStore((s) => s.openScheduled);
-  const closeScheduled = useAppStore((s) => s.closeScheduled);
-  const openReviewQueue = useAppStore((s) => s.openReviewQueue);
-  const closeReviewQueue = useAppStore((s) => s.closeReviewQueue);
   const reviewQueueCount = useAppStore((s) => s.reviewQueueCount);
-  const openBoard = useAppStore((s) => s.openBoard);
-  const closeBoard = useAppStore((s) => s.closeBoard);
   const boardBadgeCount = useBoardBadgeCount();
   const worktreeStatusBySession = useAppStore((s) => s.worktreeStatusBySession);
   const createIsolatedSession = useAppStore((s) => s.createIsolatedSession);
-  const refreshWorktreeStatus = useAppStore((s) => s.refreshWorktreeStatus);
-  const openWorktreeMergeModal = useAppStore((s) => s.openWorktreeMergeModal);
-  const openWorktreeDeleteModal = useAppStore((s) => s.openWorktreeDeleteModal);
   const updateProject = useAppStore((s) => s.updateProject);
   const revealProjectInFolder = useAppStore((s) => s.revealProjectInFolder);
   const toggleProjectCollapsed = useAppStore((s) => s.toggleProjectCollapsed);
@@ -605,13 +1187,54 @@ function ExpandedSidebar() {
     };
   }, [visibleRegularSessions, sessionSort]);
 
-  const commitSessionRename = async (sess: Session) => {
-    const trimmed = sessionNameDraft.trim().slice(0, 80);
-    setRenamingSessionId(null);
-    if (!trimmed || trimmed === sess.title) return;
-    await updateSession({ id: sess.id, title: trimmed });
-    showToast(t("sessionRenamed"), "success");
-  };
+  const sessionNameDraftRef = useRef(sessionNameDraft);
+  sessionNameDraftRef.current = sessionNameDraft;
+  const hoverBlockedRef = useRef(false);
+  hoverBlockedRef.current = Boolean(openSessionMenuId || openProjectMenuId || renamingSessionId);
+
+  const sessionRowUiActions = useMemo<SessionRowUiActions>(
+    () => ({
+      toggleTreeExpanded,
+      startHover: (sess, rect) => {
+        if (hoverBlockedRef.current) return;
+        if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = window.setTimeout(() => {
+          setHoveredSession({ session: sess, rect });
+        }, 400);
+      },
+      clearHover: clearHoverCard,
+      openContextMenu: (menuKey) => {
+        setOpenProjectMenuId(null);
+        setSortMenuOpen(false);
+        setConfirmDeleteSessionId(null);
+        setOpenSessionMenuId(menuKey);
+      },
+      toggleMenu: (menuKey, isCurrentlyOpen) => {
+        setOpenProjectMenuId(null);
+        setSortMenuOpen(false);
+        setConfirmDeleteSessionId(null);
+        setOpenSessionMenuId(isCurrentlyOpen ? null : menuKey);
+      },
+      closeMenu: () => setOpenSessionMenuId(null),
+      startRename: (menuKey, title) => {
+        setOpenSessionMenuId(null);
+        setSessionNameDraft(title);
+        setRenamingSessionId(menuKey);
+      },
+      setRenameDraft: setSessionNameDraft,
+      commitRename: async (sess) => {
+        const trimmed = sessionNameDraftRef.current.trim().slice(0, 80);
+        setRenamingSessionId(null);
+        if (!trimmed || trimmed === sess.title) return;
+        await updateSession({ id: sess.id, title: trimmed });
+        showToast(t("sessionRenamed"), "success");
+      },
+      cancelRename: () => setRenamingSessionId(null),
+      armDeleteConfirm: (sessionId) => setConfirmDeleteSessionId(sessionId),
+      clearDeleteConfirm: () => setConfirmDeleteSessionId(null),
+    }),
+    [clearHoverCard, showToast, t, toggleTreeExpanded, updateSession],
+  );
 
   const commitProjectRename = async (proj: Project) => {
     const trimmed = projectNameDraft.trim().slice(0, 80);
@@ -626,551 +1249,48 @@ function ExpandedSidebar() {
     opts?: { showProjectSub?: boolean; keyPrefix?: string; depth?: number },
   ) => {
     const depth = opts?.depth ?? 0;
-    const isChildNode = depth > 0;
     const isActive = activeSessionId === sess.id;
     const isRunning = runningSessions[sess.id] === true || sess.workerStatus === "running";
     const pendingCount =
       (pendingPermissionsBySession[sess.id]?.length ?? 0) +
       (pendingAsksBySession[sess.id]?.length ?? 0);
-    const directChildren = sess.archived ? [] : (childrenByParentId.get(sess.id) ?? []);
+    const directChildren = sess.archived
+      ? EMPTY_SESSIONS
+      : (childrenByParentId.get(sess.id) ?? EMPTY_SESSIONS);
     const subSummary = subagentSummaryByParentId.get(sess.id);
     const subagentCount = subSummary?.total ?? 0;
     const subagentRunningCount = subSummary?.running ?? 0;
     const hasChildren = directChildren.length > 0 && depth < 4;
     const expanded = hasChildren && isTreeExpanded(sess.id);
     const menuKey = `${opts?.keyPrefix ?? "main"}:${sess.id}`;
-    const isMenuOpen = openSessionMenuId === menuKey;
     const isRenaming = renamingSessionId === menuKey;
     const proj = sess.projectId ? (projectById.get(sess.projectId) ?? null) : null;
-    const projName = proj?.name ?? t("temporary");
-    const isWorktree = Boolean(sess.worktreePath);
-    const wtStatus = isWorktree ? worktreeStatusBySession[sess.id] : undefined;
-    const wtActive = isWorktree && sess.worktreeStatus !== "cleaned";
-    const wtHasConflict = Boolean(wtActive && wtStatus && wtStatus.conflictFiles.length > 0);
-    const wtMissing = Boolean(wtActive && wtStatus && !wtStatus.exists);
-    const wtBehind = wtActive && wtStatus ? wtStatus.behind : 0;
-    const hasMetaLine = Boolean(
-      opts?.showProjectSub ||
-        isWorktree ||
-        wtBehind > 0 ||
-        subagentCount > 0 ||
-        sess.archived ||
-        (isChildNode && sess.workerRole),
-    );
-
-    const handleSyncWorktree = async () => {
-      if (!proj || !sess.worktreePath || !sess.worktreeBaseBranch) return;
-      setOpenSessionMenuId(null);
-      try {
-        const res = await window.agyDesktop.worktree.sync(
-          proj.rootPath,
-          sess.worktreePath,
-          sess.worktreeBaseBranch,
-        );
-        await refreshWorktreeStatus(sess.id);
-        if (res.ok) {
-          showToast(t("wtSyncedSuccess"), "success");
-        } else {
-          showToast(res.conflicted ? t("wtSyncConflict") : res.message, "error");
-        }
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err), "error");
-      }
-    };
 
     return (
-      <div key={menuKey} className="flex flex-col">
-        <div
-          className={`group relative flex items-center justify-between gap-1 rounded-xl border px-2 py-1.5 text-[12.5px] transition-colors ${
-            isActive
-              ? "border-[var(--border-subtle)] bg-[var(--bg-active)] text-[var(--text-primary)]"
-              : "border-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)]/70 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          } ${sess.archived ? "opacity-65" : ""}`}
-        >
-          {isActive && (
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-2 bottom-2 left-0.5 w-[2.5px] rounded-full bg-[var(--text-primary)]/75"
-            />
-          )}
-
-          {isRenaming ? (
-            <input
-              ref={sessionRenameInputRef}
-              type="text"
-              maxLength={80}
-              autoComplete="off"
-              aria-label={i18n.language.startsWith("zh") ? "重命名会话" : "Rename session"}
-              value={sessionNameDraft}
-              onChange={(e) => setSessionNameDraft(e.target.value)}
-              onBlur={() => void commitSessionRename(sess)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void commitSessionRename(sess);
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setRenamingSessionId(null);
-                }
-              }}
-              className="w-full rounded-lg bg-[var(--ds-tile)] px-2 py-0.5 text-[12.5px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
-            />
-          ) : (
-            <>
-              {hasChildren && (
-                <button
-                  type="button"
-                  aria-expanded={expanded}
-                  aria-label={
-                    expanded
-                      ? t("subagentCollapseChildren")
-                      : t("subagentExpandChildren", { count: subagentCount })
-                  }
-                  title={
-                    expanded
-                      ? t("subagentCollapseChildren")
-                      : t("subagentExpandChildren", { count: subagentCount })
-                  }
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleTreeExpanded(sess.id);
-                  }}
-                  className="mt-[3px] -ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-                >
-                  {expanded ? (
-                    <ChevronDown className="h-3 w-3" />
-                  ) : (
-                    <ChevronRight className="h-3 w-3" />
-                  )}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void selectSession(sess.id)}
-                onMouseEnter={(ev) => {
-                  if (openSessionMenuId || openProjectMenuId || isRenaming) return;
-                  const rect = ev.currentTarget.getBoundingClientRect();
-                  if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
-                  hoverTimerRef.current = window.setTimeout(() => {
-                    setHoveredSession({ session: sess, rect });
-                  }, 400);
-                }}
-                onMouseLeave={clearHoverCard}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setOpenProjectMenuId(null);
-                  setSortMenuOpen(false);
-                  setConfirmDeleteSessionId(null);
-                  setOpenSessionMenuId(menuKey);
-                }}
-                className="flex min-w-0 flex-1 items-start gap-2 pl-0.5 text-left"
-              >
-                {/* Status Breathing Dot */}
-                <span className="mt-[6px] flex h-2 w-2 shrink-0 items-center justify-center">
-                  {config.sidebarRunningIndicators && pendingCount > 0 ? (
-                    <span
-                      title={t("waitingCount", { count: pendingCount })}
-                      className="h-1.5 w-1.5 rounded-full bg-[var(--status-approval)] ring-2 ring-[var(--status-approval)]/25"
-                    />
-                  ) : config.sidebarRunningIndicators && isRunning ? (
-                    <span
-                      title={t("runningCount", { count: 1 })}
-                      className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--status-running)] ring-2 ring-[var(--status-running)]/25"
-                    />
-                  ) : (
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        isActive ? "bg-[var(--text-primary)]/65" : "bg-[var(--text-muted)]/40"
-                      }`}
-                    />
-                  )}
-                </span>
-
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className={`truncate leading-snug ${
-                        isChildNode ? "text-[11.5px]" : ""
-                      } ${isActive ? "font-medium text-[var(--text-primary)]" : ""}`}
-                    >
-                      {sess.title}
-                    </span>
-                  </div>
-
-                  {hasMetaLine && (
-                    <div className="mt-0.5 flex items-center gap-1.5 overflow-hidden text-[10px] text-[var(--text-muted)]">
-                      {isChildNode && sess.workerRole && (
-                        <span className="max-w-[100px] shrink-0 truncate rounded bg-[var(--ds-tile)] px-1 py-px text-[9.5px] text-[var(--text-secondary)]">
-                          {sess.workerRole}
-                        </span>
-                      )}
-                      {opts?.showProjectSub && <span className="truncate">{projName}</span>}
-                      {isWorktree && (
-                        <span
-                          title={sess.worktreeBranch ?? undefined}
-                          className={`inline-flex max-w-[110px] shrink-0 items-center gap-0.5 rounded px-1 py-px font-mono text-[9.5px] font-medium ${
-                            wtMissing || wtHasConflict
-                              ? "bg-[var(--status-error)]/15 text-[var(--status-error)]"
-                              : sess.worktreeStatus === "merged"
-                                ? "bg-[var(--status-success)]/15 text-[var(--status-success)]"
-                                : sess.worktreeStatus === "cleaned"
-                                  ? "bg-[var(--ds-tile)] text-[var(--text-muted)]"
-                                  : "bg-[var(--status-running)]/12 text-[var(--status-running)]"
-                          }`}
-                        >
-                          <GitBranch className="h-2.5 w-2.5 shrink-0" />
-                          <span className="truncate">
-                            {wtMissing
-                              ? t("wtBadgeMissing")
-                              : wtHasConflict
-                                ? t("wtBadgeConflict")
-                                : sess.worktreeStatus === "merged"
-                                  ? t("wtBadgeMerged")
-                                  : sess.worktreeStatus === "cleaned"
-                                    ? t("wtBadgeCleaned")
-                                    : sess.worktreeBranch || t("wtBadgeIsolated")}
-                          </span>
-                        </span>
-                      )}
-                      {wtBehind > 0 && !wtMissing && (
-                        <span className="shrink-0 rounded bg-[var(--status-warning)]/15 px-1 py-px font-mono text-[9.5px] text-[var(--status-warning)]">
-                          ↓{wtBehind}
-                        </span>
-                      )}
-                      {subagentCount > 0 && (
-                        <span
-                          className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-px font-mono text-[9.5px] ${
-                            subagentRunningCount > 0
-                              ? "bg-[var(--status-running)]/12 font-medium text-[var(--status-running)]"
-                              : "bg-[var(--ds-tile)] text-[var(--text-secondary)]"
-                          }`}
-                        >
-                          <Bot className="h-2.5 w-2.5 opacity-80" />
-                          <span>
-                            {subagentRunningCount > 0
-                              ? `${subagentRunningCount}/${subagentCount}`
-                              : subagentCount}
-                          </span>
-                        </span>
-                      )}
-                      {sess.archived && (
-                        <span className="shrink-0 rounded bg-[var(--ds-tile)] px-1 py-px text-[9.5px] text-[var(--text-muted)]">
-                          {t("archivedTag")}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </button>
-
-              <div className="flex shrink-0 items-center gap-0.5">
-                {pendingCount > 0 && config.sidebarRunningIndicators && (
-                  <span className="mr-0.5 rounded-full bg-[var(--status-approval)]/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--status-approval)]">
-                    {pendingCount}
-                  </span>
-                )}
-
-                {/* Rest state: crisp relative timestamp */}
-                <span
-                  className={`text-[10.5px] tabular-nums text-[var(--text-muted)] transition-opacity ${
-                    isMenuOpen ? "opacity-0" : "group-hover:opacity-0 group-focus-within:opacity-0"
-                  }`}
-                >
-                  {formatRelativeTime(sess.updatedAt, t)}
-                </span>
-
-                {/* Hover / Focus Quick Actions: Pin / Copy Ref / More */}
-                <div
-                  className={`absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-0.5 rounded-lg pl-1 transition-opacity ${
-                    isActive
-                      ? "bg-[var(--bg-active)]"
-                      : "bg-[var(--bg-sidebar)] group-hover:bg-[var(--bg-hover)]"
-                  } ${
-                    isMenuOpen
-                      ? "opacity-100 pointer-events-auto"
-                      : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    title={sess.pinned ? t("unpin") : t("pin")}
-                    aria-label={sess.pinned ? t("unpin") : t("pin")}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void updateSession({ id: sess.id, pinned: !sess.pinned });
-                    }}
-                    className={`rounded-md p-1 transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] ${
-                      sess.pinned ? "text-[var(--status-warning)]" : "text-[var(--text-muted)]"
-                    }`}
-                  >
-                    {sess.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
-                  </button>
-                  <button
-                    type="button"
-                    title={t("copySessionRefTooltip")}
-                    aria-label={t("copySessionRef")}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void copySessionRef(sess.id);
-                    }}
-                    className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--status-approval)]"
-                  >
-                    <Link2 className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    data-sidebar-menu
-                    aria-label="Session actions"
-                    aria-expanded={isMenuOpen}
-                    aria-haspopup="menu"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setOpenProjectMenuId(null);
-                      setSortMenuOpen(false);
-                      setConfirmDeleteSessionId(null);
-                      setOpenSessionMenuId(isMenuOpen ? null : menuKey);
-                    }}
-                    className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-                  >
-                    <MoreHorizontal className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-
-          {isMenuOpen && (
-            <div
-              data-sidebar-menu
-              role="menu"
-              className="absolute top-full right-1 z-40 mt-1 w-44 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 text-xs shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
-            >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpenSessionMenuId(null);
-                  setSessionNameDraft(sess.title);
-                  setRenamingSessionId(menuKey);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                <Pencil className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                <span>{t("rename")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpenSessionMenuId(null);
-                  void updateSession({ id: sess.id, pinned: !sess.pinned });
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                {sess.pinned ? (
-                  <PinOff className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                ) : (
-                  <Pin className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                )}
-                <span>{sess.pinned ? t("unpin") : t("pin")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={isRunning}
-                onClick={() => {
-                  setOpenSessionMenuId(null);
-                  void forkSession(sess.id);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-              >
-                <GitFork className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                <span>{t("createBranch")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={sess.id === activeSessionId}
-                onClick={() => {
-                  setOpenSessionMenuId(null);
-                  openSplitSession(sess.id);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-              >
-                <Columns2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                <span>{i18n.language.startsWith("zh") ? "右侧分屏打开" : "Split Right"}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpenSessionMenuId(null);
-                  void copySessionRef(sess.id);
-                }}
-                title={t("copySessionRefTooltip")}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                <Link2 className="h-3.5 w-3.5 text-[var(--status-approval)]" />
-                <span>{t("copySessionRef")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpenSessionMenuId(null);
-                  void copySessionContext(sess.id);
-                }}
-                title={t("copySessionContextTooltip")}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                <ClipboardCopy className="h-3.5 w-3.5 text-[var(--status-success)]" />
-                <span>{t("copySessionContext")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpenSessionMenuId(null);
-                  void exportSession(sess.id, "markdown");
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                <FileText className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                <span>{t("exportMarkdown")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpenSessionMenuId(null);
-                  void exportSession(sess.id, "json");
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                <FileCode className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                <span>{t("exportJson")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpenSessionMenuId(null);
-                  void exportSession(sess.id, "pdf");
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                <FileText className="h-3.5 w-3.5 text-[var(--status-error)]" />
-                <span>{t("exportPdf")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpenSessionMenuId(null);
-                  void exportSession(sess.id, "png");
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                <ImageIcon className="h-3.5 w-3.5 text-[var(--prism-2)]" />
-                <span>{t("exportPng")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpenSessionMenuId(null);
-                  void updateSession({ id: sess.id, archived: !sess.archived });
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                {sess.archived ? (
-                  <ArchiveRestore className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                ) : (
-                  <Archive className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                )}
-                <span>{sess.archived ? t("restore") : t("archive")}</span>
-              </button>
-              {wtActive && sess.worktreePath && (
-                <>
-                  <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={wtMissing}
-                    onClick={() => {
-                      setOpenSessionMenuId(null);
-                      openWorktreeMergeModal(sess.id);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                  >
-                    <GitMerge className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    <span>{t("wtMergeIntoProject")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={wtMissing}
-                    onClick={() => void handleSyncWorktree()}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    <span>{t("wtSyncFromProject")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={wtMissing}
-                    onClick={() => {
-                      setOpenSessionMenuId(null);
-                      if (sess.worktreePath) {
-                        void window.agyDesktop.worktree.openFolder(sess.worktreePath);
-                      }
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    <span>{t("wtOpenFolder")}</span>
-                  </button>
-                </>
-              )}
-              <div className="my-1 h-px bg-[var(--border-subtle)]" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  // Deleting an unmerged active isolated session requires explicit worktree cleanup confirmation
-                  if (
-                    isWorktree &&
-                    sess.worktreeStatus !== "merged" &&
-                    sess.worktreeStatus !== "cleaned"
-                  ) {
-                    setOpenSessionMenuId(null);
-                    setConfirmDeleteSessionId(null);
-                    openWorktreeDeleteModal(sess.id);
-                    return;
-                  }
-                  if (confirmDeleteSessionId === sess.id) {
-                    setOpenSessionMenuId(null);
-                    setConfirmDeleteSessionId(null);
-                    void deleteSession(sess.id);
-                  } else {
-                    setConfirmDeleteSessionId(sess.id);
-                  }
-                }}
-                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
-                  confirmDeleteSessionId === sess.id
-                    ? "bg-[var(--status-error)]/15 font-medium text-[var(--status-error)]"
-                    : "text-[var(--status-error)] hover:bg-[var(--status-error)]/10"
-                }`}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>{confirmDeleteSessionId === sess.id ? t("confirmDelete") : t("delete")}</span>
-              </button>
-            </div>
-          )}
-        </div>
+      <SessionRow
+        key={menuKey}
+        session={sess}
+        menuKey={menuKey}
+        depth={depth}
+        showProjectSub={Boolean(opts?.showProjectSub)}
+        projectName={proj?.name ?? t("temporary")}
+        projectRootPath={proj?.rootPath ?? null}
+        isSelected={isActive}
+        isRunning={isRunning}
+        pendingCount={pendingCount}
+        sidebarRunningIndicators={sidebarRunningIndicators}
+        subagentCount={subagentCount}
+        subagentRunningCount={subagentRunningCount}
+        hasChildren={hasChildren}
+        expanded={expanded}
+        isMenuOpen={openSessionMenuId === menuKey}
+        isRenaming={isRenaming}
+        confirmDelete={confirmDeleteSessionId === sess.id}
+        renameDraft={isRenaming ? sessionNameDraft : ""}
+        renameInputRef={sessionRenameInputRef}
+        wtStatus={sess.worktreePath ? worktreeStatusBySession[sess.id] : undefined}
+        uiActions={sessionRowUiActions}
+      >
         {expanded && (
           <div className="mt-0.5 ml-3.5 flex flex-col gap-0.5 border-l border-[var(--border-subtle)]/80 pl-1.5">
             {directChildren.map((child) =>
@@ -1182,7 +1302,7 @@ function ExpandedSidebar() {
             )}
           </div>
         )}
-      </div>
+      </SessionRow>
     );
   };
 
@@ -1318,7 +1438,7 @@ function ExpandedSidebar() {
         <div className="group/sec mb-1 flex items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
           <button
             type="button"
-            onClick={() => (mainView === "projects" ? closeProjectsPage() : openProjectsPage())}
+            onClick={() => toggleSidebarView(mainView, "projects")}
             className="uppercase tracking-wider transition-colors hover:text-[var(--text-primary)]"
           >
             {t("projects")}
@@ -1452,29 +1572,28 @@ function ExpandedSidebar() {
                         </button>
 
                         {/* Project-level Running / Waiting Pills (visible even when collapsed) */}
-                        {config.sidebarRunningIndicators &&
-                          (runningCount > 0 || waitingCount > 0) && (
-                            <div className="flex shrink-0 items-center gap-1">
-                              {runningCount > 0 && (
-                                <span
-                                  title={t("runningCount", { count: runningCount })}
-                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--status-running)]/12 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--status-running)]"
-                                >
-                                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--status-running)]" />
-                                  {runningCount}
-                                </span>
-                              )}
-                              {waitingCount > 0 && (
-                                <span
-                                  title={t("waitingCount", { count: waitingCount })}
-                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--status-approval)]/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--status-approval)]"
-                                >
-                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-approval)]" />
-                                  {waitingCount}
-                                </span>
-                              )}
-                            </div>
-                          )}
+                        {sidebarRunningIndicators && (runningCount > 0 || waitingCount > 0) && (
+                          <div className="flex shrink-0 items-center gap-1">
+                            {runningCount > 0 && (
+                              <span
+                                title={t("runningCount", { count: runningCount })}
+                                className="inline-flex items-center gap-1 rounded-full bg-[var(--status-running)]/12 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--status-running)]"
+                              >
+                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--status-running)]" />
+                                {runningCount}
+                              </span>
+                            )}
+                            {waitingCount > 0 && (
+                              <span
+                                title={t("waitingCount", { count: waitingCount })}
+                                className="inline-flex items-center gap-1 rounded-full bg-[var(--status-approval)]/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--status-approval)]"
+                              >
+                                <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-approval)]" />
+                                {waitingCount}
+                              </span>
+                            )}
+                          </div>
+                        )}
 
                         <div
                           className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
@@ -1761,90 +1880,39 @@ function ExpandedSidebar() {
         )}
       </div>
 
-      {/* Footer: Board + Projects + Scheduled + Extensions + Import + Settings */}
+      {/* Footer: Board + Projects + Scheduled + Review Queue + Extensions + Import + Settings */}
       <div className="flex shrink-0 flex-col gap-0.5 border-t border-[var(--border-subtle)]/80 bg-[var(--bg-sidebar)] p-2">
-        <button
-          type="button"
-          onClick={() => (mainView === "board" ? closeBoard() : openBoard())}
-          className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[12.5px] transition-colors ${
-            mainView === "board"
-              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <Activity className="h-3.5 w-3.5 shrink-0 opacity-80" />
-            <span className="truncate">
-              {i18n.language.startsWith("zh") ? "活动看板" : "Activity Board"}
-            </span>
-          </span>
-          {boardBadgeCount > 0 && (
-            <span className="rounded-full bg-[var(--status-running)]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-running)]">
-              {boardBadgeCount}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => (mainView === "projects" ? closeProjectsPage() : openProjectsPage())}
-          className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-[12.5px] transition-colors ${
-            mainView === "projects"
-              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <FolderGit2 className="h-3.5 w-3.5 shrink-0 opacity-80" />
-          <span className="truncate">{t("projects")}</span>
-        </button>
-        {config.showScheduledNav && (
+        {buildFooterNavItems({
+          mainView,
+          showScheduledNav,
+          boardBadgeCount,
+          reviewQueueCount,
+          isZh: i18n.language.startsWith("zh"),
+          t,
+        }).map(({ key, active, label, onClick, Icon, badge, expandedBadgeCls }) => (
           <button
+            key={key}
             type="button"
-            onClick={() => (mainView === "scheduled" ? closeScheduled() : openScheduled())}
-            className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-[12.5px] transition-colors ${
-              mainView === "scheduled"
+            onClick={onClick}
+            className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[12.5px] transition-colors ${
+              active
                 ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <CalendarClock className="h-3.5 w-3.5 shrink-0 opacity-80" />
-            <span className="truncate">{t("scheduled")}</span>
+            <span className="flex min-w-0 items-center gap-2">
+              <Icon className="h-3.5 w-3.5 shrink-0 opacity-80" />
+              <span className="truncate">{label}</span>
+            </span>
+            {badge > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${expandedBadgeCls}`}
+              >
+                {badge}
+              </span>
+            )}
           </button>
-        )}
-        <button
-          type="button"
-          onClick={() =>
-            mainView === "review-queue" ? closeReviewQueue() : openReviewQueue("queue")
-          }
-          className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[12.5px] transition-colors ${
-            mainView === "review-queue"
-              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <Inbox className="h-3.5 w-3.5 shrink-0 opacity-80" />
-            <span className="truncate">
-              {i18n.language.startsWith("zh") ? "审阅队列" : "Review Queue"}
-            </span>
-          </span>
-          {reviewQueueCount > 0 && (
-            <span className="rounded-full bg-[var(--status-warning)]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-warning)]">
-              {reviewQueueCount}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => (mainView === "extensions" ? closeExtensions() : openExtensions())}
-          className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-[12.5px] transition-colors ${
-            mainView === "extensions"
-              ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <Puzzle className="h-3.5 w-3.5 shrink-0 opacity-80" />
-          <span className="truncate">{t("extensions")}</span>
-        </button>
+        ))}
         <button
           type="button"
           onClick={() => openSettings("import-sessions")}
@@ -1883,7 +1951,6 @@ function ExpandedSidebar() {
 
       {/* Resize handle (double-click or Enter resets to 275px) */}
       <hr
-        role="separator"
         tabIndex={0}
         aria-label={i18n.language.startsWith("zh") ? "调整侧边栏宽度" : "Resize sidebar"}
         aria-orientation="vertical"

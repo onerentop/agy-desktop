@@ -7,14 +7,14 @@ import {
   type TranscriptBlock,
 } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
-import { buildEffectivePrompt } from "../electron/main/promptContext.ts";
+import { buildEffectivePrompt } from "../../server/src/promptContext.ts";
 import {
   buildMultiSessionRepliesDigest,
   buildSessionHandoffContext,
   dispatchBroadcastToSessions,
   MAX_BROADCAST_TARGETS,
-} from "../electron/main/sessionContextHandoff.ts";
-import { parsePeerWakeupMessage } from "../src/features/chat/PeerWakeupCard.tsx";
+} from "../../server/src/sessionContextHandoff.ts";
+import { parsePeerWakeupMessage } from "../../web/src/features/chat/PeerWakeupCard.tsx";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {

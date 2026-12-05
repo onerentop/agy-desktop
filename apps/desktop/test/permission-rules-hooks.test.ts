@@ -2,8 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RustHostClient } from "../electron/main/hostClient.ts";
-import { assertTrustedIpcSender } from "../electron/main/ipc.ts";
+import { RustHostClient } from "../../server/src/hostClient.ts";
+import { assertTrustedIpcSender } from "../../server/src/ipc.ts";
 import { getDefaultAppRendererIndexFileUrl } from "../electron/main/security.ts";
 import {
   doesHookMatch,
@@ -15,9 +15,9 @@ import {
   saveLifecycleHookConfig,
   trustProjectLifecycleHooks,
   validateLifecycleHookConfig,
-} from "../electron/main/lifecycleHooksService.ts";
-import { deriveSuggestedPermissionRule } from "../src/features/approvals/permissionRuleDraft.ts";
-import { SECURITY_PRESET_PACKS } from "../src/features/settings/securityRulePresets.ts";
+} from "../../server/src/lifecycleHooksService.ts";
+import { deriveSuggestedPermissionRule } from "../../web/src/features/approvals/permissionRuleDraft.ts";
+import { SECURITY_PRESET_PACKS } from "../../web/src/features/settings/securityRulePresets.ts";
 
 const tempDirs: string[] = [];
 
@@ -52,12 +52,12 @@ function resolveFreshHostCoreBinary(): string | undefined {
 
 describe("P0-1 Declarative Permission Rules & Lifecycle Hooks Security", () => {
   it("guards all newly registered permissions:* and hooks:* IPC handlers with assertTrustedIpcSender", () => {
-    const ipcDir = path.resolve(process.cwd(), "electron/main/ipc");
+    const ipcDir = path.resolve(process.cwd(), "../server/src/ipc");
     const ipcContextSource = fs.readFileSync(path.join(ipcDir, "context.ts"), "utf8");
     expect(ipcContextSource).toContain("assertTrustedIpcSender(ev)");
 
     const ipcFiles = [
-      path.resolve(process.cwd(), "electron/main/ipc.ts"),
+      path.resolve(process.cwd(), "../server/src/ipc.ts"),
       ...fs
         .readdirSync(ipcDir)
         .filter((f) => f.endsWith(".ts"))
