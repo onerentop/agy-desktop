@@ -11,6 +11,15 @@ import {
 } from "./memoryBotTemplates.ts";
 
 export {
+  type A2aAgentCard,
+  type A2aAgentCatalog,
+  type A2aAgentSkill,
+  buildA2aAgentCard,
+  buildA2aAgentCatalog,
+  serializeBotToA2aCardJson,
+} from "./botA2a.ts";
+
+export {
   type BotImportParseOutcome,
   type BotImportSecurityWarning,
   MAX_BOT_IMPORT_BYTES,
@@ -146,6 +155,8 @@ export const MemoryBotProfileSchema = z.object({
   sandboxPolicy: BotSandboxPolicySchema.optional().default("inherit"),
   /** Bot-scoped offline L1 pinned notes always injected regardless of remote Hindsight availability. */
   pinnedNotes: z.array(z.string().trim().min(1).max(600)).max(12).optional().default([]),
+  /** Local folders or document files (.md/.txt/.pdf/.json/.csv) mounted as this Bot's private knowledge base. */
+  knowledgePaths: z.array(z.string().trim().min(1).max(512)).max(16).optional().default([]),
   pinned: z.boolean().default(false),
   isDefault: z.boolean().default(false),
   createdAt: z.number().int().default(0),
@@ -198,6 +209,7 @@ export const DEFAULT_MEMORY_BOT_PROFILE: MemoryBotProfile = {
   allowBuiltinMcp: true,
   sandboxPolicy: "inherit",
   pinnedNotes: [],
+  knowledgePaths: [],
   pinned: true,
   isDefault: true,
   createdAt: 0,
@@ -284,6 +296,32 @@ export interface LongTermMemoryBankHealth {
   lastRetainError: string | null;
   lastRetainErrorAt: number | null;
   checkedAt: number;
+}
+
+export interface BotKnowledgeHit {
+  filePath: string;
+  fileName: string;
+  heading?: string | null;
+  snippet: string;
+  score: number;
+}
+
+export interface DistillSkillFromSessionInput {
+  sessionId: string;
+  customName?: string;
+  bindToBot?: boolean;
+}
+
+export interface DistillSkillFromSessionResult {
+  ok: boolean;
+  skillName?: string;
+  slug?: string;
+  filePath?: string;
+  description?: string;
+  content?: string;
+  source?: "ai" | "local_fallback";
+  boundBotId?: string | null;
+  error?: string;
 }
 
 export interface LongTermMemoryListResult {

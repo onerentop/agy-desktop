@@ -259,6 +259,10 @@ export function serializeBotToSoulMd(bot: MemoryBotProfile): string {
     const items = card.starterPrompts.map((s) => `- ${s}`).join("\n");
     bodySections.push(`## Starter Prompts\n\n${items}`);
   }
+  if (card.pinnedNotes.length > 0) {
+    const notes = card.pinnedNotes.map((n) => `- ${n.replace(/\r?\n/g, " ")}`).join("\n");
+    bodySections.push(`## Pinned Notes\n\n${notes}`);
+  }
 
   return `${fmLines.join("\n")}\n\n${bodySections.join("\n\n")}\n`;
 }
@@ -376,7 +380,8 @@ function normalizePortableCard(
       raw.apiKey ||
       raw.maxPermissionMode ||
       raw.allowBuiltinMcp !== undefined ||
-      raw.sandboxPolicy,
+      raw.sandboxPolicy ||
+      raw.knowledgePaths,
   );
   const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 80) : "";
   if (!name) return { card: null, strippedLocalFields };
@@ -486,6 +491,7 @@ function parseSoulMarkdown(
 
   let extractedMission = metaStr("mission") || metaStr("reflect_mission");
   const extractedStarters: string[] = [];
+  const extractedPinnedNotes: string[] = [];
   const keptPromptParts: string[] = [];
 
   const introText = introLines.join("\n").trim();
@@ -511,6 +517,20 @@ function parseSoulMarkdown(
         if (cleaned) {
           extractedStarters.push(cleaned.slice(0, 240));
           if (extractedStarters.length >= 6) break;
+        }
+      }
+      continue;
+    }
+    if (/^(pinned\s+notes?|l1\s+pinned\s+notes?|置顶便签|离线便签|固定便签)$/.test(hLower)) {
+      for (const l of sec.content.split("\n")) {
+        const cleaned = l
+          .trim()
+          .replace(/^[-*+]\s+/, "")
+          .replace(/^\d+\.\s+/, "")
+          .trim();
+        if (cleaned) {
+          extractedPinnedNotes.push(cleaned.slice(0, 600));
+          if (extractedPinnedNotes.length >= 12) break;
         }
       }
       continue;
@@ -570,6 +590,7 @@ function parseSoulMarkdown(
     },
     enabledSkills: sanitizeOptionalStringList(meta.skills ?? meta.enabled_skills),
     enabledMcpServers: sanitizeOptionalStringList(meta.mcp_servers ?? meta.enabled_mcp_servers),
+    pinnedNotes: extractedPinnedNotes,
     memoryEnabled,
   });
 

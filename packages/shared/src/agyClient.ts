@@ -108,6 +108,7 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       create: (input) => transport.invoke("skills:create", [input]),
       importFolder: (scope, projectPath) =>
         transport.invoke("skills:importFolder", [scope, projectPath]),
+      distillFromSession: (input) => transport.invoke("skills:distillFromSession", [input]),
     },
     subagents: {
       list: (projectPath) => transport.invoke("subagents:list", [projectPath]),
@@ -590,6 +591,12 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       syncProjectMemories: (projectId) =>
         transport.invoke("longTermMemory:syncProjectMemories", [projectId]),
       generateBotDraft: (input) => transport.invoke("longTermMemory:generateBotDraft", [input]),
+    },
+    eventTriggers: {
+      list: () => transport.invoke("eventTriggers:list", []),
+      upsert: (input) => transport.invoke("eventTriggers:upsert", [input]),
+      delete: (id) => transport.invoke("eventTriggers:delete", [id]),
+      testFire: (input) => transport.invoke("eventTriggers:testFire", [input]),
     },
   };
 }

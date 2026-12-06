@@ -11,6 +11,9 @@ import type {
   AutostartStatus,
   BackendAuthFlowState,
   BotChannelKind,
+  BotEventTrigger,
+  BotEventTriggerFireResult,
+  BotEventTriggerUpsertInput,
   BotGatewayConfig,
   BotGatewayStatus,
   BotTestResult,
@@ -458,5 +461,15 @@ export interface AgyDesktopSystemApi {
       description?: string;
       locale?: string;
     }) => Promise<GenerateBotDraftResult>;
+  };
+  eventTriggers: {
+    list: () => Promise<BotEventTrigger[]>;
+    upsert: (input: BotEventTriggerUpsertInput) => Promise<{
+      trigger: BotEventTrigger;
+      /** Plaintext secret returned once on creation or explicit rotation. */
+      plainSecret?: string;
+    }>;
+    delete: (id: string) => Promise<{ ok: boolean }>;
+    testFire: (input: { id: string; payload?: string }) => Promise<BotEventTriggerFireResult>;
   };
 }

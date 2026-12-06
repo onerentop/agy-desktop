@@ -202,6 +202,7 @@ export const REMOTE_READ_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   "daemon:getStatus",
   "diagnostics:getSnapshot",
   "diagnostics:readLogChannel",
+  "eventTriggers:list",
   "files:listTree",
   "files:readImageDataUrl",
   "files:readText",

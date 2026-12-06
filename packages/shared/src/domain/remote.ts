@@ -9,6 +9,10 @@ export interface TelegramBotConfig {
   defaultProjectId: string | null;
   defaultBotId?: string | null;
   pollIntervalSec: number;
+  /** Last authorized chatId observed on this channel (persisted for proactive Routine push). */
+  lastActiveChatId?: string | null;
+  /** Per-Bot last authorized chatId mapping (persisted across restarts). */
+  lastActiveChatByBot?: Record<string, string>;
 }
 
 export interface FeishuBotConfig {
@@ -20,6 +24,10 @@ export interface FeishuBotConfig {
   allowedChatIds: string[];
   defaultProjectId: string | null;
   defaultBotId?: string | null;
+  /** Last authorized chatId observed on this channel (persisted for proactive Routine push). */
+  lastActiveChatId?: string | null;
+  /** Per-Bot last authorized chatId mapping (persisted across restarts). */
+  lastActiveChatByBot?: Record<string, string>;
 }
 
 export interface BotGatewayConfig {

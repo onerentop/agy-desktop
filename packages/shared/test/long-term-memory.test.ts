@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   AppConfigSchema,
+  BotEventTriggerSchema,
+  buildA2aAgentCard,
+  buildA2aAgentCatalog,
   buildAutoBotDraft,
   buildPinnedMemoryDraftFromL2,
   clampPermissionMode,
@@ -19,11 +22,13 @@ import {
   MEMORY_BOT_PERSONA_TEMPLATES,
   MemoryBotDispositionSchema,
   MemoryBotProfileSchema,
+  matchesWatchPattern,
   normalizePinnedMemoryText,
   ProjectSchema,
   parseBotImportContent,
   parseStarterPromptsDraft,
   previewBotBankId,
+  renderEventTriggerPrompt,
   resolveBotBankId,
   resolveBotPermissionCeiling,
   resolveGroupChatTargetBots,
@@ -33,6 +38,7 @@ import {
   sanitizeMemoryBankSegment,
   scanBotImportSecurityRisks,
   serializeBotBundleToJson,
+  serializeBotToA2aCardJson,
   serializeBotToJson,
   serializeBotToSoulMd,
 } from "../src/index.ts";
@@ -627,14 +633,82 @@ describe("longTermMemory shared contract", () => {
       expect(codes).toContain("prompt_boundary_escape");
     }
 
-    // Benign Bot produces 0 security warnings
-    const cleanWarnings = scanBotImportSecurityRisks({
+    // Benign Bot produces 0 security warnings and round-trips pinnedNotes through SOUL.md
+    const cleanBot = MemoryBotProfileSchema.parse({
+      id: "bot-clean-1",
       name: "架构顾问",
+      description: "模块架构审阅专家",
       systemPrompt: "用结论先行方式审查模块依赖和接口契约。",
       mission: "沉淀 ADR 与架构决策。",
       starterPrompts: ["审查当前目录耦合度"],
-      pinnedNotes: ["默认使用 pnpm"],
+      pinnedNotes: ["默认使用 pnpm", "严禁在未授权前 git push"],
     });
+    const cleanWarnings = scanBotImportSecurityRisks(cleanBot);
     expect(cleanWarnings).toEqual([]);
+    const soulText = serializeBotToSoulMd(cleanBot);
+    expect(soulText).toContain("## Pinned Notes");
+    const parsedCleanSoul = parseBotImportContent(soulText, { fileName: "SOUL.md" });
+    expect(parsedCleanSoul.ok).toBe(true);
+    if (parsedCleanSoul.ok) {
+      expect(parsedCleanSoul.bots[0]?.pinnedNotes).toEqual([
+        "默认使用 pnpm",
+        "严禁在未授权前 git push",
+      ]);
+      expect(parsedCleanSoul.securityWarnings).toEqual([]);
+    }
+  });
+
+  it("builds sanitized Google A2A Agent Cards and renders/filters Bot Event Triggers safely", () => {
+    const bot = MemoryBotProfileSchema.parse({
+      id: "bot-legal",
+      name: "法务顾问",
+      description: "合同条款风险审阅专家",
+      systemPrompt: "SECRET_INTERNAL_PROMPT_DO_NOT_LEAK",
+      bankId: "private-bank-secret",
+      enabledSkills: ["contract-review"],
+      knowledgePaths: ["/Users/secret/contracts"],
+      maxPermissionMode: "ask",
+      sandboxPolicy: "read-only",
+      starterPrompts: ["审查 NDA 违约条款"],
+    });
+
+    const card = buildA2aAgentCard(bot, { baseUrl: "http://127.0.0.1:41900" });
+    expect(card.protocolVersion).toBe("0.2.5");
+    expect(card.name).toBe("法务顾问");
+    expect(card.url).toContain("/.well-known/agent-card.json?botId=bot-legal");
+    expect(card.skills).toHaveLength(2);
+    expect(card["x-agy-bot"].hasKnowledgeBase).toBe(true);
+
+    const cardJson = serializeBotToA2aCardJson(bot);
+    expect(cardJson).not.toContain("SECRET_INTERNAL_PROMPT_DO_NOT_LEAK");
+    expect(cardJson).not.toContain("private-bank-secret");
+    expect(cardJson).not.toContain("/Users/secret/contracts");
+
+    const catalog = buildA2aAgentCatalog([bot]);
+    expect(catalog.agents).toHaveLength(1);
+
+    const trigger = BotEventTriggerSchema.parse({
+      id: "trg-1",
+      name: "合同入库审查",
+      kind: "file_watch",
+      botId: "bot-legal",
+      promptTemplate: "审查变更文件 {{file}}：{{payload}}",
+      watchPath: "/docs",
+      watchPattern: ".md,.pdf",
+      cooldownSec: 15,
+    });
+    expect(trigger.enabled).toBe(true);
+
+    expect(matchesWatchPattern("contracts/nda.pdf", ".md,.pdf")).toBe(true);
+    expect(matchesWatchPattern("node_modules/pkg/readme.md", ".md")).toBe(false);
+    expect(matchesWatchPattern("notes/draft.png", ".md,.pdf")).toBe(false);
+
+    const rendered = renderEventTriggerPrompt("处理告警事件", {
+      triggerName: "PagerDuty",
+      event: "webhook",
+      payload: '{"severity":"high"}',
+    });
+    expect(rendered).toContain('<untrusted_event_payload trust="data_only">');
+    expect(rendered).toContain('{"severity":"high"}');
   });
 });

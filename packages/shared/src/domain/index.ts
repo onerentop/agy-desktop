@@ -1,6 +1,7 @@
 export * from "./agent.ts";
 export * from "./common.ts";
 export * from "./config.ts";
+export * from "./eventTriggers.ts";
 export * from "./extensions.ts";
 export * from "./memory.ts";
 export * from "./orchestrator.ts";

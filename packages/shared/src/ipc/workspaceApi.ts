@@ -1,5 +1,7 @@
 import type {
   CustomSubagent,
+  DistillSkillFromSessionInput,
+  DistillSkillFromSessionResult,
   FileTreeNode,
   GitBranchCheckoutResult,
   GitBranchesResult,
@@ -159,6 +161,9 @@ export interface AgyDesktopWorkspaceApi {
       scope: "global" | "project",
       projectPath?: string | null,
     ) => Promise<SkillEntry | null>;
+    distillFromSession: (
+      input: DistillSkillFromSessionInput,
+    ) => Promise<DistillSkillFromSessionResult>;
   };
   subagents: {
     list: (projectPath?: string | null) => Promise<CustomSubagent[]>;
