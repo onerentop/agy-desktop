@@ -334,6 +334,34 @@ function BotImportPanel({ onImportCard }: { onImportCard: (card: PortableBotCard
             </div>
           ) : null}
 
+          {parseOutcome?.ok && parseOutcome.securityWarnings.length > 0 ? (
+            <div
+              role="alert"
+              className="space-y-1.5 rounded-[11px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-3 py-2 text-[11.5px] text-[var(--status-error-fg)]"
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  安全扫描发现 {parseOutcome.securityWarnings.length}{" "}
+                  处高危/可疑指令，请核对后再导入：
+                </span>
+              </div>
+              <ul className="list-disc space-y-1 pl-4">
+                {parseOutcome.securityWarnings.map((w) => (
+                  <li key={`${w.botName}:${w.code}:${w.excerpt}`}>
+                    <span className="font-mono font-semibold uppercase">[{w.severity}]</span>{" "}
+                    {w.message}
+                    {w.excerpt ? (
+                      <code className="ml-1 rounded bg-[var(--bg-surface)] px-1 py-px font-mono text-[10.5px]">
+                        {w.excerpt}
+                      </code>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
           {parseOutcome?.ok && selectedCard ? (
             <div className="space-y-2.5 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">

@@ -2,6 +2,7 @@ import type {
   BackgroundTaskSummary,
   CliModelLabel,
   GenerateBotDraftResult,
+  LongTermMemoryBankHealth,
   LongTermMemoryBudget,
   LongTermMemoryConfig,
   LongTermMemoryListResult,
@@ -15,6 +16,7 @@ import type {
   OrchestratorSettings,
   PlanApproval,
   Project,
+  ProjectMemory,
   ReviewSnapshot,
   RollbackResult,
   ScheduledTask,
@@ -245,6 +247,14 @@ export interface SessionSlice {
     bankId: string;
     mentalModelId: string;
   }) => Promise<{ ok: boolean; operationId?: string | null; error?: string }>;
+  listProjectMemories: (projectId: string) => Promise<ProjectMemory[]>;
+  createProjectMemory: (input: {
+    projectId: string;
+    title: string;
+    content: string;
+    enabled?: boolean;
+  }) => Promise<ProjectMemory>;
+  getLongTermMemoryBankHealth: (bankId: string) => Promise<LongTermMemoryBankHealth>;
   openOrCreateBotSession: (bot: MemoryBotProfile) => Promise<Session>;
   resetBotConversation: (bot: MemoryBotProfile) => Promise<Session>;
   selectSession: (sessionId: string | null) => Promise<void>;

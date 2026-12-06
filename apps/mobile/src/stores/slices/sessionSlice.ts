@@ -1,6 +1,7 @@
 import {
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
   type GenerateBotDraftResult,
+  type LongTermMemoryBankHealth,
   type LongTermMemoryBudget,
   type LongTermMemoryConfig,
   type LongTermMemoryListResult,
@@ -11,11 +12,17 @@ import {
   type MemoryBotDisposition,
   type MemoryBotProfile,
   type Project,
+  type ProjectMemory,
   type ScheduledTask,
   type ScheduledTriggerResult,
   type Session,
 } from "@agy-desktop/shared";
 import { MobileApiError } from "../../services/apiClient.ts";
+import {
+  createProjectMemoryRpc,
+  getLongTermMemoryBankHealthRpc,
+  listProjectMemoriesRpc,
+} from "../../services/projectMemoriesApi.ts";
 import {
   type CreateScheduledTaskInput,
   createScheduledTaskRpc,
@@ -297,6 +304,26 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
   }): Promise<{ ok: boolean; operationId?: string | null; error?: string }> {
     const client = ensureClientForActiveHost(get);
     return client.refreshLongTermMentalModel(input);
+  },
+
+  async listProjectMemories(projectId: string): Promise<ProjectMemory[]> {
+    const client = ensureClientForActiveHost(get);
+    return listProjectMemoriesRpc(client, projectId);
+  },
+
+  async createProjectMemory(input: {
+    projectId: string;
+    title: string;
+    content: string;
+    enabled?: boolean;
+  }): Promise<ProjectMemory> {
+    const client = ensureClientForActiveHost(get);
+    return createProjectMemoryRpc(client, input);
+  },
+
+  async getLongTermMemoryBankHealth(bankId: string): Promise<LongTermMemoryBankHealth> {
+    const client = ensureClientForActiveHost(get);
+    return getLongTermMemoryBankHealthRpc(client, bankId);
   },
 
   async openOrCreateBotSession(bot: MemoryBotProfile): Promise<Session> {

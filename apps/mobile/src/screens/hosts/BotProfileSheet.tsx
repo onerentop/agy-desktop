@@ -1,4 +1,5 @@
 import {
+  type BotSandboxPolicy,
   buildAutoBotDraft,
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
   DEFAULT_MEMORY_BOT_DISPOSITION,
@@ -6,6 +7,7 @@ import {
   DEFAULT_MEMORY_BOT_PROFILE,
   type MemoryBotDisposition,
   type MemoryBotProfile,
+  type PermissionMode,
   type PortableBotCard,
   parseStarterPromptsDraft,
   previewBotBankId,
@@ -74,6 +76,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
   const [modelId, setModelId] = useState("");
   const [skillsDraft, setSkillsDraft] = useState("");
   const [mcpDraft, setMcpDraft] = useState("");
+  const [maxPermissionMode, setMaxPermissionMode] = useState<PermissionMode | null>(null);
+  const [sandboxPolicy, setSandboxPolicy] = useState<BotSandboxPolicy>("inherit");
+  const [allowBuiltinMcp, setAllowBuiltinMcp] = useState(true);
+  const [pinnedNotesDraft, setPinnedNotesDraft] = useState("");
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [syncingBank, setSyncingBank] = useState(false);
@@ -111,6 +117,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       setModelId("");
       setSkillsDraft("");
       setMcpDraft("");
+      setMaxPermissionMode(null);
+      setSandboxPolicy("inherit");
+      setAllowBuiltinMcp(true);
+      setPinnedNotesDraft("");
       promptTouchedRef.current = false;
       missionTouchedRef.current = false;
       startersTouchedRef.current = false;
@@ -133,6 +143,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       setModelId(editingBot.modelId ?? "");
       setSkillsDraft((editingBot.enabledSkills ?? []).join(", "));
       setMcpDraft((editingBot.enabledMcpServers ?? []).join(", "));
+      setMaxPermissionMode(editingBot.maxPermissionMode ?? null);
+      setSandboxPolicy(editingBot.sandboxPolicy ?? "inherit");
+      setAllowBuiltinMcp(editingBot.allowBuiltinMcp ?? true);
+      setPinnedNotesDraft((editingBot.pinnedNotes ?? []).join("\n"));
       promptTouchedRef.current = true;
       missionTouchedRef.current = true;
       startersTouchedRef.current = true;
@@ -205,6 +219,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
     setDisposition({ ...card.disposition });
     setSkillsDraft((card.enabledSkills ?? []).join(", "));
     setMcpDraft((card.enabledMcpServers ?? []).join(", "));
+    setPinnedNotesDraft((card.pinnedNotes ?? []).join("\n"));
     setMemoryEnabled(card.memoryEnabled ?? true);
     promptTouchedRef.current = true;
     missionTouchedRef.current = true;
@@ -364,6 +379,11 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       const resolvedModelId = modelId.trim() || null;
       const resolvedSkills = parseCsvAllowlist(skillsDraft);
       const resolvedMcp = parseCsvAllowlist(mcpDraft);
+      const resolvedPinnedNotes = pinnedNotesDraft
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 12);
       savedBot = {
         id: makeMobileBotId(trimmedName),
         name: trimmedName,
@@ -379,6 +399,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         modelId: resolvedModelId,
         enabledSkills: resolvedSkills,
         enabledMcpServers: resolvedMcp,
+        maxPermissionMode,
+        allowBuiltinMcp,
+        sandboxPolicy,
+        pinnedNotes: resolvedPinnedNotes,
         pinned,
         isDefault: false,
         createdAt: now,
@@ -390,6 +414,11 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       const resolvedModelId = modelId.trim() || null;
       const resolvedSkills = parseCsvAllowlist(skillsDraft);
       const resolvedMcp = parseCsvAllowlist(mcpDraft);
+      const resolvedPinnedNotes = pinnedNotesDraft
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 12);
       savedBot = {
         ...activeBot,
         name: trimmedName,
@@ -404,6 +433,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         modelId: resolvedModelId,
         enabledSkills: resolvedSkills,
         enabledMcpServers: resolvedMcp,
+        maxPermissionMode,
+        allowBuiltinMcp,
+        sandboxPolicy,
+        pinnedNotes: resolvedPinnedNotes,
         pinned,
         updatedAt: now,
       };
@@ -831,10 +864,18 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
             modelId={modelId}
             skillsDraft={skillsDraft}
             mcpDraft={mcpDraft}
+            maxPermissionMode={maxPermissionMode}
+            sandboxPolicy={sandboxPolicy}
+            allowBuiltinMcp={allowBuiltinMcp}
+            pinnedNotesDraft={pinnedNotesDraft}
             onChangeBackendId={setBackendId}
             onChangeModelId={setModelId}
             onChangeSkillsDraft={setSkillsDraft}
             onChangeMcpDraft={setMcpDraft}
+            onChangeMaxPermissionMode={setMaxPermissionMode}
+            onChangeSandboxPolicy={setSandboxPolicy}
+            onChangeAllowBuiltinMcp={setAllowBuiltinMcp}
+            onChangePinnedNotesDraft={setPinnedNotesDraft}
             onInputKeyDown={handleInputKeyDown}
           />
 

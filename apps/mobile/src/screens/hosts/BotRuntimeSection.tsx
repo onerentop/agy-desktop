@@ -1,4 +1,5 @@
-import { Cpu, Wrench } from "lucide-react";
+import type { BotSandboxPolicy, PermissionMode } from "@agy-desktop/shared";
+import { Cpu, Pin, Shield, Wrench } from "lucide-react";
 import { type KeyboardEvent, useMemo } from "react";
 import { useMobileStore } from "../../stores/mobileStore.ts";
 
@@ -25,10 +26,18 @@ export interface BotRuntimeSectionProps {
   modelId: string;
   skillsDraft: string;
   mcpDraft: string;
+  maxPermissionMode?: PermissionMode | null;
+  sandboxPolicy?: BotSandboxPolicy;
+  allowBuiltinMcp?: boolean;
+  pinnedNotesDraft?: string;
   onChangeBackendId: (next: string) => void;
   onChangeModelId: (next: string) => void;
   onChangeSkillsDraft: (next: string) => void;
   onChangeMcpDraft: (next: string) => void;
+  onChangeMaxPermissionMode?: (next: PermissionMode | null) => void;
+  onChangeSandboxPolicy?: (next: BotSandboxPolicy) => void;
+  onChangeAllowBuiltinMcp?: (next: boolean) => void;
+  onChangePinnedNotesDraft?: (next: string) => void;
   onInputKeyDown: (e: KeyboardEvent<HTMLInputElement>) => void;
 }
 
@@ -37,10 +46,18 @@ export function BotRuntimeSection({
   modelId,
   skillsDraft,
   mcpDraft,
+  maxPermissionMode = null,
+  sandboxPolicy = "inherit",
+  allowBuiltinMcp = true,
+  pinnedNotesDraft = "",
   onChangeBackendId,
   onChangeModelId,
   onChangeSkillsDraft,
   onChangeMcpDraft,
+  onChangeMaxPermissionMode,
+  onChangeSandboxPolicy,
+  onChangeAllowBuiltinMcp,
+  onChangePinnedNotesDraft,
   onInputKeyDown,
 }: BotRuntimeSectionProps) {
   const backends = useMobileStore((s) => s.backends);
@@ -182,6 +199,98 @@ export function BotRuntimeSection({
           />
         </div>
       </div>
+
+      {onChangeMaxPermissionMode && onChangeSandboxPolicy && onChangeAllowBuiltinMcp ? (
+        <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-2.5">
+          <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+            <Shield className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+            <span>安全边界与离线 L1 置顶便签</span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="mobile-bot-max-perm"
+                className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]"
+              >
+                权限上限
+              </label>
+              <select
+                id="mobile-bot-max-perm"
+                value={maxPermissionMode ?? ""}
+                disabled={sandboxPolicy === "read-only"}
+                onChange={(e) =>
+                  onChangeMaxPermissionMode((e.target.value || null) as PermissionMode | null)
+                }
+                className="min-h-[44px] w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] disabled:opacity-55"
+              >
+                <option value="">跟随会话（不限制）</option>
+                <option value="ask">仅询问 (ask)</option>
+                <option value="accept-edits">最高自动改文件 (accept-edits)</option>
+                <option value="auto">最高自动执行 (auto)</option>
+                <option value="full-access">允许完全控制 (full-access)</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="mobile-bot-sandbox"
+                className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]"
+              >
+                工作区隔离策略
+              </label>
+              <select
+                id="mobile-bot-sandbox"
+                value={sandboxPolicy}
+                onChange={(e) => onChangeSandboxPolicy(e.target.value as BotSandboxPolicy)}
+                className="min-h-[44px] w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)]"
+              >
+                <option value="inherit">跟随项目默认</option>
+                <option value="read-only">只读顾问（强制权限上限 ask）</option>
+                <option value="worktree">偏好隔离 Worktree 分支</option>
+              </select>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            aria-pressed={allowBuiltinMcp}
+            onClick={() => onChangeAllowBuiltinMcp(!allowBuiltinMcp)}
+            className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-left text-[12px] text-[var(--text-primary)] transition-colors enabled:active:scale-[0.99]"
+          >
+            <span>允许内置 agy-browser（浏览器 / SSH / Computer Use）</span>
+            <span
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                allowBuiltinMcp
+                  ? "bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+                  : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+              }`}
+            >
+              {allowBuiltinMcp ? "已放行" : "已隔离"}
+            </span>
+          </button>
+
+          {onChangePinnedNotesDraft ? (
+            <div>
+              <label
+                htmlFor="mobile-bot-pinned-notes"
+                className="mb-1 flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-secondary)]"
+              >
+                <Pin className="h-3 w-3 text-[var(--text-muted)]" />
+                <span>离线 L1 置顶便签（每行 1 条，断网依然注入）</span>
+              </label>
+              <textarea
+                id="mobile-bot-pinned-notes"
+                rows={3}
+                value={pinnedNotesDraft}
+                onChange={(e) => onChangePinnedNotesDraft(e.target.value)}
+                placeholder="例如：始终结论先行；禁止未确认执行破坏性命令"
+                className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)]"
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
 }

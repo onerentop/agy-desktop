@@ -1,20 +1,27 @@
 import {
+  buildPinnedMemoryDraftFromL2,
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  type LongTermMemoryBankHealth,
   type LongTermMemoryBudget,
   type LongTermMemoryMentalModel,
   type LongTermMemoryRecallItem,
   type LongTermMemoryReflectResult,
   type MemoryBotProfile,
+  normalizePinnedMemoryText,
   type Project,
   resolveBotBankId,
   resolveProjectBankId,
 } from "@agy-desktop/shared";
 import {
+  AlertTriangle,
   Brain,
+  Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Loader2,
   Lock,
+  Pin,
   Plus,
   RefreshCw,
   Search,
@@ -48,6 +55,9 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
   const invalidateLongTermMemory = useMobileStore((s) => s.invalidateLongTermMemory);
   const listLongTermMentalModels = useMobileStore((s) => s.listLongTermMentalModels);
   const refreshLongTermMentalModel = useMobileStore((s) => s.refreshLongTermMentalModel);
+  const listProjectMemories = useMobileStore((s) => s.listProjectMemories);
+  const createProjectMemory = useMobileStore((s) => s.createProjectMemory);
+  const getLongTermMemoryBankHealth = useMobileStore((s) => s.getLongTermMemoryBankHealth);
 
   const cfg = ltmConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
   const prefix = cfg.bankPrefix || "agy";
@@ -82,6 +92,9 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmInvalidateId, setConfirmInvalidateId] = useState<string | null>(null);
   const [invalidatingId, setInvalidatingId] = useState<string | null>(null);
+  const [pinnedLocalContents, setPinnedLocalContents] = useState<Set<string>>(() => new Set());
+  const [pinningKey, setPinningKey] = useState<string | null>(null);
+  const [bankHealth, setBankHealth] = useState<LongTermMemoryBankHealth | null>(null);
 
   // Reflect tab state
   const [reflectQuery, setReflectQuery] = useState("");
@@ -190,13 +203,76 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
   }, [globalReady, bankId, listLongTermMentalModels]);
 
   useEffect(() => {
+    const projectId = liveProject?.id;
+    if (!projectId) {
+      setPinnedLocalContents(new Set());
+      return;
+    }
+    let cancelled = false;
+    void listProjectMemories(projectId)
+      .then((list) => {
+        if (cancelled) return;
+        setPinnedLocalContents(new Set(list.map((m) => normalizePinnedMemoryText(m.content))));
+      })
+      .catch(() => {
+        // Non-fatal: pinning still works even if initial L1 listing fails
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [liveProject?.id, listProjectMemories]);
+
+  const handlePinToL1 = async (key: string, input: { text: string; titleHint?: string }) => {
+    if (!liveProject) return;
+    if (!allowRemoteFullAccess) {
+      showToast("当前为只读模式，请在桌面端开启远程完整控制权限", "warn");
+      return;
+    }
+    const draft = buildPinnedMemoryDraftFromL2(input);
+    if (!draft) return;
+    const normalized = normalizePinnedMemoryText(draft.content);
+    if (pinnedLocalContents.has(normalized)) {
+      showToast("该记忆已存在于本地置顶记忆 (L1)");
+      return;
+    }
+    setPinningKey(key);
+    try {
+      await createProjectMemory({
+        projectId: liveProject.id,
+        title: draft.title,
+        content: draft.content,
+        enabled: true,
+      });
+      setPinnedLocalContents((prev) => {
+        const next = new Set(prev);
+        next.add(normalized);
+        return next;
+      });
+      showToast("已置顶到本地记忆 (L1)", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setPinningKey((prev) => (prev === key ? null : prev));
+    }
+  };
+
+  useEffect(() => {
     if (!globalReady) return;
+    let cancelled = false;
+    void getLongTermMemoryBankHealth(bankId)
+      .then((h) => {
+        if (!cancelled && h.bankId === bankId) setBankHealth(h);
+      })
+      .catch(() => {});
     if (tab === "memories") {
       void loadMemories("");
     } else if (tab === "models") {
       void loadModels();
     }
-  }, [globalReady, tab, loadMemories, loadModels]);
+    return () => {
+      cancelled = true;
+    };
+  }, [globalReady, bankId, tab, getLongTermMemoryBankHealth, loadMemories, loadModels]);
 
   const handleReflect = async () => {
     if (!allowRemoteFullAccess) {
@@ -569,6 +645,31 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
 
             {/* Scrollable Content */}
             <div className="flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3">
+              {bankHealth && (bankHealth.failedCount > 0 || bankHealth.lastRetainError) ? (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-[12px] border border-[var(--status-error-border)] bg-[var(--status-error-soft)] px-3 py-2 text-[11.5px] text-[var(--status-error-fg)]"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold">
+                      记忆抽取异常：远端失败 {bankHealth.failedCount} 条
+                      {bankHealth.pendingCount > 0 ? `，排队中 ${bankHealth.pendingCount} 条` : ""}
+                    </div>
+                    {bankHealth.recentError || bankHealth.lastRetainError ? (
+                      <div className="mt-0.5 break-all font-mono text-[10.5px] opacity-90">
+                        {bankHealth.recentError || bankHealth.lastRetainError}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : bankHealth && bankHealth.pendingCount > 0 ? (
+                <div className="flex items-center gap-2 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-[11.5px] text-[var(--text-secondary)]">
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
+                  <span>Hindsight 后台正在异步抽取 {bankHealth.pendingCount} 条记忆…</span>
+                </div>
+              ) : null}
+
               {errorMsg ? (
                 <div
                   role="alert"
@@ -701,6 +802,10 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
                       {items.map((item) => {
                         const isConfirming = confirmInvalidateId === item.id;
                         const isDeleting = invalidatingId === item.id;
+                        const isPinned =
+                          Boolean(liveProject) &&
+                          pinnedLocalContents.has(normalizePinnedMemoryText(item.text));
+                        const isPinning = pinningKey === item.id;
                         const dateStr = item.occurredStart ? item.occurredStart.slice(0, 10) : null;
                         return (
                           <div
@@ -724,24 +829,49 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
                                 ) : null}
                               </div>
 
-                              <button
-                                type="button"
-                                disabled={isDeleting}
-                                aria-label={isConfirming ? "确认作废该条记忆" : "作废该条记忆"}
-                                onClick={() => void handleInvalidate(item.id)}
-                                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-[9px] border px-2.5 text-[11px] font-medium transition-colors enabled:active:scale-[0.96] disabled:opacity-45 ${
-                                  isConfirming
-                                    ? "border-[var(--status-error-border)] bg-[var(--status-error-soft)] text-[var(--status-error-fg)]"
-                                    : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
-                                }`}
-                              >
-                                {isDeleting ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                )}
-                                <span>{isConfirming ? "确认作废" : "作废"}</span>
-                              </button>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {liveProject ? (
+                                  <button
+                                    type="button"
+                                    disabled={isPinned || isPinning}
+                                    aria-label={isPinned ? "已置顶到本地 L1" : "一键置顶到本地 L1"}
+                                    onClick={() => void handlePinToL1(item.id, { text: item.text })}
+                                    className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-[9px] border px-2.5 text-[11px] font-medium transition-colors enabled:active:scale-[0.96] disabled:opacity-65 ${
+                                      isPinned
+                                        ? "border-[var(--status-success-border)] bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+                                        : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                                    }`}
+                                  >
+                                    {isPinning ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : isPinned ? (
+                                      <Check className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <Pin className="h-3.5 w-3.5" />
+                                    )}
+                                    <span>{isPinned ? "已置顶" : "置顶 L1"}</span>
+                                  </button>
+                                ) : null}
+
+                                <button
+                                  type="button"
+                                  disabled={isDeleting}
+                                  aria-label={isConfirming ? "确认作废该条记忆" : "作废该条记忆"}
+                                  onClick={() => void handleInvalidate(item.id)}
+                                  className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-[9px] border px-2.5 text-[11px] font-medium transition-colors enabled:active:scale-[0.96] disabled:opacity-45 ${
+                                    isConfirming
+                                      ? "border-[var(--status-error-border)] bg-[var(--status-error-soft)] text-[var(--status-error-fg)]"
+                                      : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                                  }`}
+                                >
+                                  {isDeleting ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  )}
+                                  <span>{isConfirming ? "确认作废" : "作废"}</span>
+                                </button>
+                              </div>
                             </div>
 
                             <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[var(--text-primary)]">
@@ -832,9 +962,45 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
                   ) : reflectResult ? (
                     <div className="space-y-2.5">
                       <div className="rounded-[14px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3.5">
-                        <div className="mb-2 flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--accent-brand-text)]">
-                          <Sparkles className="h-3.5 w-3.5" />
-                          <span>反思结论</span>
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--accent-brand-text)]">
+                            <Sparkles className="h-3.5 w-3.5" />
+                            <span>反思结论</span>
+                          </div>
+                          {liveProject && reflectResult.text.trim()
+                            ? (() => {
+                                const reflectPinned = pinnedLocalContents.has(
+                                  normalizePinnedMemoryText(reflectResult.text),
+                                );
+                                const reflectPinning = pinningKey === "reflect";
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={reflectPinned || reflectPinning}
+                                    onClick={() =>
+                                      void handlePinToL1("reflect", {
+                                        text: reflectResult.text,
+                                        titleHint: reflectQuery.trim() || undefined,
+                                      })
+                                    }
+                                    className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-[9px] border px-2.5 text-[11px] font-medium transition-colors enabled:active:scale-[0.96] disabled:opacity-65 ${
+                                      reflectPinned
+                                        ? "border-[var(--status-success-border)] bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+                                        : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                                    }`}
+                                  >
+                                    {reflectPinning ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : reflectPinned ? (
+                                      <Check className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <Pin className="h-3.5 w-3.5" />
+                                    )}
+                                    <span>{reflectPinned ? "已置顶" : "置顶 L1"}</span>
+                                  </button>
+                                );
+                              })()
+                            : null}
                         </div>
                         <div className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-[var(--text-primary)]">
                           {reflectResult.text || "（未返回正文结论）"}
