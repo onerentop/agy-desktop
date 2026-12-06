@@ -26,8 +26,11 @@
   - **双端一致的多 Bot 空间、安全边界与透明溯源**：内置 5 套结构化中英双语人设模板与 Hindsight Disposition 性格预设；新建自定义 Bot 支持本地零延迟自动填充与「AI 一键生成」；支持按 Bot 独立配置专属引擎/模型、MCP/Skills 白名单、硬性权限上限（`maxPermissionMode`）、工作区隔离策略（`read-only` / `worktree`）、内置 `agy-browser` 独立隔离开关与断网依然强制注入的离线 L1 置顶便签；支持项目 L2 记忆与 Reflect 结论「一键置顶到 L1」、远端 Bank 抽取失败/排队健康告警条、按 Bot 维度的 Token 与费用统计，以及聊天气泡「命中记忆溯源徽章」与原地一键作废。
   - **主动定时 Routines、Heartbeat 静默巡检、IM 推送、多 Bot 群聊与 `SOUL.md` 互通**：定时任务可直接绑定指定 Bot 并默认开启记忆门控防污染（`retainScheduledTurns: false`），支持 Heartbeat `NO_REPLY` 静默抑制（无异常不打扰，有实质结论自动发桌面/移动端通知并持久化推送至飞书 / Telegram 最近会话）；飞书与 Telegram 支持绑定默认 Bot 与 `/bot` 随时切换；支持多 Bot 群聊室 `@全体` / `@Bot名` 顺序接力互审与气泡署名；支持双向导入/导出脱敏 Bot JSON 及兼容 OpenClaw 的 `SOUL.md`（含 `## Pinned Notes` 双向同步与静态高危指令风控扫描）。
   - **专属本地知识库、Bot 间自主委派 (`ask_bot`)、Google A2A、一键沉淀 Skill 与事件驱动触发器**：为每个 Bot 按需挂载本地资料目录/文档（`.md`/`.txt`/`.pdf`/`.json`/`.csv`/`.yaml`/`.html`），支持回合前自动按需注入与 `bot_knowledge_search` 主动检索；支持 1v1 对话通过受控 MCP 工具 `list_available_bots` & `ask_bot` 自主咨询其他专家 Bot（带深度上限与权限单调夹紧），并对外暴露脱敏标准 Google A2A 发现端点（`/.well-known/agent-card.json` 与 `/.well-known/agent-cards.json`）及双端一键导出/复制 A2A Card；支持在桌面端与移动端一键将任意对话提炼沉淀为可复用 `~/.agents/skills/<slug>/SKILL.md` 并自动绑定到 Bot 白名单；支持通用 HTTP Webhook（`POST /api/webhooks/bot/:triggerId`，独立加密密钥 / HMAC-SHA256 验签）与本地文件变更监控（`fs.watch`）事件触发器，自动复用 `NO_REPLY` 静默抑制与 IM 主动推送。
-- **多智能体并行编排**：内置专家子智能体（`explorer`、`fixer`、`debugger`、`code-reviewer`、`ui-designer`、`test-runner`），提供实时拓扑图与真并发任务委派。
-- **原生 Rust Host Core（`crates/host-core`）**：本地 SQLite 持久化、高速工作区检索、全链路审计日志及系统级原生控制能力。
+- **多智能体蜂群编排与 OS 资源守护（Fleet Mode）**：
+  - 内置 6 大专家子智能体（`explorer`、`fixer`、`debugger`、`code-reviewer`、`ui-designer`、`test-runner`），提供实时森林拓扑图、持久化 DAG 共享任务板（`blockedBy` 自动解锁 + `notify_when_idle` 批次扇入唤醒）与真并发任务委派。
+  - **并发运行时自愈与缓存复用**：支持三档全局调度策略（`saver` 省资源 / `balanced` 均衡 / `max` 动态资源准入）、优先级排队（标注 `slot`/`memory`/`cpu` 瓶颈原因）与 `borrowSlot` 父子借位防死锁；支持**自适应隔离**（只读与单写原地零开销运行，同仓库并发写自动升级独立 Git Worktree 并通过 CoW/Junction 秒带 `node_modules`/`.venv`/`target` 依赖）；内置 60 分钟同指纹空闲 Worker 复用池（保留 Prompt Cache 省 Token）、监听写工具事件自动按优先级裁决并向败方注入 `steer` 插话让路、按任务难度自动选档与后台分身无阻塞委派。
+  - **OS 内存压力守护与双端全局蜂群看板**：由 Rust `host-core` 每 5 秒采样系统内存/CPU，内存告警时无损回收空闲暖池进程，内存危险时自动无损冻结后台非前台进程树（Windows `NtSuspendProcess` / Unix `SIGSTOP`）并在恢复后逐步解冻；开放 `fleet_status` / `fleet_pause_agent` / `fleet_resume_agent` 给 AI 自我降载；桌面端提供标题栏常驻负载胶囊与 4 状态全局 **蜂群看板**（含外部本机 CLI 进程观测与防 PID 复用安全清理），移动端同步支持远程策略切换与一键冻结/解冻。
+- **原生 Rust Host Core（`crates/host-core`）**：本地 SQLite 持久化、高速工作区检索、全链路审计日志、跨平台系统资源采样与进程树控制及原生桌面自动化能力。
 - **受控电脑操控引擎（Computer Use）与外部浏览器 CDP 直连**：
   - Windows 原生 **WGC → DXGI → GDI** 三级截屏瀑布流（热采集 ~20–30ms）、无指针 **Windows UI Automation (UIA)** 控件树识别与后台操控、Set-of-Marks (SoM) 标注、事件驱动 `wait_for_settle`、高清 `1×2` / `2×2` Contact Sheet 拼图，以及零图像负载 `uiSummaryAfter` 批处理。
   - 内置 **外部浏览器 CDP 直连**（设置 → Computer Use），支持启用开关、自定义端口、实时标签页探测与一键拉起独立回环调试版 Chrome / Edge。
@@ -115,6 +118,7 @@ pnpm run dist:desktop
 - **Computer Use** 默认关闭，必须经用户显式授予步数与时长受限的临时租约，且内置不可绕过的系统凭据进程黑名单与紧急停止热键。
 - **外部浏览器 CDP** 强制绑定 `127.0.0.1` 回环地址并执行 `http://` / `https://` 导航白名单，受同一租约和设置开关控制。
 - **长期记忆（Hindsight）与多 Bot 安全边界**默认保守收敛：API Key 与 Webhook 触发器密钥均经系统级 `SecretStore` 加密存储，严格隔离跨源凭据外泄与 3xx SSRF 重定向，定时巡检默认不污染长期记忆；支持按 Bot 强制执行权限上限、只读/Worktree 隔离沙箱与内置 `agy-browser` 隔离，`ask_bot` 跨 Bot 委派强制权限单调夹紧与递归深度熔断；`POST /api/webhooks/bot/:triggerId` 采用 fail-closed 恒定时间密钥/HMAC-SHA256 验签与 64KB 负载上限，A2A 端点严格脱敏绝不泄露提示词与私有路径；导入社区 `SOUL.md`/JSON 自动剥离提权字段与本地路径并执行静态风控扫描，同时针对 OWASP ASI06 在记忆召回、知识库检索与 Skill 沉淀全链路实施注入清洗与凭据脱敏。
+- **蜂群进程与 Worktree 安全护栏**：外部 CLI 进程清理强制二次核对 PID + 进程名白名单以防 PID 复用误杀，无损冻结严格拒绝挂起共享/前台聚焦进程及 `host-core` 自身，Worktree 清理前先安全拆除依赖目录 Junction/Symlink，确保绝不误删主仓库依赖目录。
 - 生产构建启用 **Electron Fuses**（`runAsNode: false`、`enableCookieEncryption: true`、`onlyLoadAppFromAsar: true`）。
 
 如发现安全漏洞，请勿在公开 Issue 中披露，请参阅 [SECURITY.md](./SECURITY.md) 通过私密渠道报告。
