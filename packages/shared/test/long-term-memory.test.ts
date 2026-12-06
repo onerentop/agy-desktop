@@ -4,6 +4,7 @@ import {
   DEFAULT_MEMORY_BOT_ID,
   evaluateRemoteRpcAccess,
   extractMemoryAttributionFromPayload,
+  generateMemoryBotId,
   getBotStarterPrompts,
   LongTermMemoryConfigSchema,
   MEMORY_BOT_DISPOSITION_PRESETS,
@@ -11,6 +12,7 @@ import {
   MemoryBotDispositionSchema,
   ProjectSchema,
   parseStarterPromptsDraft,
+  previewBotBankId,
   resolveBotBankId,
   resolveProjectBankId,
   SessionSchema,
@@ -55,6 +57,17 @@ describe("longTermMemory shared contract", () => {
     expect(sanitizeMemoryBankSegment("架构师")).toBe(architect);
     expect(resolveBotBankId({ id: "b1", bankId: "架构师" }, "agy")).toBe(architect);
     expect(resolveBotBankId({ id: "b2", bankId: "生活助理" }, "agy")).toBe(coach);
+
+    const zhBotId = generateMemoryBotId("技术架构师");
+    expect(zhBotId).toMatch(/^u-[0-9a-f]{8}-[a-z0-9]{4}$/);
+    const zhDefaultBank = resolveBotBankId({ id: zhBotId, bankId: "" }, "agy");
+    expect(zhDefaultBank).not.toContain("-bot-bot-");
+    expect(zhDefaultBank).toMatch(/^agy-bot-u-[0-9a-f]{8}-[a-z0-9]{4}$/);
+
+    const enBotId = generateMemoryBotId("Code Reviewer");
+    expect(enBotId).toMatch(/^code-reviewer-[a-z0-9]{4}$/);
+    expect(previewBotBankId("技术架构师", "", "agy")).toMatch(/^agy-bot-u-[0-9a-f]{8}-xxxx$/);
+    expect(previewBotBankId("技术架构师", "hermes", "agy")).toBe("hermes");
   });
 
   it("defaults ProjectSchema and SessionSchema memory fields cleanly", () => {

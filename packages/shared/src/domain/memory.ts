@@ -396,6 +396,37 @@ export function resolveBotBankId(
   return `${sanitizeMemoryBankSegment(bankPrefix)}-bot-${sanitizeMemoryBankSegment(bot.id)}`;
 }
 
+function buildBotIdSlug(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "custom";
+  const ascii = trimmed
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  if (ascii && ascii !== "bot") return ascii;
+  return `u-${fnv1a32Hex(trimmed)}`;
+}
+
+/**
+ * Generate a unique Bot ID from its display name without collapsing non-ASCII
+ * names (e.g. Chinese) onto `"bot-xxxx"`, which would produce duplicated
+ * `"agy-bot-bot-xxxx"` bank IDs.
+ */
+export function generateMemoryBotId(name: string): string {
+  const suffix = Math.random().toString(36).slice(2, 6).padEnd(4, "0");
+  return `${buildBotIdSlug(name)}-${suffix}`;
+}
+
+/**
+ * Preview the effective bank ID while creating a Bot before its random suffix is finalized.
+ */
+export function previewBotBankId(name: string, customBankId: string, bankPrefix = "agy"): string {
+  const custom = customBankId.trim();
+  if (custom) return sanitizeMemoryBankSegment(custom);
+  return `${sanitizeMemoryBankSegment(bankPrefix)}-bot-${buildBotIdSlug(name)}-xxxx`;
+}
+
 export function resolveProjectBankId(
   project: { id: string; longTermMemoryBankId?: string | null },
   bankPrefix = "agy",
