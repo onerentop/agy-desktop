@@ -29,6 +29,7 @@ import {
   sanitizeGenUiExternalHtml,
   validateWorktreeFolderPath,
 } from "./ipc/helpers.ts";
+import { registerLongTermMemoryHandlers } from "./ipc/longTermMemoryHandlers.ts";
 import { registerOrchestrationHandlers } from "./ipc/orchestrationHandlers.ts";
 import { registerProjectHandlers } from "./ipc/projectHandlers.ts";
 import { registerRemoteHandlers } from "./ipc/remoteHandlers.ts";
@@ -40,8 +41,10 @@ import {
 } from "./issueTrackerService.ts";
 import { buildTriggeredIssuePrompt, IssueTriggerService } from "./issueTriggerService.ts";
 import { McpRugPullGuard } from "./mcpRugPullGuard.ts";
+import { LongTermMemoryService } from "./memory/longTermMemoryService.ts";
 import { PrAutoFixService } from "./prAutoFixService.ts";
 import { ReviewQueueService } from "./reviewQueueService.ts";
+import { SecretStore } from "./secrets.ts";
 import { InteractiveTerminalService } from "./terminalService.ts";
 import { ThoughtTranslatorService } from "./thoughtTranslator.ts";
 import { runWorktreeSetup } from "./worktreeSetupService.ts";
@@ -350,6 +353,16 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
     logger: diagnosticsLogger,
   });
 
+  const longTermMemory =
+    deps.longTermMemory ??
+    new LongTermMemoryService({
+      host,
+      secrets: secrets ?? new SecretStore(activeDataDir),
+      getAppConfig: () => agent.getConfig(),
+      logger: diagnosticsLogger,
+    });
+  agent.setLongTermMemoryService(longTermMemory);
+
   const ctx: IpcHandlerContext = {
     deps,
     getWindow,
@@ -367,6 +380,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
     lanWebUi,
     relayClient,
     voiceService,
+    longTermMemory,
     remoteSsh,
     computerUse,
     teamCoordination,
@@ -409,6 +423,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
   registerOrchestrationHandlers(ctx);
   registerExtensionsHandlers(ctx);
   registerRemoteHandlers(ctx);
+  registerLongTermMemoryHandlers(ctx);
 
   let disposed = false;
 

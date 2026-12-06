@@ -34,6 +34,7 @@ import {
   type RemotePreviewTarget,
 } from "./lanWebUiServer.ts";
 import { configureGlobalHooksDir } from "./lifecycleHooksService.ts";
+import { LongTermMemoryService } from "./memory/longTermMemoryService.ts";
 import { OrchestratorService } from "./orchestratorService.ts";
 import { RemoteSshService } from "./remoteSshService.ts";
 import { SchedulerService } from "./schedulerService.ts";
@@ -187,7 +188,9 @@ export function resolveHeadlessDesktopDistDir(explicitDir?: string): string | nu
     candidates.push(path.resolve(currentDir, "..", "..", "web", "dist"));
     candidates.push(path.resolve(currentDir, "..", "..", "..", "apps", "web", "dist"));
     candidates.push(path.resolve(currentDir, "..", "..", "desktop", "out", "renderer"));
-    candidates.push(path.resolve(currentDir, "..", "..", "..", "apps", "desktop", "out", "renderer"));
+    candidates.push(
+      path.resolve(currentDir, "..", "..", "..", "apps", "desktop", "out", "renderer"),
+    );
   } catch {
     // ignore
   }
@@ -938,6 +941,13 @@ export async function startHeadlessServer(
     host: hostClient,
     secrets,
   });
+  const longTermMemoryService = new LongTermMemoryService({
+    host: hostClient,
+    secrets,
+    getAppConfig: () => agentBridge.getConfig(),
+    logger: diagnosticsLogger,
+  });
+  agentBridge.setLongTermMemoryService(longTermMemoryService);
   const computerUseService = new ComputerUseService({
     host: hostClient,
     settingsFilePath: path.join(dataDir, "data", "computer-use-settings.json"),
@@ -965,6 +975,7 @@ export async function startHeadlessServer(
     secrets,
     lanWebUi: lanWebUiServer,
     voiceService,
+    longTermMemory: longTermMemoryService,
     remoteSsh: remoteSshService,
     computerUse: computerUseService,
     teamCoordination: teamCoordinationService,

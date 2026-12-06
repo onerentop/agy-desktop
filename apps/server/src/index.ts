@@ -16,6 +16,7 @@ export * from "./hostPlatform.ts";
 export * from "./ipc.ts";
 export * from "./lanWebUiServer.ts";
 export * from "./lifecycleHooksService.ts";
+export * from "./longTermMemoryService.ts";
 export * from "./mcpRugPullGuard.ts";
 export * from "./networkProxy.ts";
 export * from "./orchestratorService.ts";

@@ -6,6 +6,7 @@ import path from "node:path";
 import type { AcpMcpServerInput } from "@agy-desktop/antigravity-acp";
 import { VISUAL_RENDER_TOOL_NAME } from "@agy-desktop/shared";
 import type { ComputerUseService } from "./computerUseService.ts";
+import type { DesktopPreviewBrowserControllerPort as PreviewBrowserController } from "./desktopHostPorts.ts";
 import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import { executeBrowserToolCall, executeRemoteSshToolCall } from "./mcp/browserToolHandlers.ts";
 import {
@@ -13,6 +14,9 @@ import {
   canonicalizeMcpTools,
   MCP_TOOL_CALL_NAME,
   MCP_TOOL_SEARCH_NAME,
+  MEMORY_RECALL_TOOL_NAME,
+  MEMORY_REFLECT_TOOL_NAME,
+  MEMORY_RETAIN_TOOL_NAME,
   ORCHESTRATOR_ENTER_PLAN_TOOL_NAME,
   ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
   type SessionMcpToolPolicy,
@@ -32,7 +36,7 @@ import {
   safeTokenEquals,
   validateMcpHttpSecurityHeaders,
 } from "./mcp/mcpProtocolUtils.ts";
-import type { DesktopPreviewBrowserControllerPort as PreviewBrowserController } from "./desktopHostPorts.ts";
+import type { LongTermMemoryService } from "./memory/longTermMemoryService.ts";
 import type { RemoteSshService } from "./remoteSshService.ts";
 import { ScreenshotHistoryWindow } from "./screenshotHistoryWindow.ts";
 import {
@@ -70,6 +74,7 @@ export class BuiltInBrowserMcpServer {
   private computerUse: ComputerUseService | null;
   private remoteSsh: RemoteSshService | null;
   private visualRenderStore: VisualRenderStore | null;
+  private longTermMemory: LongTermMemoryService | null;
   private sessionAllowedRootsResolver:
     | ((sessionId: string | null) => Promise<string[]> | string[])
     | null = null;
@@ -103,6 +108,7 @@ export class BuiltInBrowserMcpServer {
     computerUse?: ComputerUseService | null;
     remoteSsh?: RemoteSshService | null;
     visualRenderStore?: VisualRenderStore | null;
+    longTermMemory?: LongTermMemoryService | null;
     resolveSessionAllowedRoots?:
       | ((sessionId: string | null) => Promise<string[]> | string[])
       | null;
@@ -122,6 +128,7 @@ export class BuiltInBrowserMcpServer {
     this.computerUse = options.computerUse ?? null;
     this.remoteSsh = options.remoteSsh ?? null;
     this.visualRenderStore = options.visualRenderStore ?? null;
+    this.longTermMemory = options.longTermMemory ?? null;
     this.sessionAllowedRootsResolver = options.resolveSessionAllowedRoots ?? null;
     this.sessionToolPolicyResolver = options.resolveSessionToolPolicy ?? null;
     this.prewarmFallbackSessionResolver = options.resolvePrewarmFallbackSession ?? null;
@@ -131,6 +138,10 @@ export class BuiltInBrowserMcpServer {
 
   setVisualRenderStore(store: VisualRenderStore | null): void {
     this.visualRenderStore = store;
+  }
+
+  setLongTermMemoryService(service: LongTermMemoryService | null): void {
+    this.longTermMemory = service;
   }
 
   setSessionAllowedRootsResolver(
@@ -536,6 +547,7 @@ export class BuiltInBrowserMcpServer {
           hasRemoteSsh: Boolean(this.remoteSsh),
           hasVisualRender: Boolean(this.visualRenderStore),
           hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
+          hasLongTermMemory: Boolean(this.longTermMemory),
           policy,
           deferSecondaryTools: this.deferSecondaryTools,
         });
@@ -570,6 +582,11 @@ export class BuiltInBrowserMcpServer {
             "Remote SSH workspace tools (ssh_list_hosts/ssh_list_dir/ssh_read_file/ssh_exec) are available for configured SSH hosts.",
           );
         }
+        if (selected.includeLongTermMemory) {
+          parts.push(
+            "Hindsight long-term memory is enabled for this session: use memory_recall to query past decisions/preferences, memory_retain to persist durable facts, and memory_reflect to synthesize accumulated mental models and observations.",
+          );
+        }
         if (selected.deferredTools.length > 0) {
           parts.push(
             `Additional deferred desktop tools (${selected.deferredTools.map((t) => t.name).join(", ")}) can be inspected with tool_search and invoked via tool_call.`,
@@ -599,6 +616,7 @@ export class BuiltInBrowserMcpServer {
           hasRemoteSsh: Boolean(this.remoteSsh),
           hasVisualRender: Boolean(this.visualRenderStore),
           hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
+          hasLongTermMemory: Boolean(this.longTermMemory),
           policy,
           deferSecondaryTools: this.deferSecondaryTools,
         });
@@ -669,6 +687,7 @@ export class BuiltInBrowserMcpServer {
         hasRemoteSsh: Boolean(this.remoteSsh),
         hasVisualRender: Boolean(this.visualRenderStore),
         hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
+        hasLongTermMemory: Boolean(this.longTermMemory),
         policy,
         deferSecondaryTools: this.deferSecondaryTools,
       });
@@ -705,6 +724,17 @@ export class BuiltInBrowserMcpServer {
       result = await this.sessionOrchestration.handleToolCall(name, args, callerSessionId, signal);
     } else if (this.computerUse && name.startsWith("computer_")) {
       result = await this.handleComputerUseToolCall(name, args, callerSessionId);
+    } else if (
+      this.longTermMemory &&
+      (name === MEMORY_RECALL_TOOL_NAME ||
+        name === MEMORY_RETAIN_TOOL_NAME ||
+        name === MEMORY_REFLECT_TOOL_NAME)
+    ) {
+      const memRes = await this.longTermMemory.executeMcpMemoryTool(callerSessionId, name, args);
+      result = {
+        ...(memRes.ok ? {} : { isError: true }),
+        content: [{ type: "text", text: memRes.text }],
+      };
     } else if (this.remoteSsh && name.startsWith("ssh_")) {
       result = await this.handleRemoteSshToolCall(name, args, callerSessionId);
     } else {
@@ -841,6 +871,7 @@ export class BuiltInBrowserMcpServer {
       hasRemoteSsh: Boolean(this.remoteSsh),
       hasVisualRender: Boolean(this.visualRenderStore),
       hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
+      hasLongTermMemory: Boolean(this.longTermMemory),
       policy,
       deferSecondaryTools: true,
     });
@@ -923,6 +954,7 @@ export class BuiltInBrowserMcpServer {
       hasRemoteSsh: Boolean(this.remoteSsh),
       hasVisualRender: Boolean(this.visualRenderStore),
       hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
+      hasLongTermMemory: Boolean(this.longTermMemory),
       policy,
       deferSecondaryTools: this.deferSecondaryTools,
     });

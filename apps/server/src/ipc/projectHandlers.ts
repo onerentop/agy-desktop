@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dialog, shell } from "../hostPlatform.ts";
 import { cloneGitRepository } from "../gitClone.ts";
 import { assertAllowedWorkspaceRoot } from "../gitDeliveryService.ts";
+import { dialog, shell } from "../hostPlatform.ts";
 import { UNC_PATH_RE } from "../securityPolicy.ts";
 import type { IpcHandlerContext } from "./context.ts";
 
@@ -78,6 +78,9 @@ export function registerProjectHandlers(ctx: IpcHandlerContext): void {
         pinned?: boolean;
         archived?: boolean;
         instructionsEnabled?: boolean;
+        longTermMemoryEnabled?: boolean;
+        longTermMemoryBankId?: string | null;
+        shareBotMemory?: boolean;
       },
     ) => host.call("project.update", input),
   );

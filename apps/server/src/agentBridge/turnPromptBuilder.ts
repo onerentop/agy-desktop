@@ -270,6 +270,9 @@ export interface BuildTurnInitialPromptParams {
   activeSubagent: CustomSubagent | null;
   allSubs: CustomSubagent[];
   activeCustomMode: CustomMode | null;
+  botProfile?: import("@agy-desktop/shared").MemoryBotProfile | null;
+  staticMentalModelsBlock?: string;
+  dynamicRecallBlock?: string;
   cfg: AppConfig;
   host: RustHostClient;
   vault: BackendConfigVault;
@@ -308,6 +311,9 @@ export async function buildTurnInitialPrompt(params: BuildTurnInitialPromptParam
     activeSubagent,
     allSubs,
     activeCustomMode,
+    botProfile,
+    staticMentalModelsBlock,
+    dynamicRecallBlock,
     cfg,
     host,
     vault,
@@ -468,10 +474,39 @@ export async function buildTurnInitialPrompt(params: BuildTurnInitialPromptParam
     }
   }
 
+  const botStaticBlock = (() => {
+    if (!botProfile || skipStaticContext) return "";
+    const parts: string[] = [];
+    parts.push(`[BOT PERSONA: ${botProfile.name}]`);
+    if (botProfile.systemPrompt.trim()) {
+      parts.push(botProfile.systemPrompt.trim());
+    }
+    if (botProfile.mission.trim()) {
+      parts.push(`Mission: ${botProfile.mission.trim()}`);
+    }
+    return parts.join("\n");
+  })();
+
+  const staticMemorySuffix =
+    !skipStaticContext && staticMentalModelsBlock?.trim() ? staticMentalModelsBlock.trim() : "";
+
+  const effectiveSystemPrompt = (() => {
+    const base = shouldInjectSystemPrompt ? desiredSysPrompt : "";
+    const extras = [botStaticBlock, staticMemorySuffix].filter(Boolean);
+    if (extras.length === 0) return base || null;
+    return [base, ...extras].filter(Boolean).join("\n\n");
+  })();
+
+  // Tier 2 (Dynamic): attach recalled memories strictly to the current user turn prefix
+  // so the static system prompt prefix remains byte-identical for LLM Prompt Caching.
+  const userTextWithDynamicRecall = dynamicRecallBlock?.trim()
+    ? `${dynamicRecallBlock.trim()}\n\n${workingText}`
+    : workingText;
+
   const effectivePrompt = buildEffectivePrompt({
-    userText: workingText,
+    userText: userTextWithDynamicRecall,
     sessionMode: session.mode,
-    systemPrompt: shouldInjectSystemPrompt ? desiredSysPrompt : null,
+    systemPrompt: effectiveSystemPrompt,
     globalInstructions: undefined,
     projectInstructions: instSnap?.projectContent,
     instructionsEnabled: projectInstructionsEnabled,

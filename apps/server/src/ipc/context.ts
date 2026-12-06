@@ -27,6 +27,7 @@ import type { IssueTrackerService } from "../issueTrackerService.ts";
 import type { IssueTriggerService } from "../issueTriggerService.ts";
 import type { LanWebUiServer } from "../lanWebUiServer.ts";
 import type { McpRugPullGuard } from "../mcpRugPullGuard.ts";
+import type { LongTermMemoryService } from "../memory/longTermMemoryService.ts";
 import type { OrchestratorService } from "../orchestratorService.ts";
 import type { PrAutoFixService } from "../prAutoFixService.ts";
 import type { RelayTunnelClient } from "../relayClient.ts";
@@ -76,6 +77,7 @@ export interface RegisterIpcHandlersDeps {
   lanWebUi: LanWebUiServer;
   relayClient?: RelayTunnelClient;
   voiceService: VoiceService;
+  longTermMemory?: LongTermMemoryService;
   remoteSsh: RemoteSshService;
   computerUse: ComputerUseService;
   teamCoordination: TeamCoordinationService;
@@ -141,6 +143,7 @@ export interface IpcHandlerContext {
   lanWebUi: LanWebUiServer;
   relayClient?: RelayTunnelClient;
   voiceService: VoiceService;
+  longTermMemory: LongTermMemoryService;
   remoteSsh: RemoteSshService;
   computerUse: ComputerUseService;
   teamCoordination: TeamCoordinationService;

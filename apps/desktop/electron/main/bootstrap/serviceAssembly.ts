@@ -6,6 +6,7 @@ import type { DiagnosticsLogger } from "@agy-desktop/server/diagnosticsLogger";
 import { ExtensionsService } from "@agy-desktop/server/extensionsService";
 import { RustHostClient } from "@agy-desktop/server/hostClient";
 import type { LanWebUiServer } from "@agy-desktop/server/lanWebUiServer";
+import { LongTermMemoryService } from "@agy-desktop/server/longTermMemoryService";
 import { OrchestratorService } from "@agy-desktop/server/orchestratorService";
 import { RemoteSshService } from "@agy-desktop/server/remoteSshService";
 import { SchedulerService } from "@agy-desktop/server/schedulerService";
@@ -56,6 +57,7 @@ export interface AssembledServices {
   trayService: TrayService;
   localApps: LocalAppsService;
   voiceService: VoiceService;
+  longTermMemory: LongTermMemoryService;
   remoteSsh: RemoteSshService;
   computerUse: ComputerUseService;
   computerUseHydratePromise: Promise<unknown>;
@@ -325,6 +327,14 @@ export async function assembleCoreServices(params: {
     secrets,
   });
 
+  const longTermMemory = new LongTermMemoryService({
+    host: hostClient,
+    secrets,
+    getAppConfig: () => agentBridge.getConfig(),
+    logger: diagnosticsLogger,
+  });
+  agentBridge.setLongTermMemoryService(longTermMemory);
+
   const computerUse = new ComputerUseService({
     host: hostClient,
     settingsFilePath: path.join(userDataDir, "data", "computer-use-settings.json"),
@@ -352,6 +362,7 @@ export async function assembleCoreServices(params: {
 
   builtInBrowserMcp.setComputerUse(computerUse);
   builtInBrowserMcp.setRemoteSsh(remoteSsh);
+  builtInBrowserMcp.setLongTermMemoryService(longTermMemory);
   builtInBrowserMcp.setOnVisualRendered(({ sessionId, visualRender }) => {
     state.agentBridge?.recordRenderedVisual(sessionId, visualRender);
   });
@@ -399,13 +410,14 @@ export async function assembleCoreServices(params: {
     return nonWorkerParents.length === 1 ? (nonWorkerParents[0] ?? null) : null;
   });
   builtInBrowserMcp.setSessionToolPolicyResolver(async (sessionId) => {
-    const [sess, cfg, cuPolicy, sshHosts] = await Promise.all([
+    const [sess, cfg, cuPolicy, sshHosts, longTermMemoryEnabled] = await Promise.all([
       sessionId
         ? hostClient.call("session.get", { id: sessionId }).catch(() => null)
         : Promise.resolve(null),
       agentBridge.getConfig().catch(() => null),
       computerUse.getPolicyState().catch(() => null),
       remoteSsh.listHosts().catch(() => []),
+      longTermMemory.isMcpMemoryEnabledForSession(sessionId).catch(() => false),
     ]);
     const isWorker = Boolean(sess?.parentSessionId);
     const allowedSubagentTools = sessionId ? agentBridge.getActiveSubagentTools(sessionId) : null;
@@ -418,6 +430,7 @@ export async function assembleCoreServices(params: {
       computerUseEnabled: Boolean(cuPolicy?.enabled),
       hasSshHosts: sshHosts.length > 0,
       orchestratorHandoffEnabled,
+      longTermMemoryEnabled,
     };
   });
   builtInBrowserMcp.setAuditRecorder((input) => {
@@ -525,6 +538,7 @@ export async function assembleCoreServices(params: {
     trayService,
     localApps,
     voiceService,
+    longTermMemory,
     remoteSsh,
     computerUse,
     computerUseHydratePromise,

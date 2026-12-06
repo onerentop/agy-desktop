@@ -80,6 +80,7 @@ export function wireDesktopIpcAndRelay(params: {
     lanWebUi: services.lanWebUiServer,
     relayClient,
     voiceService: services.voiceService,
+    longTermMemory: services.longTermMemory,
     remoteSsh: services.remoteSsh,
     computerUse: services.computerUse,
     teamCoordination: services.teamCoordination,

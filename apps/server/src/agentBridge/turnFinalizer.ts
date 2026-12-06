@@ -11,6 +11,7 @@ import type { TurnAccumulator } from "../agent/types.ts";
 import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { RustHostClient } from "../hostClient.ts";
 import { runLifecycleHooks } from "../lifecycleHooksService.ts";
+import type { LongTermMemoryService } from "../memory/longTermMemoryService.ts";
 import { inferModeRunStage, resolvePostTurnModeRunAction } from "../promptContext.ts";
 
 export interface TurnFinalizerDeps {
@@ -64,6 +65,7 @@ export interface TurnFinalizerDeps {
   ) => void;
   refineAutoTitleAsync: (acc: TurnAccumulator) => Promise<void>;
   executeTurn: (input: SendPromptInput) => Promise<{ turnId: string }>;
+  getLongTermMemoryService?: () => LongTermMemoryService | null;
 }
 
 function estimateFallbackTokens(text: string): number {
@@ -206,6 +208,21 @@ export async function finalizeTurnExecution(
     turnId: acc.turnId,
     status: (status === "error" ? "failed" : status) as "completed" | "failed" | "cancelled",
   });
+
+  // Asynchronously retain completed turn into remote Hindsight (fire-and-forget, async: true)
+  if (status === "completed") {
+    const ltm = deps.getLongTermMemoryService?.() ?? null;
+    const finalAssistantText = (acc.totalTextContent || acc.textContent || "").trim();
+    const rawUserText = (acc.userPromptText ?? "").trim();
+    if (ltm && (rawUserText || finalAssistantText)) {
+      ltm.retainTurnAsync({
+        sessionId: acc.sessionId,
+        turnId: acc.turnId,
+        userText: rawUserText,
+        assistantText: finalAssistantText,
+      });
+    }
+  }
 
   // Fire deterministic Stop lifecycle hooks asynchronously after turn settlement
   void runLifecycleHooks(

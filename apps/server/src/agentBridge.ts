@@ -79,6 +79,7 @@ import { TurnInteractionController } from "./agentBridge/turnInteractionControll
 import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
 import type { RustHostClient } from "./hostClient.ts";
+import type { LongTermMemoryService } from "./memory/longTermMemoryService.ts";
 import type { SecretStore } from "./secrets.ts";
 
 export type { TurnRecoveryContext, TurnUsageAccumulatorTarget };
@@ -162,6 +163,7 @@ export class AgentBridge {
   private readonly backendAuthMeta = new Map<string, BackendAuthMetaEntry>();
   private readonly authFlowsByBackend = new Map<string, BackendAuthFlowEntry>();
   private authTerminalLauncher: AuthTerminalLauncher | null = null;
+  private longTermMemoryService: LongTermMemoryService | null = null;
   private readonly probeGraceWaiters = new Map<string, () => void>();
   private readonly accountTierByProfile = new Map<string, AcpAccountTier>();
   private readonly officialQuotaByProfile = new Map<string, OfficialQuotaSnapshot>();
@@ -496,6 +498,7 @@ export class AgentBridge {
       pendingBackendHandoffBySession: this.pendingBackendHandoffBySession,
       turnCompletionWaiters: this.turnCompletionWaiters,
       getBuiltInMcpServers: options.getBuiltInMcpServers,
+      getLongTermMemoryService: () => this.longTermMemoryService,
       onRebindPrewarmSession: options.onRebindPrewarmSession,
       onRunningChanged: this.onRunningChanged,
       hasPendingSyncChildren: options.hasPendingSyncChildren,
@@ -535,6 +538,10 @@ export class AgentBridge {
       finalizeTurn: (acc, status, errorMessage, stopReason) =>
         this.finalizeTurn(acc, status, errorMessage, stopReason),
     });
+  }
+
+  setLongTermMemoryService(service: LongTermMemoryService | null): void {
+    this.longTermMemoryService = service;
   }
 
   setAuthTerminalLauncher(launcher: {
@@ -1027,6 +1034,7 @@ export class AgentBridge {
           this.authFacade.notifyUntrustedProjectHooks(sessionId, info, this.vault.cachedConfig),
         refineAutoTitleAsync: (targetAcc) => this.compactionService.refineAutoTitleAsync(targetAcc),
         executeTurn: (input) => this.turnRunner.executeTurn(input),
+        getLongTermMemoryService: () => this.longTermMemoryService,
       },
       acc,
       status,

@@ -156,6 +156,7 @@ export interface TurnAccumulator {
     userPrompt: string;
     locale: "zh-CN" | "en-US" | null;
   };
+  userPromptText?: string;
   cancelled?: boolean;
   finalized?: boolean;
   cancelForceTimer?: ReturnType<typeof setTimeout>;

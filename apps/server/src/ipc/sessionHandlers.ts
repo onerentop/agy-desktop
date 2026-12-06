@@ -40,12 +40,17 @@ export function registerSessionHandlers(ctx: IpcHandlerContext): void {
   );
 
   // Sessions
-  handleTrusted("sessions:list", (_ev, projectId?: string | null, includeArchived = false) =>
-    host.call(
+  // Note: HTTP JSON serialization turns `[undefined, includeArchived]` into `[null, includeArchived]`.
+  // Treat both `undefined`, `null`, and empty string as "list all sessions across all projects + temporary".
+  handleTrusted("sessions:list", (_ev, projectId?: string | null, includeArchived = false) => {
+    const normalizedProjectId = typeof projectId === "string" ? projectId.trim() : "";
+    return host.call(
       "session.list",
-      projectId === undefined ? { includeArchived } : { projectId, includeArchived },
-    ),
-  );
+      normalizedProjectId
+        ? { projectId: normalizedProjectId, includeArchived }
+        : { includeArchived },
+    );
+  });
   handleTrusted(
     "sessions:create",
     async (
@@ -58,6 +63,8 @@ export function registerSessionHandlers(ctx: IpcHandlerContext): void {
         permissionMode?: PermissionMode;
         modelId?: string | null;
         thoughtLevel?: string | null;
+        botId?: string | null;
+        memoryPaused?: boolean;
       },
     ) => {
       const created = await host.call("session.create", input);
@@ -81,6 +88,8 @@ export function registerSessionHandlers(ctx: IpcHandlerContext): void {
         fastMode?: boolean;
         titleSource?: "auto" | "user";
         customModeId?: string | null;
+        botId?: string | null;
+        memoryPaused?: boolean;
       },
     ) => {
       const normalized =

@@ -31,6 +31,7 @@ import type { PendingBackendHandoffEntry, TurnAccumulator } from "../agent/types
 import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { ExtensionsService } from "../extensionsService.ts";
 import type { RustHostClient } from "../hostClient.ts";
+import type { LongTermMemoryService } from "../memory/longTermMemoryService.ts";
 import {
   deriveCleanAutoTitle,
   evaluateModeRunGate,
@@ -75,6 +76,7 @@ export interface TurnExecutionRunnerDeps {
     Array<(res: { status: "completed" | "cancelled" | "error"; error?: string }) => void>
   >;
   getBuiltInMcpServers?: (sessionId: string) => AcpMcpServerInput[];
+  getLongTermMemoryService?: () => LongTermMemoryService | null;
   onRebindPrewarmSession?: (fromSessionId: string, toSessionId: string) => void;
   onRunningChanged?: () => void;
   hasPendingSyncChildren?: (parentSessionId: string) => boolean;
@@ -331,8 +333,11 @@ export class TurnExecutionRunner {
       let additionalDirs: string[] = [];
       let projectInstructionsEnabled = true;
       let remoteWorkspace: { hostId: string; remotePath: string; label?: string } | null = null;
+      const activeProject = session.projectId
+        ? (projects.find((p) => p.id === session.projectId) ?? null)
+        : null;
       if (session.projectId) {
-        const proj = projects.find((p) => p.id === session.projectId);
+        const proj = activeProject;
         if (proj) {
           projectInstructionsEnabled = proj.instructionsEnabled;
           if (proj.remoteHostId && proj.remotePath) {
@@ -499,6 +504,7 @@ export class TurnExecutionRunner {
         activeDecodeMs: 0,
         accumulatedActiveDecodeMs: 0,
         autoTitleSeed,
+        userPromptText: input.text,
       };
       if (onComplete) {
         const list = deps.turnCompletionWaiters.get(turn.id) ?? [];
@@ -538,6 +544,17 @@ export class TurnExecutionRunner {
           const memoriesPromise = session.projectId
             ? deps.host.call("memory.list", { projectId: session.projectId }).catch(() => [])
             : Promise.resolve([]);
+          const ltmService = deps.getLongTermMemoryService?.() ?? null;
+          const longTermMemoryPromise = ltmService
+            ? ltmService
+                .prepareForTurn({
+                  session,
+                  project: activeProject,
+                  queryText: input.text,
+                  includeStaticMentalModels: !session.acpSessionId || isCrossBackendInitialStage,
+                })
+                .catch(() => null)
+            : Promise.resolve(null);
           const checkpointsPromise =
             !session.acpSessionId || isCrossBackendInitialStage
               ? deps.host.call("context.listCheckpoints", { sessionId: session.id }).catch(() => [])
@@ -683,6 +700,7 @@ export class TurnExecutionRunner {
             { runtime: primaryRuntime, started, fromStandby, fromProjectStandby },
             instSnap,
             memories,
+            longTermMemoryPayload,
             checkpoints,
             priorBlocks,
             allSkills,
@@ -691,6 +709,7 @@ export class TurnExecutionRunner {
             ensureStartedPromise,
             instPromise,
             memoriesPromise,
+            longTermMemoryPromise,
             checkpointsPromise,
             priorBlocksPromise,
             skillsPromise,
@@ -867,6 +886,9 @@ export class TurnExecutionRunner {
             activeSubagent,
             allSubs,
             activeCustomMode,
+            botProfile: longTermMemoryPayload?.botProfile ?? null,
+            staticMentalModelsBlock: longTermMemoryPayload?.staticMentalModelsBlock ?? "",
+            dynamicRecallBlock: longTermMemoryPayload?.dynamicRecallBlock ?? "",
             cfg,
             host: deps.host,
             vault: deps.vault,

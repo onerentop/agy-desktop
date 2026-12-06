@@ -379,6 +379,11 @@ export interface SessionMcpToolPolicy {
    * running regular single models set this to false to avoid ~400 tokens of unused tool schema.
    */
   orchestratorHandoffEnabled?: boolean;
+  /**
+   * Whether Hindsight long-term memory tools (`memory_recall` / `memory_retain` / `memory_reflect`)
+   * should be exposed for this session. Only enabled when global + bot/project + session switches allow it.
+   */
+  longTermMemoryEnabled?: boolean;
 }
 
 export const MCP_TOOL_SEARCH_NAME = "tool_search";
@@ -464,12 +469,94 @@ const ORCHESTRATOR_HANDOFF_MCP_TOOLS: McpToolDefinition[] = [
   },
 ];
 
+export const MEMORY_RECALL_TOOL_NAME = "memory_recall";
+export const MEMORY_RETAIN_TOOL_NAME = "memory_retain";
+export const MEMORY_REFLECT_TOOL_NAME = "memory_reflect";
+
+const LONG_TERM_MEMORY_MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: MEMORY_RECALL_TOOL_NAME,
+    description:
+      "Search long-term memory (Hindsight) bound to the current Bot or Project memory bank using semantic, keyword, graph, and temporal retrieval. Use when you need historical facts, prior decisions, or user preferences beyond the current conversation window.",
+    inputSchema: {
+      type: "object",
+      required: ["query"],
+      properties: {
+        query: {
+          type: "string",
+          description: "Natural-language query describing the past facts or preferences to recall.",
+        },
+        maxTokens: {
+          type: "number",
+          description: "Optional token budget for returned memories (256-4096).",
+        },
+        budget: {
+          type: "string",
+          enum: ["low", "mid", "high"],
+          description: "Retrieval thoroughness level (default: configured bank budget).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: MEMORY_RETAIN_TOOL_NAME,
+    description:
+      "Explicitly store a durable fact, user preference, architectural decision, or lesson learned into the current Bot or Project long-term memory bank (Hindsight). Never store secrets, API keys, or temporary debugging noise.",
+    inputSchema: {
+      type: "object",
+      required: ["content"],
+      properties: {
+        content: {
+          type: "string",
+          description:
+            "Concise, self-contained factual statement to remember across future sessions.",
+        },
+        context: {
+          type: "string",
+          description: "Optional short context label explaining why or where this fact applies.",
+        },
+        tags: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional tags (e.g. ['preference', 'architecture', 'decision']).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: MEMORY_REFLECT_TOOL_NAME,
+    description:
+      "Ask the Hindsight long-term memory engine to run agentic synthesis over accumulated observations and mental models for the current Bot or Project bank. Best for high-level questions like 'what are our current architectural constraints?' or 'summarize the user's preferences'.",
+    inputSchema: {
+      type: "object",
+      required: ["query"],
+      properties: {
+        query: {
+          type: "string",
+          description: "Synthesis or reasoning question grounded in long-term memory.",
+        },
+        budget: {
+          type: "string",
+          enum: ["low", "mid", "high"],
+          description: "Reflection reasoning budget (default: configured bank budget).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
 const CORE_MCP_TOOL_NAMES = new Set<string>([
   "delegate_task",
   "browser_open",
   VISUAL_RENDER_TOOL_NAME,
   ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
   ORCHESTRATOR_ENTER_PLAN_TOOL_NAME,
+  MEMORY_RECALL_TOOL_NAME,
+  MEMORY_RETAIN_TOOL_NAME,
+  MEMORY_REFLECT_TOOL_NAME,
 ]);
 
 const DEFERRED_PROXY_MCP_TOOLS: McpToolDefinition[] = [
@@ -558,6 +645,7 @@ export function selectMcpToolsForSession(input: {
   hasRemoteSsh: boolean;
   hasVisualRender?: boolean;
   hasOrchestratorHandoff?: boolean;
+  hasLongTermMemory?: boolean;
   policy: SessionMcpToolPolicy | null;
   deferSecondaryTools?: boolean;
 }): {
@@ -567,6 +655,7 @@ export function selectMcpToolsForSession(input: {
   includeRemoteSsh: boolean;
   includeVisualRender: boolean;
   includeOrchestratorHandoff: boolean;
+  includeLongTermMemory: boolean;
   tools: McpToolDefinition[];
   deferredTools: McpToolDefinition[];
   allTools: McpToolDefinition[];
@@ -577,6 +666,7 @@ export function selectMcpToolsForSession(input: {
     hasRemoteSsh,
     hasVisualRender,
     hasOrchestratorHandoff,
+    hasLongTermMemory,
     policy,
     deferSecondaryTools,
   } = input;
@@ -612,6 +702,9 @@ export function selectMcpToolsForSession(input: {
         (!policy.isWorker || !allowSet || allowSet.has("bash") || allowSet.has("mcp"))
       : true);
 
+  const includeLongTermMemory =
+    Boolean(hasLongTermMemory) && Boolean(policy?.longTermMemoryEnabled) && !policy?.isWorker;
+
   const allTools: McpToolDefinition[] = [
     ...(includeBrowser ? BROWSER_MCP_TOOLS : []),
     ...(includeVisualRender ? VISUAL_RENDER_MCP_TOOLS : []),
@@ -619,6 +712,7 @@ export function selectMcpToolsForSession(input: {
     ...(includeOrchestratorHandoff ? ORCHESTRATOR_HANDOFF_MCP_TOOLS : []),
     ...(includeComputerUse ? COMPUTER_USE_MCP_TOOLS : []),
     ...(includeRemoteSsh ? REMOTE_SSH_MCP_TOOLS : []),
+    ...(includeLongTermMemory ? LONG_TERM_MEMORY_MCP_TOOLS : []),
   ];
 
   if (!deferSecondaryTools) {
@@ -630,6 +724,7 @@ export function selectMcpToolsForSession(input: {
       includeRemoteSsh,
       includeVisualRender,
       includeOrchestratorHandoff,
+      includeLongTermMemory,
       tools: canonicalAll,
       deferredTools: [],
       allTools: canonicalAll,
@@ -659,6 +754,7 @@ export function selectMcpToolsForSession(input: {
     includeRemoteSsh,
     includeVisualRender,
     includeOrchestratorHandoff,
+    includeLongTermMemory,
     tools,
     deferredTools: canonicalDeferred,
     allTools: canonicalAll,
