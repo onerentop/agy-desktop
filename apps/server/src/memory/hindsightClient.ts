@@ -51,6 +51,16 @@ function asStringArray(value: unknown): string[] | undefined {
 }
 
 /**
+ * Hindsight creates memory banks lazily on first write (`retain` or `PATCH /config`).
+ * A newly enabled project or Bot bank therefore legitimately returns HTTP 404
+ * (`Bank '<id>' not found`) on read-only queries (`listMemories`, `recall`, `listMentalModels`).
+ * Distinguish this from generic proxy/path 404s so real URL misconfigurations still fail loudly.
+ */
+function isUninitializedBankNotFound(res: { status: number; error?: string }): boolean {
+  return res.status === 404 && Boolean(res.error && /\bbank\b.*not found/i.test(res.error));
+}
+
+/**
  * Lightweight, proxy-aware REST client for self-hosted / remote Hindsight API.
  * Aligns strictly with `/v1/default/banks/{bank_id}/...` endpoints and includes a
  * sliding circuit breaker so remote instability never stalls desktop conversations.
@@ -325,6 +335,9 @@ export class HindsightClient {
       },
     );
     if (!res.ok) {
+      if (isUninitializedBankNotFound(res)) {
+        return { ok: true, items: [] };
+      }
       return { ok: false, items: [], error: res.error };
     }
 
@@ -432,6 +445,9 @@ export class HindsightClient {
       timeoutMs: input?.timeoutMs ?? 8000,
     });
     if (!res.ok) {
+      if (isUninitializedBankNotFound(res)) {
+        return { ok: true, result: { bankId, items: [], total: 0 } };
+      }
       return { ok: false, result: { bankId, items: [], total: 0 }, error: res.error };
     }
 
@@ -506,6 +522,9 @@ export class HindsightClient {
       { timeoutMs },
     );
     if (!res.ok) {
+      if (isUninitializedBankNotFound(res)) {
+        return { ok: true, items: [] };
+      }
       return { ok: false, items: [], error: res.error };
     }
     const rec = asRecord(res.data);

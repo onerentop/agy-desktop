@@ -318,6 +318,38 @@ describe("HindsightClient & circuit breaker", () => {
     expect(res.ok).toBe(false);
     expect(res.error).toContain("redirects are not permitted");
   });
+
+  it("treats uninitialized Hindsight bank 404s as empty results on read queries without hiding generic 404s", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/banks/agy-project-new/")) {
+        return new Response(JSON.stringify({ detail: "Bank 'agy-project-new' not found" }), {
+          status: 404,
+        });
+      }
+      return new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 });
+    });
+
+    const client = new HindsightClient();
+    const conn = { baseUrl: "https://mem.example.com", apiKey: "hsk_test" };
+
+    const listRes = await client.listMemories(conn, "agy-project-new");
+    expect(listRes).toEqual({
+      ok: true,
+      result: { bankId: "agy-project-new", items: [], total: 0 },
+    });
+
+    const recallRes = await client.recall(conn, "agy-project-new", { query: "architecture" });
+    expect(recallRes).toEqual({ ok: true, items: [] });
+
+    const mmRes = await client.listMentalModels(conn, "agy-project-new");
+    expect(mmRes).toEqual({ ok: true, items: [] });
+
+    // Generic 404 (e.g. wrong baseUrl/proxy route) must still return ok: false
+    const badRoute = await client.listMemories(conn, "wrong-proxy");
+    expect(badRoute.ok).toBe(false);
+    expect(badRoute.error).toBe("Not Found");
+  });
 });
 
 describe("LongTermMemoryService four-tier switches & MCP gating", () => {
