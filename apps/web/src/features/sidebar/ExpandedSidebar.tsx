@@ -336,22 +336,28 @@ export function ExpandedSidebar() {
     [visibleRegularSessions, sessionSort],
   );
 
-  const tempSessions = useMemo(
-    () =>
-      sortSessions(
-        visibleRegularSessions.filter(
-          (s) => s.projectId === null && !s.botId && !s.pinned && !s.archived,
-        ),
-        sessionSort,
-      ),
-    [visibleRegularSessions, sessionSort],
-  );
-
   const memoryBots = useMemo<MemoryBotProfile[]>(() => {
     const cfg = ltmConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
     const list = cfg.bots.length > 0 ? cfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
     return [...list].sort((a, b) => Number(b.pinned) - Number(a.pinned));
   }, [ltmConfig]);
+
+  const validBotIdSet = useMemo(() => new Set(memoryBots.map((b) => b.id)), [memoryBots]);
+
+  const tempSessions = useMemo(
+    () =>
+      sortSessions(
+        visibleRegularSessions.filter(
+          (s) =>
+            s.projectId === null &&
+            (!s.botId || !validBotIdSet.has(s.botId)) &&
+            !s.pinned &&
+            !s.archived,
+        ),
+        sessionSort,
+      ),
+    [visibleRegularSessions, validBotIdSet, sessionSort],
+  );
 
   const sessionsByBotId = useMemo(() => {
     const map = new Map<string, Session[]>();
@@ -452,7 +458,9 @@ export function ExpandedSidebar() {
   const sessionNameDraftRef = useRef(sessionNameDraft);
   sessionNameDraftRef.current = sessionNameDraft;
   const hoverBlockedRef = useRef(false);
-  hoverBlockedRef.current = Boolean(openSessionMenuId || openProjectMenuId || renamingSessionId);
+  hoverBlockedRef.current = Boolean(
+    openSessionMenuId || openProjectMenuId || openBotMenuId || renamingSessionId,
+  );
 
   const sessionRowUiActions = useMemo<SessionRowUiActions>(
     () => ({

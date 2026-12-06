@@ -80,18 +80,23 @@ export function BotMemoryModal() {
     ...DEFAULT_MEMORY_BOT_DISPOSITION,
   });
   const [syncingMission, setSyncingMission] = useState(false);
+  const initializedBotIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (bot) {
-      setBankDraft(bot.bankId);
-      setMissionDraft(bot.mission);
-      setDispositionDraft({
-        skepticism: bot.disposition?.skepticism ?? DEFAULT_MEMORY_BOT_DISPOSITION.skepticism,
-        literalism: bot.disposition?.literalism ?? DEFAULT_MEMORY_BOT_DISPOSITION.literalism,
-        empathy: bot.disposition?.empathy ?? DEFAULT_MEMORY_BOT_DISPOSITION.empathy,
-      });
+    if (!botId || !bot) {
+      initializedBotIdRef.current = null;
+      return;
     }
-  }, [bot]);
+    if (initializedBotIdRef.current === bot.id) return;
+    initializedBotIdRef.current = bot.id;
+    setBankDraft(bot.bankId);
+    setMissionDraft(bot.mission);
+    setDispositionDraft({
+      skepticism: bot.disposition?.skepticism ?? DEFAULT_MEMORY_BOT_DISPOSITION.skepticism,
+      literalism: bot.disposition?.literalism ?? DEFAULT_MEMORY_BOT_DISPOSITION.literalism,
+      empathy: bot.disposition?.empathy ?? DEFAULT_MEMORY_BOT_DISPOSITION.empathy,
+    });
+  }, [botId, bot]);
 
   if (!botId || !bot) return null;
 
@@ -100,16 +105,19 @@ export function BotMemoryModal() {
 
   const patchBot = (patch: Partial<MemoryBotProfile>) => {
     const now = Date.now();
-    void updateConfig({
+    const latestCfg =
+      useAppStore.getState().config.longTermMemory ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+    const latestBots = latestCfg.bots.length > 0 ? latestCfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
+    return updateConfig({
       longTermMemory: {
-        ...cfg,
-        bots: bots.map((b) => (b.id === bot.id ? { ...b, ...patch, updatedAt: now } : b)),
+        ...latestCfg,
+        bots: latestBots.map((b) => (b.id === bot.id ? { ...b, ...patch, updatedAt: now } : b)),
       },
     });
   };
 
   const handleSaveBankAndMission = () => {
-    patchBot({
+    void patchBot({
       bankId: bankDraft.trim(),
       mission: missionDraft.trim(),
       disposition: dispositionDraft,
@@ -124,13 +132,13 @@ export function BotMemoryModal() {
       [key]: clamped,
     };
     setDispositionDraft(next);
-    patchBot({ disposition: next });
+    void patchBot({ disposition: next });
   };
 
   const handleApplyDispositionPreset = (preset: MemoryBotDisposition) => {
     const next: MemoryBotDisposition = { ...preset };
     setDispositionDraft(next);
-    patchBot({ disposition: next });
+    void patchBot({ disposition: next });
   };
 
   const handleSyncMission = async () => {
@@ -140,9 +148,13 @@ export function BotMemoryModal() {
       { id: bot.id, bankId: trimmedBank },
       cfg.bankPrefix || "agy",
     );
-    patchBot({ bankId: trimmedBank, mission: trimmedMission, disposition: dispositionDraft });
     setSyncingMission(true);
     try {
+      await patchBot({
+        bankId: trimmedBank,
+        mission: trimmedMission,
+        disposition: dispositionDraft,
+      });
       const res = await window.agyDesktop.longTermMemory.syncBankProfile({
         bankId: targetBank,
         mission: trimmedMission,
@@ -271,7 +283,6 @@ export function BotMemoryModal() {
                 rows={2}
                 value={missionDraft}
                 onChange={(e) => setMissionDraft(e.target.value)}
-                onBlur={handleSaveBankAndMission}
                 placeholder={t("ltmBotMissionPlaceholder")}
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
               />

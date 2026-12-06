@@ -4,7 +4,7 @@ import type {
   LongTermMemoryReflectResult,
 } from "@agy-desktop/shared";
 import { Brain, Plus, RefreshCw, Search, Settings, Sparkles, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 
@@ -49,47 +49,80 @@ export function HindsightBankWorkbench({
   const [newMemoryContext, setNewMemoryContext] = useState("");
   const [savingRetain, setSavingRetain] = useState(false);
 
-  const loadMemories = useCallback(async () => {
-    if (!globalReady || !bankId) return;
-    setLoading(true);
-    try {
-      if (query.trim()) {
-        const res = await window.agyDesktop.longTermMemory.recall({
-          bankId,
-          query: query.trim(),
-        });
-        setItems(res.items);
-      } else {
-        const res = await window.agyDesktop.longTermMemory.listMemories({
-          bankId,
-          limit: 40,
-        });
-        setItems(res.items);
+  const memoriesReqSeqRef = useRef(0);
+  const modelsReqSeqRef = useRef(0);
+  const reflectReqSeqRef = useRef(0);
+  const prevBankIdRef = useRef(bankId);
+
+  useEffect(() => {
+    if (prevBankIdRef.current === bankId) return;
+    prevBankIdRef.current = bankId;
+    memoriesReqSeqRef.current += 1;
+    modelsReqSeqRef.current += 1;
+    reflectReqSeqRef.current += 1;
+    setQuery("");
+    setItems([]);
+    setModels([]);
+    setReflectResult(null);
+    setLoading(false);
+  }, [bankId]);
+
+  const loadMemories = useCallback(
+    async (searchText: string) => {
+      if (!globalReady || !bankId) return;
+      const seq = ++memoriesReqSeqRef.current;
+      const trimmed = searchText.trim();
+      setLoading(true);
+      try {
+        if (trimmed) {
+          const res = await window.agyDesktop.longTermMemory.recall({
+            bankId,
+            query: trimmed,
+          });
+          if (seq !== memoriesReqSeqRef.current) return;
+          setItems(res.items);
+        } else {
+          const res = await window.agyDesktop.longTermMemory.listMemories({
+            bankId,
+            limit: 40,
+          });
+          if (seq !== memoriesReqSeqRef.current) return;
+          setItems(res.items);
+        }
+      } catch (err) {
+        if (seq !== memoriesReqSeqRef.current) return;
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      } finally {
+        if (seq === memoriesReqSeqRef.current) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [globalReady, bankId, query, showToast]);
+    },
+    [globalReady, bankId, showToast],
+  );
 
   const loadMentalModels = useCallback(async () => {
     if (!globalReady || !bankId) return;
+    const seq = ++modelsReqSeqRef.current;
     setLoading(true);
     try {
       const res = await window.agyDesktop.longTermMemory.listMentalModels({ bankId });
+      if (seq !== modelsReqSeqRef.current) return;
       setModels(res.items);
     } catch (err) {
+      if (seq !== modelsReqSeqRef.current) return;
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
-      setLoading(false);
+      if (seq === modelsReqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [globalReady, bankId, showToast]);
 
   useEffect(() => {
     if (!globalReady || !bankId) return;
     if (subTab === "browse") {
-      void loadMemories();
+      void loadMemories("");
     } else if (subTab === "models") {
       void loadMentalModels();
     }
@@ -114,7 +147,7 @@ export function HindsightBankWorkbench({
         setNewMemoryContext("");
         setAddingMemory(false);
         showToast(t("ltmManualRetainQueued"), "success");
-        void loadMemories();
+        void loadMemories(query);
       } else {
         showToast(res.error || t("ltmSyncFailed"), "error");
       }
@@ -127,17 +160,22 @@ export function HindsightBankWorkbench({
 
   const handleReflect = async () => {
     if (!reflectQuery.trim()) return;
+    const seq = ++reflectReqSeqRef.current;
     setLoading(true);
     try {
       const res = await window.agyDesktop.longTermMemory.reflect({
         bankId,
         query: reflectQuery.trim(),
       });
+      if (seq !== reflectReqSeqRef.current) return;
       setReflectResult(res);
     } catch (err) {
+      if (seq !== reflectReqSeqRef.current) return;
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
-      setLoading(false);
+      if (seq === reflectReqSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -293,7 +331,7 @@ export function HindsightBankWorkbench({
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                    void loadMemories();
+                    void loadMemories(query);
                   }
                 }}
                 placeholder={t("ltmRecallPlaceholder")}
@@ -303,7 +341,7 @@ export function HindsightBankWorkbench({
             <button
               type="button"
               disabled={loading}
-              onClick={() => void loadMemories()}
+              onClick={() => void loadMemories(query)}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />

@@ -73,7 +73,16 @@ export function CreateBotModal() {
 
   const cfg = ltmConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
   const prefix = cfg.bankPrefix || "agy";
-  const previewBank = resolveBotBankId({ id: name.trim() || "bot", bankId: bankId.trim() }, prefix);
+  const slugBase =
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32) || "bot";
+  const previewBank = bankId.trim()
+    ? resolveBotBankId({ id: slugBase, bankId: bankId.trim() }, prefix)
+    : `${resolveBotBankId({ id: slugBase, bankId: "" }, prefix)}-xxxx`;
 
   const handleApplyTemplate = (tpl: MemoryBotPersonaTemplate) => {
     const copy = isZh ? tpl.zh : tpl.en;
@@ -92,7 +101,9 @@ export function CreateBotModal() {
     setCreating(true);
     try {
       const now = Date.now();
-      const existing = cfg.bots.length > 0 ? cfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
+      const latestCfg =
+        useAppStore.getState().config.longTermMemory ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+      const existing = latestCfg.bots.length > 0 ? latestCfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
       const nextBot: MemoryBotProfile = {
         id: makeBotId(trimmedName),
         name: trimmedName,
@@ -112,7 +123,7 @@ export function CreateBotModal() {
       };
       await updateConfig({
         longTermMemory: {
-          ...cfg,
+          ...latestCfg,
           bots: [...existing, nextBot],
         },
       });

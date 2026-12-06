@@ -1,5 +1,6 @@
 import {
   type CustomSubagent,
+  extractMemoryAttributionFromPayload,
   type ModelOption,
   parseSessionContextRefs,
   type Session,
@@ -38,6 +39,7 @@ import { TurnProcessDisclosure } from "../TurnProcessDisclosure.tsx";
 import type { TranscriptSegment } from "../turnProcessModel.ts";
 import { VisualRenderCard } from "../VisualRenderCard.tsx";
 import { CopyButton } from "./CopyButton.tsx";
+import { MemoryAttributionBadge } from "./MemoryAttributionBadge.tsx";
 import { TurnMetaFooter } from "./TurnMetaFooter.tsx";
 
 export interface TranscriptSegmentListProps {
@@ -725,12 +727,14 @@ export const TranscriptSegmentList = memo(function TranscriptSegmentList({
                 </div>
               );
             }
+            const memoryAttribution = extractMemoryAttributionFromPayload(payload);
             return (
               <div
                 key={block.id}
                 ref={setBlockRef}
                 className={`group ${highlightClass ? highlightClass : "agy-transcript-item"}`}
               >
+                {memoryAttribution && <MemoryAttributionBadge attribution={memoryAttribution} />}
                 <MarkdownRenderer content={text} />
                 {turnFooter ? (
                   <TurnMetaFooter

@@ -55,6 +55,8 @@ export function LongTermMemorySection() {
 
   const [baseUrlDraft, setBaseUrlDraft] = useState(cfg.baseUrl);
   const [bankPrefixDraft, setBankPrefixDraft] = useState(cfg.bankPrefix);
+  const [timeoutDraft, setTimeoutDraft] = useState(String(cfg.recallTimeoutMs));
+  const [maxTokensDraft, setMaxTokensDraft] = useState(String(cfg.recallMaxTokens));
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [hasApiKey, setHasApiKey] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -85,6 +87,14 @@ export function LongTermMemorySection() {
   }, [cfg.bankPrefix]);
 
   useEffect(() => {
+    setTimeoutDraft(String(cfg.recallTimeoutMs));
+  }, [cfg.recallTimeoutMs]);
+
+  useEffect(() => {
+    setMaxTokensDraft(String(cfg.recallMaxTokens));
+  }, [cfg.recallMaxTokens]);
+
+  useEffect(() => {
     let active = true;
     void window.agyDesktop.longTermMemory
       .getSecretState()
@@ -97,13 +107,43 @@ export function LongTermMemorySection() {
     };
   }, []);
 
+  const getLatestLtmConfig = (): LongTermMemoryConfig =>
+    useAppStore.getState().config.longTermMemory ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+
   const patchLtm = (patch: Partial<LongTermMemoryConfig>) => {
+    const latest = getLatestLtmConfig();
     void updateConfig({
       longTermMemory: {
-        ...cfg,
+        ...latest,
         ...patch,
       },
     });
+  };
+
+  const commitTimeoutDraft = () => {
+    const v = Number.parseInt(timeoutDraft, 10);
+    if (Number.isFinite(v)) {
+      const clamped = Math.max(300, Math.min(30000, v));
+      setTimeoutDraft(String(clamped));
+      if (clamped !== cfg.recallTimeoutMs) {
+        patchLtm({ recallTimeoutMs: clamped });
+      }
+    } else {
+      setTimeoutDraft(String(cfg.recallTimeoutMs));
+    }
+  };
+
+  const commitMaxTokensDraft = () => {
+    const v = Number.parseInt(maxTokensDraft, 10);
+    if (Number.isFinite(v)) {
+      const clamped = Math.max(256, Math.min(8192, v));
+      setMaxTokensDraft(String(clamped));
+      if (clamped !== cfg.recallMaxTokens) {
+        patchLtm({ recallMaxTokens: clamped });
+      }
+    } else {
+      setMaxTokensDraft(String(cfg.recallMaxTokens));
+    }
   };
 
   const handleSaveEndpoint = () => {
@@ -208,7 +248,8 @@ export function LongTermMemorySection() {
     const trimmedName = botName.trim();
     if (!trimmedName) return;
     const now = Date.now();
-    const existing = cfg.bots.length > 0 ? cfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
+    const latest = getLatestLtmConfig();
+    const existing = latest.bots.length > 0 ? latest.bots : [DEFAULT_MEMORY_BOT_PROFILE];
 
     if (editingBot === "new") {
       const nextBot: MemoryBotProfile = {
@@ -253,7 +294,8 @@ export function LongTermMemorySection() {
   };
 
   const handleToggleBotMemory = (bot: MemoryBotProfile) => {
-    const existing = cfg.bots.length > 0 ? cfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
+    const latest = getLatestLtmConfig();
+    const existing = latest.bots.length > 0 ? latest.bots : [DEFAULT_MEMORY_BOT_PROFILE];
     patchLtm({
       bots: existing.map((b) =>
         b.id === bot.id ? { ...b, memoryEnabled: !b.memoryEnabled, updatedAt: Date.now() } : b,
@@ -263,7 +305,8 @@ export function LongTermMemorySection() {
 
   const handleDeleteBot = (bot: MemoryBotProfile) => {
     if (bot.isDefault || bot.id === DEFAULT_MEMORY_BOT_ID) return;
-    const existing = cfg.bots.filter((b) => b.id !== bot.id);
+    const latest = getLatestLtmConfig();
+    const existing = latest.bots.filter((b) => b.id !== bot.id);
     patchLtm({
       bots: existing.length > 0 ? existing : [DEFAULT_MEMORY_BOT_PROFILE],
     });
@@ -514,11 +557,12 @@ export function LongTermMemorySection() {
               min={300}
               max={30000}
               step={500}
-              value={cfg.recallTimeoutMs}
-              onChange={(e) => {
-                const v = Number.parseInt(e.target.value, 10);
-                if (Number.isFinite(v) && v >= 300 && v <= 30000) {
-                  patchLtm({ recallTimeoutMs: v });
+              value={timeoutDraft}
+              onChange={(e) => setTimeoutDraft(e.target.value)}
+              onBlur={commitTimeoutDraft}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  commitTimeoutDraft();
                 }
               }}
               className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)]"
@@ -537,11 +581,12 @@ export function LongTermMemorySection() {
               min={256}
               max={8192}
               step={128}
-              value={cfg.recallMaxTokens}
-              onChange={(e) => {
-                const v = Number.parseInt(e.target.value, 10);
-                if (Number.isFinite(v) && v >= 256 && v <= 8192) {
-                  patchLtm({ recallMaxTokens: v });
+              value={maxTokensDraft}
+              onChange={(e) => setMaxTokensDraft(e.target.value)}
+              onBlur={commitMaxTokensDraft}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  commitMaxTokensDraft();
                 }
               }}
               className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)]"
