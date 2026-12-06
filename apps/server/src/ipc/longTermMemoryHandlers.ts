@@ -1,4 +1,9 @@
-import type { LongTermMemoryBudget, MemoryBotDisposition } from "@agy-desktop/shared";
+import {
+  GenerateBotDraftInputSchema,
+  type LongTermMemoryBudget,
+  type MemoryBotDisposition,
+} from "@agy-desktop/shared";
+import { generateBotDraftWithFallback } from "../memory/botDraftGenerator.ts";
 import type { IpcHandlerContext } from "./context.ts";
 
 function assertBankId(raw: unknown): string {
@@ -24,7 +29,7 @@ function clampLimit(raw: unknown, fallback = 30): number {
 }
 
 export function registerLongTermMemoryHandlers(ctx: IpcHandlerContext): void {
-  const { handleTrusted, longTermMemory, recordAudit } = ctx;
+  const { handleTrusted, longTermMemory, agent, recordAudit } = ctx;
 
   handleTrusted("longTermMemory:getSecretState", () => longTermMemory.getSecretState());
 
@@ -197,4 +202,14 @@ export function registerLongTermMemoryHandlers(ctx: IpcHandlerContext): void {
   handleTrusted("longTermMemory:syncProjectMemories", (_ev, projectId: string) =>
     longTermMemory.syncProjectMemories(clampString(projectId, 160)),
   );
+
+  handleTrusted("longTermMemory:generateBotDraft", async (_ev, rawInput: unknown) => {
+    const parsed = GenerateBotDraftInputSchema.parse(rawInput);
+    const runner =
+      typeof agent?.runEphemeralPrompt === "function"
+        ? (opts: { prompt: string; timeoutMs?: number; sessionPrefix?: string }) =>
+            agent.runEphemeralPrompt(opts)
+        : null;
+    return generateBotDraftWithFallback(parsed, runner);
+  });
 }

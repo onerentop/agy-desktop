@@ -1001,6 +1001,25 @@ export class AgentBridge {
     return this.turnRunner.runTurnAndWait(input, opts);
   }
 
+  async runEphemeralPrompt(input: {
+    prompt: string;
+    timeoutMs?: number;
+    sessionPrefix?: string;
+  }): Promise<{ text: string; modelId: string | null }> {
+    const res = await this.compactionService.summarizeContextWithLlm({
+      sessionId: "__ephemeral__",
+      prompt: input.prompt,
+      desiredModelId: null,
+      timeoutMs: input.timeoutMs,
+      sessionPrefix: input.sessionPrefix ?? "__ephemeral__",
+      skipCustomHook: true,
+    });
+    return {
+      text: res.summary,
+      modelId: res.modelId,
+    };
+  }
+
   private async finalizeTurn(
     acc: TurnAccumulator,
     status: "completed" | "cancelled" | "error",
