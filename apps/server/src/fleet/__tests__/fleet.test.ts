@@ -209,6 +209,16 @@ describe("FleetConflictGuard", () => {
         projectRoot: "/repo",
       }),
     ).toEqual(["src/app.ts"]);
+    // Read-only tools must never claim file write locks even if locations/changedPaths are populated
+    expect(
+      extractWriteToolTargetPaths({
+        title: "read_file",
+        kind: "read",
+        rawInput: { Path: "/repo/src/app.ts" },
+        changedPaths: ["/repo/src/app.ts"],
+        projectRoot: "/repo",
+      }),
+    ).toEqual([]);
 
     const team = new TeamCoordinationService();
     const steered: Array<{ sessionId: string; message: string }> = [];

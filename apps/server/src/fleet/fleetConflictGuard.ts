@@ -12,6 +12,7 @@ import {
 
 const WRITE_TOOL_RE =
   /\b(edit|write|patch|replace|create_file|multi_replace|apply_patch|save_file|delete_file)\b/i;
+const READ_ONLY_TOOL_RE = /\b(read|view|list|search|grep|glob|find|inspect|stat|cat)\b/i;
 
 const MAX_RECENT_CONFLICTS = 40;
 const STEER_COOLDOWN_MS = 15_000;
@@ -35,10 +36,20 @@ export function extractWriteToolTargetPaths(input: {
   changedPaths?: string[];
   projectRoot?: string | null;
 }): string[] {
+  const lowerKind = input.kind.trim().toLowerCase();
+  const isExplicitReadOnly =
+    lowerKind === "read" ||
+    lowerKind === "search" ||
+    lowerKind === "fetch" ||
+    (READ_ONLY_TOOL_RE.test(input.title) && !WRITE_TOOL_RE.test(input.title));
+  if (isExplicitReadOnly) return [];
+
   const isWriteTool =
+    lowerKind === "edit" ||
+    lowerKind === "write" ||
+    lowerKind === "delete" ||
     WRITE_TOOL_RE.test(input.title) ||
-    WRITE_TOOL_RE.test(input.kind) ||
-    (Array.isArray(input.changedPaths) && input.changedPaths.length > 0);
+    WRITE_TOOL_RE.test(input.kind);
   if (!isWriteTool) return [];
 
   const collected = new Set<string>();

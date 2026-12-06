@@ -209,6 +209,8 @@ export const REMOTE_READ_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   "files:searchContent",
   "files:searchDirs",
   "files:searchNames",
+  "fleet:getSnapshot",
+  "fleet:listReusableWorkers",
   "gitDelivery:commitDiff",
   "gitDelivery:commitLog",
   "gitDelivery:detectChecks",

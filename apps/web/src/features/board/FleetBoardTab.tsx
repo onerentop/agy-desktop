@@ -315,7 +315,7 @@ export function FleetBoardTab() {
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-              <Cpu className="h-3.5 w-3.5 text-[var(--status-accent)]" />
+              <Cpu className="h-3.5 w-3.5 text-[var(--status-info)]" />
               <span>{isZh ? "OS 资源压力守护" : "OS Memory & CPU Governor"}</span>
             </div>
             <span
@@ -366,7 +366,7 @@ export function FleetBoardTab() {
               </div>
               <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-hover)]">
                 <div
-                  className="h-full rounded-full bg-[var(--status-accent)] transition-all"
+                  className="h-full rounded-full bg-[var(--status-info)] transition-all"
                   style={{
                     width: `${Math.min(100, Math.round(resources?.cpuUsagePercent ?? 0))}%`,
                   }}
@@ -458,7 +458,7 @@ export function FleetBoardTab() {
                               </span>
                             )}
                             {agent.isWorktree && (
-                              <span className="inline-flex items-center gap-0.5 rounded bg-[var(--status-accent)]/15 px-1 text-[var(--status-accent)]">
+                              <span className="inline-flex items-center gap-0.5 rounded bg-[var(--status-approval-soft)] px-1 text-[var(--status-approval)]">
                                 <GitBranch className="h-2.5 w-2.5" />
                                 WT
                               </span>

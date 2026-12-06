@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { evaluateRemoteRpcAccess } from "../controlPlane.ts";
 import {
   DEFAULT_FLEET_CONFIG,
   evaluateMemoryPressure,
@@ -83,5 +84,14 @@ describe("fleet domain contracts", () => {
       modelId: "claude-opus-4.6",
       thoughtLevel: "high",
     });
+  });
+
+  it("allows read-only Fleet RPCs remotely while gating mutating controls behind full access", () => {
+    expect(evaluateRemoteRpcAccess("fleet:getSnapshot", false)).toEqual({ allowed: true });
+    expect(evaluateRemoteRpcAccess("fleet:listReusableWorkers", false)).toEqual({ allowed: true });
+    expect(evaluateRemoteRpcAccess("fleet:setPolicy", false).allowed).toBe(false);
+    expect(evaluateRemoteRpcAccess("fleet:pauseAgent", false).allowed).toBe(false);
+    expect(evaluateRemoteRpcAccess("fleet:cleanupExternalProcesses", false).allowed).toBe(false);
+    expect(evaluateRemoteRpcAccess("fleet:setPolicy", true)).toEqual({ allowed: true });
   });
 });
