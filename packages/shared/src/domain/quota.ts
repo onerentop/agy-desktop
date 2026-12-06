@@ -33,6 +33,16 @@ export interface TokenUsageProject {
   estimatedCostUsd: number;
 }
 
+export interface TokenUsageBot {
+  botId: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  cachedReadTokens?: number;
+  turns: number;
+  estimatedCostUsd: number;
+}
+
 export interface TokenUsageStats {
   days: number;
   totalInputTokens: number;
@@ -44,6 +54,7 @@ export interface TokenUsageStats {
   byDay: TokenUsageDay[];
   byModel: TokenUsageModel[];
   byProject: TokenUsageProject[];
+  byBot?: TokenUsageBot[];
   /** Earliest turn `startedAt` (epoch ms) in SQLite that persisted `cached_read_tokens > 0`. */
   earliestCachedTurnAt?: number | null;
   /** Mapping from `sessions.acp_session_id` (brain conversation id) to `sessions.model_id`. */

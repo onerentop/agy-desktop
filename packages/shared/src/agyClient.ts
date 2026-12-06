@@ -578,6 +578,7 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       testConnection: (override) => transport.invoke("longTermMemory:testConnection", [override]),
       getSessionState: (sessionId) =>
         transport.invoke("longTermMemory:getSessionState", [sessionId]),
+      getBankHealth: (input) => transport.invoke("longTermMemory:getBankHealth", [input]),
       recall: (input) => transport.invoke("longTermMemory:recall", [input]),
       reflect: (input) => transport.invoke("longTermMemory:reflect", [input]),
       retain: (input) => transport.invoke("longTermMemory:retain", [input]),

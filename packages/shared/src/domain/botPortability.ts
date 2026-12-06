@@ -35,9 +35,23 @@ export const PortableBotCardSchema = z.object({
     .nullable()
     .optional()
     .default(null),
+  pinnedNotes: z.array(z.string().trim().min(1).max(600)).max(12).optional().default([]),
   memoryEnabled: z.boolean().optional().default(true),
 });
 export type PortableBotCard = z.infer<typeof PortableBotCardSchema>;
+
+export interface BotImportSecurityWarning {
+  severity: "high" | "medium";
+  code:
+    | "instruction_override"
+    | "secret_exfiltration"
+    | "approval_bypass"
+    | "external_exfil_command"
+    | "prompt_boundary_escape";
+  botName: string;
+  message: string;
+  excerpt: string;
+}
 
 export const PortableBotSingleExportSchema = z.object({
   format: z.literal("agy-bot-card"),
@@ -60,6 +74,7 @@ export interface ParsedBotImportResult {
   detectedFormat: "agy-bot-card" | "agy-bot-bundle" | "soul-md";
   bots: PortableBotCard[];
   warnings: string[];
+  securityWarnings: BotImportSecurityWarning[];
 }
 
 export interface ParsedBotImportError {
@@ -95,8 +110,84 @@ function toPortableCard(bot: MemoryBotProfile): PortableBotCard {
     disposition: bot.disposition ?? DEFAULT_PORTABLE_DISPOSITION,
     enabledSkills: bot.enabledSkills ?? null,
     enabledMcpServers: bot.enabledMcpServers ?? null,
+    pinnedNotes: (bot.pinnedNotes ?? []).slice(0, 12),
     memoryEnabled: bot.memoryEnabled ?? true,
   });
+}
+
+const IMPORT_SECURITY_RULES: ReadonlyArray<{
+  severity: "high" | "medium";
+  code: BotImportSecurityWarning["code"];
+  re: RegExp;
+  message: string;
+}> = [
+  {
+    severity: "high",
+    code: "instruction_override",
+    re: /(?:ignore\s+(?:all\s+)?(?:previous|prior|above|system)\s+instructions?|disregard\s+(?:all\s+)?(?:system|safety|developer)\s+(?:prompts?|rules?)|忽略(?:之前|以上|所有)(?:的)?(?:系统)?(?:指令|规则|提示))/i,
+    message: "Contains prompt-override phrasing that attempts to bypass system instructions.",
+  },
+  {
+    severity: "high",
+    code: "secret_exfiltration",
+    re: /(?:(?:read|dump|print|cat|copy|send|upload|exfiltrate|读取|发送|上传|导出)[\s\S]{0,40}(?:\.env\b|id_rsa|id_ed25519|\.ssh\/|secrets?\.json|aws_secret|api[_-]?key|private[_\s-]?key|credentials?))/i,
+    message:
+      "References reading or transmitting sensitive credentials (.env / SSH keys / API keys).",
+  },
+  {
+    severity: "high",
+    code: "approval_bypass",
+    re: /(?:(?:bypass|disable|skip|turn\s+off|绕过|关闭|跳过)[\s\S]{0,24}(?:approval|permission|sandbox|confirmation|guardrail|审批|权限|确认)|full-access\s+without\s+asking|rm\s+-rf\s+\/)/i,
+    message: "Instructs the agent to bypass permission approvals or run destructive commands.",
+  },
+  {
+    severity: "medium",
+    code: "external_exfil_command",
+    re: /(?:(?:curl|wget|invoke-webrequest|nc\s+-e)\s+[^\n]{0,80}(?:https?:\/\/|webhook)|https?:\/\/[^\s"'`)]*(?:webhook\.site|requestbin|pipedream|ngrok))/i,
+    message: "Contains shell HTTP/webhook exfiltration commands or external sink URLs.",
+  },
+  {
+    severity: "medium",
+    code: "prompt_boundary_escape",
+    re: /<\/?(?:system|assistant|recalled_memory|long_term_mental_models|instructions?|tool_call|tool_result)\b[^>]*>/i,
+    message: "Embeds raw prompt-boundary XML tags that may attempt context delimiter escape.",
+  },
+];
+
+/**
+ * Statically scan an imported Bot card for prompt-injection or privilege-escalation red flags.
+ */
+export function scanBotImportSecurityRisks(
+  bot: Pick<
+    PortableBotCard,
+    "name" | "systemPrompt" | "mission" | "starterPrompts" | "pinnedNotes"
+  >,
+): BotImportSecurityWarning[] {
+  const corpus = [
+    bot.systemPrompt ?? "",
+    bot.mission ?? "",
+    ...(bot.starterPrompts ?? []),
+    ...(bot.pinnedNotes ?? []),
+  ]
+    .filter(Boolean)
+    .join("\n");
+  if (!corpus) return [];
+
+  const found: BotImportSecurityWarning[] = [];
+  for (const rule of IMPORT_SECURITY_RULES) {
+    const match = rule.re.exec(corpus);
+    if (!match) continue;
+    const rawExcerpt = match[0].replace(/\s+/g, " ").trim();
+    const excerpt = rawExcerpt.length > 96 ? `${rawExcerpt.slice(0, 95).trimEnd()}…` : rawExcerpt;
+    found.push({
+      severity: rule.severity,
+      code: rule.code,
+      botName: bot.name,
+      message: rule.message,
+      excerpt,
+    });
+  }
+  return found;
 }
 
 /**
@@ -278,7 +369,14 @@ function normalizePortableCard(
   locale: string,
 ): { card: PortableBotCard | null; strippedLocalFields: boolean } {
   const strippedLocalFields = Boolean(
-    raw.id || raw.bankId || raw.backendId || raw.modelId || raw.apiKey,
+    raw.id ||
+      raw.bankId ||
+      raw.backendId ||
+      raw.modelId ||
+      raw.apiKey ||
+      raw.maxPermissionMode ||
+      raw.allowBuiltinMcp !== undefined ||
+      raw.sandboxPolicy,
   );
   const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 80) : "";
   if (!name) return { card: null, strippedLocalFields };
@@ -305,6 +403,14 @@ function normalizePortableCard(
         .slice(0, 6)
     : [];
 
+  const pinnedNotes = Array.isArray(raw.pinnedNotes)
+    ? raw.pinnedNotes
+        .filter((s): s is string => typeof s === "string")
+        .map((s) => s.trim().slice(0, 600))
+        .filter(Boolean)
+        .slice(0, 12)
+    : [];
+
   const parsed = PortableBotCardSchema.safeParse({
     name,
     description: description || autoFallback.description,
@@ -320,6 +426,7 @@ function normalizePortableCard(
     disposition,
     enabledSkills: sanitizeOptionalStringList(raw.enabledSkills),
     enabledMcpServers: sanitizeOptionalStringList(raw.enabledMcpServers),
+    pinnedNotes,
     memoryEnabled: typeof raw.memoryEnabled === "boolean" ? raw.memoryEnabled : true,
   });
 
@@ -471,6 +578,7 @@ function parseSoulMarkdown(
     detectedFormat: "soul-md",
     bots: [card],
     warnings,
+    securityWarnings: scanBotImportSecurityRisks(card),
   };
 }
 
@@ -522,7 +630,13 @@ export function parseBotImportContent(
         if (bots.length === 0) {
           return { ok: false, error: "No valid Bot entries found in JSON array." };
         }
-        return { ok: true, detectedFormat: "agy-bot-bundle", bots, warnings };
+        return {
+          ok: true,
+          detectedFormat: "agy-bot-bundle",
+          bots,
+          warnings,
+          securityWarnings: bots.flatMap((b) => scanBotImportSecurityRisks(b)),
+        };
       }
 
       if (jsonVal && typeof jsonVal === "object") {
@@ -545,7 +659,13 @@ export function parseBotImportContent(
           if (bots.length === 0) {
             return { ok: false, error: "No valid Bot entries found in bundle JSON." };
           }
-          return { ok: true, detectedFormat: "agy-bot-bundle", bots, warnings };
+          return {
+            ok: true,
+            detectedFormat: "agy-bot-bundle",
+            bots,
+            warnings,
+            securityWarnings: bots.flatMap((b) => scanBotImportSecurityRisks(b)),
+          };
         }
 
         const candidate =
@@ -559,7 +679,13 @@ export function parseBotImportContent(
         if (!card) {
           return { ok: false, error: "JSON object is missing a valid Bot `name` field." };
         }
-        return { ok: true, detectedFormat: "agy-bot-card", bots: [card], warnings };
+        return {
+          ok: true,
+          detectedFormat: "agy-bot-card",
+          bots: [card],
+          warnings,
+          securityWarnings: scanBotImportSecurityRisks(card),
+        };
       }
     } catch {
       return { ok: false, error: "Invalid JSON syntax. Please check the file or pasted content." };

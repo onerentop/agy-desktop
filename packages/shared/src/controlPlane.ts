@@ -221,6 +221,7 @@ export const REMOTE_READ_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   "issueTriggers:list",
   "issueTriggers:listRuns",
   "lanWebUi:getStatus",
+  "longTermMemory:getBankHealth",
   "longTermMemory:getSecretState",
   "longTermMemory:getSessionState",
   "longTermMemory:listMemories",

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { type PermissionMode, PermissionModeSchema } from "./common.ts";
 import {
   type AutoBotDraft,
   buildAutoBotDraft,
@@ -11,6 +12,7 @@ import {
 
 export {
   type BotImportParseOutcome,
+  type BotImportSecurityWarning,
   MAX_BOT_IMPORT_BYTES,
   type ParsedBotImportError,
   type ParsedBotImportResult,
@@ -21,6 +23,7 @@ export {
   type PortableBotSingleExport,
   PortableBotSingleExportSchema,
   parseBotImportContent,
+  scanBotImportSecurityRisks,
   serializeBotBundleToJson,
   serializeBotToJson,
   serializeBotToSoulMd,
@@ -107,6 +110,9 @@ export const MEMORY_BOT_DISPOSITION_PRESETS: readonly MemoryBotDispositionPreset
   },
 ] as const;
 
+export const BotSandboxPolicySchema = z.enum(["inherit", "read-only", "worktree"]);
+export type BotSandboxPolicy = z.infer<typeof BotSandboxPolicySchema>;
+
 export const MemoryBotProfileSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(80),
@@ -132,6 +138,14 @@ export const MemoryBotProfileSchema = z.object({
     .nullable()
     .optional()
     .default(null),
+  /** Hard upper bound for permission mode when this Bot is active (`null` = inherit session). */
+  maxPermissionMode: PermissionModeSchema.nullable().optional().default(null),
+  /** Whether built-in `agy-browser` MCP server is exposed to this Bot (`false` isolates pure advisors). */
+  allowBuiltinMcp: z.boolean().optional().default(true),
+  /** Workspace isolation preference for this Bot (`read-only` clamps permissions to `ask`). */
+  sandboxPolicy: BotSandboxPolicySchema.optional().default("inherit"),
+  /** Bot-scoped offline L1 pinned notes always injected regardless of remote Hindsight availability. */
+  pinnedNotes: z.array(z.string().trim().min(1).max(600)).max(12).optional().default([]),
   pinned: z.boolean().default(false),
   isDefault: z.boolean().default(false),
   createdAt: z.number().int().default(0),
@@ -180,6 +194,10 @@ export const DEFAULT_MEMORY_BOT_PROFILE: MemoryBotProfile = {
   modelId: null,
   enabledSkills: null,
   enabledMcpServers: null,
+  maxPermissionMode: null,
+  allowBuiltinMcp: true,
+  sandboxPolicy: "inherit",
+  pinnedNotes: [],
   pinned: true,
   isDefault: true,
   createdAt: 0,
@@ -193,6 +211,8 @@ export const LongTermMemoryConfigSchema = z.object({
   bankPrefix: z.string().min(1).max(48).default("agy"),
   autoRecall: z.boolean().default(true),
   autoRetain: z.boolean().default(true),
+  /** Provenance gating: scheduled/cron routine turns are excluded from auto-retain by default. */
+  retainScheduledTurns: z.boolean().optional().default(false),
   mcpToolsEnabled: z.boolean().default(true),
   injectMentalModels: z.boolean().default(true),
   recallTimeoutMs: z.number().int().min(300).max(30000).default(8000),
@@ -212,6 +232,7 @@ export const DEFAULT_LONG_TERM_MEMORY_CONFIG: LongTermMemoryConfig = {
   bankPrefix: "agy",
   autoRecall: true,
   autoRetain: true,
+  retainScheduledTurns: false,
   mcpToolsEnabled: true,
   injectMentalModels: true,
   recallTimeoutMs: 8000,
@@ -252,6 +273,17 @@ export interface LongTermMemoryTestResult {
   version?: string | null;
   circuitOpen?: boolean;
   error?: string;
+}
+
+export interface LongTermMemoryBankHealth {
+  bankId: string;
+  ok: boolean;
+  failedCount: number;
+  pendingCount: number;
+  recentError: string | null;
+  lastRetainError: string | null;
+  lastRetainErrorAt: number | null;
+  checkedAt: number;
 }
 
 export interface LongTermMemoryListResult {
@@ -532,4 +564,119 @@ export function resolveGroupChatTargetBots<T extends Pick<MemoryBotProfile, "id"
 
   const first = participants[0];
   return first ? [first] : [];
+}
+
+/**
+ * Normalize memory text for deduplicating L2 -> L1 pin operations.
+ */
+export function normalizePinnedMemoryText(text: string): string {
+  return text.trim().replace(/\s+/g, " ");
+}
+
+/**
+ * Check whether an L2 Hindsight memory snippet is already pinned in local L1 project memories.
+ */
+export function isL2TextPinnedInLocalMemories(
+  text: string,
+  localMemories: readonly { content: string }[],
+): boolean {
+  const normalized = normalizePinnedMemoryText(text);
+  if (!normalized) return false;
+  for (const mem of localMemories) {
+    if (normalizePinnedMemoryText(mem.content) === normalized) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Derive a concise L1 title and clean content body from an L2 Hindsight memory item or reflect synthesis.
+ */
+export function buildPinnedMemoryDraftFromL2(input: {
+  text: string;
+  titleHint?: string | null;
+  maxTitleLength?: number;
+}): { title: string; content: string } | null {
+  const content = input.text.trim();
+  if (!content) return null;
+
+  const limit = Math.max(12, Math.min(80, input.maxTitleLength ?? 40));
+
+  const pickRawTitle = (): string => {
+    const hint = typeof input.titleHint === "string" ? input.titleHint.trim() : "";
+    if (hint) {
+      return hint.replace(/\s+/g, " ");
+    }
+    const firstNonEmptyLine =
+      content
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.length > 0) ?? content;
+    const stripped = firstNonEmptyLine
+      .replace(/^(?:#{1,6}\s+|[-*•]\s+|\d+\.\s+)/, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const firstClause = stripped.split(/[。！？!?;；]/)[0]?.trim() ?? "";
+    return firstClause || stripped || content;
+  };
+
+  const rawTitle = pickRawTitle();
+  const chars = Array.from(rawTitle);
+  const title =
+    chars.length > limit
+      ? `${chars
+          .slice(0, Math.max(1, limit - 1))
+          .join("")
+          .trimEnd()}…`
+      : rawTitle;
+
+  return {
+    title: title || "Pinned Memory",
+    content,
+  };
+}
+
+const PERMISSION_MODE_RANK: Record<PermissionMode, number> = {
+  ask: 0,
+  "accept-edits": 1,
+  auto: 2,
+  "full-access": 3,
+};
+
+/**
+ * Clamp a requested PermissionMode so it never exceeds a Bot's security ceiling.
+ */
+export function clampPermissionMode(
+  requested: PermissionMode,
+  ceiling: PermissionMode | null | undefined,
+): PermissionMode {
+  if (!ceiling) return requested;
+  return PERMISSION_MODE_RANK[requested] <= PERMISSION_MODE_RANK[ceiling] ? requested : ceiling;
+}
+
+/**
+ * Resolve the effective permission ceiling for a Bot considering both `maxPermissionMode`
+ * and `sandboxPolicy === "read-only"` (which strictly enforces `"ask"`).
+ */
+export function resolveBotPermissionCeiling(
+  bot: Pick<MemoryBotProfile, "maxPermissionMode" | "sandboxPolicy"> | null | undefined,
+): PermissionMode | null {
+  if (!bot) return null;
+  if (bot.sandboxPolicy === "read-only") return "ask";
+  return bot.maxPermissionMode ?? null;
+}
+
+const SILENT_HEARTBEAT_RE =
+  /^(?:[`"'[\]()\s*]*(?:NO_REPLY|HEARTBEAT_OK|SILENT_OK)[`"'[\]()\s*.!！。]*)$/i;
+
+/**
+ * Detect whether a scheduled Routine / Heartbeat turn emitted an explicit silent marker
+ * (`NO_REPLY` / `HEARTBEAT_OK`) so proactive notifications and IM pushes are suppressed.
+ */
+export function isSilentHeartbeatReply(text: string | null | undefined): boolean {
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  if (!trimmed) return true;
+  if (trimmed.length > 64) return false;
+  return SILENT_HEARTBEAT_RE.test(trimmed);
 }

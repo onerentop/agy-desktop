@@ -20,6 +20,7 @@ import type {
   GenerateBotDraftResult,
   LanWebUiStatus,
   LogChannel,
+  LongTermMemoryBankHealth,
   LongTermMemoryBudget,
   LongTermMemoryListResult,
   LongTermMemoryMentalModel,
@@ -405,6 +406,7 @@ export interface AgyDesktopSystemApi {
       apiKey?: string;
     }) => Promise<LongTermMemoryTestResult>;
     getSessionState: (sessionId: string) => Promise<SessionLongTermMemoryState>;
+    getBankHealth: (input: { bankId: string }) => Promise<LongTermMemoryBankHealth>;
     recall: (input: {
       bankId: string;
       query: string;
