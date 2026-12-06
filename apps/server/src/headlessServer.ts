@@ -17,6 +17,7 @@ import {
   resolveBackendModelCatalog,
 } from "@agy-desktop/shared";
 import { AgentBridge } from "./agentBridge.ts";
+import type { BuiltInBrowserMcpServer } from "./builtInBrowserMcp.ts";
 import { ComputerUseService } from "./computerUseService.ts";
 import type {
   DesktopLauncherPort,
@@ -26,6 +27,7 @@ import type {
 } from "./desktopHostPorts.ts";
 import { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import { ExtensionsService } from "./extensionsService.ts";
+import { createHeadlessBuiltInMcpServer } from "./headlessBuiltInMcp.ts";
 import { RustHostClient } from "./hostClient.ts";
 import { registerIpcHandlers } from "./ipc.ts";
 import {
@@ -414,6 +416,7 @@ export async function startHeadlessServer(
   });
 
   let lanWebUiServer: LanWebUiServer | null = null;
+  let builtInMcpServer: BuiltInBrowserMcpServer | null = null;
 
   const emitEvent = (event: AcpNormalizedEvent) => {
     lanWebUiServer?.broadcastEvent(event);
@@ -426,6 +429,16 @@ export async function startHeadlessServer(
     secrets,
     extensions,
     emitEvent,
+    getBuiltInMcpServers: (sessionId) => {
+      const server = builtInMcpServer?.getAcpMcpServerInput(sessionId);
+      return server ? [server] : [];
+    },
+    onRebindPrewarmSession: (fromSessionId, toSessionId) => {
+      builtInMcpServer?.rebindSessionToken(fromSessionId, toSessionId);
+    },
+    onReleasePrewarmSession: (prewarmSessionId) => {
+      builtInMcpServer?.revokeSessionToken(prewarmSessionId);
+    },
   });
 
   const terminalService = new InteractiveTerminalService({
@@ -958,6 +971,16 @@ export async function startHeadlessServer(
     onChanged: () => emitEvent({ type: "sessions_updated", sessionId: "" }),
   });
   const visualRenderStore = new VisualRenderStore(dataDir);
+  const previewStub = createHeadlessServiceStub<DesktopPreviewManagerPort>("PreviewViewManager");
+  builtInMcpServer = createHeadlessBuiltInMcpServer({
+    previewStub,
+    host: hostClient,
+    agentBridge,
+    remoteSsh: remoteSshService,
+    longTermMemory: longTermMemoryService,
+    visualRenderStore,
+    logger: diagnosticsLogger,
+  });
 
   const ipcHandles = registerIpcHandlers({
     bindElectronIpc: false,
@@ -967,7 +990,7 @@ export async function startHeadlessServer(
     extensions,
     scheduler: schedulerService,
     orchestrator: orchestratorService,
-    preview: createHeadlessServiceStub<DesktopPreviewManagerPort>("PreviewViewManager"),
+    preview: previewStub,
     launcher: createHeadlessServiceStub<DesktopLauncherPort>("LauncherService"),
     localApps: createHeadlessServiceStub<DesktopLocalAppsPort>("LocalAppsService"),
     power: createHeadlessServiceStub<DesktopPowerPort>("PowerService"),
@@ -1042,6 +1065,7 @@ export async function startHeadlessServer(
         // ignore
       }
       await lanWebUiServer?.stop().catch(() => {});
+      await builtInMcpServer?.stop().catch(() => {});
       await agentBridge.shutdown().catch(() => {});
       try {
         terminalService.disposeAll();

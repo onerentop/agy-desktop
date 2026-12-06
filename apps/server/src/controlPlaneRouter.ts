@@ -107,6 +107,27 @@ export class ControlPlaneRouter {
       throw new ControlPlaneRpcError(access.statusCode, access.code, access.reason);
     }
 
+    // Security (P0): Read-only remote clients may test the already-saved Hindsight
+    // endpoint, but must not pass arbitrary override URLs/keys to probe internal hosts.
+    if (method === "longTermMemory:testConnection" && !caller.allowRemoteFullAccess) {
+      const override = args[0];
+      if (override && typeof override === "object") {
+        const rec = override as { baseUrl?: unknown; apiKey?: unknown };
+        const hasCustomBaseUrl = typeof rec.baseUrl === "string" && rec.baseUrl.trim().length > 0;
+        const hasCustomApiKey = typeof rec.apiKey === "string" && rec.apiKey.trim().length > 0;
+        if (hasCustomBaseUrl || hasCustomApiKey) {
+          const reason =
+            'Method "longTermMemory:testConnection" with custom override requires remote full access.';
+          caller.onBlocked?.({
+            method,
+            code: "REMOTE_FULL_ACCESS_REQUIRED",
+            reason,
+          });
+          throw new ControlPlaneRpcError(403, "REMOTE_FULL_ACCESS_REQUIRED", reason);
+        }
+      }
+    }
+
     const handler = this.handlers.get(method);
     if (!handler) {
       throw new ControlPlaneRpcError(404, "METHOD_NOT_FOUND", `Unknown RPC method: "${method}".`);

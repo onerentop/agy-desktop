@@ -128,12 +128,16 @@ export async function finalizeTurnExecution(
     }
   }
 
-  // Flush final text/thinking blocks
+  // Flush final text/thinking blocks (preserve attached memoryAttribution on the anchor block)
   if (acc.textBlockId && acc.textContent) {
+    const finalTextPayload: Record<string, unknown> =
+      acc.memoryAttribution && acc.memoryAttributionBlockId === acc.textBlockId
+        ? { text: acc.textContent, memoryAttribution: acc.memoryAttribution }
+        : { text: acc.textContent };
     await deps.host
       .call("transcript.updateBlock", {
         id: acc.textBlockId,
-        payload: { text: acc.textContent },
+        payload: finalTextPayload,
       })
       .catch(() => {});
   }

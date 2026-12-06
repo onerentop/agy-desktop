@@ -536,10 +536,14 @@ export class StreamPersistenceService {
     acc.textBlockId = null;
     acc.textContent = "";
     if (content) {
+      const payload: Record<string, unknown> =
+        acc.memoryAttribution && acc.memoryAttributionBlockId === blockId
+          ? { text: content, memoryAttribution: acc.memoryAttribution }
+          : { text: content };
       await this.ctx.host
         .call("transcript.updateBlock", {
           id: blockId,
-          payload: { text: content },
+          payload,
         })
         .catch(() => {});
     }
@@ -555,16 +559,25 @@ export class StreamPersistenceService {
       acc.textContent += event.delta;
       acc.totalTextContent += event.delta;
       if (!acc.textBlockId) {
+        const attachAttribution = Boolean(acc.memoryAttribution && !acc.memoryAttributionBlockId);
+        const payload: Record<string, unknown> = attachAttribution
+          ? { text: acc.textContent, memoryAttribution: acc.memoryAttribution }
+          : { text: acc.textContent };
         const block = await this.ctx.host
           .call("transcript.appendBlock", {
             sessionId: acc.sessionId,
             turnId: acc.turnId,
             role: "assistant",
             kind: "text",
-            payload: { text: acc.textContent },
+            payload,
           })
           .catch(() => null);
-        if (block) acc.textBlockId = block.id;
+        if (block) {
+          acc.textBlockId = block.id;
+          if (attachAttribution) {
+            acc.memoryAttributionBlockId = block.id;
+          }
+        }
       }
     } else if (event.type === "thinking_delta") {
       const acc = boundAcc ?? this.ctx.activeTurns.get(event.sessionId);

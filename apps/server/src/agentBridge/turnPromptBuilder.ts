@@ -38,6 +38,7 @@ import {
 } from "../compaction.ts";
 import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { RustHostClient } from "../hostClient.ts";
+import { sanitizePersonaField } from "../memory/sanitizeMemoryText.ts";
 import {
   buildEffectivePrompt,
   buildOrchestratorPlanningDirective,
@@ -46,6 +47,8 @@ import {
 import { buildSessionHandoffContext } from "../sessionContextHandoff.ts";
 import type { BackendConfigVault } from "./backendConfigVault.ts";
 import type { RuntimePrewarmController } from "./runtimePrewarm.ts";
+
+const appliedBotStaticBySession = new Map<string, string>();
 
 export interface ConfigureModelAndOrchestratorParams {
   acc: TurnAccumulator;
@@ -475,16 +478,35 @@ export async function buildTurnInitialPrompt(params: BuildTurnInitialPromptParam
   }
 
   const botStaticBlock = (() => {
-    if (!botProfile || skipStaticContext) return "";
+    if (!botProfile) return "";
+    const safeName =
+      sanitizePersonaField(botProfile.name, {
+        singleLine: true,
+        stripBrackets: true,
+        maxChars: 80,
+      }) || "Assistant";
+    const safePrompt = sanitizePersonaField(botProfile.systemPrompt, { maxChars: 4000 });
+    const safeMission = sanitizePersonaField(botProfile.mission, { maxChars: 2000 });
     const parts: string[] = [];
-    parts.push(`[BOT PERSONA: ${botProfile.name}]`);
-    if (botProfile.systemPrompt.trim()) {
-      parts.push(botProfile.systemPrompt.trim());
+    parts.push(`[BOT PERSONA: ${safeName}]`);
+    if (safePrompt) {
+      parts.push(safePrompt);
     }
-    if (botProfile.mission.trim()) {
-      parts.push(`Mission: ${botProfile.mission.trim()}`);
+    if (safeMission) {
+      parts.push(`Mission: ${safeMission}`);
     }
-    return parts.join("\n");
+    const rendered = parts.join("\n");
+    const fingerprint = `${botProfile.id}:${botProfile.bankId}:${rendered}`;
+    const prevFingerprint = appliedBotStaticBySession.get(session.id);
+    if (appliedBotStaticBySession.size > 500 && !appliedBotStaticBySession.has(session.id)) {
+      appliedBotStaticBySession.clear();
+    }
+    appliedBotStaticBySession.set(session.id, fingerprint);
+    // Inject on first turn (or context rebuild), and also re-inject incrementally
+    // when the user edits this Bot's persona/mission/bankId during an existing session.
+    const personaChanged = prevFingerprint !== undefined && prevFingerprint !== fingerprint;
+    if (skipStaticContext && !personaChanged) return "";
+    return rendered;
   })();
 
   const staticMemorySuffix =

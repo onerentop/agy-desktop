@@ -7,9 +7,11 @@ import type {
   LongTermMemoryRecallItem,
   LongTermMemoryReflectResult,
   LongTermMemoryTestResult,
+  MemoryAttribution,
   MemoryBotDisposition,
   MemoryBotProfile,
   Project,
+  RecalledMemorySnippet,
   Session,
   SessionLongTermMemoryState,
 } from "@agy-desktop/shared";
@@ -27,8 +29,11 @@ import { HindsightClient, type HindsightConnectionConfig } from "./hindsightClie
 import {
   formatMentalModelsBlock,
   formatRecalledMemoriesBlock,
+  formatReflectedMemoryBlock,
   prepareTurnContentForRetain,
   redactSensitiveMemoryText,
+  sanitizeInjectedMemorySnippet,
+  stripInvisibleControlChars,
 } from "./sanitizeMemoryText.ts";
 
 const HINDSIGHT_API_KEY_SECRET = "long-term-memory-hindsight-api-key";
@@ -53,6 +58,56 @@ export interface ResolvedTurnMemoryPayload {
   staticMentalModelsBlock: string;
   dynamicRecallBlock: string;
   recalledCount: number;
+  attribution: MemoryAttribution | null;
+}
+
+function buildMemoryAttribution(
+  models: ReadonlyArray<LongTermMemoryMentalModel>,
+  recalledItems: ReadonlyArray<LongTermMemoryRecallItem>,
+  bankIds: ReadonlyArray<string>,
+): MemoryAttribution | null {
+  const nonEmptyModels = models.filter((m) => sanitizeInjectedMemorySnippet(m.content).length > 0);
+  const mentalModelNames = nonEmptyModels
+    .slice(0, 5)
+    .map((m) => sanitizeInjectedMemorySnippet(m.name).slice(0, 80) || m.id);
+
+  const seen = new Set<string>();
+  const snippets: RecalledMemorySnippet[] = [];
+  for (const item of recalledItems) {
+    const clean = sanitizeInjectedMemorySnippet(item.text).replace(/\s+/g, " ").trim();
+    if (!clean) continue;
+    const dedupeKey = clean.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    snippets.push({
+      id: item.id,
+      text: clean.length > 240 ? `${clean.slice(0, 240).trimEnd()}…` : clean,
+      type: item.type || "fact",
+      bankId: item.bankId,
+      source: item.source,
+      score: typeof item.score === "number" && Number.isFinite(item.score) ? item.score : null,
+      occurredStart: item.occurredStart ? item.occurredStart.slice(0, 10) : null,
+    });
+    if (snippets.length >= 8) break;
+  }
+
+  const recalledCount = seen.size;
+  const mentalModelCount = nonEmptyModels.length;
+  if (recalledCount === 0 && mentalModelCount === 0) {
+    return null;
+  }
+
+  const uniqueBanks = Array.from(
+    new Set([...bankIds.filter(Boolean), ...snippets.map((s) => s.bankId).filter(Boolean)]),
+  );
+
+  return {
+    recalledCount,
+    mentalModelCount,
+    mentalModelNames,
+    bankIds: uniqueBanks,
+    items: snippets,
+  };
 }
 
 /**
@@ -107,16 +162,43 @@ export class LongTermMemoryService {
     }
   }
 
+  invalidateCaches(): void {
+    this.mentalModelCache.clear();
+    this.client.resetCircuit();
+  }
+
+  private makeMentalModelCacheKey(conn: HindsightConnectionConfig, bankId: string): string {
+    return `${conn.baseUrl.trim()}::${bankId}`;
+  }
+
+  private isSameOrigin(urlA: string, urlB: string): boolean {
+    if (!urlA || !urlB) return false;
+    try {
+      return new URL(urlA).origin === new URL(urlB).origin;
+    } catch {
+      return false;
+    }
+  }
+
   private async getConnection(override?: {
     baseUrl?: string;
     apiKey?: string;
   }): Promise<HindsightConnectionConfig> {
     const cfg = await this.getConfig();
-    const baseUrl = (override?.baseUrl ?? cfg.baseUrl ?? "").trim();
-    const apiKey =
-      override?.apiKey !== undefined
-        ? override.apiKey.trim() || null
-        : (this.secrets.get(HINDSIGHT_API_KEY_SECRET)?.trim() ?? null);
+    const savedBaseUrl = (cfg.baseUrl ?? "").trim();
+    const overrideBaseUrl = override?.baseUrl?.trim();
+    const baseUrl = overrideBaseUrl || savedBaseUrl;
+
+    // Security (P0): Never forward the stored SecretStore API key to a different origin
+    // supplied via `override.baseUrl`, preventing credential exfiltration via testConnection.
+    let apiKey: string | null;
+    if (override?.apiKey !== undefined) {
+      apiKey = override.apiKey.trim() || null;
+    } else if (overrideBaseUrl && !this.isSameOrigin(overrideBaseUrl, savedBaseUrl)) {
+      apiKey = null;
+    } else {
+      apiKey = this.secrets.get(HINDSIGHT_API_KEY_SECRET)?.trim() ?? null;
+    }
     return { baseUrl, apiKey };
   }
 
@@ -155,11 +237,31 @@ export class LongTermMemoryService {
     const botProfile = session.botId ? this.findBotProfile(cfg, session.botId) : null;
 
     if (session.botId) {
-      const effectiveBot = botProfile ?? {
-        ...DEFAULT_MEMORY_BOT_PROFILE,
-        id: session.botId,
-        name: session.botId,
-      };
+      if (!botProfile) {
+        // Bot has been deleted; never fall back to DEFAULT_MEMORY_BOT_PROFILE
+        // which would silently read/write into the wrong bank.
+        return {
+          botProfile: null,
+          state: {
+            active: false,
+            globalEnabled: cfg.enabled,
+            provider: cfg.provider,
+            scope: "bot",
+            primaryBankId: null,
+            readBankIds: [],
+            botId: session.botId,
+            botName: null,
+            projectId: session.projectId,
+            paused: Boolean(session.memoryPaused),
+            autoRecall: false,
+            autoRetain: false,
+            mcpToolsEnabled: false,
+            shareBotMemory: false,
+            reason: "bot_deleted",
+          },
+        };
+      }
+      const effectiveBot = botProfile;
       const primaryBankId = resolveBotBankId(effectiveBot, prefix);
       const botEnabled = effectiveBot.memoryEnabled;
       const paused = Boolean(session.memoryPaused);
@@ -329,31 +431,39 @@ export class LongTermMemoryService {
         staticMentalModelsBlock: "",
         dynamicRecallBlock: "",
         recalledCount: 0,
+        attribution: null,
       };
     }
 
     const conn = await this.getConnection();
     const query = input.queryText.trim();
 
-    const staticPromise =
+    const staticModelsPromise =
       input.includeStaticMentalModels && cfg.injectMentalModels && state.primaryBankId
-        ? this.getCachedMentalModels(conn, state.primaryBankId, cfg.recallTimeoutMs)
-            .then((models) => formatMentalModelsBlock(models))
-            .catch(() => "")
-        : Promise.resolve("");
+        ? this.getCachedMentalModels(conn, state.primaryBankId, cfg.recallTimeoutMs).catch(
+            () => [] as LongTermMemoryMentalModel[],
+          )
+        : Promise.resolve<LongTermMemoryMentalModel[]>([]);
 
     const recallPromise =
       state.autoRecall && query.length >= 2 && state.readBankIds.length > 0
         ? this.recallAcrossBanks(conn, state, query, cfg)
         : Promise.resolve<LongTermMemoryRecallItem[]>([]);
 
-    const [staticMentalModelsBlock, recalledItems] = await Promise.all([
-      staticPromise,
-      recallPromise,
-    ]);
+    const [staticModels, recalledItems] = await Promise.all([staticModelsPromise, recallPromise]);
+    const staticMentalModelsBlock = formatMentalModelsBlock(staticModels);
 
     const maxChars = Math.max(800, Math.min(12_000, cfg.recallMaxTokens * 3));
     const dynamicRecallBlock = formatRecalledMemoriesBlock(recalledItems, maxChars);
+    const attribution = buildMemoryAttribution(
+      staticModels,
+      recalledItems,
+      state.readBankIds.length > 0
+        ? state.readBankIds
+        : state.primaryBankId
+          ? [state.primaryBankId]
+          : [],
+    );
 
     return {
       state,
@@ -361,6 +471,7 @@ export class LongTermMemoryService {
       staticMentalModelsBlock,
       dynamicRecallBlock,
       recalledCount: recalledItems.length,
+      attribution,
     };
   }
 
@@ -369,7 +480,8 @@ export class LongTermMemoryService {
     bankId: string,
     timeoutMs: number,
   ): Promise<LongTermMemoryMentalModel[]> {
-    const cached = this.mentalModelCache.get(bankId);
+    const cacheKey = this.makeMentalModelCacheKey(conn, bankId);
+    const cached = this.mentalModelCache.get(cacheKey);
     const now = Date.now();
     if (cached && now - cached.fetchedAt < MENTAL_MODEL_CACHE_TTL_MS) {
       return cached.items;
@@ -377,13 +489,30 @@ export class LongTermMemoryService {
     const res = await this.client.listMentalModels(
       conn,
       bankId,
-      Math.max(4000, Math.min(timeoutMs, 10_000)),
+      Math.max(1500, Math.min(timeoutMs, 10_000)),
     );
     if (!res.ok) {
       return cached?.items ?? [];
     }
-    this.mentalModelCache.set(bankId, { fetchedAt: now, items: res.items });
+    this.mentalModelCache.set(cacheKey, { fetchedAt: now, items: res.items });
     return res.items;
+  }
+
+  async loadStaticMentalModelsWithMeta(
+    bankId: string,
+  ): Promise<{ block: string; models: LongTermMemoryMentalModel[] }> {
+    const cfg = await this.getConfig();
+    if (!cfg.enabled || !cfg.injectMentalModels || !cfg.baseUrl.trim()) {
+      return { block: "", models: [] };
+    }
+    const conn = await this.getConnection();
+    const models = await this.getCachedMentalModels(conn, bankId, cfg.recallTimeoutMs);
+    return { block: formatMentalModelsBlock(models), models };
+  }
+
+  async loadStaticMentalModelsBlock(bankId: string): Promise<string> {
+    const { block } = await this.loadStaticMentalModelsWithMeta(bankId);
+    return block;
   }
 
   private async recallAcrossBanks(
@@ -419,7 +548,16 @@ export class LongTermMemoryService {
       }),
     );
 
-    return results.flat();
+    const flat = results.flat();
+    // Sort merged multi-bank recalls by descending relevance score when present
+    if (state.readBankIds.length > 1 && flat.some((item) => typeof item.score === "number")) {
+      flat.sort((a, b) => {
+        const sa = typeof a.score === "number" ? a.score : -1;
+        const sb = typeof b.score === "number" ? b.score : -1;
+        return sb - sa;
+      });
+    }
+    return flat;
   }
 
   /**
@@ -437,7 +575,7 @@ export class LongTermMemoryService {
         const session = await this.host
           .call("session.get", { id: input.sessionId })
           .catch(() => null);
-        if (!session) return;
+        if (!session || session.archived) return;
         const { state } = await this.resolveSessionState(session);
         if (!state.active || !state.autoRetain || !state.primaryBankId) return;
 
@@ -554,20 +692,31 @@ export class LongTermMemoryService {
     async?: boolean;
   }): Promise<{ ok: boolean; async?: boolean; operationId?: string | null; error?: string }> {
     const conn = await this.getConnection();
-    const clean = redactSensitiveMemoryText(input.content.trim());
-    if (!clean) {
+    const cleanRaw = redactSensitiveMemoryText(stripInvisibleControlChars(input.content)).trim();
+    if (!cleanRaw) {
       return { ok: false, error: "Content is empty" };
     }
+    const clean = cleanRaw.length > 16_000 ? `${cleanRaw.slice(0, 16_000).trimEnd()}…` : cleanRaw;
+    const cleanContext = input.context
+      ? redactSensitiveMemoryText(stripInvisibleControlChars(input.context)).trim().slice(0, 500) ||
+        undefined
+      : undefined;
+    const cleanTags = input.tags
+      ? input.tags
+          .map((t) => redactSensitiveMemoryText(stripInvisibleControlChars(t)).trim().slice(0, 64))
+          .filter((t) => t.length > 0)
+          .slice(0, 16)
+      : undefined;
     return this.client.retain(
       conn,
       input.bankId,
       [
         {
           content: clean,
-          context: input.context,
+          context: cleanContext,
           timestamp: new Date().toISOString(),
-          documentId: input.documentId,
-          tags: input.tags,
+          documentId: input.documentId?.trim().slice(0, 160),
+          tags: cleanTags && cleanTags.length > 0 ? cleanTags : undefined,
         },
       ],
       { async: input.async ?? true },
@@ -604,7 +753,10 @@ export class LongTermMemoryService {
     if (!res.ok) {
       throw new Error(res.error ?? "Failed to list Hindsight mental models");
     }
-    this.mentalModelCache.set(input.bankId, { fetchedAt: Date.now(), items: res.items });
+    this.mentalModelCache.set(this.makeMentalModelCacheKey(conn, input.bankId), {
+      fetchedAt: Date.now(),
+      items: res.items,
+    });
     return { bankId: input.bankId, items: res.items };
   }
 
@@ -615,7 +767,7 @@ export class LongTermMemoryService {
     const conn = await this.getConnection();
     const res = await this.client.refreshMentalModel(conn, input.bankId, input.mentalModelId);
     if (res.ok) {
-      this.mentalModelCache.delete(input.bankId);
+      this.mentalModelCache.delete(this.makeMentalModelCacheKey(conn, input.bankId));
     }
     return res;
   }
@@ -757,16 +909,10 @@ export class LongTermMemoryService {
         query,
         budget,
       });
-      const citations =
-        reflected.basedOn.length > 0
-          ? `\n\nEvidence (${reflected.basedOn.length}):\n${reflected.basedOn
-              .slice(0, 6)
-              .map((b) => `- ${b.text}`)
-              .join("\n")}`
-          : "";
+      const formatted = formatReflectedMemoryBlock(reflected, 6000);
       return {
         ok: true,
-        text: `${reflected.text}${citations}`,
+        text: formatted || "No synthesized reflection available for this query.",
       };
     } catch (err) {
       return {

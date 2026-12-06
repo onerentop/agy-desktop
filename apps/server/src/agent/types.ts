@@ -7,6 +7,7 @@ import type {
   BackendAuthState,
   BackendNativeSessionCaps,
   EffectiveOrchestratorPair,
+  MemoryAttribution,
   OfficialQuotaSnapshot,
   PendingAskRequest,
   PendingPermissionRequest,
@@ -157,6 +158,8 @@ export interface TurnAccumulator {
     locale: "zh-CN" | "en-US" | null;
   };
   userPromptText?: string;
+  memoryAttribution?: MemoryAttribution | null;
+  memoryAttributionBlockId?: string | null;
   cancelled?: boolean;
   finalized?: boolean;
   cancelForceTimer?: ReturnType<typeof setTimeout>;

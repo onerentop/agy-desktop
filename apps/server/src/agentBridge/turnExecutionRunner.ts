@@ -621,11 +621,25 @@ export class TurnExecutionRunner {
             const profileDir = deps.vault.resolveProfileDir(profile.slug);
             deps.vault.ensureManagedAgentFilesCleaned(profileDir);
 
+            const ltmGlobalMcpActive = Boolean(
+              cfg.longTermMemory?.enabled &&
+                cfg.longTermMemory.provider === "hindsight" &&
+                cfg.longTermMemory.baseUrl.trim() &&
+                cfg.longTermMemory.mcpToolsEnabled,
+            );
+            const sessionNeedsMcpMemory =
+              ltmGlobalMcpActive &&
+              !session.memoryPaused &&
+              (Boolean(session.botId) || Boolean(activeProject?.longTermMemoryEnabled));
+
+            // Skip claiming generic prewarmed standby processes when this session requires
+            // dynamic MCP memory_* tools, because prewarm:* initialized tools/list without them.
             const canClaimProjectStandby =
               backendCapabilities.supportsPrewarmPool &&
               !session.acpSessionId &&
               !session.parentSessionId &&
               !opts?.overrideSubagent &&
+              !sessionNeedsMcpMemory &&
               Boolean(deps.onRebindPrewarmSession);
             const projectStandbyKey = canClaimProjectStandby
               ? deps.prewarmController.computeProjectStandbyKey(
@@ -715,6 +729,43 @@ export class TurnExecutionRunner {
             skillsPromise,
             subagentsPromise,
           ]);
+
+          // If an existing ACP session failed to resume and started a fresh context,
+          // hydrate Tier 1 static mental models so the rebuilt context doesn't lose them.
+          const acpContextRebuilt = Boolean(
+            started && session.acpSessionId && started.acpSessionId !== session.acpSessionId,
+          );
+          if (
+            acpContextRebuilt &&
+            ltmService &&
+            longTermMemoryPayload?.state.active &&
+            longTermMemoryPayload.state.primaryBankId &&
+            !longTermMemoryPayload.staticMentalModelsBlock
+          ) {
+            const hydrated = await ltmService
+              .loadStaticMentalModelsWithMeta(longTermMemoryPayload.state.primaryBankId)
+              .catch(() => ({ block: "", models: [] }));
+            if (hydrated.block) {
+              longTermMemoryPayload.staticMentalModelsBlock = hydrated.block;
+              const nonEmptyNames = hydrated.models
+                .filter((m) => m.content.trim().length > 0)
+                .slice(0, 5)
+                .map((m) => m.name.trim().slice(0, 80) || m.id);
+              if (nonEmptyNames.length > 0) {
+                const prev = longTermMemoryPayload.attribution;
+                longTermMemoryPayload.attribution = {
+                  recalledCount: prev?.recalledCount ?? 0,
+                  mentalModelCount: nonEmptyNames.length,
+                  mentalModelNames: nonEmptyNames,
+                  bankIds: Array.from(
+                    new Set([...(prev?.bankIds ?? []), longTermMemoryPayload.state.primaryBankId]),
+                  ),
+                  items: prev?.items ?? [],
+                };
+              }
+            }
+          }
+          acc.memoryAttribution = longTermMemoryPayload?.attribution ?? null;
 
           if (effectiveWorkspacePath) {
             const preTurnPromise = deps.host

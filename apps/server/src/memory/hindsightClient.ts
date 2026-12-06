@@ -109,11 +109,25 @@ export class HindsightClient {
       body?: unknown;
       timeoutMs?: number;
       bypassCircuit?: boolean;
+      ignoreCircuitFailure?: boolean;
     },
   ): Promise<{ ok: boolean; status: number; data: unknown; error?: string }> {
     const base = normalizeBaseUrl(conn.baseUrl);
     if (!base) {
       return { ok: false, status: 0, data: null, error: "Hindsight baseUrl is not configured" };
+    }
+    try {
+      const parsedUrl = new URL(base);
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        return {
+          ok: false,
+          status: 0,
+          data: null,
+          error: "Hindsight baseUrl must use http:// or https://",
+        };
+      }
+    } catch {
+      return { ok: false, status: 0, data: null, error: "Invalid Hindsight baseUrl" };
     }
     if (!options?.bypassCircuit && this.isCircuitOpen()) {
       return {
@@ -136,6 +150,7 @@ export class HindsightClient {
         headers: this.buildHeaders(conn.apiKey, hasBody),
         body: hasBody ? JSON.stringify(options.body) : undefined,
         signal: controller.signal,
+        redirect: "error",
       });
 
       const rawText = await res.text().catch(() => "");
@@ -149,7 +164,10 @@ export class HindsightClient {
       }
 
       if (!res.ok) {
-        if (res.status >= 500 || res.status === 408 || res.status === 429) {
+        if (
+          !options?.ignoreCircuitFailure &&
+          (res.status >= 500 || res.status === 408 || res.status === 429)
+        ) {
           this.recordFailure();
         }
         const rec = asRecord(parsed);
@@ -157,24 +175,31 @@ export class HindsightClient {
           asString(rec?.detail) ??
           asString(rec?.error) ??
           asString(rec?.message) ??
-          (rawText ? rawText.slice(0, 240) : `HTTP ${res.status}`);
+          `HTTP ${res.status}`;
         return { ok: false, status: res.status, data: parsed, error: detail };
       }
 
-      this.recordSuccess();
+      if (!options?.ignoreCircuitFailure) {
+        this.recordSuccess();
+      }
       return { ok: true, status: res.status, data: parsed };
     } catch (err) {
       const isAbort = err instanceof Error && err.name === "AbortError";
+      const causeMsg = err instanceof Error && err.cause instanceof Error ? err.cause.message : "";
+      const isRedirectError =
+        err instanceof Error && (/redirect/i.test(err.message) || /redirect/i.test(causeMsg));
       // Client-side per-request timeout on a large bank should degrade gracefully
       // without tripping the global 30s circuit breaker reserved for unreachable hosts.
-      if (!isAbort) {
+      if (!isAbort && !options?.ignoreCircuitFailure) {
         this.recordFailure();
       }
       const message =
         err instanceof Error
           ? isAbort
             ? `Request timed out after ${timeoutMs}ms`
-            : err.message
+            : isRedirectError
+              ? "Hindsight request blocked: HTTP redirects are not permitted"
+              : err.message
           : String(err);
       return { ok: false, status: 0, data: null, error: message };
     } finally {
@@ -527,7 +552,7 @@ export class HindsightClient {
             conn,
             "GET",
             `/v1/default/banks/${encodedBank}/mental-models/${encodeURIComponent(target.id)}`,
-            { timeoutMs },
+            { timeoutMs, ignoreCircuitFailure: true },
           );
           if (!detail.ok) return;
           const dRec = asRecord(detail.data);

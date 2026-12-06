@@ -30,6 +30,7 @@ export function registerConfigHandlers(ctx: IpcHandlerContext): void {
     launcher,
     power,
     vaultSync,
+    longTermMemory,
     diagnosticsLogger,
     defaultDataDir,
     activeDataDir,
@@ -61,6 +62,10 @@ export function registerConfigHandlers(ctx: IpcHandlerContext): void {
     }
     if (patch.locale !== undefined) {
       void onRefreshTray();
+    }
+    if (patch.longTermMemory !== undefined) {
+      longTermMemory.invalidateCaches();
+      void agent.invalidateRuntimes().catch(() => {});
     }
     // Note: patch.agyBinaryOverride and patch.agentBackends are hot-refreshed inside agent.updateConfig(patch)
     // (clearing binary/status caches, closing idle affected runtimes, and deferring busy ones until turn end).
