@@ -17,6 +17,7 @@ import type {
   BotGatewayConfig,
   BotGatewayStatus,
   BotTestResult,
+  CustomSecretMeta,
   DaemonStatus,
   DiagnosticsSnapshot,
   ExternalAcpSessionEntry,
@@ -32,8 +33,11 @@ import type {
   LongTermMemoryTestResult,
   MemoryBotDisposition,
   ModelOption,
+  ModelPricingEntry,
+  ModelPricingSyncState,
   NetworkProxyConfig,
   OfficialQuotaSnapshot,
+  OutboundRedactionTestResult,
   PermissionMode,
   Project,
   ProxyTestResult,
@@ -51,6 +55,7 @@ import type {
   ScheduledTask,
   ScheduledTriggerResult,
   ScheduleKind,
+  SecurityPrivacyConfig,
   Session,
   SessionLongTermMemoryState,
   SessionMode,
@@ -61,10 +66,12 @@ import type {
   StorageRelocateResult,
   ThemeMode,
   TokenUsageStats,
+  TurnTaintState,
   UnifiedUsageReport,
   VaultPreviewSummary,
 } from "../domain.ts";
 import type { HostPingResult } from "../rpc.ts";
+import type { PostSwarmMessageInput, SwarmBoardMessage, SwarmBoardSnapshot } from "../teamBoard.ts";
 import type { AgyBinaryStatus, AuthStatus } from "./channels.ts";
 
 export interface AgyDesktopSystemApi {
@@ -264,6 +271,9 @@ export interface AgyDesktopSystemApi {
       webhookUrl?: string;
       webhookType?: "generic" | "dingtalk" | "wecom";
       webhookSecret?: string;
+      ntfyUrl?: string;
+      ntfyToken?: string;
+      privacySilentMode?: boolean;
     }) => Promise<{ ok: boolean; error?: string }>;
   };
   relay: {
@@ -471,5 +481,29 @@ export interface AgyDesktopSystemApi {
     }>;
     delete: (id: string) => Promise<{ ok: boolean }>;
     testFire: (input: { id: string; payload?: string }) => Promise<BotEventTriggerFireResult>;
+  };
+  securityPrivacy: {
+    testOutboundRedaction: (input: {
+      text: string;
+      configOverride?: Partial<SecurityPrivacyConfig>;
+    }) => Promise<OutboundRedactionTestResult>;
+    addCustomSecret: (input: { label: string; value: string }) => Promise<CustomSecretMeta>;
+    removeCustomSecret: (id: string) => Promise<{ ok: boolean }>;
+    getTurnTaintState: (sessionId: string) => Promise<TurnTaintState>;
+    clearTurnTaintState: (sessionId: string) => Promise<{ ok: boolean }>;
+  };
+  swarmBoard: {
+    list: (projectId?: string | null) => Promise<SwarmBoardSnapshot>;
+    post: (input: PostSwarmMessageInput) => Promise<{
+      ok: boolean;
+      message?: SwarmBoardMessage;
+      error?: string;
+    }>;
+    clear: (projectId?: string | null) => Promise<{ ok: boolean; removedCount: number }>;
+  };
+  pricing: {
+    getStatus: () => Promise<ModelPricingSyncState>;
+    syncNow: () => Promise<ModelPricingSyncState>;
+    getRates: (query?: string) => Promise<ModelPricingEntry[]>;
   };
 }

@@ -598,6 +598,24 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       delete: (id) => transport.invoke("eventTriggers:delete", [id]),
       testFire: (input) => transport.invoke("eventTriggers:testFire", [input]),
     },
+    securityPrivacy: {
+      testOutboundRedaction: (input) => transport.invoke("security:testOutboundRedaction", [input]),
+      addCustomSecret: (input) => transport.invoke("security:addCustomSecret", [input]),
+      removeCustomSecret: (id) => transport.invoke("security:removeCustomSecret", [id]),
+      getTurnTaintState: (sessionId) => transport.invoke("security:getTurnTaintState", [sessionId]),
+      clearTurnTaintState: (sessionId) =>
+        transport.invoke("security:clearTurnTaintState", [sessionId]),
+    },
+    swarmBoard: {
+      list: (projectId) => transport.invoke("swarmBoard:list", [projectId ?? null]),
+      post: (input) => transport.invoke("swarmBoard:post", [input]),
+      clear: (projectId) => transport.invoke("swarmBoard:clear", [projectId ?? null]),
+    },
+    pricing: {
+      getStatus: () => transport.invoke("pricing:getStatus", []),
+      syncNow: () => transport.invoke("pricing:syncNow", []),
+      getRates: (query) => transport.invoke("pricing:getRates", [query ?? ""]),
+    },
     fleet: {
       getSnapshot: (options) => transport.invoke("fleet:getSnapshot", [options]),
       setPolicy: (policyMode) => transport.invoke("fleet:setPolicy", [policyMode]),

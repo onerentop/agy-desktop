@@ -55,3 +55,36 @@ export interface TeamBoardSnapshot {
   fileClaims: TeamFileClaim[];
   idleSubscriptions: IdleNotifySubscription[];
 }
+
+export type SwarmMessageKind = "brief" | "handoff" | "review" | "question" | "decision";
+
+export interface SwarmBoardMessage {
+  id: string;
+  projectKey: string;
+  fromSessionId: string;
+  fromRole: string;
+  toTarget: string;
+  kind: SwarmMessageKind;
+  content: string;
+  round: number;
+  maxRounds: number;
+  hopDepth: number;
+  createdAt: number;
+}
+
+export interface PostSwarmMessageInput {
+  projectId?: string | null;
+  fromSessionId: string;
+  fromRole: string;
+  toTarget: string;
+  kind: SwarmMessageKind;
+  content: string;
+  maxRounds?: number;
+  hopDepth?: number;
+}
+
+export interface SwarmBoardSnapshot {
+  projectKey: string;
+  messages: SwarmBoardMessage[];
+  updatedAt: number;
+}

@@ -406,3 +406,76 @@ export interface ComputerPolicyChangedEvent {
   emergencyShortcut?: string | null;
   reason?: string | null;
 }
+
+export const OutboundSecretActionSchema = z.enum(["redact", "warn", "block"]);
+export type OutboundSecretAction = z.infer<typeof OutboundSecretActionSchema>;
+
+export const CustomSecretMetaSchema = z.object({
+  id: z.string(),
+  label: z.string().min(1).max(80),
+  preview: z.string().max(32),
+  length: z.number().int().min(1),
+  createdAt: z.number().int(),
+});
+export type CustomSecretMeta = z.infer<typeof CustomSecretMetaSchema>;
+
+export const SecurityPrivacyConfigSchema = z.object({
+  taintGuardEnabled: z.boolean().default(true),
+  outboundRedactionEnabled: z.boolean().default(true),
+  outboundRedactionAction: OutboundSecretActionSchema.default("redact"),
+  outboundUseFormatPreservingFakeKey: z.boolean().default(false),
+  outboundSkipLocalModels: z.boolean().default(true),
+  outboundCustomSecrets: z.array(CustomSecretMetaSchema).default([]),
+  outboundAllowlist: z.array(z.string()).default([]),
+});
+export type SecurityPrivacyConfig = z.infer<typeof SecurityPrivacyConfigSchema>;
+
+export const DEFAULT_SECURITY_PRIVACY_CONFIG: SecurityPrivacyConfig = {
+  taintGuardEnabled: true,
+  outboundRedactionEnabled: true,
+  outboundRedactionAction: "redact",
+  outboundUseFormatPreservingFakeKey: false,
+  outboundSkipLocalModels: true,
+  outboundCustomSecrets: [],
+  outboundAllowlist: [],
+};
+
+export interface OutboundRedactionMatch {
+  kind: string;
+  placeholder: string;
+  preview: string;
+  length: number;
+}
+
+export interface OutboundRedactionTestResult {
+  action: OutboundSecretAction;
+  redactedText: string;
+  rehydratedText: string;
+  blocked: boolean;
+  matches: OutboundRedactionMatch[];
+}
+
+export interface TurnTaintState {
+  sessionId: string;
+  tainted: boolean;
+  sources: string[];
+  taintedAt: number | null;
+  mutatedAfterTaint: boolean;
+  persistUntil: number | null;
+}
+
+export interface ModelPricingEntry {
+  modelId: string;
+  providerId: string;
+  inputPerMillionUsd: number;
+  outputPerMillionUsd: number;
+  cacheReadPerMillionUsd?: number;
+  cacheWritePerMillionUsd?: number;
+}
+
+export interface ModelPricingSyncState {
+  source: "synced" | "builtin";
+  syncedAt: number | null;
+  modelCount: number;
+  error: string | null;
+}
