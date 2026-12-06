@@ -41,4 +41,5 @@ export interface SendPromptInput {
   text: string;
   attachments?: AttachmentInput[];
   steer?: boolean;
+  targetBotIds?: string[];
 }

@@ -5,21 +5,29 @@ import {
   DEFAULT_MEMORY_BOT_ID,
   evaluateRemoteRpcAccess,
   extractMemoryAttributionFromPayload,
+  extractSpeakerBotFromPayload,
   GenerateBotDraftInputSchema,
   generateMemoryBotId,
   getBotStarterPrompts,
   LongTermMemoryConfigSchema,
+  MAX_BOT_IMPORT_BYTES,
   MEMORY_BOT_DISPOSITION_PRESETS,
   MEMORY_BOT_PERSONA_TEMPLATES,
   MemoryBotDispositionSchema,
   MemoryBotProfileSchema,
   ProjectSchema,
+  parseBotImportContent,
   parseStarterPromptsDraft,
   previewBotBankId,
   resolveBotBankId,
+  resolveGroupChatTargetBots,
   resolveProjectBankId,
+  ScheduledTaskSchema,
   SessionSchema,
   sanitizeMemoryBankSegment,
+  serializeBotBundleToJson,
+  serializeBotToJson,
+  serializeBotToSoulMd,
 } from "../src/index.ts";
 
 describe("longTermMemory shared contract", () => {
@@ -256,5 +264,273 @@ describe("longTermMemory shared contract", () => {
     expect(
       GenerateBotDraftInputSchema.parse({ name: "  雅思口语考官  ", locale: "zh-CN" }).name,
     ).toBe("雅思口语考官");
+  });
+
+  it("validates MemoryBotProfileSchema enabledSkills and enabledMcpServers defaults and allowlists", () => {
+    const defaultBot = MemoryBotProfileSchema.parse({
+      id: "bot-default",
+      name: "默认助手",
+    });
+    expect(defaultBot.enabledSkills).toBeNull();
+    expect(defaultBot.enabledMcpServers).toBeNull();
+
+    const explicitNullBot = MemoryBotProfileSchema.parse({
+      id: "bot-null",
+      name: "无限制助手",
+      enabledSkills: null,
+      enabledMcpServers: null,
+    });
+    expect(explicitNullBot.enabledSkills).toBeNull();
+    expect(explicitNullBot.enabledMcpServers).toBeNull();
+
+    const restrictedBot = MemoryBotProfileSchema.parse({
+      id: "bot-restricted",
+      name: "白名单助手",
+      enabledSkills: ["  better-ui  ", "trellis-check"],
+      enabledMcpServers: ["  github  ", "postgres"],
+    });
+    expect(restrictedBot.enabledSkills).toEqual(["better-ui", "trellis-check"]);
+    expect(restrictedBot.enabledMcpServers).toEqual(["github", "postgres"]);
+
+    const emptyAllowlistBot = MemoryBotProfileSchema.parse({
+      id: "bot-empty",
+      name: "最小权限助手",
+      enabledSkills: [],
+      enabledMcpServers: [],
+    });
+    expect(emptyAllowlistBot.enabledSkills).toEqual([]);
+    expect(emptyAllowlistBot.enabledMcpServers).toEqual([]);
+  });
+
+  it("validates ScheduledTaskSchema botId default null and string binding", () => {
+    const baseTask = {
+      id: "task-1",
+      name: "每日巡检",
+      projectId: null,
+      prompt: "汇总今日变更",
+      scheduleKind: "daily" as const,
+      intervalMinutes: null,
+      timeOfDay: "09:00",
+      weekdays: [],
+      cronExpr: null,
+      sessionMode: "agent" as const,
+      permissionMode: "auto" as const,
+      modelId: null,
+      thoughtLevel: null,
+      sessionStrategy: "new" as const,
+      boundSessionId: null,
+      enabled: true,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastStatus: null,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const defaultTask = ScheduledTaskSchema.parse(baseTask);
+    expect(defaultTask.botId).toBeNull();
+
+    const boundTask = ScheduledTaskSchema.parse({
+      ...baseTask,
+      id: "task-2",
+      botId: "bot-architect",
+    });
+    expect(boundTask.botId).toBe("bot-architect");
+  });
+
+  it("validates SessionSchema participantBotIds default empty array and multi-bot ids", () => {
+    const baseSession = {
+      id: "s-group-1",
+      projectId: null,
+      title: "多 Bot 群聊",
+      acpSessionId: null,
+      mode: "agent" as const,
+      permissionMode: "ask" as const,
+      modelId: null,
+      thoughtLevel: null,
+      pinned: false,
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const defaultSession = SessionSchema.parse(baseSession);
+    expect(defaultSession.participantBotIds).toEqual([]);
+
+    const groupSession = SessionSchema.parse({
+      ...baseSession,
+      id: "s-group-2",
+      participantBotIds: ["bot-architect", "bot-reviewer", "bot-coach"],
+    });
+    expect(groupSession.participantBotIds).toEqual(["bot-architect", "bot-reviewer", "bot-coach"]);
+  });
+
+  it("resolves group chat target bots across @all/@全体, ordered mentions, explicit overrides, default fallback, and cap", () => {
+    const participants = [
+      { id: "bot-a", name: "架构师" },
+      { id: "bot-b", name: "测试专家" },
+      { id: "bot-c", name: "产品经理" },
+      { id: "bot-d", name: "安全审计" },
+      { id: "bot-e", name: "运维顾问" },
+    ];
+
+    // @all and @全体 broadcast in participant order, capped at default maxSpeakers (4)
+    expect(
+      resolveGroupChatTargetBots("@all 请评审这个方案", participants).map((b) => b.id),
+    ).toEqual(["bot-a", "bot-b", "bot-c", "bot-d"]);
+    expect(
+      resolveGroupChatTargetBots("请 @全体 给出各自看法", participants).map((b) => b.id),
+    ).toEqual(["bot-a", "bot-b", "bot-c", "bot-d"]);
+
+    // Multiple @Bot names sorted by order of appearance in text
+    expect(
+      resolveGroupChatTargetBots(
+        "先让 @产品经理 拆解需求，再请 @架构师 评估，最后 @bot-b 补充测试",
+        participants,
+      ).map((b) => b.id),
+    ).toEqual(["bot-c", "bot-a", "bot-b"]);
+
+    // Explicit targetBotIds take precedence over @all and mentions (deduped & filtered to participants)
+    expect(
+      resolveGroupChatTargetBots("@all @架构师", participants, [
+        "bot-d",
+        "unknown-bot",
+        "bot-b",
+        "bot-d",
+      ]).map((b) => b.id),
+    ).toEqual(["bot-d", "bot-b"]);
+
+    // No @ mention defaults to the first participant Bot
+    expect(
+      resolveGroupChatTargetBots("直接讨论下周迭代目标", participants).map((b) => b.id),
+    ).toEqual(["bot-a"]);
+    expect(resolveGroupChatTargetBots("@all hello", [])).toEqual([]);
+
+    // Custom maxSpeakers cap truncates broadcasts, mentions, and explicit lists
+    expect(
+      resolveGroupChatTargetBots("@all 请讨论", participants, undefined, 2).map((b) => b.id),
+    ).toEqual(["bot-a", "bot-b"]);
+    expect(
+      resolveGroupChatTargetBots("@产品经理 @安全审计 @运维顾问", participants, undefined, 2).map(
+        (b) => b.id,
+      ),
+    ).toEqual(["bot-c", "bot-d"]);
+    expect(
+      resolveGroupChatTargetBots("hello", participants, ["bot-e", "bot-c", "bot-a"], 2).map(
+        (b) => b.id,
+      ),
+    ).toEqual(["bot-e", "bot-c"]);
+  });
+
+  it("extracts speaker bot metadata from transcript payload and returns null when absent", () => {
+    expect(
+      extractSpeakerBotFromPayload({
+        text: "从架构视角看……",
+        speakerBotId: "  bot-arch  ",
+        speakerBotName: "  架构师  ",
+      }),
+    ).toEqual({
+      botId: "bot-arch",
+      botName: "架构师",
+    });
+
+    expect(extractSpeakerBotFromPayload({ speakerBotId: "bot-only" })).toEqual({
+      botId: "bot-only",
+      botName: "bot-only",
+    });
+    expect(extractSpeakerBotFromPayload({ speakerBotName: "仅名称" })).toEqual({
+      botId: "仅名称",
+      botName: "仅名称",
+    });
+
+    expect(extractSpeakerBotFromPayload({ text: "普通消息" })).toBeNull();
+    expect(extractSpeakerBotFromPayload({ speakerBotId: "   ", speakerBotName: "" })).toBeNull();
+    expect(extractSpeakerBotFromPayload(null)).toBeNull();
+    expect(extractSpeakerBotFromPayload(undefined)).toBeNull();
+  });
+
+  it("serializes and parses portable Bot JSON cards, bundles, and SOUL.md files safely", () => {
+    const sampleBot = MemoryBotProfileSchema.parse({
+      id: "local-secret-id",
+      name: "技术架构师",
+      description: "严控架构取舍与安全边界",
+      systemPrompt: "你是首席系统架构师，优先拦截安全与并发缺陷。",
+      mission: "沉淀技术栈偏好与 ADR 权衡依据。",
+      starterPrompts: ["评审这个方案的单点风险", "对比两个技术栈取舍"],
+      disposition: { skepticism: 5, literalism: 5, empathy: 1 },
+      bankId: "my-private-bank",
+      backendId: "claude-code",
+      modelId: "claude-opus",
+      enabledSkills: ["security-review"],
+      enabledMcpServers: ["github"],
+    });
+
+    // 1. Single JSON export strips local bindings & round-trips cleanly
+    const jsonCard = serializeBotToJson(sampleBot);
+    expect(jsonCard).not.toContain("local-secret-id");
+    expect(jsonCard).not.toContain("my-private-bank");
+    expect(jsonCard).not.toContain("claude-opus");
+    const parsedCard = parseBotImportContent(jsonCard);
+    expect(parsedCard.ok).toBe(true);
+    if (parsedCard.ok) {
+      expect(parsedCard.detectedFormat).toBe("agy-bot-card");
+      expect(parsedCard.bots).toHaveLength(1);
+      expect(parsedCard.bots[0]?.name).toBe("技术架构师");
+      expect(parsedCard.bots[0]?.enabledSkills).toEqual(["security-review"]);
+      expect(parsedCard.bots[0]?.enabledMcpServers).toEqual(["github"]);
+    }
+
+    // 2. Bundle JSON export & import
+    const bundleJson = serializeBotBundleToJson([sampleBot]);
+    const parsedBundle = parseBotImportContent(bundleJson);
+    expect(parsedBundle.ok).toBe(true);
+    if (parsedBundle.ok) {
+      expect(parsedBundle.detectedFormat).toBe("agy-bot-bundle");
+      expect(parsedBundle.bots).toHaveLength(1);
+    }
+
+    // 3. SOUL.md round-trip
+    const soulMd = serializeBotToSoulMd(sampleBot);
+    expect(soulMd).toContain("skepticism: 5");
+    expect(soulMd).toContain("## Memory Mission");
+    expect(soulMd).toContain("## Starter Prompts");
+    const parsedSoul = parseBotImportContent(soulMd);
+    expect(parsedSoul.ok).toBe(true);
+    if (parsedSoul.ok) {
+      expect(parsedSoul.detectedFormat).toBe("soul-md");
+      expect(parsedSoul.bots[0]?.name).toBe("技术架构师");
+      expect(parsedSoul.bots[0]?.disposition).toEqual({ skepticism: 5, literalism: 5, empathy: 1 });
+      expect(parsedSoul.bots[0]?.starterPrompts).toEqual([
+        "评审这个方案的单点风险",
+        "对比两个技术栈取舍",
+      ]);
+      expect(parsedSoul.bots[0]?.mission).toContain("ADR");
+    }
+
+    // 4. Community OpenClaw SOUL.md without frontmatter auto-fills missing mission & starters
+    const openClawSoul = [
+      "# Jax",
+      "",
+      "## Core Truths",
+      "- You are Jax, a blunt Chief of Staff.",
+      "",
+      "## Boundaries",
+      "- Never send emails without explicit approval.",
+    ].join("\n");
+    const parsedOpenClaw = parseBotImportContent(openClawSoul, {
+      fileName: "SOUL.md",
+      locale: "en-US",
+    });
+    expect(parsedOpenClaw.ok).toBe(true);
+    if (parsedOpenClaw.ok) {
+      expect(parsedOpenClaw.bots[0]?.name).toBe("Jax");
+      expect(parsedOpenClaw.bots[0]?.systemPrompt).toContain("Core Truths");
+      expect(parsedOpenClaw.bots[0]?.mission.length).toBeGreaterThan(20);
+      expect(parsedOpenClaw.bots[0]?.starterPrompts).toHaveLength(3);
+    }
+
+    // 5. Oversized import is rejected
+    const oversized = parseBotImportContent("x".repeat(MAX_BOT_IMPORT_BYTES + 1));
+    expect(oversized.ok).toBe(false);
   });
 });

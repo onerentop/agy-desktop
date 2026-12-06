@@ -7,6 +7,7 @@ export interface TelegramBotConfig {
   botToken: string;
   allowedChatIds: string[];
   defaultProjectId: string | null;
+  defaultBotId?: string | null;
   pollIntervalSec: number;
 }
 
@@ -18,6 +19,7 @@ export interface FeishuBotConfig {
   webhookUrl: string;
   allowedChatIds: string[];
   defaultProjectId: string | null;
+  defaultBotId?: string | null;
 }
 
 export interface BotGatewayConfig {

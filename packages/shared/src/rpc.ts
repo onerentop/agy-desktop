@@ -173,6 +173,7 @@ export interface HostRpcMethods {
       thoughtLevel?: string | null;
       backendId?: string | null;
       botId?: string | null;
+      participantBotIds?: string[];
       memoryPaused?: boolean;
       isScheduled?: boolean;
       scheduledTaskId?: string | null;
@@ -196,6 +197,7 @@ export interface HostRpcMethods {
       titleSource?: "auto" | "user";
       customModeId?: string | null;
       botId?: string | null;
+      participantBotIds?: string[];
       memoryPaused?: boolean;
     };
     result: Session;
@@ -510,6 +512,7 @@ export interface HostRpcMethods {
     params: {
       name: string;
       projectId?: string | null;
+      botId?: string | null;
       prompt: string;
       scheduleKind: ScheduleKind;
       intervalMinutes?: number | null;
@@ -531,6 +534,7 @@ export interface HostRpcMethods {
       id: string;
       name?: string;
       projectId?: string | null;
+      botId?: string | null;
       prompt?: string;
       scheduleKind?: ScheduleKind;
       intervalMinutes?: number | null;

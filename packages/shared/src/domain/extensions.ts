@@ -207,6 +207,7 @@ export const ScheduledTaskSchema = z.object({
   id: z.string(),
   name: z.string(),
   projectId: z.string().nullable(),
+  botId: z.string().nullable().optional().default(null),
   prompt: z.string(),
   scheduleKind: ScheduleKindSchema,
   intervalMinutes: z.number().int().nullable(),

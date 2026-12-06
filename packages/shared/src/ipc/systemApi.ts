@@ -141,6 +141,7 @@ export interface AgyDesktopSystemApi {
     create: (input: {
       name: string;
       projectId?: string | null;
+      botId?: string | null;
       prompt: string;
       scheduleKind: ScheduleKind;
       intervalMinutes?: number | null;
@@ -158,6 +159,7 @@ export interface AgyDesktopSystemApi {
       id: string;
       name?: string;
       projectId?: string | null;
+      botId?: string | null;
       prompt?: string;
       scheduleKind?: ScheduleKind;
       intervalMinutes?: number | null;

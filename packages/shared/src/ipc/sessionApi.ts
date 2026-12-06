@@ -83,6 +83,7 @@ export interface AgyDesktopSessionApi {
       modelId?: string | null;
       thoughtLevel?: string | null;
       botId?: string | null;
+      participantBotIds?: string[];
       memoryPaused?: boolean;
     }) => Promise<Session>;
     update: (input: {
@@ -98,6 +99,7 @@ export interface AgyDesktopSessionApi {
       titleSource?: "auto" | "user";
       customModeId?: string | null;
       botId?: string | null;
+      participantBotIds?: string[];
       memoryPaused?: boolean;
     }) => Promise<Session>;
     switchBackend: (input: { sessionId: string; backendId: string }) => Promise<Session>;

@@ -10,6 +10,23 @@ import {
 } from "./memoryBotTemplates.ts";
 
 export {
+  type BotImportParseOutcome,
+  MAX_BOT_IMPORT_BYTES,
+  type ParsedBotImportError,
+  type ParsedBotImportResult,
+  type PortableBotBundleExport,
+  PortableBotBundleExportSchema,
+  type PortableBotCard,
+  PortableBotCardSchema,
+  type PortableBotSingleExport,
+  PortableBotSingleExportSchema,
+  parseBotImportContent,
+  serializeBotBundleToJson,
+  serializeBotToJson,
+  serializeBotToSoulMd,
+} from "./botPortability.ts";
+
+export {
   type AutoBotDraft,
   buildAutoBotDraft,
   getPersonaTemplateById,
@@ -103,6 +120,18 @@ export const MemoryBotProfileSchema = z.object({
   bankId: z.string().max(128).default(""),
   backendId: z.string().nullable().default(null),
   modelId: z.string().nullable().default(null),
+  enabledSkills: z
+    .array(z.string().trim().min(1).max(120))
+    .max(64)
+    .nullable()
+    .optional()
+    .default(null),
+  enabledMcpServers: z
+    .array(z.string().trim().min(1).max(120))
+    .max(64)
+    .nullable()
+    .optional()
+    .default(null),
   pinned: z.boolean().default(false),
   isDefault: z.boolean().default(false),
   createdAt: z.number().int().default(0),
@@ -149,6 +178,8 @@ export const DEFAULT_MEMORY_BOT_PROFILE: MemoryBotProfile = {
   bankId: "",
   backendId: null,
   modelId: null,
+  enabledSkills: null,
+  enabledMcpServers: null,
   pinned: true,
   isDefault: true,
   createdAt: 0,
@@ -423,4 +454,82 @@ export function getBotStarterPrompts(
   }
 
   return [...getPersonaTemplateById(templateId)[lang].starterPrompts];
+}
+
+export interface GroupChatSpeakerMeta {
+  botId: string;
+  botName: string;
+}
+
+export function extractSpeakerBotFromPayload(
+  payload: Record<string, unknown> | null | undefined,
+): GroupChatSpeakerMeta | null {
+  if (!payload || typeof payload !== "object") return null;
+  const botId = typeof payload.speakerBotId === "string" ? payload.speakerBotId.trim() : "";
+  const botName = typeof payload.speakerBotName === "string" ? payload.speakerBotName.trim() : "";
+  if (!botId && !botName) return null;
+  return {
+    botId: botId || botName,
+    botName: botName || botId,
+  };
+}
+
+/**
+ * Resolve which participant Bots should reply to a message in a multi-Bot group chat.
+ * - Explicit `explicitTargetBotIds` take precedence (filtered to active participants).
+ * - `@all`, `@everyone`, or `@全体` addresses all participants in order (capped at 4).
+ * - `@<botName>` or `@<botId>` addresses each mentioned participant in order of appearance.
+ * - Without any mention, defaults to the primary (first) participant Bot.
+ */
+export function resolveGroupChatTargetBots<T extends Pick<MemoryBotProfile, "id" | "name">>(
+  text: string,
+  participants: readonly T[],
+  explicitTargetBotIds?: readonly string[] | null,
+  maxSpeakers = 4,
+): T[] {
+  if (participants.length === 0) return [];
+  const cap = Math.max(1, Math.min(6, maxSpeakers));
+
+  if (explicitTargetBotIds && explicitTargetBotIds.length > 0) {
+    const byId = new Map(participants.map((p) => [p.id, p]));
+    const picked: T[] = [];
+    const seen = new Set<string>();
+    for (const id of explicitTargetBotIds) {
+      const bot = byId.get(id);
+      if (bot && !seen.has(bot.id)) {
+        seen.add(bot.id);
+        picked.push(bot);
+        if (picked.length >= cap) break;
+      }
+    }
+    if (picked.length > 0) return picked;
+  }
+
+  const lower = text.toLowerCase();
+  if (/(?:^|\s)@(?:all|everyone|全体|所有人)(?=\s|$|[，。！？,.!?:：])/i.test(text)) {
+    return participants.slice(0, cap);
+  }
+
+  const matches: Array<{ index: number; bot: T }> = [];
+  for (const bot of participants) {
+    const candidates = [bot.name.trim(), bot.id.trim()].filter((s) => s.length > 0);
+    let earliest = -1;
+    for (const cand of candidates) {
+      const needle = `@${cand.toLowerCase()}`;
+      const idx = lower.indexOf(needle);
+      if (idx >= 0 && (earliest === -1 || idx < earliest)) {
+        earliest = idx;
+      }
+    }
+    if (earliest >= 0) {
+      matches.push({ index: earliest, bot });
+    }
+  }
+  if (matches.length > 0) {
+    matches.sort((a, b) => a.index - b.index);
+    return matches.slice(0, cap).map((m) => m.bot);
+  }
+
+  const first = participants[0];
+  return first ? [first] : [];
 }
